@@ -15,10 +15,10 @@
 
 import { setTimeout as sleep } from 'node:timers/promises';
 import '../../modules/cork/src/testing/workspace.preload.js';
-import { createApp, pagePacing } from '../../modules/core/src/app.js';
+import { createApp } from '../../modules/core/src/app.js';
+import { enginePacing } from '../../modules/core/src/host/engine-pacing.js';
 import { graphicsThread } from '../../modules/core/src/host/graphics-thread.fixture.js';
 import { openEngineEnd, placePageLink } from '../../modules/core/src/host/page-link.js';
-import { WORKER_YIELD_MS } from '../../modules/core/src/host/serve.js';
 import { createFakeDevice }
     from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js';
 import { INPUT_CALLS } from '../fixtures/input-program.mjs';
@@ -42,6 +42,9 @@ const hostCalls = (/** @type {any} */ app)=>metricsOf(app, 'bridge').calls;
 const turns = (/** @type {any} */ app)=>metricsOf(app, 'kernel').turns;
 const frames = (/** @type {any} */ app)=>metricsOf(app, 'graphics').worker.received.presented;
 
+/** Presents of the screen this thread composed. */
+const pictures = (/** @type {any} */ app)=>metricsOf(app, 'graphics').presenter.presents;
+
 /**
  * What a step of each program is: a call into the host, a round of input, a turn that ran
  * something, a frame shown.
@@ -49,7 +52,8 @@ const frames = (/** @type {any} */ app)=>metricsOf(app, 'graphics').worker.recei
  */
 const STEPS = { threads: hostCalls, input: app=>hostCalls(app) / INPUT_CALLS, sound: turns,
     'sound-heard': turns, 'sound-voices': turns, 'sound-waves': turns, 'sound-stream': turns,
-    gl: frames, d3d8: frames, d3d9: frames };
+    gdi: pictures, 'gdi-depths': pictures, gl: frames, d3d8: frames, d3d9: frames,
+    'gl-high': frames, 'd3d8-high': frames, 'd3d9-high': frames };
 
 /** A thread by what it does. @param {string} name */
 const kindOf = name=>(name === MAIN ? 'engine' : name.startsWith('executor') ? 'executor'
@@ -83,13 +87,23 @@ setInterval(()=>{
 }, 1);
 Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
     createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
+/** The waits of the engine's loop: how many a step has is the machine's, not the code's. */
+let waits = 0;
+/** @type {NonNullable<import('../../modules/core/src/app-options.js').AppOptions['onRunMemory']>} */
+const paced = (run, turn, nap)=>{
+    const { options } = enginePacing({ run, turn, nap, threaded: true, hidden: ()=>false,
+        link: openEngineEnd(placePageLink(run).a, {}, undefined, run).link });
+    const pacing = /** @type {any} */ (options.pacing);
+    const wait = pacing.wait;
+    pacing.wait = (/** @type {any} */ until)=>{
+        waits++;
+        return wait(until);
+    };
+    return options;
+};
 const app = await createApp({ executable: scenario.program(), imagePath: 'C:\\step.exe',
-    // The same link and sleep bell as the engine worker (`serve.js`).
-    onRunMemory: (/** @type {any} */ run, /** @type {() => Promise<void>} */ turn,
-        /** @type {import('../../modules/core/src/app-options.js').Nap} */ nap)=>({
-        pacing: pagePacing({ macrotask: turn, nap, hidden: ()=>false, yieldMs: WORKER_YIELD_MS,
-            inbound: openEngineEnd(placePageLink(run).a, {}, undefined, run).link }) }),
-    ...(scenario.windows ? { windows: scenario.windows } : {}),
+    onRunMemory: paced,
+    ...(scenario.windows ? { windows: /** @type {any} */ (scenario.windows) } : {}),
     ...(scenario.heard ? { audio: { drained: true, sampleRate: RATE } } : {}),
     ...(scenario.cores ? { cpu: { cores: scenario.cores }, cork: { config: { workerUrl:
         new URL('../../modules/cork/src/runtime/translator.worker.js', import.meta.url).href } } }
@@ -111,13 +125,13 @@ app.run({ maxTurns: Infinity }).then((/** @type {number} */ code)=>{
 });
 await sleep(SETTLE_MS);
 
-/** @type {Record<string, { steps: number, sites: any[] }[]>} */
+/** @type {Record<string, { steps: number, waits?: number, sites: any[] }[]>} */
 const threads = {};
 for (let window = 0; window < WINDOWS; window++)
 {
     // Counted outside the window: a layer's figures ask the workers for theirs, which make
     // them. The step's rate over the longer time is the window's.
-    const from = { steps: STEPS[name](app), at: performance.now() };
+    const from = { steps: STEPS[name](app), waits, at: performance.now() };
     await sleep(50);
     const madeBefore = known.made;
     await heaps.begin();
@@ -138,7 +152,9 @@ for (let window = 0; window < WINDOWS; window++)
                 seen} bytes of their maker's`);
         }
     }
-    const steps = (STEPS[name](app) - from.steps) * ms / (performance.now() - from.at);
+    const share = ms / (performance.now() - from.at);
+    const steps = (STEPS[name](app) - from.steps) * share;
+    const waited = (waits - from.waits) * share / steps;
     if (ended !== '' || !(steps > 0))
     {
         throw new Error(`not measured: ${ended || `${steps} steps in ${ms} ms`}`);
@@ -148,9 +164,9 @@ for (let window = 0; window < WINDOWS; window++)
     for (const { name: thread, profile } of profiles)
     {
         // The fake GPU, the programs' fixtures, the audio thread's bundler and this script are no
-    // thread of the engine's.
+        // thread of the engine's.
         const found = heapSites(profile, { interval: INTERVAL, host: false,
-            without: /\/fake-device\.js$|\/tools\/(checks|fixtures|lib)\/|\/node_modules\/esbuild\// });
+            without: /\/fake-device(\.fixture)?\.js$|\/tools\/(checks|fixtures|lib)\/|\/node_modules\/esbuild\// });
         (sites[kindOf(thread)] ??= []).push(...found.sites.map(one=>{
             const numbers = one.numbers ?? 0;
             const bytes = what === 'numbers' ? numbers : one.bytes - numbers;
@@ -159,7 +175,8 @@ for (let window = 0; window < WINDOWS; window++)
     }
     for (const [thread, made] of Object.entries(sites))
     {
-        (threads[thread] ??= []).push({ steps, sites: made });
+        (threads[thread] ??= []).push({ steps, sites: made,
+            ...thread === 'engine' ? { waits: waited } : {} });
     }
 }
 console.log(JSON.stringify(threads));

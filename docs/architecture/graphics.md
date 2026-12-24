@@ -488,6 +488,10 @@ flowchart TB
   nothing, as under the desktop window manager, so a device made on a hidden helper window
   shows its frames through a chain into the program's visible window. A full-screen device
   owns the screen.
+- **What GDI draws on lies where the program reads it.** A surface is a view of the bitmap's own
+  memory where that lies in one piece (`contiguous`). Frames of a 64-bit space may lie apart, and
+  what `window` gives of those is a copy: there the surface keeps no view, and each operation reads
+  and writes the row it touches ([`rows.js`](../../modules/core/src/layers/graphics/gdi/rows.js)).
 - **Several processes, one screen.** Each process's user32 tells the run's window manager
   (`win32/user32/manager.js`, on the engine thread beside the window directory) what every window
   of its is (class, title, style, rectangle, visibility), and the manager holds the z-order of

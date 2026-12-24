@@ -86,6 +86,7 @@
    "question": "Where does an installer, or an installed program, stop in Node, and what is each process waiting on?",
    "command": "node tools/run/install-watch.mjs <setup.exe | disc.iso | archive.zip> | --bundle ID [--which PATH] [--args ARGS]",
    "tests": [
+    "tools/run/install-watch.test.js",
     "tools/run/wizard-buttons.test.js"
    ],
    "parts": [
@@ -93,7 +94,7 @@
    ],
    "sample": "0.8 OUT stateblock.c:416: Running initial read state tests\n0.8 divergence {\"api\":\"Direct3D 8\",\"detail\":\"GetLightEnable(0x0, 0x81ff948) answered D3DERR_INVALIDCALL\"}\n0.8 divergence {\"api\":\"Direct3D 8\",\"detail\":\"GetLight(0x0, 0x81ff8e0) answered D3DERR_INVALIDCALL\"}\n1.0 OUT stateblock.c:1155: Test failed: Chain stage 0, render state 0x9b: expected 0, got 0x3f800000.\n1.6 OUT 16b0:stateblock: 9283 tests executed (0 marked as todo, 0 as flaky, 1 failure), 0 skipped.\n1.6 exit {\"code\":1}\nrun -> 1",
    "source": "node tools/run/install-watch.mjs --bundle wine-d3d8 --args stateblock --every 5 --minutes 1",
-   "read": "Each line is seconds since the start and what happened: OUT is what the program printed, divergence a call answered otherwise than Windows would, then how each process ended. Here Wine's stateblock test ran 9283 checks and one failed (render state 0x9b read back 1.0, expected 0).",
+   "read": "Each line is seconds since the start and what happened: OUT is what the program printed, divergence a call answered otherwise than Windows would, then how each process ended. `loss` is something the program made that did not happen; NO ROOM names the option that gives a setup larger than its machine the room. Here Wine's stateblock test ran 9283 checks and one failed (render state 0x9b read back 1.0, expected 0).",
    "kind": "instrument"
   },
   {
@@ -188,11 +189,11 @@
    "category": "run",
    "browser": false,
    "question": "Do Wine's conformance tests pass in the engine?",
-   "command": "npm run wine-tests -- <dll>[:<test>]... [--browser] [--baseline FILE]",
+   "command": "npm run wine-tests -- <dll>[:<test>]... [--x64] [--browser] [--baseline FILE]",
    "tests": [
     "tools/run/wine-tests.test.js"
    ],
-   "sample": "winetest build 4e819f054dd2d9ee855ee3f1e30d8c1bb8f80fcf, 2 at a time, 120 s each\n  kernel32:sync                pass            executed 355430 failures     0   11.7 s",
+   "sample": "winetest build 8233e7e4bd1561efabb57705300cf413f03c2f64, i386, 2 at a time, 120 s each\n  kernel32:sync                fail            executed 357048 failures     1   10.9 s",
    "source": "node tools/run/wine-tests.mjs kernel32:sync",
    "read": "One row a test: how it ended, the checks it executed and those that failed, and its time; report.md beside it groups the failing lines and, with --baseline, says what got worse.",
    "kind": "instrument"
@@ -364,6 +365,19 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/read/long-frames.mjs",
+   "category": "read",
+   "question": "What was the engine's thread in through every frame past 15 ms and every slice past 5 ms, by name, summed over a run?",
+   "command": "node tools/read/long-frames.mjs <reports/game-STAMP> [--from S] [--to S] [--frame 15] [--top 14] [--worst 12] [--json] (a run of game.mjs with --worker --cpu-profile N --journal kernel.slice=debug)",
+   "tests": [
+    "tools/read/long-frames.test.js"
+   ],
+   "sample": "$ long-frames.mjs tools/run/reports/game-<stamp> --from 78 --to 140\n78.0 to 140.0 s since the first frame, the engine's thread\nframes of 15 ms and more: 1868 of 2484, 55393 ms in all\n      ms  a long one  an ordinary  first in\n   29171       15.62         4.50      1509  guest: translated\n    8189        4.38         1.12        56  host call: drain exports.js\n    4243        2.27         1.77       189  event loop: idle\n    2072        1.11         0.39         9  engine: the loop itself\n    1141        0.61         0.60         9  host call: swapBuffers layer-config.js\n    1087        0.58         0.09        41  translator: forming\n...\nthe longest frames: seconds since the first frame, ms, what it was in\n    115.09    162.2  guest: translated 74.4; event loop: idle 19.8; engine: the loop itself 17.4; guest: interpreted 12.5\n    101.72     91.7  translator: emitting 41.3; translator: forming 29.0; guest: translated 5.4; event loop: idle 5.1\n...\nslices of 5 ms and more: 211, 1400 ms in all\n      ms  a long one  first in\n     698        3.31       139  guest: translated\n     229        1.09        38  host call: drain exports.js\n     101        0.48        14  event loop: idle\n      61        0.29         7  host call: swapBuffers layer-config.js\n...",
+   "source": "Doom 3's demo in game/demo_mars_city1, one run, game.mjs --worker --graphics-worker --coi --fake-gpu --memory 512 --executors 1 --run-seconds 150 --cpu-profile 145 --journal kernel.slice=debug on 97b349e1c with the instrument's own change, headless Chromium 1243, a 4-core cloud VM, 2026-12-23",
+   "read": "Each sample of the thread counts under one name: a collection, a wait by who waits, a stage of the translator, a page of memory brought back, guest code translated or interpreted, a host call by its handler, or what the engine's loop called. 'a long one' and 'an ordinary' are the ms of it in a frame past the bound and in one under it; 'first in' is how many long frames had it as the largest part beyond an ordinary frame's: that is what made them long. A slice is told by the scheduler as it ends, so none is guessed from the samples. 'a function's first run' is the time from a region's first sample until another function's: the browser compiles a wasm function at its first call and says so nowhere. The profile costs: the same run without it began to play six seconds sooner. Read a load apart from play by --from and --to. Here 75 % of the frames are long by the program's own code, which is speed and not a hitch; the frame at 101.72 is the translator's, forming and emitting on this thread.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/read/profile-callers.mjs",
    "category": "read",
    "question": "Which callers did a function's self time in a CPU profile come from - which wait a thread's sleepFor was?",
@@ -485,11 +499,11 @@
    "category": "translator",
    "browser": false,
    "question": "How is a recorded stretch of a game's run made small enough to keep?",
-   "command": "node tools/translator/stretch-trim.mjs FILE OUT.zst (FILE from game.mjs --stretch)",
+   "command": "node tools/translator/stretch-trim.mjs FILE OUT.zst (FILE from game.mjs --stretch, with --stretch-proof)",
    "tests": [],
    "sample": "7250 pages of the image met (29.7 MB), 5459 crossings met as recorded; cod4.zst: 9.9 MB",
    "source": "stretch-trim.mjs of 2004 M instructions of the Call of Duty 4 demo's bog_a, 78 frames, recorded in headless Chrome over the fake GPU, node 24.24.0, 4 cores, 2026-12-23",
-   "read": "The record was 417 MB: all the guest held at the stretch's start. What is kept are the pages its program reads or writes in it; the journal is whole. The crossings are those of the last of three plays, the kept file's own, held to its record: a page missed would end it in `not measured`. The sums of the memory are of the kept pages from here on, so a trimmed record is checked against itself, not against the run. The translator also reads code the program never runs, and a page of it is zeros here: compare trimmed with trimmed. The tools that play a stretch read the .zst as it is. It holds a game's own code and data: never into the repository, only its hash.",
+   "read": "The record was 417 MB: all the guest held at the stretch's start. What is kept are the pages its program reads or writes in it; the journal is whole. The crossings are those of the last of four plays, the kept file's own, held to its record: a page missed would end it in `not measured`. The sums of the memory are of the kept pages from here on, so a trimmed record is checked against itself, not against the run. The translator also reads code the program never runs, and a page of it is zeros here: compare trimmed with trimmed. The tools that play a stretch read the .zst as it is. It holds a game's own code and data: never into the repository, only its hash.",
    "kind": "instrument"
   },
   {
@@ -499,6 +513,9 @@
    "question": "Where do translator-bench's QEMU and programs come from?",
    "command": "node tools/translator/translator-bench-setup.mjs DIR [--qemu | --programs]",
    "tests": [],
+   "parts": [
+    "tools/translator/programs/pieces.c"
+   ],
    "kind": "generator"
   },
   {
@@ -651,6 +668,18 @@
    "sample": "inside(8)  1048576 calls  76.29 ns/call\ninside(128)  1048576 calls  148.22 ns/call\ninside(4096)  65536 calls  203.12 ns/call\nquiet spin  1100000 calls  20.56 ns/call\nframe  30000 calls  1158.58 ns/call\nreport  30000 calls  5532.13 ns/call\nconverted  30000 calls  1833.83 ns/call",
    "source": "core d61680c6d, Node 26.15.0 on a shared 8 GB arm64 Mac, 2026-12-21",
    "read": "One warm pass then one timed pass. The assumed tables have 8, 128 or 4096 disjoint routines. Lookups alternate between an interior address and a return below the table. Spin time includes the initial drain amortised over eleven quiet polls per wait on a simulated clock. Event times include conversion, delivery through Cellar and the receiver pump for a frame, eight report rows and a nested bigint with float samples. For comparisons with older senders the tool calls their separate shared handle check when exported. Compare repeated runs in alternating checkouts."
+  },
+  {
+   "path": "tools/bench/write-looks.mjs",
+   "category": "bench",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What does it cost to ask which pages of a buffer were written since the last look?",
+   "command": "node tools/bench/write-looks.mjs [--tree <dir>] [--bytes 2097152] [--rounds 60]",
+   "tests": [],
+   "sample": "/checkouts/write-looks, a buffer of 512 pages, 60 rounds, node 24.22.3\n1 clean pages: 0.080 us a look (0.049 to 0.207), 0 pages answered\n5 clean pages: 0.058 us a look (0.054 to 0.098), 0 pages answered\n50 clean pages: 0.152 us a look (0.143 to 0.189), 0 pages answered\n200 clean pages: 0.480 us a look (0.464 to 0.555), 0 pages answered\n512 clean pages: 1.152 us a look (1.109 to 1.210), 0 pages answered\n512 pages, 128 of them written since: 12.448 us a look (12.186 to 13.893), 128 pages answered",
+   "source": "node tools/bench/write-looks.mjs on a shared cloud container of 4 cores, node 24.22.3, 2026-12-24: the shape of the output, not a figure to cite",
+   "read": "Every buffer, texture and constant drawn from the program's memory asks this. A line a case: the median over the last two thirds of the rounds, the lowest and highest round, and the pages the last look answered, which must be the same in both trees. The watch is the engine's write clock over the real cork host's marks; the process's other executor is in a run of guest code at every look, each time another, so a page found written is answered once more at the next look. The last line includes marking its pages written. Compare two checkouts in turn with --tree, three times each: the times are a machine's, the pages answered are not."
   },
   {
    "path": "tools/bench/d3d9-ring-draws.mjs",
@@ -870,6 +899,20 @@
    "tests": [],
    "parts": [
     "tools/gates/tess-draw.mjs"
+   ]
+  },
+  {
+   "path": "tools/gates/gate-page.mjs",
+   "category": "gates",
+   "kind": "library",
+   "browser": true,
+   "question": "The page the gates run in, opened, called and closed; and the engine's Direct3D 11 device in it, with the rooms and holds a run gives",
+   "command": "",
+   "tests": [
+    "tools/gates/gate-pages.test.js"
+   ],
+   "parts": [
+    "tools/gates/drawing-device.mjs"
    ]
   },
   {
@@ -1172,6 +1215,17 @@
    "tests": []
   },
   {
+   "path": "tools/lib/view-lengths.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "In a node run (node --import), which functions of ours ask a view of a whole memory for its `length`, which V8 13.6 can take for a negative number from 2 GiB on? BOTTLIFY_VIEW_LENGTHS names the file they go to; its test holds core and cork to none.",
+   "command": "",
+   "tests": [
+    "tools/lib/view-lengths.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/copy-guard.mjs",
    "category": "lib",
    "kind": "library",
@@ -1179,6 +1233,17 @@
    "question": "In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs",
    "command": "",
    "tests": []
+  },
+  {
+   "path": "tools/checks/check-view-lengths.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does core or cork ask a view over a wasm memory for its `length`, which V8 13.6 can take for a negative number once the memory has grown past 2 GiB, where `byteLength` is right?",
+   "command": "node tools/checks/check-view-lengths.mjs",
+   "tests": [
+    "tools/checks/check-view-lengths.test.js"
+   ]
   },
   {
    "path": "tools/checks/copy-inventory.mjs",
@@ -1248,6 +1313,42 @@
    "command": "npm run check:boundaries",
    "tests": [
     "tools/checks/check-out-before-park.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/check-tools-types.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does a tool import what is not there, call with an argument missing, or gain a type error (every file of tools/ read by TypeScript)?",
+   "command": "node tools/checks/check-tools-types.mjs [--write] [--list]",
+   "tests": [
+    "tools/checks/check-tools-types.test.js"
+   ],
+   "parts": [
+    "tools/checks/tools-types-baseline.json"
+   ]
+  },
+  {
+   "path": "tools/checks/after-merge.mjs",
+   "category": "checks",
+   "kind": "generator",
+   "browser": false,
+   "question": "After a merge, conflicts included: the generated files made anew, the baselines merged and only lowered, and what changed",
+   "command": "node tools/checks/after-merge.mjs",
+   "tests": [
+    "tools/checks/after-merge.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/run-checks.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Every rule of the code at once, each check run whatever the others say, and the list of them",
+   "command": "npm run check:boundaries -- [--only RE] [--jobs N]",
+   "tests": [
+    "tools/checks/run-checks.test.js"
    ]
   },
   {
@@ -1321,6 +1422,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-text-pairs.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "no A function and its W twin are written apart past the baseline",
+   "command": "node tools/checks/check-text-pairs.mjs [--write] [--list [library]]",
+   "tests": [
+    "tools/checks/check-text-pairs.test.js"
+   ],
+   "parts": [
+    "tools/checks/text-pairs-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-control-structs.mjs",
    "category": "checks",
    "kind": "check",
@@ -1332,6 +1447,17 @@
    ],
    "parts": [
     "tools/checks/control-structs-baseline.json"
+   ]
+  },
+  {
+   "path": "tools/checks/check-source-characters.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does a module's source file hold a character above U+00FF, which makes V8 keep the whole file at two bytes a character in each thread?",
+   "command": "node tools/checks/check-source-characters.mjs",
+   "tests": [
+    "tools/checks/check-source-characters.test.js"
    ]
   },
   {
@@ -1941,7 +2067,9 @@
    "browser": false,
    "question": "A Chrome DevTools Protocol client",
    "command": "",
-   "tests": []
+   "tests": [
+    "tools/lib/cdp.test.js"
+   ]
   },
   {
    "path": "tools/lib/browser.mjs",
@@ -1954,6 +2082,7 @@
     "tools/lib/browser.test.js"
    ],
    "parts": [
+    "tools/lib/blank.html",
     "tools/lib/job-limit.ps1"
    ]
   },
@@ -1984,7 +2113,9 @@
    "browser": false,
    "question": "Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs",
    "command": "",
-   "tests": []
+   "tests": [
+    "tools/lib/profile.test.js"
+   ]
   },
   {
    "path": "tools/lib/copy-probe.mjs",
@@ -2130,6 +2261,35 @@
    "browser": false,
    "question": "Build PE programs for the packages' tests",
    "command": "",
+   "tests": [
+    "tools/fixtures/make-pe.test.js"
+   ]
+  },
+  {
+   "path": "tools/fixtures/width-code.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Write the instructions of a program of either width: a value into a register, a call, an instruction on memory (under `call-program.mjs` and `width-program.mjs`)",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/width-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Build a seeded program of either width whose every answer folds, in order, into its exit code, and run it counting the calls that crossed (`call-program.mjs` is for what the system hands a program's own routines)",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/gdi-frames-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program that draws as a 2D game does, a whole picture put on its window by SetDIBitsToDevice for ever, for the garbage gate",
+   "command": "",
    "tests": []
   },
   {
@@ -2232,6 +2392,15 @@
    "browser": false,
    "question": "A program that measures a text over and over: bytes through al and cl, a table look-up and a pointer in a short loop of several blocks, as a game's own code has them",
    "command": "node tools/fixtures/scan-program.mjs OUT.exe [ROUNDS] [LENGTH]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/spin-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program one of whose threads waits in its own loop with no call and stores at every turn, for a recorded run that cannot end a turn at a call",
+   "command": "node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds | fills | moved]",
    "tests": []
   },
   {

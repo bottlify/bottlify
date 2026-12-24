@@ -28,6 +28,7 @@ import { decodePng, encodePng } from './png.fixture.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
+import { pixelMemory } from '../../../system/pixels.fixture.js';
 
 /**
  * These tests assemble the window manager over the real drawing engine: a
@@ -296,17 +297,8 @@ function setup({ reply = ()=>0, engine = false, desktopPicture = null } = {}){
     /** The window manager, once it has said: what the screen is composed of. @type {any} */
     let windowService = null;
     // The screen as the engine composes it, its surfaces in memory of their own.
-    /** @type {Map<number, Uint8Array>} */
-    const pixels = new Map();
-    let pixelsNext = 0x10000000;
     const screen = createScreen({
-        allocate: bytes=>{
-            const at = pixelsNext;
-            pixelsNext += (bytes + 15) & ~15;
-            pixels.set(at, new Uint8Array(bytes));
-            return at;
-        },
-        bytesAt: (at, length)=>(pixels.get(at) ?? new Uint8Array(0)).subarray(0, length),
+        ...pixelMemory(),
         size: ()=>SCREEN,
         surfaceOf: hwnd=>windowService?.surfaceOf(hwnd) ?? null,
         windows: ()=>windowService?.surfaces() ?? [],
@@ -2790,6 +2782,33 @@ test('a rich edit shows a scroll bar only while it has something to scroll', asy
     assert.equal(bars(await make(ES_DISABLENOSCROLL, 'Welcome.')), WS_VSCROLL | WS_HSCROLL,
         'kept, disabled, when the style asks');
 });
+
+test('a rich edit answers its selection and a range of its text into the program\'s memory',
+    async()=>{
+        const WM_USER = 0x0400;
+        const EM_EXGETSEL = WM_USER + 52;
+        const EM_EXSETSEL = WM_USER + 55;
+        const EM_GETTEXTRANGE = WM_USER + 75;
+        const RANGE = TEXT + 0x80;
+        const context = setup();
+        const dialog = await openDialog(context);
+        context.memory.putString(TEXT, 'RichEdit20A');
+        context.memory.putString(TEXT + 0x40, 'I accept');
+        const hwnd = context.fns.CreateWindowExA.handler([0, TEXT, TEXT + 0x40,
+            WS_CHILD | WS_VISIBLE | ES_MULTILINE, 8, 8, 200, 60, dialog, 0, HINSTANCE, 0]);
+        await context.pump(dialog);
+        const send = (/** @type {number} */ message, /** @type {number[]} */ fields)=>{
+            context.memory.writeMemory(RANGE, new Uint8Array(Uint32Array.from(fields).buffer));
+            return context.fns.SendMessageA.handler([hwnd, message, 0, RANGE]);
+        };
+        const words = ()=>[...new Uint32Array(context.memory.readMemory(RANGE, 8).slice().buffer)];
+        await send(EM_EXSETSEL, [2, 8]);
+        await send(EM_EXGETSEL, [0, 0]);
+        assert.deepEqual(words(), [2, 8]);
+        assert.equal(await send(EM_GETTEXTRANGE, [2, 8, RANGE + 0x20]), 6);
+        assert.equal(new TextDecoder().decode(context.memory.readMemory(RANGE + 0x20, 7)),
+            'accept\0');
+    });
 
 test('LB_SELECTSTRING selects by prefix in a sorted list, CB_SELECTSTRING shows it in the field',
     async()=>{

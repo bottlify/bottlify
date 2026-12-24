@@ -6,9 +6,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { convertFrame, layoutOf, rgbType, writeConverted } from './colorspace.js';
-import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO } from './filter.js';
-import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
+import { convertFrame, createColorSpaceConverter, layoutOf, rgbType,
+    writeConverted } from './colorspace.js';
+import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO, createFilterBase } from './filter.js';
+import { createPassThru } from './passthru.js';
+import { createComObject } from '../ole32/objects.js';
+import { mediaTypes } from '../common/media-type.js';
+import { guestOver, splitGuestOver, testAtWidths } from '../common/guest.fixture.js';
 
 const RGB8 = '{E436EB7A-524F-11CE-9F53-0020AF0BA770}';
 const RGB565 = '{E436EB7B-524F-11CE-9F53-0020AF0BA770}';
@@ -159,3 +163,122 @@ test('streamed colour transforms match contiguous input for short samples in eve
             }
         }
     });
+
+/** IMediaSample's slots the converter and its sink's allocator are called by. */
+const SLOT = { Release: 2, GetPointer: 3, GetSize: 4, GetTime: 5, IsSyncPoint: 7, Receive: 6,
+    GetBuffer: 7, GetActualDataLength: 11, SetActualDataLength: 12, GetMediaType: 13,
+    IsDiscontinuity: 15, GetMediaTime: 17 };
+
+testAtWidths('a sample given with another type is written in its size, order, place', async width=>{
+    // Wine's quartz colorconv.c (test_sink_dynamic_format_change): the sink's allocator hands
+    // out samples carrying a type of another size, the picture at the top left of each.
+    const guest = guestOver(new Uint8Array(1 << 16), width);
+    let next = 0x8000;
+    const allocate = (/** @type {number} */ bytes)=>{
+        next += bytes + 15 & ~15;
+        return next - (bytes + 15 & ~15);
+    };
+    const [input, output, allocator, peer] = [0x100, 0x200, 0x300, 0x400];
+    for (const object of [input, output, allocator, peer])
+    {
+        guest.setPtr(object, object + 0x10);
+        for (let slot = 0; slot < 20 && width * slot < 0xf0; slot++)
+        {
+            guest.setPtr(object + 0x10 + slot * width, 0x10000 + object * 0x100 + slot);
+        }
+    }
+    const data = { [input]: 0x1000, [output]: 0x2000 };
+    /** @type {{ size: number, type: any, asked: number, actual: number, received: number }} */
+    const sink = { size: 0, type: null, asked: 0, actual: -1, received: 0 };
+    const host = /** @type {any} */ ({ guest, allocate, free: ()=>{}, currentThread: ()=>null,
+        publish: ()=>1, createInstance: ()=>0,
+        callGuest: async(/** @type {number} */ entry, /** @type {number[]} */ args)=>{
+            const object = (entry - 0x10000) >>> 8;
+            const slot = entry & 0xff;
+            if (object === allocator)
+            {
+                assert.equal(slot, SLOT.GetBuffer);
+                guest.setPtr(args[1], output);
+                return 0;
+            }
+            if (object === peer)
+            {
+                assert.equal(slot, SLOT.Receive);
+                sink.received++;
+                return 0;
+            }
+            switch (slot)
+            {
+                case SLOT.GetPointer:
+                    guest.setPtr(args[1], data[object]);
+                    return 0;
+                case SLOT.GetSize:
+                    return sink.size;
+                case SLOT.GetActualDataLength:
+                    return 2 * 8;
+                case SLOT.SetActualDataLength:
+                    sink.actual = args[1];
+                    return 0;
+                case SLOT.GetMediaType:
+                    assert.equal(object, output);
+                    sink.asked++;
+                    guest.setPtr(args[1], 0);
+                    if (!sink.type)
+                    {
+                        return 1;
+                    }
+                    guest.setPtr(args[1], allocate(0x60));
+                    mediaTypes(guest, /** @type {any} */ ({ allocate }))
+                        .write(guest.ptr(args[1]), sink.type);
+                    return 0;
+                default:
+                    return slot === SLOT.GetTime || slot === SLOT.GetMediaTime ? -1 : 0;
+            }
+        } });
+    const base = createFilterBase(host);
+    const [[clsid, define]] = createColorSpaceConverter(base, host, createPassThru(base, host));
+    const [from, to] = createComObject(clsid, /** @type {() => any} */ (define)()).state.pins;
+    const pixel = (/** @type {number} */ at)=>guest.u32(data[output] + at * 4) & 0xffffff;
+    // Two rows of two RGB24 pixels, each its row and column; bottom-up, then top-down.
+    for (const height of [2, -2])
+    {
+        for (let row = 0; row < 2; row++)
+        {
+            const line = data[input] + (height > 0 ? 1 - row : row) * 8;
+            for (let column = 0; column < 2; column++)
+            {
+                guest.set8(line + column * 3, 0x10 * (row + 1) + column);
+            }
+        }
+        assert.equal(await from.spec.connected(from, video(RGB24, 2, height, 24)), 0);
+        assert.equal(await to.spec.connected(to, video(ARGB32, 2, height, 32)), 0);
+        Object.assign(to, { peer, memInput: peer, allocator });
+        for (const [w, h] of [[3, 4], [3, -4], [1, 1], [1, -1], [2, 2], [2, -2]])
+        {
+            const cells = w * Math.abs(h);
+            Object.assign(sink, { size: cells * 4, type: video(ARGB32, w, h, 32), asked: 0,
+                received: 0 });
+            guest.fill(data[output], 0xcc, 0x100);
+            const what = `${height} into ${w}x${h}`;
+            assert.equal(await from.spec.receive(from, input), 0, what);
+            assert.deepEqual([sink.asked, sink.received, sink.actual], [1, 1, cells * 4], what);
+            for (let row = 0; row < Math.abs(h); row++)
+            {
+                for (let column = 0; column < w; column++)
+                {
+                    const at = (h > 0 ? h - 1 - row : row) * w + column;
+                    assert.equal(pixel(at), row < 2 && column < 2 ? 0x10 * (row + 1) + column : 0,
+                        `${what}: ${row}, ${column}`);
+                }
+            }
+            assert.equal(guest.u32(data[output] + cells * 4), 0xcccccccc, 'and no further');
+            // The next sample says nothing of its type: it is still the last one told.
+            Object.assign(sink, { type: null });
+            assert.equal(await from.spec.receive(from, input), 0, what);
+            assert.equal(sink.actual, cells * 4);
+        }
+        Object.assign(sink, { type: video(RGB8, 2, 2, 8), received: 0 });
+        assert.equal(await from.spec.receive(from, input) >>> 0, 0x8004022a, 'a type not made');
+        assert.equal(sink.received, 0);
+    }
+});

@@ -32,11 +32,13 @@ export { Fault, Unsupported, createState };
  * decoded from. A hit is checked byte for byte against memory, so code
  * rewritten in place (by the guest or the host) is decoded again without any
  * invalidation; the check is a few byte reads where a decode builds every
- * instruction's record.
- * @type {WeakMap<object, Map<number, Run>>} */
+ * instruction's record. Those met since runs were last forgotten (`forgetRuns`), and
+ * those met only before: a program's start is interpreted once, and its runs were
+ * most of what was held.
+ * @type {WeakMap<object, { met: Map<number, Run>, before: Map<number, Run> }>} */
 const runsBy = new WeakMap();
-// ponytail: cleared whole when full; an LRU if a title's cold set churns it.
-const RUNS_CAP = 1 << 15;
+/** The most runs met between two forgettings. */
+const RUNS_CAP = 1 << 14;
 /** The most instructions one run holds. */
 const RUN_LENGTH = 64;
 const NO_BYTES = new Uint8Array(0);
@@ -75,6 +77,20 @@ function sameBytes(memory, address, bytes){
         }
     }
     return true;
+}
+
+/**
+ * Lets go of the runs a state has not met since the last time it was asked.
+ *
+ * @param {object} state
+ */
+export function forgetRuns(state){
+    const runs = runsBy.get(state);
+    if (runs !== undefined)
+    {
+        runs.before = runs.met;
+        runs.met = new Map();
+    }
 }
 
 /** @param {import('./decode/decoder.js').Instruction} instruction */
@@ -142,14 +158,22 @@ function extendRun(state, run){
 
 /**
  * @param {import('./ir.js').EvalState} state
- * @param {Map<number, Run>} cache
+ * @param {{ met: Map<number, Run>, before: Map<number, Run> }} cache  the state's
  * @returns {Run}
  */
 function runAt(state, cache){
     const { memory, eip } = state;
     // A fetch fault is raised at the instruction being fetched.
     state.faultEip = eip;
-    const hit = cache.get(eip);
+    let hit = cache.met.get(eip);
+    if (hit === undefined)
+    {
+        hit = cache.before.get(eip);
+        if (hit !== undefined)
+        {
+            cache.met.set(eip, hit);
+        }
+    }
     if (hit !== undefined)
     {
         try
@@ -179,11 +203,11 @@ function runAt(state, cache){
     extendRun(state, run);
     if (run.refused === null)
     {
-        if (cache.size >= RUNS_CAP)
+        if (cache.met.size >= RUNS_CAP)
         {
-            cache.clear();
+            forgetRuns(state);
         }
-        cache.set(eip, run);
+        cache.met.set(eip, run);
     }
     return run;
 }
@@ -232,7 +256,7 @@ export function interpret(state, maxInstructions = 1, options = {}){
     let cache = runsBy.get(state);
     if (cache === undefined)
     {
-        cache = new Map();
+        cache = { met: new Map(), before: new Map() };
         runsBy.set(state, cache);
     }
     try
@@ -925,7 +949,8 @@ export class BlockMemory {
      * destination's page is neither inaccessible nor holding translated code,
      * the source's can be read, and a copy's destination does not lie just
      * ahead of its source the way the copy goes, where the processor reads
-     * what it has just written and a memmove does not.
+     * what it has just written and a memmove does not: in memory, as one frame
+     * may lie at two addresses.
      *
      * @param {boolean} copy @param {number} to @param {number} from
      * @param {number} size @param {number} count @param {number} value
@@ -949,14 +974,18 @@ export class BlockMemory {
         const low = down ? to + size - bytes : to;
         if (copy)
         {
-            if ((pageFlags[from >>> 12] & PageFlag.INACCESSIBLE) !== 0
-                || (((down ? from - to : to - from) - 1) >>> 0) < bytes - 1)
+            if ((pageFlags[from >>> 12] & PageFlag.INACCESSIBLE) !== 0)
             {
                 return 0;
             }
             const lowest = down ? from + size - bytes : from;
             const lowAt = this.placeBoth(low, lowest, true);
             const source = this.place(lowest);
+            const lead = down ? source - lowAt : lowAt - source;
+            if (lead > 0 && lead < bytes)
+            {
+                return 0;
+            }
             // The views read after the places, which may have made them again (`fit`).
             this.ramBytes.copyWithin(lowAt, source, source + bytes);
         }
@@ -1318,7 +1347,7 @@ BlockState.prototype.storeVector = storeVector;
  *
  * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../core/src/layers/cpu/engine.js').StateLayout,
- *     writeTrace?: import('./runtime/write-trace.js').WriteTrace,
+ *     writeTrace?: import('./runtime/write-trace.js').StoreObserver,
  *     onCodeWrite?: (address: number, size: number) => void,
  *     rdtsc?: () => number, ports?: import('./ir.js').EvalState['ports'],
  *     atomic?: boolean, readThrough?: [number, number][] }} what

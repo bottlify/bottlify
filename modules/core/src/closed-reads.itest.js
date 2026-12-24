@@ -10,7 +10,8 @@
  * translated, the first of the run to reach memory given back or never committed, finds
  * what lies there. Everything else faults alike: the null range, past the run, a page the
  * program closed itself, and any such read by code still interpreted, after which every
- * read is tested. A read off esp is compared with nothing, as a push or a store through it is not.
+ * read is tested. A read off esp is compared with nothing, as a push or a store through it is
+ * not: esp is held to the run where it is moved there.
  */
 
 import { test } from 'node:test';
@@ -85,8 +86,21 @@ const CASES = {
 
 /** The function read through: mov eax, [ebx]; ret. */
 const THROUGH_EBX = [0x8b, 0x03, 0xc3];
-/** The same off esp, ebx below where it is: sub esp, ebx; mov eax, [esp]; add esp, ebx; ret. */
-const OFF_ESP = [0x29, 0xdc, 0x8b, 0x04, 0x24, 0x01, 0xdc, 0xc3];
+/** An access off esp moved down by ebx and back: sub esp, ebx; ...; add esp, ebx; ret.
+ * @param {number[]} access */
+const offEsp = (...access)=>[0x29, 0xdc, ...access, 0x01, 0xdc, 0xc3];
+/** Each form off esp, the stores below it, where a call leaves nothing, and of a zero. */
+const OFF_ESP = {
+    'a read': offEsp(0x8b, 0x04, 0x24),                         // mov eax, [esp]
+    // xor eax, eax; mov [esp-0x20], eax
+    'a store': offEsp(0x31, 0xc0, 0x89, 0x44, 0x24, 0xe0),
+    // xor eax, eax; push eax; lea esp, [esp+4]
+    'a push': offEsp(0x31, 0xc0, 0x50, 0x8d, 0x64, 0x24, 0x04),
+    // xor eax, eax; xorps xmm0, xmm0; movups [esp-0x20], xmm0
+    'an SSE store': offEsp(0x31, 0xc0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x44, 0x24, 0xe0),
+    // xor eax, eax; fldz; fstp qword [esp-0x20]
+    'an x87 store': offEsp(0x31, 0xc0, 0xd9, 0xee, 0xdd, 0x5c, 0x24, 0xe0),
+};
 
 /**
  * A program that reads a dword of its own `reads` times through one function, then the
@@ -107,7 +121,7 @@ const programOf = (made, reads, reader)=>buildExe({
         main.push(...push(code(HANDLER)), 0x64, 0xff, 0x35, ...u32(0),  // push fs:[0]
             0x64, 0x89, 0x25, ...u32(0),                        // mov fs:[0], esp
             // mov ebx, good, or 0 below esp; mov esi, reads
-            0xbb, ...u32(reader === OFF_ESP ? 0 : at('good')), 0xbe, ...u32(reads));
+            0xbb, ...u32(reader === THROUGH_EBX ? at('good') : 0), 0xbe, ...u32(reads));
         const loop = main.length;
         read();
         main.push(0x4e, 0x0f, 0x85, ...u32(loop - main.length - 7));    // dec esi; jnz loop
@@ -161,22 +175,26 @@ for (const [name, { made, ends, flat = ends }] of Object.entries(CASES))
  * Off esp, by how far below it: a stack's page is had wherever its reserve is, given yet or
  * not, and where esp itself lies in no stack the process stops, whatever reads there.
  *
- * @type {Record<string, { made: number[], ends: string, flat?: string }>}
+ * @type {Record<string, { made: number[], ends: string }>}
  */
 const STACK_CASES = {
     'a page of the stack not given yet': { made: [0xbf, ...u32(0x40000)], ends: 'zero' },
     // mov edi, esp; sub edi, 0x40
-    'the null range': { made: [0x89, 0xe7, 0x83, 0xef, 0x40], ends: 'stops', flat: 'zero' },
+    'the null range': { made: [0x89, 0xe7, 0x83, 0xef, 0x40], ends: 'stops' },
     'past the run': { made: [0xbf, ...u32(0x90000000)], ends: 'stops' },
 };
 
-for (const [name, { made, ends, flat = ends }] of Object.entries(STACK_CASES))
+for (const [form, reader] of Object.entries(OFF_ESP))
 {
-    test(`a read off esp of ${name}, by the table, flat, and flat while interpreted`,
-        { timeout: 4 * CASE_MS }, async()=>{
-            const end = (/** @type {number} */ reads, /** @type {boolean} */ flatSpace)=>
-                endOf(()=>made, reads, flatSpace, OFF_ESP).catch(()=>'stops');
-            assert.deepEqual({ table: await end(HOT, false), flat: await end(HOT, true),
-                interpreted: await end(COLD, true) }, { table: ends, flat, interpreted: ends });
-        });
+    for (const [name, { made, ends }] of Object.entries(STACK_CASES))
+    {
+        test(`${form} off esp of ${name}, by the table, flat, and flat while interpreted`,
+            { timeout: 4 * CASE_MS }, async()=>{
+                const end = (/** @type {number} */ reads, /** @type {boolean} */ flatSpace)=>
+                    endOf(()=>made, reads, flatSpace, reader).catch(()=>'stops');
+                assert.deepEqual({ table: await end(HOT, false), flat: await end(HOT, true),
+                    interpreted: await end(COLD, true) },
+                { table: ends, flat: ends, interpreted: ends });
+            });
+    }
 }

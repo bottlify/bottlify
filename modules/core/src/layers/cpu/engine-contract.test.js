@@ -15,8 +15,12 @@ test('the cork core depends on implements the contract this core needs', ()=>{
 });
 
 test('an engine of another contract, or of none, is refused with a reason', ()=>{
-    assert.match(engineContractProblem({ contract: ENGINE_CONTRACT + 1 }, '/x.js') ?? '',
-        /implements contract 2, this core needs 1/);
+    // The one before this core's, and the one after.
+    for (const contract of [ENGINE_CONTRACT - 1, ENGINE_CONTRACT + 1])
+    {
+        assert.match(engineContractProblem({ contract }, '/x.js') ?? '', new RegExp(
+            `implements contract ${contract}, this core needs ${ENGINE_CONTRACT}`));
+    }
     assert.match(engineContractProblem({}, '/x.js') ?? '', /implements contract none/);
     assert.match(engineContractProblem({ contract: ENGINE_CONTRACT }, '/x.js') ?? '',
         /has no recordFrames/);

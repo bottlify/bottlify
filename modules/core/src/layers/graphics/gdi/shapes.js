@@ -21,16 +21,32 @@
  * rectangle the program named.
  *
  * Lines are Bresenham: integer arithmetic, one pixel per step along the major
- * axis, and no floating point anywhere on the path.
+ * axis, and no floating point anywhere on the path. A step half way between two
+ * pixels takes the one with the smaller coordinate, whichever way the line goes.
  */
 
-import { applyRop2, rop2Table, R2_COPYPEN } from './rop.js';
-import { TRANSPARENT_PIXEL } from './brush.js';
+import { R2_COPYPEN, rop2Table } from './rop.js';
+import { drawPixel } from './words.js';
+import { TRANSPARENT_PIXEL, solidPattern } from './brush.js';
+import { ellipseAt, strokeFigures } from '../../win32/gdi32/wide.js';
 import { colorToPixel, intersectRect, isEmptyRect, surfaceBounds } from './surface.js';
 
-/** Pen styles. Only the two that change whether a pixel is painted matter here. */
+/** Pen styles: the one that paints whole, and the one that paints nothing. */
 export const PS_SOLID = 0;
 export const PS_NULL = 5;
+/** The one that keeps a wide outline inside the figure's box. */
+const PS_INSIDEFRAME = 6;
+
+/**
+ * The runs of a one-pixel pen, painted and not by turns, by its style: PS_DASH, PS_DOT,
+ * PS_DASHDOT and PS_DASHDOTDOT. PS_DASH is what Windows' own pictures have (Wine's dib.c,
+ * "clipped dashed hlines"); the other three no test of Wine's draws.
+ *
+ * @type {Readonly<Record<number, readonly number[]>>}
+ */
+export const PEN_DASHES = Object.freeze({
+    1: [18, 6], 2: [3, 3], 3: [9, 6, 3, 6], 4: [9, 3, 3, 3, 3, 3],
+});
 
 /** Polygon fill modes. */
 export const ALTERNATE = 1;
@@ -62,12 +78,13 @@ export const WINDING = 2;
 export function createPainter(surface, clip, rop2){
     const bounds = intersectRect(clip ?? surfaceBounds(surface), surfaceBounds(surface));
     const mode = rop2 ?? R2_COPYPEN;
+    const copies = mode === R2_COPYPEN;
     const table = rop2Table(mode);
     return {
         surface,
         clip: bounds,
         /** Whether a pixel plotted replaces what is there, whatever it was. */
-        copies: mode === R2_COPYPEN,
+        copies,
         plot(x, y, pixel){
             if (pixel === TRANSPARENT_PIXEL)
             {
@@ -77,7 +94,12 @@ export function createPainter(surface, clip, rop2){
             {
                 return;
             }
-            surface.write(x, y, applyRop2(table, pixel, surface.read(x, y)));
+            if (copies)
+            {
+                surface.write(x, y, pixel);
+                return;
+            }
+            drawPixel(surface, surface.toWord, table, x, y, pixel, 0);
         },
         narrow(rect){
             return createPainter(surface, intersectRect(bounds, rect), mode);
@@ -90,33 +112,29 @@ export function createPainter(surface, clip, rop2){
  * @property {number} style
  * @property {number} width
  * @property {number} color
+ * @property {readonly number[]} [dashes]  The runs of a dashed pen, painted first.
+ * @property {number | null} [gap]  The colour between them, none where it is left alone.
+ * @property {import('../../win32/gdi32/wide.js').Nib | null} [nib]
+ *           How it draws a stroke that is a filled figure; none for single pixels.
+ * @property {import("./contract.js").PatternSource} [ink]  What fills one, if not its colour.
  */
 
 /**
- * Stamps one point of a line. A pen wider than a pixel is drawn as a square
- * centred on the path -- an approximation of a geometric pen's round join, and
- * the placeholder stays until there is a reason to model joins properly.
+ * The pixel of a pen `count` pixels into its stroke.
  *
- * @param {Painter} painter
- * @param {number} x
- * @param {number} y
- * @param {number} width
- * @param {number} pixel
+ * @param {Pen} pen @returns {(count: number) => number}
  */
-function stamp(painter, x, y, width, pixel){
-    if (width <= 1)
+function pixelsOf(pen){
+    const pixel = colorToPixel(pen.color);
+    const { dashes } = pen;
+    if (!dashes)
     {
-        painter.plot(x, y, pixel);
-        return;
+        return ()=>pixel;
     }
-    const before = (width - 1) >> 1;
-    for (let dy = -before; dy < width - before; dy++)
-    {
-        for (let dx = -before; dx < width - before; dx++)
-        {
-            painter.plot(x + dx, y + dy, pixel);
-        }
-    }
+    const gap = pen.gap === null || pen.gap === undefined ? TRANSPARENT_PIXEL
+        : colorToPixel(pen.gap);
+    const row = dashes.flatMap((run, index)=>new Array(run).fill(index % 2 === 0 ? pixel : gap));
+    return count=>row[count % row.length];
 }
 
 /**
@@ -128,47 +146,68 @@ function penPaints(pen){
 }
 
 /**
- * Bresenham from one point to another, excluding the endpoint.
+ * Bresenham from one point to another, a pixel wide, excluding the endpoint. Answers how far
+ * into its dashes the pen is then: a pixel the clip hides counts too.
  *
- * @param {Painter} painter
- * @param {number} x0
- * @param {number} y0
- * @param {number} x1
- * @param {number} y1
- * @param {Pen} pen
+ * @param {Painter} painter @param {number} x0 @param {number} y0
+ * @param {number} x1 @param {number} y1 @param {Pen} pen
+ * @param {number} [begun]  How far into its dashes the pen starts.
+ * @returns {number}
  */
-export function line(painter, x0, y0, x1, y1, pen){
+export function line(painter, x0, y0, x1, y1, pen, begun = 0){
+    if (!penPaints(pen))
+    {
+        return begun;
+    }
+    const pixelAt = pixelsOf(pen);
+    const stepX = x0 < x1 ? 1 : -1;
+    const stepY = y0 < y1 ? 1 : -1;
+    const spanX = Math.abs(x1 - x0);
+    const spanY = Math.abs(y1 - y0);
+    const flat = spanX >= spanY;
+    const major = flat ? spanX : spanY;
+    const minor = flat ? spanY : spanX;
+    // Twice the distance from the row or column, over the major span: past half a pixel the
+    // line steps, and at exactly half only where the step is to the smaller coordinate.
+    let error = -major - ((flat ? stepY : stepX) < 0 ? 0 : 1);
+    let x = x0;
+    let y = y0;
+    for (let count = 0; count < major; count++)
+    {
+        painter.plot(x, y, pixelAt(begun + count));
+        error += 2 * minor;
+        const step = error >= 0;
+        if (step)
+        {
+            error -= 2 * major;
+        }
+        x += flat || step ? stepX : 0;
+        y += !flat || step ? stepY : 0;
+    }
+    return begun + major;
+}
+
+/**
+ * The lines from each point to the next, as one stroke; a closed one goes back to the first.
+ *
+ * @param {Painter} painter @param {Point[]} points @param {Pen} pen @param {boolean} [closed]
+ */
+export function polyline(painter, points, pen, closed = false){
     if (!penPaints(pen))
     {
         return;
     }
-    const pixel = colorToPixel(pen.color);
-    const width = Math.max(1, pen.width | 0);
-    const stepX = x0 < x1 ? 1 : -1;
-    const stepY = y0 < y1 ? 1 : -1;
-    const spanX = Math.abs(x1 - x0);
-    const spanY = -Math.abs(y1 - y0);
-    let error = spanX + spanY;
-    let x = x0;
-    let y = y0;
-    for (;;)
+    if (pen.nib)
     {
-        if (x === x1 && y === y1)
-        {
-            return;
-        }
-        stamp(painter, x, y, width, pixel);
-        const doubled = 2 * error;
-        if (doubled >= spanY)
-        {
-            error += spanY;
-            x += stepX;
-        }
-        if (doubled <= spanX)
-        {
-            error += spanX;
-            y += stepY;
-        }
+        fillRings(painter, strokeFigures(points, closed, pen.nib, painter.clip),
+            pen.ink ?? solidPattern(pen.color), true);
+        return;
+    }
+    let count = 0;
+    for (let index = 1; index < points.length + (closed ? 1 : 0); index++)
+    {
+        const [from, to] = [points[index - 1], points[index % points.length]];
+        count = line(painter, from.x, from.y, to.x, to.y, pen, count);
     }
 }
 
@@ -220,12 +259,12 @@ export function frameRect(painter, rect, pattern){
 
 /**
  * Rectangle: the brush fills the interior, the pen outlines the boundary, and
- * together they cover `[left, right - 1]` by `[top, bottom - 1]`.
+ * together they cover `[left, right - 1]` by `[top, bottom - 1]`. The outline is one stroke
+ * from the top right corner leftwards and round, so a rectangle of one pixel has none (Wine's
+ * dib.c "rectangles").
  *
- * @param {Painter} painter
- * @param {import("./contract.js").Rect} rect
- * @param {Pen} pen
- * @param {import("./contract.js").PatternSource} pattern
+ * @param {Painter} painter @param {import("./contract.js").Rect} rect
+ * @param {Pen} pen @param {import("./contract.js").PatternSource} pattern
  */
 export function rectangle(painter, rect, pen, pattern){
     if (rect.right - 1 < rect.left || rect.bottom - 1 < rect.top)
@@ -247,8 +286,22 @@ export function rectangle(painter, rect, pen, pattern){
         right: rect.right - 1,
         bottom: rect.bottom - 1,
     }, pattern);
-    const pixel = colorToPixel(pen.color);
-    frameRect(painter, rect, ()=>pixel);
+    const { left, top, right, bottom } = strokedBox(rect, pen);
+    polyline(painter, [{ x: right, y: top }, { x: left, y: top }, { x: left, y: bottom },
+        { x: right, y: bottom }], pen, true);
+}
+
+/**
+ * The box a figure's outline goes along: its last pixels, or as far in as keeps the whole of a
+ * wide PS_INSIDEFRAME pen inside it.
+ *
+ * @param {import("./contract.js").Rect} rect @param {Pen} pen
+ */
+function strokedBox(rect, pen){
+    const width = pen.nib && pen.style === PS_INSIDEFRAME ? pen.nib.width : 1;
+    const [before, after] = [Math.floor(width / 2), Math.ceil(width / 2)];
+    return { left: rect.left + before, top: rect.top + before, right: rect.right - after,
+        bottom: rect.bottom - after };
 }
 
 /**
@@ -298,8 +351,14 @@ export function ellipse(painter, rect, pen, pattern){
     {
         return;
     }
+    if (pen.nib)
+    {
+        const box = strokedBox(rect, pen);
+        polyline(painter, ellipseAt({ x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2 },
+            Math.abs(box.right - box.left) / 2, Math.abs(box.bottom - box.top) / 2), pen, true);
+        return;
+    }
     const pixel = colorToPixel(pen.color);
-    const width = Math.max(1, pen.width | 0);
     for (let y = rect.top; y <= bottom; y++)
     {
         for (let x = rect.left; x <= right; x++)
@@ -309,7 +368,7 @@ export function ellipse(painter, rect, pen, pattern){
                     || !inside(x, y - 1) || !inside(x, y + 1));
             if (edge)
             {
-                stamp(painter, x, y, width, pixel);
+                painter.plot(x, y, pixel);
             }
         }
     }
@@ -372,15 +431,7 @@ export function polyPolygon(painter, rings, pen, pattern, fillMode,
     {
         return;
     }
-    for (const points of figures)
-    {
-        for (let index = 0; index < points.length; index++)
-        {
-            const from = points[index];
-            const to = points[(index + 1) % points.length];
-            line(painter, from.x, from.y, to.x, to.y, pen);
-        }
-    }
+    figures.forEach(points=>polyline(painter, points, pen, true));
 }
 
 /**
@@ -396,21 +447,26 @@ function fillRings(painter, rings, pattern, winding){
     {
         return;
     }
-    const top = Math.max(painter.clip.top, edges.reduce((least, edge)=>
-        Math.min(least, edge.from.y, edge.to.y), Infinity));
-    const bottom = Math.min(painter.clip.bottom, edges.reduce((most, edge)=>
-        Math.max(most, edge.from.y, edge.to.y), -Infinity) + 1);
+    // In the order of the rows they begin at, so that a row asks only those that reach it.
+    const waiting = edges.map(({ from, to })=>({ from, to, first: Math.min(from.y, to.y),
+        last: Math.max(from.y, to.y) })).sort((a, b)=>b.first - a.first);
+    /** @type {typeof waiting} */
+    let reaching = [];
+    const top = Math.max(painter.clip.top, Math.floor(waiting[waiting.length - 1].first));
+    const bottom = Math.min(painter.clip.bottom, Math.ceil(edges.reduce((most, edge)=>
+        Math.max(most, edge.from.y, edge.to.y), -Infinity)));
     for (let y = top; y < bottom; y++)
     {
         const sample = y + 0.5;
+        while (waiting.length > 0 && waiting[waiting.length - 1].first <= sample)
+        {
+            reaching.push(/** @type {typeof waiting[0]} */ (waiting.pop()));
+        }
+        reaching = reaching.filter(edge=>edge.last > sample);
         /** @type {{ x: number, direction: number }[]} */
         const crossings = [];
-        for (const { from, to } of edges)
+        for (const { from, to } of reaching)
         {
-            if ((from.y <= sample) === (to.y <= sample))
-            {
-                continue;
-            }
             const ratio = (sample - from.y) / (to.y - from.y);
             crossings.push({
                 x: from.x + (ratio * (to.x - from.x)),
@@ -430,10 +486,7 @@ function fillRings(painter, rings, pattern, winding){
             const left = Math.max(painter.clip.left, Math.ceil(crossings[index].x - 0.5));
             const right = Math.min(painter.clip.right,
                 Math.ceil(crossings[index + 1].x - 0.5));
-            for (let x = left; x < right; x++)
-            {
-                painter.plot(x, y, pattern(x, y));
-            }
+            fillRect(painter, { left, top: y, right, bottom: y + 1 }, pattern);
         }
     }
 }

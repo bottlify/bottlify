@@ -17,7 +17,7 @@ import { ModuleBuilder, RANGE_IMPORT } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
 import { widthOf } from '../emit/width.js';
 import {
-    TIER_SLOT, emitRegion, enterRegion, finishModule, prepareModule, mathImports,
+    emitRegion, enterRegion, finishModule, MARK_SHIFT, mathImports, prepareModule, TIER_SLOT,
 } from '../emit/region.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { PAGE, Tables, apicWord, basesOf, closeFramesPastRam, executorBytes, executorLayout,
@@ -154,7 +154,7 @@ export function createTestMachine(given = {}){
         layout,
         memory,
         pages,
-        /** @param {number} address @param {number[] | Uint8Array} data */
+        /** @param {number} address @param {ArrayLike<number>} data */
         write(address, data){
             writePlaced(bytes(), layout.ramBase, place, address, data);
         },
@@ -259,7 +259,8 @@ export function createTestMachine(given = {}){
                 env: {
                     memory, ...mathImports(), ...helperImports(), ...(table ? { table } : {}),
                     trap: trap ?? (()=>0),
-                    rdtsc: rdtsc ?? (()=>0), ...bases,
+                    rdtsc: ()=>new DataView(memory.buffer).setFloat64(layout.tsc,
+                        rdtsc?.() ?? 0, true), ...bases,
                 },
             });
             const run = /** @type {import('../runtime/entries.js').Entry['fn']} */ (
@@ -307,7 +308,8 @@ export function createTestMachine(given = {}){
                     {
                         throw new Error(`no block starts at 0x${eip.toString(16)}`);
                     }
-                    const code = enterRegion(run, label, budget, view(), layout, rangeParam) >>> 0;
+                    const code = enterRegion(run, label, budget, view(), layout, rangeParam)
+                        & (1 << MARK_SHIFT) - 1;
                     return { kind: code & 0xff, vector: code >>> 8 };
                 },
             };

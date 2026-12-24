@@ -6,7 +6,8 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { account, accountedLines, compact, diffLines, memoryLines, protections, summariseMemory,
+import { account, accountedLines, compact, diffLines, footprintOf,
+    memoryLines, protections, summariseMemory,
     systemOf } from './memory-dump.mjs';
 
 const MB = 1 << 20;
@@ -66,6 +67,19 @@ test('a process\'s totals and allocators are joined, parents made, the rest outs
         + ' 1 region(s)'), lines.join('\n'));
     assert.ok(lines.includes('        6 MB in 2 smaller spans of app-specific tag 16, most of'
         + ' 256 KB'), lines.join('\n'));
+});
+
+test('the footprints of a light dump: the largest renderer, the GPU process and all of them', ()=>{
+    const named = (/** @type {number} */ pid, /** @type {string} */ name, /** @type {number} */ mb)=>[
+        { ph: 'M', pid, name: 'process_name', args: { name } },
+        { ph: 'v', pid, args: { dumps: { process_totals: {
+            private_footprint_bytes: (mb * MB).toString(16) } } } }];
+    const browser = named(1, 'Browser', 40);
+    assert.deepEqual(footprintOf([...browser, ...named(2, 'Renderer', 30),
+        ...named(3, 'Renderer', 900), ...named(4, 'GPU Process', 200)]),
+    { renderer: 900 * MB, gpu: 200 * MB, all: 1170 * MB });
+    assert.deepEqual(footprintOf(browser), { renderer: null, gpu: null, all: 40 * MB });
+    assert.throws(()=>footprintOf([]), /named no process/);
 });
 
 test('a process without the system\'s view says so; allocators past it are not "outside"', ()=>{
@@ -146,6 +160,11 @@ test('the footprint is split by owner: code by protection, a wasm memory by its 
         + '  /a/worker.js'), lines.join('\n'));
     assert.ok(lines.some(line=>line.endsWith('buffers not measured -> not measured  missing')));
     assert.ok(lines.some(line=>line.endsWith('buffers not measured -> 0 MB  empty')));
+    const note = lines.find(line=>line.includes('executable pages (JS code, wasm code)'));
+    assert.match(String(note), /every thread's together/);
+    assert.match(String(note), /`held by the process`/);
+    assert.ok(!accountedLines({ ...accounted, owners: accounted.owners.filter(o=>
+        !o.owner.startsWith('wasm code')) }).some(line=>line.includes('executable pages (JS')));
     // Once collected, each owner beside its figure in play; one gone entirely reads 0.
     const after = account({ footprint: 236 * MB, names, rows: rows.filter(r=>r[2] !== 5 * MB
         || r[4] !== '---') }, allocators, [], null);

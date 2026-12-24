@@ -7,18 +7,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory, openSeqlock } from '@bottlify/cellar';
-import { LAST_TSC, TSC_SAMPLE, openTsc, placeTsc } from './tsc.js';
+import { openTsc, placeTsc } from './tsc.js';
 import { wordsAt } from '../../../system/placed-words.js';
 
-/**
- * @param {ReturnType<typeof openTsc>} counter @param {number} sample
- */
-function ordered(counter, sample){
-    const reading = Float64Array.of(42, 37, 0, sample);
-    counter.later(reading);
-    assert.deepEqual([reading[0], reading[1], reading[TSC_SAMPLE]], [42, 37, sample]);
-    return reading[LAST_TSC];
-}
+/** The count answered for `ticks`.
+ * @param {ReturnType<typeof openTsc>} counter @param {number} ticks */
+const later = (counter, ticks)=>{
+    const counts = Float64Array.of(ticks, 0);
+    counter.later(counts, 0, 1);
+    return counts[1];
+};
 
 test('the counter lies in the run\'s memory: the clock published whole, every count past the'
     + ' last any thread read', async()=>{
@@ -42,12 +40,12 @@ test('the counter lies in the run\'s memory: the clock published whole, every co
             clock.read(parts);
             assert.ok(parts.every(word=>word >= 0 && word < 2 ** 30), 'small atomic words');
         }
-        assert.equal(ordered(process, 100), 100);
-        assert.equal(ordered(executor, 50), 101, 'never below a count read on another thread');
-        assert.equal(ordered(process, 2 ** 30 - 1), 2 ** 30 - 1);
-        assert.equal(ordered(executor, 0), 2 ** 30);
-        assert.equal(ordered(executor, 2 ** 40), 2 ** 40);
-        assert.equal(ordered(process, 0), 2 ** 40 + 1);
+        assert.equal(later(process, 100), 100);
+        assert.equal(later(executor, 50), 101, 'never below a count read on another thread');
+        assert.equal(later(process, 2 ** 30 - 1), 2 ** 30 - 1);
+        assert.equal(later(executor, 0), 2 ** 30);
+        assert.equal(later(executor, 2 ** 40), 2 ** 40);
+        assert.equal(later(process, 0), 2 ** 40 + 1);
         run.give(place.line.at);
     }
     finally
@@ -66,7 +64,7 @@ test('an executor gone while it holds the counter\'s lock holds up no other: the
         // Stopped between its read and its write: the lock word holds its id.
         wordsAt(place.line)[0] = gone.id;
         run.identities.gone(gone.id);
-        assert.equal(ordered(openTsc(place, run.identity), 9), 9);
+        assert.equal(later(openTsc(place, run.identity), 9), 9);
         assert.equal(wordsAt(place.line)[0], 0, 'let go of');
     }
     finally

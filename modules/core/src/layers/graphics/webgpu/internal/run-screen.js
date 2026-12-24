@@ -139,7 +139,6 @@ export function createRunScreen(options){
     const shownBy = {};
     /** The format the canvas was configured in, so it is configured once. */
     let screenFormat = '';
-    let disposed = false;
     /** @type {any[]} every canvas copy, for the host's `presented()` */
     const history = [];
 
@@ -352,6 +351,7 @@ export function createRunScreen(options){
      * @type {Map<number, { texture: any, width: number, height: number, format: string }>}
      */
     const layers = new Map();
+    let disposed = false;
     /** @type {Record<string, number>} frames shown or kept, by the process that drew them */
     const framesFrom = {};
     /** @type {{ texture: any, width: number, height: number, format: string } | null} */

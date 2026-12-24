@@ -24,6 +24,8 @@ import { CONTEXT_DEBUG_REGISTERS, debugGroupOf, setDebugRegisters, writeDebugGro
     from './debug-registers.js';
 import { wholeAddress } from '../common/pointers.js';
 import { argBytesOf, signed } from '../../../system/signature.js';
+import { guestExport } from '../msvcrt/guest-code.js';
+import { COMPILED } from './inguest.calls.js';
 
 /**
  * What the export binding hands an entry that is guest code rather than a
@@ -313,7 +315,8 @@ export function createSyncFunctions(host){
             ? INTERLOCKED[/** @type {keyof typeof INTERLOCKED} */ (name)]
             : INTERLOCKED_64[/** @type {keyof typeof INTERLOCKED_64} */ (name)];
         const { long } = spec;
-        return { argBytes: argBytesOf(spec), guest: ()=>interlockedAt(name), long: ()=>long };
+        return { argBytes: argBytesOf(spec), guest: ()=>interlockedAt(name), long: ()=>long,
+            leaf: true };
     };
 
     /**
@@ -532,10 +535,13 @@ export function createSyncFunctions(host){
             thread.resumeRegisters = merged;
             return;
         }
-        // A 64-bit stack pointer moves whole with the other registers.
-        kernel.scheduleResume(thread, eip ?? (parked ? thread.parkedReturn : thread.context.eip),
-            esp ?? (parked ? thread.resumeStack ?? undefined : undefined),
-            parked ? thread.waitResult ?? 0 : thread.context.reg32[0] >>> 0, merged);
+        kernel.scheduleResume(thread, {
+            eip: eip ?? (parked ? thread.parkedReturn : thread.context.eip),
+            // A 64-bit stack pointer moves whole with the other registers.
+            esp: esp ?? (parked ? thread.resumeStack ?? undefined : undefined),
+            returnValue: parked ? thread.waitResult ?? 0 : thread.context.reg32[0] >>> 0,
+            registers: merged,
+        });
     };
 
     /**
@@ -893,7 +899,7 @@ export function createSyncFunctions(host){
             threadTimes: (handle, at)=>{
                 const thread = threadOf(handle);
                 writeTimes([at, at + 8, at + 16, at + 24],
-                    (thread?.exitCode ?? null) !== null, thread?.cpuMs ?? 0);
+                    (thread?.exitCode ?? null) !== null, thread ? kernel.threadCpuMs(thread) : 0);
             },
         }),
 
@@ -1084,7 +1090,7 @@ export function createSyncFunctions(host){
         GetCurrentThread: {
             sig: 'HANDLE GetCurrentThread(VOID)',
             handler: ()=>CURRENT_THREAD,
-            code: ()=>Uint8Array.from([0xb8, 0xfe, 0xff, 0xff, 0xff, 0xc3]), // mov eax, -2; ret
+            ...guestExport(COMPILED.GetCurrentThread),
         },
 
         /**
@@ -1106,7 +1112,7 @@ export function createSyncFunctions(host){
                     return 0;
                 }
                 return writeTimes([creation, exit, kernelTime, userTime],
-                    (thread.exitCode ?? null) !== null, thread.cpuMs ?? 0);
+                    (thread.exitCode ?? null) !== null, kernel.threadCpuMs(thread));
             },
         },
 

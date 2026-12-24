@@ -188,7 +188,6 @@ export async function displayThere(run, worker, there, source, windows, count, h
                 waiting.get(from)?.bitmap.close();
                 waiting.set(from, picture);
             },
-            uploadLayer: undefined,
             /**
              * @param {number} of @param {{ width: number, height: number }} desktop
              * @param {Rect[]} rects @param {Uint8Array} bytes

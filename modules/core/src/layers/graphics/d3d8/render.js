@@ -7244,8 +7244,8 @@ export function createRenderer(options){
      * The scissor a draw runs under: under D3DRS_SCISSORTESTENABLE the
      * scissor rectangle cut to the viewport, which is what the draw may
      * touch; otherwise the viewport's own, which setting the viewport set.
-     * The recording remembers which is in force (the empty string for the
-     * viewport's), so a run of draws under one scissor sets it once.
+     * The recording remembers which is in force (null for the viewport's),
+     * so a run of draws under one scissor sets it once.
      *
      * @param {RenderModel} model
      * @param {any} frame  the recording, with the model's viewport applied

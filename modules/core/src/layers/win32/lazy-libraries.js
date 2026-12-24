@@ -28,7 +28,7 @@ import { createParts } from '../../system/parts.js';
 
 /**
  * `around` runs each library's making, for a check of what it did; `brought` is waited for
- * with each library's code: the guest code it declares; `windows`, the major version of
+ * with each library's code: the guest code it declares; `windows`, the number of
  * the machine's, which has no class of a later one.
  *
  * @param {{ around?: (name: string, make: () => Library) => Library,
@@ -72,6 +72,8 @@ export function createLazyLibraries(options = {}){
     const patches = new Map();
     /** @type {((library: Library, name: string) => void)[]} */
     const everyOne = [];
+    /** The servers of COM classes alone, which the table does not have. @type {Set<string>} */
+    const served = new Set();
 
     /** Only the first lookup needs to bind the factory to its code. @param {string} name */
     const make = name=>made.get(name) ?? build(name);
@@ -133,6 +135,7 @@ export function createLazyLibraries(options = {}){
          * @param {(code: import('./library-code.js').CodeOf<N>) => void} maker
          */
         serve(name, maker){
+            served.add(name);
             makers.set(name, own=>{
                 maker(own);
                 return {};
@@ -198,8 +201,10 @@ export function createLazyLibraries(options = {}){
          * @template T @param {string} name @param {(library: any) => T} use
          * @returns {T | Promise<Awaited<T>>}
          */
-        arrived: (name, use)=>/** @type {any} */ (bring(name)?.then(()=>use(table[name]))
-            ?? use(table[name])),
+        arrived(name, use){
+            const given = ()=>use(served.has(name) ? make(name) : table[name]);
+            return /** @type {any} */ (bring(name)?.then(given) ?? given());
+        },
         /** @param {string} name @returns {Record<number, string> | undefined} */
         ordinals: name=>code[name]?.ordinals?.(codeOf(name)),
     };

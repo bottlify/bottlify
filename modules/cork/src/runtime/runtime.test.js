@@ -33,8 +33,11 @@ const le32 = value=>[0, 8, 16, 24].map(shift=>value >>> shift & 0xff);
  *
  * @param {object} [config] @param {number} [ramSize] @param {object} [imports]
  * @param {number} [stateAt]
+ * @param {(code: Uint8Array) => Uint8Array} [copied]  what the host hands for a copy of code
  */
-function machine(config = {}, ramSize = 4 << 20, imports = {}, stateAt = undefined){
+function machine(config = {}, ramSize = 4 << 20, imports = {}, stateAt = undefined,
+    copied = undefined)
+{
     const layout = ownLayout({ ramSize, hashSlots: 1 << 16,
         ...stateAt === undefined ? {} : { ramBase: 0, stateAt } });
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout,
@@ -47,6 +50,8 @@ function machine(config = {}, ramSize = 4 << 20, imports = {}, stateAt = undefin
     const runtime = createCorkRuntime({
         memory, layout, config,
         read: address=>bytes()[layout.ramBase + address],
+        ...copied === undefined ? {} : { readBytes: (start, end)=>copied(
+            bytes().slice(layout.ramBase + start, layout.ramBase + end)) },
         imports: { trap: ()=>0, rdtsc: ()=>0, ...imports },
         // A page's rewrites all at one moment: what makes it volatile is how
         // many there were, never how long a busy machine took between them.
@@ -5034,11 +5039,11 @@ test('a rep movs over several pages of translated code drops every page\'s regio
     }
 });
 
-test('a rep stos that stored into code and runs out of budget on a later page in bulk still '
-    + 'drops the code it wrote, the runtime looking at the note at that exit', async()=>{
+test('a rep stos that stored into code and faults on a later page still drops the code it wrote,'
+    + ' the runtime looking at the note at that exit', async()=>{
     const m = machine();
-    // A countdown loop translated at 0x10100; the copy starts on it and goes on through
-    // three plain pages, where it runs in bulk.
+    // A countdown loop translated at 0x10100; the fill starts on it and goes on
+    // through plain pages, where it runs in bulk, to one that is closed.
     m.write(0x10100, COUNTDOWN);
     m.runtime.noteHot(0x10100);
     // mov edi, 0x10100; mov ecx, 0xfc0; xor eax, eax; cld; rep stosd; hlt
@@ -5049,20 +5054,10 @@ test('a rep stos that stored into code and runs out of budget on a later page in
     await m.runtime.translatePending();
     assert.notEqual(m.runtime.entryOf(0x10100), -1);
     new DataView(m.memory.buffer).setUint32(m.layout.eip, copier, true);
-    // Enough for the elements on the loop's page one at a time, not for the bulk after.
-    const first = m.runtime.run(m.runtime.entryOf(copier), 960 + 40);
-    assert.equal(first.kind, 'budget', 'the budget ran out in the bulk part');
-    assert.ok(m.reg(1) > 0 && m.reg(7) > 0x11000, 'past the loop\'s page, the copy not done');
-    for (let turn = 0; turn < 8 && m.reg(1) !== 0; turn++)
-    {
-        if (m.runtime.entryOf(m.eip()) < 0)
-        {
-            m.runtime.noteHot(m.eip());
-            await m.runtime.translatePending();
-        }
-        m.runtime.run(m.runtime.entryOf(m.eip()), 1_000_000);
-    }
-    assert.equal(m.reg(1), 0, 'the copy finished');
+    m.runtime.pages.markRange(0x13000, 0x1000, PageFlag.INACCESSIBLE);
+    const first = m.runtime.run(m.runtime.entryOf(copier), 1_000_000);
+    assert.equal(first.kind, 'fault');
+    assert.equal(m.reg(7), 0x13000, 'the fill stands at the closed page');
     assert.equal(m.runtime.entryOf(0x10100), -1, 'the loop it overwrote is dropped');
 });
 
@@ -5083,12 +5078,14 @@ test('an address that formed nothing is asked for again once its code is written
     assert.ok(m.runtime.entryOf(CODE, 0) >= 0, 'translated once its code is written');
 });
 
-test('a region the worker forms otherwise from bytes nobody wrote is emitted here, not left'
-    + ' barren', async()=>{
-    // A translator that answers every region of a batch `changed`, as a worker forming
-    // over other pages than the runtime did answered CLR's hottest functions: barren
-    // until their page was written, which never came.
-    const m = machine({ worker: false });
+/**
+ * A translator that answers every region of a batch `changed`, as a worker forming over other
+ * pages than the runtime did. What it was asked, in order.
+ *
+ * @param {ReturnType<typeof machine>} m
+ * @param {(count: number) => void} [asking]  told of each batch as it goes out
+ */
+function doubting(m, asking = ()=>{}){
     /** @type {((data: any) => void) | undefined} */
     let answer;
     /** @type {any[]} */
@@ -5101,6 +5098,7 @@ test('a region the worker forms otherwise from bytes nobody wrote is emitted her
                 return;
             }
             asked.push(data);
+            asking(asked.length);
             queueMicrotask(()=>answer?.({ id: data.id, batch: { module: new Uint8Array(0),
                 results: data.relink.jobs.map(()=>({ ok: false, message: 'changed' })),
                 emitMs: 0, encodeMs: 0 } }));
@@ -5111,25 +5109,100 @@ test('a region the worker forms otherwise from bytes nobody wrote is emitted her
         onLost: ()=>{},
         terminate: ()=>{},
     });
-    m.write(CODE, COUNTDOWN);
-    m.setReg(4, 0x80000);
+    return asked;
+}
+
+/** Asks for the region at an address, and waits for it. @param {ReturnType<typeof machine>} m
+ * @param {number} at */
+async function translated(m, at){
     await new Promise(resolve=>setTimeout(resolve, 0));
-    m.runtime.noteHot(CODE, 0, 2);
-    for (let turn = 0; turn < 50 && m.runtime.entryOf(CODE) < 0; turn++)
+    m.runtime.noteHot(at, 0, 2);
+    for (let turn = 0; turn < 50 && m.runtime.entryOf(at) < 0; turn++)
     {
         await m.runtime.translatePending();
         await new Promise(resolve=>setTimeout(resolve, 0));
     }
-    assert.ok(asked.length > 0, 'the batch went to the translator');
-    assert.ok(m.runtime.entryOf(CODE) >= 0, 'published, emitted here');
-    const d = /** @type {any} */ (m.runtime.diagnostics());
-    assert.equal(d.formedApart, 1);
-    assert.equal(d.emitFailures, 0);
-    assert.equal(d.barren, 0);
-    const exit = m.runtime.run(m.runtime.entryOf(CODE), 1_000_000);
-    assert.equal(exit.kind, 'halt');
+    assert.ok(m.runtime.entryOf(at) >= 0, 'translated all the same');
+    const { emitFailures, barren } = /** @type {any} */ (m.runtime.diagnostics());
+    assert.deepEqual([emitFailures, barren], [0, 0]);
+}
+
+test('a region the worker forms otherwise from bytes nobody wrote is emitted here, not left'
+    + ' barren', async()=>{
+    // CLR's hottest functions were: barren until their page was written, which never came.
+    const m = machine({ worker: false });
+    const asked = doubting(m);
+    m.write(CODE, COUNTDOWN);
+    m.setReg(4, 0x80000);
+    await translated(m, CODE);
+    assert.equal(asked.length, 1, 'the batch went to the translator');
+    assert.equal(/** @type {any} */ (m.runtime.diagnostics()).formedApart, 1);
+    assert.equal(m.runtime.run(m.runtime.entryOf(CODE), 1_000_000).kind, 'halt');
     assert.equal(m.reg(1), 0);
 });
+
+for (const beside of [false, true])
+{
+    // A region that ran beside it has the write told of the page (`stamp`); alone, its bytes say.
+    test(`a region written while a worker had it is asked for as it is now, ${
+        beside ? 'another on its page' : 'alone'}`, async()=>{
+        const m = machine({ worker: false });
+        // mov ecx, 500; L: inc eax; dec ecx; jnz L; hlt
+        const now = [0xb9, 0xf4, 0x01, 0, 0, 0x40, 0x49, 0x75, 0xfc, 0xf4];
+        const first = beside ? 2 : 1;
+        const asked = doubting(m, count=>{
+            if (count === first)
+            {
+                m.write(CODE, now);
+                m.runtime.codeWritten(CODE, 0x40);
+            }
+        });
+        m.write(CODE, COUNTDOWN);
+        m.write(CODE + 0x20, COUNTDOWN);
+        m.setReg(4, 0x80000);
+        m.setReg(0, 0);
+        beside && await translated(m, CODE + 0x20);
+        // The write is told before the worker's answer: none comes after it.
+        await translated(m, CODE);
+        assert.ok(asked.length > first, 'asked for twice');
+        assert.equal(m.runtime.run(m.runtime.entryOf(CODE), 1_000_000).kind, 'halt');
+        assert.equal(m.reg(0), 500, 'the code as it is now');
+    });
+}
+
+test('a region formed otherwise from its own copy is asked for again, and said when it is so twice',
+    async()=>{
+        // A copy of zeros of bytes nobody wrote, as a machine of 2 GiB handed them: barren for
+        // good, hot code was interpreted and nothing said so.
+        for (const wrong of [1, Infinity])
+        {
+            let copies = 0;
+            /** @type {string[]} */
+            const said = [];
+            const m = machine({ onLoss: (/** @type {string} */ detail)=>said.push(detail) },
+                undefined, {}, undefined, code=>(copies++ < wrong ? code.fill(0) : code));
+            m.write(CODE, COUNTDOWN);
+            m.runtime.noteHot(CODE, 0, 64);
+            for (let turn = 0; turn < 8; turn++)
+            {
+                await m.runtime.translatePending();
+            }
+            assert.ok(copies > 0, 'its bytes were copied');
+            const d = /** @type {any} */ (m.runtime.diagnostics());
+            assert.equal(d.askedAgain, 1);
+            if (wrong === 1)
+            {
+                assert.ok(m.runtime.entryOf(CODE) >= 0, 'translated from a copy that is right');
+                assert.deepEqual([d.barren, said], [0, []]);
+            }
+            else
+            {
+                assert.equal(d.barren, 1, 'not asked for without end');
+                assert.equal(said.length, 1);
+                assert.match(said[0], /1000/);
+            }
+        }
+    });
 
 test('a region a run took from the store and never entered is forgotten; one it made stays',
     async()=>{

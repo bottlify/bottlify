@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { atRunsEnd } from '../../../../system/run-scratch.js';
 import { createPacer } from './pacer.js';
 import { createFrameLatency } from './latency.js';
 import { FORMAT, createRunScreen, rectBytes } from './run-screen.js';
@@ -100,6 +101,11 @@ const views = {
     /** @type {ArrayBufferLike | null} */ outOf: null,
     /** @type {Uint32Array<ArrayBufferLike>} */ out: new Uint32Array(0),
 };
+atRunsEnd(()=>{
+    views.in16Of = views.in32Of = views.outOf = null;
+    views.in16 = new Uint16Array(0);
+    views.in32 = views.out = new Uint32Array(0);
+});
 
 /** A 5-6-5 pixel as its B, G, R, A word, for every pixel there is; made when first needed. */
 let wide565 = new Uint32Array(0);
@@ -756,9 +762,9 @@ export function createPresenter(options = {}){
         /** The canvas copy, used as the backend's `presentTo`. @param {any} frame */
         show: screen.show,
 
-        uploadLayer: screen.uploadLayer,
-
         forget: screen.forget,
+
+        uploadLayer: screen.uploadLayer,
 
         /**
          * The gamma ramp frames are shown through, set by `owner`: the

@@ -134,10 +134,14 @@ function pointedAtLibraries(code, served){
  *        over the protocol. With `pieces` each POST is the next piece of the
  *        file, which begins empty with the server (`pieceFile`): what a run hands
  *        over as it is made (a graphics capture is hundreds of megabytes).
+ * @param {(pathname: string, code: string) => string} [roots.script]
+ *        What a script is served as, given its text: for a harness that puts something of its
+ *        own into a worker before the worker's first message.
  * @returns {Promise<StaticServer>}
  */
 export async function serveStatic({
     sandboxDir, srcDir, extra = [], coi = false, port = 0, receive = [],
+    script = (_pathname, code)=>code,
 })
 {
     const served = libraries();
@@ -230,7 +234,8 @@ export async function serveStatic({
         const asked = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range ?? ''));
         if (!asked && type.startsWith('text/javascript'))
         {
-            const code = Buffer.from(pointedAtLibraries(await readFile(abs, 'utf8'), served));
+            const code = Buffer.from(script(url.pathname,
+                pointedAtLibraries(await readFile(abs, 'utf8'), served)));
             res.writeHead(200, { 'Content-Type': type, 'Content-Length': code.length });
             res.end(code);
             return;

@@ -24,6 +24,7 @@
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isMain } from '../../../tools/lib/common.mjs';
 import { compileModule } from './guest-code/compile.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -59,7 +60,9 @@ export const LONG = new Map([
     ['layers/win32/msvcrt/inguest-int64.js', {}],
     ['layers/win32/msvcrt/inguest-scan.js', {}],
     ['layers/win32/kernel32/inguest.js', {}],
-    ['layers/win32/kernel32/semaphore-guest.js', {}],
+    ['layers/win32/kernel32/sync-guest.js', {}],
+    ['layers/win32/user32/inguest.js', {}],
+    ['layers/audio/dsound/inguest.js', {}],
     ['layers/win32/d3dx9/constants-setters.js', {}],
     ['layers/win32/d3dx9/effect-setters.js', {}],
     ['layers/win32/d3dx9/effect-commit.js', {}],
@@ -387,7 +390,7 @@ export async function buildGuestCode({ check = false, modules = undefined } = {}
     return stale;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href)
+if (isMain(import.meta.url))
 {
     const check = process.argv.includes('--check');
     const stale = await buildGuestCode({ check });

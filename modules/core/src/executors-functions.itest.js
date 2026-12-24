@@ -27,26 +27,35 @@ const u32 = value=>[
 
 const WORKER_OFFSET = 0x100;
 const ROUTINE_OFFSET = 0x140;
-/** Times round the routine's loop: long enough to be translated wherever it runs. */
-const LOOPS = 5_000_000;
+/** Hot on each executor, so translated: the routine, and the worker's loop round it. */
+const HOT = 2;
+/** Times round the routine's loop. */
+const LOOPS = 100_000;
+/** The files the page makes to say the program may go on. */
+const SECOND = 'C:\\second';
+const END = 'C:\\end';
+/** @param {string} text */
+const ascii = text=>[...text].map(character=>character.charCodeAt(0)).concat(0);
 
 /**
- * The main thread starts a worker held to the second executor, waits for it,
- * then another held to the third and waits for it, and exits with what the
- * routine answered: each runs the routine, on an executor of its own.
+ * The main thread starts a worker held to the second executor, and once told
+ * another held to the third; told again, it exits with what the routine answered.
+ * Each worker runs the routine over and over on an executor of its own: a
+ * translation enters service whenever it is ready, not within a count of rounds.
  */
 function buildExecutable(){
     return buildExe({
         imports: { 'KERNEL32.dll': ['CreateThread', 'SetThreadAffinityMask', 'ResumeThread',
-            'WaitForSingleObject', 'ExitProcess'] },
+            'GetFileAttributesA', 'Sleep', 'ExitProcess'] },
         codeSize: ROUTINE_OFFSET + 0x40,
-        data: { worker: [0, 0, 0, 0], answer: [0, 0, 0, 0] },
+        data: { worker: [0, 0, 0, 0], answer: [0, 0, 0, 0], second: ascii(SECOND),
+            end: ascii(END) },
         code: ({ iat, at, code })=>{
             /** @param {string} name */
             const call = name=>[0xff, 0x15, ...u32(iat(name))];
             /** call ROUTINE from `from` @param {number} from */
             const callRoutine = from=>[0xe8, ...u32(ROUTINE_OFFSET - (from + 5))];
-            /** A worker held to executor `index`, started and waited for. @param {number} index */
+            /** A worker held to executor `index`, started. @param {number} index */
             const runOn = index=>[
                 // CreateThread(NULL, 0, worker, NULL, CREATE_SUSPENDED, NULL)
                 0x6a, 0x00, 0x6a, 0x04, 0x6a, 0x00, 0x68, ...u32(code(WORKER_OFFSET)),
@@ -54,13 +63,18 @@ function buildExecutable(){
                 0x6a, 1 << index, 0xff, 0x35, ...u32(at('worker')),
                 ...call('SetThreadAffinityMask'),
                 0xff, 0x35, ...u32(at('worker')), ...call('ResumeThread'),
-                0x6a, 0xff, 0xff, 0x35, ...u32(at('worker')), ...call('WaitForSingleObject'),
             ];
-            const main = [...runOn(1), ...runOn(2),
+            /** Asleep until the file is there. @param {string} name */
+            const until = name=>[
+                0x6a, 0x01, ...call('Sleep'), //         L: Sleep(1)
+                0x68, ...u32(at(name)), ...call('GetFileAttributesA'),
+                0x40, 0x74, 0xea, //                     inc eax; jz L
+            ];
+            const main = [...runOn(1), ...until('second'), ...runOn(2), ...until('end'),
                 0xff, 0x35, ...u32(at('answer')), ...call('ExitProcess')]; // ExitProcess([answer])
             const worker = [...callRoutine(WORKER_OFFSET),
                 0xa3, ...u32(at('answer')), //           mov [answer], eax
-                0x31, 0xc0, 0xc2, 0x04, 0x00]; //        xor eax, eax; ret 4
+                0xeb, 0xf4]; //                          jmp worker
             const routine = [
                 0xb9, ...u32(LOOPS), //                  mov ecx, LOOPS
                 0x31, 0xc0, //                           xor eax, eax
@@ -94,26 +108,35 @@ function expected(){
 
 test('a routine a thread made hot on one executor is taken from the run\'s cache on another',
     { timeout: 120_000 }, async()=>{
-        const app = await createApp({ executable: buildExecutable(),
-            cpu: { cores: 3 } });
+        const app = /** @type {any} */ (await createApp({ executable: buildExecutable(),
+            cpu: { cores: 3 } }));
         try
         {
-            const code = await app.run({ timeoutMs: 60_000 });
-            // The executors answer a report between their slices: the second
-            // carries their answer to the first.
-            await app.diagnostics();
-            await new Promise(resolve=>setTimeout(resolve, 200));
-            const tables = await app.diagnostics();
-            const cpu = (Array.isArray(tables) ? tables : []).find(table=>table.name === 'cpu');
-            const metrics = cpu?.metrics;
-            assert.equal(code >>> 0, expected());
-            // Emitted on the first, taken on the second: one emission for the two.
-            const [first, second] = (metrics?.executors ?? []).map((/** @type {any} */ one)=>
-                one?.cork);
-            assert.deepEqual([first?.regions, second?.regions], [1, 1], 'each ran it translated');
+            const ran = app.run({ timeoutMs: 90_000 });
+            /** The executors' translators, by their last answer. */
+            const translators = ()=>(app.diagnostics().find((/** @type {any} */ table)=>
+                table.name === 'cpu')?.metrics?.executors ?? []).map(
+                (/** @type {any} */ one)=>one?.cork);
+            /** Until executor `index` runs all of it translated. @param {number} index */
+            const translated = async index=>{
+                const until = performance.now() + 30_000;
+                while (!(translators()[index]?.regions >= HOT) && performance.now() < until)
+                {
+                    await new Promise(resolve=>setTimeout(resolve, 20));
+                }
+            };
+            await translated(0);
+            app.files.write(SECOND, new Uint8Array(1));
+            await translated(1);
+            const [first, second] = translators();
+            app.files.write(END, new Uint8Array(1));
+            assert.equal(await ran >>> 0, expected());
+            // Emitted on the first, taken on the second: one emission of each for the two.
+            assert.deepEqual([first?.regions, second?.regions], [HOT, HOT],
+                'each ran it translated');
             assert.deepEqual([first.takenUnformed, first.moduleBytes > 0], [0, true],
-                'the first emitted it');
-            assert.deepEqual([second.takenUnformed, second.moduleBytes], [1, 0],
+                'the first emitted them');
+            assert.deepEqual([second.takenUnformed, second.moduleBytes], [HOT, 0],
                 'the second formed and emitted nothing');
         }
         finally

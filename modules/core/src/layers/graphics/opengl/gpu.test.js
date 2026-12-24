@@ -580,52 +580,58 @@ test('a kept draw uploads split indices and vertices before its client overwrite
         await r.swap();
         assert.deepEqual(r.gpu.of('drawIndexed')[0].args, [3, 1, 0, -5]);
         assert.deepEqual(r.gpu.of('setIndexBuffer')[0].buffer.bytes, indices);
-        assert.deepEqual(r.gpu.of('setVertexBuffer')[0].buffer.bytes, vertices);
+        assert.deepEqual(r.gpu.of('setVertexBuffer')[0].buffer.bytes.subarray(0,
+            vertices.length), vertices);
     });
 
-test('kept client indices let go and kept anew at another address reuse a device buffer of '
-    + 'their size', async()=>{
-    // A program draws the same surfaces from indices at addresses that move every frame:
-    // past the bytes kept, the oldest ranges go and as many come.
-    const gpu = createFakeDevice();
-    const backend = createBackend({ scratches: testScratch, device: gpu.device,
-        queue: gpu.queue, presentTo: ()=>{} });
-    const renderer = createGpuRenderer({ backend, texelCache: roomy.api.owner('texels'),
-        createSampler: descriptor=>({ kind: 'sampler', descriptor }), divergence: ()=>{} });
-    const count = 1 << 16;
-    const length = count * 4;
-    const ranges = (KEPT_BYTES / length) * 3 / 2;
-    const bytes = new Uint8Array(0x10000 + ranges * length);
-    const memory = { guest: portOver(bytes) };
-    memory.guest.contiguous = ()=>null;
-    /** @type {any} */
-    const context = createGlContext({ run: glRun, holds: roomy.api.hold, memory,
-        gpu: renderer, divergence: ()=>{}, keep: localKeep(memory.guest, null) });
-    context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
-    context.glEnableClientState(GL.VERTEX_ARRAY);
-    context.glVertexPointer(3, GL.FLOAT, 12, 0x100);
-    let kept = 0;
-    const create = backend.createDynamicBuffer;
-    backend.createDynamicBuffer = (/** @type {any} */ descriptor)=>{
-        kept += descriptor.label === 'gl-kept-client-range' ? 1 : 0;
-        return create(descriptor);
-    };
-    for (let n = 0; n < ranges; n++)
-    {
-        context.glDrawElements(GL.TRIANGLES, count, GL.UNSIGNED_INT, 0x10000 + n * length);
-        if (n % 16 === 15)
-        {
+for (const [name, shorter] of /** @type {[string, number][]} */ ([['their size', 0],
+    ['nearly their size, each list of a length of its own', 3]]))
+{
+    test(`kept client indices let go and kept at another address reuse a device buffer of ${name}`,
+        async()=>{
+            // A program draws the same surfaces from indices at addresses that move every frame:
+            // past the bytes kept, the oldest ranges go and as many come.
+            const gpu = createFakeDevice();
+            const backend = createBackend({ scratches: testScratch, device: gpu.device,
+                queue: gpu.queue, presentTo: ()=>{} });
+            const renderer = createGpuRenderer({ backend, texelCache: roomy.api.owner('texels'),
+                createSampler: descriptor=>({ kind: 'sampler', descriptor }), divergence: ()=>{} });
+            const count = 1 << 16;
+            const length = count * 4;
+            const ranges = (KEPT_BYTES / length) * 3 / 2;
+            const bytes = new Uint8Array(0x10000 + ranges * length);
+            const memory = { guest: portOver(bytes) };
+            memory.guest.contiguous = ()=>null;
+            /** @type {any} */
+            const context = createGlContext({ run: glRun, holds: roomy.api.hold, memory,
+                gpu: renderer, divergence: ()=>{}, keep: localKeep(memory.guest, null) });
+            context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+            context.glEnableClientState(GL.VERTEX_ARRAY);
+            context.glVertexPointer(3, GL.FLOAT, 12, 0x100);
+            let kept = 0;
+            const create = backend.createDynamicBuffer;
+            backend.createDynamicBuffer = (/** @type {any} */ descriptor)=>{
+                kept += descriptor.label === 'gl-kept-client-range' ? 1 : 0;
+                return create(descriptor);
+            };
+            for (let n = 0; n < ranges; n++)
+            {
+                context.glDrawElements(GL.TRIANGLES, count - n * shorter, GL.UNSIGNED_INT,
+                    0x10000 + n * length);
+                if (n % 16 === 15)
+                {
+                    renderer.present(context);
+                    await renderer.settled();
+                }
+            }
             renderer.present(context);
             await renderer.settled();
-        }
-    }
-    renderer.present(context);
-    await renderer.settled();
-    const made = kept;
-    assert.ok(made >= KEPT_BYTES / length && made < ranges,
-        `${made} buffers for ${ranges} ranges: those let go were taken again`);
-    assert.equal(gpu.of('drawIndexed').length, ranges);
-});
+            const made = kept;
+            assert.ok(made >= KEPT_BYTES / length && made < ranges,
+                `${made} buffers for ${ranges} ranges: those let go were taken again`);
+            assert.equal(gpu.of('drawIndexed').length, ranges);
+        });
+}
 
 test('arrays in client memory are copied by the range the indices reach', async()=>{
     const r = rig();

@@ -90,6 +90,15 @@ flowchart TB
   it has not made yet), and the write
   cursor runs 30 ms ahead. So `GetCurrentPosition` and position notifications match what is actually
   heard.
+- **Three calls of a buffer are answered in the guest**: GetCurrentPosition, Lock and Unlock
+  (`dsound/inguest.js`), which a sound engine makes many times a frame. The host keeps a row of
+  words for the buffer in the program's memory (`dsound/buffer-rows.js`), written at each pump: the
+  cursors with the count of the time-stamp counter they were true at, which the guest carries on by
+  the clock. A range given back stays in the row until the host copies it to the device, at its
+  next look or before any call it answers itself. It answers what the row does not: a row
+  older than 10 ms, a buffer that notifies or has effects, a second lock while one is out, and a
+  pointer that is not into the caller's own stack, where alone a write cannot fault. The audio
+  report's `inGuest` counts what the guest answered, and the rest by why it was the host's.
 - **A streaming buffer** is one the program keeps writing as it plays, the way the Miles and FMOD
   mixers do. A voice does not play past what has been written: if the program is late, silence plays,
   not the previous lap again. If the wait lasts longer than max(250 ms, one lap of the buffer), the
@@ -109,8 +118,13 @@ flowchart TB
   thread up to that long (a busy frame, 40 ms at worst under a virtual machine) does not reach the
   speaker, whatever queue the program keeps. `played()`, which films are timed by, stays what was
   heard.
-- **waveOut** is one track per device. `waveOutWrite` copies the block at once, and `WOM_DONE`
-  arrives when the adapter has taken it.
+- **waveOut** is one track per device. A track holds 64 KB: `waveOutWrite` copies what it has room
+  for at once and the rest as it drains, read where the program's block lies (`winmm/player.js`,
+  which PlaySound's and MCI's sounds go through too), and `WOM_DONE` arrives when the adapter has taken it.
+- **A call that lasts a sound** - PlaySound without `SND_ASYNC`, MCI's `play ... wait` - ends when
+  the adapter has taken all of it. Where the adapter takes nothing for half a second, as a page's
+  sound before the first click, the sound goes on by the clock and ends by it, and what was not
+  heard by then is dropped (`createCursor`, `winmm/player.js`).
 - **WASAPI** shared-mode streams hand what `ReleaseBuffer` released to their track at once; the
   padding is what the adapter has not taken yet. An event-driven stream's event is set when the
   program has a period's room, looked at twice a period by a timer the kernel's clock fires on the
@@ -129,5 +143,7 @@ flowchart TB
   [`core/limits.md`](../core/limits/README.md#sound).
 
 Where to look in the code: [`core/src/layers/audio/`](../../modules/core/src/layers/audio/): `output/mixer.js`, `output/mix.js`,
-`output/worklet.js`, `dsound/buffers.js`, `asi/provider.js`; waveOut is
-[`core/src/layers/win32/winmm/functions.js`](../../modules/core/src/layers/win32/winmm/functions.js).
+`output/worklet.js`, `dsound/buffers.js`, `asi/provider.js`; waveOut and PlaySound are
+[`core/src/layers/win32/winmm/functions.js`](../../modules/core/src/layers/win32/winmm/functions.js),
+MCI [`mci.js`](../../modules/core/src/layers/win32/winmm/mci.js) with its wave device in
+[`mci-wave.js`](../../modules/core/src/layers/win32/winmm/mci-wave.js).

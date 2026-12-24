@@ -118,14 +118,14 @@ const LEGACY_TAKEN = new Map(['SetTextureStageState', 'SetTexture']
 export function tellTaken(records, taken){
     const all = commandWords(records);
     const header = COMMAND.ARGS >>> 2;
-    for (let at = 0; at < (records.length >>> 2);)
+    for (let at = 0; at < (records.byteLength >>> 2);)
     {
+        const name = LEGACY_TAKEN.get(commandWord(all, at));
         const length = commandWord(all, at + 1) >>> 2;
         if (length === 0)
         {
             break;
         }
-        const name = LEGACY_TAKEN.get(commandWord(all, at));
         if (name)
         {
             const args = D3D7_COMMANDS.COMMANDS[name].args;

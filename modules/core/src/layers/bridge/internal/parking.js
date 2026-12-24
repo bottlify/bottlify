@@ -39,7 +39,6 @@ export function isParkedCall(value){
  * @property {number} freeStack     Below this is free to write while the stub still holds ESP.
  * @property {number} restingStack  Where the stack will be once the stub has returned.
  * @property {number} hostReturn    Where the stub was going to return to.
- * @property {boolean} [released]  The parked handler finished reading this call.
  * @property {any} [thread]        Whose call this is. Stamped when it begins.
  */
 
@@ -141,10 +140,9 @@ class Parking {
      * return through whatever sat above it.
      *
      * @param {any} [thread]  Defaults to the thread that is running.
-     * @param {boolean} [finished]  The handler keeps neither its arguments nor the frame.
      * @returns {Readonly<{ parked: true }>}
      */
-    park(thread, finished = false){
+    park(thread){
         const frame = this.current();
         if (frame === null)
         {
@@ -160,7 +158,6 @@ class Parking {
             throw new Error('bridge: park() parks the thread whose call is in flight');
         }
         this.kernel.parkThread(which, frame.restingStack);
-        frame.released = finished;
         this.parked++;
         this.lastParked = frame.name;
         return PARKED;

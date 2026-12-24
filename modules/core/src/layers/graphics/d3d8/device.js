@@ -264,6 +264,8 @@ function isTransformType(type){
  * @typedef {Object} DeviceServices
  *     What a device that draws needs from outside itself. Absent, the device
  *     is the pure state model.
+ * @property {() => void} [gone]  told as the object that makes devices is let go of for
+ *     good, by the program and by every device of it
  * @property {any} [backend]         The rendering backend.
  * @property {import('../../../system/port.js').Port} [guest]
  *     The program's memory: what a draw reads and a lock of a render target
@@ -470,7 +472,7 @@ export function createDirect3D8(options = {}){
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn,
         verifyDynamic, keepConstantBlocks, keepSampled, texelCache,
         scratches, holds,
-        ...caps
+        gone, ...caps
     } = options;
     /** @type {DeviceCaps} */
     const resolved = { ...DEFAULT_CAPS, ...caps, fullscreenGamma: gamma?.applies() === true };
@@ -489,7 +491,7 @@ export function createDirect3D8(options = {}){
         throw new Error('graphics/d3d8: a device that draws needs the guest\'s memory as well as a'
             + ' backend');
     }
-    const count = createReferenceCount();
+    const count = createReferenceCount({ onLastRef: ()=>gone?.() });
     /** The device made last, whose figures a live view reads (`figures.js`). @type {any} */
     let made = null;
     const root = {
@@ -937,6 +939,38 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     const readBacks = { backBuffer: 0, backBufferMs: 0, other: 0, otherMs: 0 };
 
     /**
+     * How many times each surface may have been drawn into, cleared or copied
+     * into on the GPU.
+     *
+     * @type {WeakMap<object, number>}
+     */
+    const drawnInto = new WeakMap();
+    /**
+     * The picture a copy out of a render target last read back: what `drawnInto` was then, and
+     * its coming while it has not. Until that has moved or a lock wrote there, the target's
+     * memory is still the GPU's picture and the next copy is made from it, with no wait for an
+     * answer the program has. A recording and the device it is played on find the same, so
+     * neither reads back what the other does not wait for.
+     *
+     * @type {WeakMap<object, { at: number, coming: Promise<void> | null }>}
+     */
+    const pictures = new WeakMap();
+    /** The picture a surface's memory holds or is about to, if any. @param {any} surface */
+    const pictureIn = surface=>{
+        const picture = pictures.get(surface);
+        return picture?.at === (drawnInto.get(surface) ?? 0) ? picture : null;
+    };
+    /** @param {any} surface */
+    const written = surface=>void pictures.delete(surface);
+    /** @param {any} surface */
+    const drew = surface=>{
+        if (surface)
+        {
+            drawnInto.set(surface, (drawnInto.get(surface) ?? 0) + 1);
+        }
+    };
+
+    /**
      * How a lockable render target reaches its pixels: read back off the GPU
      * before the lock, uploaded after the unlock. Absent when the renderer
      * cannot do either, and the lock then says so as a divergence.
@@ -945,6 +979,10 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      */
     const targetPixels = ()=>{
         const { guest } = services;
+        if (services.renderedElsewhere === true)
+        {
+            return { written };
+        }
         if (!renderer?.readSurface || !guest)
         {
             return undefined;
@@ -963,8 +1001,30 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                         readBacks[back ? 'backBufferMs' : 'otherMs'] += performance.now() - at;
                     });
             },
-            written: surface=>renderer.markDirty(surface),
+            written: surface=>{
+                written(surface);
+                renderer.markDirty(surface);
+            },
         };
+    };
+
+    /**
+     * Has a target's pixels read back into its memory, where this device draws. A picture that
+     * does not come is none: its memory holds what it did before.
+     *
+     * @param {any} surface @param {{ coming: Promise<void> | null }} picture
+     */
+    const readPicture = (surface, picture)=>{
+        const reading = targetPixels()?.readBack?.(surface);
+        picture.coming = reading ? reading.then(()=>{
+            picture.coming = null;
+        }, (/** @type {unknown} */ e)=>{
+            if (pictures.get(surface) === picture)
+            {
+                pictures.delete(surface);
+            }
+            throw e;
+        }) : null;
     };
 
     /**
@@ -1641,24 +1701,6 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     };
 
     /**
-     * How many times each surface may have been drawn into, cleared or copied
-     * into on the GPU. A device whose drawing is played elsewhere keeps it for
-     * whoever answers a copy out of a render target from the target's memory:
-     * the memory is still the GPU's picture while this has not moved since it
-     * was read back (`remote/direct3d.js`, `createTargetReads`).
-     *
-     * @type {WeakMap<object, number>}
-     */
-    const drawnInto = new WeakMap();
-    /** @param {any} surface */
-    const drew = surface=>{
-        if (surface)
-        {
-            drawnInto.set(surface, (drawnInto.get(surface) ?? 0) + 1);
-        }
-    };
-
-    /**
      * A user-pointer draw leaves stream zero empty, the stride with it: the
      * data it drew came from no buffer, and a program that draws from one
      * afterwards binds it again. Only DrawIndexedPrimitiveUP empties the
@@ -1733,6 +1775,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         if (backBuffers.length > 1)
         {
             renderer?.rotateSurfaces?.(backBuffers);
+            // Another picture in each, with nothing drawn.
+            backBuffers.forEach(drew);
         }
     };
 
@@ -2076,14 +2120,6 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         get inScene(){
             return inScene;
         },
-
-        /**
-         * How many times a surface may have been drawn into on the GPU; see
-         * `drawnInto`.
-         *
-         * @param {object} surface
-         */
-        drawnInto: surface=>drawnInto.get(surface) ?? 0,
 
         /**
          * A shader handle is taken for its value alone while it lives. The
@@ -3404,7 +3440,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * @param {number} rectCount
          * @param {any} destination
          * @param {readonly { x: number, y: number }[] | null} points
-         * @param {{ moves?: SurfaceMove[] }} [out]
+         * @param {{ moves?: SurfaceMove[], readBack?: boolean }} [out]  `readBack`: whether a
+         *     render target's pixels had to come from the GPU for it
          */
         CopyRects(source, rects, rectCount, destination, points, out = {}){
             /** A texture level or a render target: what the GPU draws into or from. */
@@ -3493,10 +3530,25 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             // nothing drawn: copied from there, a back buffer read back through
             // an image surface -- how a program samples what it drew -- was
             // black. They are read back first, as a lock of the target reads.
-            const pixels = surfaceTypeOf(from) === SURFACE_TYPE.RENDER_TARGET
-                ? targetPixels() : undefined;
-            return pixels ? pixels.readBack(source).then(describeMoves) : describeMoves();
+            const drawn = surfaceTypeOf(from) === SURFACE_TYPE.RENDER_TARGET;
+            let picture = drawn ? pictureIn(source) : null;
+            out.readBack = drawn && picture === null;
+            if (out.readBack)
+            {
+                picture = { at: drawnInto.get(source) ?? 0, coming: null };
+                pictures.set(source, picture);
+                readPicture(source, picture);
+            }
+            return picture?.coming ? picture.coming.then(describeMoves) : describeMoves();
         },
+
+        /**
+         * A target's picture did not come from the device this one is recorded for: the next
+         * copy asks again.
+         *
+         * @param {any} surface
+         */
+        pictureLost: surface=>written(surface),
 
         /**
          * Every level a system-memory texture and a device-memory one share.

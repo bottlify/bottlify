@@ -95,12 +95,13 @@ export async function dumpMemory(cdp, path, page = null){
 }
 
 /**
- * One memory-infra dump, and each large process's regions at that moment.
+ * One memory-infra dump's events.
  *
  * @param {import('./cdp.mjs').CdpEndpoint} cdp
- * @returns {Promise<MemoryTrace>}
+ * @param {'background' | 'detailed'} level
+ * @returns {Promise<any[]>}
  */
-async function takeDump(cdp){
+async function dumpEvents(cdp, level){
     /** @type {any[]} */
     const events = [];
     const offData = cdp.on('Tracing.dataCollected', params=>{
@@ -120,7 +121,7 @@ async function takeDump(cdp){
         // Not deterministic: that collects every isolate first, and the footprint read after
         // it is neither the play's nor a collected one (the freed pages are still held).
         const answer = await cdp.send('Tracing.requestMemoryDump',
-            { deterministic: false, levelOfDetail: 'detailed' }, null, 120_000);
+            { deterministic: false, levelOfDetail: level }, null, 120_000);
         await cdp.send('Tracing.end');
         await complete;
         if (!/** @type {any} */ (answer)?.success)
@@ -133,6 +134,53 @@ async function takeDump(cdp){
         offData();
         offComplete();
     }
+    return events;
+}
+
+/**
+ * What each process holds now, by its private footprint - what the system's own task manager
+ * counts for it. The level is the one Chrome reports its own memory by from people's machines:
+ * no heap is walked and nothing collected, about 100 ms, so a run is asked while it plays.
+ *
+ * @param {import('./cdp.mjs').CdpEndpoint} cdp
+ * @returns {Promise<Footprint>}
+ */
+export async function footprintNow(cdp){
+    return footprintOf(await dumpEvents(cdp, 'background'));
+}
+
+/** @typedef {{ renderer: number | null, gpu: number | null, all: number }} Footprint  bytes */
+
+/**
+ * @param {any[]} events
+ * @returns {Footprint}  the renderer: the largest, which under a game is the page's
+ */
+export function footprintOf(events){
+    const names = new Map(events.filter(event=>event.ph === 'M' && event.name === 'process_name')
+        .map(event=>[event.pid, String(event.args?.name)]));
+    /** @type {{ name: string, held: number }[]} */
+    const held = [...totalsOf(events)].filter(([, given])=>given.private_footprint_bytes)
+        .map(([pid, given])=>({ name: names.get(pid) ?? '',
+            held: bytes(given.private_footprint_bytes) }));
+    if (held.length === 0)
+    {
+        throw new Error('the browser named no process\'s footprint');
+    }
+    /** @param {string} name */
+    const largest = name=>held.filter(one=>one.name.startsWith(name))
+        .reduce((most, one)=>Math.max(most ?? 0, one.held), /** @type {number | null} */ (null));
+    return { renderer: largest('Renderer'), gpu: largest('GPU'),
+        all: held.reduce((sum, one)=>sum + one.held, 0) };
+}
+
+/**
+ * One memory-infra dump, and each large process's regions at that moment.
+ *
+ * @param {import('./cdp.mjs').CdpEndpoint} cdp
+ * @returns {Promise<MemoryTrace>}
+ */
+async function takeDump(cdp){
+    const events = await dumpEvents(cdp, 'detailed');
     /** @type {MemoryTrace} */
     const trace = { traceEvents: events, footprint: {}, regions: {} };
     for (const [pid, totals] of totalsOf(events))
@@ -504,6 +552,7 @@ export function summariseMemory(trace){
 
 const V8_TAG = 'app-specific tag 16';
 const PA_TAG = 'app-specific tag 14';
+const WASM_CODE = 'wasm code (executable pages past JS code)';
 
 /**
  * A process's footprint by owner, summing to it: every region's held bytes go to one row.
@@ -552,7 +601,7 @@ export function account(regions, allocators, isolates, collected, memories = [])
         const data = v8.filter(r=>!r[4].includes('x'));
         const jsCode = Math.min(sum(code), effective(/^v8\/[^/]+\/heap\/code_(?:large_object_)?space$/));
         add('JS code (V8 code space)', jsCode, 'from the dump');
-        add('wasm code (executable pages past JS code)', sum(code) - jsCode, 'derived');
+        add(WASM_CODE, sum(code) - jsCode, 'derived');
         let rest = sum(data);
         const pieces = piecesOf(data);
         // A wasm memory is accessible from its reservation's start, as long as it is.
@@ -792,6 +841,13 @@ export function accountedLines(accounted){
     }
     lines.push(row(left(accounted.owners), after ? left(after.owners) : null, 'not accounted',
         purged ? left(purged.owners) : null));
+    if (accounted.owners.some(o=>o.owner === WASM_CODE))
+    {
+        lines.push('  executable pages (JS code, wasm code) are the whole renderer\'s, every'
+            + ' thread\'s together: no row is one thread\'s. Read beside them, of the engine\'s'
+            + ' report, `held by the process` (wasm bytes of every executor\'s modules, not their'
+            + ' compiled code) and each executor\'s `held` and `module lives`');
+    }
     if (accounted.isolates.length > 0)
     {
         const heap = (/** @type {HeapUsage | null} */ u)=>(u === null ? '  not measured'

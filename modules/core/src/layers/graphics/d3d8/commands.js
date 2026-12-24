@@ -21,7 +21,7 @@
  * most is here: the ring keeps their order, which a draw that waits needs.
  */
 
-import { wordsOf } from '../internal/buffer-words.js';
+import { intsOf, wordsOf } from '../internal/buffer-words.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
 import { DRAW, SHADOW } from '../seam/block.js';
@@ -30,7 +30,7 @@ import { lightFromDwords, materialOf } from '../seam/structs.js';
 import { blankLight, blankMaterial } from './state-values.js';
 import { vertexCountOf } from './primitives.js';
 import { sizedList } from '../internal/sized-list.js';
-import { SpanWords } from '../internal/span-words.js';
+import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 
 /**
  * What counts the calls of the run being made on this thread, while a seam asked for it
@@ -168,7 +168,10 @@ export function commandRefusals(report){
  * @property {(arg: (index: number) => number) => number} [copiedObjects]
  *     how many of the copy's first words name objects of the device's, given its
  *     arguments: an array of interfaces a call binds, resolved after `objects`
- * @property {(device: any, call: CommandArgs) => number | void} make
+ * @property {(device: any, call: CommandArgs) => number | void} [make]
+ * @property {(device: any, words: Int32Array, at: number) => number | void} [play]  in its
+ *     place, a call made of the record's words as they lie, its arguments from `at` and what
+ *     was copied after them: read before the call is made, which may drain another ring
  */
 
 /**
@@ -201,14 +204,15 @@ export function ringTrace(count){
  * carries besides them (a viewport's rectangle, a matrix). Apart from the run, whose
  * every call would otherwise make a context for what this reads.
  *
- * @param {string | undefined} name @param {CommandWords} all @param {number} at
- * @param {number} data @param {number} copied @param {number | void} hr
+ * @param {string | undefined} name @param {Int32Array} own @param {number} at
+ * @param {number} args @param {number} copied @param {number | void} hr
  */
-function trace(name, all, at, data, copied, hr){
+function trace(name, own, at, args, copied, hr){
     /** @param {number} from @param {number} to */
     const hex = (from, to)=>Array.from({ length: to - from }, (_, i)=>
-        commandWord(all, from + i).toString(16)).join(',');
-    traced.lines.push(`${name}(${hex(at + ARGS, data)})${
+        (own[from + i] >>> 0).toString(16)).join(',');
+    const data = at + args;
+    traced.lines.push(`${name}(${hex(at, data)})${
         copied > 0 ? ` [${hex(data, data + Math.min(copied, 8))}]` : ''} = ${
         ((hr ?? 0) >>> 0).toString(16)}`);
     if (traced.lines.length > traced.limit)
@@ -219,13 +223,13 @@ function trace(name, all, at, data, copied, hr){
 
 /**
  * @typedef {import('../internal/guest-span.js').ByteSource} ByteSource
- * @typedef {Uint32Array | GuestSpan | SpanWords} CommandWords
+ * @typedef {Uint32Array | Int32Array | GuestSpan | SpanWords} CommandWords
  */
 
 /** @param {ByteSource} records @returns {CommandWords} */
 export function commandWords(records){
     return records instanceof GuestSpan ? records
-        : new Uint32Array(records.buffer, records.byteOffset, records.length >>> 2);
+        : new Uint32Array(records.buffer, records.byteOffset, records.byteLength >>> 2);
 }
 
 /** @param {CommandWords} all @param {number} index */
@@ -237,6 +241,10 @@ export function commandWord(all, index){
     if (all instanceof SpanWords)
     {
         return all.at(index);
+    }
+    if (all instanceof Int32Array)
+    {
+        return all[index] >>> 0;
     }
     return index >= 0 && index < (all.length >>> 2) ? all.guest.u32(all.address + index * 4) : 0;
 }
@@ -262,6 +270,27 @@ export function recordWords(records){
 export const walkWords = (records, near)=>(records instanceof GuestSpan ? near.of(records)
     : recordWords(records));
 
+/**
+ * Whether the records' first `length` bytes lie together, `into` then told where: as signed
+ * words, a whole word past 2^31 being a number on the heap where it is handed on.
+ *
+ * @param {ByteSource} records @param {number} length
+ * @param {{ words: Int32Array, at: number }} into
+ */
+export const placedRecords = (records, length, into)=>{
+    if (records instanceof GuestSpan)
+    {
+        return records.guest.placedWords(records.address, Math.floor(length / 4), into);
+    }
+    if (records.byteOffset % 4 !== 0)
+    {
+        throw new RangeError(`command records at byte ${records.byteOffset}, on no whole word`);
+    }
+    into.words = intsOf(records.buffer);
+    into.at = records.byteOffset / 4;
+    return true;
+};
+
 /** Where a run's first word lies in its `recordWords`. @param {ByteSource} records */
 export function wordBase(records){
     return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
@@ -274,6 +303,8 @@ const NO_TOKENS = Object.freeze([]);
 const NO_OBJECTS = Object.freeze([]);
 /** What a run reads between runs: nothing. @type {Uint32Array<ArrayBufferLike>} */
 const EMPTY_WORDS = new Uint32Array(0);
+/** @type {Int32Array<ArrayBufferLike>} */
+const NO_INTS = new Int32Array(0);
 /** @type {Uint8Array<ArrayBufferLike>} */
 const EMPTY_BYTES = new Uint8Array(0);
 
@@ -281,7 +312,7 @@ const EMPTY_BYTES = new Uint8Array(0);
 const FOUND = /** @type {any[]} */ ([]);
 
 /** The words of `commandObjects`' and `tokensApplied`'s walks, neither made inside the other. */
-const WALKED = new SpanWords();
+const WALKED = lastingSpanWords();
 
 /** The record `argOf` reads: one reader for every run, not one made a run. */
 const READ = { all: /** @type {CommandWords} */ (EMPTY_WORDS), at: 0 };
@@ -323,7 +354,7 @@ export function commandSet(slots, table){
     const commandObjects = (records, objectAt, each = null, lists = [])=>{
         const all = walkWords(records, WALKED);
         const base = wordBase(records);
-        const last = base + (records.length >>> 2);
+        const last = base + (records.byteLength >>> 2);
         let count = 0;
         let at = base;
         // `each` and `copiedObjects` read the arguments of the record they were called for,
@@ -372,7 +403,7 @@ export function commandSet(slots, table){
      */
     const tokensApplied = records=>{
         const all = walkWords(records, WALKED);
-        const last = wordBase(records) + (records.length >>> 2);
+        const last = wordBase(records) + (records.byteLength >>> 2);
         /** @type {number[] | null} */
         let tokens = null;
         let at = wordBase(records);
@@ -415,7 +446,7 @@ export function commandSet(slots, table){
      * @param {number} [to]  and where it ends
      * @returns {number} how many calls were made
      */
-    const runCommands = (device, records, objects, refused, from = 0, to = records.length)=>{
+    const runCommands = (device, records, objects, refused, from = 0, to = records.byteLength)=>{
         // The run's reader is the set's own, made once: a frame drains its
         // rings many times. A run made from inside another (a call that
         // drains a ring) gets one of its own.
@@ -433,10 +464,11 @@ export function commandSet(slots, table){
             running--;
             counts?.end();
             // Nothing is kept of the records past the run, nor of its objects.
-            run.all = EMPTY_WORDS;
+            run.lie.words = NO_INTS;
             run.records = EMPTY_BYTES;
             run.objects = NO_OBJECTS;
             run.part.source = EMPTY_BYTES;
+            run.near.leave();
         }
     };
     let running = 0;
@@ -448,11 +480,12 @@ export function commandSet(slots, table){
         const argDoubles = new Float64Array(mostArgs + 1 >>> 1);
         const args = argDoubles.buffer;
         const run = {
-            all: /** @type {CommandWords} */ (EMPTY_WORDS),
+            lie: { words: NO_INTS, at: 0 },
+            /** A record's words, where the run does not lie together. */
+            record: new Int32Array(mostArgs + ints.length),
             records: /** @type {ByteSource} */ (EMPTY_BYTES),
             near: new SpanWords(),
             objects: NO_OBJECTS,
-            at: 0,
             data: 0,
             next: 0,
             /** A record's arguments, copied before its call is made: a number read as a float
@@ -499,57 +532,63 @@ export function commandSet(slots, table){
      * @param {(name: string, hr: number) => void} refused @param {number} from @param {number} to
      */
     const playRun = (run, device, records, objects, refused, from, to)=>{
-        const base = wordBase(records);
-        // No further than the run: a ring's is cut into one between each two of its draws.
-        const all = records instanceof GuestSpan
-            ? run.near.lay(records.guest, records.address, Math.min(to, records.length))
-            : recordWords(records);
-        run.all = all;
+        const end = Math.min(to, records.byteLength);
+        // Where the records lie together they are read there; else a record at a time, copied.
+        const whole = placedRecords(records, end, run.lie);
+        const placed = run.lie.words;
+        const base = whole ? run.lie.at : 0;
+        const near = whole ? null : run.near.lay(/** @type {GuestSpan} */ (records).guest,
+            /** @type {GuestSpan} */ (records).address, end);
         run.records = records;
         run.objects = objects;
         run.next = 0;
         const call = run.call;
-        let made = 0;
         // A batch can end at or beyond byte 2^32 in the run's memory.
-        let at = base + Math.floor(from / 4);
-        const last = base + Math.floor(Math.min(to, records.length) / 4);
-        while (at < last)
+        const last = Math.floor(end / 4);
+        let made = 0;
+        for (let at = Math.floor(from / 4); at < last;)
         {
-            const entry = bySlot[commandWord(all, at)];
-            const length = commandWord(all, at + 1) >>> 2;
+            const entry = bySlot[near === null ? placed[base + at] : near.at(at)];
+            const length = (near === null ? placed[base + at + 1] : near.at(at + 1)) >>> 2;
             if (entry === undefined || length < ARGS + entry.args || at + length > last)
             {
                 refused('commands', 0);
                 break;
             }
-            // An inline vector and a copied one go to the same words, read once.
-            const head = entry.args - (entry.inline ?? 0);
-            const data = at + ARGS + head;
-            const copied = length - ARGS - head;
-            const end = entry.kept ? 0 : Math.min(copied, words.length);
-            if (all instanceof SpanWords)
+            let own = placed;
+            let args = base + at + ARGS;
+            if (near !== null)
             {
-                all.copy(at + ARGS, head, run.argWords);
-                all.copy(data, end, words);
+                own = run.record;
+                args = 0;
+                near.copy(at + ARGS, entry.kept ? entry.args
+                    : Math.min(length - ARGS, own.length), own);
+            }
+            /** @type {number | void} */
+            let hr;
+            if (entry.play !== undefined)
+            {
+                hr = entry.play(device, own, args);
             }
             else
             {
-                // Word by word: a view of the run made per record costs more
-                // than the copy.
-                const own = /** @type {Uint32Array} */ (all);
+                // An inline vector and a copied one go to the same words, read once.
+                const head = entry.args - (entry.inline ?? 0);
+                const copied = length - ARGS - head;
+                const count = entry.kept ? 0 : Math.min(copied, ints.length);
+                // Word by word: a view of the run made per record costs more than the copy.
                 for (let i = 0; i < head; i++)
                 {
-                    run.argWords[i] = own[at + ARGS + i];
+                    run.argInts[i] = own[args + i];
                 }
-                for (let i = 0; i < end; i++)
+                for (let i = 0; i < count; i++)
                 {
-                    words[i] = own[data + i];
+                    ints[i] = own[args + head + i];
                 }
+                run.data = at + ARGS + head;
+                call.bytes = copied * 4;
+                hr = /** @type {NonNullable<CommandEntry['make']>} */ (entry.make)(device, call);
             }
-            run.at = at;
-            run.data = data - base;
-            call.bytes = copied * 4;
-            const hr = entry.make(device, call);
             made++;
             if (counting !== null)
             {
@@ -557,8 +596,7 @@ export function commandSet(slots, table){
             }
             if (traced.limit > 0)
             {
-                trace(names.get(entry), all, at, at + ARGS + entry.args,
-                    length - ARGS - entry.args, hr);
+                trace(names.get(entry), own, args, entry.args, length - ARGS - entry.args, hr);
             }
             if ((hr ?? 0) !== 0)
             {

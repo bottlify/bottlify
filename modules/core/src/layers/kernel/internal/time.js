@@ -30,8 +30,7 @@ const VIRTUAL_EPOCH = 1767225600000;
  * woke a sleep up to one early and told a frame's length one off; and it is set back when
  * the machine's date is. Where a browser coarsens this clock, it coarsens that one as much.
  */
-const origin = performance.timeOrigin;
-const machineNow = ()=>origin + performance.now();
+const machineNow = ()=>performance.timeOrigin + performance.now();
 
 /**
  * The clock the guest's is credited from. The machine's; or, on `clock: 'virtual'`,
@@ -137,15 +136,14 @@ export function createClock({
          */
         creditFrom(source, cap){
             const last = new Float64Array([source()]);
-            const machine = source === machineNow;
             return (limit = cap)=>{
-                const at = machine ? origin + performance.now() : source();
+                const at = source();
                 const credit = Math.min(limit, at - last[0]);
                 last[0] = at;
                 if (credit > 0)
                 {
                     ms[UPTIME_MS] += credit;
-                    ms[MACHINE_MS] = machine ? at : NaN;
+                    ms[MACHINE_MS] = source === machineNow ? at : NaN;
                     tell();
                 }
             };

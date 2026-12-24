@@ -43,15 +43,18 @@ const LAST = [
 /**
  * @param {{ code: number[], table: number[] }} program @param {typeof LAST[number]} last
  * @param {object} cork @param {number} [hot]  the bottle's bytes, which the run lies past
+ * @param {{ esp: number, before?: number[] }} [stack]  where the host puts esp, and what the
+ *     program does with it first
  */
-async function run({ code, table }, last, cork, hot = RAM){
+async function run({ code, table }, last, cork, hot = RAM, { esp, before = [] } = { esp: STACK }){
     const memory = await createMemory({ memory: { hot, window: 2 ** 31 } });
     const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory, memorySize: RAM,
         space: 2 ** 31, trapPort: 0x1234, entryVector: 0x7000, initialStack: STACK,
         closedBelow: FRAME,
         cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1, ...cork } });
     for (const [from, to] of [[FRAME, 0x160000], [CODE & ~0xffff, CODE + FRAME],
-        [STACK - STACK_RUN, STACK + STACK_RUN], [GONE, GONE + FRAME]])
+        [STACK - STACK_RUN, STACK + STACK_RUN], [GONE, GONE + FRAME],
+        ...FAR_STACKS.map(at=>[at - STACK_RUN, at + STACK_RUN])])
     {
         assert.ok(h.back(from, to));
     }
@@ -62,6 +65,9 @@ async function run({ code, table }, last, cork, hot = RAM){
     const tail = [last.store ? 0xa3 : 0xa1, ...le(last.at), 0xf4];
     h.writePhysical(CODE, Uint8Array.from(code));
     h.writePhysical(CODE + 0x900, Uint8Array.from(tail));
+    // before; jmp CODE
+    h.writePhysical(CODE + 0x910, Uint8Array.from([...before, 0xe9,
+        ...le(-(0x910 + before.length + 5))]));
     h.writePhysical(POINTERS, Uint8Array.from(table));
     for (const area of AREAS)
     {
@@ -75,10 +81,10 @@ async function run({ code, table }, last, cork, hot = RAM){
         return true;
     });
     // How the run is read is known from the first slice on: one, over the last hlt.
-    h.writeReg32('esp', STACK);
+    h.writeReg32('esp', esp);
     h.writeReg32('eip', CODE + 0x905);
     h.runSlice(1);
-    for (const at of [CODE, CODE + 0x900])
+    for (const at of [before.length > 0 ? CODE + 0x910 : CODE, CODE + 0x900])
     {
         if (cork !== INTERPRETED)
         {
@@ -105,9 +111,12 @@ async function run({ code, table }, last, cork, hot = RAM){
     const left = { fault, registers: REGISTERS.map(name=>h.readReg32(name) >>> 0),
         memory: AREAS.map(area=>Array.from({ length: 3 * SPAN / 4 },
             (_, i)=>h.readU32(area - SPAN + 4 * i))) };
-    const { framesMapped, readSwitches } = h.corkDiagnostics();
-    return { left, framesMapped, readSwitches };
+    const { framesMapped, readSwitches, stackFar } = h.corkDiagnostics();
+    return { left, framesMapped, readSwitches, stackFar };
 }
+
+/** Past what a bottle of `RAM` bytes reaches: low in the window and at its end. */
+const FAR_STACKS = [0x20000000, 2 ** 31 - STACK_RUN];
 
 const INTERPRETED = Object.freeze({ translate: false, flatSpace: false });
 
@@ -144,3 +153,35 @@ for (const [name, cork, tested] of /** @type {[string, object, boolean][]} */ ([
         }
     });
 }
+
+test('a program on a stack the run\'s memory does not reach ends as interpreted', async()=>{
+    const pick = random(11);
+    let tested = 0;
+    for (let seed = 1; seed <= 120; seed++)
+    {
+        const program = generate(seed);
+        const at = FAR_STACKS[seed % FAR_STACKS.length];
+        // Put there by the host as a fiber's is, or by the program: mov esp, imm32, or
+        // mov ebp, imm32; leave,
+        const ways = [{ esp: at }, { esp: STACK, before: [0xbc, ...le(at)] },
+            { esp: STACK, before: [0xbd, ...le(at - 4), 0xc9] },
+            // and as a number for a while: mov ebp, esp; mov esp, 7; mov ecx, 90;
+            // L: add eax, esp; dec ecx; jnz L; mov esp, ebp
+            { esp: at, before: [0x89, 0xe5, 0xbc, ...le(7), 0xb9, ...le(90), 0x01, 0xe0, 0x49,
+                0x75, 0xfb, 0x89, 0xec] },
+            { esp: STACK, before: [0x89, 0xe5, 0xbc, ...le(-7), 0xb9, ...le(90), 0x01, 0xe0, 0x49,
+                0x75, 0xfb, 0x89, 0xec] }];
+        const stack = ways[seed % ways.length];
+        const last = LAST[pick(LAST.length - 1)];
+        const told = `seed ${seed}, ${last.name}, ${JSON.stringify(stack)}`;
+        const interpreted = await run(program, last, INTERPRETED, RAM, stack);
+        for (const hot of [RAM, 2 ** 31])
+        {
+            const flat = await run(program, last, { flatSpace: true }, hot, stack);
+            assert.deepEqual(flat.left, interpreted.left, `${told}: in ${hot}`);
+            assert.equal(flat.framesMapped, false, told);
+            tested += flat.stackFar;
+        }
+    }
+    assert.ok(tested > 60, `${tested} programs had their stacks tested`);
+});

@@ -41,8 +41,10 @@
  * each of its entries (`drawSources`).
  */
 
-import { commandSet, commandWord, recordWords, walkWords, wordBase } from '../d3d8/commands.js';
-import { SpanWords } from '../internal/span-words.js';
+import {
+    commandSet, commandWord, placedRecords, recordWords, walkWords, wordBase,
+} from '../d3d8/commands.js';
+import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 import { COMMAND } from '../seam/block.js';
 import { BytePieces, ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
@@ -56,42 +58,16 @@ const asBoolean = word=>((word & 0xff) !== 0 ? 1 : 0);
 const normaliseInt = word=>(2 * (word | 0) + 1) / 4294967295;
 
 /**
- * How one argument is decoded: `u` an unsigned integer, `i` a signed one, `b` a GLboolean.
+ * A call of integers alone, made of the record's words where they lie. Each is written out: by
+ * a letter an argument and a method's name, decoding cost more than most of the calls do.
+ * A fraction handed on so is made on the heap (`listed`).
  *
- * @type {Record<string, (word: number) => number>}
- */
-const DECODERS = {
-    u: word=>word >>> 0,
-    i: word=>word | 0,
-    b: asBoolean,
-};
-
-/**
- * A call whose arguments go to the context method of the same name, decoded, one by one:
- * an array and a spread per call cost more than most of the calls do. Integers alone: a
- * fraction handed to a method found by its name is made on the heap (`listed`).
- *
- * @param {string} kinds  a letter an argument, up to six @param {string} method
+ * @param {number} args
+ * @param {(gl: any, words: Int32Array, at: number) => number | void} play
+ * @param {NonNullable<import('../d3d8/commands.js').CommandEntry['mirror']>} [mirror]
  * @returns {import('../d3d8/commands.js').CommandEntry}
  */
-const same = (kinds, method)=>{
-    const args = kinds.length;
-    const [a, b, c, d, e, f] = [...kinds].map(kind=>DECODERS[kind]);
-    /** @type {((context: any, call: import('../d3d8/commands.js').CommandArgs) => any)[]} */
-    const byCount = [
-        context=>context[method](),
-        (context, call)=>context[method](a(call.arg(0))),
-        (context, call)=>context[method](a(call.arg(0)), b(call.arg(1))),
-        (context, call)=>context[method](a(call.arg(0)), b(call.arg(1)), c(call.arg(2))),
-        (context, call)=>context[method](a(call.arg(0)), b(call.arg(1)), c(call.arg(2)),
-            d(call.arg(3))),
-        (context, call)=>context[method](a(call.arg(0)), b(call.arg(1)), c(call.arg(2)),
-            d(call.arg(3)), e(call.arg(4))),
-        (context, call)=>context[method](a(call.arg(0)), b(call.arg(1)), c(call.arg(2)),
-            d(call.arg(3)), e(call.arg(4)), f(call.arg(5))),
-    ];
-    return { args, make: byCount[args] };
-};
+const direct = (args, play, mirror)=>(mirror ? { args, play, mirror } : { args, play });
 
 /**
  * A call of floats alone, made as the context's list form of it (`glRotatefv` of
@@ -237,10 +213,25 @@ const COLOURED = [GL.AMBIENT, GL.DIFFUSE, GL.SPECULAR];
 
 /** Four numbers a list form is given, a byte's 255th among them, which a float would round. */
 const NUMBERS = new Float64Array(4);
-/** @param {string} method @returns {import('../d3d8/commands.js').CommandEntry} */
-const programParameterVector = method=>({
+/** The four floats of a program parameter, for the context to copy, and their words. */
+const PARAMETER = new Float32Array(4);
+const PARAMETER_WORDS = new Int32Array(PARAMETER.buffer);
+/**
+ * A program parameter's vector, the call a frame makes most: the pointer's place in the
+ * arguments, then the floats.
+ *
+ * @param {(gl: any, target: number, index: number, values: Float32Array) => void} set
+ * @returns {import('../d3d8/commands.js').CommandEntry}
+ */
+const programParameterVector = set=>({
     args: 3, pointer: 2, bytes: 16,
-    make: (context, c)=>context[method](c.arg(0) >>> 0, c.arg(1) >>> 0, c.first('floats', 4)),
+    play: (gl, w, at)=>{
+        for (let k = 0; k < 4; k++)
+        {
+            PARAMETER_WORDS[k] = w[at + 3 + k];
+        }
+        set(gl, w[at] >>> 0, w[at + 1] >>> 0, PARAMETER);
+    },
 });
 
 /** @param {string} method @returns {import('../d3d8/commands.js').CommandEntry} */
@@ -338,58 +329,66 @@ const COLOUR = [0, 0, 0, 1];
 /** @type {Record<string, import('../d3d8/commands.js').CommandEntry>} */
 const TABLE = {
     // --- capabilities, bindings, selectors ---
-    glEnable: same('u', 'glEnable'),
-    glDisable: same('u', 'glDisable'),
-    glEnableClientState: { ...same('u', 'glEnableClientState'),
-        mirror: GL_MIRRORS.enableClientState },
-    glDisableClientState: { ...same('u', 'glDisableClientState'),
-        mirror: GL_MIRRORS.disableClientState },
-    glBindTexture: same('uu', 'glBindTexture'),
-    glActiveTextureARB: same('u', 'glActiveTextureARB'),
-    glClientActiveTextureARB: { ...same('u', 'glClientActiveTextureARB'),
-        mirror: GL_MIRRORS.clientUnit },
-    glBindBufferARB: { ...same('uu', 'glBindBufferARB'), mirror: GL_MIRRORS.bind },
-    glBindProgramARB: same('uu', 'glBindProgramARB'),
-    glMatrixMode: same('u', 'glMatrixMode'),
-    glEnableVertexAttribArrayARB: { ...same('u', 'glEnableVertexAttribArrayARB'),
-        mirror: GL_MIRRORS.enableAttrib },
-    glDisableVertexAttribArrayARB: { ...same('u', 'glDisableVertexAttribArrayARB'),
-        mirror: GL_MIRRORS.disableAttrib },
-    glActiveStencilFaceEXT: same('u', 'glActiveStencilFaceEXT'),
+    glEnable: direct(1, (gl, w, at)=>gl.glEnable(w[at] >>> 0)),
+    glDisable: direct(1, (gl, w, at)=>gl.glDisable(w[at] >>> 0)),
+    glEnableClientState: direct(1, (gl, w, at)=>gl.glEnableClientState(w[at] >>> 0),
+        GL_MIRRORS.enableClientState),
+    glDisableClientState: direct(1, (gl, w, at)=>gl.glDisableClientState(w[at] >>> 0),
+        GL_MIRRORS.disableClientState),
+    glBindTexture: direct(2, (gl, w, at)=>gl.glBindTexture(w[at] >>> 0, w[at + 1] >>> 0)),
+    glActiveTextureARB: direct(1, (gl, w, at)=>gl.glActiveTextureARB(w[at] >>> 0)),
+    glClientActiveTextureARB: direct(1, (gl, w, at)=>gl.glClientActiveTextureARB(w[at] >>> 0),
+        GL_MIRRORS.clientUnit),
+    glBindBufferARB: direct(2, (gl, w, at)=>gl.glBindBufferARB(w[at] >>> 0, w[at + 1] >>> 0),
+        GL_MIRRORS.bind),
+    glBindProgramARB: direct(2, (gl, w, at)=>gl.glBindProgramARB(w[at] >>> 0, w[at + 1] >>> 0)),
+    glMatrixMode: direct(1, (gl, w, at)=>gl.glMatrixMode(w[at] >>> 0)),
+    glEnableVertexAttribArrayARB: direct(1, (gl, w, at)=>gl.glEnableVertexAttribArrayARB(
+        w[at] >>> 0), GL_MIRRORS.enableAttrib),
+    glDisableVertexAttribArrayARB: direct(1, (gl, w, at)=>gl.glDisableVertexAttribArrayARB(
+        w[at] >>> 0), GL_MIRRORS.disableAttrib),
+    glActiveStencilFaceEXT: direct(1, (gl, w, at)=>gl.glActiveStencilFaceEXT(w[at] >>> 0)),
     // --- fixed state ---
-    glCullFace: same('u', 'glCullFace'),
-    glFrontFace: same('u', 'glFrontFace'),
-    glDepthFunc: same('u', 'glDepthFunc'),
-    glDepthMask: same('b', 'glDepthMask'),
-    glColorMask: same('bbbb', 'glColorMask'),
-    glBlendFunc: same('uu', 'glBlendFunc'),
+    glCullFace: direct(1, (gl, w, at)=>gl.glCullFace(w[at] >>> 0)),
+    glFrontFace: direct(1, (gl, w, at)=>gl.glFrontFace(w[at] >>> 0)),
+    glDepthFunc: direct(1, (gl, w, at)=>gl.glDepthFunc(w[at] >>> 0)),
+    glDepthMask: direct(1, (gl, w, at)=>gl.glDepthMask(asBoolean(w[at]))),
+    glColorMask: direct(4, (gl, w, at)=>gl.glColorMask(asBoolean(w[at]), asBoolean(w[at + 1]),
+        asBoolean(w[at + 2]), asBoolean(w[at + 3]))),
+    glBlendFunc: direct(2, (gl, w, at)=>gl.glBlendFunc(w[at] >>> 0, w[at + 1] >>> 0)),
     glAlphaFunc: inlineFloats(1, 'glAlphaFuncv'),
-    glStencilOp: same('uuu', 'glStencilOp'),
-    glStencilFunc: same('uiu', 'glStencilFunc'),
-    glStencilMask: same('u', 'glStencilMask'),
-    glClearStencil: same('i', 'glClearStencil'),
+    glStencilOp: direct(3, (gl, w, at)=>gl.glStencilOp(w[at] >>> 0, w[at + 1] >>> 0,
+        w[at + 2] >>> 0)),
+    glStencilFunc: direct(3, (gl, w, at)=>gl.glStencilFunc(w[at] >>> 0, w[at + 1],
+        w[at + 2] >>> 0)),
+    glStencilMask: direct(1, (gl, w, at)=>gl.glStencilMask(w[at] >>> 0)),
+    glClearStencil: direct(1, (gl, w, at)=>gl.glClearStencil(w[at])),
     glClearColor: listed(4, 'glClearColorv'),
     glClearDepth: listedDoubles(1, 'glClearDepthv'),
     glDepthRange: listedDoubles(2, 'glDepthRangev'),
-    glPolygonMode: same('uu', 'glPolygonMode'),
+    glPolygonMode: direct(2, (gl, w, at)=>gl.glPolygonMode(w[at] >>> 0, w[at + 1] >>> 0)),
     glPolygonOffset: listed(2, 'glPolygonOffsetv'),
     glPolygonOffsetClamp: listed(3, 'glPolygonOffsetClampv'),
-    glShadeModel: same('u', 'glShadeModel'),
-    glScissor: same('iiii', 'glScissor'),
-    glViewport: same('iiii', 'glViewport'),
-    glDrawBuffer: same('u', 'glDrawBuffer'),
-    glReadBuffer: same('u', 'glReadBuffer'),
+    glShadeModel: direct(1, (gl, w, at)=>gl.glShadeModel(w[at] >>> 0)),
+    glScissor: direct(4, (gl, w, at)=>gl.glScissor(w[at], w[at + 1], w[at + 2], w[at + 3])),
+    glViewport: direct(4, (gl, w, at)=>gl.glViewport(w[at], w[at + 1], w[at + 2], w[at + 3])),
+    glDrawBuffer: direct(1, (gl, w, at)=>gl.glDrawBuffer(w[at] >>> 0)),
+    glReadBuffer: direct(1, (gl, w, at)=>gl.glReadBuffer(w[at] >>> 0)),
     glLineWidth: listed(1, 'glLineWidthv'),
     glPointSize: listed(1, 'glPointSizev'),
-    glClear: same('u', 'glClear'),
+    glClear: direct(1, (gl, w, at)=>gl.glClear(w[at] >>> 0)),
     // --- where arrays are drawn from: the pointer is kept, not read ---
-    glVertexPointer: { ...same('iuiu', 'glVertexPointer'), mirror: GL_MIRRORS.vertexPointer },
-    glTexCoordPointer: { ...same('iuiu', 'glTexCoordPointer'),
-        mirror: GL_MIRRORS.texCoordPointer },
-    glColorPointer: { ...same('iuiu', 'glColorPointer'), mirror: GL_MIRRORS.colorPointer },
-    glNormalPointer: { ...same('uiu', 'glNormalPointer'), mirror: GL_MIRRORS.normalPointer },
-    glVertexAttribPointerARB: { ...same('uiubiu', 'glVertexAttribPointerARB'),
-        mirror: GL_MIRRORS.attribPointer },
+    glVertexPointer: direct(4, (gl, w, at)=>gl.glVertexPointer(w[at], w[at + 1] >>> 0, w[at + 2],
+        w[at + 3] >>> 0), GL_MIRRORS.vertexPointer),
+    glTexCoordPointer: direct(4, (gl, w, at)=>gl.glTexCoordPointer(w[at], w[at + 1] >>> 0,
+        w[at + 2], w[at + 3] >>> 0), GL_MIRRORS.texCoordPointer),
+    glColorPointer: direct(4, (gl, w, at)=>gl.glColorPointer(w[at], w[at + 1] >>> 0, w[at + 2],
+        w[at + 3] >>> 0), GL_MIRRORS.colorPointer),
+    glNormalPointer: direct(3, (gl, w, at)=>gl.glNormalPointer(w[at] >>> 0, w[at + 1],
+        w[at + 2] >>> 0), GL_MIRRORS.normalPointer),
+    glVertexAttribPointerARB: direct(6, (gl, w, at)=>gl.glVertexAttribPointerARB(w[at] >>> 0,
+        w[at + 1], w[at + 2] >>> 0, asBoolean(w[at + 3]), w[at + 4], w[at + 5] >>> 0),
+    GL_MIRRORS.attribPointer),
     // --- draws from buffer objects, their indices copied ---
     glDrawArrays: { args: 3, arrays: true,
         make: (context, c)=>{
@@ -415,9 +414,9 @@ const TABLE = {
         make: (context, c)=>context.glBufferSubDataARB(c.arg(0) >>> 0, c.arg(1) | 0,
             c.arg(2) | 0, c.window(c.arg(2))) },
     // --- matrices ---
-    glLoadIdentity: same('', 'glLoadIdentity'),
-    glPushMatrix: same('', 'glPushMatrix'),
-    glPopMatrix: same('', 'glPopMatrix'),
+    glLoadIdentity: direct(0, gl=>gl.glLoadIdentity()),
+    glPushMatrix: direct(0, gl=>gl.glPushMatrix()),
+    glPopMatrix: direct(0, gl=>gl.glPopMatrix()),
     glLoadMatrixf: matrix('glLoadMatrixf'),
     glMultMatrixf: matrix('glMultMatrixf'),
     glTranslatef: listed(3, 'glTranslatefv'),
@@ -426,8 +425,10 @@ const TABLE = {
     glOrtho: listedDoubles(6, 'glOrthov'),
     glFrustum: listedDoubles(6, 'glFrustumv'),
     // --- program parameters ---
-    glProgramEnvParameter4fvARB: programParameterVector('glProgramEnvParameter4fARB'),
-    glProgramLocalParameter4fvARB: programParameterVector('glProgramLocalParameter4fARB'),
+    glProgramEnvParameter4fvARB: programParameterVector((gl, target, index, values)=>
+        gl.glProgramEnvParameter4fARB(target, index, values)),
+    glProgramLocalParameter4fvARB: programParameterVector((gl, target, index, values)=>
+        gl.glProgramLocalParameter4fARB(target, index, values)),
     glProgramEnvParameter4fARB: inlineFloats(2, 'glProgramEnvParameter4fARB', 4),
     glProgramLocalParameter4fARB: inlineFloats(2, 'glProgramLocalParameter4fARB', 4),
     // --- lights and fog: a frame sets them per object ---
@@ -446,8 +447,8 @@ const TABLE = {
     glTexParameterf: inlineFloats(2, 'glTexParameterfv'),
     glTexParameteri: integerParameter('glTexParameterfv', GL.TEXTURE_BORDER_COLOR),
     // --- immediate mode: the values themselves, a draw at glEnd ---
-    glBegin: same('u', 'glBegin'),
-    glEnd: same('', 'glEnd'),
+    glBegin: direct(1, (gl, w, at)=>gl.glBegin(w[at] >>> 0)),
+    glEnd: direct(0, gl=>gl.glEnd()),
     glVertex2f: widened(2, 'glVertex4fv', VERTEX),
     glVertex3f: widened(3, 'glVertex4fv', VERTEX),
     glVertex2fv: vectored(2, 'glVertex4fv', VERTEX),
@@ -484,7 +485,7 @@ TABLE.glTexGenfv = {
 
 // --- OpenGL 1.3 to 2.0 under their core names, and the GLSL program's ---
 Object.assign(TABLE, {
-    glActiveTexture: same('u', 'glActiveTextureARB'),
+    glActiveTexture: direct(1, (gl, w, at)=>gl.glActiveTextureARB(w[at] >>> 0)),
     glClientActiveTexture: TABLE.glClientActiveTextureARB,
     glBindBuffer: TABLE.glBindBufferARB,
     glBufferData: TABLE.glBufferDataARB,
@@ -492,13 +493,18 @@ Object.assign(TABLE, {
     glVertexAttribPointer: TABLE.glVertexAttribPointerARB,
     glEnableVertexAttribArray: TABLE.glEnableVertexAttribArrayARB,
     glDisableVertexAttribArray: TABLE.glDisableVertexAttribArrayARB,
-    glBlendFuncSeparate: same('uuuu', 'glBlendFuncSeparate'),
-    glBlendEquation: same('u', 'glBlendEquation'),
-    glBlendEquationSeparate: same('uu', 'glBlendEquationSeparate'),
-    glStencilFuncSeparate: same('uuiu', 'glStencilFuncSeparate'),
-    glStencilOpSeparate: same('uuuu', 'glStencilOpSeparate'),
-    glStencilMaskSeparate: same('uu', 'glStencilMaskSeparate'),
-    glUseProgram: same('u', 'glUseProgram'),
+    glBlendFuncSeparate: direct(4, (gl, w, at)=>gl.glBlendFuncSeparate(w[at] >>> 0, w[at + 1] >>> 0,
+        w[at + 2] >>> 0, w[at + 3] >>> 0)),
+    glBlendEquation: direct(1, (gl, w, at)=>gl.glBlendEquation(w[at] >>> 0)),
+    glBlendEquationSeparate: direct(2, (gl, w, at)=>gl.glBlendEquationSeparate(w[at] >>> 0,
+        w[at + 1] >>> 0)),
+    glStencilFuncSeparate: direct(4, (gl, w, at)=>gl.glStencilFuncSeparate(w[at] >>> 0,
+        w[at + 1] >>> 0, w[at + 2], w[at + 3] >>> 0)),
+    glStencilOpSeparate: direct(4, (gl, w, at)=>gl.glStencilOpSeparate(w[at] >>> 0, w[at + 1] >>> 0,
+        w[at + 2] >>> 0, w[at + 3] >>> 0)),
+    glStencilMaskSeparate: direct(2, (gl, w, at)=>gl.glStencilMaskSeparate(w[at] >>> 0,
+        w[at + 1] >>> 0)),
+    glUseProgram: direct(1, (gl, w, at)=>gl.glUseProgram(w[at] >>> 0)),
 });
 TABLE.glBlendColor = listed(4, 'glBlendColorv');
 TABLE.glBindFramebuffer = { args: 2,
@@ -619,7 +625,20 @@ export const RING_KEPT = 1;
 export const RING_HANDED = 2;
 
 /**
- * The elements draws of a ring's run whose copied indices are still the bytes at the
+ * The words of the shortest record whose indices are kept and named by address: of bytes, so
+ * lists of 16-bit indices reach it at twice the count that 32-bit ones do. A shorter list goes
+ * with its record already, and to look for it, watch its pages and cut the run around it costs
+ * the engine's thread more than the bytes do: Doom 3's play is 4 to 6 % faster without
+ * (roadmap/trade-offs.md). A list of 16 KB is dearer for the worker to take than to bind.
+ */
+const KEPT_RECORD_WORDS = 512;
+
+/** Where `markRing`'s run lies. */
+const PLACED = { words: new Int32Array(0), at: 0 };
+const NO_INTS = new Int32Array(0);
+
+/**
+ * The long elements draws of a ring's run whose copied indices are still the bytes at the
  * program's address, unwritten since `since` (`kept-ranges.js` stillAt), as pairs: word
  * offset, then `RING_KEPT` (both sides keep the range) or `RING_HANDED` (the copy goes with
  * the address). Only draws that may go as they lie are asked; the play decides by state.
@@ -636,17 +655,22 @@ export function markRing(records, since, keep){
     {
         return MARKED;
     }
-    const all = walkWords(records, WALKED);
-    const base = wordBase(records);
-    const words = records.length >>> 2;
+    const near = placedRecords(records, records.byteLength, PLACED) ? null
+        : WALKED.of(/** @type {import('../internal/guest-span.js').GuestSpan} */ (records));
+    const placed = PLACED.words;
+    const all = near ?? placed;
+    const base = near ? 0 : PLACED.at;
+    const words = Math.floor(records.byteLength / 4);
     for (let at = 0; at < words;)
     {
-        const length = commandWord(all, base + at + 1) >>> 2;
+        // In their order: the words are copied from the one asked for on (`SpanWords`).
+        const slot = near ? near.at(at) : placed[base + at];
+        const length = (near ? near.at(at + 1) : placed[base + at + 1]) >>> 2;
         if (length === 0 || at + length > words)
         {
             break;
         }
-        const entry = ELEMENTS[commandWord(all, base + at)];
+        const entry = length < KEPT_RECORD_WORDS ? undefined : ELEMENTS[slot];
         const elements = entry?.elements;
         if (entry && elements)
         {
@@ -672,12 +696,13 @@ export function markRing(records, since, keep){
         }
         at += length;
     }
+    PLACED.words = NO_INTS;
     return MARKED;
 }
 
 /** The words of `markRing`'s walk and then `ringRun`'s, and those `playPieces` reads. */
-const WALKED = new SpanWords();
-const PIECES = new SpanWords();
+const WALKED = lastingSpanWords();
+const PIECES = lastingSpanWords();
 
 /** `markRing`'s answer, its own. */
 const MARKED = { draws: /** @type {number[]} */ ([]), count: 0, written: 0 };
@@ -771,14 +796,14 @@ function ringRun(context, records, since, named){
     if (marks === 0)
     {
         cuts[0] = 0;
-        cuts[1] = records.length;
+        cuts[1] = records.byteLength;
         kinds[0] = 0;
         pieces.count = 1;
         return context.commands(pieces, null);
     }
     const all = walkWords(records, WALKED);
     const base = wordBase(records);
-    const words = records.length >>> 2;
+    const words = records.byteLength >>> 2;
     /** @type {number[]} */
     const whole = nested ? [] : RUN.whole;
     let count = 0;
@@ -818,7 +843,7 @@ function ringRun(context, records, since, named){
     {
         kinds[count] = 0;
         cuts[count * 2] = from * 4;
-        cuts[count * 2 + 1] = records.length;
+        cuts[count * 2 + 1] = records.byteLength;
         count++;
     }
     pieces.count = count;
@@ -882,7 +907,7 @@ export function playPieces(context, pieces, copies, refused){
         AT_ADDRESS.bytes = how === RING_HANDED ? to - from - (HEADER + entry.args) * 4 : 0;
         AT_ADDRESS.arguments = entry.args;
         AT_ADDRESS.handed = how === RING_HANDED;
-        entry.make(context, /** @type {any} */ (AT_ADDRESS));
+        /** @type {Function} */ (entry.make)(context, AT_ADDRESS);
         AT_ADDRESS.records = NO_RECORDS;
         AT_ADDRESS.all = NO_WORDS;
         AT_INDICES.copy = undefined;

@@ -19,7 +19,8 @@
  *
  * A store is taken to reach the same word as a locked access when its operand
  * has the same base, index and displacement, or the same displacement far
- * into a block (a block's field reached through another register).
+ * into a block (a block's field reached through another register). Code made
+ * from `@guestCode` is not read here: its compiler refuses such a store.
  *
  *     node tools/checks/check-lock-release.mjs
  */
@@ -38,15 +39,14 @@ import {
     reallocLongCode,
 } from '../../modules/core/src/layers/win32/kernel32/guest-heap-long.js';
 import { sectionCode, srwCode } from '../../modules/core/src/layers/win32/kernel32/lock-code.js';
-import { eventStateCode, releaseMutexCode, waitOneCode }
-    from '../../modules/core/src/layers/win32/kernel32/wait-one.js';
 import {
     COMPARE_EXCHANGE_CODE, DECREMENT_CODE, EXCHANGE_ADD_CODE, EXCHANGE_CODE, INCREMENT_CODE,
     LONG_COMPARE_EXCHANGE_CODE, LONG_DECREMENT_CODE, LONG_EXCHANGE_ADD_CODE, LONG_EXCHANGE_CODE,
     LONG_INCREMENT_CODE,
 } from '../../modules/core/src/layers/win32/kernel32/interlocked.js';
-import { queryPerformanceCounterCode, sleepCode }
+import { queryPerformanceCounterCode }
     from '../../modules/core/src/layers/win32/kernel32/process.js';
+import { SLIST_LONG } from '../../modules/core/src/layers/win32/kernel32/slist-long.js';
 import { executeOnceCode, sleepCsCode, sleepSrwCode }
     from '../../modules/core/src/layers/win32/kernel32/slimsync.js';
 
@@ -119,16 +119,12 @@ const routines = [
     ['GlobalAlloc', globalAllocCode(AT, TRAP, 0x500000, 0x21000)],
     ['GlobalFree', globalFreeCode(AT, TRAP, 0x500000, 0x22000)],
     ...locks(false),
-    ['WaitForSingleObject', waitOneCode(AT, TRAP, 0x50000, 1, 2)],
-    ['ReleaseMutex', releaseMutexCode(AT, TRAP, 0x50000, 2)],
-    ['SetEvent', eventStateCode(AT, TRAP, 0x50000, 2)],
     ['InterlockedCompareExchange', COMPARE_EXCHANGE_CODE],
     ['InterlockedDecrement', DECREMENT_CODE],
     ['InterlockedExchangeAdd', EXCHANGE_ADD_CODE],
     ['InterlockedExchange', EXCHANGE_CODE],
     ['InterlockedIncrement', INCREMENT_CODE],
     ['QueryPerformanceCounter', queryPerformanceCounterCode(AT, TRAP, 0x60000)],
-    ['Sleep', sleepCode(AT, TRAP, 0x61000)],
     ['SleepConditionVariableSRW', sleepSrwCode(AT, { sleep: TRAP, timedOut: TRAP + 8,
         shared: TRAP + 16, exclusive: TRAP + 24 })],
     ['SleepConditionVariableCS', sleepCsCode(AT, { sleep: TRAP, timedOut: TRAP + 8,
@@ -150,6 +146,7 @@ const longRoutines = [
     ['GlobalAlloc', globalAllocLongCode(PLACED, 0x500000).code],
     ['GlobalFree', globalFreeLongCode(PLACED, 0x500000).code],
     ...locks(true),
+    ...Object.entries(SLIST_LONG),
     ['InterlockedCompareExchange', LONG_COMPARE_EXCHANGE_CODE],
     ['InterlockedDecrement', LONG_DECREMENT_CODE],
     ['InterlockedExchangeAdd', LONG_EXCHANGE_ADD_CODE],

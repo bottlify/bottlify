@@ -166,6 +166,18 @@ jobs:
       - run: npm run cdp:shaders
         env:
           CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+      # Clip planes against the same shaders discarding.
+      - run: npm run cdp:clip
+        env:
+          CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+      # Fixed-function lighting in WGSL against the reference.
+      - run: npm run cdp:lighting
+        env:
+          CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+      # SPIR-V shaders against the GLSL they were compiled from.
+      - run: npm run cdp:spirv
+        env:
+          CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
       # The WGSL tessellator against the reference tessellator's corpus.
       - run: npm run cdp:tess
         env:
@@ -176,6 +188,10 @@ jobs:
           CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
       # Vertex streams the vertex stage reads itself against WebGPU's fetch.
       - run: npm run cdp:pull
+        env:
+          CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+      # A Direct3D 8 program's frame, drawn in the graphics worker as the product draws it.
+      - run: npm run cdp:triangle -- --graphics-worker
         env:
           CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
       # An ARB program loaded and frames shown, through the launcher's path.

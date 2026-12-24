@@ -7,8 +7,7 @@
 /**
  * A wait on the run's turn bell. When racing another event, the caller
  * supplies a watch to receive the cancellation of just this wait.
- * @typedef {((ms: number, watch?: { clear?: () => void }) => Promise<unknown>) &
- *     { wake?: () => void }} Nap  The run's bell can also wake its naps directly.
+ * @typedef {(ms: number, watch?: { clear?: () => void }) => Promise<unknown>} Nap
  */
 
 /**
@@ -28,7 +27,8 @@
  *     store?: any, evictOthers?: boolean, prefetch?: boolean, preload?: boolean, local?: boolean,
  *     progress?: (state: { bytes: number, total: number } | { unbacked: string }) => void,
  *     indexSha256?: string,
- *     retry?: { attempts?: number, baseDelayMs?: number, maxDelayMs?: number } }} BundleLayer
+ *     retry?: { attempts?: number, baseDelayMs?: number, maxDelayMs?: number,
+ *         stallMs?: number } }} BundleLayer
  */
 
 /**
@@ -171,7 +171,7 @@
  *     late to see any of it. `sequenceBase` is set by `createApp` on a rebuilt
  *     machine, `journal` and `now` on every process of the run; none is
  *     something a caller supplies.
- * @property {{ drained?: boolean, sampleRate?: number, mp3?: boolean,
+ * @property {{ drained?: boolean, sampleRate?: number, mp3?: boolean, soundRows?: boolean,
  *     memory?: { table: Uint8Array },
  *     beside?: boolean,
  *     opened?: (memory: { table: Uint8Array }) => void }} [audio]
@@ -182,6 +182,8 @@
  *     set by `createApp` on a rebuilt machine so the storage outlives the
  *     process that made it, and `opened`, told the output a machine made at its
  *     program's first sound device; neither is something a caller supplies.
+ *     `soundRows: false` leaves GetCurrentPosition, Lock and Unlock of a DirectSound buffer
+ *     to the host, the second path of their gates.
  * @property {'win2000' | 'winxp' | 'win7' | 'win10' | 'auto'} [windows]
  *     The Windows the machine is, a bottle's setting: 2000 SP4, XP SP3, 7 SP1
  *     or 10 (build 19045). Every place a program reads the version from agrees
@@ -224,7 +226,7 @@
  *     versions name its DirectX -- 7.0, 8.1, or 9.0c for 9 and 10. Absent,
  *     every library and DirectX 9.0c; any other name is refused.
  * @property {{ network?: any, trustedRoots?: (Uint8Array | string)[],
- *     handleWords?: boolean,
+ *     handleWords?: boolean, userWords?: boolean | string[],
  *     steam?: import('./layers/win32/steamclient/client.js').SteamAccount }} [win32]
  *     `network` is the transport under Winsock, in the shape the win32 layer's
  *     `wsock32/transport.js` names: what a relay client hands back, or an
@@ -236,7 +238,9 @@
  *     nothing. `handleWords: false` leaves out the table of handle words that
  *     WaitForSingleObject, ReleaseMutex, ReleaseSemaphore, SetEvent and ResetEvent
  *     answer from in the guest, so every such call is the host's: the second path
- *     of their gates.
+ *     of their gates. `userWords: true` has user32's GetCursorPos, ShowCursor,
+ *     GetForegroundWindow and PeekMessage answered in the guest from words of
+ *     their own, a list of those names the ones in it; off by default.
  *     `steam` is a signed-in Steam account (its Steam ID, name and the app ids
  *     its licences grant, as the embedder established with the person's own
  *     sign-in): the run then has a Steam client running, which a game's
@@ -352,7 +356,7 @@
  *           standard handles, duplicated for it (`consoleOnly`), its own when it
  *           is a console program; a window program has none (`handedDown`).
  * @property {{ handle: number, side: 'server' | 'client', canRead: boolean, canWrite: boolean,
- *     messages: boolean, flags?: number }[]} [pipeEnds]
+ *     messages: boolean, flags?: number, consoleOnly?: boolean }[]} [pipeEnds]
  *           The pipe ends a child in a worker of its own inherits, under the
  *           parent's numbers: served where the parent holds them, across the
  *           link (`system.pipes`), and held here as stand-ins.
@@ -471,6 +475,8 @@
  * @property {number} [bundle.retry.attempts]     Including the first. Default 6.
  * @property {number} [bundle.retry.baseDelayMs]  Doubled each attempt. Default 250.
  * @property {number} [bundle.retry.maxDelayMs]   Ceiling for that. Default 10000.
+ * @property {number} [bundle.retry.stallMs]      How long an attempt may go without a byte
+ *     arriving before it is aborted, a failed one. Default 20000.
  * @property {BundleLayer[]} [bundle.layers]  Bundles the bottle stands on - a
  *           runtime built once and shared by bottles - under it on C:, the
  *           first over the next. A layer is a bottle's system files alone:
@@ -530,11 +536,6 @@
  *     `timer` is the page's own distinction, between a machine that has
  *     stopped retiring instructions and one still spinning through turns,
  *     which its default wait needs.
- * @property {boolean} [yieldsOnWait]  A wait with sleep false is just a yield.
- *     While asleep for a deadline the event loop can run too.
- * @property {() => void} [wake]  End a timer wait on a host answer.
- *     With this the loop rings the sleeper directly instead of giving it
- *     a promise for the same answer among `wakes`.
  * @property {(count: number) => void} [machines]
  *     How many machines take turns on the thread now, told whenever it
  *     changes: a pacing that may block the thread to wait must not while

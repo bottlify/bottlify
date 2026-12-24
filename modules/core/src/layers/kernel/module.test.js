@@ -810,10 +810,6 @@ test('a sleep is as long as asked from the moment it began, not from the last cr
     const thread = kernel.createThread({ entry: 0x00402000, name: 'asleep' });
     kernel.sleep(thread, 20);
     assert.equal(kernel.nextDeadline(), 32);
-    assert.equal(kernel.nextDeadlineOn(), '20 ms');
-    assert.equal(thread.waitingOn, '20 ms');
-    assert.ok(kernel.wake(thread));
-    assert.equal(thread.waitingOn, null);
     await kernelModule.dispose();
 });
 

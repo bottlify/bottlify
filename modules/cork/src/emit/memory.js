@@ -31,10 +31,10 @@ import { PageFlag, STORE_FLAGS, shutTo } from '../runtime/pages.js';
 import { FRAME_CHECK, FRAME_CLOSED, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED }
     from '@bottlify/cellar';
 import { I32, I64 } from './flags.js';
-import { Exit, Local, STATE_PARAMS } from './region.js';
+import { Exit, Local, STATE_PARAMS, regionMark } from './region.js';
 import { BlockEdges, RESET, WINDOW } from './edges.js';
 import { guestOf } from '../region.js';
-import { closeTables, doublesOver, f64Table, i32Table, lastingI32Table, openTables,
+import { atWorkspaceEnd, closeTables, doublesOver, f64Table, i32Table, lastingI32Table, openTables,
     optionalTables, u8Table } from './workspace.js';
 import {
     atTables, codeRangesAt, deltaType, fixedAt, intoRange, mmuAt, offsetPast,
@@ -149,15 +149,33 @@ function wrapIntoRam(b, layout, addr = Local.addr){
 
 /**
  * Pushes whether `width` bytes at the address in `addr` are not all in what the space's run
- * (`flatLayout`) holds now (`runTop`) past its first 64 KiB, which no program has: a sum past
- * either end is a larger number than what lies between them. The word is read as the function
- * is entered: it only rises, and one gone stale has the access made by the interpreter.
+ * (`flatLayout`) holds now (`runTop`) past its first 64 KiB, which no program has: one compare,
+ * a sum past either end being larger than all between. The word is read at the function's
+ * entry: it only rises, and one gone stale leaves the access to the interpreter. In long mode
+ * the whole address is compared (`windowAddress`), or `addr` where that is all of it.
  *
- * @param {E} e @param {number} width
+ * @param {E} e @param {number} width @param {number} [at]  the address's local, one of rsp's
+ *     type or `addr`
  */
-function pastRun(e, width){
+export function pastRun(e, width, at = e.width.bits === 64 ? windowLocal(e) : Local.addr){
     const { b } = e;
-    b.localGet(Local.addr).i32const(NULL_RANGE).op(I32.sub);
+    if (e.width.bits === 64)
+    {
+        b.localGet(at);
+        if (at === Local.addr)
+        {
+            b.op(I64.extendU);
+        }
+        b.i64const(NULL_RANGE).op(I64.sub);
+        b.localGet(e.lazyLocal(ValType.i64, 'runTop'));
+        if (width > WIDEST)
+        {
+            b.i64const(width - WIDEST).op(I64.sub);
+        }
+        b.op(I64.geU);
+        return;
+    }
+    b.localGet(at).i32const(NULL_RANGE).op(I32.sub);
     b.localGet(e.lazyLocal(ValType.i32, 'runTop'));
     if (width > WIDEST)
     {
@@ -271,15 +289,14 @@ const noted = new WeakMap();
  * no RAM reaches (`longLayout`), so its own flags fault it.
  *
  * @param {E} e @param {number} size
- * @param {{ counted?: boolean, store?: boolean, window?: boolean, whole?: boolean }} [options]
- *     `counted` false inside a `rep` loop, where the instruction is not counted and a
- *     fault leaves at it without uncounting; `store` when the access is only written
+ * @param {{ store?: boolean, window?: boolean, whole?: boolean }} [options]
+ *     `store` when the access is only written
  *     and its `noteStore` follows with no exit between; `window` for long mode's
  *     address (`windowAddress`); `whole` where, in a space, `addr` is the low half
  *     of the address just put in `whole` (`Body.space`), as `window` implies
  */
 export function checkAccess(e, size, options = NO_OPTIONS){
-    const { counted = true, store = false, window = false } = options;
+    const { store = false, window = false } = options;
     const { b } = e;
     const stack = e.stackNext;
     const fixed = e.fixedNext;
@@ -299,20 +316,21 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     armKnown(e, stack, fixed, size);
     if (wrapsRead(e, store))
     {
-        if (window)
+        if (window && !(e.frames === null && e.layout.runBase !== undefined))
         {
-            windowTest(e, size, counted);
+            windowTest(e, size);
         }
         if (e.layout.runBase !== undefined && e.frames === null)
         {
             // Nothing of the run is away, and past it lies memory of others': the null
             // pointer's range and all outside the run leave, by one compare. A loose
             // stack's read is tested no more than a pop or a push of it is.
-            if (!stack || e.context.looseStacks !== true)
+            if ((!stack || e.context.looseStacks !== true)
+                && !(fixed >= NULL_RANGE && e.reaches(fixed + size)))
             {
-                pastRun(e, size);
+                pastRun(e, size, window || whole === true ? undefined : Local.addr);
                 e.openAccessGuard('flagged', EMPTY);
-                faultHere(e, counted);
+                faultHere(e);
                 e.close();
             }
         }
@@ -324,7 +342,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         }
         if (e.frames !== null && e.frames.armed < 0)
         {
-            takeFrameEntry(e, size, counted, true, whole);
+            takeFrameEntry(e, size, true, whole);
         }
         return;
     }
@@ -345,7 +363,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     {
         beyond(e);
         e.openGuard('beyond', EMPTY);
-        faultHere(e, counted);
+        faultHere(e);
         e.close();
     }
     if (size > 1)
@@ -357,7 +375,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     }
     b.localGet(Local.pflags).i32const(e.context.shut).op(I32.and);
     e.openGuard('inaccessible', EMPTY);
-    faultHere(e, counted);
+    faultHere(e);
     e.close();
     if (e.context.watchWrites)
     {
@@ -366,14 +384,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         const armed = PageFlag.WATCH | PageFlag.WRITTEN;
         b.localGet(Local.pflags).i32const(armed).op(I32.and).i32const(armed).op(I32.eq);
         e.openGuard('watch', EMPTY);
-        if (counted)
-        {
-            e.exitBefore(e.current.eip, Exit.WATCH);
-        }
-        else
-        {
-            e.exitAt(e.current.eip, Exit.WATCH);
-        }
+        e.exitBefore(e.current.eip, Exit.WATCH);
         e.close();
     }
     if (noting)
@@ -388,7 +399,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     if (e.frames !== null && e.frames.armed < 0)
     {
         // The pages' flags passed: the frame's entry, its seam looked at (`takeFrameEntry`).
-        takeFrameEntry(e, size, counted, false, whole);
+        takeFrameEntry(e, size, false, whole);
     }
 }
 
@@ -416,10 +427,10 @@ function armKnown(e, stack, fixed, size){
  * CHECK sends a read to its pages' flags (`testPages`); SEAM sends an access across
  * the frame's end to the interpreter, held, before the instruction as a fault leaves.
  *
- * @param {E} e @param {number} size @param {boolean} counted @param {boolean} testPages
+ * @param {E} e @param {number} size @param {boolean} testPages
  * @param {boolean | number} whole  where the address is held (`pageIndex`)
  */
-function takeFrameEntry(e, size, counted, testPages, whole){
+function takeFrameEntry(e, size, testPages, whole){
     const { b } = e;
     const frames = /** @type {NonNullable<E['frames']>} */ (e.frames);
     const entry = e.lazyLocal(deltaType(e.layout), 'frameEntry');
@@ -463,10 +474,7 @@ function takeFrameEntry(e, size, counted, testPages, whole){
     }
     e.openGuard('frameExit', EMPTY);
     const eip = e.current.eip;
-    if (counted)
-    {
-        e.blockRetired--;
-    }
+    e.blockRetired--;
     e.charge();
     b.i32const(guestOf(eip)).localSet(Local.eip);
     // Bytes past a page's end are held, for the interpreter to make or fault byte by byte;
@@ -481,10 +489,7 @@ function takeFrameEntry(e, size, counted, testPages, whole){
         crossesPage(e, size);
         b.select();
     });
-    if (counted)
-    {
-        e.blockRetired++;
-    }
+    e.blockRetired++;
     e.close();
     if (nextPage)
     {
@@ -2332,7 +2337,10 @@ function newPlanner(){
     return build;
 }
 
-const buildPlan = newPlanner();
+let buildPlan = newPlanner();
+atWorkspaceEnd(()=>{
+    buildPlan = newPlanner();
+});
 
 /** @param {import('../decode/decoder.js').Instruction} ins */
 const interrupts = ins=>HOST_OPS.has(ins.op) || isX87Opcode(ins.opcode);
@@ -3044,6 +3052,12 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         const width = plan.get(id, WIDTH);
         const lo = plan.offset(id, LOW);
         const start = lo - plan.offset(id, DB) - plan.offset(id, DI) * scale;
+        const own = e.width.bits === 64 ? start : start >>> 0;
+        if (e.frames === null && readsAlone && base < 0 && index < 0
+            && own >= NULL_RANGE && e.reaches(own + width))
+        {
+            continue;
+        }
         if (e.width.bits === 64)
         {
             // Long mode's quadword registers: a window past the 4 GiB one is
@@ -3060,6 +3074,16 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
                 // A space's: the whole sum where its frame and its pages' flags are
                 // (`frameSlot`, `pageIndex`), and past the space rather than past 4 GiB.
                 b.localTee(e.space.whole);
+            }
+            if (e.frames === null && readsAlone && e.layout.runBase !== undefined)
+            {
+                // One compare of the whole address, its high half with it.
+                b.localSet(windowLocal(e));
+                groupSum(e, base, index, scale, start, false);
+                b.localSet(Local.addr);
+                pastRun(e, width);
+                leaveWindowIf(e, at, shared, 'run');
+                continue;
             }
             b.i64const(32n).op(I64.shrU).localSet(Local.t64);
             groupSum(e, base, index, scale, start, false);
@@ -3253,13 +3277,14 @@ function leaveWindowIf(e, at, shared, name){
  * @param {E} e @param {number} at
  */
 function exitWindow(e, at){
+    const vector = missVector(e, HELD);
     if (at >= 0)
     {
-        e.exitAt(at, Exit.UNTRANSLATED, HELD);
+        e.exitAt(at, Exit.UNTRANSLATED, vector);
         return;
     }
     e.blockRetired--;
-    e.exitAt(e.current.eip, Exit.UNTRANSLATED, HELD);
+    e.exitAt(e.current.eip, Exit.UNTRANSLATED, vector);
     e.blockRetired++;
 }
 
@@ -3680,7 +3705,7 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
         }
         b.localTee(Local.t64).i64const(range.lo + Math.min(0, span)).op(I64.add)
             .localGet(Local.t64).i64const(range.hi + Math.max(0, span)).op(I64.add)
-            .op(I64.or).i64const(spaceBits(e.layout)).op(I64.shrU).op(I64.wrap)
+            .op(I64.or).i64const(reachBits(e)).op(I64.shrU).op(I64.wrap)
             .op(I32.or);
     }
     b.op(I32.eqz);
@@ -3946,7 +3971,7 @@ export function belowFourGiB(e, emit){
     }
     finally
     {
-        e.space.low = false;
+        e.space.low = e.space.flat;
     }
 }
 
@@ -4094,6 +4119,32 @@ export function placedPointer(e, pointer, use){
     inFrame(e, pointer, ()=>placedAddress(e));
     e.b.localSet(local);
     return local;
+}
+
+/**
+ * Pushes how many bytes the place of the guest address in `to` lies past that of `from`, both
+ * in frames taken (`takeFrame`): one frame may lie at two addresses, so a copy that overlaps
+ * itself is told by the memory. Of a memory64 the low half, which says no less often that two
+ * runs overlap. Flat, every frame lies at its home and the addresses say it.
+ *
+ * @param {E} e @param {number} to @param {number} from
+ */
+export function leadOf(e, to, from){
+    const { b } = e;
+    for (const pointer of [to, from])
+    {
+        b.localGet(pointer);
+        if (e.frames !== null)
+        {
+            inFrame(e, pointer, ()=>placedAddress(e));
+        }
+    }
+    if (e.frames !== null && e.layout.address === 'i64')
+    {
+        b.op(I64.sub).op(I64.wrap);
+        return;
+    }
+    b.op(I32.sub);
 }
 
 /**
@@ -4269,6 +4320,14 @@ export function windowAddress(e){
 const windowLocal = e=>e.space?.whole ?? Local.t64;
 
 /**
+ * The bits of an address code may reach: its space's, and in flat code over a run the 32 its
+ * run lies in, everything past them left for a region that reads the table.
+ *
+ * @param {E} e
+ */
+const reachBits = e=>(e.space?.flat ? 32 : spaceBits(e.layout));
+
+/**
  * Pushes, as an i32, whether the address `windowAddress` kept lies past the
  * space: its bits from the space's (`spaceBits`, 32 for 4 GiB) on.
  *
@@ -4289,7 +4348,7 @@ function beyond(e){
  */
 function highBeyond(e){
     e.b.op(I64.wrap);
-    const bits = spaceBits(e.layout);
+    const bits = reachBits(e);
     if (bits > 32)
     {
         e.b.i32const(-(2 ** (bits - 32))).op(I32.and);
@@ -4312,7 +4371,7 @@ function pageIndex(e, delta = 0, whole = false){
         b.i32const((whole + delta) / 4096 & spacePagesMask(e.layout));
         return;
     }
-    if (e.space !== null && whole)
+    if (e.space !== null && whole && !e.space.flat)
     {
         b.localGet(e.space.whole);
         if (delta !== 0)
@@ -4327,7 +4386,7 @@ function pageIndex(e, delta = 0, whole = false){
     {
         b.i32const(delta).op(I32.add);
     }
-    if (e.space !== null)
+    if (e.space !== null && !e.space.flat)
     {
         // The whole address's page (`Body.space`) with the pages `addr` lies from
         // its low half - none where it is that half, and the engine sees so
@@ -4371,34 +4430,31 @@ function frameSlot(e, whole){
  * `windowAddress` kept reaches past the space: a test of its own, for an access
  * the page flags do not test.
  *
- * @param {E} e @param {number} size @param {boolean} counted
+ * @param {E} e @param {number} size
  */
-function windowTest(e, size, counted){
+function windowTest(e, size){
     const { b } = e;
     // Past the space where its last byte is: one compare, unsigned, which takes
     // an address near 2^64 (a negative pointer) as past it too.
     b.localGet(windowLocal(e))
-        .i64const(2 ** spaceBits(e.layout) - Math.max(size, 1)).op(I64.gtU);
+        .i64const(2 ** reachBits(e) - Math.max(size, 1)).op(I64.gtU);
     e.openAccessGuard('window', EMPTY);
-    faultHere(e, counted);
+    faultHere(e);
     e.close();
 }
 
 /**
- * Leaves with #GP at the current instruction, `counted` as `checkAccess` has it.
+ * The vector of a way out at an access, `vector` with the region's mark above it where it is
+ * flat over a run: one that keeps missing it is told from the others its instruction was
+ * formed into (`runMissed`).
  *
- * @param {E} e @param {boolean} counted
+ * @param {E} e @param {number} vector
  */
-function faultHere(e, counted){
-    if (counted)
-    {
-        e.exitBefore(e.current.eip, Exit.FAULT, 13);
-    }
-    else
-    {
-        e.exitAt(e.current.eip, Exit.FAULT, 13);
-    }
-}
+const missVector = (e, vector)=>(e.context.flat === true && e.layout.runBase !== undefined
+    ? vector | regionMark(guestOf(e.region.entry)) << 8 : vector);
+
+/** Leaves with #GP at the current instruction. @param {E} e */
+const faultHere = e=>e.exitBefore(e.current.eip, Exit.FAULT, missVector(e, 13));
 
 /**
  * Whether a store at `addr`, the stack pointer moved down by a push, goes

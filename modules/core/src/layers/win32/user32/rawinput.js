@@ -16,9 +16,11 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 import { bufferPort } from '../../../system/port.js';
 import { RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER, structIn } from './structs.js';
+import { paired } from '../common/text.js';
+
+/** @typedef {import('../common/text.js').PairedHandler} PairedHandler */
 
 const WM_INPUT = 0x00ff;
 const WM_KEYDOWN = 0x0100;
@@ -147,82 +149,78 @@ export function createRawInput({ host, isWindow, focus, foreground }){
     /**
      * GetRawInputDeviceInfo in one width.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const deviceInfo = wide=>({
-        argBytes: 16,
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [handle, command, data, sizeAt])=>{
-            const device = DEVICES.find(one=>one.handle === (handle >>> 0));
-            if (!device)
-            {
-                return fail(ERROR_INVALID_HANDLE);
+    const deviceInfo = ([handle, command, data, sizeAt], text)=>{
+        const device = DEVICES.find(one=>one.handle === (handle >>> 0));
+        if (!device)
+        {
+            return fail(ERROR_INVALID_HANDLE);
+        }
+        if ((sizeAt >>> 0) === 0)
+        {
+            return fail(ERROR_NOACCESS);
+        }
+        /** @type {Uint8Array} */
+        let bytes;
+        /** @type {number} */
+        let size;
+        switch (command >>> 0)
+        {
+            case RIDI_DEVICENAME: {
+                const unit = text.unit;
+                bytes = new Uint8Array((device.name.length + 1) * unit);
+                [...device.name].forEach((ch, at)=>{
+                    bytes[at * unit] = ch.charCodeAt(0);
+                });
+                size = device.name.length + 1;
+                break;
             }
-            if ((sizeAt >>> 0) === 0)
-            {
-                return fail(ERROR_NOACCESS);
-            }
-            /** @type {Uint8Array} */
-            let bytes;
-            /** @type {number} */
-            let size;
-            switch (command >>> 0)
-            {
-                case RIDI_DEVICENAME: {
-                    const unit = wide ? 2 : 1;
-                    bytes = new Uint8Array((device.name.length + 1) * unit);
-                    [...device.name].forEach((ch, at)=>{
-                        bytes[at * unit] = ch.charCodeAt(0);
-                    });
-                    size = device.name.length + 1;
-                    break;
+            case RIDI_DEVICEINFO: {
+                bytes = new Uint8Array(RID_DEVICE_INFO_SIZE);
+                const view = new DataView(bytes.buffer);
+                view.setUint32(0, RID_DEVICE_INFO_SIZE, true);
+                view.setUint32(4, device.type, true);
+                if (device.type === RIM_TYPEMOUSE)
+                {
+                    // dwId, buttons, sample rate, no horizontal wheel.
+                    view.setUint32(8, 0x100, true);
+                    view.setUint32(12, 5, true);
+                    view.setUint32(16, 100, true);
                 }
-                case RIDI_DEVICEINFO: {
-                    bytes = new Uint8Array(RID_DEVICE_INFO_SIZE);
-                    const view = new DataView(bytes.buffer);
-                    view.setUint32(0, RID_DEVICE_INFO_SIZE, true);
-                    view.setUint32(4, device.type, true);
-                    if (device.type === RIM_TYPEMOUSE)
-                    {
-                        // dwId, buttons, sample rate, no horizontal wheel.
-                        view.setUint32(8, 0x100, true);
-                        view.setUint32(12, 5, true);
-                        view.setUint32(16, 100, true);
-                    }
-                    else
-                    {
-                        // An enhanced 101/102-key keyboard: type 4, its
-                        // twelve function keys, three lights, 101 keys.
-                        view.setUint32(8, 4, true);
-                        view.setUint32(16, 1, true);
-                        view.setUint32(20, 12, true);
-                        view.setUint32(24, 3, true);
-                        view.setUint32(28, 101, true);
-                    }
-                    size = RID_DEVICE_INFO_SIZE;
-                    break;
+                else
+                {
+                    // An enhanced 101/102-key keyboard: type 4, its
+                    // twelve function keys, three lights, 101 keys.
+                    view.setUint32(8, 4, true);
+                    view.setUint32(16, 1, true);
+                    view.setUint32(20, 12, true);
+                    view.setUint32(24, 3, true);
+                    view.setUint32(28, 101, true);
                 }
-                case RIDI_PREPARSEDDATA:
-                    bytes = new Uint8Array(0);
-                    size = 0;
-                    break;
-                default:
-                    return fail(ERROR_INVALID_PARAMETER);
+                size = RID_DEVICE_INFO_SIZE;
+                break;
             }
-            if ((data >>> 0) === 0)
-            {
-                guest.set32s(sizeAt, [size]);
-                return 0;
-            }
-            if (guest.u32(sizeAt) < size)
-            {
-                guest.set32s(sizeAt, [size]);
-                return fail(ERROR_INSUFFICIENT_BUFFER);
-            }
-            guest.setBytes(wholeAddress(data), bytes);
-            return size;
-        },
-    });
+            case RIDI_PREPARSEDDATA:
+                bytes = new Uint8Array(0);
+                size = 0;
+                break;
+            default:
+                return fail(ERROR_INVALID_PARAMETER);
+        }
+        if ((data >>> 0) === 0)
+        {
+            guest.set32s(sizeAt, [size]);
+            return 0;
+        }
+        if (guest.u32(sizeAt) < size)
+        {
+            guest.set32s(sizeAt, [size]);
+            return fail(ERROR_INSUFFICIENT_BUFFER);
+        }
+        guest.setBytes(wholeAddress(data), bytes);
+        return size;
+    };
 
 
     /**
@@ -374,7 +372,7 @@ export function createRawInput({ host, isWindow, focus, foreground }){
         return 1;
     };
 
-    const table = {
+    const table = paired(guest, {
         /**
          * A registration replaces the one its collection had, RIDEV_REMOVE
          * takes it away and must name no window, and a sink must name one.
@@ -470,14 +468,12 @@ export function createRawInput({ host, isWindow, focus, foreground }){
          * keyboard has none of. A null buffer is told the size; one too
          * small is told it and answered -1.
          */
-        GetRawInputDeviceInfoA: signed(
-            'UINT GetRawInputDeviceInfoA(HANDLE hDevice, '
-                + 'UINT uiCommand, LPVOID pData, PUINT pcbSize)',
-            deviceInfo(false)),
-        GetRawInputDeviceInfoW: signed(
-            'UINT GetRawInputDeviceInfoW(HANDLE hDevice, '
-                + 'UINT uiCommand, LPVOID pData, PUINT pcbSize)',
-            deviceInfo(true)),
+        GetRawInputDeviceInfo: {
+            text: true,
+            sig: 'UINT GetRawInputDeviceInfo(HANDLE hDevice, UINT uiCommand, LPVOID pData, PUINT '
+                + 'pcbSize)',
+            handler: deviceInfo,
+        },
 
         /**
          * Nothing to do with the reports: 0, or -1 for a header size that is
@@ -577,7 +573,7 @@ export function createRawInput({ host, isWindow, focus, foreground }){
                 return size;
             },
         },
-    };
+    });
 
     /**
      * A registration a library of the system makes for itself - DirectInput

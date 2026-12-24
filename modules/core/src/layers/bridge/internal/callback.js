@@ -106,8 +106,6 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     let sleeping = null;
     /** @type {(() => void) | null} */
     let wake = null;
-    /** The scheduler asleep on its link. @type {(() => void) | null} */
-    let ring = null;
     /** @param {() => void} resolve */
     const listen = resolve=>{
         wake = resolve;
@@ -115,12 +113,6 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     /** @param {any} thread */
     const answered = thread=>{
         thread.awaitingHost = false;
-        if (ring)
-        {
-            const notify = ring;
-            ring = null;
-            notify();
-        }
         if (wake)
         {
             const open = wake;
@@ -211,7 +203,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
 
     /** @param {any} thread @param {number} address */
     const onStack = (thread, address)=>thread.stackLimit === undefined
-        || (address >= thread.stackLimit >>> 0 && address <= thread.stackTop >>> 0);
+        || (address >= thread.stackLimit >>> 0 && address <= thread.stackBase >>> 0);
 
     /**
      * Forgets every callback and host call a thread's own code has left by a
@@ -426,14 +418,14 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         for (const other of kernel.threads('walk'))
         {
             if (other === thread || other.state === 'terminated' || other.stackLimit === undefined
-                || !(frameBase >= other.stackLimit && frameBase <= other.stackTop))
+                || !(frameBase >= other.stackLimit && frameBase < other.stackBase))
             {
                 continue;
             }
             throw new Error(`bridge: a callback frame for ${thread.name} at`
                 + ` 0x${(frameBase >>> 0).toString(16)} is on ${other.name}'s stack`
                 + ` (0x${(other.stackLimit >>> 0).toString(16)}`
-                + `..0x${(other.stackTop >>> 0).toString(16)})`);
+                + `..0x${(other.stackBase >>> 0).toString(16)})`);
         }
         if (!long)
         {
@@ -656,7 +648,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             };
             const frameBase = enter({ thread, entry, args, stackAtRest, by, settle, now: false });
             const start = startOf(entry, registers);
-            kernel.scheduleResume(thread, start.eip, frameBase, undefined, start.registers);
+            kernel.scheduleResume(thread, { eip: start.eip, esp: frameBase,
+                registers: start.registers });
             return answer;
         },
 
@@ -758,17 +751,18 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             const call = finishCall(thread);
             // The call returns where it was always going to, with the value it
             // gives: neither is the answer's to move.
-            /** @type {Record<string, number> | undefined} */
-            let other;
+            /** @type {{ eip: number, esp: number, returnValue: number | bigint,
+             *     registers?: Record<string, number> }} */
+            const where = { eip: call.hostReturn, esp: call.restingStack, returnValue };
             for (const name in registers)
             {
                 if (name !== 'eip' && name !== 'esp' && name !== 'eax')
                 {
-                    other ??= {};
-                    other[name] = registers[name];
+                    where.registers ??= {};
+                    where.registers[name] = registers[name];
                 }
             }
-            kernel.scheduleResume(thread, call.hostReturn, call.restingStack, returnValue, other);
+            kernel.scheduleResume(thread, where);
         },
 
         /**
@@ -857,8 +851,9 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             }
             answered(thread);
             const { eip, esp, ...rest } = registers;
-            kernel.scheduleResume(thread, eip, esp, undefined,
-                Object.keys(rest).length > 0 ? rest : undefined);
+            kernel.scheduleResume(thread, {
+                eip, esp, ...Object.keys(rest).length > 0 ? { registers: rest } : {},
+            });
         },
 
         /**
@@ -923,11 +918,6 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * so it is what the run loop waits on instead of a timer.
          */
         answered: ()=>sleeping ??= new Promise(listen),
-
-        /** @param {(() => void) | null} notify */
-        ringOnAnswer(notify){
-            ring = notify;
-        },
 
         diagnostics: ()=>({
             callbacks: calls,

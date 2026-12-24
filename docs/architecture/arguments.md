@@ -49,6 +49,42 @@ field the signature derives; a spec a helper makes is given its signature as
 declares every export as before: the set of exports and each one's bytes, wide arguments,
 addresses, sizes and result, name by name, before and after.
 
+## A pair's declaration
+
+A function Windows exports as an A and a W is one entry of its library's table, by its base name
+and marked `text`; `paired` makes the two exports of it ([`win32/common/text.js`](../../modules/core/src/layers/win32/common/text.js)):
+
+```js
+return paired(guest, {
+    GetMenuString: {
+        text: true,
+        sig: 'int GetMenuString(HMENU hMenu, UINT uIDItem, LPTSTR lpString, int cchMax, UINT flags)',
+        handler: ([menu, item, out, room], text)=>
+            text.write(wholeAddress(out), titleOf(menu, item), room | 0),
+    },
+});
+```
+
+- The `sig` is written once: `LPTSTR`, `LPCTSTR`, `TCHAR` and their like become each width's own
+  type, and a type of both widths is written `DEVMODEA/W`. Every other field of the entry is both
+  functions'.
+- The handler is given, after the arguments, the text of the call's width (`guest.A` or `guest.W`)
+  and reads, measures and writes with it. A helper is handed that text on, never a boolean.
+- A name Windows also exports with no letter (`BroadcastSystemMessage`) says whose function it is:
+  `bare: 'A'` or `bare: 'W'`.
+- The `unicode` mark of a message in user32 is not a call's width: it is the state of a message on
+  its way to a procedure of either kind, and stays a boolean.
+- Where Windows answers the two apart, the entry says so in a field `A` or `W`:
+  `W: { why: 'the reason', handler }`. One with no `why` is refused, and it has a test of its own.
+- A structure with characters in it is one `struct` whose text is of the kind `tchar`, laid out
+  with `at(pointerSize, text.unit)`.
+
+The pair is tested A against W over seeded texts (`win32/common/text.fixture.js`), and again in a
+64-bit process whose memory lies past 4 GiB, where an address cut to its low dword faults. A
+library's gate (`user32/pairs.test.js`) fails for a pair with text in its signature and no case.
+`tools/checks/check-text-pairs.mjs` counts what is still written
+the older way, a pair in two entries or a width as a flag, and the count may only fall.
+
 ## The decode
 
 A function's spec declares what its arguments are beyond a dword - `quadwords`, `floats`,

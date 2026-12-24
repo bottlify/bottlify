@@ -27,7 +27,8 @@
  *
  *   node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24]
  *       [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]
- *       [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--models 1]
+ *       [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--beside]
+ *       [--models 1]
  *       [--fresh 0] [--warm 3]
  *
  * --lights sets the frame's size (23 draws a light: 690 at 30, Doom 3's frame of a lit
@@ -48,7 +49,9 @@
  * `cellar-stamps` is Cellar's write stamps, which no run's engine watches by.
  * --dynamic gives the shadow draws Doom 3's frame-temporary geometry: vertices put in
  * a buffer redefined each frame by glBufferSubDataARB before each draw, at rising offsets,
- * and indices written again each frame. --models spreads the static vertices over that many
+ * and indices written again each frame. --beside has the program write each frame beside every
+ * list of indices, on its page, as a heap that holds more than indices does: the watch, which
+ * goes by pages, finds them all written. --models spreads the static vertices over that many
  * buffer objects, a draw reading its model's, as a level's models each have their own.
  * --fresh makes that many of the draws' textures anew each frame (deleted, named and
  * specified again), as a level streamed in or a texture of a video is. Each run prints its
@@ -94,6 +97,7 @@ const resident = Number(flag('--resident', '3000'));
 const topSites = Number(flag('--sites', '12'));
 const clockWatch = flag('--watch', 'clock') === 'clock';
 const dynamicGeometry = args.includes('--dynamic');
+const besideIndices = args.includes('--beside');
 const models = Math.max(1, Number(flag('--models', '1')));
 const fresh = Math.max(0, Number(flag('--fresh', '0')));
 /** The run's cache: the textures, the buffer stores and the backend's scratch rings. */
@@ -188,7 +192,7 @@ async function run(profiler = null){
             epochs[0] = epoch;
             return epochs;
         },
-    });
+    }, shared.run);
     const bytes = shared.ram;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let next = 48 << 20;
@@ -396,6 +400,11 @@ async function run(profiler = null){
         {
             gl('glBindBufferARB', GL.ARRAY_BUFFER, dynamic[(k + f) % 2]);
             gl('glBufferDataARB', GL.ARRAY_BUFFER, size, 0x200000, GL.STATIC_DRAW);
+        }
+        if (besideIndices)
+        {
+            // The pages alone are marked: what lies there beside the lists is nothing drawn.
+            writing(indicesAt, ranges * indexCount * 4);
         }
         if (dynamicGeometry)
         {

@@ -1333,12 +1333,12 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                             {
                                 return 0;
                             }
-                            host.setCapture(record.hwnd);
                             held.anchor = null;
                             choose(record, held.today);
                             const moved = reveal(record, held.today);
-                            host.releaseCapture();
-                            return after(repaint(record, thread), ()=>after(
+                            return after(after(after(host.setCapture(record.hwnd, thread),
+                                ()=>host.releaseCapture(thread)),
+                            ()=>repaint(record, thread)), ()=>after(
                                 moved ? askDayStates(record, thread) : 0,
                                 ()=>after(tellSelection(record, MCN_SELCHANGE, thread),
                                     ()=>after(tellSelection(record, MCN_SELECT, thread), ()=>0))));
@@ -1351,20 +1351,20 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                             {
                                 return 0;
                             }
-                            host.setCapture(record.hwnd);
-                            if (!multiple(record))
-                            {
-                                // One day is chosen when the button comes up.
-                                held.tracking = date;
+                            return after(host.setCapture(record.hwnd, thread), ()=>{
                                 host.invalidate(record);
-                                return 0;
-                            }
-                            held.anchor = dayOf(date);
-                            held.tracking = null;
-                            choose(record, date);
-                            held.dragging = true;
-                            host.invalidate(record);
-                            return after(tellSelection(record, MCN_SELCHANGE, thread), ()=>0);
+                                if (!multiple(record))
+                                {
+                                    // One day is chosen when the button comes up.
+                                    held.tracking = date;
+                                    return 0;
+                                }
+                                held.anchor = dayOf(date);
+                                held.tracking = null;
+                                choose(record, date);
+                                held.dragging = true;
+                                return after(tellSelection(record, MCN_SELCHANGE, thread), ()=>0);
+                            });
                         }
                         default:
                             return 0;
@@ -1399,24 +1399,22 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                 const dragged = held.dragging === true;
                 held.tracking = null;
                 held.dragging = false;
-                if (host.capture() === record.hwnd)
-                {
-                    host.releaseCapture();
-                }
-                if (dragged)
-                {
-                    return after(tellSelection(record, MCN_SELECT, thread), ()=>0);
-                }
-                if (!tracked)
-                {
-                    return 0;
-                }
-                const changed = choose(record, tracked);
-                const moved = reveal(record, tracked);
-                host.invalidate(record);
-                return after(moved ? askDayStates(record, thread) : 0,
-                    ()=>after(changed ? tellSelection(record, MCN_SELCHANGE, thread) : 0,
-                        ()=>after(tellSelection(record, MCN_SELECT, thread), ()=>0)));
+                return after(host.capture() === record.hwnd ? host.releaseCapture(thread) : 0, ()=>{
+                    if (dragged)
+                    {
+                        return after(tellSelection(record, MCN_SELECT, thread), ()=>0);
+                    }
+                    if (!tracked)
+                    {
+                        return 0;
+                    }
+                    const changed = choose(record, tracked);
+                    const moved = reveal(record, tracked);
+                    host.invalidate(record);
+                    return after(moved ? askDayStates(record, thread) : 0,
+                        ()=>after(changed ? tellSelection(record, MCN_SELCHANGE, thread) : 0,
+                            ()=>after(tellSelection(record, MCN_SELECT, thread), ()=>0)));
+                });
             }
             case WM_CAPTURECHANGED:
                 if (held.tracking || held.dragging)

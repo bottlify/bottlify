@@ -20,6 +20,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { formRegion } from '../region.js';
+import { regionModule } from '../region-module.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { ownLayout, sharedLayout } from './layout.js';
@@ -273,6 +274,29 @@ const EMITTED = {
     241: '6498a879e6ae2951',
     // A loop with an entry test in it goes two turns a wasm turn as any other.
     242: '4a692567d6edda63',
+    // A 32-bit rep counts one and looks at no budget.
+    243: 'be780e0c884622fb',
+    // A block charges the count its likeliest way in brings, at a join too.
+    244: '3ad3675554ade839',
+    // A low byte lies apart from its register until that is read whole.
+    245: '3bc9f5553c0086e2',
+    // Long mode's switch over a loaded entry is picked by its index.
+    246: '4ba3de46c4c4c705',
+    // An rdtsc's count is read from the state page, not given back by the host's import.
+    247: 'fc6780efa43fa15e',
+    // Flat over a run, esp is held to what the run's memory reaches where it is moved anywhere.
+    248: '8487526cc1fffbc1',
+    // Flat code over a run names its region as it leaves, and at 64 bits there is such code; the
+    // digest has a module of each from here on.
+    249: '9597e911469cae36',
+    // An executor past the first lays out its own tables alone, so every table lies elsewhere.
+    250: '48bd1fc05cc85f2b',
+    // An offset of a quadword is a whole address, where its high half was left out.
+    251: '0a186d2b393666dd',
+    // Flat over a run, reads at the code's own addresses are looked at once, at the entry.
+    252: 'cebaf8027ae84ae1',
+    // A copy that overlaps itself is told by its places in memory where the frame table is read.
+    253: '48c171526a267de9',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -322,10 +346,13 @@ function digest(){
     // A call into the host from inside a region (`out dx, eax` to the trap port), the integer
     // registers alone and with x87 ones live: what the handler's answer does to the run --
     // EIP moved, the turn ended -- is emitted after the call. mov ebx, 1; mov dx, 0xb077;
-    // mov eax, 7; out dx, eax; inc ebx; hlt, then the same after an fld1.
+    // mov eax, 7; out dx, eax; inc ebx; hlt, then the same after an fld1. And the strings:
+    // rep stosd; rep movsd; repne scasb; repe cmpsb; rep lodsb; hlt.
     const trapped = [0xbb, 1, 0, 0, 0, 0x66, 0xba, 0x77, 0xb0, 0xb8, 7, 0, 0, 0, 0xef, 0x43, 0xf4];
     for (const [name, bytes] of /** @type {const} */ ([['trap', trapped],
-        ['trap x87', [0xd9, 0xe8, ...trapped]]]))
+        ['trap x87', [0xd9, 0xe8, ...trapped]],
+        ['counter', [0x0f, 0x31, 0xf4]],                        // rdtsc; hlt
+        ['strings', [0xf3, 0xab, 0xf3, 0xa5, 0xf2, 0xae, 0xf3, 0xa6, 0xf3, 0xac, 0xf4]]]))
     {
         const call = formRegion(address=>bytes[address - 0x1000] ?? 0, 0x1000, {});
         const calls = new ModuleBuilder();
@@ -336,6 +363,13 @@ function digest(){
         calls.exportFunction('region', atCall.functionIndex);
         hash.update(`${name}:`).update(calls.toBytes());
     }
+    // Long mode's switch whose index its load writes over (`SwitchTable.before`):
+    // lea rdx, [rip + 0x19]; and ecx, 1; movsxd rcx, [rdx + rcx*4]; add rcx, rdx; jmp rcx;
+    // two cases: inc eax; hlt; and the table at 0x1020.
+    hash.update('switch64:').update(regionModule({ at: 0x1000, bits: 64, hostFeatures: FEATURES,
+        code: [0x48, 0x8d, 0x15, 0x19, 0, 0, 0, 0x83, 0xe1, 0x01, 0x48, 0x63, 0x0c, 0x8a, 0x48,
+            0x01, 0xd1, 0xff, 0xe1, 0xff, 0xc0, 0xf4, 0xff, 0xc0, 0xf4, 0, 0, 0, 0, 0, 0, 0,
+            0xf3, 0xff, 0xff, 0xff, 0xf6, 0xff, 0xff, 0xff] }).wasm);
     // A direct call to an import thunk, formed as the call through its slot (`thunkCall`):
     // call 0x1010; hlt; at 0x1010 jmp [0x1100], whose slot names 0x1200: mov eax, [ecx+8]; ret.
     // Formed in from the slot, and with a callee too large to form in, as a wasm call.
@@ -414,6 +448,31 @@ function digest(){
             hash.update(`${name}:${ownWindows ? 'own:' : ''}`).update(rows.toBytes());
         }
     }
+    // Flat over a run on a loose stack, esp is held to the run's memory where it is moved
+    // anywhere (`looseInRun`): mov esp, ebp; pop ebp; ret.
+    hash.update('stack in run:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        looseStacks: true, ramSize: 2 << 20, run: { at: 32 << 20, bytes: 2 << 20 },
+        code: [0x89, 0xec, 0x5d, 0xc3] }).wasm);
+    // And at both widths what an access off the run leaves by, its region named (`regionMark`):
+    // mov eax, [ebx]; mov [ebx], eax; ret.
+    for (const width of [{ bits: /** @type {const} */ (32) },
+        { bits: /** @type {const} */ (64), space: 2 ** 33 }])
+    {
+        hash.update(`reads in run at ${width.bits}:`).update(regionModule({ at: 0x1000,
+            hostFeatures: FEATURES, looseStacks: true, ramSize: 2 << 20,
+            run: { at: 32 << 20, bytes: 2 << 20 }, ...width,
+            code: [0x8b, 0x03, 0x89, 0x03, 0xc3] }).wasm);
+    }
+    // At an offset past 4 GiB: mov eax, [0x100200100]; ret.
+    hash.update('far offset:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        ramSize: 2 << 20, bits: 64, space: 2 ** 33,
+        code: [0xa1, 0x00, 0x01, 0x20, 0, 1, 0, 0, 0, 0xc3] }).wasm);
+    // Flat over a run, three reads at the code's own addresses, looked at once at the function's
+    // entry (`reaches`): mov eax, [0x20000]; add eax, [0x20004]; add eax, [0x20008]; hlt.
+    hash.update('own addresses:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        looseStacks: true, ramSize: 2 << 20, run: { at: 32 << 20, bytes: 2 << 20 },
+        code: [0x8b, 0x05, 0, 0, 2, 0, 0x03, 0x05, 4, 0, 2, 0, 0x03, 0x05, 8, 0, 2, 0, 0xf4],
+    }).wasm);
     return hash.digest('hex').slice(0, 16);
 }
 

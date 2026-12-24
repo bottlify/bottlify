@@ -918,7 +918,8 @@ export function createProcessPolicyFunctions(host){
     };
 
     /** A thread's cycles: its processor time at the processor's rate. @param {any} thread */
-    const cyclesOf = thread=>BigInt(Math.round((thread?.cpuMs ?? 0) * PROCESSOR.mhz * 1000));
+    const cyclesOf = thread=>BigInt(Math.round(
+        (thread ? kernel.threadCpuMs(thread) : 0) * PROCESSOR.mhz * 1000));
 
     /**
      * What SetProcessInformation was given, by class: the kernel's own values,
@@ -1131,12 +1132,13 @@ export function createProcessPolicyFunctions(host){
                         break;
                     }
                     case JOB.BASIC_PROCESS_ID_LIST: {
-                        if (room < 8)
+                        // The structure is its two counts and one id.
+                        const width = guest.pointerSize;
+                        if (room < 8 + width)
                         {
                             return fail(ERROR_BAD_LENGTH);
                         }
                         const total = activeCount(job);
-                        const width = guest.pointerSize;
                         const fits = Math.min(total, Math.floor((room - 8) / width));
                         lengthOut = 8 + fits * width;
                         guest.assertRange?.(out, lengthOut, 'write');

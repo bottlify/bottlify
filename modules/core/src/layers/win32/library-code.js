@@ -16,7 +16,7 @@
  * What a library is made of: `code`, its import; `needs`, the libraries its functions
  * call at once, brought with it; `ordinals`, the numbers its exports are imported by;
  * `classes`, the COM classes its making registers, by which a program may ask for it
- * without loading it; `since`, the first Windows with those, by major version.
+ * without loading it; `since`, the first Windows with those, by its number (5.1 is XP).
  *
  * @typedef {{ code?: () => Promise<any>, needs?: readonly string[],
  *     ordinals?: (code: any) => Record<number, string>,
@@ -70,6 +70,10 @@ const QUARTZ_CLASSES = [
 const OWN_CODE = {
     'ADVPACK.dll': {
         code: ()=>import('./advpack/functions.js'),
+    },
+    'authz.dll': {
+        code: ()=>import('./authz/functions.js'),
+        needs: ['ADVAPI32.dll'],
     },
     'AVIFIL32.dll': {
         code: ()=>import('./avifil32/functions.js'),
@@ -397,6 +401,19 @@ const OWN_CODE = {
         code: ()=>import('./ole32/mmdevapi.js'),
         since: 6,
         classes: ['{BCDE0395-E52F-467C-8E3D-C4579291692E}'],
+    },
+    // The firewall's manager came with XP's second service pack, the machine's XP has the third.
+    'hnetcfg.dll': {
+        code: ()=>import('./hnetcfg/functions.js'),
+        needs: ['OLEAUT32.dll'],
+        since: 5.1,
+        classes: ['{304CE942-6E39-40D8-943A-B913C40C9CD4}',
+            '{EC9846B3-2762-4A6B-A214-6ACB603462D2}', '{0CA545C6-37AD-4A6C-BF92-9F7610067EF5}'],
+    },
+    'gameux.dll': {
+        code: ()=>import('./gameux/functions.js'),
+        since: 6,
+        classes: ['{9A5EA990-3034-4D6F-9128-01F3C61022BC}'],
     },
     'jscript.dll': {
         code: ()=>import('./jscript/active-script.js'),

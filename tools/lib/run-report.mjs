@@ -187,6 +187,63 @@ export function describeStoreModules(figures){
         + ` ${figures.retired ?? 'not measured'} retired after replacement or eviction`;
 }
 
+/**
+ * Which instruments of a run changed what its memory dump measured, or null where none did
+ * (`tools/run/README.md` has the figures).
+ *
+ * @param {{ memoryDumps: number[], cpuProfile: number, heapSnapshots: number[] }} options
+ * @returns {string | null}
+ */
+export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
+    const last = Math.max(...memoryDumps);
+    const by = [...cpuProfile > 0 ? ['--cpu-profile'] : [],
+        ...heapSnapshots.some(at=>at <= last) ? ['--heap-snapshot'] : []];
+    return memoryDumps.length === 0 || by.length === 0 ? null
+        : `the memory dump is not the run's own: ${by.join(' and ')} beside it put tens to hundreds`
+            + ' of MB on the renderer\'s malloc; take each in a run of its own';
+}
+
+/**
+ * The tab's account in one line. It is no measurement: the browser's own part is one
+ * constant (app.js) and a translated module its wasm bytes by a factor, so the line says so
+ * and names what measures the tab.
+ *
+ * @param {any} figures  the cpu layer's `tabMemory`, or null
+ * @returns {string}
+ */
+export function describeTabMemory(figures){
+    return 'tab memory, the engine\'s own estimate (a constant for the browser, a factor for'
+        + ` translated modules; what the tab really holds is the footprint's line): ${
+            figures ? JSON.stringify(figures) : 'not measured'}`;
+}
+
+/**
+ * What the browser's processes really held as the run played, in one line: at the end and at
+ * most, the page's renderer first.
+ *
+ * @param {{ at: number, held?: import('./memory-dump.mjs').Footprint, failed?: string }[]} looks
+ *     `at`: seconds into the run
+ * @returns {string}
+ */
+export function describeFootprint(looks){
+    const read = looks.flatMap(({ at, held })=>(held ? [{ at, ...held }] : []));
+    const failed = looks.filter(one=>one.failed !== undefined);
+    if (read.length === 0)
+    {
+        return `memory really held: not measured, ${failed[0]?.failed
+            ?? 'the run ended before the first look'}`;
+    }
+    const last = read[read.length - 1];
+    const most = read.reduce((one, other)=>((other.renderer ?? 0) > (one.renderer ?? 0)
+        ? other : one));
+    /** @param {number | null} held */
+    const mb = held=>(held === null ? 'not measured' : `${mib(held)} MiB`);
+    return `memory really held (private footprint, ${read.length} looks${failed.length === 0 ? ''
+        : `, ${failed.length} more failed: ${failed[0].failed}`}): the page's renderer`
+        + ` ${mb(last.renderer)} at ${last.at} s, at most ${mb(most.renderer)} at ${most.at} s;`
+        + ` the GPU process ${mb(last.gpu)}; the whole browser ${mb(last.all)}`;
+}
+
 /** The longest call of the disk within a hold. @param {any} call @returns {string} */
 const holdCall = call=>(call ? ` (${call.call} ${call.file} ${call.ms.toFixed(1)}, ${
     call.bytes} bytes)` : '');
@@ -489,4 +546,26 @@ export function liveWriteWatch(live){
         return describeWriteWatch(undefined);
     }
     return describeWriteWatch(watch);
+}
+
+/**
+ * What gives a run more room, where a loss or an error says that its disk is full
+ * (`DISK_FULL`): what a program writes is held in the run's cache where no disk takes it, and
+ * the cache lies in the machine's memory, itself in its RAM. Null for any other.
+ *
+ * @param {{ code?: string } | null | undefined} said
+ * @param {{ memory: number, machine: number }} given  `--memory` and `--machine`, in MB; 0 where
+ *     not given
+ */
+export function describeNoRoom(said, { memory, machine }){
+    if (said?.code !== 'DISK_FULL')
+    {
+        return null;
+    }
+    // The run holds no more than the smaller of the two: more of the other changes nothing.
+    const ram = memory || 1024;
+    return `NO ROOM for what the program writes: give the run more with ${
+        machine > 0 && machine < ram
+            ? `--machine MB, all its processes and its cache together (now ${machine})`
+            : `--memory MB, the RAM they all lie in (now ${ram})`}`;
 }

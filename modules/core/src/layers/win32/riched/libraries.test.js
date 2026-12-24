@@ -22,6 +22,19 @@ test('both rich edit libraries are there to load, and text services are refused'
     assert.equal(create.handler([0, 0, 0]), 0x80070057);
 });
 
+test('riched20 names the text services\' interfaces', ()=>{
+    // Wine's text services tests, test_IIDs.
+    const names = createRichedLibraries({ guest: guestOver(new Uint8Array(4)) })['RICHED20.DLL'];
+    const tail = [0x1a5a, 0x11cf];
+    assert.deepEqual([names.IID_ITextServices, names.IID_ITextHost, names.IID_ITextHost2]
+        .map(({ data })=>{
+            const view = new DataView(data().slice().buffer);
+            return [view.getUint32(0, true), view.getUint16(4, true), view.getUint16(6, true),
+                view.getUint32(12)];
+        }), [[0x8d33f740, 0xcf58, 0x11ce, 0x006cadc5], [0x13e670f4, ...tail, 0x00b65ea1],
+        [0x13e670f5, ...tail, 0x00b65ea1]]);
+});
+
 test('a 64-bit caller\'s IUnknown** is cleared whole', ()=>{
     const memory = new Uint8Array(24).fill(0xcc);
     const libraries = createRichedLibraries({ guest: guestOver(memory, 8) });

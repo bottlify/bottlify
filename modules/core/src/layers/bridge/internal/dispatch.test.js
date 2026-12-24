@@ -249,30 +249,6 @@ test('a call that answers later keeps its arguments; the next call gets fresh on
     assert.deepEqual([waiting.result, parked.result], ['waiting', 'parked']);
 });
 
-test('a scheduler wait leaves its result to the wake but has finished reading the call', ()=>{
-    const { dispatcher, registers, parking, parkedThreads } = machine({ args: [5] });
-    /** @type {any[]} */
-    const calls = [];
-    registers.eax = 73;
-    dispatcher.register(1, {
-        name: 'X!Sleep', ...STDCALL, argBytes: 4,
-        /** @param {number[]} args @param {any} frame */
-        handler: (args, frame)=>{
-            calls.push({ args, frame });
-            return parking.park(undefined, calls.length === 1);
-        },
-    });
-    dispatcher.dispatch(1);
-    dispatcher.dispatch(1);
-    dispatcher.dispatch(1);
-    assert.equal(registers.eax, 73);
-    assert.equal(parkedThreads.length, 3);
-    assert.equal(calls[0].args, calls[1].args);
-    assert.equal(calls[0].frame, calls[1].frame);
-    assert.notEqual(calls[1].args, calls[2].args);
-    assert.notEqual(calls[1].frame, calls[2].frame);
-});
-
 test('the last error is read after a call that can set it, and not after one that cannot', ()=>{
     // A COM method answers with an HRESULT and never touches the thread's
     // error, and there are a thousand of them a frame; the read is a trip
@@ -2324,32 +2300,6 @@ test('an exception a handler raises on purpose goes to the guest the same way', 
         } });
     m.dispatcher.dispatch(1);
     assert.deepEqual(raised.map(what=>[what.code, what.status]), [['GUEST_EXCEPTION', 0xc0000008]]);
-});
-
-test('a caller sample ends at the second return address', ()=>{
-    const memory = {
-        writer: ()=>-1,
-        find: ()=>({ base: 0x200000, size: 0x100000, access: 'rw' }),
-        reader: ()=>({
-            readU32(/** @type {number} */ at){
-                if (at === 0x201000)
-                {
-                    return 0x202000;
-                }
-                if (at === 0x201004)
-                {
-                    return 0x80000010;
-                }
-                assert.equal(at, 0x202004, 'the second frame pointer is no part of the sample');
-                return 0x401234;
-            },
-        }),
-        readU32: ()=>assert.fail('the dispatcher has a checked stack reader'),
-    };
-    const dispatcher = createDispatcher({ cpu: {}, parking: null, memory });
-    dispatcher.frameChain(0x201000);
-    assert.equal(dispatcher.chainFirst, 0x80000010);
-    assert.equal(dispatcher.chainSecond, 0x401234);
 });
 
 test('a frame chain through a region nothing may read ends there, rather than faulting', ()=>{

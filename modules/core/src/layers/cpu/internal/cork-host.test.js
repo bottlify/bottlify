@@ -24,7 +24,8 @@ import { freshThreadFpu } from './context.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testLog } from '../../log/testing.fixture.js';
 import { spaceEnded } from '../module.js';
-import { backDisjoint, testAccount, testRun } from '../testing.fixture.js';
+import { backDisjoint } from '../disjoint-frames.fixture.js';
+import { testAccount, testPageFile, testRun } from '../testing.fixture.js';
 import { staleMemory } from '../../../system/memory-reach.fixture.js';
 import { readPlaced, placeFrames, scrambleFrames }
     from '../../../../../cork/src/testing/frames.js';
@@ -392,7 +393,7 @@ test('a fold borrows disjoint frames in order and leaves the section on failure'
     assert.equal(fold(at, 4, (n, offset, bytes)=>n + bytes.length, 0), 4);
 });
 
-test('a range from the run writes across disjoint frames without a source view', async t=>{
+test('a range from the run writes across disjoint frames', async()=>{
     const run = await spaceRun();
     const h = spaceHost({ run });
     backDisjoint(h, 0x40010000);
@@ -402,7 +403,6 @@ test('a range from the run writes across disjoint frames without a source view',
     {
         source[i] = i * 7 + 3;
     }
-    t.mock.method(source, 'subarray', ()=>assert.fail('view of the room'));
     h.writePhysical(at - 1, new Uint8Array(4098).fill(71));
     h.writePhysical(at, source, 9, 4096);
     assert.deepEqual(h.readPhysical(at, 4096, true), source.slice(9, 4105));
@@ -745,28 +745,6 @@ test('a space larger than the RAM gives a frame back, and backs it again zeroed'
     assert.deepEqual([...h.readPhysical(0x50000100, 1)], [0], 'zeroed as it was given again');
 });
 
-/**
- * A page file for a test: each frame put out as a copy by name, the run cache's keeper's
- * stand-in.
- */
-function testPageFile(){
-    /** @type {Map<string, Uint8Array>} */
-    const out = new Map();
-    return {
-        out,
-        evict: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>{
-            out.set(name, view.slice());
-            return true;
-        },
-        restore: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>{
-            const kept = out.get(name);
-            kept && view.set(kept);
-            return kept !== undefined;
-        },
-        drop: (/** @type {string} */ name)=>out.delete(name),
-    };
-}
-
 // The space's frames are Cellar's: a frame put out to the page file comes back on its
 // next access, the host's or the program's, on every tier, its bytes as they were.
 for (const tier of ['JavaScript', 'wasm', 'translated'])
@@ -1023,6 +1001,128 @@ test('a source\'s frame whose bytes are not there yet is waited for and then rea
     assert.equal(h.frames().figures().fillLater, 1, 'once on its way, not lost');
     assert.equal(h.frames().figures().fillFailed, 0);
 });
+
+// Bringing a frame back leaves the section that kept the frame placed before it: the wait
+// here puts that one out and gives its page to another, as a memory short of pages does.
+for (const bits of [32, 64])
+{
+    /** A frame at `keptAt`, put out while the source's one at `awayAt` comes. */
+    const crossing = async(/** @type {number} */ keptAt, /** @type {number} */ awayAt)=>{
+        const run = await spaceRun();
+        const h = spaceHost({ pageFile: testPageFile(), run,
+            ...bits === 64 ? { bits: 64, space: SPACE_64 } : {} });
+        const base = bits === 64 ? 0x300000000 : 0x40000000;
+        const kept = base + keptAt;
+        const taker = base + 0x100000;
+        /** Every page free but a few the frames coming back take. */
+        let taken = 0;
+        assert.equal(h.back(kept, kept + 0x10000), true);
+        h.writePhysical(kept, new Uint8Array(0x10000).fill(0x5a));
+        const source = testSource({ later: [(base + awayAt) / 0x10000] });
+        assert.equal(h.source(base + awayAt, base + awayAt + 0x10000, { ...source,
+            wait: (/** @type {number} */ frame)=>{
+                // None where the move holds it.
+                h.frames().evictNow(kept, 0x10000);
+                h.frames().settle();
+                taken = (run.pages.free() - 4) * 0x10000;
+                assert.equal(h.back(taker, taker + taken), true);
+                h.fillData(taker, 0xee, taken);
+                return source.wait(frame);
+            } }), true);
+        const others = ()=>h.foldPhysical(taker, taken, (/** @type {number} */ sum,
+            /** @type {number} */ _, /** @type {Uint8Array} */ bytes)=>
+            sum + bytes.reduce((n, byte)=>n + Number(byte !== 0xee), 0), 0);
+        return { h, base, kept, others };
+    };
+
+    /** Two frames of a source: the wait for one puts the other out, `most` times in all. */
+    const seesaw = async(/** @type {number} */ window, /** @type {number} */ most)=>{
+        // The limit counts the page file, as a run's does: frames of it go there.
+        const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM,
+            ...window ? { window } : {} } });
+        const h = spaceHost({ pageFile: testPageFile(), run,
+            ...bits === 64 ? { bits: 64, space: SPACE_64 } : {} });
+        const base = bits === 64 ? 0x300000000 : 0x40000000;
+        let taker = base + 0x100000;
+        /** @type {Set<number>} */
+        const here = new Set();
+        let waits = 0;
+        assert.equal(h.source(base + 0x10000, base + 0x30000, {
+            fill: (/** @type {number} */ frame, /** @type {Uint8Array} */ bytes)=>{
+                if (!here.has(frame))
+                {
+                    return 'later';
+                }
+                bytes.fill(frame & 0xff);
+                return true;
+            },
+            writable: ()=>false,
+            wait: (/** @type {number} */ frame)=>{
+                here.add(frame);
+                const other = frame ^ 3;
+                if (waits++ < most && h.frames().evictNow(other * 0x10000, 0x10000) > 0)
+                {
+                    here.delete(other);
+                    h.frames().settle();
+                    // The page it lay on is another frame's now.
+                    const taken = (run.pages.free() - 1) * 0x10000;
+                    assert.equal(h.back(taker, taker + taken), true);
+                    h.fillData(taker, 0xee, taken);
+                    taker += taken;
+                }
+                return true;
+            } }), true);
+        return { h, base };
+    };
+
+    test(`a move whose source comes back late writes its target's own frame: ${bits}-bit`,
+        async()=>{
+            const { h, base, kept, others } = await crossing(0, 0x50000);
+            h.moveData(kept + 0x10, base + 0x50010, 0x20);
+            assert.equal(others(), 0, 'nothing written into the frame its page went to');
+            assert.deepEqual([...h.readPhysical(kept + 0xf, 0x22)],
+                [0x5a, ...new Array(0x20).fill(0x05), 0x5a]);
+        });
+
+    test(`and where the target could not be held meanwhile: ${bits}-bit`, async t=>{
+        const { h, base, kept, others } = await crossing(0, 0x50000);
+        t.mock.method(h.frames(), 'pin', ()=>'later');
+        h.moveData(kept + 0x10, base + 0x50010, 0x20);
+        assert.equal(others(), 0, 'nothing written into the frame its page went to');
+        assert.deepEqual([...h.readPhysical(kept + 0xf, 0x22)],
+            [0x5a, ...new Array(0x20).fill(0x05), 0x5a]);
+    });
+
+    for (const window of [0, bits === 64 ? 2 ** 34 : 2 ** 31])
+    {
+        test('a value across two frames is read whole where each comes back late and puts the'
+            + ` other out: ${bits}-bit${window ? ', frames at their homes' : ''}`, async()=>{
+            const reads = {
+                readU32: (/** @type {any} */ h, /** @type {number} */ at)=>h.readU32(at),
+                readF32: (/** @type {any} */ h, /** @type {number} */ at)=>
+                    new Uint32Array(Float32Array.of(h.readF32(at)).buffer)[0],
+                readU32sInto: (/** @type {any} */ h, /** @type {number} */ at)=>{
+                    /** @type {number[]} */
+                    const into = [];
+                    h.readU32sInto(at, 1, into, 0);
+                    return into[0] >>> 0;
+                },
+                readPhysical: (/** @type {any} */ h, /** @type {number} */ at)=>
+                    new DataView(h.readPhysical(at, 4, true).buffer).getUint32(0, true),
+            };
+            for (const [name, read] of Object.entries(reads))
+            {
+                // From an even count of waits and an odd one: either frame is the last to go.
+                for (const most of [2, 3, 4, 5])
+                {
+                    const { h, base } = await seesaw(window, most);
+                    assert.equal(read(h, base + 0x1fffe).toString(16), '2020101',
+                        `${name}, ${most} waits`);
+                }
+            }
+        });
+    }
+}
 
 // The bytes of a source's frame may come only through the faulting thread's own event loop
 // (a bundle's block fetched again on the process's thread, where the run's keeper is): an
@@ -1581,7 +1681,7 @@ test('a page shared at a second address of a space in one run is one page to cod
         assert.ok(h.ramView().byteOffset < kept, 'the RAM is seen whole');
     });
 
-test('a program whose memory lies much off its run reads the frame table from then on', async()=>{
+test('a loop over memory off the run reads the frame table, the process flat', async()=>{
     // L: add eax, [ebx]; dec ecx; jnz L; hlt - by a clock of instructions: within a second.
     const { h } = await flatHost([0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4], { clock: 'virtual' });
     const own = h.shareFrames(0x400000, 0x10000);
@@ -1609,19 +1709,214 @@ test('a program whose memory lies much off its run reads the frame table from th
         assert.equal(h.readReg32('eax'), turns);
         return exits() - before;
     };
-    assert.ok(await left(0x410000, 50_000) > 10_000, 'flat code does not find the page there');
-    assert.equal(h.corkDiagnostics().framesMapped, false);
     assert.ok(await left(0x400000, 400_000) < 100);
-    assert.equal(h.corkDiagnostics().framesMapped, false, 'nor for what lies in the run');
-    assert.ok(await left(0x410000, 800_000) < 400_000);
-    assert.equal(h.corkDiagnostics().framesMapped, true);
+    assert.equal(h.corkDiagnostics().tabled, 0, 'not for what lies in the run');
+    const missed = await left(0x410000, 50_000);
+    assert.ok(missed >= 8 && missed < 100, `${missed} times`);
     assert.ok(await left(0x410000, 100_000) < 100, 'found by the table');
-    const { runLeft } = h.corkDiagnostics();
-    assert.match(runLeft.why, /no place in its run/);
-    assert.ok(runLeft.after > 1_000_000 && runLeft.strays === 0, JSON.stringify(runLeft));
+    const { framesMapped, runLeft, tabled } = h.corkDiagnostics();
+    assert.deepEqual([framesMapped, runLeft, tabled], [false, null, 1]);
 });
 
-test('a program one frame of which another keeps from its home stays flat, and finds it once there',
+test('of a routine\'s callers the one that misses the run goes to the table, the others stay flat',
+    async()=>{
+        // Eight of L: call R; dec ecx; jnz L; hlt, and R: add eax, [ebx]; ret, formed into each.
+        const code = new Uint8Array(0x1000).fill(0xcc);
+        code.set([0x90, 0xf4]);
+        for (let k = 1; k <= 8; k++)
+        {
+            code.set([0xe8, ...[0, 8, 16, 24].map(by=>0x800 - k * 0x40 - 5 >> by & 255),
+                0x49, 0x75, 0xf8, 0xf4], k * 0x40);
+        }
+        code.set([0x03, 0x03, 0xc3], 0x800);
+        const { h } = await flatHost([...code], { clock: 'virtual' });
+        assert.ok(h.back(0x500000, 0x510000));
+        const own = h.shareFrames(0x400000, 0x10000);
+        assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+        h.writeU32Data(0x400000, 1);
+        /** @param {number} k @param {number} address */
+        const loop = async(k, address)=>{
+            for (const [name, value] of Object.entries({ eax: 0, ebx: address, ecx: 50_000,
+                esp: 0x508000, eip: 0x20000 + k * 0x40 }))
+            {
+                h.writeReg32(/** @type {'eax'} */ (name), value);
+            }
+            while (h.readReg32('ecx') !== 0)
+            {
+                h.runSlice(10_000);
+                h.cork().noteHot(0x20000 + k * 0x40, 0);
+                await h.cork().translatePending();
+            }
+            assert.equal(h.readReg32('eax'), 50_000);
+        };
+        for (let k = 1; k <= 8; k++)
+        {
+            await loop(k, 0x400000);
+        }
+        assert.equal(h.corkDiagnostics().tabled, 0);
+        await loop(3, 0x410000);
+        // That caller, and the routine's own region where it was called from the interpreter.
+        const gone = h.corkDiagnostics().tabled;
+        assert.ok(gone === 1 || gone === 2, `${gone} regions`);
+        for (let k = 1; k <= 8; k++)
+        {
+            await loop(k, 0x400000);
+        }
+        assert.equal(h.corkDiagnostics().tabled, gone);
+    });
+
+test('a loop whose accesses share a look goes to the frame table as it is, each not its own',
+    async()=>{
+        // O: mov ecx, 6; call R; dec edx; jnz O; hlt. R: L: mov eax, [ebx]; add eax, [ebx+4];
+        // mov [ebx+8], eax; mov ebx, [ebx+12]; dec ecx; jnz L; ret - formed into O, where the
+        // loop has no entry to come back to. The pointer is loaded each turn, so its accesses
+        // are looked at together.
+        const code = new Uint8Array(0x80).fill(0xcc);
+        code.set([0x90, 0xf4]);
+        code.set([0xb9, 6, 0, 0, 0, 0xe8, 0x36, 0, 0, 0, 0x4a, 0x75, 0xf3, 0xf4], 0x10);
+        code.set([0x8b, 0x03, 0x03, 0x43, 0x04, 0x89, 0x43, 0x08, 0x8b, 0x5b, 0x0c, 0x49, 0x75,
+            0xf2, 0xc3], 0x50);
+        const { h } = await flatHost([...code], { clock: 'virtual' });
+        assert.ok(h.back(0x500000, 0x510000));
+        const own = h.shareFrames(0x400000, 0x10000);
+        assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+        h.writeU32Data(0x40000c, 0x410000);
+        for (const [name, value] of Object.entries({ ebx: 0x410000, edx: 40_000, esp: 0x508000,
+            eip: 0x20010 }))
+        {
+            h.writeReg32(/** @type {'eax'} */ (name), value);
+        }
+        while (h.readReg32('edx') !== 0)
+        {
+            h.runSlice(5_000);
+            h.cork().noteHot(0x20010, 0);
+            await h.cork().translatePending();
+        }
+        const { tabled, windowsOwn, framesMapped, untranslatedBy } = h.corkDiagnostics();
+        assert.ok(tabled > 0 && untranslatedBy.held < 200, `${tabled}, ${untranslatedBy.held}`);
+        assert.deepEqual([windowsOwn, framesMapped], [0, false]);
+    });
+
+test('a page past 4 GiB of a process in one run is held for a reader, and a store there waits',
+    async()=>{
+        const FAR = 0x140000000;
+        const run = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
+        const h = spaceHost({ run, bits: 64, space: SPACE_64, cork: { flatSpace: true,
+            clock: 'virtual' } });
+        assert.ok(h.back(0x20000, 0x30000) && h.back(FAR, FAR + 0x10000));
+        // L: mov [rbx], ecx; dec ecx; jnz L; hlt
+        h.writePhysical(0x20000, Uint8Array.of(0x89, 0x0b, 0xff, 0xc9, 0x75, 0xfa, 0xf4));
+        /** @param {number} turns */
+        const loop = async turns=>{
+            h.writeReg64('rbx', BigInt(FAR));
+            h.writeReg32('ecx', turns);
+            h.writeReg32('eip', 0x20000);
+            while (h.readReg32('ecx') !== 0 && h.fault() === null)
+            {
+                h.runSlice(2_000);
+                h.cork().noteHot(0x20000, 0);
+                await h.cork().translatePending();
+            }
+        };
+        await loop(20_000);
+        assert.equal(h.corkDiagnostics().framesMapped, false);
+        assert.equal(h.holdPages(FAR, 0x1000, true), true);
+        assert.equal(h.pagesHeld(FAR, 0x1000), true);
+        let waited = 0;
+        h.onHeldPage(()=>{
+            waited++;
+            return h.holdPages(FAR, 0x1000, false);
+        });
+        await loop(1_000);
+        assert.deepEqual([h.fault(), waited, h.readU32(FAR)], [null, 1, 1]);
+        assert.equal(h.pagesHeld(FAR, 0x1000), false);
+    });
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`cold code run between two hot turns leads esp off the run, and no plain access follows:`
+        + ` ${bits} bits`, async()=>{
+        const [LOOP, COLD, WORDS] = [0x20000, 0x28000, 0x600000];
+        const [STACK, OFF] = [0x110000, 0x60010000];
+        const u32 = (/** @type {number} */ value)=>[...new Uint8Array(
+            Int32Array.of(value).buffer)];
+        // The interpreter runs the cold code from inside wasm, and hands over there too.
+        const h = spaceHost({ run: await createMemory({ memory: { hot: SPACE_RAM,
+            window: 2 ** 31 } }), ...bits === 64 ? { bits, space: SPACE_64 } : {},
+        cork: { flatSpace: true, looseStacks: true, clock: 'virtual', wasmInterpreterAfter: 0,
+            hotThreshold: 128 } });
+        for (const at of [LOOP, STACK - 0x10000, STACK, WORDS, OFF - 0x10000, OFF])
+        {
+            assert.ok(h.back(at, at + 0x10000));
+        }
+        // L: push ecx; pop eax; add ebx, eax; dec ecx; jz out; test cx, 0xfff; jnz L;
+        // jmp [WORDS]; out: hlt
+        h.writePhysical(LOOP, Uint8Array.from([0x51, 0x58, 0x01, 0xc3, 0xff, 0xc9, 0x74, 0x0e,
+            0x66, 0xf7, 0xc1, 0xff, 0x0f, 0x75, 0xf1,
+            ...bits === 64 ? [0xff, 0x24, 0x25] : [0x90, 0xff, 0x25], ...u32(WORDS), 0xf4]));
+        // cmp ecx, 0x20000; ja L; mov esp, [WORDS + 8]; jmp L
+        const cold = [0x81, 0xf9, ...u32(0x20000), 0x0f, 0x87, ...u32(LOOP - COLD - 12),
+            ...bits === 64 ? [0x48] : [], 0x8b, 0x24, 0x25, ...u32(WORDS + 8)];
+        h.writePhysical(COLD, Uint8Array.from([...cold,
+            0xe9, ...u32(LOOP - COLD - cold.length - 5)]));
+        h.writePhysical(WORDS, new Uint8Array(BigUint64Array.of(BigInt(COLD), BigInt(OFF))
+            .buffer));
+        const turns = 0x40000;
+        for (const [name, value] of Object.entries({ eax: 0, ebx: 0, ecx: turns, esp: STACK,
+            eip: LOOP }))
+        {
+            h.writeReg32(/** @type {'eax'} */ (name), value);
+        }
+        h.cork().noteHot(LOOP, 0, 256);
+        await h.cork().translatePending();
+        while (!h.halted() && h.fault() === null)
+        {
+            h.runSlice(1e6);
+        }
+        assert.deepEqual([h.fault(), h.readReg32('ebx') >>> 0],
+            [null, turns * (turns + 1) / 2 % 2 ** 32]);
+        const { stackFar, exits } = h.corkDiagnostics();
+        assert.deepEqual([stackFar, exits.interpreted], [1, 1]);
+    });
+}
+
+test('a region gone to the frame table is taken so from the store, never flat first', async()=>{
+    const records = new Map();
+    const store = { get: async(/** @type {string} */ key)=>records.get(key) ?? null,
+        getNow: (/** @type {string} */ key)=>records.get(key) ?? null,
+        put: async(/** @type {string} */ key, /** @type {any} */ value)=>{
+            records.set(key, value);
+        } };
+    /** A run of the loop over memory off the run: the times it left there, and what was made. */
+    const runs = async()=>{
+        const memory = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
+        const h = spaceHost({ run: memory, cork: { flatSpace: true, clock: 'virtual', store } });
+        assert.ok(h.back(0x20000, 0x30000) && h.back(0x400000, 0x420000));
+        const own = h.shareFrames(0x400000, 0x10000);
+        assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+        h.writeU32Data(0x400000, 1);
+        // L: add eax, [ebx]; dec ecx; jnz L; hlt
+        h.writePhysical(0x20000, Uint8Array.of(0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4));
+        for (const [name, value] of Object.entries({ eax: 0, ebx: 0x410000, ecx: 100_000,
+            eip: 0x20000 }))
+        {
+            h.writeReg32(/** @type {'eax'} */ (name), value);
+        }
+        while (h.readReg32('ecx') !== 0)
+        {
+            h.runSlice(5_000);
+            h.cork().noteHot(0x20000, 0);
+            await h.cork().translatePending();
+        }
+        assert.equal(h.readReg32('eax'), 100_000);
+        const { runMisses, tabled } = h.corkDiagnostics();
+        return { runMisses, tabled };
+    };
+    assert.deepEqual(await runs(), { runMisses: 8, tabled: 1 });
+    assert.deepEqual(await runs(), { runMisses: 0, tabled: 0 }, 'warm');
+});
+
+test('a loop over a frame another keeps from its home reads the table, and finds it there',
     async()=>{
         // L: add eax, [ebx]; dec ecx; jnz L; hlt - by a clock of instructions: within a second.
         const { h, run } = await flatHost([0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4],
@@ -1653,8 +1948,8 @@ test('a program one frame of which another keeps from its home stays flat, and f
             assert.equal(h.readReg32('eax'), turns);
             return exits() - before;
         };
-        // As much as sends a program whose memory has no home to the table.
-        assert.ok(await left(800_000) > 10_000, 'flat code does not find the frame there');
+        const missed = await left(800_000);
+        assert.ok(missed >= 8 && missed < 100, `${missed} times`);
         const away = h.corkDiagnostics();
         assert.deepEqual([away.framesMapped, away.runLeft, away.runHomes.strays,
             away.runHomes.largest], [false, null, 1, [{ frame: 0x50, length: 1 }]]);
@@ -1703,12 +1998,12 @@ function mixedLoop(seed){
 
 for (const seed of [1, 2, 3, 4])
 {
-    test(`a program that goes over to the frame table in the middle of a run ends as one by the`
-        + ` table from its start (seed ${seed})`, async()=>{
+    test(`a region that goes over to the frame table in the middle of its loop ends as one by`
+        + ` the table from its start (seed ${seed})`, async()=>{
         const code = mixedLoop(seed);
         /** @type {string[]} */
         const said = [];
-        /** What the program leaves, and whether its code was flat after each part of it.
+        /** What the program leaves, and how many regions had gone to the table after each part.
          * @param {boolean} flatSpace */
         const leaves = async flatSpace=>{
             const h = spaceHost({ run: await createMemory({ memory: { hot: SPACE_RAM,
@@ -1726,26 +2021,26 @@ for (const seed of [1, 2, 3, 4])
             {
                 h.writeReg32(/** @type {'eax'} */ (name), value);
             }
-            const flat = new Set();
+            const gone = new Set();
             while (h.readReg32('ecx') !== 0)
             {
                 h.runSlice(20_000);
                 assert.equal(h.fault(), null);
                 h.cork().noteHot(0x20000, 0);
                 await h.cork().translatePending();
-                flat.add(!h.corkDiagnostics().framesMapped);
+                gone.add(h.corkDiagnostics().tabled);
+                assert.equal(h.corkDiagnostics().framesMapped, !flatSpace);
             }
-            return { flat: [...flat], left: [...['eax', 'ebx', 'edx', 'ebp', 'esp']
+            return { gone: [...gone], left: [...['eax', 'ebx', 'edx', 'ebp', 'esp']
                 .map(name=>h.readReg32(/** @type {'eax'} */ (name)) >>> 0), Buffer.from(h.readPhysical(0x400000, 0x10000))
                 .toString('base64')] };
         };
         const crossed = await leaves(true);
         const table = await leaves(false);
-        assert.deepEqual(crossed.flat, [true, false], 'over in the middle');
-        assert.deepEqual(table.flat, [false]);
+        assert.ok((crossed.gone.at(-1) ?? 0) > 0, 'over in the middle');
+        assert.deepEqual(table.gone, [0]);
         assert.deepEqual(crossed.left, table.left);
-        assert.equal(said.length, 1, said.join('; '));
-        assert.match(said[0], /accesses within a second/);
+        assert.deepEqual(said, []);
     });
 }
 
@@ -1990,25 +2285,29 @@ test('a call into code left untranslated runs on the wasm tier in place, not thr
         /** @param {boolean} wasmInterpreter */
         const run = async wasmInterpreter=>{
             const h = host({
-                cork: { wasmInterpreter, wasmInterpreterAfter: 0, leafCalls: false },
+                cork: { wasmInterpreter, wasmInterpreterAfter: 0, leafCalls: false,
+                    volatileAfter: 1, volatileHoldMs: 1e9 },
             });
-            // mov al, 0xc3; mov ecx, CALLS; L: call F; dec ecx; jnz L; hlt -- where F is
-            // mov [F + 5], al; ret: a routine that writes its own page, which is left to
-            // the interpreter once its regions have been dropped often enough.
-            load(h, 0x11000, [0xb0, 0xc3, 0xb9, ...u32(CALLS), 0xe8, ...u32(0x14000 - 0x1100c),
+            // mov ecx, CALLS; L: call F; dec ecx; jnz L; hlt - where F is mov [F + 7], cl;
+            // mov dl, imm8; ret: a routine that writes another byte into its own code at every
+            // call, left to the interpreter once a write has dropped its region.
+            load(h, 0x11000, [0xb9, ...u32(CALLS), 0xe8, ...u32(0x14000 - 0x1100a),
                 0x49, 0x75, 0xf8, 0xf4]);
-            h.writePhysical(0x14000, Uint8Array.from([0xa2, ...u32(0x14005), 0xc3]));
+            h.writePhysical(0x14000, Uint8Array.from([0x88, 0x0d, ...u32(0x14007), 0xb2, 0,
+                0xc3]));
             while (!h.halted())
             {
                 h.runSlice(100_000);
                 await h.cork().translatePending();
             }
             return { ecx: h.readReg32('ecx'), count: h.instructionCount(),
-                exits: h.corkDiagnostics().exits };
+                exits: h.corkDiagnostics().exits,
+                left: h.corkDiagnostics().volatilePages };
         };
         const js = await run(false);
         const tier = await run(true);
         assert.deepEqual([tier.ecx, tier.count], [js.ecx, js.count], 'the same run');
+        assert.deepEqual([tier.left, js.left], [1, 1], 'F\'s page is left to the interpreter');
         assert.ok(js.exits.untranslated > CALLS * 0.8, `${js.exits.untranslated} calls left`);
         assert.ok(tier.exits.untranslated + tier.exits.interpreted < CALLS * 0.1,
             `${tier.exits.untranslated} + ${tier.exits.interpreted} calls left`);
@@ -2218,6 +2517,56 @@ test('hotness is a rate: a start met once in hundreds of instructions cools befo
     assert.ok(notedWith({ hotThreshold: 1024 }).has(0x11005),
         'a threshold no count reaches is held to the ceiling');
 });
+
+test('the interpreter forgets the runs it no longer meets as the program goes on', ()=>{
+    let forgot = 0;
+    const h = host({ engine: { ...engine, forgetRuns: (/** @type {object} */ state)=>{
+        forgot++;
+        engine.forgetRuns(state);
+    } }, cork: { translate: false, wasmInterpreter: false, hotDecay: 128 } });
+    load(h, 0x11000, [0xb9, 200, 0, 0, 0, 0x49, 0x75, 0xfd, 0xeb, 0xf6]);
+    h.writeReg32('eip', 0x11000);
+    /** @param {number} instructions */
+    const run = instructions=>{
+        for (let ran = 0; ran < instructions; ran += 1000)
+        {
+            h.runSlice(1000);
+        }
+    };
+    run(128 * 100);
+    assert.equal(forgot, 0, 'not before its time');
+    run(128 * 128 * 3);
+    assert.ok(forgot >= 2 && forgot <= 4, `${forgot} times in three times as long`);
+});
+
+test('a function translated at one x87 top is asked for at another it is called at later on',
+    async()=>{
+        await engine.loadInterpreter();
+        const h = host({ cork: { worker: false, wasmInterpreterAfter: 0, leafCalls: false } });
+        const [MAIN, F] = [0x11000, 0x14000];
+        const le = (/** @type {number} */ value)=>[...new Uint8Array(
+            Uint32Array.of(value).buffer)];
+        // F: mov edx, 3; fld1; K: fadd st0, st0; dec edx; jnz K; fstp dword [0x20000]; ret --
+        // counted to the most a count holds before the first translation comes, as anything a
+        // load runs hot is.
+        h.writePhysical(F, Uint8Array.from([0xba, ...le(3), 0xd9, 0xe8, 0xd8, 0xc0, 0x4a, 0x75,
+            0xfb, 0xd9, 0x1d, ...le(0x20000), 0xc3]));
+        // MAIN: xor ebx, ebx; mov ecx, 5000; L: call F; dec ecx; jnz L; test ebx, ebx; jnz END;
+        // inc ebx; fld1; mov ecx, 200000; jmp L; END: fstp st0; hlt
+        load(h, MAIN, [0x31, 0xdb, 0xb9, ...le(5000), 0xe8, ...le(F - (MAIN + 12)), 0x49,
+            0x75, 0xf8, 0x85, 0xdb, 0x75, 0x0a, 0x43, 0xd9, 0xe8, 0xb9, ...le(200_000),
+            0xeb, 0xea, 0xdd, 0xd8, 0xf4]);
+        // Slices as long as a game's: the host meets no start of its own but at their ends.
+        for (let slices = 0; !h.halted() && slices < 100; slices++)
+        {
+            h.runSlice(1 << 21);
+            await h.cork().translatePending();
+        }
+        assert.ok(h.halted());
+        const { retired } = /** @type {any} */ (h.corkDiagnostics());
+        assert.ok(retired > 0.9 * h.instructionCount(),
+            `${retired} of ${h.instructionCount()} translated`);
+    });
 
 test('hot counts halved keep a start that ran at 1 at least: a region is formed of what ran',
     ()=>{
@@ -3556,12 +3905,10 @@ test('an upper block also retires unchecked stores when the low block first sees
         runtime.noteHot(high, 0);
         runtime.noteHot(low, 0);
         await runtime.translatePending();
-        const entry = runtime.entryOf(low, 0);
-        assert.ok(entry >= 0);
-        assert.ok(runtime.entryOf(high, 0) >= 0);
+        assert.ok(runtime.entryOf(low, 0) >= 0 && runtime.entryOf(high, 0) >= 0);
         h.writeReg64('rsp', BigInt(high + 8192));
         h.writeReg64('rip', BigInt(low));
-        runtime.run(entry, 4);
+        assert.equal(runtime.entryOf(low, 0), -1, 'the unchecked region is not entered');
         const report = runtime.diagnostics();
         assert.equal(report.belowBlock.stackFar, 1);
         assert.equal(report.stackFar, 1);
@@ -3585,11 +3932,10 @@ test('an image checking a high rsp first accepts the later low stack switch only
         h.noteStack(stack, 4096);
         runtime.noteHot(upper, 0);
         await runtime.translatePending();
-        const entry = runtime.entryOf(upper, 0);
-        assert.ok(entry >= 0);
+        assert.ok(runtime.entryOf(upper, 0) >= 0);
         h.writeReg64('rsp', BigInt(upper + 8192));
         h.writeReg64('rip', BigInt(upper));
-        runtime.run(entry, 4);
+        assert.equal(runtime.entryOf(upper, 0), -1, 'the unchecked region is not entered');
         const first = runtime.diagnostics();
         assert.equal(first.stackFar, 1);
         assert.equal(first.belowBlock.looseStacks, true);

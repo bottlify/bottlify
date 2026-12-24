@@ -31,19 +31,12 @@ const SHORT_LOOK_TICKS = 4;
  *
  * @param {{ hostCallOf: (thread: any) => string, answeredOutside: (call: string) => boolean,
  *     noteAnswer: (call: string, fromOutside: boolean) => void }} bridge
- * @returns {(thread: { awaitingHost?: boolean, hostWait?: { suspended: boolean } },
- *     ticks: number) => boolean}
+ * @returns {(thread: { awaitingHost?: boolean }, ticks: number) => boolean}
  */
 export function lookingForAnswer(bridge){
     let call = '';
     let limit = 0;
     return (thread, ticks)=>{
-        // A known answer needs an external event. No chain of
-        // promises can enter a guest callback while it waits.
-        if (thread.hostWait?.suspended)
-        {
-            return false;
-        }
         if (ticks === 0)
         {
             call = bridge.hostCallOf(thread);
@@ -187,12 +180,11 @@ export const SOUND_PUMP_MS = 1;
  * @param {number} state.suspended  Host calls suspended on the host, the
  *     callers parked on the guest's own queue left out.
  * @param {number} state.spun       Turns in a row that retired no instruction.
- * @param {boolean} [state.device]  Every thread is parked until a device rings the machine.
  * @param {boolean} [state.others]  The process's other executors still run its
  *     threads, the last turn having left without waiting for them.
  * @returns {{ phase: string, timer: boolean } | null} null to go straight on.
  */
-export function idleWait({ fetching, idlers, suspended, spun, others = false, device = false }){
+export function idleWait({ fetching, idlers, suspended, spun, others = false }){
     if (idlers === 0 && suspended === 0)
     {
         return null;
@@ -207,9 +199,7 @@ export function idleWait({ fetching, idlers, suspended, spun, others = false, de
     // A turn the others ran retired nothing here and still resets the count:
     // with a call waiting on the host, the loop would come straight back for
     // as long as they run. Their bell ends the wait as the answer does.
-    // With every thread awaiting a known answer the device wakes the
-    // machine itself. No number of turns can run guest code before that.
-    const timer = device || spun >= IDLE_SPINS_BEFORE_TIMER || others && suspended > 0;
+    const timer = spun >= IDLE_SPINS_BEFORE_TIMER || others && suspended > 0;
     const on = fetching > 0 ? 0 : idlers > 0 ? 2 : 4;
     return IDLE_WAITS[on + (timer ? 1 : 0)];
 }

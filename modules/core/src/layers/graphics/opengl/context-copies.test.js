@@ -13,7 +13,7 @@
  */
 
 import { bytesAllocatedBy } from './allocation.fixture.js';
-import { pixelDigests } from './context-textures.js';
+import { askDigests, pixelDigests } from './texel-digests.js';
 import { fnv1a } from '../../../system/hash.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -282,6 +282,7 @@ test('engine allocation digesting guest texture rows on the model', async t=>{
             upload();
         }
     };
+    askDigests();
     batch();
     const before = pixelDigests.length;
     const allocated = await bytesAllocatedBy(batch, { windows: 3 });

@@ -15,12 +15,13 @@
  *
  * Decisions made here, which the functions below must not relitigate:
  *
- * - **A surface is 32-bit BGRX and nothing else.** One pixel width means one
- *   code path for every raster operation, and the conversion cost is paid once,
- *   at the DIB boundary, instead of on every blit. A pixel is stored as the
- *   little-endian DWORD `0x00RRGGBB`, which is the byte order (B, G, R, X) a
- *   32bpp DIB has on disk; a COLORREF is `0x00BBGGRR`, so the two differ by a
- *   red/blue swap and the conversion is not the identity.
+ * - **Colours are 32-bit BGRX, a surface is as deep as it is.** What a pen, a
+ *   brush or a source shows is a pixel, the little-endian DWORD `0x00RRGGBB`, which
+ *   is the byte order (B, G, R, X) a 32bpp DIB has on disk; a COLORREF is
+ *   `0x00BBGGRR`, so the two differ by a red/blue swap. A surface turns a pixel into
+ *   its own word -- an index, sixteen bits -- and a raster operation combines words,
+ *   as Windows' own pictures show in every format (Wine's dib.c); blending, HALFTONE
+ *   and text's edges mix colours, and stay on pixels (`words.js`).
  * - **Two pitch rules, and the caller says which.** A DIB pads each row to a
  *   four-byte boundary; a device-dependent bitmap pads to two. Both are
  *   `pitchFor()`, and a surface handed to us by something that already chose a
@@ -33,8 +34,8 @@
  * - **Raster operations are decoded, not enumerated.** The high byte of a ROP3
  *   index *is* its truth table over (pattern, source, destination); the fifteen
  *   named codes are entries in a table of 256 and get no special handling. The
- *   operation is bitwise over the whole 32-bit pixel, which is why NOTSRCCOPY
- *   sets the unused byte as well.
+ *   operation is bitwise over the whole of the surface's word, which is why
+ *   NOTSRCCOPY sets a 32-bit pixel's unused byte as well.
  * - **The filling convention is Windows': leading edge in, trailing edge out.**
  *   A filled rectangle covers `[left, right)` by `[top, bottom)`. A shape drawn
  *   with a pen outlines that same half-open rectangle, so its border sits on
@@ -63,10 +64,24 @@
  *           Its pixels as words, a row `pitch / 4` words apart from the first
  *           stored one, when each word is the pixel itself; null or absent
  *           when it is not.
+ * @property {number} [depth]  How deep the picture is it was read from, where that is not its own.
+ * @property {() => boolean} [stands]  Whether its bytes still are the pixels' (`rows.js`).
+ * @property {(pixel: number) => number} [toWord]  The word the surface holds for a pixel.
+ * @property {(y: number, x: number, count: number, into: Uint32Array, at: number) => void
+ *     } [loadWords]  A run of a row's words, as they are held.
+ * @property {(y: number, x: number, count: number, from: Uint32Array, at: number) => void
+ *     } [storeWords]  The run put back.
+ * @property {string} [layout]  How a word is made up: equal for surfaces that hold the same
+ *           word for a colour, but for their colour tables.
+ * @property {number[] | null} [palette]  What an index means, up to eight bits.
  * @property {(pixel: number) => number} [nearest]
  *           What a write of `pixel` reads back as: the entry an indexed
  *           surface would store, the colour sixteen bits keep. A 32-bit
  *           surface keeps the pixel whole, its unused byte included.
+ * @property {number} [bitCount]     How deep its own pixels are, 32 where it does not say.
+ * @property {boolean} [alpha]
+ *           False for a 32-bit surface whose unused byte is no alpha: a BI_BITFIELDS DIB
+ *           names three channels, and a gradient writes no fourth.
  * @property {boolean} [mono]
  *           A monochrome device-dependent bitmap, which a blit converts to and
  *           from other kinds by the device context's colours rather than by
@@ -107,10 +122,10 @@
  * @property {number} cellWidth    Advance from one character origin to the next.
  * @property {number} cellHeight   Full line height, ascent plus descent.
  * @property {number} ascent       Baseline offset from the top of the cell.
- * @property {<T, A>(code: number, read: (glyph: import("./fonts.js").Glyph, arg: A) => T,
- *     arg?: A) => T | null} [glyphs]
- *           The font engine's glyphs for the selected font, read in place
- *           (`fonts.js` `GlyphReader`), when there is an engine: each carries
+ * @property {<A>(text: string, read: (glyph: import("./fonts.js").Glyph, arg: A) => void,
+ *     arg: A) => void} [glyphs]
+ *           The font engine's glyphs of a string in the selected font, one after another, read
+ *           in place (`fonts.js` `StringReader`), when there is an engine: each carries
  *           its own advance, and `cellWidth` is then only an average.
  */
 

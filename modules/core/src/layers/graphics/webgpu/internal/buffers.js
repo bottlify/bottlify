@@ -658,17 +658,22 @@ export function createDynamicBuffer(options){
         },
 
         /**
-         * A full replacement with no shadow: `length` bytes of `bytes` from `from`. Each
+         * A full replacement with no shadow: `length` bytes of `bytes` from `from`, nothing
+         * said of what a buffer larger than that holds past them. Each
          * write reaches the queue before the frame is released. Only a split or final
          * partial word needs scratch, and an unsubmitted draw keeps its old backing.
          * @param {import('../../internal/guest-span.js').ByteSource} bytes
          * @param {number} [from] @param {number} [length]
          */
         replace(bytes, from = 0, length = bytes.length - from){
-            if (!options.gpuOnly || options.keep !== false || length !== options.size
-                || from + length > bytes.length)
+            if (!options.gpuOnly || options.keep !== false)
             {
-                throw new Error('Expected a complete replacement of a GPU-only buffer');
+                throw new Error('Only a GPU-only buffer is replaced whole');
+            }
+            if (length > options.size || from + length > bytes.length)
+            {
+                throw new RangeError(`"${label}" is replaced by ${length} bytes from ${from} of`
+                    + ` ${bytes.length}, more than the ${options.size} it has or the source`);
             }
             if (bytes instanceof GuestSpan)
             {
@@ -694,9 +699,10 @@ export function createDynamicBuffer(options){
                 options.queue.writeBuffer(live.gpu, whole, padded, 0, alignment);
                 writes++;
             }
-            written += capacity;
+            const sent = Math.ceil(length / alignment) * alignment;
+            written += sent;
             touch();
-            options.onUpload?.(label, capacity);
+            options.onUpload?.(label, sent);
         },
 
         /**

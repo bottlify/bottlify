@@ -12,7 +12,10 @@ import { createFileFunctions, withSystemLibraries, WIN32_FIND_DATAA } from './fi
 import { createHandleTable } from '../../kernel/internal/handles.js';
 import { HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
 import { systemProgramAt, systemProgramImage } from '../programs/table.js';
-import { readIntoBy } from './vfs.js';
+import { createVolume, readIntoBy } from './vfs.js';
+import { filesystemModule } from '../../filesystem/module.js';
+import { testPageFile } from '../../../process/page-file.fixture.js';
+import { logHost } from '../../log/testing.fixture.js';
 import { IN_PLACE, externalGrowth } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -2659,6 +2662,64 @@ test('the native file calls refuse a malformed OBJECT_ATTRIBUTES as every native
     assert.deepEqual(calls(at), [0xc0000033, 0xc0000033], 'half a character');
 });
 
+test('a native name is read as it is: tidied by nobody, refused by the part that is wrong', ()=>{
+    // Wine's ntdll path.c, test_nt_names: Win32 would open every one of these.
+    const { fns, memory, files } = setup();
+    const native = /** @type {any} */ (fns.CreateFileW).natives;
+    files.mkdir('C:\\GAME\\SUB');
+    files.put('C:\\GAME\\SUB\\A.TXT', 'a');
+    const [INVALID, NO_NAME, NO_PATH, PARAMETER] = [0xc0000033, 0xc0000034, 0xc000003a, 0xc000000d];
+    const open = (/** @type {string} */ name, /** @type {number} */ options, root = 0)=>{
+        const attributes = objectAttributes(memory, name);
+        memory.putDword(attributes + 4, root);
+        return native.NtCreateFile.handler([NT_HANDLE, GENERIC_READ, attributes, NT_STATUS,
+            0, 0, 7, FILE_OPEN, options, 0, 0]) >>> 0;
+    };
+    for (const [name, status] of /** @type {[string, number][]} */ ([
+        ['\\??\\\\C:\\GAME\\SUB\\A.TXT', 0], ['\\??\\C:\\\\GAME\\SUB\\A.TXT', 0],
+        ['\\??\\\\\\C:\\GAME\\SUB\\A.TXT', INVALID], ['\\\\??\\C:\\GAME', INVALID],
+        ['\\??\\C:\\\\\\GAME\\SUB\\A.TXT', INVALID], ['\\??\\C:\\GAME\\\\SUB\\A.TXT', INVALID],
+        ['\\??\\C:\\GAME\\SUB\\.\\A.TXT', INVALID],
+        ['\\??\\C:\\GAME\\SUB\\..\\SUB\\A.TXT', INVALID],
+        ['\\??\\C:\\GAME/SUB/A.TXT', INVALID], ['\\??\\C:\\GAME\\SUB\\A.TXT\\', INVALID],
+        ['\\??\\C:\\GAME\\SUB\\A.TXT ', NO_NAME], ['\\??\\C:\\GAME\\SUB\\A.TXT..', NO_NAME],
+        ['\\??\\C:\\GAME.\\SUB\\A.TXT', NO_PATH], ['\\??\\C:\\GAME\\SUB\\NONE\\', NO_NAME],
+        ['\\??\\bogus', NO_NAME], ['\\??\\bogus\\a', NO_PATH], ['\\foo\\bogus', NO_PATH],
+        ['\\??\\C:/GAME\\SUB', NO_PATH], ['\\??\\C:/', NO_NAME], ['\\??/C:', NO_NAME]]))
+    {
+        assert.equal(open(name, FILE_NON_DIRECTORY_FILE), status, name);
+    }
+    assert.equal(open('\\??\\C:\\GAME\\', FILE_DIRECTORY_FILE), 0, 'one separator may end a name');
+    const root = memory.dword(NT_HANDLE);
+    for (const [name, status] of /** @type {[string, number][]} */ ([['SUB\\A.TXT', 0],
+        ['SUB\\\\', INVALID], ['.\\SUB\\A.TXT', INVALID], ['..', INVALID],
+        ['\\SUB\\A.TXT', PARAMETER], ['SUB\\A.TXT.', NO_NAME]]))
+    {
+        assert.equal(open(name, FILE_NON_DIRECTORY_FILE, root), status, `${name} in a folder`);
+    }
+
+    // A rename's name is refused with the same statuses.
+    assert.equal(native.NtCreateFile.handler([NT_HANDLE, 0x10000 | GENERIC_READ,
+        objectAttributes(memory, '\\??\\C:\\GAME\\SUB\\A.TXT'), NT_STATUS, 0, 0, 7, FILE_OPEN,
+        FILE_NON_DIRECTORY_FILE, 0, 0]), 0);
+    const file = memory.dword(NT_HANDLE);
+    const rename = (/** @type {string} */ name)=>{
+        const RECORD = 0x800;
+        [0, root, name.length * 2].forEach((value, at)=>memory.putDword(RECORD + at * 4, value));
+        [...name].forEach((character, at)=>{
+            memory.bytes[RECORD + 12 + at * 2] = character.charCodeAt(0);
+            memory.bytes[RECORD + 13 + at * 2] = 0;
+        });
+        return native.NtSetInformationFile.handler([file, NT_STATUS, RECORD,
+            16 + name.length * 2, 10]) >>> 0;
+    };
+    assert.equal(rename('\\B.TXT'), PARAMETER, 'rooted below a folder');
+    assert.equal(rename('..\\B.TXT'), INVALID);
+    assert.equal(files.stat('C:\\GAME\\SUB\\A.TXT')?.exists, true);
+    assert.equal(rename('B.TXT'), 0);
+    assert.equal(files.stat('C:\\GAME\\B.TXT')?.exists, true);
+});
+
 test('NtCreateFile checks its options before the name, and a name before the volume', ()=>{
     const { fns, memory, files } = setup();
     const native = /** @type {any} */ (fns.CreateFileW).natives.NtCreateFile;
@@ -3357,7 +3418,62 @@ test('CreateHardLink links through the volume and answers its refusals as Window
     assert.equal(argBytesOf(fns.CreateSymbolicLinkW), 12);
     assert.equal(fns.CreateSymbolicLinkA.handler([NAME2, NAME, 0]), 0);
     assert.equal(error.code, 1314, 'ERROR_PRIVILEGE_NOT_HELD');
-    assert.equal(said.at(-1), 'CreateSymbolicLink');
+});
+
+test('CreateSymbolicLink makes a link that stands for its target, the privilege held', async()=>{
+    // Wine's kernel32 test_symbolic_link, over the volume itself.
+    let privilege = 'missing';
+    const real = /** @type {any} */ (createVolume(await filesystemModule.create(
+        { pageFile: await testPageFile() }, await logHost()), null));
+    const { memory, error, fns, at } = setup({ files: real, windows: 10,
+        linkPrivilege: ()=>privilege });
+    /** @param {string} name @param {string} target @param {number} flags */
+    const make = (name, target, flags)=>{
+        error.code = 0xdeadbeef;
+        return fns.CreateSymbolicLinkA.handler([at(NAME, name), at(NAME2, target), flags]);
+    };
+    const attributes = (/** @type {string} */ name)=>
+        fns.GetFileAttributesA.handler([at(NAME, name)]) >>> 0;
+    real.mkdir('C:\\T');
+    real.mkdir('C:\\T\\target');
+    const node = real.open('C:\\T\\target\\A.TXT', { write: true, create: true });
+    real.write(node, 0, new TextEncoder().encode('abc'));
+    real.close(node);
+    assert.equal(make('C:\\T\\link', 'C:\\T\\target', 1), 0);
+    assert.equal(error.code, 1314, 'ERROR_PRIVILEGE_NOT_HELD');
+    assert.equal(real.stat('C:\\T\\link'), null, 'and nothing made');
+
+    privilege = 'held';
+    assert.equal(make('C:\\T\\link', 'C:\\T\\target', 1), 1);
+    assert.equal(error.code, 0);
+    assert.equal(attributes('C:\\T\\link') & 0x410, 0x410, 'a directory and a reparse point');
+    assert.equal(real.stat('C:\\T\\link\\A.TXT')?.size, 3, 'reached through it');
+    assert.equal(make('C:\\T\\link', 'target', 1), 0);
+    assert.equal(error.code, 183, 'ERROR_ALREADY_EXISTS');
+
+    assert.equal(make('C:\\T\\file', '.\\target\\A.TXT', 2), 1, 'a file, unprivileged asked');
+    assert.equal(attributes('C:\\T\\file') & 0x410, 0x400);
+    const read = fns.CreateFileA.handler([at(NAME, 'C:\\T\\file'), GENERIC_READ, 0, 0,
+        OPEN_EXISTING, 0, 0]);
+    assert.notEqual(read, INVALID_HANDLE_VALUE);
+    assert.equal(fns.ReadFile.handler([read, 0x600, 3, 0x700, 0]), 1);
+    assert.equal(memory.readCString(0x600, 3), 'abc');
+
+    assert.equal(make('C:\\T\\later', 'nothing', 0), 1, 'the target need not be there');
+    assert.equal(make('C:\\T\\later', 'nothing', 0), 0);
+    assert.equal(error.code, 183);
+    for (const [name, target, flags, code] of /** @type {[string, string, number, number][]} */ ([
+        ['C:\\T\\slash\\', 'target', 0, 123], ['C:\\none\\link', 'target', 0, 3],
+        ['C:\\none\\link', 'target', 1, 3], ['C:\\T\\x', 'target', 4, 87],
+        ['C:\\T\\x', '', 0, 87]]))
+    {
+        assert.equal(make(name, target, flags), 0, name);
+        assert.equal(error.code, code, name);
+    }
+    const seven = setup({ files: real, windows: 6, linkPrivilege: ()=>'held' });
+    assert.equal(seven.fns.CreateSymbolicLinkA.handler([seven.at(NAME, 'C:\\T\\x'),
+        seven.at(NAME2, 'target'), 2]), 0);
+    assert.equal(seven.error.code, 87, 'the unprivileged flag is Windows 10\'s');
 });
 
 test('a directory handle sets, reads and deletes a mount point through DeviceIoControl', ()=>{
@@ -3637,6 +3753,33 @@ test('a library standing in the system folder is held by its mapping past its ha
     volume.close(node);
     assert.equal(volume.standInSize?.(node), null, 'gone with the last hold');
     assert.deepEqual(realCalls, [], 'none of it reached the volume');
+});
+
+test('a library whose code cannot be brought fails the read that waits for it, no other', async()=>{
+    // Opened and never read, it was a rejection nobody took.
+    const unhandled = /** @type {unknown[]} */ ([]);
+    const take = (/** @type {unknown} */ error)=>void unhandled.push(error);
+    process.on('unhandledRejection', take);
+    try
+    {
+        const real = /** @type {any} */ ({ stat: ()=>null, list: ()=>[], open: ()=>null });
+        const volume = withSystemLibraries(real, ()=>['KERNEL32.dll'], {
+            imageOf: ()=>null, bring: async()=>{
+                throw new Error('no such module');
+            } });
+        const path = 'C:\\WINDOWS\\system32\\kernel32.dll';
+        assert.ok(volume.open(path, { read: true }));
+        await new Promise(resolve=>{
+            setImmediate(resolve);
+        });
+        assert.deepEqual(unhandled, []);
+        await assert.rejects(async()=>volume.read(volume.open(path, { read: true }), 0, 2),
+            /no such module/);
+    }
+    finally
+    {
+        process.off('unhandledRejection', take);
+    }
 });
 
 test('a library standing in the system folder is replaced by a setup that writes it', ()=>{

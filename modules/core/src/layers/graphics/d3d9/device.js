@@ -568,6 +568,8 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     Everything a device needs from outside itself. All of it is optional, and
  *     a device given none of it draws nothing while still answering every
  *     question about its own state.
+ * @property {() => void} [gone]  told as the object that makes devices is let go of for
+ *     good, by the program and by every device of it
  * @property {any} [backend]
  *     What draws. Its absence is what makes a headless build work.
  * @property {import('../../../system/port.js').Port} [guest]
@@ -680,7 +682,7 @@ export function createDirect3D9(options = {}){
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
         keepConstantBlocks, keepSampled, verifyDynamic, texelCache, scratches, holds,
-        ...caps
+        gone, ...caps
     } = options;
     /** @type {DeviceCaps} */
     const resolved = { ...DEFAULT_CAPS, ...caps, fullscreenGamma: gamma?.applies() === true };
@@ -700,7 +702,7 @@ export function createDirect3D9(options = {}){
         throw new Error('graphics/d3d9: a device that draws needs the guest\'s memory as well as a'
             + ' backend');
     }
-    const count = createReferenceCount();
+    const count = createReferenceCount({ onLastRef: ()=>gone?.() });
     /** The device made last, whose figures a live view reads (`figures.js`). @type {any} */
     let made = null;
     const root = {
@@ -2275,6 +2277,17 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * @param {any} a @param {any} b
      */
     const oneTexture = (a, b)=>a === b;
+
+    /**
+     * Whether a copy between two surfaces is made on the GPU of the device this one records
+     * for, or nowhere as it draws nothing on purpose. The guest's bytes of the destination hold
+     * no pixels: moving them there cost the program's thread a target's worth of bytes.
+     *
+     * @param {any} source @param {any} destination
+     */
+    const copiedElsewhere = (source, destination)=>
+        (services.renderedElsewhere === true || services.drawsNothing === true)
+        && drawnOnGpu(source) && drawnOnGpu(destination) && !oneTexture(source, destination);
 
     /**
      * A surface that lives on the GPU: what was drawn into it is not in the
@@ -5144,7 +5157,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // destination's alpha, undefined in Direct3D, then holds the source's); in guest
             // bytes only formats that differ in whether they keep an alpha do.
             if (renderer?.copySurface?.(source, rect, destination,
-                { x: target.left, y: target.top }))
+                { x: target.left, y: target.top })
+                || (from.Format === to.Format && copiedElsewhere(source, destination)))
             {
                 out.moves = [];
                 return D3D_OK;
@@ -5162,18 +5176,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             if (isGpuResident(source))
             {
-                // Recording for a device that draws elsewhere, the copy
-                // between two surfaces that live on the GPU is made there,
-                // and their guest bytes hold no pixels: moving them was a
-                // render target's worth of bytes copied on the program's
-                // thread for nothing. Drawing nothing on purpose, there are
-                // no pixels anywhere to move.
-                if ((services.renderedElsewhere === true || services.drawsNothing === true)
-                    && isGpuResident(destination))
-                {
-                    out.moves = [];
-                    return D3D_OK;
-                }
                 report('readback', 'StretchRect copies a target\'s guest bytes, which the'
                     + ' rendered pixels are never read back into');
             }

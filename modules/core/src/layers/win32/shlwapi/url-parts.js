@@ -94,7 +94,7 @@ const escaped = (char, utf8)=>{
         return `%${code.toString(16).toUpperCase().padStart(2, '0')}`;
     }
     const lone = code >= 0xd800 && code <= 0xdfff;
-    return Array.from(UTF8.encode(lone ? '�' : char),
+    return Array.from(UTF8.encode(lone ? '\ufffd' : char),
         byte=>`%${byte.toString(16).toUpperCase().padStart(2, '0')}`).join('');
 };
 

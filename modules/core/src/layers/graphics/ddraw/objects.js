@@ -847,7 +847,10 @@ export function createDirectDraw(options = {}){
             }
         }
         destroyed = true;
+        tellGone?.();
     }
+    /** Told as the last reference goes. @type {(() => void) | null} */
+    let tellGone = null;
 
     /** @param {string} generation */
     function addRef(generation){
@@ -2790,6 +2793,10 @@ export function createDirectDraw(options = {}){
     const directDraw = {
         get destroyed(){
             return destroyed;
+        },
+        /** Has `told` called as the last reference goes, a device's or a buffer's included. @param {() => void} told */
+        whenGone(told){
+            tellGone = told;
         },
         get cooperativeLevel(){
             return cooperativeLevel;

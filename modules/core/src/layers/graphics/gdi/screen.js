@@ -23,7 +23,9 @@
  * them.
  */
 
-import { createSurface, dibPitch, intersectRect, isEmptyRect, viewOf } from './surface.js';
+import { wordsOf } from '../internal/buffer-words.js';
+import { rowsAt, screenSurfaceAt } from './rows.js';
+import { dibPitch, intersectRect, isEmptyRect, viewOf } from './surface.js';
 
 /**
  * @typedef {import('./contract.js').Rect} Rect
@@ -36,9 +38,7 @@ import { createSurface, dibPitch, intersectRect, isEmptyRect, viewOf } from './s
  * @param {Object} options
  * @param {(bytes: number) => number} options.allocate  An address, or zero.
  * @param {(address: number) => void} [options.free]
- * @param {(address: number, length: number) => Uint8Array} options.bytesAt
- *        A view of the memory at an address; empty once the memory has grown
- *        under it, when it is asked for again.
+ * @param {import('./rows.js').PixelMemory} options.memory
  * @param {() => { width: number, height: number }} options.size  The display's.
  * @param {(hwnd: number) => { hwnd: number, rect: Rect } | null} [options.surfaceOf]
  *        The top-level window whose surface a window draws on, and where it is.
@@ -47,14 +47,15 @@ import { createSurface, dibPitch, intersectRect, isEmptyRect, viewOf } from './s
 export function createScreen(options){
     const free = options.free ?? (()=>{});
     const DETACHED = new Uint8Array(0);
+    /** A row between two surfaces that share no view. */
+    let row = new Uint32Array(0);
 
     /**
      * @param {number} buffer @param {number} pitch
      * @param {number} width @param {number} height
      */
-    const viewOfBuffer = (buffer, pitch, width, height)=>createSurface({
-        width, height, pitch, bytes: options.bytesAt(buffer, pitch * height),
-    });
+    const viewOfBuffer = (buffer, pitch, width, height)=>screenSurfaceAt(options.memory, buffer,
+        { width, height, pitch });
     /** @param {number} width @param {number} height @returns {HeldSurface | null} */
     const allocate = (width, height)=>{
         const pitch = dibPitch(width, 32);
@@ -64,21 +65,38 @@ export function createScreen(options){
             return null;
         }
         const surface = viewOfBuffer(buffer, pitch, width, height);
-        surface.bytes.fill(0);
+        surface.fill?.(0, 0, width, height, 0);
         return { buffer, pitch, bitCount: 32, palette: null, width, height, surface };
     };
     /**
-     * The surface, its view taken again when the memory grew: every view of
-     * the old buffer went with it, and the pixels are still at the same address.
+     * The surface, its view taken again when the memory grew or the pixels' pages were
+     * moved: the pixels are still at the same address.
      *
      * @template {HeldSurface} T @param {T} held @returns {T}
      */
     const fresh = held=>{
-        if (held.surface.bytes.length === 0)
+        if (!held.surface.stands?.())
         {
             held.surface = viewOfBuffer(held.buffer, held.pitch, held.width, held.height);
         }
         return held;
+    };
+    /**
+     * Two surfaces seen through the one buffer the memory has now: grown between
+     * the two, it has another over the same bytes, and their rows would go view
+     * by view for good. One in frames apart has no view.
+     *
+     * @param {HeldSurface} one @param {HeldSurface} other
+     */
+    const seenAlike = (one, other)=>{
+        if (one.surface.bytes.buffer !== other.surface.bytes.buffer && one.surface.words
+            && other.surface.words)
+        {
+            for (const held of [one, other])
+            {
+                held.surface = viewOfBuffer(held.buffer, held.pitch, held.width, held.height);
+            }
+        }
     };
     /** @param {HeldSurface | null} held @returns {HeldSurface | null} it at the display's size */
     const displaySized = held=>{
@@ -98,12 +116,34 @@ export function createScreen(options){
      * @param {number} width @param {number} height
      */
     const copyRows = (from, fromX, fromY, to, toX, toY, width, height)=>{
-        const source = from.surface.bytes;
-        const target = to.surface.bytes;
+        seenAlike(fresh(from), fresh(to));
+        // The second, read back from the disk, may have sent the first there: by rows then.
+        const both = from.surface.stands?.() && to.surface.stands?.();
+        const one = both ? from.surface : rowsAt(options.memory, from);
+        const other = both ? to.surface : rowsAt(options.memory, to);
+        const source = one.bytes;
+        const target = other.bytes;
+        if (!one.words || !other.words)
+        {
+            if (row.length < width)
+            {
+                row = new Uint32Array(width);
+            }
+            for (let y = 0; y < height; y++)
+            {
+                one.loadWords?.(fromY + y, fromX, width, row, 0);
+                other.storeWords?.(toY + y, toX, width, row, 0);
+            }
+            return;
+        }
+        const words = wordsOf(source.buffer);
+        let at = (source.byteOffset + fromY * from.pitch) / 4 + fromX;
+        let into = (target.byteOffset + toY * to.pitch) / 4 + toX;
         for (let y = 0; y < height; y++)
         {
-            const at = (fromY + y) * from.pitch + fromX * 4;
-            target.set(source.subarray(at, at + width * 4), (toY + y) * to.pitch + toX * 4);
+            words.copyWithin(into, at, at + width);
+            at += from.pitch / 4;
+            into += to.pitch / 4;
         }
     };
 
@@ -151,7 +191,7 @@ export function createScreen(options){
         const next = { ...made, retired: false };
         if (held)
         {
-            copyRows(fresh(held), 0, 0, next, 0, 0,
+            copyRows(held, 0, 0, next, 0, 0,
                 Math.min(width, held.width), Math.min(height, held.height));
             retire(held);
         }
@@ -196,35 +236,36 @@ export function createScreen(options){
         }
         stale = false;
         layout = now;
-        const base = backgroundSurface();
-        if (base)
-        {
-            target.surface.bytes.set(base.surface.bytes.subarray(0, base.pitch * base.height));
-        }
         const screen = { left: 0, top: 0, right: target.width, bottom: target.height };
-        for (const each of listed)
-        {
+        /** Each part of a window that is on the screen, bottom to top. */
+        const pieces = listed.flatMap(each=>{
             const held = each.shown ? windows.get(each.hwnd) : undefined;
             if (!held)
             {
-                continue;
+                return [];
             }
-            fresh(held);
-            const rect = each.rect;
+            const { rect } = each;
             const inside = { left: rect.left, top: rect.top,
                 right: rect.left + Math.min(held.width, rect.right - rect.left),
                 bottom: rect.top + Math.min(held.height, rect.bottom - rect.top) };
-            for (const piece of each.shape)
-            {
-                const cut = intersectRect(intersectRect(piece, inside), screen);
-                if (!isEmptyRect(cut))
-                {
-                    copyRows(held, cut.left - rect.left, cut.top - rect.top, target,
-                        cut.left, cut.top, cut.right - cut.left, cut.bottom - cut.top);
-                }
-            }
+            return each.shape.map(piece=>({ held, rect,
+                cut: intersectRect(intersectRect(piece, inside), screen) }))
+                .filter(({ cut })=>!isEmptyRect(cut));
+        });
+        // Nothing under one that fills the screen, as a game's window does, is seen.
+        const filling = pieces.reduce((last, { cut }, index)=>(cut.left === 0 && cut.top === 0
+            && cut.right === target.width && cut.bottom === target.height ? index : last), -1);
+        const base = filling < 0 ? backgroundSurface() : null;
+        if (base)
+        {
+            copyRows(base, 0, 0, target, 0, 0, target.width, target.height);
         }
-        return target;
+        for (const { held, rect, cut } of pieces.slice(Math.max(0, filling)))
+        {
+            copyRows(held, cut.left - rect.left, cut.top - rect.top, target,
+                cut.left, cut.top, cut.right - cut.left, cut.bottom - cut.top);
+        }
+        return fresh(target);
     };
 
     /**
@@ -246,8 +287,9 @@ export function createScreen(options){
             right: bounds.right - owner.rect.left, bottom: bounds.bottom - owner.rect.top,
         });
         const bytes = view.bytes;
+        const under = held.surface;
         Object.defineProperty(view, 'bytes', { get: ()=>(held.retired ? DETACHED : bytes) });
-        return view;
+        return Object.assign(view, { stands: ()=>!held.retired && !!under.stands?.() });
     };
 
     return {

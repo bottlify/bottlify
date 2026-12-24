@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { retryWait } from '../system/run-link.js';
 import { deadlineOf } from '@bottlify/cellar';
 import { FIRST_PROCESS_ID } from './process-layout.js';
 import { frameDrops } from '../frame-drops.js';
@@ -21,6 +20,10 @@ import { captureTrace, formatTrace } from '../trace.js';
 import {
     IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait, lookingForAnswer,
 } from './run-waits.js';
+
+/** What `run` rejects with once it was stopped: no failure, so no trace and no event. */
+export const runStopped = ()=>Object.assign(new Error('the run was stopped'),
+    { reason: 'stopped' });
 
 /**
  * A promise settled once, awaited for a microtask's turn: awaiting a value
@@ -60,8 +63,8 @@ export function processController(deps){
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
-        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun, saver,
-        showVideoFrame, soundOutput, stopSavingRegistry, systemLibraries, translationStore,
+        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
+        showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries, machine,
     } = deps;
     // Asked for: set after this controller is made.
@@ -79,6 +82,8 @@ export function processController(deps){
      * @template T @param {() => T} fn @returns {T}
      */
     const outside = fn=>(filesystem.unredirected ? filesystem.unredirected(fn) : fn());
+    /** Whether `stop` was asked of the run under way. */
+    const stopAsked = { value: false };
     return {
         /** Where the program was mapped and where it starts. */
         image,
@@ -92,7 +97,8 @@ export function processController(deps){
          *
          * @param {Object} [runOptions]
          * @param {number} [runOptions.maxTurns]
-         *     Turns in which the guest ran something. A turn that ran nothing
+         *     Turns in which the guest ran something, for a caller that wants an endless
+         *     program ended; no limit unless it is named. A turn that ran nothing
          *     is the machine waiting -- on a fetch, on a timer -- and waiting
          *     is not the work this bounds: with a yield every turn, a wait of
          *     a few seconds is tens of thousands of such turns.
@@ -104,7 +110,8 @@ export function processController(deps){
          *     bounds it here.
          * @returns {Promise<number>} the guest's exit code
          */
-        async run({ maxTurns = 200000, timeoutMs = null } = {}){
+        async run({ maxTurns = Infinity, timeoutMs = null } = {}){
+            stopAsked.value = false;
             let worked = 0;
             const startedAt = performance.now();
             // Read at the top of a turn, where a bounded wait has just
@@ -134,13 +141,11 @@ export function processController(deps){
             const pending = { suspended: 0, fetching: 0, idlers: 0, spun: 0 };
             /** @type {Promise<unknown>[]} */
             const wakes = [];
-            /** @type {import('../system/run-link.js').Idle & { timer: boolean, sleep: boolean,
-             *     deadlineMs: number | null }} */
-            const until = { timer: false, sleep: false, deadlineMs: null, wakes };
-            const idle = { ...pending, others: false, device: false };
+            const until = { timer: false, sleep: false, deadlineMs: /** @type {number | null} */ (null),
+                wakes };
+            const idle = { ...pending, others: false };
             const guest = { instructions: 0 };
             const looking = lookingForAnswer(bridge);
-            const deadlineNote = ()=>`idle-deadline ${kernel.nextDeadlineOn?.() ?? 'timer'}`;
             const answerExecutors = ()=>kernel.answerExecutors?.();
             /** The executors' bell the yields answer on, and how (`answeringWhile`). */
             let answeringBell = null;
@@ -169,7 +174,7 @@ export function processController(deps){
                 }
                 return names[others ? 1 : 0];
             };
-            while (worked < maxTurns && !expired() && !wasDisposed())
+            while (worked < maxTurns && !expired() && !wasDisposed() && !stopAsked.value)
             {
                 if (paused())
                 {
@@ -201,7 +206,7 @@ export function processController(deps){
                     // yield, a few milliseconds off. A phase of its own, as what the
                     // resumed call does is this turn's cost.
                     journal.begin('microtasks', journal.PhaseKind.HOST);
-                    if (bridge.microtasksPending() || idlers.value.length > 0)
+                    if (bridge.suspended() > 0 || idlers.value.length > 0)
                     {
                         await SETTLED;
                     }
@@ -218,9 +223,7 @@ export function processController(deps){
                     pending.suspended = onHost;
                     pending.fetching = fetching();
                     pending.idlers = queued;
-                    const device = onHost > 0 && !queued && !pending.fetching && !!pacing.wake
-                        && !bridge.microtasksPending() && onHost === kernel.threadCount();
-                    pending.spun = device ? 0 : spun;
+                    pending.spun = spun;
                     const turnYield = pacing.yield(pending);
                     // Top up before a yield can drain the ring. A machine waiting
                     // for a deadline can turn tens of thousands of times a second.
@@ -331,20 +334,15 @@ export function processController(deps){
                     // together. The timer is kept for the case it is right for,
                     // which is a machine that really can do nothing until the
                     // host answers.
-                    // A host answer can land during the yield. Sleeping
-                    // for it again can cost the whole timer interval.
+                    // A host answer can land during the yield. Only the fetch count is
+                    // sampled again here, after the queued callers have had their look.
                     idle.fetching = fetching();
                     idle.idlers = queued;
-                    idle.suspended = onHost && turnYield && !queued
-                        ? bridge.waitingOnHost() : onHost;
+                    idle.suspended = onHost;
                     idle.spun = spun;
                     idle.others = othersRung !== null;
-                    idle.device = device && idle.suspended === onHost
-                        && !idle.fetching && onHost === kernel.threadCount();
                     const wait = idleWait(idle);
-                    // A yield before the pump also serves as the untimed wait
-                    // for a host answer. Idlers got their look only after it.
-                    if (wait && (wait.timer || !turnYield || queued || !pacing.yieldsOnWait))
+                    if (wait)
                     {
                         journal.begin(wait.phase, journal.PhaseKind.HOST);
                         creditClock();
@@ -383,38 +381,18 @@ export function processController(deps){
                         {
                             wakes.push(fetched());
                         }
+                        if (wait.timer && bridge.suspended() > 0)
+                        {
+                            wakes.push(bridge.answered());
+                        }
                         if (wait.timer && othersRung !== null)
                         {
                             wakes.push(cpu.executorBell().waitAsync(othersRung, IDLE_LOOK_MS));
                         }
-                        const onAnswer = wait.timer && bridge.suspended() > 0;
-                        const ring = onAnswer && wakes.length === 0 ? pacing.wake : null;
-                        if (onAnswer && !ring)
-                        {
-                            wakes.push(bridge.answered());
-                        }
                         until.timer = wait.timer;
                         until.sleep = wait.timer;
                         until.deadlineMs = nextDeadlineMs();
-                        until.retry = undefined;
-                        if (ring)
-                        {
-                            bridge.ringOnAnswer(ring);
-                        }
-                        try
-                        {
-                            await pacing.wait(until);
-                        }
-                        catch (e){
-                            await retryWait(until, e);
-                        }
-                        finally
-                        {
-                            if (ring)
-                            {
-                                bridge.ringOnAnswer(null);
-                            }
-                        }
+                        await pacing.wait(until);
                         // This time passed for the guest too, and it is the only
                         // time nothing credits. A thread suspended on a host call
                         // is parked on `hlt` and still counts as runnable, so the
@@ -594,39 +572,45 @@ export function processController(deps){
                         // identical from here without asking.
                         const waitingOnTime = kernel.nextDeadline() !== null
                             || (win32.queue?.()?.nextTimerDue?.() ?? null) !== null;
-                        // A parked frame can arrive on this event loop. While other
-                        // processes run or a call is nested we must also poll for their work.
-                        const coming = waitingOnTime ? null : kernel.framesComing?.() ?? null;
-                        if (waitingOnTime || options.othersRunning?.() || nested)
+                        if (waitingOnTime)
                         {
-                            const phase = waitingOnTime ? 'idle-deadline' : 'idle-host-wait';
-                            journal.begin(phase, journal.PhaseKind.HOST);
+                            journal.begin('idle-deadline', journal.PhaseKind.HOST);
+                            wakes.length = 0;
+                            until.timer = false;
+                            until.sleep = true;
+                            until.deadlineMs = nextDeadlineMs();
+                            await pacing.wait(until);
+                            journal.end('idle-deadline');
+                            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+                            {
+                                journal.note(`idle-deadline ${kernel.nextDeadlineOn?.()
+                                    ?? 'timer'}`, journal.measured());
+                            }
+                            continue;
+                        }
+                        // Or another process of the run is running beside this
+                        // one, and what every thread here waits on -- a child's
+                        // exit, an object it sets -- is its to answer; or a
+                        // thread waits inside a call, on what whoever sets
+                        // its object answers.
+                        // A thread may wait too for a frame of its memory that this
+                        // thread's event loop brings back (`framesComing`).
+                        const coming = kernel.framesComing?.() ?? null;
+                        if (options.othersRunning?.() || nested)
+                        {
+                            journal.begin('idle-host-wait', journal.PhaseKind.HOST);
                             wakes.length = 0;
                             if (coming !== null)
                             {
                                 wakes.push(coming);
                             }
-                            until.timer = !waitingOnTime;
+                            until.timer = true;
                             until.sleep = true;
-                            until.deadlineMs = waitingOnTime ? nextDeadlineMs() : null;
-                            until.retry = undefined;
-                            try
-                            {
-                                await pacing.wait(until);
-                            }
-                            catch (e){
-                                await retryWait(until, e);
-                            }
-                            journal.end(phase);
-                            if (!waitingOnTime)
-                            {
-                                journal.note(nested ? 'idle-host-wait inside a call'
-                                    : 'idle-host-wait other process', journal.measured());
-                            }
-                            else if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
-                            {
-                                journal.note(deadlineNote, journal.measured());
-                            }
+                            until.deadlineMs = null;
+                            await pacing.wait(until);
+                            journal.end('idle-host-wait');
+                            journal.note(nested ? 'idle-host-wait inside a call'
+                                : 'idle-host-wait other process', journal.measured());
                             continue;
                         }
                         if (coming !== null)
@@ -664,6 +648,10 @@ export function processController(deps){
             {
                 throw gone();
             }
+            if (stopAsked.value)
+            {
+                throw runStopped();
+            }
             throw fail('runaway', new Error(worked < maxTurns
                 ? `program did not finish within ${timeoutMs} ms`
                 : `program did not finish within ${maxTurns} turns`));
@@ -688,7 +676,7 @@ export function processController(deps){
                 threads: kernel.threads()
                     .filter((/** @type {any} */ one)=>named.has(one.name))
                     .map((/** @type {any} */ one)=>({
-                        name: one.name, stackTop: one.stackTop, stackLimit: one.stackLimit,
+                        name: one.name, stackBase: one.stackBase, stackLimit: one.stackLimit,
                     })),
                 events: recorded,
             };
@@ -700,7 +688,12 @@ export function processController(deps){
          */
         pause: pauseRun,
         resume: resumeRun,
-        stop: ()=>cpu.stop(),
+        /** Ends the run at its next turn, a paused one too: `run` rejects as `stopped`. */
+        stop(){
+            stopAsked.value = true;
+            resumeRun();
+            cpu.stop();
+        },
 
         /**
          * Answers a message box the page was shown. A program's own boxes are
@@ -1542,14 +1535,14 @@ export function processController(deps){
             disposed.value = true;
             // What the program wrote last is saved now rather than after it
             // settles: the machine it was written on is about to go.
-            saver?.flush();
-            stopSavingRegistry();
+            const saved = stopSaving();
             // Before the graph goes: the background filler would otherwise go
             // on asking for blocks nobody can put anywhere. A run's bundle is
-            // the run's to stop, after its last process.
+            // the run's to stop, after its last process. After the last save, which
+            // may read what a file of the bundle's still has there.
             if (!options.system)
             {
-                blocks()?.stop();
+                saved.finally(()=>blocks()?.stop());
             }
             jsSampler?.stop();
             filmAudio?.close();

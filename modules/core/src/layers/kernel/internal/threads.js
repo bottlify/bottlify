@@ -69,6 +69,9 @@ export const THREAD_COLUMNS = [
     'stackUsed', 'stackSize',
 ];
 export const THREAD_ROWS = 512;
+/** Host ms a slice may hold the engine's thread before it is told of (`heldLong`): a third of
+ * the shortest frame a game is to have. */
+export const HELD_LONG_MS = 5;
 export const SLOW_SLICE_COLUMNS = ['heldNs', 'instructions', 'from', 'at', 'thread'];
 /** A thread's state as the table stores it. */
 export const THREAD_STATES = ['ready', 'running', 'blocked', 'terminated'];
@@ -77,8 +80,9 @@ export const THREAD_STATES = ['ready', 'running', 'blocked', 'terminated'];
 // The public metrics table above is sampled separately, once per frame.
 const threadFields = slotLayout({
     state: THREAD_STATES, entry: 'number', tebAddress: 'number', stackTop: 'number',
-    stackLimit: 'optional', priority: 'number', suspendCount: 'number', frozen: 'number',
-    exitCode: 'nullable', waitId: 'number', awaitingHost: 'boolean', answeredElsewhere: 'boolean',
+    stackBase: 'optional', stackLimit: 'optional', priority: 'number', suspendCount: 'number',
+    frozen: 'number', exitCode: 'nullable', waitId: 'number', awaitingHost: 'boolean',
+    answeredElsewhere: 'boolean',
 }, ['lastRanAt', 'readySince', 'quantumUsed', 'sinceWait', 'betweenWaits', 'perMs',
     'cpuMs', 'crossRate', 'instructions', 'hostTotal', 'blockedAt', 'publishedAt']);
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
@@ -245,6 +249,8 @@ const HANDOFF_MS = 1000;
 const NORMAL_BASE = 8;
 const THREAD_PRIORITY_IDLE = -15;
 const THREAD_PRIORITY_TIME_CRITICAL = 15;
+/** Windows gives a program no memory below this address. */
+const NO_MEMORY_BELOW = 0x10000;
 /** Above anything a thread can ask for: what a starved thread is raised to for its next turn. */
 const STARVED = 16;
 /** And for the rest of its boost (`boostMs`): Windows' own, level with time-critical threads. */
@@ -394,9 +400,12 @@ function isOpen(remotes, index){
  *        Moves the guest's clock to a deadline when every thread is waiting on
  *        one, and answers how far it actually moved -- which is nothing once the
  *        clock has caught up with the host's.
- * @param {(thread: any, reason: string | number | null, value: number) => void} [options.onResume]
+ * @param {(thread: any, reason: string | null, value: number) => void} [options.onResume]
  *        Told what a parked thread is resumed with, and from which wait.
  * @param {() => number} [options.wall]  The host's clock, for how long a slice held the machine.
+ * @param {(thread: any, ms: number, instructions: number, from: number) => void} [options.heldLong]
+ *        Told, as it ends, of every slice that held this thread `HELD_LONG_MS` or longer: whose
+ *        it was, how long, what it retired and where it began.
  * @param {() => void} [options.refreshClock]  Brings the guest's clock up to the host's: called
  *        every `CROSSINGS_PER_CLOCK` crossings of a slice, as between slices.
  * @param {() => boolean} [options.hostAnswering]  Whether a host call is still to answer
@@ -414,6 +423,8 @@ function isOpen(remotes, index){
  * @param {'spread' | 'concentrate' | null} [options.placement]  Where a process with
  *        executors of its own runs its threads: each on its own executor (`spread`, and
  *        none), or all taking turns on this one (`concentrate`), a debugging switch.
+ * @param {(thread: any) => void} [options.runsAgain]  Told as a thread that waited for a
+ *        mutex begins a slice (`contention.js`).
  * @param {(count: number) => void} [options.readyChanged]  Told how many ready threads a
  *        Sleep(0) could give its turn to, as that changes (`readyCount`).
  * @param {(address: number) => ({ kind: string, access: string } | undefined)} [options.regionAt]
@@ -424,6 +435,7 @@ export function createScheduler(options){
     const { cpu, switcher, quantum = 100_000, now = ()=>0, skipTo = ()=>0 } = options;
     const soloQuantum = options.soloQuantum ?? quantum * 10;
     const turnMs = options.turnMs ?? 0;
+    const heldLong = options.heldLong ?? null;
     const hostAnswering = options.hostAnswering ?? (()=>false);
     // The run's tables, never memory of its own: whoever builds a scheduler places them.
     const { pages, counters } = options;
@@ -478,11 +490,9 @@ export function createScheduler(options){
     const recentWakes = [];
     const RUNS_AFTER = 'runs after';
     const RUNS_ON = 'runs on executor';
-    const SLEEPS = 'sleeps';
     /** A step of `note` as text. @param {string} step @param {string} who @param {number} count */
     const stepText = (step, who, count)=>(step === RUNS_ON ? `${step} ${count}`
-        : step === SLEEPS ? `waits ${count} ms`
-            : step === RUNS_AFTER ? `${step} ${who} (${count})` : `${step} ${who}`);
+        : step === RUNS_AFTER ? `${step} ${who} (${count})` : `${step} ${who}`);
     /**
      * What a thread did last, newest last, kept on the thread: a thread that
      * has stopped for good is read by its own last steps, which a ring shared
@@ -560,7 +570,7 @@ export function createScheduler(options){
      * -- the call was logged as parked when it began, and the value is put
      * straight into a register when the thread comes back.
      *
-     * @type {((thread: any, reason: string | number | null, value: number) => void) | null}
+     * @type {((thread: any, reason: string | null, value: number) => void) | null}
      */
     const onResume = options.onResume ?? null;
     /**
@@ -745,7 +755,7 @@ export function createScheduler(options){
      * @param {any} thread
      */
     const watchStack = thread=>{
-        if (thread.stackTop === undefined || thread.stackLimit === undefined)
+        if (thread.stackBase === undefined || thread.stackLimit === undefined)
         {
             return;
         }
@@ -755,11 +765,12 @@ export function createScheduler(options){
         {
             lowWater.set(thread, esp);
         }
-        if (esp < thread.stackLimit || esp > thread.stackTop)
+        if (esp < thread.stackLimit || esp > thread.stackBase)
         {
             noteEscape(thread, esp);
         }
-        if (esp < thread.stackLimit && pastItsStack(esp))
+        // Under 64 KiB no program has memory: esp is a number there, a counter of the code's.
+        if (esp >= NO_MEMORY_BELOW && esp < thread.stackLimit && pastItsStack(esp))
         {
             tellOverflow(thread, esp);
         }
@@ -770,7 +781,7 @@ export function createScheduler(options){
         {
             escaped.push(`${thread.name}: esp 0x${esp.toString(16)} outside`
                 + ` 0x${(thread.stackLimit >>> 0).toString(16)}`
-                + `..0x${(thread.stackTop >>> 0).toString(16)}`);
+                + `..0x${(thread.stackBase >>> 0).toString(16)}`);
         }
     };
     /**
@@ -881,6 +892,7 @@ export function createScheduler(options){
         thread.waitResult = thread.timeoutResult ?? 0;
         thread.state = ThreadState.READY;
         threadFields.numbers(thread)[READY_SINCE] = expiringAt[0];
+        thread.waitingOn = null;
         rejoin(thread);
         expiries++;
         for (let at = 0; at < onExpiry.length; at++)
@@ -1243,6 +1255,11 @@ export function createScheduler(options){
             heaviestSlice = instructions;
             heaviestFrom = from;
         }
+        // Another executor's slice held its own thread, not this one.
+        if (held >= HELD_LONG_MS && !remote)
+        {
+            heldLong?.(next, held, instructions, from);
+        }
         const slowest = slowSlices[slowSlices.length - 1];
         const kept = slowSlices.length < SLOW_SLICES_KEPT || held > slowest.ms;
         if (held >= SLOW_SLICE_MS && kept)
@@ -1601,6 +1618,10 @@ export function createScheduler(options){
     /** @param {any} thread */
     const startsRunning = thread=>{
         thread.state = ThreadState.RUNNING;
+        if (thread.meeting !== null)
+        {
+            options.runsAgain?.(thread);
+        }
     };
 
     /**
@@ -2920,49 +2941,6 @@ export function createScheduler(options){
         return true;
     });
 
-    /**
-     * A sleep's reason is its duration. Keep the number for the thread and
-     * its history until a reader wants the text.
-     * @param {any} thread @param {string | number | undefined} reason
-     * @param {number | null} deadline @param {number} [result] @param {boolean} [yields]
-     */
-    const block = (thread, reason, deadline, result = 0, yields = false)=>{
-        if (typeof reason === 'number')
-        {
-            note(thread, SLEEPS, '', reason);
-        }
-        else
-        {
-            note(thread, 'waits', reason ?? '?');
-        }
-        thread.state = ThreadState.BLOCKED;
-        // The resume still needs the reason after the wake.
-        thread.lastWaitingOn = reason ?? null;
-        thread.deadline = deadline;
-        thread.timeoutResult = result;
-        thread.shortWait = thread.deadline !== null && thread.deadline - now() <= SHORT_WAIT_MS;
-        threadFields.numbers(thread)[BLOCKED_AT] = wall();
-        thread.rejoined = false;
-        thread.gaveTurn = quantumMs > 0 && yields === true;
-        if (thread.gaveTurn)
-        {
-            giveWay(thread);
-        }
-        // Whether a queued APC may end this wait early. Set for the one
-        // block made inside an alertable call and no other, and gone again
-        // at the wake: a later wait that is not alertable must not be
-        // interrupted by an APC queued during it.
-        thread.alertable = thread.enteringAlertable === true;
-        if (thread.deadline === null)
-        {
-            waits.remove(thread.waitId);
-        }
-        else
-        {
-            waits.add(thread.deadline, thread.waitId);
-        }
-    };
-
     const api = {
         // Check before taking a stack, so a failed placement reserves nothing else.
         roomForThread(){
@@ -2993,7 +2971,9 @@ export function createScheduler(options){
          *
          * @param {Object} options
          * @param {number} options.entry
-         * @param {number} options.stackTop
+         * @param {number} options.stackTop  Where the thread's stack pointer starts.
+         * @param {number} [options.stackBase]  Where its stack ends, `stackTop` by default: what
+         *     asks whether an address is on the stack asks this one.
          * @param {number} [options.stackLimit]  The low end of the same stack, when known.
          * @param {number} options.tebAddress
          * @param {string} [options.name]
@@ -3001,7 +2981,7 @@ export function createScheduler(options){
          *     parent was told its child's first thread has
          * @returns {any} the thread
          */
-        create({ entry, stackTop, stackLimit, tebAddress, name, id }){
+        create({ entry, stackTop, stackBase = stackTop, stackLimit, tebAddress, name, id }){
             const made = id ?? takeId(ids, 'thread', 1);
             const thread = {
                 id: made,
@@ -3015,6 +2995,7 @@ export function createScheduler(options){
                 stackTop,
                 // Both ends, so anything writing on this thread's behalf can
                 // check that what it wrote landed on this thread's stack.
+                stackBase,
                 stackLimit,
                 entry,
                 context: cpu.newContext({ entry, stackTop }),
@@ -3035,6 +3016,8 @@ export function createScheduler(options){
                 crossings: 0,
                 crossingsAt: 0,
                 crossRate: 0,
+                /** The mutex it waited for, for the report (`contention.js`). */
+                meeting: null,
                 /** Host ms its calls took this executor (`addHostTime`), a number from the start. */
                 hostTotal: 0,
                 /**
@@ -3081,17 +3064,8 @@ export function createScheduler(options){
                 boosted: false,
                 /** Owed one turn at once, not a boost (`resume`). */
                 takesTurn: false,
-                /** @type {string | number | null} */
-                lastWaitingOn: null,
-                /** What it is waiting for, when blocked, for diagnostics. */
-                get waitingOn(){
-                    if (this.state !== ThreadState.BLOCKED)
-                    {
-                        return null;
-                    }
-                    const reason = this.lastWaitingOn;
-                    return typeof reason === 'number' ? `${reason} ms` : reason;
-                },
+                /** What it is waiting for, when blocked; for diagnostics. */
+                waitingOn: null,
                 /** Its timed wait's id in `waits`, held until it ends. */
                 waitId: waits.claim(),
                 /**
@@ -3210,8 +3184,14 @@ export function createScheduler(options){
          * @returns {readonly any[]} */
         walk: ()=>threads,
 
-        /** The processor time the process's threads have taken, in milliseconds. */
-        cpuMs: ()=>times[CPU_MS],
+        /**
+         * The processor time a thread has taken, or the process's threads together, in
+         * milliseconds: this executor's running slice so far with it.
+         *
+         * @param {any} [thread]
+         */
+        cpuMs: thread=>(thread ? thread.cpuMs : times[CPU_MS])
+            + (inSlice && (!thread || thread === current) ? wall() - times[BEGAN] : 0),
 
         /** How many ready threads a Sleep(0) could give its turn to. */
         readyCount: readyNumber,
@@ -3352,12 +3332,35 @@ export function createScheduler(options){
          *     (Sleep(0), SwitchToThread): it goes behind its equals.
          */
         block(thread, reason, timed){
-            block(thread, reason, timed?.deadline ?? null, timed?.result ?? 0, timed?.yields);
-        },
-
-        /** @param {any} thread @param {number} milliseconds */
-        sleep(thread, milliseconds){
-            block(thread, milliseconds, now() + milliseconds);
+            note(thread, 'waits', reason ?? '?');
+            thread.state = ThreadState.BLOCKED;
+            thread.waitingOn = reason ?? null;
+            // Kept past the wake, so the resume can still say what was waited
+            // for: the wake clears the live reason.
+            thread.lastWaitingOn = reason ?? null;
+            thread.deadline = timed?.deadline ?? null;
+            thread.timeoutResult = timed?.result ?? 0;
+            thread.shortWait = thread.deadline !== null && thread.deadline - now() <= SHORT_WAIT_MS;
+            threadFields.numbers(thread)[BLOCKED_AT] = wall();
+            thread.rejoined = false;
+            thread.gaveTurn = quantumMs > 0 && timed?.yields === true;
+            if (thread.gaveTurn)
+            {
+                giveWay(thread);
+            }
+            // Whether a queued APC may end this wait early. Set for the one
+            // block made inside an alertable call and no other, and gone again
+            // at the wake: a later wait that is not alertable must not be
+            // interrupted by an APC queued during it.
+            thread.alertable = thread.enteringAlertable === true;
+            if (thread.deadline === null)
+            {
+                waits.remove(thread.waitId);
+            }
+            else
+            {
+                waits.add(thread.deadline, thread.waitId);
+            }
         },
 
         /** @param {any} thread */
@@ -3370,6 +3373,7 @@ export function createScheduler(options){
             thread.wokenOnly = true;
             rejoin(thread);
             threadFields.numbers(thread)[READY_SINCE] = now();
+            thread.waitingOn = null;
             thread.deadline = null;
             waits.remove(thread.waitId);
             thread.alertable = false;
@@ -3721,7 +3725,7 @@ export function createScheduler(options){
             return {
                 lowest: lowWater.get(thread) ?? null,
                 limit: thread.stackLimit ?? null,
-                top: thread.stackTop ?? null,
+                top: thread.stackBase ?? null,
             };
         },
 
@@ -3797,14 +3801,13 @@ export function createScheduler(options){
                 table.set(row, 4, absolutePriority(thread.priority));
                 table.set(row, 5, thread.boosts);
                 table.set(row, 6, thread.boosted ? 1 : 0);
-                const waitingOn = thread.waitingOn;
-                table.set(row, 7, waitingOn ? intern(waitingOn) : -1);
+                table.set(row, 7, thread.waitingOn ? intern(thread.waitingOn) : -1);
                 const low = lowWater.get(thread);
-                table.set(row, 8, low !== undefined && thread.stackTop !== undefined
-                    ? thread.stackTop - low : 0);
+                table.set(row, 8, low !== undefined && thread.stackBase !== undefined
+                    ? thread.stackBase - low : 0);
                 table.set(row, 9,
-                    thread.stackTop !== undefined && thread.stackLimit !== undefined
-                        ? thread.stackTop - thread.stackLimit : 0);
+                    thread.stackBase !== undefined && thread.stackLimit !== undefined
+                        ? thread.stackBase - thread.stackLimit : 0);
             }
             counters.set(0, 12, busiest);
             counters.set(0, 13, busiestRetired);
@@ -3901,9 +3904,9 @@ export function createScheduler(options){
                 stackEscapes: escaped.length,
                 stackEscaped: escaped.join('; '),
                 deepestStackUse: [...lowWater]
-                    .filter(([thread])=>thread.stackTop !== undefined)
+                    .filter(([thread])=>thread.stackBase !== undefined)
                     .map(([thread, low])=>`${thread.name} ${
-                        thread.stackTop - low}/${thread.stackTop - thread.stackLimit}`)
+                        thread.stackBase - low}/${thread.stackBase - thread.stackLimit}`)
                     .join(' '),
                 threads: threads.length,
                 byState,

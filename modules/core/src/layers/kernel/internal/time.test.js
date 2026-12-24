@@ -6,7 +6,6 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MACHINE_MS } from '../../../system/guest-time.js';
 import { createClock, createHostClock } from './time.js';
 
 /** A host clock we control, so intervals are exact rather than approximate. */
@@ -73,22 +72,6 @@ test('each wall interval moves the guest once, capped except for an intentional 
     host.pass(-10);
     credit();
     assert.deepEqual(told, [3.125, 7.125, 257.125, 2257.125]);
-});
-
-test('the machine clock publishes the exact instant that paid for a turn', t=>{
-    let now = 160000.5;
-    t.mock.method(performance, 'now', ()=>now);
-    const host = createHostClock(()=>null);
-    const clock = createClock({ now: host.now });
-    const credit = clock.creditFrom(host.now, 250);
-    now += 0.125;
-    credit();
-    assert.equal(clock.virtualTime(), 0.125);
-    assert.equal(clock.reading()[MACHINE_MS], performance.timeOrigin + now);
-    now += 700;
-    credit();
-    assert.equal(clock.virtualTime(), 250.125);
-    assert.equal(clock.reading()[MACHINE_MS], performance.timeOrigin + now);
 });
 
 test('time spent in our code is credited to the guest', ()=>{

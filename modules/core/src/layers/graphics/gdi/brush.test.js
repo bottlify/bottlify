@@ -58,29 +58,28 @@ test('a hatch repeats every eight pixels from the brush origin', ()=>{
         origin,
     });
 
-    const horizontal = hatched(HS_HORIZONTAL, ORIGIN);
-    assert.equal(horizontal(3, 0), RED_PIXEL);
-    assert.equal(horizontal(3, 8), RED_PIXEL);
-    assert.equal(horizontal(3, 1), TRANSPARENT_PIXEL);
+    /** The tile's pixels a hatch paints. @param {number} hatch @param {any} [origin] */
+    const tile = (hatch, origin = ORIGIN)=>{
+        const pattern = hatched(hatch, origin);
+        return Array.from({ length: 8 }, (_, y)=>Array.from({ length: 8 }, (_each, x)=>{
+            assert.equal(pattern(x + 8, y + 16), pattern(x, y));
+            return pattern(x, y) === RED_PIXEL ? 'x' : '.';
+        }).join(''));
+    };
+    // Wine's dib.c "hatch brushes": of every row and column the lines could be in, only
+    // these have Windows' hash.
+    const [column, line] = ['....x...', 'xxxxxxxx'];
+    const rows = (/** @type {string} */ on, /** @type {string} */ off, at = 3)=>
+        Array.from({ length: 8 }, (_, y)=>(y === at ? on : off));
+    assert.deepEqual(tile(HS_HORIZONTAL), rows(line, '........'));
+    assert.deepEqual(tile(HS_VERTICAL), rows(column, column));
+    assert.deepEqual(tile(HS_CROSS), rows(line, column));
+    const diagonal = tile(HS_FDIAGONAL);
+    assert.ok(diagonal.every((row, y)=>row.indexOf('x') === y && row.lastIndexOf('x') === y));
 
     // Moving the origin moves the whole tile, which is what a brush origin is
     // for: two adjacent fills line up instead of stepping.
-    const shifted = hatched(HS_HORIZONTAL, { x: 0, y: 3 });
-    assert.equal(shifted(3, 3), RED_PIXEL);
-    assert.equal(shifted(3, 0), TRANSPARENT_PIXEL);
-
-    const vertical = hatched(HS_VERTICAL, ORIGIN);
-    assert.equal(vertical(0, 5), RED_PIXEL);
-    assert.equal(vertical(1, 5), TRANSPARENT_PIXEL);
-
-    const diagonal = hatched(HS_FDIAGONAL, ORIGIN);
-    assert.equal(diagonal(4, 4), RED_PIXEL);
-    assert.equal(diagonal(4, 5), TRANSPARENT_PIXEL);
-
-    const cross = hatched(HS_CROSS, ORIGIN);
-    assert.equal(cross(0, 4), RED_PIXEL);
-    assert.equal(cross(4, 0), RED_PIXEL);
-    assert.equal(cross(4, 4), TRANSPARENT_PIXEL);
+    assert.deepEqual(tile(HS_HORIZONTAL, { x: 0, y: 3 }), rows(line, '........', 6));
 });
 
 test('the background mode decides what a hatch leaves between its lines', ()=>{
@@ -158,4 +157,23 @@ test('a pattern brush with no bitmap behind it falls back to its colour', ()=>{
         origin: ORIGIN,
     });
     assert.equal(pattern(0, 0), RED_PIXEL);
+});
+
+test('a deep brush is halftoned onto one bit, by brightness over its own four by four pixels', ()=>{
+    // Wine's dib.c "top-down 8888 dib brush patblt" on one bit: green at the brush's (0, 1) is
+    // light and at (1, 1) dark, red light only where the halftone lifts the most, black never.
+    const [RED, GREEN, LIGHT] = [0xff0000, 0x00ff00, 0xffffff];
+    /** @param {number} pixel */
+    const shown = pixel=>{
+        const pixels = new Uint8Array(new Uint32Array(16).fill(pixel).buffer);
+        const pattern = createPattern({ bkMode: OPAQUE, bkColor: 0, origin: { x: 1, y: 1 },
+            oneBit: [7, 9], attributes: { style: BS_PATTERN, pattern: { width: 4, height: 4,
+                bitCount: 32, pixels, dib: true } } });
+        return [0, 1, 2, 3].map(y=>[0, 1, 2, 3].map(x=>(pattern(x + 1, y + 1) === 9 ? '#' : '.'))
+            .join(''));
+    };
+    assert.deepEqual(shown(0), ['....', '....', '....', '....']);
+    assert.deepEqual(shown(RED), ['....', '#.#.', '....', '#.#.']);
+    assert.deepEqual(shown(GREEN), ['.#.#', '#.#.', '.#.#', '###.']);
+    assert.deepEqual(shown(LIGHT), ['####', '####', '####', '####']);
 });

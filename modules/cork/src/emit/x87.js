@@ -1342,6 +1342,7 @@ export function instructionFacts(region, leaveOut){
     /** @type {number[]} */
     const xmm = [];
     let fixed = false;
+    let fixedReads = 0;
     let ret = false;
     let controlWritten = false;
     let active = false;
@@ -1358,7 +1359,11 @@ export function instructionFacts(region, leaveOut){
             {
                 const operand = ins.operands[k];
                 const { kind, reg } = operand;
-                fixed ||= kind === 'mem' && (operand.base ?? -1) < 0 && (operand.index ?? -1) < 0;
+                if (kind === 'mem' && (operand.base ?? -1) < 0 && (operand.index ?? -1) < 0)
+                {
+                    fixed = true;
+                    fixedReads += Number(k > 0);
+                }
                 const list = kind === 'xmm' ? xmm : kind === 'mm' ? mm : null;
                 if (list !== null && reg !== undefined && !list.includes(reg))
                 {
@@ -1371,7 +1376,8 @@ export function instructionFacts(region, leaveOut){
             store ||= quadwordStore(ins);
         }
     }
-    return { mm, xmm, fixed, ret, controlWritten, hasMmx: mm.length > 0 && !leaveOut.has('mmx'),
+    return { mm, xmm, fixed, fixedReads, ret, controlWritten,
+        hasMmx: mm.length > 0 && !leaveOut.has('mmx'),
         active: active && !leaveOut.has('x87'), exact: load && store };
 }
 

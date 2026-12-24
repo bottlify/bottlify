@@ -6,7 +6,9 @@
 
 import { FILE_OBJECT_KINDS, isStandardHandle, untagged } from './handle-tags.js';
 import { TAKEN } from './named-objects.js';
-import { askChild, childThread, threadEnd } from './cross-process.js';
+import {
+    LIST_MODULES, askChild, childThread, loadedModules, threadEnd,
+} from './cross-process.js';
 import { MODIFY_STATE, SYNCHRONIZE, allows, duplicateAccess, grantedAccess } from './access.js';
 import { STATUS, toDosError } from '../ntdll/status.js';
 import { FILETIME_EPOCH_MS, dueInMs } from './due-time.js';
@@ -16,14 +18,12 @@ import { overlappedLayout } from '../common/overlapped.js';
 import { wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
-import { EVENT_SLOTS, EVENT_WORD_SLOTS, MUTEX_SLOTS, SEMAPHORE_SLOTS, eventStateCode,
-    releaseMutexCode, waitOneCode } from './wait-one.js';
-import { compiledAt } from '../../../system/guest-code.js';
-import { COMPILED as SEMAPHORE_CODE } from './semaphore-guest.calls.js';
+import { EVENT_SLOTS, EVENT_WORD_SLOTS, MUTEX_SLOTS, SEMAPHORE_SLOTS } from './sync-guest.js';
+import { placeCompiled } from '../../../system/guest-code.js';
+import { COMPILED as SYNC_CODE } from './sync-guest.calls.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
 import { argBytesOf, signed } from '../../../system/signature.js';
 
-/** @typedef {import('../../../system/guest-code.js').CompiledGuestCode} CompiledGuestCode */
 
 /**
  * The kernel32 surface a threaded program calls.
@@ -90,6 +90,9 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_IO_INCOMPLETE = 996;
 
 /** OVERLAPPED: the operation's status, its byte count, and the event it signals. */
+
+/** The answer of a call that makes a handle and made none. */
+const INVALID_HANDLE = 0xffffffff;
 
 /**
  * How long SwitchToThread stands aside when only threads of lower priority are
@@ -329,7 +332,8 @@ export function createThreadingFunctions(host){
     /**
      * @param {number} handle
      * @returns {{ flags: number, processes: SnapshotProcess[], threads: SnapshotThread[],
-     *     modules: SnapshotModule[], process: number, thread: number, module: number } | null}
+     *     modules: SnapshotModule[], modulesOf: number,
+     *     process: number, thread: number, module: number } | null}
      */
     const snapshotOf = handle=>{
         try
@@ -341,6 +345,8 @@ export function createThreadingFunctions(host){
             return null;
         }
     };
+
+    const ownId = ()=>(host.processId ?? 0x1000) >>> 0;
 
     /**
      * One step of a snapshot's walk: the first entry, or the next, written
@@ -434,7 +440,7 @@ export function createThreadingFunctions(host){
         guest.fill(out, 0, size);
         guest.set32(out + layout.dwSize, size);
         guest.set32(out + layout.th32ModuleID, 1);
-        guest.set32(out + layout.th32ProcessID, host.processId ?? 0x1000);
+        guest.set32(out + layout.th32ProcessID, snapshot.modulesOf);
         guest.set32(out + layout.GlblcntUsage, 0xffff);
         guest.set32(out + layout.ProccntUsage, 0xffff);
         guest.setPtr(out + layout.modBaseAddr, module.base);
@@ -926,16 +932,12 @@ export function createThreadingFunctions(host){
 
     /**
      * The kernel's table of handle words and its mutexes' and events' own
-     * words (`wait-one.js`), placed once, on the first bind of a routine that
+     * words (`sync-guest.js`), placed once, on the first bind of a routine that
      * reads them; null where there is no guest memory to place them in.
      *
      * @type {number | null | undefined}
      */
     let handleWords;
-    /** What the kernel's words say, for the routines that read them. */
-    const wordValues = ()=>({ clear: kernel.EventMirror.CLEAR, set: kernel.EventMirror.SET,
-        invalid: kernel.EventMirror.INVALID, mutexTag: kernel.MUTEX_TAG,
-        eventTag: kernel.EVENT_TAG });
     const placedTable = ()=>{
         if (handleWords !== undefined)
         {
@@ -960,7 +962,7 @@ export function createThreadingFunctions(host){
         guest.fill(words, 0, EVENT_SLOTS * 4);
         guest.fill(mutexes, 0, MUTEX_SLOTS * 4);
         guest.fill(events, 0, EVENT_WORD_SLOTS * 4);
-        // The semaphores' two words each at the table's end (`wait-one.js`).
+        // The semaphores' two words each at the table's end (`sync-guest.js`).
         const eventWords = EVENT_WORD_SLOTS - SEMAPHORE_SLOTS * 2;
         kernel.mirrorEvents(words, EVENT_SLOTS, mutexes, MUTEX_SLOTS, events, eventWords,
             events + eventWords * 4, SEMAPHORE_SLOTS);
@@ -968,78 +970,38 @@ export function createThreadingFunctions(host){
         return words;
     };
 
-    /**
-     * A compiled routine (`semaphore-guest.js`) as it runs at `at`: its
-     * hand-over jumping to the trap, its HANDLE_WORDS the table.
-     *
-     * @param {CompiledGuestCode} compiled
-     * @param {number} at @param {number} trap @param {number} words
-     */
-    const boundRoutine = (compiled, at, trap, words)=>{
-        const bytes = compiledAt(compiled, at, trap);
-        const { HANDLE_WORDS } = /** @type {Record<string, number>} */ (compiled.tables);
-        new DataView(bytes.buffer).setUint32(HANDLE_WORDS, words >>> 0, true);
-        return bytes;
-    };
-    /** A semaphore's routine at the process's width. @param {keyof typeof SEMAPHORE_CODE} name */
-    const semaphoreCode = name=>/** @type {CompiledGuestCode} */ (
-        SEMAPHORE_CODE[name].at(host.pointerSize === 8 ? 64 : 32));
-    /** Where the wait on a semaphore went, once placed. @type {number | undefined} */
-    let semaphoreWait;
-    /**
-     * The wait on a semaphore, placed once: WaitForSingleObject's routine goes
-     * there for a semaphore's word, and it hands over to the same trap.
-     *
-     * @param {number} trap @param {number} words
-     */
-    const placedSemaphoreWait = (trap, words)=>{
-        if (semaphoreWait === undefined)
-        {
-            const allocate = host.allocateCode ?? host.allocate;
-            if (!allocate)
-            {
-                return trap;
-            }
-            const compiled = semaphoreCode('waitSemaphore');
-            const at = allocate(compiled.code.length);
-            guest.setBytes(at, boundRoutine(compiled, at, trap, words));
-            semaphoreWait = at;
-        }
-        return semaphoreWait;
-    };
-
     /** Where each routine reading the table went, once placed. @type {Map<string, number>} */
     const placedRoutines = new Map();
     /**
-     * A routine reading the table, or the trap alone where there is no table.
+     * A routine of `sync-guest.js` at the process's width, or the trap alone where
+     * there is no table for it to read: an export's guest code.
      *
-     * @param {PollBuilder} builder
-     * @param {'WaitForSingleObject' | 'ReleaseMutex' | 'SetEvent' | 'ResetEvent'
+     * @param {'WaitForSingleObject' | 'SetEvent' | 'ResetEvent' | 'ReleaseMutex'
      *     | 'ReleaseSemaphore'} name
-     * @param {(at: number, trap: number, words: number) => Uint8Array} code
      */
-    const placedRoutine = (builder, name, code)=>{
-        const done = placedRoutines.get(name);
-        if (done !== undefined)
-        {
-            return done;
-        }
-        const trap = builder.register(`KERNEL32.dll!${name}`, {
-            argBytes: argBytesOf(table[name]),
-            /** @param {number[]} args */
-            handler: args=>table[name].handler(args),
-        });
-        const words = placedTable();
-        const allocate = host.allocateCode ?? host.allocate;
-        let at = trap;
-        if (words !== null && allocate)
-        {
-            at = allocate(code(0, trap, words).length);
-            guest.setBytes(at, code(at, trap, words));
-        }
-        placedRoutines.set(name, at);
-        return at;
-    };
+    const syncInGuest = name=>({
+        guestLong: true,
+        /** @param {PollBuilder} builder */
+        guest: builder=>{
+            const done = placedRoutines.get(name);
+            if (done !== undefined)
+            {
+                return done;
+            }
+            const trap = builder.register(`KERNEL32.dll!${name}`, {
+                argBytes: argBytesOf(table[name]),
+                /** @param {number[]} args */
+                handler: args=>table[name].handler(args),
+            });
+            const words = placedTable();
+            const allocateCode = host.allocateCode ?? host.allocate;
+            const at = words === null || !allocateCode ? trap
+                : placeCompiled(SYNC_CODE[name].at(host.pointerSize === 8 ? 64 : 32), trap,
+                    { allocateCode, guest }, { HANDLE_WORDS: words });
+            placedRoutines.set(name, at);
+            return at;
+        },
+    });
 
     /**
      * NtDuplicateObject, which DuplicateHandle answers from: a second handle
@@ -1350,18 +1312,13 @@ export function createThreadingFunctions(host){
         },
 
         /**
-         * Guest code first: a signalled event the host does not keep is
-         * taken there, a poll of an event that is not signalled times out
-         * there, a free mutex or one the caller owns is taken there
-         * (`wait-one.js`), and a count of a semaphore nobody waits on, or a
-         * poll of one at zero (`semaphore-guest.js`); everything else comes here.
+         * Guest code first (`sync-guest.js`): what is free to take and no
+         * thread waits for is taken there, and a poll of what is not times
+         * out there; everything else comes here.
          */
         WaitForSingleObject: {
             sig: 'DWORD WaitForSingleObject(HANDLE, DWORD dwMilliseconds)',
-            /** @param {PollBuilder} builder */
-            guest: builder=>placedRoutine(builder, 'WaitForSingleObject',
-                (at, trap, words)=>waitOneCode(at, trap, words, wordValues(),
-                    placedSemaphoreWait(trap, words))),
+            ...syncInGuest('WaitForSingleObject'),
             /** @param {number[]} args */
             handler: ([handle, timeout])=>{
                 // A standard stream is always ready to be written, and one
@@ -1505,18 +1462,11 @@ export function createThreadingFunctions(host){
          * the check meaningful. Each refusal says why: no semaphore, a count
          * that is not positive, or ERROR_TOO_MANY_POSTS past the maximum.
          * Guest code first: a semaphore nobody waits on is released there
-         * (`semaphore-guest.js`); everything else comes here.
+         * (`sync-guest.js`); everything else comes here.
          */
         ReleaseSemaphore: {
             sig: 'BOOL ReleaseSemaphore(HANDLE, LONG lReleaseCount, LPLONG lpPreviousCount)',
-            /** @param {PollBuilder} builder */
-            guest: builder=>placedRoutine(builder, 'ReleaseSemaphore',
-                (at, trap, words)=>boundRoutine(semaphoreCode('ReleaseSemaphore'), at, trap,
-                    words)),
-            // Its x86-64 in a 64-bit process (`semaphore-guest.js` compiled for
-            // it), placed the same way: the hand-over and the table where the
-            // build left their places.
-            guestLong: true,
+            ...syncInGuest('ReleaseSemaphore'),
             /** @param {number[]} args */
             handler: ([handle, count, previous])=>{
                 const semaphore = object(handle >>> 0, 'semaphore');
@@ -1727,13 +1677,11 @@ export function createThreadingFunctions(host){
 
         /**
          * Guest code first: a mutex the caller owns, which the host does not
-         * keep, is given back there (`wait-one.js`); everything else comes here.
+         * keep, is given back there (`sync-guest.js`); everything else comes here.
          */
         ReleaseMutex: {
             sig: 'BOOL ReleaseMutex(HANDLE)',
-            /** @param {PollBuilder} builder */
-            guest: builder=>placedRoutine(builder, 'ReleaseMutex',
-                (at, trap, words)=>releaseMutexCode(at, trap, words, wordValues())),
+            ...syncInGuest('ReleaseMutex'),
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const mutex = object(handle >>> 0, 'mutex');
@@ -1773,14 +1721,12 @@ export function createThreadingFunctions(host){
 
         /**
          * Guest code first: an event nobody is queued on is signalled there,
-         * and one signalled already is left so (`wait-one.js`); everything
+         * and one signalled already is left so (`sync-guest.js`); everything
          * else comes here.
          */
         SetEvent: {
             sig: 'BOOL SetEvent(HANDLE)',
-            /** @param {PollBuilder} builder */
-            guest: builder=>placedRoutine(builder, 'SetEvent',
-                (at, trap, words)=>eventStateCode(at, trap, words, wordValues(), true)),
+            ...syncInGuest('SetEvent'),
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const event = object(handle >>> 0, 'event');
@@ -1816,14 +1762,12 @@ export function createThreadingFunctions(host){
 
         /**
          * Guest code first: an event the host does not keep is cleared there,
-         * and one not signalled is left so (`wait-one.js`); everything else
+         * and one not signalled is left so (`sync-guest.js`); everything else
          * comes here.
          */
         ResetEvent: {
             sig: 'BOOL ResetEvent(HANDLE)',
-            /** @param {PollBuilder} builder */
-            guest: builder=>placedRoutine(builder, 'ResetEvent',
-                (at, trap, words)=>eventStateCode(at, trap, words, wordValues(), false)),
+            ...syncInGuest('ResetEvent'),
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const event = object(handle >>> 0, 'event');
@@ -1941,31 +1885,58 @@ export function createThreadingFunctions(host){
          * The Toolhelp snapshot, which a program walks to see whether another
          * copy of itself is running: this process and the children it started
          * that are still running, and their threads, as they stood when it was
-         * taken. A walk ends with the error the end of a real walk carries.
+         * taken. The modules are those of the process th32ProcessID names, this
+         * one's for zero; a child is asked for its own, and one that ended
+         * meanwhile, or runs where it cannot be asked, is ERROR_ACCESS_DENIED.
+         * A walk ends with the error the end of a real walk carries.
          */
         CreateToolhelp32Snapshot: {
             sig: 'HANDLE CreateToolhelp32Snapshot(DWORD dwFlags, DWORD th32ProcessID)',
             /** @param {number[]} args */
-            handler: ([flags])=>{
+            handler: ([flags, of])=>{
                 const listed = host.processes?.() ?? listProcesses(kernel, {
-                    id: (host.processId ?? 0x1000) >>> 0,
-                    parent: (host.parentProcessId ?? 0) >>> 0, path: host.imagePath?.() ?? '' });
-                return kernel.handles.open('snapshot', {
+                    id: ownId(), parent: (host.parentProcessId ?? 0) >>> 0,
+                    path: host.imagePath?.() ?? '' });
+                const id = (of >>> 0) || ownId();
+                /** @param {import('./cross-process.js').LoadedModule[]} modules */
+                const taken = modules=>kernel.handles.open('snapshot', {
                     flags: flags >>> 0,
                     processes: listed.map(process=>({ id: process.id, parent: process.parent,
                         threads: Math.max(process.threads.length, 1), path: process.path })),
                     threads: listed.flatMap(process=>process.threads
-                        .map(id=>({ id, owner: process.id }))),
-                    modules: (flags & TH32CS_SNAPMODULE) === 0 ? [] : (host.modules?.() ?? [])
-                        .map(module=>({
-                            base: module.base,
-                            size: (module.size ?? 0) >>> 0,
-                            path: module.path ?? `C:\\WINDOWS\\system32\\${module.name}`,
-                        })),
+                        .map(thread=>({ id: thread, owner: process.id }))),
+                    modules,
+                    modulesOf: id,
                     process: 0,
                     thread: 0,
                     module: 0,
                 });
+                if ((flags & TH32CS_SNAPMODULE) === 0)
+                {
+                    return taken([]);
+                }
+                if (id === ownId())
+                {
+                    return taken(loadedModules(host.modules?.() ?? []));
+                }
+                const child = [...kernel.processes.all('walk'), ...kernel.processes.run('walk')]
+                    .find(process=>(process.id >>> 0) === id);
+                if (!child)
+                {
+                    host.setLastError(ERROR_INVALID_PARAMETER);
+                    return INVALID_HANDLE;
+                }
+                const asked = host.setLastErrorFor ? askChild({ askChild: host.askChild,
+                    guest, currentThread: host.currentThread,
+                    setLastErrorFor: host.setLastErrorFor }, child,
+                { call: LIST_MODULES, args: [] }, [], ({ modules })=>(modules
+                    ? taken(modules) : INVALID_HANDLE)) : null;
+                if (asked === null)
+                {
+                    host.setLastError(ERROR_ACCESS_DENIED);
+                    return INVALID_HANDLE;
+                }
+                return asked;
             },
         },
 

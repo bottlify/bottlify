@@ -11,6 +11,7 @@ import { createSyncObjects } from '../layers/kernel/internal/sync.js';
 import { STILL_ACTIVE } from '../layers/kernel/internal/processes.js';
 import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/client.js';
 import { CACHE_CALLS } from './run-cache.js';
+import { figuresOf } from './figures.js';
 import { toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
 import { linkSide } from '../system/run-link.js';
@@ -128,6 +129,8 @@ export function processesBeside(deps){
             facade.debug = { ...speaking.debug,
                 windows: ()=>runWindows() ?? speaking.debug.windows(),
                 desktop: ()=>runDesktop(()=>speaking.debug.desktop()),
+                /** @param {string | string[]} [wanted] */
+                figures: (wanted = '')=>figuresOf(wanted, facade),
                 // `diagnostics` answers for this process alone, and an
                 // installer's work is often in a child its launcher started:
                 // the run's processes, and any one's tables by its id.
@@ -367,6 +370,11 @@ export function processesBeside(deps){
             // Everything else that happens to it, for the page subscribed here.
             events: {
                 emit: (/** @type {string} */ name, /** @type {any} */ payload)=>{
+                    if (name === 'cursor')
+                    {
+                        system.cursors.report(request.id, eventFrom(payload));
+                        return;
+                    }
                     events.emit(name, eventFrom(payload));
                 },
             },
@@ -513,6 +521,7 @@ export function processesBeside(deps){
                     {
                         reject(Object.assign(new Error(data.message), {
                             diagnostics: data.diagnostics,
+                            ...data.reason ? { reason: data.reason } : {},
                             code: data.memoryRefused ? 'MACHINE_MEMORY' : undefined,
                         }));
                         return;
@@ -669,6 +678,8 @@ export function processesBeside(deps){
                 // the first process standing never meets a worker going down.
                 ()=>standingAcross.delete(held.asked),
                 ()=>built.settle(),
+                // No word of its memory is written from here on: its frames go with it.
+                ()=>windowsAcross.forEach(id=>system.windows?.unmirror(id)),
                 // A root may still have the last batch of its process in use.
                 ()=>held.client?.forget(),
                 // Ended and said gone in the run's memory, its link closed, where it was
@@ -708,6 +719,7 @@ export function processesBeside(deps){
                         system.windows?.detach(id);
                     }
                 },
+                ()=>system.cursors.ended(request.id),
                 ()=>com.gone(),
                 async()=>{
                     link?.close();
@@ -764,8 +776,8 @@ export function processesBeside(deps){
      * @param {((code: number, ended: { systemLibraries?: string[] }) => void) | null}
      *     exited  its parent's; null for the run's own program, which resumes
      *     nothing
-     * @param {(ended: { code: number, diagnostics?: any, systemLibraries?: string[] })
-     *     => void} [over]
+     * @param {(ended: { code: number, diagnostics?: any, systemLibraries?: string[],
+     *     failure?: any }) => void} [over]
      *     told as it ends, whoever it was
      */
     const startAcross = (from, request, exited, over)=>{
@@ -789,7 +801,8 @@ export function processesBeside(deps){
         });
         reach.opened = opened.settle;
         const running = (async()=>{
-            /** @type {{ code: number, diagnostics?: any, systemLibraries?: string[] }} */
+            /** @type {{ code: number, diagnostics?: any, systemLibraries?: string[],
+             *     failure?: any }} */
             let ended;
             try
             {
@@ -828,7 +841,7 @@ export function processesBeside(deps){
                 }
                 events.emit('error', { reason: 'process', error: e });
                 ended = { code: request.parentId && memoryRefused(e) ? STATUS_NO_MEMORY : -1,
-                    diagnostics: whole };
+                    diagnostics: whole, failure: e };
             }
             finally
             {
@@ -1199,8 +1212,8 @@ export function processesBeside(deps){
                 code = await runProcesses(runOptionsNow(), line, true);
             }
             catch (e){
-                // A run the page ended under it is no failure of the child.
-                if (/** @type {any} */ (e)?.reason !== 'disposed')
+                // A run the page ended or stopped under it is no failure of the child.
+                if (!['disposed', 'stopped'].includes(/** @type {any} */ (e)?.reason))
                 {
                     events.emit('error', { reason: 'process', error: e });
                 }
@@ -1334,10 +1347,13 @@ export function processesBeside(deps){
     /**
      * Runs the run's program in a worker of its own, and every process it
      * starts, until the last of them is gone; the code is the last one's, as
-     * a launcher that started its game and went leaves the game's.
+     * a launcher that started its game and went leaves the game's. Rejects with what ended
+     * the program itself, as one run on this thread does; a child ended so ends alone.
      */
     const runRoot = async()=>{
         rootLibraries.value = [];
+        /** @type {any} */
+        let failure = null;
         startAcross({
             // Handed over once, to the worker that builds the process from
             // it: the engine's thread keeps no file of the program, whose
@@ -1359,12 +1375,17 @@ export function processesBeside(deps){
             id: options.processId ?? FIRST_PROCESS_ID,
         }, null, ended=>{
             rootLibraries.value = ended.systemLibraries ?? [];
+            failure = ended.failure ?? null;
             current().ended(ended.diagnostics);
             endServices();
         });
         while (besides.size > 0)
         {
             await Promise.allSettled([...besides]);
+        }
+        if (failure !== null)
+        {
+            throw failure;
         }
         noticeExit(lastBesideCode);
         return lastBesideCode;
@@ -1416,7 +1437,7 @@ const SYSTEM_OPTIONS = new Set(['system', 'relay', 'pacing', 'device', 'bundle',
  * asks its devices to write down or leave out (`layers/graphics/module.js` `knobs`).
  */
 const DEVICE_KNOBS = ['dumpDraws', 'dumpEvery', 'maxDraws', 'skipTexture', 'probeTexture',
-    'keepImages', 'fog', 'mips', 'nanProbe'];
+    'keepImages', 'digestTexels', 'fog', 'mips', 'nanProbe'];
 
 /**
  * A value as it crosses to another thread's start: data -- numbers, strings,

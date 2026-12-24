@@ -130,6 +130,10 @@ export const SETTINGS = {
             + ' give(bytes) }`, as `charge`. A kept module is paid for there and by no runtime'
             + ' running it; one it has no room for lets the kept used longest ago go until it'
             + ' fits, and is not kept where none is left.' },
+    onLoss: { kind: 'host', value: /** @type {((detail: string) => void) | null} */ (null),
+        shown: 'none',
+        doc: 'Told once of hot code the runtime leaves to the interpreter for a fault of its'
+            + ' own: the copy the host hands of its bytes is not the code there.' },
     // The engine keeps a module's compiled code until a full collection finds
     // it unreachable, which a thread with a small heap may not run for minutes.
     letGo: { kind: 'host', value: /** @type {((bytes: number) => void) | null} */ (null),
@@ -207,9 +211,9 @@ export const SETTINGS = {
     exactNaN: { kind: 'debug', value: false,
         doc: 'Every NaN a float operation makes carries x86\'s sign, not the host\'s.' },
     flatSpace: { kind: 'debug', value: true,
-        doc: 'A 32-bit process\'s memory asked for as one run, which its translated code addresses'
-            + ' with no table read; the frame table where none is had, and once the run is left.'
-            + ' `false` keeps every process to the table.' },
+        doc: 'A process\'s memory asked for as one run, which its translated code addresses with'
+            + ' no table read; the frame table where none is had, and in a region that keeps'
+            + ' missing the run. `false` keeps every process to the table.' },
     // Left unset, reads are wrapped into RAM (one `and` for a shift, a load and
     // a branch) until the program first touches a closed page where it is
     // tested -- the interpreter, a store -- and tested from then on

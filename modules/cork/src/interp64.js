@@ -472,7 +472,7 @@ BlockState64.prototype.storeVector = storeVector;
 /**
  * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../core/src/layers/cpu/engine.js').StateLayout,
- *     writeTrace?: import('./runtime/write-trace.js').WriteTrace,
+ *     writeTrace?: import('./runtime/write-trace.js').StoreObserver,
  *     onCodeWrite?: (address: number, size: number) => void,
  *     rdtsc?: () => number, ports?: import('./ir64.js').State64['ports'],
  *     readThrough?: [number, number][], atomic?: boolean }} what

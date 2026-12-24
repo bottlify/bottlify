@@ -331,33 +331,36 @@ export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
 
 /**
  * Another executor's row of the process's account, as its translator answered last, and
- * the next report asked of it, answered between its slices. One refused is said in the row
- * and counted (`executorReportsRefused`); one still out says since when it was asked and
- * whether a slice is out.
+ * the next report asked of it, unless one is out; it answers between its slices. One refused is
+ * said in the row and counted (`executorReportsRefused`); one still out says since when it was
+ * asked and whether a slice is out.
  *
  * @param {{ figures: any, remoteFigures: Map<number, any>,
  *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number> }} instance
  * @param {any} remote
  */
 export function executorRow(instance, remote){
-    instance.figures?.add(0, EXECUTOR_REPORTS, 1);
     const { remoteAsked } = instance;
-    // The first report out: an answer to any says it is reached.
     const asked = remoteAsked.get(remote.index);
-    remoteAsked.set(remote.index, asked ?? performance.now());
-    remote.diagnostics().then((/** @type {any} */ value)=>{
-        remoteAsked.delete(remote.index);
-        instance.remoteFigures.set(remote.index, value);
-        instance.remoteUnanswered.delete(remote.index);
-    }, (/** @type {any} */ e)=>{
-        remoteAsked.delete(remote.index);
-        // A report its link refused is that report's, said in its row:
-        // the executor and the run go on.
-        instance.figures?.add(0, EXECUTOR_REPORTS_REFUSED, 1);
-        // Its name and message: a stack says only where the answer was read.
-        instance.remoteUnanswered.set(remote.index, `not answered: ${e instanceof Error
-            ? `${e.name}: ${e.message}` : String(e)}`);
-    });
+    // Asked again only once it answered: looks more frequent than its answers would queue.
+    if (asked === undefined)
+    {
+        instance.figures?.add(0, EXECUTOR_REPORTS, 1);
+        remoteAsked.set(remote.index, performance.now());
+        remote.diagnostics().then((/** @type {any} */ value)=>{
+            remoteAsked.delete(remote.index);
+            instance.remoteFigures.set(remote.index, value);
+            instance.remoteUnanswered.delete(remote.index);
+        }, (/** @type {any} */ e)=>{
+            remoteAsked.delete(remote.index);
+            // A report its link refused is that report's, said in its row:
+            // the executor and the run go on.
+            instance.figures?.add(0, EXECUTOR_REPORTS_REFUSED, 1);
+            // Its name and message: a stack says only where the answer was read.
+            instance.remoteUnanswered.set(remote.index, `not answered: ${e instanceof Error
+                ? `${e.name}: ${e.message}` : String(e)}`);
+        });
+    }
     const figures = instance.remoteFigures.get(remote.index);
     const unanswered = instance.remoteUnanswered.get(remote.index) ?? null;
     // What its slices retired is the process's to say, now, and
@@ -499,6 +502,7 @@ export function createCpuModule(){
              *              leaves: number },
              *          faultHandler: ((fault: any) => boolean) | null,
              *          heldPageHandler: ((address: number) => boolean) | null,
+             *          unbackedHandler: ((address: number, end: number) => void) | null,
              *          guestClock: (() => number) | null, creditGuest: (() => void) | null,
              *          baseBlock: Uint8Array | null, baseView: DataView | null,
              *          stacks: [number, number][], backs: [boolean, number, number, string?][],
@@ -598,6 +602,7 @@ export function createCpuModule(){
                 writes: null,
                 faultHandler: null,
                 heldPageHandler: null,
+                unbackedHandler: null,
                 // The guest's clock once the kernel gives it (`useGuestClock`).
                 guestClock: null,
                 creditGuest: null,
@@ -784,11 +789,14 @@ export function createCpuModule(){
                 get memory(){
                     return runOf().memory;
                 },
-                /** @param {number} bytes */
-                place(bytes){
+                /** @param {number} bytes @param {{ wait: boolean }} [options]  as the run's `place` */
+                place(bytes, options){
                     const run = runOf();
-                    const at = run.place(bytes);
-                    state.placed.push({ run, at });
+                    const at = run.place(bytes, options);
+                    if (at >= 0)
+                    {
+                        state.placed.push({ run, at });
+                    }
                     return at;
                 },
             };
@@ -1354,6 +1362,8 @@ export function createCpuModule(){
                     state.host.onFault?.((/** @type {any} */ fault)=>state.faultHandler?.(fault) === true);
                     state.host.onHeldPage?.((/** @type {number} */ address)=>
                         state.heldPageHandler?.(address) === true);
+                    state.host.onUnbacked?.((/** @type {number} */ address,
+                        /** @type {number} */ end)=>state.unbackedHandler?.(address, end));
                 },
 
                 booted: ()=>state.host !== null,
@@ -1432,7 +1442,8 @@ export function createCpuModule(){
 
                 /**
                  * The milliseconds this machine's translator emitted on its own
-                 * thread, ever (`translatedHere` of the engine): a pool reads a
+                 * thread, ever, and the times its work waited for a worker
+                 * (`translatedHere` of the engine): a pool reads a
                  * rise as a process that wants a worker. Zero before the
                  * translator is up, or where it cannot say.
                  *
@@ -1516,6 +1527,9 @@ export function createCpuModule(){
                 /** @param {number} address @param {number} length */
                 contiguousPhysical: (address, length)=>
                     started().contiguousPhysical(address, length),
+                /** @param {Uint8Array} bytes @param {number} address */
+                viewStands: (bytes, address)=>started().viewStands(bytes, address),
+                layoutEpoch: ()=>started().layoutEpoch(),
                 /** @param {number} address @param {number} length */
                 snapshotPhysical: (address, length)=>started().readPhysical(address, length, true),
                 /** @type {import('../../system/port.js').FoldBytes} */
@@ -1555,6 +1569,8 @@ export function createCpuModule(){
                 readF32: address=>started().readF32(address),
                 /** @param {number} address @param {Uint8Array} bytes */
                 writeData: (address, bytes)=>started().writeData(address, bytes),
+                /** @param {number} to @param {number} from @param {number} length */
+                moveData: (to, from, length)=>started().moveData(to, from, length),
                 /** @param {number} address @param {number} value @param {number} length */
                 fillData: (address, value, length)=>started().fillData(address, value, length),
                 /** @param {number} address @param {number} value  a dword into data */
@@ -2367,7 +2383,7 @@ export function createCpuModule(){
                                 }
                                 return epochCounts;
                             },
-                        }) };
+                        }, forLife) };
                     }
                     return whole ? writes.clock.lastWrite(address, length)
                         : writes.clock.watch(address, length);
@@ -2435,6 +2451,17 @@ export function createCpuModule(){
                 onHeldPage(handler){
                     state.heldPageHandler = handler;
                 },
+                /**
+                 * Who is told of a host write where the space has nothing backed, before a
+                 * byte is stored, and raises the program's fault where it is one.
+                 *
+                 * @param {((address: number, end: number) => void) | null} handler
+                 */
+                onUnbacked(handler){
+                    state.unbackedHandler = handler;
+                },
+                /** Whether an address has memory behind it. @param {number} address */
+                backed: address=>state.host?.backed?.(Math.floor(address / 0x10000)) !== false,
                 /**
                  * Where a read the engine does not test finds `address` in RAM (the
                  * host's `wrappedAddress`); null before the engine is up or from one

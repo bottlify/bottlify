@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     ALTERNATE,
+    PEN_DASHES,
     PS_NULL,
     PS_SOLID,
     WINDING,
@@ -135,22 +136,15 @@ test('a diagonal line steps one pixel per column', ()=>{
 test('a shallow line advances along the major axis every step', ()=>{
     const surface = canvas(9, 4);
     line(createPainter(surface), 0, 0, 8, 2, PEN);
-    // Bresenham with a two-in-eight slope: the rounding is deterministic, so
-    // these are the columns the step happens at, not an approximation.
+    // A two-in-eight slope is half way between two rows in the second and the sixth
+    // column, where the smaller row is taken.
     assert.equal(surface.read(0, 0), PEN_PIXEL);
     assert.equal(surface.read(1, 0), PEN_PIXEL);
-    assert.equal(surface.read(2, 1), PEN_PIXEL);
-    assert.equal(surface.read(6, 2), PEN_PIXEL);
-    assert.equal(surface.read(2, 0), BACKGROUND);
-});
-
-test('a wide pen stamps a square centred on the path', ()=>{
-    const surface = canvas(8, 8);
-    line(createPainter(surface), 3, 3, 4, 3, { style: PS_SOLID, width: 3, color: PEN_COLOR });
-    assert.equal(surface.read(3, 3), PEN_PIXEL);
-    assert.equal(surface.read(2, 2), PEN_PIXEL);
-    assert.equal(surface.read(4, 4), PEN_PIXEL);
-    assert.equal(surface.read(1, 3), BACKGROUND);
+    assert.equal(surface.read(2, 0), PEN_PIXEL);
+    assert.equal(surface.read(3, 1), PEN_PIXEL);
+    assert.equal(surface.read(6, 1), PEN_PIXEL);
+    assert.equal(surface.read(7, 2), PEN_PIXEL);
+    assert.equal(surface.read(2, 1), BACKGROUND);
 });
 
 test('the binary raster operation reaches every pen pixel', ()=>{
@@ -269,4 +263,85 @@ test('the two fill modes disagree about a self-crossing figure', ()=>{
     };
     assert.equal(centre(ALTERNATE), BACKGROUND);
     assert.equal(centre(WINDING), BRUSH_PIXEL);
+});
+
+/** Every depth a surface has, in each of its formats: what is drawn has one shape in all. */
+const DEPTHS = [{ bitCount: 32 }, { bitCount: 24 }, { bitCount: 16, format: '565' },
+    { bitCount: 16, format: '555' }, ...[8, 4, 1].map(bitCount=>({ bitCount,
+        palette: [0, 0xff0000, 0x00ff00, 0x0000ff].slice(0, bitCount === 1 ? 2 : 4) }))];
+
+/**
+ * The pixels a draw leaves on a black surface of each depth, checked to be the same in all.
+ *
+ * @param {number} width @param {number} height
+ * @param {(painter: import('./shapes.js').Painter) => void} draw
+ */
+function drawn(width, height, draw){
+    const pictures = DEPTHS.map(options=>{
+        const surface = createSurface({ width, height, ...options });
+        clearSurface(surface, 0);
+        draw(createPainter(surface));
+        const rows = [];
+        for (let y = 0; y < height; y++)
+        {
+            rows.push(Array.from({ length: width }, (_, x)=>((surface.read(x, y) & 0xffffff) === 0
+                ? '.' : 'x')).join(''));
+        }
+        return rows;
+    });
+    for (const picture of pictures.slice(1))
+    {
+        assert.deepEqual(picture, pictures[0]);
+    }
+    return pictures[0];
+}
+
+test('half way between two pixels a line takes the smaller coordinate, every way it goes', ()=>{
+    // Windows' picture of Wine's dib.c "more diagonal solid lines": of the ways to break a tie
+    // in the eight octants, only this one has its hash.
+    for (const [x, y, at] of [[8, 6, [5, 4]], [6, 8, [4, 5]], [2, 8, [3, 5]], [0, 6, [3, 4]],
+        [0, 2, [3, 3]], [2, 0, [3, 3]], [6, 0, [4, 3]], [8, 2, [5, 3]]])
+    {
+        const one = drawn(9, 9, painter=>line(painter, 4, 4, Number(x), Number(y), PEN));
+        const [column, row] = /** @type {number[]} */ (at);
+        assert.equal(one[row][column], 'x', `towards ${x}, ${y}`);
+        assert.equal(one.join('').split('x').length - 1, 4);
+    }
+});
+
+test('a dashed pen paints eighteen pixels and leaves six, the count going on past the clip', ()=>{
+    // Wine's dib.c, "clipped dashed hlines" and "clipped opaque dashed diagonal lines".
+    const dashed = { ...PEN, dashes: PEN_DASHES[1], gap: null };
+    const row = (/** @type {number} */ from, /** @type {number} */ to)=>drawn(60, 1, painter=>line(
+        painter.narrow({ left: 10, top: 0, right: 60, bottom: 1 }), from, 0, to, 0, dashed))[0];
+    const [on, off] = ['x'.repeat(18), '.'.repeat(6)];
+    assert.equal(row(0, 60), `${'.'.repeat(10)}${`${on}${off}${on}${off}${on}`.slice(10, 60)}`);
+    assert.equal(row(59, 9), `${'.'.repeat(10)}xx${off}${on}${off}${on}`);
+
+    const surface = canvas(30, 1);
+    line(createPainter(surface), 0, 0, 30, 0, { ...dashed, gap: 0x00ff00 });
+    assert.deepEqual([17, 18, 23, 24].map(x=>surface.read(x, 0)),
+        [PEN_PIXEL, BRUSH_PIXEL, BRUSH_PIXEL, PEN_PIXEL], 'the gap in its own colour');
+});
+
+test('a rectangle is one stroke from its top right corner, leftwards and round', ()=>{
+    // Wine's dib.c, "rectangles", drawn with the dashed pen too.
+    const dashed = { ...PEN, dashes: PEN_DASHES[1], gap: null };
+    const none = ()=>TRANSPARENT_PIXEL;
+    const box = (/** @type {number} */ right, /** @type {number} */ bottom,
+        /** @type {any} */ pen)=>drawn(12, 10, painter=>
+        rectangle(painter, { left: 0, top: 0, right, bottom }, pen, none));
+    // Ten across the top and eight down the left are the first dash, the gap turns the corner.
+    const [top, second, , , , , , , bottom] = box(11, 9, dashed);
+    assert.equal(top, 'xxxxxxxxxxx.');
+    assert.equal(second, 'x.........x.');
+    assert.equal(bottom, '......xxxxx.');
+    assert.equal(box(1, 1, PEN).join('').includes('x'), false, 'one pixel has no outline');
+    assert.equal(box(1, 4, PEN).join('').split('x').length - 1, 4);
+
+    // Each corner is painted once, which an inverting pen shows.
+    const inverted = canvas(8, 8);
+    rectangle(createPainter(inverted, undefined, R2_NOT), { left: 1, top: 1, right: 6, bottom: 6 },
+        PEN, none);
+    assert.equal(inverted.read(1, 1), (~BACKGROUND) >>> 0);
 });

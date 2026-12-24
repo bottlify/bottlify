@@ -361,11 +361,11 @@ test('SetDIBitsToDevice of part of a DIB draws what decoding all of it and copyi
         seed = (seed * 1103515245 + 12345) >>> 0;
         return (seed >>> 8) % below;
     };
-    for (let round = 0; round < 300; round++)
+    for (let round = 0; round < 1200; round++)
     {
         const width = 1 + random(13);
         const height = 1 + random(11);
-        const bitCount = [8, 24][random(2)];
+        const bitCount = [1, 4, 8, 16, 24, 32][random(6)];
         const topDown = random(2) === 0;
         const pitch = dibPitch(width, bitCount);
         const first = random(height);
@@ -374,12 +374,26 @@ test('SetDIBitsToDevice of part of a DIB draws what decoding all of it and copyi
         const colors = Array.from({ length: 256 }, ()=>random(0x1000000));
         const image = { header: header(width, topDown ? -height : height, bitCount), bits,
             colors };
+        // As a program's are, left where they lie: read by rows, never whole.
+        const inPlace = { header: image.header, colors,
+            get bits(){ return assert.fail('read whole'); },
+            /** @type {NonNullable<import('./dib.js').DibImage['rows']>} */
+            rows(row, from, length, into, at){
+                assert.ok(row >= 0 && row < scans && from + length <= pitch, 'within a row');
+                into.set(bits.subarray(row * pitch + from, row * pitch + from + length), at);
+            } };
         const call = { xDest: random(6) - 2, yDest: random(6) - 2, width: random(16),
             height: random(14), xSrc: random(18) - 3, ySrc: random(14) - 3, firstScan: first,
             scans };
         const dest = createSurface({ width: 16, height: 16 });
         clearSurface(dest, BACKGROUND);
         const answer = setDIBitsToDevice({ ...call, dest, image });
+        // A sixteen-bit one has no words a row goes straight into.
+        const others = [createSurface({ width: 16, height: 16 }),
+            createSurface({ width: 16, height: 16, bitCount: 16 })];
+        others.forEach(one=>clearSurface(one, BACKGROUND));
+        assert.deepEqual(others.map(one=>setDIBitsToDevice({ ...call, dest: one,
+            image: inPlace })), [answer, answer]);
 
         // The old way: the whole DIB decoded, then the part copied out of it.
         const expected = createSurface({ width: 16, height: 16 });
@@ -406,5 +420,42 @@ test('SetDIBitsToDevice of part of a DIB draws what decoding all of it and copyi
             }
         }
         assert.ok(Number.isInteger(answer));
+        const narrow = createSurface({ width: 16, height: 16, bitCount: 16 });
+        clearSurface(narrow, BACKGROUND);
+        setDIBitsToDevice({ ...call, dest: narrow, image });
+        assert.deepEqual([others[0].bytes, others[1].bytes], [dest.bytes, narrow.bytes]);
+        // A stretch of the same picture, from its rows and from all of it.
+        const stretch = { xDest: random(6) - 2, yDest: random(6) - 2, destWidth: random(20) - 4,
+            destHeight: random(20) - 4, xSrc: random(4), ySrc: random(4), srcWidth: random(14),
+            srcHeight: random(12), rop: [SRCCOPY, 0x008800c6][random(2)], mode: 1 + random(4) };
+        if (scans === height)
+        {
+            const [byRows, whole32] = [inPlace, image].map(from=>{
+                const to = createSurface({ width: 16, height: 16 });
+                clearSurface(to, BACKGROUND);
+                return [stretchDIBits({ ...stretch, dest: to, image: from }), to.bytes];
+            });
+            assert.deepEqual(byRows, whole32);
+        }
+    }
+});
+
+test('an 8-bit picture into an 8-bit bitmap of its palette keeps every index', ()=>{
+    // A deeper one is looked up by five bits a channel; this one's colours are the table's.
+    const colors = Array.from({ length: 256 }, (_, index)=>index * 0x010101);
+    const bits = Uint8Array.from({ length: 256 }, (_, index)=>index);
+    const image = { header: { size: 40, width: 256, height: -1, planes: 1, bitCount: 8,
+        compression: 0, sizeImage: 0, clrUsed: 256 }, bits, colors };
+    const place = { image, xDest: 0, yDest: 0, xSrc: 0, ySrc: 0 };
+    for (const draw of [
+        (/** @type {any} */ dest)=>stretchDIBits({ ...place, dest, destWidth: 256, destHeight: 1,
+            srcWidth: 256, srcHeight: 1, rop: SRCCOPY, mode: 3 }),
+        (/** @type {any} */ dest)=>setDIBitsToDevice({ ...place, dest, width: 256, height: 1,
+            image: { ...image, startScan: 0, scanLines: 1 } }),
+    ])
+    {
+        const dest = createSurface({ width: 256, height: 1, bitCount: 8, palette: colors });
+        assert.equal(draw(dest), 1);
+        assert.deepEqual(dest.bytes, bits);
     }
 });

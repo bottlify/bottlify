@@ -149,13 +149,16 @@ and wrote that way, taking the bytes itself only where it needs them; the gate r
 seeds through such a port. A handler has it as `host.guest`
 ([`common/guest.js`](../../modules/core/src/layers/win32/common/guest.js)), with the process's
 text beside it, which the win32 layer builds once per process and hands to each library, and to
-the sound and input layers through its api. Its text is one reader and one writer, the width
-(ANSI or UTF-16) their modifier, and every A/W pair's guest text goes through them: `text` reads a
-string to its terminator or to a limit in bytes (cut there, a fault only where memory ends), or a
-counted string's length whole, and `stringBytes` is the bytes it decodes, in place, for a caller
-that decodes in a page of its own; `setText` writes one cut to its room, terminated or, for a call that counts its output, not;
-`cstr`, `wstr`,
-`writeAnsi` and `writeWide` are the two widths named. `guid` and `setGuid` read and write a
+the sound and input layers through its api. Its text is `guest.A`, the
+process's ANSI page, and `guest.W`, UTF-16, the same calls on both
+([`common/text.js`](../../modules/core/src/layers/win32/common/text.js)): `read` a string to its
+terminator or a limit (cut there, a fault only where memory ends; `optional`, null for NULL), `counted` one of a count whole,
+`write` one cut to its room, terminated or, for a call that counts its output, not, and `length`,
+`fit`, `encode` and `decode` for a text not in memory yet. Every count is in the text's own units,
+bytes or words. A function with an A and a W form is given one of the two
+([a pair's declaration](arguments.md#a-pairs-declaration)). `text`, `setText`, `cstr`, `wstr`,
+`writeAnsi` and `writeWide` are the same two under the names of callers not yet given a width of
+their own, their read limits in bytes. `guid` and `setGuid` read and write a
 GUID in its canonical form. A write whose length is
 the program's is never made on the host first: `fill` is the memory layer's own, and `setMade`
 (`writeMade` for a library handed only a write, `writeZeros` for zeros) makes a pattern or random
@@ -260,16 +263,26 @@ sequenceDiagram
   the program runs itself, with no trap, at cork's speed; only what they cannot handle goes to the
   bridge. Some are written as x86: msvcrt's and kernel32's functions a program calls most, among
   them the interlocked calls, critical sections, slim reader/writer locks, one-time
-  initialisation, SLists, the heap's small blocks (up to 1 KiB), and events and mutexes nobody
-  waits on. An event has a word of its own in program memory: SetEvent and ResetEvent change it
-  and WaitForSingleObject takes a signalled one with `lock cmpxchg`, and a poll of one that is not
+  initialisation, a 64-bit process's SLists, the heap's small blocks (up to 1 KiB), and events,
+  mutexes and semaphores nobody waits on. An event has a word of its own in program memory:
+  SetEvent and ResetEvent change it and WaitForSingleObject takes a signalled one with
+  `lock cmpxchg`, and a poll of one that is not
   signalled times out there, so a thread on another executor handing work to another, or polling
   for it, does not wait for the process's executor to answer. The host takes the word over (one
   flag) while a thread is queued on the event, since only the host wakes a waiter. A mutex nobody
   else wants is taken and given back in the guest the same way, on a word of the mutex's own,
   which the host takes over as soon as anyone waits, the mutex is abandoned or the host otherwise
-  touches it. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
-  keeps. Others are written once in JavaScript, marked `@guestCode`, and compiled to i386 by the
+  touches it; a semaphore's count is taken and given back so too. All of these run in 32-bit and
+  64-bit processes alike. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
+  keeps. With `win32.userWords` user32 has words of its own there, off by default as a game
+  drew fewer frames with them. GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
+  calling thread's stack (any other pointer is the host's to answer), and ShowCursor
+  changes its count there, the host called only as the count crosses zero and the cursor shows or
+  hides. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
+  written with the run's own as the foreground moves. PeekMessage of a whole queue answers there while the thread's word says the queue is
+  empty: the host says so after a look that found nothing, and takes it back at anything that may
+  be found - a post, a sent message, a paint owed, a timer set, something drawn and not yet shown
+  ([`user-words.js`](../../modules/core/src/layers/win32/user32/user-words.js)). Others are written once in JavaScript, marked `@guestCode`, and compiled to i386 by the
   build ([`core/scripts/guest-code/`](../../modules/core/scripts/guest-code/)): the compiled bytes sit beside the source as `*.x86.js`. The
   JavaScript stays the host's handler and the reference a test holds the x86 to, and
   `return host()` hands a rare case to that handler. For a 64-bit process the same source is

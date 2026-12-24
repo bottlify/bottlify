@@ -8,8 +8,10 @@ import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createThreadingFunctions, listProcesses } from './threading.js';
-import { COMPILED as SEMAPHORE_I386 } from './semaphore-guest.x86.js';
-import { COMPILED as SEMAPHORE_LONG } from './semaphore-guest.x64.js';
+import { compiledAt } from '../../../system/guest-code.js';
+import { COMPILED as SYNC_I386 } from './sync-guest.x86.js';
+import { COMPILED as SYNC_LONG } from './sync-guest.x64.js';
+import { loadedModules, serveCall } from './cross-process.js';
 import { createNamedObjects, createRemoteNamedObjects } from './named-objects.js';
 import { createSyncObjects } from '../../kernel/internal/sync.js';
 import { CLOSE_HANDLE, createFileFunctions } from './files.js';
@@ -1001,6 +1003,44 @@ test('a snapshot names the image in the ANSI page', ()=>{
         [0x80, 0x99, 0x97, 0xe9, 0x2e, 0x65, 0x78, 0x65, 0]);
 });
 
+test('a snapshot of a child\'s modules is the child\'s own list, under its id', async()=>{
+    // Wine's toolhelp.c test_module, of the process it started.
+    const { kernel, use, fns, host, errors } = setup();
+    host.processId = 0x2a4;
+    host.modules = ()=>[{ name: 'Game.exe', base: 0x500000, size: 0x1000 }];
+    host.setLastErrorFor = (_, code)=>errors.push(code);
+    host.askChild = (_, call)=>Promise.resolve(serveCall(call, {
+        table: {}, allocate: ()=>0, free: ()=>{}, guest: host.guest,
+        modules: ()=>loadedModules([
+            { name: 'child.exe', base: 0x400000, size: 0x2000, path: 'C:\\App\\child.exe' },
+            { name: 'KERNEL32.dll', base: 0x7c800000, size: 0x10000 }]) }));
+    const record = { id: 0x2b0, threadId: 0x2c, imagePath: 'C:\\App\\child.exe', completed: false };
+    Object.assign(kernel, { processes: { ...kernelLayerAnswers.processes, all: ()=>[record] } });
+    const bytes = new Uint8Array(0x1000);
+    const view = new DataView(bytes.buffer);
+    use(bytes);
+    const names = (/** @type {number} */ snapshot)=>{
+        view.setUint32(0x100, 548, true);
+        const found = [];
+        for (let more = fns.Module32First.handler([snapshot, 0x100]); more !== 0;
+            more = fns.Module32Next.handler([snapshot, 0x100]))
+        {
+            found.push([view.getUint32(0x108, true), view.getUint32(0x114, true),
+                new TextDecoder().decode(bytes.subarray(0x120, bytes.indexOf(0, 0x120)))]);
+        }
+        return found;
+    };
+    assert.deepEqual(names(await fns.CreateToolhelp32Snapshot.handler([0x8, 0x2b0])),
+        [[0x2b0, 0x400000, 'child.exe'], [0x2b0, 0x7c800000, 'KERNEL32.dll']]);
+    assert.deepEqual(names(await fns.CreateToolhelp32Snapshot.handler([0x8, 0x2a4])),
+        [[0x2a4, 0x500000, 'Game.exe']], 'its own, by its id as by zero');
+    assert.equal(await fns.CreateToolhelp32Snapshot.handler([0x8, 0x999]), 0xffffffff);
+    assert.equal(errors.at(-1), 87, 'no such process: ERROR_INVALID_PARAMETER');
+    host.askChild = ()=>null;
+    assert.equal(await fns.CreateToolhelp32Snapshot.handler([0x8, 0x2b0]), 0xffffffff);
+    assert.equal(errors.at(-1), 5, 'one that cannot be asked: ERROR_ACCESS_DENIED');
+});
+
 test('a snapshot taken with its modules lists them in either width, the image first', ()=>{
     // What a crash reporter and a debugging library walk to name the
     // modules of the process: MODULEENTRY32 is 548 bytes, the wide one
@@ -1878,14 +1918,17 @@ test('CompareObjectHandles says whether two handles name one object', ()=>{
     assert.equal(fns.CompareObjectHandles.handler([0x9999, 0x9999]), 0, 'no object at all');
 });
 
-test('ReleaseSemaphore places the code of the process\'s width: x86-64 in a 64-bit one', ()=>{
-    for (const [pointerSize, record] of /** @type {const} */ ([[4, SEMAPHORE_I386],
-        [8, SEMAPHORE_LONG]]))
+test('waits, sets and releases place the code of the process\'s width, their table\'s address in'
+    + ' it', ()=>{
+    for (const [pointerSize, compiled] of /** @type {const} */ ([[4, SYNC_I386], [8, SYNC_LONG]]))
     {
         const memory = new Uint8Array(1 << 20);
         let free = 0x1000;
+        let words = 0;
         const fns = /** @type {any} */ (createThreadingFunctions(/** @type {any} */ ({
-            pointerSize, kernel: { mirrorEvents: ()=>{} }, namedObjects: createNamedObjects(),
+            pointerSize, kernel: { mirrorEvents: (/** @type {number} */ at)=>{
+                words = at;
+            } }, namedObjects: createNamedObjects(),
             allocate: (/** @type {number} */ bytes)=>{
                 const at = free;
                 free += (bytes + 15) & -16;
@@ -1893,11 +1936,16 @@ test('ReleaseSemaphore places the code of the process\'s width: x86-64 in a 64-b
             },
             guest: guestOver(memory, pointerSize),
         })));
-        assert.equal(fns.ReleaseSemaphore.guestLong, true, 'placed in a 64-bit process too');
-        const at = fns.ReleaseSemaphore.guest({ register: ()=>0x7000_0000 });
-        const { code, host } = record.ReleaseSemaphore;
-        assert.deepEqual([...memory.subarray(at, at + host - 1)], [...code.subarray(0, host - 1)],
-            `${pointerSize * 8}-bit: the code its width builds`);
+        // Sleep and SleepEx, which read another word, are the process functions'.
+        for (const [name, record] of Object.entries(compiled)
+            .filter(([, { tables }])=>'HANDLE_WORDS' in tables))
+        {
+            assert.equal(fns[name].guestLong, true, `${name}: placed in a 64-bit process too`);
+            const at = fns[name].guest({ register: ()=>0x7000_0000 });
+            assert.deepEqual([...memory.subarray(at, at + record.code.length)],
+                [...compiledAt(record, at, 0x7000_0000, { HANDLE_WORDS: words })],
+                `${name}: the code ${pointerSize * 8} bits build`);
+        }
     }
 });
 

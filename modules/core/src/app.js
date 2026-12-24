@@ -4,9 +4,8 @@
  * See LICENSE for details
  */
 
-import { idleOn } from './system/run-link.js';
 import { ByteRange, roomDenied } from './system/byte-range.js';
-import { visibleCursor } from './cursor.js';
+import { createRunCursor, visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
 import { filmSurface, isShown, placementOf } from './letterbox.js';
 import { assembleModules } from './core.js';
@@ -72,6 +71,7 @@ import { frameworkNeeded } from './layers/win32/mscoree/need.js';
 import { shareTransport } from './layers/win32/wsock32/transport.js';
 import { RunNames } from './system/object-names.js';
 import { ProcessDirectory } from './system/process-directory.js';
+import { runOver } from './system/run-scratch.js';
 import { createSharedViews } from './layers/win32/kernel32/shared-views.js';
 import { pipeStandIn } from './layers/win32/kernel32/pipes.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './layers/win32/kernel32/console.js';
@@ -94,7 +94,7 @@ import { classServers } from './process/servers.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
 import { IDLE_LOOK_MS } from './process/run-waits.js';
 import {
-    ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, isVirtual,
+    ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
 import {
     buildSystemHost, corkArtifacts, engineVersion, inputRecipient, journalEvents,
@@ -104,7 +104,7 @@ import { furnishVolume, openSession } from './process/session.js';
 import { mountBundle } from './process/bundle-mount.js';
 import { createLibraryLoader } from './process/library-loader.js';
 import { layerConfig } from './process/layer-config.js';
-import { processController } from './process/controller.js';
+import { processController, runStopped } from './process/controller.js';
 import {
     LIBRARY_ALIGN, RT_MANIFEST, exportTables, imageLies, libraryCandidates, moduleKeyOf,
     openImageFile, pathDirectories, placeLibrary, startDirectoryOf,
@@ -268,17 +268,15 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
  * @returns {import('./app-options.js').Nap}
  */
 export function napOn(bell){
-    /** A timer beside another answer needs a way to cancel it.
-     * @param {number} ms @param {{ clear?: () => void }} watch */
-    const watched = (ms, watch)=>{
+    return (ms, watch)=>{
+        if (!watch)
+        {
+            return bell.waitAsync(bell.seen(), ms);
+        }
         const quit = { asleep: false, ended: false };
         watch.clear = ()=>bell.quit(quit);
         return bell.waitAsync(bell.seen(), ms, quit);
     };
-    /** @type {import('./app-options.js').Nap} */
-    const nap = (ms, watch)=>watch ? watched(ms, watch) : bell.waitAsync(bell.seen(), ms);
-    nap.wake = bell.ring;
-    return nap;
 }
 
 /**
@@ -293,9 +291,7 @@ export function napOn(bell){
  * @param {number} [deps.yieldMs]
  * @param {() => number} [deps.now]
  * @param {() => boolean} [deps.signalled]
- * @param {Pick<import('@bottlify/cellar').Link, 'idleAsync'> &
- *     Partial<Pick<import('@bottlify/cellar').Link, 'pump' | 'closed'>>} [deps.inbound]
- *     A link served beside a nap wakes it on each page request, input or visibility change.
+ * @param {Pick<import('@bottlify/cellar').Link, 'idleAsync'>} [deps.inbound]
  * @param {import('./app-options.js').Nap | null} [deps.nap]  A sleep to a deadline, the
  *     run's (`AppOptions.nap`); null or left out spins macrotasks to it.
  * @returns {RunPacing}
@@ -305,61 +301,33 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
 {
     /** Turns kept on the thread and trips to the event loop, by why. @type {Record<string, number>} */
     const counts = {};
-    /**
-     * Only a timer needs a cancellation callback. Keep its closure out of
-     * the link wait, which wakes on host answers itself.
-     * @param {number} limit @param {Promise<unknown>[]} wakes
-     */
-    const waitForDevice = (limit, wakes)=>{
-        // Bound the gap between guest device updates even without input.
-        /** @type {{ clear?: () => void } | undefined} */
-        const watch = wakes.length ? {} : undefined;
-        const look = timedWait({
-            hidden,
-            macrotask,
-            timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
-                const deadline = timerAt(deadlineOf(limit), resolve);
-                if (watch)
-                {
-                    watch.clear = deadline.clear;
-                }
-            })),
-        });
-        return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
-            : look;
-    };
-    // The link already serves the page. A host answer belongs to
-    // the machine alone. Ringing the link wakes its reader too.
-    const wake = inbound && nap?.wake;
+    // A nap to a deadline is an async wait's timeout, not a timer, so it is
+    // neither clamped to milliseconds as nested timers are nor a message.
+    // Spinning macrotasks to a deadline instead posted one message per lap -- a
+    // program sleeping a millisecond a frame had its engine post 80 000 a
+    // second, whose garbage held 356 MB of a worker's heap in Chromium and more
+    // where JavaScriptCore lets it grow.
     const paced = pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts });
     return {
         counts: ()=>({ ...counts }),
         now,
         yield: paced.yield,
         resumed: paced.resumed,
-        yieldsOnWait: true,
-        wake,
-        wait(until){
+        wait({ timer, sleep, deadlineMs, wakes }){
             paced.waited();
-            const { timer, sleep, deadlineMs, wakes } = until;
             const limit = deadlineMs === null ? lookMs : Math.min(deadlineMs, lookMs);
-            if (timer && !wakes.length && wake && nap)
-            {
-                // Take a post already here. A later one runs on the event loop
-                // after this thread has begun waiting.
-                return inbound?.closed?.() || inbound?.pump?.()
-                    ? macrotask() : nap(limit);
-            }
             // The link samples the bell before pumping. Input either reaches
             // this turn or wakes it, including a post while the pump is busy.
             if (inbound && sleep && (timer || (deadlineMs !== null && limit > 0)))
             {
-                return idleOn(until, inbound, Math.max(0, limit));
+                return inbound.idleAsync(Math.max(0, limit), undefined, wakes);
             }
             if (!timer)
             {
-                // A nap's own timeout avoids both nested timer clamping and a posted
-                // message per lap. A hidden page keeps its unthrottled macrotasks.
+                // Nothing can run until the guest's own deadline: sleep to it,
+                // a look at most, so a message from the page that wakes a
+                // thread waits no longer than an idle machine's look. A hidden
+                // page keeps its macrotasks, which nothing throttles.
                 if (nap && sleep && deadlineMs !== null && deadlineMs > 0 && !hidden())
                 {
                     counts.napped = (counts.napped ?? 0) + 1;
@@ -367,7 +335,22 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
                 }
                 return macrotask();
             }
-            return waitForDevice(limit, wakes);
+            // Bound the gap between guest device updates even without input.
+            /** @type {{ clear?: () => void } | undefined} */
+            const watch = wakes.length ? {} : undefined;
+            const look = timedWait({
+                hidden,
+                macrotask,
+                timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
+                    const deadline = timerAt(deadlineOf(limit), resolve);
+                    if (watch)
+                    {
+                        watch.clear = deadline.clear;
+                    }
+                })),
+            });
+            return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
+                : look;
         },
     };
 }
@@ -1346,7 +1329,8 @@ async function storeRootOf(options){
 function openRunPageFile(events, reader){
     return createPageFile(cacheSpace(reader, 'pages', { onlyCopy: true, disk: 'run' }), {
         onFailure: (error, severity)=>events.emit(severity ?? 'divergence',
-            { api: 'filesystem', detail: error.message }),
+            { api: 'filesystem', detail: error.message,
+                code: /** @type {{ code?: string }} */ (error).code }),
     });
 }
 
@@ -1432,7 +1416,7 @@ function handedDown(options){
     const all = options.inheritedHandles ?? [
         ...(options.pipeEnds ?? []).map((/** @type {any} */ end)=>({
             handle: end.handle, type: 'pipe', object: pipeStandIn(end.id, end),
-            flags: end.flags })),
+            flags: end.flags, consoleOnly: end.consoleOnly })),
         ...options.inheritedFiles ?? []];
     if (!options.consoleHandles && !options.standardHandles)
     {
@@ -2073,11 +2057,21 @@ async function buildApp(options){
     /** @type {{ value: any }} */
     const deviceCursor = { value: null };
     const mouseHeld = { value: false };
+    const cursorOwner = options.processId ?? FIRST_PROCESS_ID;
     const showCursor = ()=>{
         const cursor = visibleCursor(systemCursor.value, deviceCursor.value, mouseHeld.value);
         core.api('input')?.cursorShown?.(cursor.shown !== false);
-        events.emit('cursor', cursor);
+        if (options.system?.cursors)
+        {
+            options.system.cursors.report(cursorOwner, cursor);
+        }
+        else
+        {
+            events.emit('cursor', cursor);
+        }
     };
+    /** The program ended, and what it made of the cursor with it. */
+    const releaseCursor = ()=>options.system?.cursors?.ended(cursorOwner);
     /** @type {any} */
     let win32Api = null;
     /** The calling thread's last error, from win32: looked up once. */
@@ -2255,7 +2249,8 @@ async function buildApp(options){
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
         interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
         mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
-        programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
+        programLoaded, releaseCursor, reportDivergence, retiredAtFrameStart, runPresenter,
+        showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
         translationStore, withoutThreadCalls, markWorkerFrame,
         writtenAtFrameStart,
@@ -2286,7 +2281,7 @@ async function buildApp(options){
 
     const filesystem = core.api('filesystem');
     const registryInherited = core.api('win32').registryInherited?.() ?? false;
-    const { seeded, saver, stopSavingRegistry } = await openSession({ options, events, filesystem,
+    const { seeded, stopSaving } = await openSession({ options, events, filesystem,
         registry: core.api('win32').registry(), inherited: registryInherited,
         standing: filesystem.inherited?.() ?? false, system: options.system });
     // A saved session restored the registry whole, with the client a past run
@@ -3498,7 +3493,7 @@ async function buildApp(options){
         const soonest = thread === null ? timer
             : timer === null || thread <= timer ? thread : timer;
         let wall = soonest === null ? null : Math.max(0, soonest - clock.virtualTime());
-        const feeding = filmTickedAt !== -Infinity && clockSource() - filmTickedAt < FILM_ACTIVE_MS
+        const feeding = clockSource() - filmTickedAt < FILM_ACTIVE_MS
             || (soundOutput()?.tracks() ?? 0) > 0;
         if (feeding && (wall === null || wall > DEVICE_LOOK_MS))
         {
@@ -3596,8 +3591,8 @@ async function buildApp(options){
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
-        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun, saver,
-        showVideoFrame, soundOutput, stopSavingRegistry, systemLibraries, translationStore,
+        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
+        showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries,
         // The machine its children run on: a system program's width there.
         machine: options.machine ?? (processBits === 64 ? 'amd64' : 'x86'),
@@ -4038,8 +4033,9 @@ async function startApp(options, onFailure){
      * later process is handed rather than a copy of it.
      *
      * @type {{ namedObjects: Map<string, any>, registry: any, bundle: any, windows: any,
-     *     sharedViews?: any, processDirectory?: Map<number, any>,
-     *     processTables?: Map<number, any>, ids: { thread: number, process: number },
+     *     cursors?: ReturnType<typeof createRunCursor>, sharedViews?: any,
+     *     processDirectory?: Map<number, any>, processTables?: Map<number, any>,
+     *     ids: { thread: number, process: number },
      *     volume: { drives: Map<string, any>, volumes: Map<string, any>,
      *         writables: Map<string, any>, watchers: Set<Function>, revisions?: Int32Array,
      *         sharing?: any, sharingMemory?: Int32Array, pageFile?: any } }}
@@ -4059,6 +4055,8 @@ async function startApp(options, onFailure){
         ids: { thread: 1, process: 0x2000 },
         volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
             watchers: new Set(), ...volumeMemory(run) } };
+    // A worker keeps its own processes' and tells the run the outcome, as an event of its.
+    system.cursors ??= createRunCursor(cursor=>events.emit('cursor', cursor), !options.system);
     /**
      * A process id and its first thread's, from the run's, for a process no
      * parent was told of: a class's server, which COM starts.
@@ -4863,6 +4861,9 @@ async function startApp(options, onFailure){
         return screen;
     };
 
+    /** The run under way, and whether it was asked to stop. @type {{ value: boolean } | null} */
+    let stopAsked = null;
+
     const stopProcesses = async()=>{
         // Includes children still building and workers outside standing.
         for (const child of reachable.values())
@@ -5032,13 +5033,59 @@ async function startApp(options, onFailure){
         /**
          * Runs the program, and whatever replaces it, to completion.
          *
-         * @param {Object} [runOptions]
+         * @param {Object} [runOptions]  a limit for who names one (`controller.js` `run`)
          * @param {number} [runOptions.maxTurns]
+         * @param {number | null} [runOptions.timeoutMs]
          * @returns {Promise<number>} the last program's exit code
          */
         async run(runOptions){
             runOptionsNow = runOptions;
-            return rootAcross ? runRoot() : runProcesses(runOptions);
+            const asked = stopAsked = { value: false };
+            try
+            {
+                const code = await (rootAcross ? runRoot() : runProcesses(runOptions));
+                if (!asked.value)
+                {
+                    return code;
+                }
+            }
+            catch (e){
+                if (!asked.value || /** @type {any} */ (e)?.reason !== 'stopped')
+                {
+                    throw e;
+                }
+            }
+            finally
+            {
+                stopAsked = null;
+            }
+            while (besides.size > 0)
+            {
+                await Promise.allSettled([...besides]);
+            }
+            throw runStopped();
+        },
+
+        /**
+         * Ends the run: every process of it, wherever it runs, paused or still being built.
+         * `run` then rejects with the reason `stopped`; the engine answers on until it is
+         * disposed. Nothing where no run is under way.
+         */
+        stop(){
+            if (stopAsked === null)
+            {
+                return;
+            }
+            stopAsked.value = true;
+            for (const child of reachable.values())
+            {
+                child.terminate(STOPPED_CODE);
+            }
+            for (const one of new Set([current, ...standing,
+                ...[...serving].map(line=>line.current)]))
+            {
+                one.stop();
+            }
         },
 
         /**
@@ -5048,12 +5095,13 @@ async function startApp(options, onFailure){
          * them.
          */
         dispose: ()=>stopProcesses()
+            // The last save reads its files of the bundle and the page file.
+            .then(()=>/** @type {any} */ (system).session?.saved)
             .then(()=>{
                 // The run is over: what its last processes held goes with them.
                 [...serving.values()].map(line=>line.current).concat(current)
                     .forEach(processGone);
                 system.bundle?.stop();
-                // Closed once the last save under way has read its files.
                 if (!options.system)
                 {
                     system.processDirectory?.clear();
@@ -5071,7 +5119,7 @@ async function startApp(options, onFailure){
                 await shownHere?.dispose();
                 presenter?.dispose?.();
                 return translationPool?.dispose();
-            }),
+            }).finally(runOver),
 
         /**
          * The presenter this run draws through: the canvas, the format it was
