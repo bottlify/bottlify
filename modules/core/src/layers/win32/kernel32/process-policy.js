@@ -18,11 +18,8 @@ import { writeRecords } from '../../../system/records.js';
  * accepts, the errors for the ones it refuses.
  */
 
-import { guestFields } from '../../../system/port.js';
 import { blockLayouts } from './teb.js';
 import { SELECTORS } from './seh.js';
-import { restoreFloatGroups } from './fpu-context.js';
-import { debugGroupOf, setDebugRegisters } from './debug-registers.js';
 import { PROCESSOR } from './processor.js';
 import { TAKEN } from './named-objects.js';
 import { OBJ_OPENIF, nameToWalk, readObjectAttributes } from './object-attributes.js';
@@ -50,17 +47,6 @@ const CONTEXT_FULL_SEGMENTS = 0x00010007;
 /** The segment, integer and control fields: SegGs up to SegSs. */
 const CONTEXT_CAPTURED_FROM = 0x8c;
 const CONTEXT_CAPTURED_END = 0xcc;
-/** CONTEXT_i386's groups, each a bit beside the i386 one. */
-const CONTEXT_CONTROL = 0x1;
-const CONTEXT_INTEGER = 0x2;
-/** The 32-bit CONTEXT's size. */
-const CONTEXT_BYTES = 0x2cc;
-/** Where each register a context restores stands in it, by group. */
-const CONTEXT_INTEGERS = /** @type {const} */ ([['edi', 0x9c], ['esi', 0xa0], ['ebx', 0xa4],
-    ['edx', 0xa8], ['ecx', 0xac], ['eax', 0xb0]]);
-const CONTEXT_CONTROLS = /** @type {const} */ ([['ebp', 0xb4], ['eip', 0xb8], ['eflags', 0xc0],
-    ['esp', 0xc4]]);
-const STATUS_ACCESS_VIOLATION = 0xc0000005;
 
 /** JOBOBJECTINFOCLASS, the classes a 32-bit process sets or reads, and their sizes. */
 const JOB = Object.freeze({
@@ -181,10 +167,6 @@ const FIRMWARE_TYPE_UEFI = 2;
  *     the run's one namespace, where a job made by name is found again
  * @property {{ count: () => number, systemMask: () => number }} [processors]  The
  *     machine's processors, all of them on its one NUMA node.
- * @property {import('./fpu-context.js').FloatState | null} [float]  The processor's
- *           images of a thread's x87 and SSE state.
- * @property {(values: Record<string, number>) => void} [setRegisters]  The running
- *           thread's registers, EIP and ESP among them: where it goes on from.
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {(port: any, packet: { transferred: number, key: number, overlapped: number })
  *     => void} [postCompletion]  A packet posted to a completion port object.
@@ -866,57 +848,6 @@ export function createProcessPolicyFunctions(host){
     /** How many handles this process holds. */
     const handleCount = ()=>kernel.handles.size();
 
-    /**
-     * NTSTATUS NtContinue(PCONTEXT ContextRecord, BOOLEAN TestAlert)
-     *
-     * The thread goes on from the context, as a handler's continue
-     * does: the groups its flags name are put back (control: EBP,
-     * EIP, EFLAGS, ESP; integer: the rest), every other register is
-     * left as the call found it. A runtime that unwinds by itself
-     * (Mono's) captures a context, unwinds to it and continues here. A
-     * null context is refused. The floating-point groups go back with the
-     * rest (said where there is nothing to take them), and the debug
-     * registers become the thread's (`debug-registers.js`).
-     */
-    const ntContinue = {
-        sig: 'NTSTATUS NtContinue(PCONTEXT ContextRecord, BOOLEAN TestAlert)',
-        /** @param {number[]} args */
-        handler: ([context])=>{
-            const at = wholeAddress(context);
-            if (at === 0 || !host.setRegisters)
-            {
-                return STATUS_ACCESS_VIOLATION;
-            }
-            const flags = guest.u32(at);
-            /** @type {Record<string, number>} */
-            const values = {};
-            for (const [group, fields] of /** @type {const} */ ([
-                [CONTEXT_INTEGER, CONTEXT_INTEGERS], [CONTEXT_CONTROL, CONTEXT_CONTROLS]]))
-            {
-                for (const [name, offset] of (flags & group) === 0 ? [] : fields)
-                {
-                    values[name] = guest.u32(at + offset);
-                }
-            }
-            // The floating-point groups go back with the rest, as Windows
-            // continues from the whole record.
-            // On the calling thread, whose call this is: its own registers now.
-            const debug = debugGroupOf(guestFields(guest, at, CONTEXT_BYTES), flags);
-            if (debug !== null)
-            {
-                setDebugRegisters(host.currentThread(), debug, host.divergence, 'NtContinue');
-            }
-            if (!restoreFloatGroups(guest, at, flags, host.float, null))
-            {
-                host.divergence?.('NtContinue',
-                    'the floating-point registers of a context are not put back');
-            }
-            host.setRegisters(values);
-            // EAX is what the call answers, so the context's is the answer.
-            return values.eax ?? (host.registers?.().eax ?? 0) >>> 0;
-        },
-    };
-
     /** A thread's cycles: its processor time at the processor's rate. @param {any} thread */
     const cyclesOf = thread=>BigInt(Math.round(
         (thread ? kernel.threadCpuMs(thread) : 0) * PROCESSOR.mhz * 1000));
@@ -937,8 +868,6 @@ export function createProcessPolicyFunctions(host){
                     captureContext(wholeAddress(out));
                     return 0;
                 },
-                // ntdll's, which goes on from what this captured.
-                natives: { NtContinue: ntContinue },
             },
 
             /**

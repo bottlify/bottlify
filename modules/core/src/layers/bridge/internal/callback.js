@@ -139,7 +139,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     const callbackFrames = thread=>(thread.callbackFrames ??= []);
     /**
      * @param {any} thread
-     * @returns {{ name: string, restingStack: number, hostReturn: number, at?: number,
+     * @returns {{ name: string, restingStack: number, hostReturn: number, callerStack?: number,
+     *     at?: number,
      *     sent?: { eip: number, esp: number, registers: Record<string, any> | null } }[]}
      */
     const hostCalls = thread=>(thread.hostCalls ??= []);
@@ -282,6 +283,10 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         memory.writeU32(at, value >>> 0);
         memory.writeU32(at + 4, Math.floor(value / 2 ** 32) >>> 0);
     };
+
+    /** A return address on the stack. @param {number} at @param {number} address */
+    const returnAt = (at, address)=>(cpu.bits() === 64 ? quad(at, address)
+        : memory.writeU32(at, address >>> 0));
 
     /**
      * A 64-bit routine's frame below `resting`: the routine's quadword below
@@ -544,6 +549,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * @param {string} call.name
          * @param {number} call.restingStack
          * @param {number} call.hostReturn
+         * @param {number} [call.callerStack]  where the return address is
          * @param {number} [call.at]
          */
         suspended(thread, call){
@@ -894,6 +900,18 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // rests at its extent or above.
             const within = wholeAddress(frames.at(-1)?.extent ?? 0);
             const suspended = hostCalls(thread);
+            // The call this is the answer of has ended wherever it sends the
+            // thread, even into the call's own code: there it finds the return
+            // address, which the hold put our park loop over.
+            const answering = suspended.pop();
+            if (answering !== undefined)
+            {
+                pending--;
+                if (answering.callerStack !== undefined && !(target > answering.callerStack))
+                {
+                    returnAt(answering.callerStack, answering.hostReturn);
+                }
+            }
             while (suspended.length > 0
                 && (wholeAddress(suspended[suspended.length - 1].restingStack) <= target
                     || wholeAddress(suspended[suspended.length - 1].restingStack) < within))

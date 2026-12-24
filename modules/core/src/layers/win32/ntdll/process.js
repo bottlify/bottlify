@@ -253,9 +253,10 @@ export function createProcessFunctions(host){
      * @param {string} name @param {number} handle @param {number} context
      */
     const threadContextStatus = (name, handle, context)=>{
-        const { result, error } = quietly(name, [handle, context]);
-        /** @param {number} done */
-        const settle = done=>(done !== 0 ? STATUS.SUCCESS
+        // Of the caller's own thread SetThreadContext answers where it goes on, the status in it.
+        const { result, error } = quietly(name, [handle, context, STATUS.SUCCESS]);
+        /** @param {any} done */
+        const settle = done=>(typeof done === 'object' ? done : done !== 0 ? STATUS.SUCCESS
             : ERROR_TO_STATUS.get(error) ?? STATUS.UNSUCCESSFUL);
         return result instanceof Promise ? result.then(settle) : settle(result);
     };

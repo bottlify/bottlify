@@ -4185,7 +4185,9 @@ export function createWin32Module(){
                         setLastError: setError,
                         registers: ()=>Object.fromEntries([...registerNames, 'eflags']
                             .map(name=>[name, cpuRegisters.read(name)])),
-                        setRegisters,
+                        longRegisters: ()=>({ ...cpuRegisters.long(),
+                            rip: Number(cpuRegisters.read64('rip')) }),
+                        continueAt: (registers, options)=>bridge.continueAt(registers, options),
                         divergence: config?.divergence,
                         // A job's processes ended as TerminateProcess ends one:
                         // through a handle of the moment, or this process's own.

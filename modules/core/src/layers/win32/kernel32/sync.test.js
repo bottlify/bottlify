@@ -1167,12 +1167,9 @@ test('a count of nothing or of too much is ERROR_INVALID_PARAMETER', ()=>{
     assert.deepEqual(host.errors, [87, 87]);
 });
 
-test('GetThreadContext fills the groups asked for, and SetThreadContext of the calling'
-    + ' thread is refused', ()=>{
+test('GetThreadContext fills the groups asked for, of the calling thread and another', ()=>{
     const host = /** @type {any} */ (fakeHost());
     host.guest.snapshot = ()=>assert.fail('local context read made a snapshot');
-    const said = /** @type {string[]} */ ([]);
-    host.divergence = (/** @type {string} */ api)=>said.push(api);
     host.registers = ()=>({ eax: 1, ecx: 2, edx: 3, ebx: 4, esp: 0x5000, ebp: 6, esi: 7, edi: 8,
         eip: 0x401000, eflags: 0x246 });
     const fns = createSyncFunctions(host);
@@ -1197,10 +1194,44 @@ test('GetThreadContext fills the groups asked for, and SetThreadContext of the c
     assert.equal(view.getUint32(at + 0xc4, true), 0x6000);
     assert.equal(view.getUint32(at + 0xb0, true), 0xcccccccc, 'integer registers not asked for');
 
-    assert.equal(fns.SetThreadContext.handler([0xfffffffe, at]), 0);
-    assert.deepEqual(said, ['SetThreadContext']);
     assert.equal(fns.GetThreadContext.handler([0x99, at]), 0, 'no such thread');
 });
+
+test('the calling thread goes on with the groups a record names, each call with its answer',
+    async()=>{
+        const host = /** @type {any} */ (fakeHost());
+        const own = { eax: 1, ecx: 2, edx: 3, ebx: 4, esp: 0x5000, ebp: 6, esi: 7, edi: 8,
+            eip: 0x401000, eflags: 0x246 };
+        host.registers = ()=>own;
+        host.continueAt = (/** @type {any} */ registers, /** @type {any} */ { below })=>(
+            { registers, below });
+        const fns = createSyncFunctions(host);
+        const goOn = /** @type {any} */ (fns.SetThreadContext).natives.NtContinue.handler;
+        const at = 0x400;
+        const view = new DataView(host.bytes.buffer);
+        [[0xb0, 0x77], [0xa4, 0x99], [0xb4, 0x10], [0xb8, 0x402000], [0xc0, 0x202], [0xc4, 0x6000]]
+            .forEach(([offset, value])=>view.setUint32(at + offset, value, true));
+        /** @param {number} flags @param {() => any} call */
+        const after = async(flags, call)=>{
+            view.setUint32(at, flags, true);
+            return await call();
+        };
+        const set = ()=>fns.SetThreadContext.handler([0xfffffffe, at]);
+        assert.deepEqual(await after(0x10002, set), { below: 0x5000,
+            registers: { ...own, edi: 0, esi: 0, ebx: 0x99, edx: 0, ecx: 0, eax: 1 } },
+        'the integer group: where it stands, with SetThreadContext\'s answer');
+        const control = { ebp: 0x10, eip: 0x402000, eflags: 0x202, esp: 0x6000 };
+        assert.deepEqual(await after(0x10001, set),
+            { below: 0x6000, registers: { ...own, ...control, eax: 1 } }, 'the control group');
+        assert.deepEqual(await after(0x10001, ()=>fns.SetThreadContext.handler(
+            [0xfffffffe, at, 0])), { below: 0x6000, registers: { ...own, ...control, eax: 0 } },
+        'a status, where ntdll asks');
+        assert.equal((await after(0x10003, ()=>goOn([at, 0]))).registers.eax, 0x77,
+            'NtContinue: the record\'s own');
+        assert.equal((await after(0x10001, ()=>goOn([at, 0]))).registers.eax, 1,
+            'which stays where the record does not name it');
+        assert.equal(goOn([0, 0]), 0xc0000005, 'no record');
+    });
 
 test('SetThreadContext puts its groups where the thread next runs: a stopped one from them,'
     + ' a waiting one after its wait', ()=>{
@@ -1376,10 +1407,26 @@ test('the debug registers a thread is given are the ones it reads back, its own 
     lay([0, 0, 0, 0, 0, 0]);
     assert.equal(fns.SetThreadContext.handler([0x20, at]), 1);
     assert.deepEqual(said, []);
+});
 
-    view.setUint32(at, CONTEXT_DEBUG_REGISTERS | 0x10001, true);
-    assert.equal(fns.SetThreadContext.handler([0x20, at]), 0,
-        'with the control registers, refused where nothing resumes it');
+test('a 64-bit record\'s debug registers are quadwords, set beside other groups too', async()=>{
+    const host = /** @type {any} */ (fakeHost(0, 8));
+    host.pointerSize = 8;
+    host.longRegisters = ()=>({ gpr: new Array(16).fill(0n), xmm: new Uint8Array(256),
+        mxcsr: 0x1f80, eflags: 0x202, rip: 0x401000 });
+    host.continueAt = (/** @type {any} */ registers)=>registers;
+    const fns = createSyncFunctions(host);
+    const at = 0x400;
+    const view = new DataView(host.bytes.buffer);
+    view.setUint32(at + 0x30, 0x100012, true);
+    view.setBigUint64(at + 0x48, 0x1_00001000n, true);
+    view.setBigUint64(at + 0x90, 0x5_00000005n, true);
+    const { long, eip } = await fns.SetThreadContext.handler([0xfffffffe, at]);
+    assert.deepEqual([long.gpr[3], long.gpr[0], eip], [0x5_00000005n, 1n, 0x401000]);
+    view.setUint32(at + 0x30, 0x100010, true);
+    view.setBigUint64(at + 0x48, 0n, true);
+    assert.equal(fns.GetThreadContext.handler([0xfffffffe, at]), 1);
+    assert.equal(view.getBigUint64(at + 0x48, true), 0x1_00001000n);
 });
 
 test('GetThreadSelectorEntry describes the flat selectors and the thread block behind FS', ()=>{
