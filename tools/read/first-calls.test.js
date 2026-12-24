@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { densest, firstCallsOf, fitted, msWithin } from './first-calls.mjs';
+import { densest, firstCallsOf, fitted, msWithin, short } from './first-calls.mjs';
 
 /** A function's first call on a thread, as the browser traces it, in ms. */
 const call = (/** @type {number} */ tid, /** @type {number} */ at, /** @type {number} */ ms,
@@ -33,6 +33,10 @@ test('a stretch counts only what lies in it, and the densest do not lie over eac
     const found = densest(calls, 60, 3);
     assert.deepEqual(found.map(one=>[one.from, one.ms, one.calls.length]),
         [[100, 55, 2], [500, 20, 1], [0, 10, 1]]);
+});
+
+test('a call of under a millisecond is not written as none', ()=>{
+    assert.deepEqual([0.02, 0.4, 9.94, 9.96, 87.3].map(short), ['0.0', '0.4', '9.9', '10', '87']);
 });
 
 test('the two clocks are laid where the long slices hold the most first calls', ()=>{

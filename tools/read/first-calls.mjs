@@ -149,10 +149,14 @@ export function fitted(threads, slices){
             .offset, startedAt + /** @type {any} */ (best).offset + ms), 0) };
 }
 
+/** Whole from ten up, a decimal under it: many small functions are not many of nothing.
+ * @param {number} value */
+export const short = value=>value.toFixed(value < 9.95 ? 1 : 0);
+
 /** @param {FirstCall[]} calls */
 const largest = calls=>[...calls].sort((one, two)=>two.ms - one.ms).slice(0, 5).map(one=>
-    `#${one.index} ${(one.bytes / 1024).toFixed(0)} KB ${one.ms.toFixed(0)} ms (cpu ${
-        one.cpu.toFixed(0)})`).join(', ');
+    `#${one.index} ${short(one.bytes / 1024)} KB ${short(one.ms)} ms (cpu ${
+        short(one.cpu)})`).join(', ');
 
 if (isMain(import.meta.url))
 {
@@ -176,7 +180,7 @@ if (isMain(import.meta.url))
         for (const one of densest(calls, span, top))
         {
             console.log(`  ${((one.from - began) / 1000).toFixed(2).padStart(8)} s: ${
-                one.ms.toFixed(0)} of ${span} ms in ${one.calls.length}: ${largest(one.calls)}`);
+                short(one.ms)} of ${span} ms in ${one.calls.length}: ${largest(one.calls)}`);
         }
     }
     if (report !== undefined)
