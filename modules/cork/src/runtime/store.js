@@ -87,7 +87,7 @@ export function createStore(state){
         + (settings.callReturn === true ? 'R' : '') + (sharedMemory ? 'M' : '')
         + (settings.crossTailCalls === false ? 'X' : '')
         // Cut otherwise, the same code would be taken for the other's.
-        + (settings.switchOnce === false ? 'c' : '')
+        + (settings.switchOnce === true ? 'c' : '')
         + (settings.watchWrites?.length ? 'V' : '')
         + (settings.atomic === true ? 'A' : '')
         + `p${(settings.trapPort ?? 0).toString(16)}`;
