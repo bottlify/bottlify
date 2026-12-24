@@ -20,6 +20,7 @@
  */
 
 import { dropBinding as drop } from './binding.js';
+import { isPast, pastSlots } from './slot-calls.js';
 import {
     D3D10_DEFAULTS, D3D10_LIMITS, D3D10_PRIMITIVE_TOPOLOGY,
     D3D11_DSV_FLAG, D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, D3D11_KEEP_UNORDERED_ACCESS_VIEWS,
@@ -392,6 +393,22 @@ export function createPipelineState(services){
     };
 
     /**
+     * Whether a setter's run lies past its slots, which is said: the call then does nothing, as
+     * the runtime drops it whole.
+     *
+     * @param {string} name @param {any[]} slots @param {number} start
+     * @param {ArrayLike<any> | null | undefined} values
+     */
+    const past = (name, slots, start, values)=>{
+        const over = isPast(start, values?.length ?? 0, slots.length);
+        if (over)
+        {
+            diverge(pastSlots(name));
+        }
+        return over;
+    };
+
+    /**
      * Bind the incoming range first. Moving a binding to another slot must
      * not release the object and its private data between the two writes.
      *
@@ -449,7 +466,11 @@ export function createPipelineState(services){
         },
         /** @param {number} startSlot @param {readonly any[]} buffers */
         [`${prefix}SetConstantBuffers`](startSlot, buffers){
-            writeSlots(pipeline.stages[stage].constantBuffers, startSlot, buffers);
+            const slots = pipeline.stages[stage].constantBuffers;
+            if (!past(`${prefix}SetConstantBuffers`, slots, startSlot, buffers))
+            {
+                writeSlots(slots, startSlot, buffers);
+            }
         },
         /** @param {number} startSlot @param {number} count @param {{ buffers?: any[] }} out */
         [`${prefix}GetConstantBuffers`](startSlot, count, out){
@@ -457,6 +478,11 @@ export function createPipelineState(services){
         },
         /** @param {number} startSlot @param {readonly any[]} views */
         [`${prefix}SetShaderResources`](startSlot, views){
+            if (past(`${prefix}SetShaderResources`, pipeline.stages[stage].shaderResources,
+                startSlot, views))
+            {
+                return;
+            }
             // A view of what is bound as a target is set as none, as the
             // runtime forces it to.
             writeSlots(pipeline.stages[stage].shaderResources, startSlot,
@@ -476,7 +502,11 @@ export function createPipelineState(services){
         },
         /** @param {number} startSlot @param {readonly any[]} samplers */
         [`${prefix}SetSamplers`](startSlot, samplers){
-            writeSlots(pipeline.stages[stage].samplers, startSlot, samplers);
+            const slots = pipeline.stages[stage].samplers;
+            if (!past(`${prefix}SetSamplers`, slots, startSlot, samplers))
+            {
+                writeSlots(slots, startSlot, samplers);
+            }
         },
         /** @param {number} startSlot @param {number} count @param {{ samplers?: any[] }} out */
         [`${prefix}GetSamplers`](startSlot, count, out){
@@ -509,6 +539,10 @@ export function createPipelineState(services){
          * @param {ArrayLike<number>} offsets
          */
         IASetVertexBuffers(startSlot, buffers, strides, offsets){
+            if (past('IASetVertexBuffers', pipeline.vertexBuffers, startSlot, buffers))
+            {
+                return;
+            }
             writeSlots(pipeline.vertexBuffers, startSlot, buffers);
             writeSlots(pipeline.vertexStrides, startSlot, strides ?? [], 0);
             writeSlots(pipeline.vertexOffsets, startSlot, offsets ?? [], 0);
@@ -520,8 +554,11 @@ export function createPipelineState(services){
          */
         IAGetVertexBuffers(startSlot, count, out){
             out.buffers = readSlots(pipeline.vertexBuffers, startSlot, count);
-            out.strides = pipeline.vertexStrides.slice(startSlot, startSlot + count);
-            out.offsets = pipeline.vertexOffsets.slice(startSlot, startSlot + count);
+            // One for each buffer answered, nought for a slot that is not there.
+            out.strides = out.buffers.map((_, index)=>pipeline.vertexStrides[startSlot + index]
+                ?? 0);
+            out.offsets = out.buffers.map((_, index)=>pipeline.vertexOffsets[startSlot + index]
+                ?? 0);
         },
         /** @param {any} buffer @param {number} format @param {number} offset */
         IASetIndexBuffer(buffer, format, offset){
@@ -562,10 +599,9 @@ export function createPipelineState(services){
         },
         /** @param {readonly any[]} viewports */
         RSSetViewports(viewports){
-            // More than the pipeline has slots for is ignored whole, not cut
-            // down to what fits.
-            if ((viewports?.length ?? 0) > D3D10_LIMITS.VIEWPORT_AND_SCISSOR_SLOTS)
+            if (isPast(0, viewports?.length ?? 0, D3D10_LIMITS.VIEWPORT_AND_SCISSOR_SLOTS))
             {
+                diverge(pastSlots('RSSetViewports'));
                 return;
             }
             pipeline.viewports = (viewports ?? []).map(viewport=>({ ...viewport }));
@@ -577,9 +613,12 @@ export function createPipelineState(services){
         },
         /** @param {readonly any[]} rects */
         RSSetScissorRects(rects){
-            pipeline.scissorRects = (rects ?? [])
-                .slice(0, D3D10_LIMITS.VIEWPORT_AND_SCISSOR_SLOTS)
-                .map(rect=>({ ...rect }));
+            if (isPast(0, rects?.length ?? 0, D3D10_LIMITS.VIEWPORT_AND_SCISSOR_SLOTS))
+            {
+                diverge(pastSlots('RSSetScissorRects'));
+                return;
+            }
+            pipeline.scissorRects = (rects ?? []).map(rect=>({ ...rect }));
         },
         /** @param {{ count?: number, rects?: any[] }} out */
         RSGetScissorRects(out){
@@ -591,6 +630,10 @@ export function createPipelineState(services){
 
         /** @param {readonly any[]} renderTargetViews @param {any} depthStencilView */
         OMSetRenderTargets(renderTargetViews, depthStencilView){
+            if (past('OMSetRenderTargets', pipeline.renderTargets, 0, renderTargetViews))
+            {
+                return;
+            }
             pipeline.renderTargets = replaced(pipeline.renderTargets, renderTargetViews ?? []);
             pipeline.depthStencilView = swap(pipeline.depthStencilView, depthStencilView ?? null);
             unbindTargetsFromStages();
@@ -622,6 +665,11 @@ export function createPipelineState(services){
             {
                 diverge('OMSetRenderTargetsAndUnorderedAccessViews with views over the targets'
                     + ' or past the slots is ignored');
+                return;
+            }
+            if (!keepTargets && past('OMSetRenderTargetsAndUnorderedAccessViews',
+                pipeline.renderTargets, 0, renderTargetViews))
+            {
                 return;
             }
             if (!keepTargets)
@@ -709,6 +757,10 @@ export function createPipelineState(services){
 
         /** @param {readonly any[]} buffers @param {readonly number[]} offsets */
         SOSetTargets(buffers, offsets){
+            if (past('SOSetTargets', pipeline.streamOutput, 0, buffers))
+            {
+                return;
+            }
             pipeline.streamOutput = replaced(pipeline.streamOutput, buffers ?? []);
             pipeline.streamOutputOffsets.fill(0);
             writeSlots(pipeline.streamOutputOffsets, 0, offsets ?? [], 0);
