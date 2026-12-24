@@ -1442,6 +1442,9 @@
    "guest -> host, string": 10,
    "host -> guest (writeMemory)": 2
   },
+  "src/layers/win32/msvcrt/cxx-threads.js": {
+   "host -> guest (writeMemory)": 3
+  },
   "src/layers/win32/msvcrt/eh.js": {
    "guest -> host, string": 3
   },
@@ -1456,11 +1459,9 @@
    "guest -> host, string": 2
   },
   "src/layers/win32/msvcrt/functions.js": {
-   "guest -> host, string": 4,
-   "host -> guest (writeMemory)": 2
+   "guest -> host, string": 4
   },
   "src/layers/win32/msvcrt/guest-code.js": {
-   "block copied (.slice)": 1,
    "block into block (.set)": 3,
    "guest -> host (readMemory)": 2,
    "guest read use": 2,
@@ -1527,7 +1528,7 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/msvcrt/scan.js": {
-   "guest -> host, string": 9,
+   "guest -> host, string": 6,
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/msvcrt/startup.js": {
@@ -1541,6 +1542,10 @@
   "src/layers/win32/msvcrt/strings.js": {
    "block copied (new TypedArray)": 1,
    "guest -> host, string": 4,
+   "host -> guest (writeMemory)": 1
+  },
+  "src/layers/win32/msvcrt/text-forms.js": {
+   "guest -> host, string": 1,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/msvcrt/threads.js": {
@@ -1940,9 +1945,9 @@
    "host -> guest (writeMemory)": 8
   },
   "src/layers/win32/shlwapi/ordinals.js": {
-   "block into block (.set)": 9,
+   "block into block (.set)": 3,
    "guest -> host, string": 10,
-   "host -> guest (writeMemory)": 18
+   "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/shlwapi/path.js": {
    "host -> guest (writeMemory)": 15

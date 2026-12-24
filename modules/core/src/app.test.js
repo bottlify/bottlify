@@ -721,6 +721,13 @@ test('a bare name is looked for beside the executable, then where the system kee
     // wins, the system's is the engine's.
     assert.deepEqual(libraryCandidates('d3dx9_24.dll', IMAGE, undefined, { ours: true }),
         ['C:\\App\\d3dx9_24.dll']);
+    assert.deepEqual(libraryCandidates('d3dx9_24.dll', IMAGE, 'C:\\Windows\\System32', { ours: true,
+        path: ['c:/windows/system32/', 'C:\\WINDOWS', 'C:\\windows\\syswow64', 'D:\\Tools'] }),
+    ['C:\\App\\d3dx9_24.dll', 'D:\\Tools\\d3dx9_24.dll'], 'whichever road names its folder');
+    assert.deepEqual(libraryCandidates('d3dx9_24.dll', IMAGE, undefined, { ours: true,
+        only: ['C:\\App', 'C:\\WINDOWS\\system32\\'] }), ['C:\\App\\d3dx9_24.dll'], 'a flag too');
+    assert.deepEqual(libraryCandidates('d3dx9_24.dll', 'C:\\WINDOWS\\system32\\tool.exe', undefined,
+        { ours: true }), ['C:\\WINDOWS\\system32\\d3dx9_24.dll'], 'but beside the program');
 });
 
 test('a LOAD_LIBRARY_SEARCH_* search looks in its places alone, in the documented order', ()=>{
@@ -1540,6 +1547,8 @@ function missingImportsHarness(what = {}){
         written.push(args);
     };
     const journal = { write };
+    /** @type {string[]} */
+    const lost = [];
     /** @type {Map<string, (args: number[], frame: any) => number>} */
     const handlers = new Map();
     let base = 0x1000;
@@ -1551,12 +1560,14 @@ function missingImportsHarness(what = {}){
         },
         events,
         journal,
+        loss: (/** @type {string} */ api, /** @type {string} */ detail)=>
+            lost.push(`${api}: ${detail}`),
         classify: ()=>({ own: what.own ?? false, returns: what.returns ?? true, argBytes: 0 }),
         fault: ()=>{
             throw new Error('the fault branch was taken');
         },
     });
-    return { events, announced, written, handlers, missing };
+    return { events, announced, written, lost, handlers, missing };
 }
 
 test('a missing import called a thousand times is announced once and counted a thousand', ()=>{
@@ -1565,7 +1576,7 @@ test('a missing import called a thousand times is announced once and counted a t
     // each a structured clone and a wake-up through the port to the page, until
     // the page's queue filled and the program froze. The page needs to be told
     // once that the import is missing; every call after that is a number.
-    const { announced, written, handlers, missing } = missingImportsHarness();
+    const { announced, written, lost, handlers, missing } = missingImportsHarness();
     missing.bind('KERNEL32.dll', 'iswspace', null);
     const handler = handlers.get('KERNEL32.dll!iswspace');
     assert.ok(handler, 'the import was bound to a stub');
@@ -1579,6 +1590,8 @@ test('a missing import called a thousand times is announced once and counted a t
     assert.deepEqual(announced, [
         { import: 'KERNEL32.dll!iswspace', origin: 'system', count: 1 },
     ], 'one event, naming the import once');
+    assert.deepEqual(lost, ['KERNEL32.dll!iswspace: not implemented; the call answered 0'],
+        'a hole of this build is a loss, said once');
     assert.equal(missing.calls.get('KERNEL32.dll!iswspace'), 1000,
         'and the count diagnostics reports');
     assert.equal(written.length, 1000,
@@ -1634,6 +1647,13 @@ test('a missing C++ import returns as its name says, and not at all when the nam
         assert.equal(missingImportCall('Thing', system).returns, false);
     });
 
+test('a missing import that cannot return is a loss too, said before the run ends', ()=>{
+    const { lost, handlers, missing } = missingImportsHarness({ returns: false });
+    missing.bind('KERNEL32.dll', 'NoSuchThing', null);
+    assert.throws(()=>handlers.get('KERNEL32.dll!NoSuchThing')?.([], {}), /the fault branch/);
+    assert.deepEqual(lost, ['KERNEL32.dll!NoSuchThing: not implemented; the run ends']);
+});
+
 test('a missing import is bound once, however often it is asked for', ()=>{
     const { handlers, missing } = missingImportsHarness();
     const first = missing.bind('KERNEL32.dll', 'iswspace', null);
@@ -1644,7 +1664,7 @@ test('a missing import is bound once, however often it is asked for', ()=>{
 });
 
 test("a name a library the program brought does not export is the program's own", ()=>{
-    const { announced, handlers, missing } = missingImportsHarness({ own: true });
+    const { announced, lost, handlers, missing } = missingImportsHarness({ own: true });
     missing.bind('Game.dll', 'MissingExport', null);
     const handler = handlers.get('Game.dll!MissingExport');
     assert.ok(handler, 'the import was bound to a stub');
@@ -1653,6 +1673,7 @@ test("a name a library the program brought does not export is the program's own"
     assert.deepEqual(announced, [
         { import: 'Game.dll!MissingExport', origin: 'program', count: 1 },
     ]);
+    assert.deepEqual(lost, [], 'two of its own files that do not agree are no loss of ours');
 });
 
 test('a call area is memoised by name, computed once for every call site', ()=>{

@@ -30,7 +30,9 @@
  */
 
 import { guestException } from '../common/raise.js';
-import { doubleArg, readSingle, returningDouble, returningSingle } from './float.js';
+import {
+    doubleArg, leaveResult, nanOf, readSingle, returningDouble, returningSingle,
+} from './float.js';
 import { EDOM, ERANGE } from './globals.js';
 import { guestEntry, guestExport } from './guest-code.js';
 import * as inGuest from './inguest.js';
@@ -164,19 +166,6 @@ const NAN_IS_DOMAIN = new Set(['atan', 'tanh', 'exp']);
  */
 const SINGLE_FORMS = ['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh',
     'exp', 'log', 'log10', 'sqrt', 'floor', 'ceil', 'pow', 'atan2', 'fmod'];
-const NAN_BITS = new DataView(new ArrayBuffer(8));
-
-/**
- * A NaN as the x87 answers it for an operand NaN: the operand itself, its
- * payload kept and its quiet bit set -- a signalling NaN goes out quiet.
- *
- * @param {number} nan
- */
-function quieted(nan){
-    NAN_BITS.setFloat64(0, nan, true);
-    NAN_BITS.setUint8(6, NAN_BITS.getUint8(6) | 0x08);
-    return NAN_BITS.getFloat64(0, true);
-}
 
 /** @type {Record<string, (left: number, right: number) => number>} */
 const BINARY = {
@@ -269,6 +258,8 @@ export function besselJ(order, x){
  */
 export function createMathFunctions(host){
     const fpu = host.fpu;
+    /** The NaN on the FPU's stack, by its words. @param {number} index */
+    const stackNaN = index=>nanOf(fpu.getWords?.(index) ?? [0, 0]);
 
     /**
      * Raises in MXCSR what a 64-bit runtime's own arithmetic would have; the x87 a
@@ -320,7 +311,7 @@ export function createMathFunctions(host){
             {
                 host.errno?.(EDOM);
             }
-            return quieted(value);
+            return value;
         }
         return answer([value], compute(value));
     };
@@ -337,8 +328,9 @@ export function createMathFunctions(host){
             argBytes: 0,
             handler: ()=>{
                 const value = fpu.get(0);
+                const nan = stackNaN(0);
                 fpu.pop();
-                fpu.setResult(respond(value));
+                leaveResult(fpu, respond(value), nan);
                 return 0;
             },
         };
@@ -361,9 +353,10 @@ export function createMathFunctions(host){
             handler: ()=>{
                 const right = fpu.get(0);
                 const left = fpu.get(1);
+                const nan = stackNaN(1) ?? stackNaN(0);
                 fpu.pop();
                 fpu.pop();
-                fpu.setResult(answer([left, right], compute(left, right)));
+                leaveResult(fpu, answer([left, right], compute(left, right)), nan);
                 return 0;
             },
         };

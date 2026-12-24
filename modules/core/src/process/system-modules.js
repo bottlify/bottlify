@@ -80,7 +80,7 @@ export function createSystemModules(host){
         const jumps = [];
         const code = fn.code({
             /** @param {any} trap */
-            register: trap=>bridge.register(qualified, trap),
+            register: (trap, label = qualified)=>bridge.register(label, trap),
             /** @param {number} at @param {number} target */
             jump: (at, target)=>void jumps.push({ at, target }),
         });

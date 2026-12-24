@@ -421,6 +421,12 @@ const OWN_CODE = {
         classes: ['{304CE942-6E39-40D8-943A-B913C40C9CD4}',
             '{EC9846B3-2762-4A6B-A214-6ACB603462D2}', '{0CA545C6-37AD-4A6C-BF92-9F7610067EF5}'],
     },
+    // shell32's Shell.Application, apart from what every program of the shell's loads.
+    'shell32 automation': {
+        code: ()=>import('./shell32/automation.js'),
+        needs: ['OLEAUT32.dll', 'SHELL32.dll'],
+        classes: ['{13709620-C279-11CE-A49E-444553540000}'],
+    },
     'gameux.dll': {
         code: ()=>import('./gameux/functions.js'),
         since: 6,
