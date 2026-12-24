@@ -6535,19 +6535,12 @@ export function createRenderer(options){
     const scratchIndices = ring('scratch-indices',
         BufferUsage.INDEX | BufferUsage.COPY_DST, 1 << 18);
 
-    /**
-     * The one hardware sampler. What the stage asked for is in the block; the
-     * descriptor of the request is kept on the sampler for a probe.
-     *
-     * @param {Map<number, number>} states
-     */
-    const samplerFor = states=>{
-        const descriptor = { ...HARDWARE_SAMPLER };
+    /** One sampler for each description. @param {Record<string, any>} descriptor */
+    const samplerLike = descriptor=>{
         const key = Object.values(descriptor).join('|');
         const existing = samplers.get(key);
         if (existing)
         {
-            existing.probeDescriptor = samplerDescriptorOf(states, mipsApplied);
             return existing;
         }
         if (!createSampler)
@@ -6556,10 +6549,21 @@ export function createRenderer(options){
                 'graphics/d3d8: a textured draw needs a sampler factory and none was supplied');
         }
         const made = createSampler({ label: `sampler:${key}`, ...descriptor });
-        // Kept on the object for a probe that wants one just like it.
-        made.probeDescriptor = samplerDescriptorOf(states, mipsApplied);
         samplers.set(key, made);
         return made;
+    };
+
+    /**
+     * The one hardware sampler. What the stage asked for is in the block; the
+     * descriptor of the request is kept on the sampler for a probe.
+     *
+     * @param {Map<number, number>} states
+     */
+    const samplerFor = states=>{
+        const sampler = samplerLike(HARDWARE_SAMPLER);
+        // Kept on the object for a probe that wants one just like it.
+        sampler.probeDescriptor = samplerDescriptorOf(states, mipsApplied);
+        return sampler;
     };
 
     /**
@@ -7283,20 +7287,37 @@ export function createRenderer(options){
     const translations = new WeakMap();
     /** @type {Map<string, any>} the fixed vertex stages of hybrids, by declaration and shapes */
     const hybridStages = new Map();
-    /** @type {Map<string, any>} real samplers for the program path, by descriptor */
-    const programSamplers = new Map();
     /** What has been reported once already about a program. */
     const programReports = new Set();
 
-    /** The shaders drawn with so far by the id a dump names them ('ps585'), for `app.debug.shader`. */
+    /**
+     * The shaders drawn with by the id a dump names them ('ps585'), for `app.debug.shader`: held
+     * weakly, since one the program released would be kept with all that was made of it.
+     * @type {Map<string, WeakRef<any>>}
+     */
     const liveShaders = new Map();
+    const shadersGone = new FinalizationRegistry((/** @type {string} */ id)=>{
+        // The number may be another shader's by now.
+        if (liveShaders.get(id)?.deref() === undefined)
+        {
+            liveShaders.delete(id);
+        }
+    });
+    /** @param {string} id @param {any} shader */
+    const nameShader = (id, shader)=>{
+        if (liveShaders.get(id)?.deref() !== shader)
+        {
+            liveShaders.set(id, new WeakRef(shader));
+            shadersGone.register(shader, id);
+        }
+    };
     /**
      * A drawn shader's bytecode and every translation made of it, or null.
      *
      * @param {string} id
      */
     const shaderText = id=>{
-        const shader = liveShaders.get(id);
+        const shader = liveShaders.get(id)?.deref();
         if (!shader)
         {
             return null;
@@ -7350,21 +7371,7 @@ export function createRenderer(options){
      * @param {number} [lod]  The bound texture's own level of detail.
      */
     const programSamplerFor = (states, lod = 0)=>{
-        const descriptor = samplerDescriptorOf(states, mipsApplied, lod);
-        const key = Object.values(descriptor).join('|');
-        const existing = programSamplers.get(key);
-        if (existing)
-        {
-            return existing;
-        }
-        if (!createSampler)
-        {
-            throw new Error(
-                'graphics/d3d8: a textured draw needs a sampler factory and none was supplied');
-        }
-        const made = createSampler({ label: `sampler:${key}`, ...descriptor });
-        programSamplers.set(key, made);
-        return made;
+        return samplerLike(samplerDescriptorOf(states, mipsApplied, lod));
     };
 
     /**
@@ -7388,21 +7395,7 @@ export function createRenderer(options){
      * @param {Map<number, number>} states
      */
     const comparisonSamplerFor = states=>{
-        const descriptor = { ...samplerDescriptorOf(states, mipsApplied), compare: 'less-equal' };
-        const key = Object.values(descriptor).join('|');
-        const existing = programSamplers.get(key);
-        if (existing)
-        {
-            return existing;
-        }
-        if (!createSampler)
-        {
-            throw new Error(
-                'graphics/d3d8: a textured draw needs a sampler factory and none was supplied');
-        }
-        const made = createSampler({ label: `sampler:${key}`, ...descriptor });
-        programSamplers.set(key, made);
-        return made;
+        return samplerLike({ ...samplerDescriptorOf(states, mipsApplied), compare: 'less-equal' });
     };
 
     /**
@@ -8024,10 +8017,10 @@ export function createRenderer(options){
             }));
         if (liveDump)
         {
-            liveShaders.set(`ps${program.pixelId}`, pixelShader);
+            nameShader(`ps${program.pixelId}`, pixelShader);
             if (program.vertex)
             {
-                liveShaders.set(`vs${program.vertexId}`, program.vertexShader);
+                nameShader(`vs${program.vertexId}`, program.vertexShader);
             }
         }
         if (pixel.error)
@@ -8984,8 +8977,8 @@ export function createRenderer(options){
             intoTexture.push(offscreen);
             // The constants as the draw's own blocks hold them: what reached
             // the GPU, not the device's file at some other moment.
-            const vertexShader = liveShaders.get(`vs${command.state?.vertexShader}`);
-            const pixelShader = liveShaders.get(`ps${command.state?.pixelShader}`);
+            const vertexShader = liveShaders.get(`vs${command.state?.vertexShader}`)?.deref();
+            const pixelShader = liveShaders.get(`ps${command.state?.pixelShader}`)?.deref();
             const blocks = command.program
                 ? ` vc=${describeConstants(vertexShader?.read?.() ?? null,
                     command.program.vertexBlocks[0]?.floats ?? new Float32Array(0))}`
