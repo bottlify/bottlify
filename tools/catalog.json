@@ -188,11 +188,11 @@
    "category": "run",
    "browser": false,
    "question": "Do Wine's conformance tests pass in the engine?",
-   "command": "npm run wine-tests -- <dll>[:<test>]... [--browser] [--baseline FILE]",
+   "command": "npm run wine-tests -- <dll>[:<test>]... [--x64] [--browser] [--baseline FILE]",
    "tests": [
     "tools/run/wine-tests.test.js"
    ],
-   "sample": "winetest build 4e819f054dd2d9ee855ee3f1e30d8c1bb8f80fcf, 2 at a time, 120 s each\n  kernel32:sync                pass            executed 355430 failures     0   11.7 s",
+   "sample": "winetest build 8233e7e4bd1561efabb57705300cf413f03c2f64, i386, 2 at a time, 120 s each\n  kernel32:sync                fail            executed 357048 failures     1   10.9 s",
    "source": "node tools/run/wine-tests.mjs kernel32:sync",
    "read": "One row a test: how it ended, the checks it executed and those that failed, and its time; report.md beside it groups the failing lines and, with --baseline, says what got worse.",
    "kind": "instrument"
@@ -361,6 +361,19 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/read/long-frames.mjs",
+   "category": "read",
+   "question": "What was the engine's thread in through every frame past 15 ms and every slice past 5 ms, by name, summed over a run?",
+   "command": "node tools/read/long-frames.mjs <reports/game-STAMP> [--from S] [--to S] [--frame 15] [--top 14] [--worst 12] [--json] (a run of game.mjs with --worker --cpu-profile N --journal kernel.slice=debug)",
+   "tests": [
+    "tools/read/long-frames.test.js"
+   ],
+   "sample": "$ long-frames.mjs tools/run/reports/game-<stamp> --from 78 --to 140\n78.0 to 140.0 s since the first frame, the engine's thread\nframes of 15 ms and more: 1868 of 2484, 55393 ms in all\n      ms  a long one  an ordinary  first in\n   29171       15.62         4.50      1509  guest: translated\n    8189        4.38         1.12        56  host call: drain exports.js\n    4243        2.27         1.77       189  event loop: idle\n    2072        1.11         0.39         9  engine: the loop itself\n    1141        0.61         0.60         9  host call: swapBuffers layer-config.js\n    1087        0.58         0.09        41  translator: forming\n...\nthe longest frames: seconds since the first frame, ms, what it was in\n    115.09    162.2  guest: translated 74.4; event loop: idle 19.8; engine: the loop itself 17.4; guest: interpreted 12.5\n    101.72     91.7  translator: emitting 41.3; translator: forming 29.0; guest: translated 5.4; event loop: idle 5.1\n...\nslices of 5 ms and more: 211, 1400 ms in all\n      ms  a long one  first in\n     698        3.31       139  guest: translated\n     229        1.09        38  host call: drain exports.js\n     101        0.48        14  event loop: idle\n      61        0.29         7  host call: swapBuffers layer-config.js\n...",
+   "source": "Doom 3's demo in game/demo_mars_city1, one run, game.mjs --worker --graphics-worker --coi --fake-gpu --memory 512 --executors 1 --run-seconds 150 --cpu-profile 145 --journal kernel.slice=debug on 97b349e1c with the instrument's own change, headless Chromium 1243, a 4-core cloud VM, 2026-12-23",
+   "read": "Each sample of the thread counts under one name: a collection, a wait by who waits, a stage of the translator, a page of memory brought back, guest code translated or interpreted, a host call by its handler, or what the engine's loop called. 'a long one' and 'an ordinary' are the ms of it in a frame past the bound and in one under it; 'first in' is how many long frames had it as the largest part beyond an ordinary frame's: that is what made them long. A slice is told by the scheduler as it ends, so none is guessed from the samples. 'a function's first run' is the time from a region's first sample until another function's: the browser compiles a wasm function at its first call and says so nowhere. The profile costs: the same run without it began to play six seconds sooner. Read a load apart from play by --from and --to. Here 75 % of the frames are long by the program's own code, which is speed and not a hitch; the frame at 101.72 is the translator's, forming and emitting on this thread.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/read/profile-callers.mjs",
    "category": "read",
    "question": "Which callers did a function's self time in a CPU profile come from - which wait a thread's sleepFor was?",
@@ -445,7 +458,7 @@
    "tests": [],
    "sample": "machine instructions a guest instruction in 100-200,200-300,300-400,400-500,500-650,650-1100 million of the guest's (in V8's code, then the whole process but V8's optimising compiles), exits to the host a million of them, arms: <02baf440>, <665ffb01>\n  sqlite64         arm 1  25.7979 27.8828 10.9 exits  17.8480 18.6724 4.1 exits  14.4487 14.7498 1.8 exits  13.9100 14.1102 0.8 exits  14.0583 14.4616 1.9 exits  17.1032 17.5770 3.6 exits  [308 regions, 16 formed again, 1 callees]\n  sqlite64         arm 2  25.0049 26.7551 (0.9596) 11.0 exits  17.6071 18.3895 (0.9849) 4.3 exits  14.0926 14.4316 (0.9784) 2.0 exits  13.4342 13.5956 (0.9635) 1.0 exits  13.4639 13.8786 (0.9597) 2.0 exits  17.2614 17.7553 (1.0101) 3.7 exits  [314 regions, 16 formed again, 1 callees]",
    "source": "pe-count.mjs --windows 100-200,200-300,300-400,400-500,500-650,650-1100 --exe sqlite64.exe --args \"--verify --size 50 t.db\" under qemu 8.2.2 with tools/lib/qemu-count.c, node 24.24.0, cork 02baf440 and a change of its loops, 2026-12-22",
-   "read": "Of each window an arm's first figure is machine instructions in V8's code (the translated code, cork's runtime, the app) over the guest instructions of the window, the second the whole process but V8's optimising compiles, the round bracket that against the first arm; a processor running the program takes 1. The square bracket says where the translator was at the last mark: its regions, how many it formed again with callees, the most callees one call has formed in - a window with regions still being formed again is not settled. All marks are in one run and the run is on a closed clock (tools/lib/closed-clock.mjs), so one tree gives the same figures every time; the counts taken before this tool as the difference of two runs on the machine's clock differed by a tenth on one tree. Before the exits: how often translated code left for the host in a million guest instructions, a spent budget apart - a handful is a settled program, thousands an access or a jump that leaves each time it runs. One window of a whole program can part by some 5 % between two trees that differ by little, up in one and down in the next: a change is judged by the whole span, each window weighed by its length (here 0.987).",
+   "read": "Of each window an arm's first figure is machine instructions in the guest's own translated code over the guest instructions of the window (in this sample, taken before 2026-12-23, our JavaScript and V8's builtins are in it too), the second the whole process but V8's optimising compiles, the round bracket that against the first arm; a processor running the program takes 1. The square bracket says where the translator was at the last mark: its regions, how many it formed again with callees, the most callees one call has formed in - a window with regions still being formed again is not settled. All marks are in one run and the run is on a closed clock (tools/lib/closed-clock.mjs), so one tree gives the same figures every time; the counts taken before this tool as the difference of two runs on the machine's clock differed by a tenth on one tree. Before the exits: how often translated code left for the host in a million guest instructions, a spent budget apart - a handful is a settled program, thousands an access or a jump that leaves each time it runs. One window of a whole program can part by some 5 % between two trees that differ by little, up in one and down in the next: a change is judged by the whole span, each window weighed by its length (here 0.987).",
    "kind": "instrument"
   },
   {
@@ -461,20 +474,32 @@
    "parts": [
     "tools/translator/programs/frame.lua"
    ],
-   "sample": "program                   all   n/b         start   n/b          rest   n/b  code     compiles   n/b       exits    regions      wasm KB\nframes9           13.76 13.76 1.000   14.48 14.48 1.000   11.60 11.60 1.000 1.000    1.33 1.33 1.000     1.1 1.1        9 9        33 33  level\nvm-x87              7.23 7.23 1.000   10.72 10.72 1.000     5.89 5.89 1.000 1.000    1.24 1.24 1.000     0.9 0.9      10 10      155 155  level\nmath-sse            3.90 3.90 1.000     7.15 7.15 1.000     2.49 2.49 1.000 1.000    1.08 1.08 1.000     0.4 0.4      13 13        86 86  level\nlua-frame32       39.90 39.90 1.000   94.39 94.39 1.000   19.37 19.37 1.000 1.000  29.75 29.75 1.000   12.0 12.0    336 336    5752 5752  level\n32-bit, geomean               1.000\n4 level",
-   "source": "translator-bench.mjs --stretch frames9.stretch of one tree against itself (cork 241), node 24.24.0 under qemu 8.2.2, 4 cores, 2026-12-23; a recorded stretch and three of its 28 rows",
-   "read": "A row is a program from its start to its end, about a thousand million of its own instructions, or a stretch of a run recorded by game.mjs --stretch (frames9 here): a game's own code alone, from an empty translator. A figure is machine instructions over the guest's; a processor running the program itself takes 1. `all`, `start` and `rest` are the process but V8's optimising compiles over all of it, its first 300 million instructions - the way to good code - and what follows, each base and new, then new over base; `code` is new over base in V8's code alone (the translated code, cork's runtime, the app); `compiles` those compiles. The verdict is by `all`: under 0.0005 a row is level. This sample is one tree in both columns, run apart, which parts by 0.000026 at most, whatever else the machine did. A change that makes more code shows in `start` and in the KB of wasm before it pays in `rest`: read the two apart. With --time two more columns: new over base by turns, and base over itself, which says how far the first is to be believed; a count and a time on two sides of 1 read `count and time part`. A program that ended otherwise, or ran other instructions, in the two trees stops the run with an error, and so does a stretch whose crossing is met elsewhere than it was recorded."
+   "sample": "program                  code   n/b         start   n/b         whole   n/b       exits    regions      wasm KB  code, start\nvm-x87              5.79 5.79 1.000   13.98 13.98 1.000     8.30 8.30 1.000     0.8 0.8      10 10        97 97  level, level\n    optimised 5.77 5.77, baseline 0.01 0.01, helpers 0.01 0.01, js 0.35 0.35, builtins 0.45 0.45, compile 1.05 1.05, gc 0.01 0.01, other 0.64 0.64\nmath-sse            2.25 2.25 1.000   10.59 10.59 1.000     5.00 5.00 1.000     0.4 0.4      13 13        85 85  level, level\n    optimised 2.23 2.23, baseline 0.02 0.02, helpers 0.04 0.04, js 0.41 0.41, builtins 0.48 0.48, compile 1.08 1.08, gc 0.01 0.01, other 0.74 0.74\n32-bit, geomean               1.000               1.000\ncode: 2 level\nstart: 2 level",
+   "source": "translator-bench.mjs --rows '^vm-x87|^math-sse' of one tree against itself (cork 244), node 24.24.0 under qemu 8.2.2, 4 cores, 2026-12-23",
+   "read": "A row is a program from its start to its end, about a thousand million of its own instructions, or a stretch of a run recorded by game.mjs --stretch: a game's own code alone, from an empty translator. A figure is machine instructions over the guest's; a processor running the program itself takes 1. `code` is the guest's own translated code, in both of V8's tiers, and nothing else: judge what a change does to the emitted code by it. `start` is all the process does in the first 300 million instructions, V8's compiles too, most of it our JavaScript and V8 at work on both; `whole` the same over all of the program. Each is base and new, then new over base. Two verdicts, by `code` and by `start`; under 0.0005 a row is level. The line under a row tells the whole by kind of code: `optimised` and `baseline` make up `code`; `helpers` is cork's other wasm (its interpreter, a module's own functions); `js` our JavaScript as V8 compiled it; `builtins`, `compile`, `gc` V8's own; `other` the rest of node, its parser first, and its libraries. A program that keeps coming to new code (entities, spread) does the start's work all along, so its `whole` says nothing of the code: until 2026-12-23 one column held the guest's code and our JavaScript together, and a verdict on the first was read off it. Wasm code V8 names nowhere stops the run with an error. With --time two more columns: new over base by turns, and base over itself, which says how far the first is to be believed. A program that ended otherwise, or ran other instructions, in the two trees stops the run with an error, and so does a stretch whose crossing is met elsewhere than it was recorded."
   },
   {
    "path": "tools/translator/stretch-play.mjs",
    "category": "translator",
    "browser": false,
    "question": "Is a recorded stretch of a game's run whole, and what does the game's own code take a frame with no engine and no graphics around it?",
-   "command": "node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] (FILE from game.mjs --stretch)",
+   "command": "node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] (FILE from game.mjs --stretch or stretch-trim.mjs)",
    "tests": [],
    "sample": "frames9.stretch: 400 M instructions, 40 frames, 120 of the guest's 64 KB frames backed at its start\nmet as recorded: 56759 crossings\nthe program's code alone: 426 ms, 939 M instructions a second\na frame: 10.00 M instructions, the most 10.00; 9.35 ms, the longest 28.20\nnot in it: the engine's work at the crossings and between turns, 5456 of the recorded run's 5815 ms, and the graphics",
    "source": "stretch-play.mjs frames9.stretch, a Direct3D 9 program of our own (tools/fixtures/d3d9-frames-program.mjs) recorded in headless Chrome over the fake GPU with --stretch-millions 400 --stretch-proof 300, node 24.24.0, 4 cores, 2026-12-23",
    "read": "The first line is what the record holds. `met as recorded` is the check: every crossing came in its order, at its address and, recorded with --stretch-proof, with the guest's memory as it was; anything else ends in `not measured` and where. Then the program's code alone, from an empty translator, by this machine's clock: noise is in it, so two trees are compared by pe-count.mjs --stretch. A frame is from one present to the next; the times are taken at the first crossing after each. The last line is what is missing: the engine's JavaScript, by the share it had in the recorded run (which ran on the virtual clock with its translator on the same thread, so not the share of a run as played), and the graphics.",
+   "kind": "instrument"
+  },
+  {
+   "path": "tools/translator/stretch-trim.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "How is a recorded stretch of a game's run made small enough to keep?",
+   "command": "node tools/translator/stretch-trim.mjs FILE OUT.zst (FILE from game.mjs --stretch, with --stretch-proof)",
+   "tests": [],
+   "sample": "7250 pages of the image met (29.7 MB), 5459 crossings met as recorded; cod4.zst: 9.9 MB",
+   "source": "stretch-trim.mjs of 2004 M instructions of the Call of Duty 4 demo's bog_a, 78 frames, recorded in headless Chrome over the fake GPU, node 24.24.0, 4 cores, 2026-12-23",
+   "read": "The record was 417 MB: all the guest held at the stretch's start. What is kept are the pages its program reads or writes in it; the journal is whole. The crossings are those of the last of four plays, the kept file's own, held to its record: a page missed would end it in `not measured`. The sums of the memory are of the kept pages from here on, so a trimmed record is checked against itself, not against the run. The translator also reads code the program never runs, and a page of it is zeros here: compare trimmed with trimmed. The tools that play a stretch read the .zst as it is. It holds a game's own code and data: never into the repository, only its hash.",
    "kind": "instrument"
   },
   {
@@ -484,6 +509,9 @@
    "question": "Where do translator-bench's QEMU and programs come from?",
    "command": "node tools/translator/translator-bench-setup.mjs DIR [--qemu | --programs]",
    "tests": [],
+   "parts": [
+    "tools/translator/programs/pieces.c"
+   ],
    "kind": "generator"
   },
   {
@@ -1183,6 +1211,28 @@
    ]
   },
   {
+   "path": "tools/checks/after-merge.mjs",
+   "category": "checks",
+   "kind": "generator",
+   "browser": false,
+   "question": "After a merge, conflicts included: the generated files made anew, the baselines merged and only lowered, and what changed",
+   "command": "node tools/checks/after-merge.mjs",
+   "tests": [
+    "tools/checks/after-merge.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/run-checks.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Every rule of the code at once, each check run whatever the others say, and the list of them",
+   "command": "npm run check:boundaries -- [--only RE] [--jobs N]",
+   "tests": [
+    "tools/checks/run-checks.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-is-main.mjs",
    "category": "checks",
    "kind": "check",
@@ -1264,6 +1314,17 @@
    ],
    "parts": [
     "tools/checks/control-structs-baseline.json"
+   ]
+  },
+  {
+   "path": "tools/checks/check-source-characters.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does a module's source file hold a character above U+00FF, which makes V8 keep the whole file at two bytes a character in each thread?",
+   "command": "node tools/checks/check-source-characters.mjs",
+   "tests": [
+    "tools/checks/check-source-characters.test.js"
    ]
   },
   {
@@ -1704,6 +1765,15 @@
    "tests": []
   },
   {
+   "path": "tools/lib/audio-thread.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The page's audio thread in node: a worker running the real worklet over a run's sound output, on its own clock",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/lib/endless-programs.mjs",
    "category": "lib",
    "kind": "library",
@@ -1789,9 +1859,11 @@
    "category": "lib",
    "kind": "library",
    "browser": false,
-   "question": "node under qemu-x86_64 with the counting plugin: marks, totals by kind of code, the plugin built",
+   "question": "node under qemu-x86_64 with the counting plugin: marks, totals by kind of code (the guest's translated code by tier, our JavaScript, V8's own), the plugin built",
    "command": "",
-   "tests": [],
+   "tests": [
+    "tools/lib/qemu-count.test.js"
+   ],
    "parts": [
     "tools/lib/qemu-count.c"
    ]
@@ -1895,7 +1967,9 @@
    "browser": false,
    "question": "Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs",
    "command": "",
-   "tests": []
+   "tests": [
+    "tools/lib/profile.test.js"
+   ]
   },
   {
    "path": "tools/lib/copy-probe.mjs",
@@ -2134,6 +2208,15 @@
    "browser": false,
    "question": "A program that measures a text over and over: bytes through al and cl, a table look-up and a pointer in a short loop of several blocks, as a game's own code has them",
    "command": "node tools/fixtures/scan-program.mjs OUT.exe [ROUNDS] [LENGTH]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/spin-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program one of whose threads waits in its own loop with no call and stores at every turn, for a recorded run that cannot end a turn at a call",
+   "command": "node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies]",
    "tests": []
   },
   {

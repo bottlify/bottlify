@@ -1859,6 +1859,18 @@ a region's prologue uses the delta only where the stack's window of accesses lie
 a larger stack, a fiber's or a program's own runs a variant of the region without it. Revisit if a
 title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.*
 
+**B14. The first thread begins a frame, 64 KiB, below its stack's top.** Windows leaves it a few
+hundred bytes. The stack's last frame is followed by none of its own, so its frame table entry has
+SEAM, and each access to it by a pointer takes the slow branch: a decompressor whose window lay there
+ran 15.0 machine instructions a guest instruction of its translated code, 8.1 a frame lower. The
+thread block names the same base, the stack is reserved a frame larger, so all a program's header
+asks for lies below its start, and an access past the top faults as before (`stack-edge.itest.js`).
+The frame is the stack's to a program: committed to VirtualQuery with the rest, and zeros to one that
+reads from its stack pointer up to the base, as a collector does. What it can see is the distance,
+64 KiB more, and a reserve as much larger. The price is 64 KiB of RAM a process. The threads it makes
+later begin at their top still, with the same bit up there.
+*2026-12-23.*
+
 ## C. Process model and porting
 
 **Process replacement, not two processes in one address space or two machines.** `CreateProcess`
@@ -3091,6 +3103,19 @@ of every Windows but XP, where the turn goes to a thread of equal priority alone
 on one executor, a program that spins on Sleep(0) for a worker below it ran its whole turns out
 while the worker stood ready: Call of Duty 4's main thread 5.8 million times in 170 s. Which thread
 runs next is nothing a program can count on, so the later rule breaks none of XP's. *2026-12-22.*
+
+**A315. A `rep` counts as one instruction and runs whole, at both widths and on every tier; a
+known routine counts as one where it runs as one.** A processor's counter of retired instructions
+says the same of a `rep`; long mode and both interpreters did it already, and 32-bit translated
+code counted N + 1 and could end a slice inside. The budget and the virtual clock follow: every
+`rep` of a turn costs it 1, whatever its size, so a first turn may run long until the kernel has
+measured the rate, and a figure of instructions a second taken before is not comparable where a
+program copies much. A fault in the middle leaves ecx, esi and edi as far as the elements went,
+the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
+`scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
+(node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
+translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads
+(`crt.js`), about what its own loop takes; interpreted it is its own. *2026-12-23.*
 
 **A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
 for four seconds of guest time and passed over outranks everything for its next turn, then stays

@@ -23,6 +23,7 @@ import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Parser } from 'acorn';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
+import { wideCharacter } from './check-source-characters.mjs';
 
 /** The threads of a run on the test page, each by the modules it starts from. */
 export const THREADS = {
@@ -128,7 +129,7 @@ export function moduleAt(path){
     };
     walk(tree);
     const module = { path, bytes: Buffer.byteLength(text), chars: text.length,
-        wide: /[\u0100-\uffff]/.test(text), imports, lazy };
+        wide: wideCharacter(text) !== null, imports, lazy };
     parsed.set(path, module);
     return module;
 }

@@ -88,6 +88,11 @@ export function problems(catalog, files, exists, readme){
             found.push(`${file}: no catalog entry covers it`);
         }
     }
+    const paths = catalog.tools.map(entry=>entry.path);
+    for (const path of new Set(paths.filter((one, at)=>paths.indexOf(one) !== at)))
+    {
+        found.push(`${path}: two entries of the catalog are its`);
+    }
     for (const entry of catalog.tools)
     {
         if (!(entry.category in CATEGORIES))

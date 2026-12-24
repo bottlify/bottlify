@@ -273,6 +273,8 @@ const EMITTED = {
     241: '6498a879e6ae2951',
     // A loop with an entry test in it goes two turns a wasm turn as any other.
     242: '4a692567d6edda63',
+    // A 32-bit rep counts one and looks at no budget.
+    243: 'be780e0c884622fb',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -322,10 +324,12 @@ function digest(){
     // A call into the host from inside a region (`out dx, eax` to the trap port), the integer
     // registers alone and with x87 ones live: what the handler's answer does to the run --
     // EIP moved, the turn ended -- is emitted after the call. mov ebx, 1; mov dx, 0xb077;
-    // mov eax, 7; out dx, eax; inc ebx; hlt, then the same after an fld1.
+    // mov eax, 7; out dx, eax; inc ebx; hlt, then the same after an fld1. And the strings:
+    // rep stosd; rep movsd; repne scasb; repe cmpsb; rep lodsb; hlt.
     const trapped = [0xbb, 1, 0, 0, 0, 0x66, 0xba, 0x77, 0xb0, 0xb8, 7, 0, 0, 0, 0xef, 0x43, 0xf4];
     for (const [name, bytes] of /** @type {const} */ ([['trap', trapped],
-        ['trap x87', [0xd9, 0xe8, ...trapped]]]))
+        ['trap x87', [0xd9, 0xe8, ...trapped]],
+        ['strings', [0xf3, 0xab, 0xf3, 0xa5, 0xf2, 0xae, 0xf3, 0xa6, 0xf3, 0xac, 0xf4]]]))
     {
         const call = formRegion(address=>bytes[address - 0x1000] ?? 0, 0x1000, {});
         const calls = new ModuleBuilder();

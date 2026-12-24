@@ -12,6 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
@@ -68,6 +69,18 @@ test('the first process by its id is the program, not the child the facade speak
             .find((/** @type {any} */ table)=>table.name === 'bridge').metrics.byFunction);
         assert.match(await calls(first.id), /CreateProcessA/, 'the program made the call');
         assert.doesNotMatch(await calls(second.id), /CreateProcessA/, 'the child did not');
+        const { processes, missing } = await app.debug.figures('sharedTime.heldMs,byFunction');
+        assert.deepEqual(processes.map((/** @type {any} */ one)=>[one.id,
+            /CreateProcessA/.test(JSON.stringify(one.figures['bridge.byFunction']))]),
+        [[first.id, true], [second.id, false]], 'figures by name of each process, its own');
+        assert.deepEqual(missing, ['sharedTime.heldMs'], 'a table in text is read whole');
+        // Every name tools/live/DIAGNOSING.md says to ask for is there to be asked.
+        const page = readFileSync(new URL('../../../tools/live/DIAGNOSING.md', import.meta.url),
+            'utf8').split('### The figures by name')[1].split('\n## ')[0];
+        const told = [...page.matchAll(/^\| (`.+?) \|/gm)].flatMap(row=>
+            [...row[1].matchAll(/`(\w+)`/g)].map(name=>name[1]));
+        assert.ok(told.length >= 6, told.join());
+        assert.deepEqual((await app.debug.figures(told)).missing, [], 'each documented name');
         app.stop?.();
         await running;
     });
