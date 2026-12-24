@@ -47,8 +47,9 @@
 
 import { formatGuid, parseGuid } from '../../../system/guid.js';
 import { IUNKNOWN_METHODS } from './objects.js';
+import { IID_ICLASSFACTORY, IID_IUNKNOWN } from '../oleaut32/proxied.js';
 import {
-    IID_ICLASSFACTORY, IID_ITYPEINFO, IID_IUNKNOWN, argumentBytes, argumentSlots,
+    IID_ITYPEINFO, argumentBytes, argumentSlots,
     createInterfaceCatalog, layoutOf, marshalReply, marshalRequest, unmarshalReply,
     unmarshalRequest,
 } from '../oleaut32/marshal.js';

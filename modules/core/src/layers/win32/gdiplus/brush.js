@@ -21,7 +21,6 @@
 import { Status, fn } from './kit.js';
 import { IDENTITY, MatrixOrderAppend, combine, invert, rotation } from './matrix.js';
 import { boundsOf, figures } from './path.js';
-import { signed } from '../../../system/signature.js';
 
 /** BrushType. */
 export const BrushTypeSolidColor = 0;
@@ -265,755 +264,518 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
     };
 
     const functions = {
-        /** Status GdipCreateSolidFill(ARGB color, GpSolidFill **brush) */
-        GdipCreateSolidFill: signed(
-            'Status GdipCreateSolidFill(ARGB color, '
-                + 'GpSolidFill **brush)',
-            fn(8, ([color, out])=>
-                make({ type: BrushTypeSolidColor, color: color >>> 0 }, out))),
-        /** Status GdipGetSolidFillColor(GpSolidFill *brush, ARGB *color) */
-        GdipGetSolidFillColor: signed(
-            'Status GdipGetSolidFillColor(GpSolidFill *brush, '
-                + 'ARGB *color)',
-            fn(8, onBrush([BrushTypeSolidColor], (brush, [out])=>{
+        GdipCreateSolidFill: fn('Status GdipCreateSolidFill(ARGB color, GpSolidFill **brush)',
+            ([color, out])=>
+                make({ type: BrushTypeSolidColor, color: color >>> 0 }, out)),
+        GdipGetSolidFillColor: fn('Status GdipGetSolidFillColor(GpSolidFill *brush, ARGB *color)',
+            onBrush([BrushTypeSolidColor], (brush, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.set32(out, /** @type {number} */ (brush.color));
                 return Ok;
-            }))),
-        /** Status GdipSetSolidFillColor(GpSolidFill *brush, ARGB color) */
-        GdipSetSolidFillColor: signed(
-            'Status GdipSetSolidFillColor(GpSolidFill *brush, '
-                + 'ARGB color)',
-            fn(8, onBrush([BrushTypeSolidColor], (brush, [color])=>{
+            })),
+        GdipSetSolidFillColor: fn('Status GdipSetSolidFillColor(GpSolidFill *brush, ARGB color)',
+            onBrush([BrushTypeSolidColor], (brush, [color])=>{
                 brush.color = color >>> 0;
                 return Ok;
-            }))),
-        /**
-         * Status GdipCreateHatchBrush(GpHatchStyle style, ARGB fore, ARGB back, GpHatch **brush)
-         */
-        GdipCreateHatchBrush: signed(
-            'Status GdipCreateHatchBrush(GpHatchStyle style, '
-                + 'ARGB fore, ARGB back, GpHatch **brush)',
-            fn(16, ([style, fore, back, out])=>{
-                if ((style >>> 0) > HATCH_STYLE_LAST)
-                {
-                    return InvalidParameter;
-                }
-                return make({ type: BrushTypeHatchFill, hatch: style >>> 0, fore: fore >>> 0,
-                    back: back >>> 0 }, out);
             })),
-        /** Status GdipGetHatchStyle(GpHatch *brush, GpHatchStyle *style) */
-        GdipGetHatchStyle: signed(
-            'Status GdipGetHatchStyle(GpHatch *brush, '
-                + 'GpHatchStyle *style)',
-            fn(8, onBrush([BrushTypeHatchFill], (brush, [out])=>{
+        GdipCreateHatchBrush: fn('Status GdipCreateHatchBrush(GpHatchStyle style, ARGB fore, '
+            + 'ARGB back, GpHatch **brush)', ([style, fore, back, out])=>{
+            if ((style >>> 0) > HATCH_STYLE_LAST)
+            {
+                return InvalidParameter;
+            }
+            return make({ type: BrushTypeHatchFill, hatch: style >>> 0, fore: fore >>> 0,
+                back: back >>> 0 }, out);
+        }),
+        GdipGetHatchStyle: fn('Status GdipGetHatchStyle(GpHatch *brush, GpHatchStyle *style)',
+            onBrush([BrushTypeHatchFill], (brush, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.set32(out, /** @type {number} */ (brush.hatch));
                 return Ok;
-            }))),
-        /** Status GdipGetHatchForegroundColor(GpHatch *brush, ARGB *color) */
-        GdipGetHatchForegroundColor: signed(
-            'Status GdipGetHatchForegroundColor(GpHatch *brush, '
-                + 'ARGB *color)',
-            fn(8, onBrush([BrushTypeHatchFill], (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, /** @type {number} */ (brush.fore));
-                return Ok;
-            }))),
-        /** Status GdipGetHatchBackgroundColor(GpHatch *brush, ARGB *color) */
-        GdipGetHatchBackgroundColor: signed(
-            'Status GdipGetHatchBackgroundColor(GpHatch *brush, '
-                + 'ARGB *color)',
-            fn(8, onBrush([BrushTypeHatchFill], (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, /** @type {number} */ (brush.back));
-                return Ok;
-            }))),
-        /** Status GdipGetBrushType(GpBrush *brush, GpBrushType *type) */
-        GdipGetBrushType: signed(
-            'Status GdipGetBrushType(GpBrush *brush, GpBrushType *type)',
-            fn(8, onBrush([], (brush, [out])=>{
+            })),
+        GdipGetHatchForegroundColor: fn('Status GdipGetHatchForegroundColor(GpHatch *brush, '
+            + 'ARGB *color)', onBrush([BrushTypeHatchFill], (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, /** @type {number} */ (brush.fore));
+            return Ok;
+        })),
+        GdipGetHatchBackgroundColor: fn('Status GdipGetHatchBackgroundColor(GpHatch *brush, '
+            + 'ARGB *color)', onBrush([BrushTypeHatchFill], (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, /** @type {number} */ (brush.back));
+            return Ok;
+        })),
+        GdipGetBrushType: fn('Status GdipGetBrushType(GpBrush *brush, GpBrushType *type)',
+            onBrush([], (brush, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.set32(out, brush.type);
                 return Ok;
-            }))),
-        /** Status GdipCloneBrush(GpBrush *brush, GpBrush **clone) */
-        GdipCloneBrush: signed(
-            'Status GdipCloneBrush(GpBrush *brush, GpBrush **clone)',
-            fn(8, onBrush([], (brush, [out])=>{
+            })),
+        GdipCloneBrush: fn('Status GdipCloneBrush(GpBrush *brush, GpBrush **clone)',
+            onBrush([], (brush, [out])=>{
                 const copy = copyBrush(brush);
                 if (brush.image !== undefined)
                 {
                     copy.image = images.clone(brush.image);
                 }
                 return make(copy, out);
-            }))),
-        /** Status GdipDeleteBrush(GpBrush *brush) */
-        GdipDeleteBrush: signed(
-            'Status GdipDeleteBrush(GpBrush *brush)',
-            fn(4, ([at])=>(kit.remove(at, 'brush') ? Ok : InvalidParameter))),
+            })),
+        GdipDeleteBrush: fn('Status GdipDeleteBrush(GpBrush *brush)',
+            ([at])=>(kit.remove(at, 'brush') ? Ok : InvalidParameter)),
 
-        /** Status GdipCreateTexture(GpImage *image, GpWrapMode wrap, GpTexture **texture) */
-        GdipCreateTexture: signed(
-            'Status GdipCreateTexture(GpImage *image, '
-                + 'GpWrapMode wrap, GpTexture **texture)',
-            fn(12, ([image, wrap, out])=>texture(image, wrap >>> 0, null, out))),
-        /**
-         * Status GdipCreateTexture2(GpImage*, GpWrapMode, REAL x, REAL y, REAL width, REAL height,
-         *     GpTexture**)
-         */
-        GdipCreateTexture2: signed(
-            'Status GdipCreateTexture2(GpImage*, GpWrapMode, REAL x, '
-                + 'REAL y, REAL width, REAL height, GpTexture**)',
-            fn(28, ([image, wrap, ...rest])=>
-                texture(image, wrap >>> 0, rest.slice(0, 4).map(kit.real), rest[4]),
-            { floats: { 2: 'f32', 3: 'f32', 4: 'f32', 5: 'f32' } })),
-        /**
-         * Status GdipCreateTexture2I(GpImage*, GpWrapMode, INT x, INT y, INT width, INT height,
-         *     GpTexture**)
-         */
-        GdipCreateTexture2I: signed(
-            'Status GdipCreateTexture2I(GpImage*, GpWrapMode, '
-                + 'INT x, INT y, INT width, INT height, GpTexture**)',
-            fn(28, ([image, wrap, ...rest])=>
-                texture(image, wrap >>> 0, rest.slice(0, 4).map(value=>value | 0), rest[4]))),
-        /**
-         * Status GdipCreateTextureIA(GpImage*, GpImageAttributes*, REAL x, REAL y, REAL w, REAL h,
-         *     GpTexture**)
-         */
-        GdipCreateTextureIA: signed(
-            'Status GdipCreateTextureIA(GpImage*, '
-                + 'GpImageAttributes*, REAL x, REAL y, REAL w, REAL h, GpTexture**)',
-            fn(28, ([image, , ...rest])=>
-                texture(image, WrapModeTile, rest.slice(0, 4).map(kit.real), rest[4]),
-            { floats: { 2: 'f32', 3: 'f32', 4: 'f32', 5: 'f32' } })),
-        /**
-         * Status GdipCreateTextureIAI(GpImage*, GpImageAttributes*, INT x, INT y, INT w, INT h,
-         *     GpTexture**)
-         */
-        GdipCreateTextureIAI: signed(
-            'Status GdipCreateTextureIAI(GpImage*, '
-                + 'GpImageAttributes*, INT x, INT y, INT w, INT h, GpTexture**)',
-            fn(28, ([image, , ...rest])=>
-                texture(image, WrapModeTile, rest.slice(0, 4).map(value=>value | 0), rest[4]))),
-        /** Status GdipGetTextureImage(GpTexture *brush, GpImage **image): a copy of it. */
-        GdipGetTextureImage: signed(
-            'Status GdipGetTextureImage(GpTexture *brush, '
-                + 'GpImage **image)',
-            fn(8, onBrush(TEXTURE, (brush, [out])=>{
+        GdipCreateTexture: fn('Status GdipCreateTexture(GpImage *image, GpWrapMode wrap, '
+            + 'GpTexture **texture)', ([image, wrap, out])=>texture(image, wrap >>> 0, null, out)),
+        GdipCreateTexture2: fn('Status GdipCreateTexture2(GpImage*, GpWrapMode, REAL x, REAL y, '
+            + 'REAL width, REAL height, GpTexture**)', ([image, wrap, ...rest])=>
+            texture(image, wrap >>> 0, rest.slice(0, 4).map(kit.real), rest[4])),
+        GdipCreateTexture2I: fn('Status GdipCreateTexture2I(GpImage*, GpWrapMode, INT x, INT y, '
+            + 'INT width, INT height, GpTexture**)', ([image, wrap, ...rest])=>
+            texture(image, wrap >>> 0, rest.slice(0, 4).map(value=>value | 0), rest[4])),
+        GdipCreateTextureIA: fn('Status GdipCreateTextureIA(GpImage*, GpImageAttributes*, REAL x, '
+            + 'REAL y, REAL w, REAL h, GpTexture**)', ([image, , ...rest])=>
+            texture(image, WrapModeTile, rest.slice(0, 4).map(kit.real), rest[4])),
+        GdipCreateTextureIAI: fn('Status GdipCreateTextureIAI(GpImage*, GpImageAttributes*, '
+            + 'INT x, INT y, INT w, INT h, GpTexture**)', ([image, , ...rest])=>
+            texture(image, WrapModeTile, rest.slice(0, 4).map(value=>value | 0), rest[4])),
+        /** a copy of it. */
+        GdipGetTextureImage: fn('Status GdipGetTextureImage(GpTexture *brush, GpImage **image)',
+            onBrush(TEXTURE, (brush, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.setPtr(out, images.clone(/** @type {number} */ (brush.image)));
                 return Ok;
-            }))),
-        /** Status GdipGetTextureWrapMode(GpTexture *brush, GpWrapMode *wrap) */
-        GdipGetTextureWrapMode: signed(
-            'Status GdipGetTextureWrapMode(GpTexture *brush, '
-                + 'GpWrapMode *wrap)',
-            fn(8, onBrush(TEXTURE, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, /** @type {number} */ (brush.wrap));
-                return Ok;
-            }))),
-        /** Status GdipSetTextureWrapMode(GpTexture *brush, GpWrapMode wrap) */
-        GdipSetTextureWrapMode: signed(
-            'Status GdipSetTextureWrapMode(GpTexture *brush, '
-                + 'GpWrapMode wrap)',
-            fn(8, onBrush(TEXTURE, (brush, [wrap])=>{
-                brush.wrap = wrap >>> 0;
-                return Ok;
-            }))),
+            })),
+        GdipGetTextureWrapMode: fn('Status GdipGetTextureWrapMode(GpTexture *brush, '
+            + 'GpWrapMode *wrap)', onBrush(TEXTURE, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, /** @type {number} */ (brush.wrap));
+            return Ok;
+        })),
+        GdipSetTextureWrapMode: fn('Status GdipSetTextureWrapMode(GpTexture *brush, '
+            + 'GpWrapMode wrap)', onBrush(TEXTURE, (brush, [wrap])=>{
+            brush.wrap = wrap >>> 0;
+            return Ok;
+        })),
 
         /**
-         * Status GdipCreateLineBrush(const GpPointF *p1, const GpPointF *p2, ARGB c1, ARGB c2,
-         *   GpWrapMode wrap, GpLineGradient **brush)
-         *
          * The rectangle the two points bound - one of no width or height made
          * square about the line - with the line its direction. Two points the
          * same are OutOfMemory, as GDI+ answers.
          */
-        GdipCreateLineBrush: signed(
-            'Status GdipCreateLineBrush(const GpPointF *p1, '
-                + 'const GpPointF *p2, ARGB c1, ARGB c2, GpWrapMode wrap, GpLineGradient **brush)',
-            fn(24, ([p1, p2, c1, c2, wrap, out])=>{
-                if (!p1 || !p2 || !out)
-                {
-                    return InvalidParameter;
-                }
-                if ((wrap >>> 0) === WrapModeClamp)
-                {
-                    return InvalidParameter;
-                }
-                const [[x1, y1]] = kit.points(p1, 1);
-                const [[x2, y2]] = kit.points(p2, 1);
-                if (x1 === x2 && y1 === y2)
-                {
-                    return OutOfMemory;
-                }
-                let [x, y, width, height] = boundsOf([[x1, y1], [x2, y2]]);
-                if (width === 0)
-                {
-                    width = height;
-                    x -= width / 2;
-                }
-                if (height === 0)
-                {
-                    height = width;
-                    y -= height / 2;
-                }
-                const length = Math.hypot(x2 - x1, y2 - y1);
-                return lineBrush([x, y, width, height].map(Math.fround), c1, c2, wrap >>> 0,
-                    (x2 - x1) / length, (y2 - y1) / length, out);
-            })),
-        /**
-         * Status GdipCreateLineBrushI(const GpPoint*, const GpPoint*, ARGB, ARG ARGB,
-         *     ARG GpWrapMode, ...)
-         */
-        GdipCreateLineBrushI: signed(
-            'Status GdipCreateLineBrushI(const GpPoint*, '
-                + 'const GpPoint*, ARGB, ARG ARGB, ARG GpWrapMode, ...)',
-            fn(24, ([p1, p2, c1, c2, wrap, out])=>{
-                if (!p1 || !p2)
-                {
-                    return InvalidParameter;
-                }
-                const scratch = new Float32Array([...kit.points(p1, 1, true)[0],
-                    ...kit.points(p2, 1, true)[0]]);
-                const [x1, y1, x2, y2] = scratch;
-                if (!out || (wrap >>> 0) === WrapModeClamp)
-                {
-                    return InvalidParameter;
-                }
-                if (x1 === x2 && y1 === y2)
-                {
-                    return OutOfMemory;
-                }
-                let [x, y, width, height] = boundsOf([[x1, y1], [x2, y2]]);
-                if (width === 0)
-                {
-                    width = height;
-                    x -= width / 2;
-                }
-                if (height === 0)
-                {
-                    height = width;
-                    y -= height / 2;
-                }
-                const length = Math.hypot(x2 - x1, y2 - y1);
-                return lineBrush([x, y, width, height], c1, c2, wrap >>> 0, (x2 - x1) / length,
-                    (y2 - y1) / length, out);
-            })),
-        /**
-         * Status GdipCreateLineBrushFromRect(const GpRectF *rect, ARGB c1, ARGB c2,
-         *   LinearGradientMode mode, GpWrapMode wrap, GpLineGradient **brush)
-         */
-        GdipCreateLineBrushFromRect: signed(
-            'Status GdipCreateLineBrushFromRect(const GpRectF *rect, '
-                + 'ARGB c1, ARGB c2, LinearGradientMode mode, GpWrapMode wrap, '
-                + 'GpLineGradient **brush)',
-            fn(24, ([rect, c1, c2, mode, wrap, out])=>
-                fromRectMode(rect, false, c1, c2, mode, wrap, out))),
-        /**
-         * Status GdipCreateLineBrushFromRectI(const GpRect*, ARGB, ARG ARGB, ARG mode, ARG wrap,
-         *     ...)
-         */
-        GdipCreateLineBrushFromRectI: signed(
-            'Status GdipCreateLineBrushFromRectI(const GpRect*, '
-                + 'ARGB, ARG ARGB, ARG mode, ARG wrap, ...)',
-            fn(24, ([rect, c1, c2, mode, wrap, out])=>
-                fromRectMode(rect, true, c1, c2, mode, wrap, out))),
-        /**
-         * Status GdipCreateLineBrushFromRectWithAngle(const GpRectF *rect, ARGB c1, ARGB c2,
-         *   REAL angle, BOOL isAngleScalable, GpWrapMode wrap, GpLineGradient **brush)
-         */
-        GdipCreateLineBrushFromRectWithAngle: signed(
-            'Status GdipCreateLineBrushFromRectWithAngle(const GpRectF *rect, '
-                + 'ARGB c1, ARGB c2, REAL angle, BOOL isAngleScalable, GpWrapMode wrap, '
-                + 'GpLineGradient **brush)',
-            fn(28, ([rect, c1, c2, angle, scalable, wrap, out])=>
-                fromRectAngle(rect, false, c1, c2, kit.real(angle), scalable !== 0, wrap, out),
-            { floats: { 3: 'f32' } })),
-        /** Status GdipCreateLineBrushFromRectWithAngleI(const GpRect*, ...) */
-        GdipCreateLineBrushFromRectWithAngleI: signed(
-            'Status GdipCreateLineBrushFromRectWithAngleI(const GpRect*, '
-                + '...)',
-            fn(28, ([rect, c1, c2, angle, scalable, wrap, out])=>
-                fromRectAngle(rect, true, c1, c2, kit.real(angle), scalable !== 0, wrap, out))),
-        /** Status GdipGetLineRect(GpLineGradient *brush, GpRectF *rect) */
-        GdipGetLineRect: signed(
-            'Status GdipGetLineRect(GpLineGradient *brush, GpRectF *rect)',
-            fn(8, onBrush(LINE, (brush, [out])=>{
+        GdipCreateLineBrush: fn('Status GdipCreateLineBrush(const GpPointF *p1, '
+            + 'const GpPointF *p2, ARGB c1, ARGB c2, GpWrapMode wrap, GpLineGradient **brush)',
+        ([p1, p2, c1, c2, wrap, out])=>{
+            if (!p1 || !p2 || !out)
+            {
+                return InvalidParameter;
+            }
+            if ((wrap >>> 0) === WrapModeClamp)
+            {
+                return InvalidParameter;
+            }
+            const [[x1, y1]] = kit.points(p1, 1);
+            const [[x2, y2]] = kit.points(p2, 1);
+            if (x1 === x2 && y1 === y2)
+            {
+                return OutOfMemory;
+            }
+            let [x, y, width, height] = boundsOf([[x1, y1], [x2, y2]]);
+            if (width === 0)
+            {
+                width = height;
+                x -= width / 2;
+            }
+            if (height === 0)
+            {
+                height = width;
+                y -= height / 2;
+            }
+            const length = Math.hypot(x2 - x1, y2 - y1);
+            return lineBrush([x, y, width, height].map(Math.fround), c1, c2, wrap >>> 0,
+                (x2 - x1) / length, (y2 - y1) / length, out);
+        }),
+        GdipCreateLineBrushI: fn('Status GdipCreateLineBrushI(const GpPoint *point1, '
+            + 'const GpPoint *point2, ARGB color1, ARGB color2, GpWrapMode wrap, '
+            + 'GpLineGradient **brush)', ([p1, p2, c1, c2, wrap, out])=>{
+            if (!p1 || !p2)
+            {
+                return InvalidParameter;
+            }
+            const scratch = new Float32Array([...kit.points(p1, 1, true)[0],
+                ...kit.points(p2, 1, true)[0]]);
+            const [x1, y1, x2, y2] = scratch;
+            if (!out || (wrap >>> 0) === WrapModeClamp)
+            {
+                return InvalidParameter;
+            }
+            if (x1 === x2 && y1 === y2)
+            {
+                return OutOfMemory;
+            }
+            let [x, y, width, height] = boundsOf([[x1, y1], [x2, y2]]);
+            if (width === 0)
+            {
+                width = height;
+                x -= width / 2;
+            }
+            if (height === 0)
+            {
+                height = width;
+                y -= height / 2;
+            }
+            const length = Math.hypot(x2 - x1, y2 - y1);
+            return lineBrush([x, y, width, height], c1, c2, wrap >>> 0, (x2 - x1) / length,
+                (y2 - y1) / length, out);
+        }),
+        GdipCreateLineBrushFromRect: fn('Status GdipCreateLineBrushFromRect(const GpRectF *rect, '
+            + 'ARGB c1, ARGB c2, LinearGradientMode mode, GpWrapMode wrap, GpLineGradient **brush)',
+        ([rect, c1, c2, mode, wrap, out])=>
+            fromRectMode(rect, false, c1, c2, mode, wrap, out)),
+        GdipCreateLineBrushFromRectI: fn('Status GdipCreateLineBrushFromRectI(const GpRect *rect, '
+            + 'ARGB color1, ARGB color2, LinearGradientMode mode, GpWrapMode wrap, '
+            + 'GpLineGradient **brush)', ([rect, c1, c2, mode, wrap, out])=>
+            fromRectMode(rect, true, c1, c2, mode, wrap, out)),
+        GdipCreateLineBrushFromRectWithAngle: fn('Status GdipCreateLineBrushFromRectWithAngle('
+            + 'const GpRectF *rect, ARGB c1, ARGB c2, REAL angle, BOOL isAngleScalable, '
+            + 'GpWrapMode wrap, GpLineGradient **brush)',
+        ([rect, c1, c2, angle, scalable, wrap, out])=>
+            fromRectAngle(rect, false, c1, c2, kit.real(angle), scalable !== 0, wrap, out)),
+        GdipCreateLineBrushFromRectWithAngleI: fn('Status GdipCreateLineBrushFromRectWithAngleI('
+            + 'const GpRect *rect, ARGB color1, ARGB color2, REAL angle, BOOL isAngleScalable, '
+            + 'GpWrapMode wrap, GpLineGradient **brush)',
+        ([rect, c1, c2, angle, scalable, wrap, out])=>
+            fromRectAngle(rect, true, c1, c2, kit.real(angle), scalable !== 0, wrap, out)),
+        GdipGetLineRect: fn('Status GdipGetLineRect(GpLineGradient *brush, GpRectF *rect)',
+            onBrush(LINE, (brush, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 kit.putF32s(out, /** @type {number[]} */ (brush.rect));
                 return Ok;
-            }))),
-        /** Status GdipGetLineRectI(GpLineGradient *brush, GpRect *rect) */
-        GdipGetLineRectI: signed(
-            'Status GdipGetLineRectI(GpLineGradient *brush, '
-                + 'GpRect *rect)',
-            fn(8, onBrush(LINE, (brush, [out])=>{
+            })),
+        GdipGetLineRectI: fn('Status GdipGetLineRectI(GpLineGradient *brush, GpRect *rect)',
+            onBrush(LINE, (brush, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.set32s(out, /** @type {number[]} */ (brush.rect).map(value=>Math.round(value)));
                 return Ok;
-            }))),
-        /** Status GdipGetLineColors(GpLineGradient *brush, ARGB *colors) */
-        GdipGetLineColors: signed(
-            'Status GdipGetLineColors(GpLineGradient *brush, '
-                + 'ARGB *colors)',
-            fn(8, onBrush(LINE, (brush, [out])=>{
+            })),
+        GdipGetLineColors: fn('Status GdipGetLineColors(GpLineGradient *brush, ARGB *colors)',
+            onBrush(LINE, (brush, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.set32s(out, /** @type {number[]} */ (brush.colors));
                 return Ok;
-            }))),
-        /** Status GdipSetLineColors(GpLineGradient *brush, ARGB c1, ARGB c2) */
-        GdipSetLineColors: signed(
-            'Status GdipSetLineColors(GpLineGradient *brush, ARGB c1, '
-                + 'ARGB c2)',
-            fn(12, onBrush(LINE, (brush, [c1, c2])=>{
+            })),
+        GdipSetLineColors: fn('Status GdipSetLineColors(GpLineGradient *brush, ARGB c1, ARGB c2)',
+            onBrush(LINE, (brush, [c1, c2])=>{
                 brush.colors = [c1 >>> 0, c2 >>> 0];
                 return Ok;
-            }))),
-        /** Status GdipGetLineWrapMode(GpLineGradient *brush, GpWrapMode *wrap) */
-        GdipGetLineWrapMode: signed(
-            'Status GdipGetLineWrapMode(GpLineGradient *brush, '
-                + 'GpWrapMode *wrap)',
-            fn(8, onBrush(LINE, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, /** @type {number} */ (brush.wrap));
-                return Ok;
-            }))),
-        /** Status GdipSetLineWrapMode(GpLineGradient *brush, GpWrapMode wrap): never Clamp. */
-        GdipSetLineWrapMode: signed(
-            'Status GdipSetLineWrapMode(GpLineGradient *brush, '
-                + 'GpWrapMode wrap)',
-            fn(8, onBrush(LINE, (brush, [wrap])=>{
-                if ((wrap >>> 0) !== WrapModeClamp)
-                {
-                    brush.wrap = wrap >>> 0;
-                }
-                return Ok;
-            }))),
-        /** Status GdipGetLineGammaCorrection(GpLineGradient *brush, BOOL *gamma) */
-        GdipGetLineGammaCorrection: signed(
-            'Status GdipGetLineGammaCorrection(GpLineGradient *brush, '
-                + 'BOOL *gamma)',
-            fn(8, onBrush(LINE, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, Number(brush.gamma === true));
-                return Ok;
-            }))),
-        /** Status GdipSetLineGammaCorrection(GpLineGradient *brush, BOOL gamma) */
-        GdipSetLineGammaCorrection: signed(
-            'Status GdipSetLineGammaCorrection(GpLineGradient *brush, '
-                + 'BOOL gamma)',
-            fn(8, onBrush(LINE, (brush, [gamma])=>{
-                brush.gamma = gamma !== 0;
-                return Ok;
-            }))),
-        /** Status GdipGetLineBlendCount(GpLineGradient *brush, INT *count) */
-        GdipGetLineBlendCount: signed(
-            'Status GdipGetLineBlendCount(GpLineGradient *brush, '
-                + 'INT *count)',
-            fn(8, onBrush(LINE, (brush, [out])=>{
+            })),
+        GdipGetLineWrapMode: fn('Status GdipGetLineWrapMode(GpLineGradient *brush, '
+            + 'GpWrapMode *wrap)', onBrush(LINE, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, /** @type {number} */ (brush.wrap));
+            return Ok;
+        })),
+        /** never Clamp. */
+        GdipSetLineWrapMode: fn('Status GdipSetLineWrapMode(GpLineGradient *brush, '
+            + 'GpWrapMode wrap)', onBrush(LINE, (brush, [wrap])=>{
+            if ((wrap >>> 0) !== WrapModeClamp)
+            {
+                brush.wrap = wrap >>> 0;
+            }
+            return Ok;
+        })),
+        GdipGetLineGammaCorrection: fn('Status GdipGetLineGammaCorrection(GpLineGradient *brush, '
+            + 'BOOL *gamma)', onBrush(LINE, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, Number(brush.gamma === true));
+            return Ok;
+        })),
+        GdipSetLineGammaCorrection: fn('Status GdipSetLineGammaCorrection(GpLineGradient *brush, '
+            + 'BOOL gamma)', onBrush(LINE, (brush, [gamma])=>{
+            brush.gamma = gamma !== 0;
+            return Ok;
+        })),
+        GdipGetLineBlendCount: fn('Status GdipGetLineBlendCount(GpLineGradient *brush, INT *count)',
+            onBrush(LINE, (brush, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.set32(out, /** @type {number[]} */ (brush.factors).length);
                 return Ok;
-            }))),
+            })),
+        GdipGetLineBlend: fn('Status GdipGetLineBlend(GpLineGradient *brush, REAL *factors, '
+            + 'REAL *positions, INT count)', onBrush(LINE, (brush, [factors, positions, count])=>{
+            const held = /** @type {number[]} */ (brush.factors);
+            if (!factors || !positions || (count | 0) <= 0)
+            {
+                return InvalidParameter;
+            }
+            if ((count | 0) < held.length)
+            {
+                return InsufficientBuffer;
+            }
+            writeBlend(held, /** @type {number[]} */ (brush.positions), factors, positions,
+                held.length, false);
+            return Ok;
+        })),
+        GdipSetLineBlend: fn('Status GdipSetLineBlend(GpLineGradient*, const REAL *factors, '
+            + 'const REAL *positions, INT)', onBrush(LINE, (brush, [factors, positions, count])=>{
+            const blend = readBlend(factors, positions, count, 1, false);
+            if (!blend)
+            {
+                return InvalidParameter;
+            }
+            brush.factors = blend.values;
+            brush.positions = blend.positions;
+            return Ok;
+        })),
         /**
-         * Status GdipGetLineBlend(GpLineGradient *brush, REAL *factors, REAL *positions, INT count)
-         */
-        GdipGetLineBlend: signed(
-            'Status GdipGetLineBlend(GpLineGradient *brush, '
-                + 'REAL *factors, REAL *positions, INT count)',
-            fn(16, onBrush(LINE, (brush, [factors, positions, count])=>{
-                const held = /** @type {number[]} */ (brush.factors);
-                if (!factors || !positions || (count | 0) <= 0)
-                {
-                    return InvalidParameter;
-                }
-                if ((count | 0) < held.length)
-                {
-                    return InsufficientBuffer;
-                }
-                writeBlend(held, /** @type {number[]} */ (brush.positions), factors, positions,
-                    held.length, false);
-                return Ok;
-            }))),
-        /**
-         * Status GdipSetLineBlend(GpLineGradient*, const REAL *factors, const REAL *positions, INT)
-         */
-        GdipSetLineBlend: signed(
-            'Status GdipSetLineBlend(GpLineGradient*, '
-                + 'const REAL *factors, const REAL *positions, INT)',
-            fn(16, onBrush(LINE, (brush, [factors, positions, count])=>{
-                const blend = readBlend(factors, positions, count, 1, false);
-                if (!blend)
-                {
-                    return InvalidParameter;
-                }
-                brush.factors = blend.values;
-                brush.positions = blend.positions;
-                return Ok;
-            }))),
-        /**
-         * Status GdipSetLineLinearBlend(GpLineGradient *brush, REAL focus, REAL scale)
-         *
          * A triangle: nothing at the ends, `scale` at `focus` - or, with the
          * focus at an end, `scale` there and nothing at the other.
          */
-        GdipSetLineLinearBlend: signed(
-            'Status GdipSetLineLinearBlend(GpLineGradient *brush, '
-                + 'REAL focus, REAL scale)',
-            fn(12, onBrush(LINE, (brush, [focus, scale])=>{
-                const at = kit.real(focus);
-                const peak = kit.real(scale);
-                if (at === 0)
-                {
-                    [brush.factors, brush.positions] = [[peak, 0], [0, 1]];
-                }
-                else if (at === 1)
-                {
-                    [brush.factors, brush.positions] = [[0, peak], [0, 1]];
-                }
-                else
-                {
-                    [brush.factors, brush.positions] = [[0, peak, 0], [0, at, 1]];
-                }
-                return Ok;
-            }), { floats: { 1: 'f32', 2: 'f32' } })),
+        GdipSetLineLinearBlend: fn('Status GdipSetLineLinearBlend(GpLineGradient *brush, '
+            + 'REAL focus, REAL scale)', onBrush(LINE, (brush, [focus, scale])=>{
+            const at = kit.real(focus);
+            const peak = kit.real(scale);
+            if (at === 0)
+            {
+                [brush.factors, brush.positions] = [[peak, 0], [0, 1]];
+            }
+            else if (at === 1)
+            {
+                [brush.factors, brush.positions] = [[0, peak], [0, 1]];
+            }
+            else
+            {
+                [brush.factors, brush.positions] = [[0, peak, 0], [0, at, 1]];
+            }
+            return Ok;
+        })),
         /**
-         * Status GdipSetLineSigmaBlend(GpLineGradient *brush, REAL focus, REAL scale)
-         *
          * A bell rising to `scale` at `focus`: the normal curve's cumulative
          * share sampled either side of it.
          */
-        GdipSetLineSigmaBlend: signed(
-            'Status GdipSetLineSigmaBlend(GpLineGradient *brush, '
-                + 'REAL focus, REAL scale)',
-            fn(12, onBrush(LINE, (brush, [focus, scale])=>
-                sigmaBlend(brush, kit.real(focus), kit.real(scale))),
-            { floats: { 1: 'f32', 2: 'f32' } })),
-        /** Status GdipGetLinePresetBlendCount(GpLineGradient *brush, INT *count) */
-        GdipGetLinePresetBlendCount: signed(
-            'Status GdipGetLinePresetBlendCount(GpLineGradient *brush, '
-                + 'INT *count)',
-            fn(8, onBrush(LINE, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, /** @type {number[]} */ (brush.presetColors).length);
-                return Ok;
-            }))),
-        /**
-         * Status GdipGetLinePresetBlend(GpLineGradient*, ARGB *colors, REAL *positions, INT count)
-         */
-        GdipGetLinePresetBlend: signed(
-            'Status GdipGetLinePresetBlend(GpLineGradient*, '
-                + 'ARGB *colors, REAL *positions, INT count)',
-            fn(16, onBrush(LINE, (brush, [colors, positions, count])=>
-                getPreset(brush, colors, positions, count | 0, InvalidParameter)))),
-        /** Status GdipSetLinePresetBlend(GpLineGradient*, const ARGB*, const REAL*, INT count) */
-        GdipSetLinePresetBlend: signed(
-            'Status GdipSetLinePresetBlend(GpLineGradient*, '
-                + 'const ARGB*, const REAL*, INT count)',
-            fn(16, onBrush(LINE, (brush, [colors, positions, count])=>
-                setPreset(brush, colors, positions, count)))),
-        /** Status GdipGetLineTransform(GpLineGradient *brush, GpMatrix *matrix) */
-        GdipGetLineTransform: signed(
-            'Status GdipGetLineTransform(GpLineGradient *brush, '
-                + 'GpMatrix *matrix)',
-            fn(8, onBrush(LINE, (brush, [matrix])=>
-                (matrices.set(matrix, /** @type {import('./matrix.js').Elements} */ (brush.transform))
-                    ? Ok : InvalidParameter)))),
-        /** Status GdipSetLineTransform(GpLineGradient *brush, const GpMatrix *matrix) */
-        GdipSetLineTransform: signed(
-            'Status GdipSetLineTransform(GpLineGradient *brush, '
-                + 'const GpMatrix *matrix)',
-            fn(8, onBrush(LINE, (brush, [matrix])=>setTransform(brush, matrix)))),
-        /** Status GdipResetLineTransform(GpLineGradient *brush) */
-        GdipResetLineTransform: signed(
-            'Status GdipResetLineTransform(GpLineGradient *brush)',
-            fn(4, onBrush(LINE, brush=>{
+        GdipSetLineSigmaBlend: fn('Status GdipSetLineSigmaBlend(GpLineGradient *brush, '
+            + 'REAL focus, REAL scale)', onBrush(LINE, (brush, [focus, scale])=>
+            sigmaBlend(brush, kit.real(focus), kit.real(scale)))),
+        GdipGetLinePresetBlendCount: fn('Status GdipGetLinePresetBlendCount('
+            + 'GpLineGradient *brush, INT *count)', onBrush(LINE, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, /** @type {number[]} */ (brush.presetColors).length);
+            return Ok;
+        })),
+        GdipGetLinePresetBlend: fn('Status GdipGetLinePresetBlend(GpLineGradient*, ARGB *colors, '
+            + 'REAL *positions, INT count)', onBrush(LINE, (brush, [colors, positions, count])=>
+            getPreset(brush, colors, positions, count | 0, InvalidParameter))),
+        GdipSetLinePresetBlend: fn('Status GdipSetLinePresetBlend(GpLineGradient*, const ARGB*, '
+            + 'const REAL*, INT count)', onBrush(LINE, (brush, [colors, positions, count])=>
+            setPreset(brush, colors, positions, count))),
+        GdipGetLineTransform: fn('Status GdipGetLineTransform(GpLineGradient *brush, '
+            + 'GpMatrix *matrix)', onBrush(LINE, (brush, [matrix])=>
+            (matrices.set(matrix, /** @type {import('./matrix.js').Elements} */ (brush.transform))
+                ? Ok : InvalidParameter))),
+        GdipSetLineTransform: fn('Status GdipSetLineTransform(GpLineGradient *brush, '
+            + 'const GpMatrix *matrix)',
+        onBrush(LINE, (brush, [matrix])=>setTransform(brush, matrix))),
+        GdipResetLineTransform: fn('Status GdipResetLineTransform(GpLineGradient *brush)',
+            onBrush(LINE, brush=>{
                 brush.transform = [...IDENTITY];
                 return Ok;
-            }))),
-        /** Status GdipMultiplyLineTransform(GpLineGradient*, const GpMatrix*, GpMatrixOrder) */
-        GdipMultiplyLineTransform: signed(
-            'Status GdipMultiplyLineTransform(GpLineGradient*, '
-                + 'const GpMatrix*, GpMatrixOrder)',
-            fn(12, onBrush(LINE, (brush, [matrix, order])=>
-                multiplyTransform(brush, matrix, order)))),
-        /**
-         * Status GdipTranslateLineTransform(GpLineGradient*, REAL dx, REAL dy, REAL GpMatrixOrder)
-         */
-        GdipTranslateLineTransform: signed(
-            'Status GdipTranslateLineTransform(GpLineGradient*, '
-                + 'REAL dx, REAL dy, REAL GpMatrixOrder)',
-            fn(16, onBrush(LINE, (brush, [dx, dy, order])=>
-                applyTransform(brush, [1, 0, 0, 1, kit.real(dx), kit.real(dy)], order)),
-            { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } })),
-        /** Status GdipScaleLineTransform(GpLineGradient*, REAL sx, REAL sy, REAL GpMatrixOrder) */
-        GdipScaleLineTransform: signed(
-            'Status GdipScaleLineTransform(GpLineGradient*, '
-                + 'REAL sx, REAL sy, REAL GpMatrixOrder)',
-            fn(16, onBrush(LINE, (brush, [sx, sy, order])=>
-                applyTransform(brush, [kit.real(sx), 0, 0, kit.real(sy), 0, 0], order)),
-            { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } })),
-        /** Status GdipRotateLineTransform(GpLineGradient*, REAL angle, REAL GpMatrixOrder) */
-        GdipRotateLineTransform: signed(
-            'Status GdipRotateLineTransform(GpLineGradient*, '
-                + 'REAL angle, REAL GpMatrixOrder)',
-            fn(12, onBrush(LINE, (brush, [angle, order])=>
-                applyTransform(brush, rotation(kit.real(angle)), order)),
-            { floats: { 1: 'f32', 2: 'f32' } })),
+            })),
+        GdipMultiplyLineTransform: fn('Status GdipMultiplyLineTransform(GpLineGradient*, '
+            + 'const GpMatrix*, GpMatrixOrder)', onBrush(LINE, (brush, [matrix, order])=>
+            multiplyTransform(brush, matrix, order))),
+        GdipTranslateLineTransform: fn('Status GdipTranslateLineTransform(GpLineGradient *brush, '
+            + 'REAL dx, REAL dy, GpMatrixOrder order)', onBrush(LINE, (brush, [dx, dy, order])=>
+            applyTransform(brush, [1, 0, 0, 1, kit.real(dx), kit.real(dy)], order))),
+        GdipScaleLineTransform: fn('Status GdipScaleLineTransform(GpLineGradient *brush, REAL sx, '
+            + 'REAL sy, GpMatrixOrder order)', onBrush(LINE, (brush, [sx, sy, order])=>
+            applyTransform(brush, [kit.real(sx), 0, 0, kit.real(sy), 0, 0], order))),
+        GdipRotateLineTransform: fn('Status GdipRotateLineTransform(GpLineGradient *brush, '
+            + 'REAL angle, GpMatrixOrder order)', onBrush(LINE, (brush, [angle, order])=>
+            applyTransform(brush, rotation(kit.real(angle)), order))),
 
-        /** Status GdipGetTextureTransform(GpTexture *brush, GpMatrix *matrix) */
-        GdipGetTextureTransform: signed(
-            'Status GdipGetTextureTransform(GpTexture *brush, '
-                + 'GpMatrix *matrix)',
-            fn(8, onBrush(TEXTURE, (brush, [matrix])=>
-                (matrices.set(matrix, /** @type {import('./matrix.js').Elements} */ (brush.transform))
-                    ? Ok : InvalidParameter)))),
-        /** Status GdipSetTextureTransform(GpTexture *brush, const GpMatrix *matrix) */
-        GdipSetTextureTransform: signed(
-            'Status GdipSetTextureTransform(GpTexture *brush, '
-                + 'const GpMatrix *matrix)',
-            fn(8, onBrush(TEXTURE, (brush, [matrix])=>
-                setTransform(brush, matrix)))),
-        /** Status GdipResetTextureTransform(GpTexture *brush) */
-        GdipResetTextureTransform: signed(
-            'Status GdipResetTextureTransform(GpTexture *brush)',
-            fn(4, onBrush(TEXTURE, brush=>{
+        GdipGetTextureTransform: fn('Status GdipGetTextureTransform(GpTexture *brush, '
+            + 'GpMatrix *matrix)', onBrush(TEXTURE, (brush, [matrix])=>
+            (matrices.set(matrix, /** @type {import('./matrix.js').Elements} */ (brush.transform))
+                ? Ok : InvalidParameter))),
+        GdipSetTextureTransform: fn('Status GdipSetTextureTransform(GpTexture *brush, '
+            + 'const GpMatrix *matrix)', onBrush(TEXTURE, (brush, [matrix])=>
+            setTransform(brush, matrix))),
+        GdipResetTextureTransform: fn('Status GdipResetTextureTransform(GpTexture *brush)',
+            onBrush(TEXTURE, brush=>{
                 brush.transform = [...IDENTITY];
                 return Ok;
-            }))),
-        /** Status GdipMultiplyTextureTransform(GpTexture*, const GpMatrix*, GpMatrixOrder) */
-        GdipMultiplyTextureTransform: signed(
-            'Status GdipMultiplyTextureTransform(GpTexture*, '
-                + 'const GpMatrix*, GpMatrixOrder)',
-            fn(12, onBrush(TEXTURE, (brush, [matrix, order])=>
-                multiplyTransform(brush, matrix, order)))),
-        /**
-         * Status GdipTranslateTextureTransform(GpTexture*, REAL dx, REAL dy, REAL GpMatrixOrder)
-         */
-        GdipTranslateTextureTransform: signed(
-            'Status GdipTranslateTextureTransform(GpTexture*, '
-                + 'REAL dx, REAL dy, REAL GpMatrixOrder)',
-            fn(16, onBrush(TEXTURE, (brush, [dx, dy, order])=>
-                applyTransform(brush, [1, 0, 0, 1, kit.real(dx), kit.real(dy)], order)),
-            { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } })),
-        /** Status GdipScaleTextureTransform(GpTexture*, REAL sx, REAL sy, REAL GpMatrixOrder) */
-        GdipScaleTextureTransform: signed(
-            'Status GdipScaleTextureTransform(GpTexture*, '
-                + 'REAL sx, REAL sy, REAL GpMatrixOrder)',
-            fn(16, onBrush(TEXTURE, (brush, [sx, sy, order])=>
-                applyTransform(brush, [kit.real(sx), 0, 0, kit.real(sy), 0, 0], order)),
-            { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } })),
-        /** Status GdipRotateTextureTransform(GpTexture*, REAL angle, REAL GpMatrixOrder) */
-        GdipRotateTextureTransform: signed(
-            'Status GdipRotateTextureTransform(GpTexture*, '
-                + 'REAL angle, REAL GpMatrixOrder)',
-            fn(12, onBrush(TEXTURE, (brush, [angle, order])=>
-                applyTransform(brush, rotation(kit.real(angle)), order)),
-            { floats: { 1: 'f32', 2: 'f32' } })),
+            })),
+        GdipMultiplyTextureTransform: fn('Status GdipMultiplyTextureTransform(GpTexture*, '
+            + 'const GpMatrix*, GpMatrixOrder)', onBrush(TEXTURE, (brush, [matrix, order])=>
+            multiplyTransform(brush, matrix, order))),
+        GdipTranslateTextureTransform: fn('Status GdipTranslateTextureTransform(GpTexture *brush, '
+            + 'REAL dx, REAL dy, GpMatrixOrder order)', onBrush(TEXTURE, (brush, [dx, dy, order])=>
+            applyTransform(brush, [1, 0, 0, 1, kit.real(dx), kit.real(dy)], order))),
+        GdipScaleTextureTransform: fn('Status GdipScaleTextureTransform(GpTexture *brush, '
+            + 'REAL sx, REAL sy, GpMatrixOrder order)', onBrush(TEXTURE, (brush, [sx, sy, order])=>
+            applyTransform(brush, [kit.real(sx), 0, 0, kit.real(sy), 0, 0], order))),
+        GdipRotateTextureTransform: fn('Status GdipRotateTextureTransform(GpTexture *brush, '
+            + 'REAL angle, GpMatrixOrder order)', onBrush(TEXTURE, (brush, [angle, order])=>
+            applyTransform(brush, rotation(kit.real(angle)), order))),
 
+        GdipCreatePathGradient: fn('Status GdipCreatePathGradient(const GpPointF *points, '
+            + 'INT count, INT GpWrapMode, GpPathGradient**)', ([points, count, wrap, out])=>{
+            if (!points || !out)
+            {
+                return InvalidParameter;
+            }
+            if ((count | 0) < 2)
+            {
+                return OutOfMemory;
+            }
+            return pathGradient(kit.points(points, count | 0), wrap >>> 0, out);
+        }),
+        GdipCreatePathGradientI: fn('Status GdipCreatePathGradientI(const GpPoint *points, '
+            + 'INT count, GpWrapMode wrap, GpPathGradient **brush)',
+        ([points, count, wrap, out])=>{
+            if (!points || !out)
+            {
+                return InvalidParameter;
+            }
+            if ((count | 0) < 2)
+            {
+                return OutOfMemory;
+            }
+            return pathGradient(kit.points(points, count | 0, true), wrap >>> 0, out);
+        }),
+        GdipCreatePathGradientFromPath: fn('Status GdipCreatePathGradientFromPath('
+            + 'const GpPath *path, GpPathGradient **brush)', ([at, out])=>{
+            const path = paths.get(at);
+            if (!path || !out)
+            {
+                return InvalidParameter;
+            }
+            const points = figures(path).flat();
+            if (points.length < 2)
+            {
+                return OutOfMemory;
+            }
+            return pathGradient(points, WrapModeClamp, out);
+        }),
+        /** GDI+ does not do it. */
+        GdipGetPathGradientPath: fn('Status GdipGetPathGradientPath(GpPathGradient*, GpPath*)',
+            ()=>NotImplemented),
+        GdipGetPathGradientCenterPoint: fn('Status GdipGetPathGradientCenterPoint('
+            + 'GpPathGradient *brush, GpPointF *point)', onBrush(PATH, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            kit.putF32s(out, /** @type {number[]} */ (brush.center));
+            return Ok;
+        })),
+        GdipGetPathGradientCenterPointI: fn('Status GdipGetPathGradientCenterPointI('
+            + 'GpPathGradient *brush, GpPoint *point)', onBrush(PATH, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32s(out, /** @type {number[]} */ (brush.center).map(Math.round));
+            return Ok;
+        })),
+        GdipSetPathGradientCenterPoint: fn('Status GdipSetPathGradientCenterPoint('
+            + 'GpPathGradient *brush, const GpPointF *point)', onBrush(PATH, (brush, [at])=>{
+            if (!at)
+            {
+                return InvalidParameter;
+            }
+            brush.center = kit.points(at, 1)[0];
+            return Ok;
+        })),
+        GdipSetPathGradientCenterPointI: fn('Status GdipSetPathGradientCenterPointI('
+            + 'GpPathGradient *brush, const GpPoint *point)', onBrush(PATH, (brush, [at])=>{
+            if (!at)
+            {
+                return InvalidParameter;
+            }
+            brush.center = kit.points(at, 1, true)[0];
+            return Ok;
+        })),
+        GdipGetPathGradientCenterColor: fn('Status GdipGetPathGradientCenterColor('
+            + 'GpPathGradient *brush, ARGB *color)', onBrush(PATH, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, /** @type {number} */ (brush.centerColor));
+            return Ok;
+        })),
+        GdipSetPathGradientCenterColor: fn('Status GdipSetPathGradientCenterColor('
+            + 'GpPathGradient *brush, ARGB color)', onBrush(PATH, (brush, [color])=>{
+            brush.centerColor = color >>> 0;
+            return Ok;
+        })),
+        GdipGetPathGradientPointCount: fn('Status GdipGetPathGradientPointCount('
+            + 'GpPathGradient *brush, INT *count)', onBrush(PATH, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, /** @type {[number, number][]} */ (brush.points).length);
+            return Ok;
+        })),
+        GdipGetPathGradientSurroundColorCount: fn('Status GdipGetPathGradientSurroundColorCount('
+            + 'GpPathGradient *brush, INT *count)', onBrush(PATH, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, /** @type {number[]} */ (brush.surround).length);
+            return Ok;
+        })),
         /**
-         * Status GdipCreatePathGradient(const GpPointF *points, INT count, INT GpWrapMode,
-         *     GpPathGradient**)
-         */
-        GdipCreatePathGradient: signed(
-            'Status GdipCreatePathGradient(const GpPointF *points, '
-                + 'INT count, INT GpWrapMode, GpPathGradient**)',
-            fn(16, ([points, count, wrap, out])=>{
-                if (!points || !out)
-                {
-                    return InvalidParameter;
-                }
-                if ((count | 0) < 2)
-                {
-                    return OutOfMemory;
-                }
-                return pathGradient(kit.points(points, count | 0), wrap >>> 0, out);
-            })),
-        /** Status GdipCreatePathGradientI(const GpPoint *points, INT count, INT GpWrapMode, ...) */
-        GdipCreatePathGradientI: signed(
-            'Status GdipCreatePathGradientI(const GpPoint *points, '
-                + 'INT count, INT GpWrapMode, ...)',
-            fn(16, ([points, count, wrap, out])=>{
-                if (!points || !out)
-                {
-                    return InvalidParameter;
-                }
-                if ((count | 0) < 2)
-                {
-                    return OutOfMemory;
-                }
-                return pathGradient(kit.points(points, count | 0, true), wrap >>> 0, out);
-            })),
-        /** Status GdipCreatePathGradientFromPath(const GpPath *path, GpPathGradient **brush) */
-        GdipCreatePathGradientFromPath: signed(
-            'Status GdipCreatePathGradientFromPath(const GpPath *path, '
-                + 'GpPathGradient **brush)',
-            fn(8, ([at, out])=>{
-                const path = paths.get(at);
-                if (!path || !out)
-                {
-                    return InvalidParameter;
-                }
-                const points = figures(path).flat();
-                if (points.length < 2)
-                {
-                    return OutOfMemory;
-                }
-                return pathGradient(points, WrapModeClamp, out);
-            })),
-        /** Status GdipGetPathGradientPath(GpPathGradient*, GpPath*): GDI+ does not do it. */
-        GdipGetPathGradientPath: signed(
-            'Status GdipGetPathGradientPath(GpPathGradient*, '
-                + 'GpPath*)',
-            fn(8, ()=>NotImplemented)),
-        /** Status GdipGetPathGradientCenterPoint(GpPathGradient *brush, GpPointF *point) */
-        GdipGetPathGradientCenterPoint: signed(
-            'Status GdipGetPathGradientCenterPoint(GpPathGradient *brush, '
-                + 'GpPointF *point)',
-            fn(8, onBrush(PATH, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                kit.putF32s(out, /** @type {number[]} */ (brush.center));
-                return Ok;
-            }))),
-        /** Status GdipGetPathGradientCenterPointI(GpPathGradient *brush, GpPoint *point) */
-        GdipGetPathGradientCenterPointI: signed(
-            'Status GdipGetPathGradientCenterPointI(GpPathGradient *brush, '
-                + 'GpPoint *point)',
-            fn(8, onBrush(PATH, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32s(out, /** @type {number[]} */ (brush.center).map(Math.round));
-                return Ok;
-            }))),
-        /** Status GdipSetPathGradientCenterPoint(GpPathGradient *brush, const GpPointF *point) */
-        GdipSetPathGradientCenterPoint: signed(
-            'Status GdipSetPathGradientCenterPoint(GpPathGradient *brush, '
-                + 'const GpPointF *point)',
-            fn(8, onBrush(PATH, (brush, [at])=>{
-                if (!at)
-                {
-                    return InvalidParameter;
-                }
-                brush.center = kit.points(at, 1)[0];
-                return Ok;
-            }))),
-        /** Status GdipSetPathGradientCenterPointI(GpPathGradient *brush, const GpPoint *point) */
-        GdipSetPathGradientCenterPointI: signed(
-            'Status GdipSetPathGradientCenterPointI(GpPathGradient *brush, '
-                + 'const GpPoint *point)',
-            fn(8, onBrush(PATH, (brush, [at])=>{
-                if (!at)
-                {
-                    return InvalidParameter;
-                }
-                brush.center = kit.points(at, 1, true)[0];
-                return Ok;
-            }))),
-        /** Status GdipGetPathGradientCenterColor(GpPathGradient *brush, ARGB *color) */
-        GdipGetPathGradientCenterColor: signed(
-            'Status GdipGetPathGradientCenterColor(GpPathGradient *brush, '
-                + 'ARGB *color)',
-            fn(8, onBrush(PATH, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, /** @type {number} */ (brush.centerColor));
-                return Ok;
-            }))),
-        /** Status GdipSetPathGradientCenterColor(GpPathGradient *brush, ARGB color) */
-        GdipSetPathGradientCenterColor: signed(
-            'Status GdipSetPathGradientCenterColor(GpPathGradient *brush, '
-                + 'ARGB color)',
-            fn(8, onBrush(PATH, (brush, [color])=>{
-                brush.centerColor = color >>> 0;
-                return Ok;
-            }))),
-        /** Status GdipGetPathGradientPointCount(GpPathGradient *brush, INT *count) */
-        GdipGetPathGradientPointCount: signed(
-            'Status GdipGetPathGradientPointCount(GpPathGradient *brush, '
-                + 'INT *count)',
-            fn(8, onBrush(PATH, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, /** @type {[number, number][]} */ (brush.points).length);
-                return Ok;
-            }))),
-        /** Status GdipGetPathGradientSurroundColorCount(GpPathGradient *brush, INT *count) */
-        GdipGetPathGradientSurroundColorCount: signed(
-            'Status GdipGetPathGradientSurroundColorCount(GpPathGradient *brush, '
-                + 'INT *count)',
-            fn(8, onBrush(PATH, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, /** @type {number[]} */ (brush.surround).length);
-                return Ok;
-            }))),
-        /**
-         * Status GdipGetPathGradientSurroundColorsWithCount(GpPathGradient*, ARGB *colors,
-         *   INT *count)
-         *
          * Every point's colour, room for each needed; the count handed back is
          * 1 when they are all one colour, as GDI+ reports a colour set once.
          */
-        GdipGetPathGradientSurroundColorsWithCount: signed(
-            'Status GdipGetPathGradientSurroundColorsWithCount(GpPathGradient*, '
-                + 'ARGB *colors, INT *count)',
-            fn(12, onBrush(PATH, (brush, [colors, count])=>{
+        GdipGetPathGradientSurroundColorsWithCount: fn(
+            'Status GdipGetPathGradientSurroundColorsWithCount('
+            + 'GpPathGradient*, ARGB *colors, INT *count)',
+            onBrush(PATH, (brush, [colors, count])=>{
                 const held = /** @type {number[]} */ (brush.surround);
                 if (!colors || !count)
                 {
@@ -1026,16 +788,11 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
                 guest.set32s(colors, held);
                 guest.set32(count, held.every(color=>color === held[0]) ? 1 : held.length);
                 return Ok;
-            }))),
-        /**
-         * Status GdipSetPathGradientSurroundColorsWithCount(GpPathGradient*, const ARGB*, INT*)
-         *
-         * The first points take the colours given, the rest the last of them.
-         */
-        GdipSetPathGradientSurroundColorsWithCount: signed(
-            'Status GdipSetPathGradientSurroundColorsWithCount(GpPathGradient*, '
-                + 'const ARGB*, INT*)',
-            fn(12, onBrush(PATH, (brush, [colors, count])=>{
+            })),
+        /** The first points take the colours given, the rest the last of them. */
+        GdipSetPathGradientSurroundColorsWithCount: fn(
+            'Status GdipSetPathGradientSurroundColorsWithCount('
+            + 'GpPathGradient*, const ARGB*, INT*)', onBrush(PATH, (brush, [colors, count])=>{
                 const held = /** @type {number[]} */ (brush.surround);
                 if (!colors || !count)
                 {
@@ -1049,228 +806,163 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
                 const given = Array.from({ length: n }, (_, i)=>guest.u32(colors + i * 4));
                 brush.surround = held.map((_, i)=>given[Math.min(i, n - 1)]);
                 return Ok;
-            }))),
-        /** Status GdipGetPathGradientRect(GpPathGradient *brush, GpRectF *rect) */
-        GdipGetPathGradientRect: signed(
-            'Status GdipGetPathGradientRect(GpPathGradient *brush, '
-                + 'GpRectF *rect)',
-            fn(8, onBrush(PATH, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                kit.putF32s(out, /** @type {number[]} */ (brush.rect));
-                return Ok;
-            }))),
-        /** Status GdipGetPathGradientRectI(GpPathGradient *brush, GpRect *rect) */
-        GdipGetPathGradientRectI: signed(
-            'Status GdipGetPathGradientRectI(GpPathGradient *brush, '
-                + 'GpRect *rect)',
-            fn(8, onBrush(PATH, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32s(out, /** @type {number[]} */ (brush.rect).map(Math.round));
-                return Ok;
-            }))),
-        /** Status GdipGetPathGradientWrapMode(GpPathGradient *brush, GpWrapMode *wrap) */
-        GdipGetPathGradientWrapMode: signed(
-            'Status GdipGetPathGradientWrapMode(GpPathGradient *brush, '
-                + 'GpWrapMode *wrap)',
-            fn(8, onBrush(PATH, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, /** @type {number} */ (brush.wrap));
-                return Ok;
-            }))),
-        /** Status GdipSetPathGradientWrapMode(GpPathGradient *brush, GpWrapMode wrap) */
-        GdipSetPathGradientWrapMode: signed(
-            'Status GdipSetPathGradientWrapMode(GpPathGradient *brush, '
-                + 'GpWrapMode wrap)',
-            fn(8, onBrush(PATH, (brush, [wrap])=>{
-                brush.wrap = wrap >>> 0;
-                return Ok;
-            }))),
-        /** Status GdipGetPathGradientGammaCorrection(GpPathGradient *brush, BOOL *gamma) */
-        GdipGetPathGradientGammaCorrection: signed(
-            'Status GdipGetPathGradientGammaCorrection(GpPathGradient *brush, '
-                + 'BOOL *gamma)',
-            fn(8, onBrush(PATH, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, Number(brush.gamma === true));
-                return Ok;
-            }))),
-        /** Status GdipSetPathGradientGammaCorrection(GpPathGradient *brush, BOOL gamma) */
-        GdipSetPathGradientGammaCorrection: signed(
-            'Status GdipSetPathGradientGammaCorrection(GpPathGradient *brush, '
-                + 'BOOL gamma)',
-            fn(8, onBrush(PATH, (brush, [gamma])=>{
-                brush.gamma = gamma !== 0;
-                return Ok;
-            }))),
-        /** Status GdipGetPathGradientFocusScales(GpPathGradient *brush, REAL *x, REAL *y) */
-        GdipGetPathGradientFocusScales: signed(
-            'Status GdipGetPathGradientFocusScales(GpPathGradient *brush, '
-                + 'REAL *x, REAL *y)',
-            fn(12, onBrush(PATH, (brush, [x, y])=>{
-                if (!x || !y)
-                {
-                    return InvalidParameter;
-                }
-                const [sx, sy] = /** @type {[number, number]} */ (brush.focus);
-                guest.setF32(x, sx);
-                guest.setF32(y, sy);
-                return Ok;
-            }))),
-        /** Status GdipSetPathGradientFocusScales(GpPathGradient *brush, REAL x, REAL y) */
-        GdipSetPathGradientFocusScales: signed(
-            'Status GdipSetPathGradientFocusScales(GpPathGradient *brush, '
-                + 'REAL x, REAL y)',
-            fn(12, onBrush(PATH, (brush, [x, y])=>{
-                brush.focus = [kit.real(x), kit.real(y)];
-                return Ok;
-            }), { floats: { 1: 'f32', 2: 'f32' } })),
-        /** Status GdipGetPathGradientBlendCount(GpPathGradient *brush, INT *count) */
-        GdipGetPathGradientBlendCount: signed(
-            'Status GdipGetPathGradientBlendCount(GpPathGradient *brush, '
-                + 'INT *count)',
-            fn(8, onBrush(PATH, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, /** @type {number[]} */ (brush.factors).length);
-                return Ok;
-            }))),
-        /** Status GdipGetPathGradientBlend(GpPathGradient*, REAL *factors, REAL *positions, INT) */
-        GdipGetPathGradientBlend: signed(
-            'Status GdipGetPathGradientBlend(GpPathGradient*, '
-                + 'REAL *factors, REAL *positions, INT)',
-            fn(16, onBrush(PATH, (brush, [factors, positions, count])=>{
-                const held = /** @type {number[]} */ (brush.factors);
-                if (!factors || !positions || (count | 0) <= 0)
-                {
-                    return InvalidParameter;
-                }
-                if ((count | 0) < held.length)
-                {
-                    return InsufficientBuffer;
-                }
-                writeBlend(held, /** @type {number[]} */ (brush.positions), factors, positions,
-                    held.length, false, false);
-                return Ok;
-            }))),
-        /** Status GdipSetPathGradientBlend(GpPathGradient*, const REAL*, const REAL*, INT) */
-        GdipSetPathGradientBlend: signed(
-            'Status GdipSetPathGradientBlend(GpPathGradient*, '
-                + 'const REAL*, const REAL*, INT)',
-            fn(16, onBrush(PATH, (brush, [factors, positions, count])=>{
-                const blend = readBlend(factors, positions, count, 1, false);
-                if (!blend)
-                {
-                    return InvalidParameter;
-                }
-                brush.factors = blend.values;
-                brush.positions = blend.positions;
-                return Ok;
-            }))),
-        /** Status GdipSetPathGradientLinearBlend(GpPathGradient*, REAL focus, REAL scale) */
-        GdipSetPathGradientLinearBlend: signed(
-            'Status GdipSetPathGradientLinearBlend(GpPathGradient*, '
-                + 'REAL focus, REAL scale)',
-            fn(12, onBrush(PATH, (brush, [focus, scale])=>{
-                const at = kit.real(focus);
-                const peak = kit.real(scale);
-                [brush.factors, brush.positions] = at === 0 ? [[peak, 0], [0, 1]]
-                    : at === 1 ? [[0, peak], [0, 1]] : [[0, peak, 0], [0, at, 1]];
-                return Ok;
-            }), { floats: { 1: 'f32', 2: 'f32' } })),
-        /** Status GdipSetPathGradientSigmaBlend(GpPathGradient *brush, REAL focus, REAL scale) */
-        GdipSetPathGradientSigmaBlend: signed(
-            'Status GdipSetPathGradientSigmaBlend(GpPathGradient *brush, '
-                + 'REAL focus, REAL scale)',
-            fn(12, onBrush(PATH, (brush, [focus, scale])=>
-                sigmaBlend(brush, kit.real(focus), kit.real(scale))),
-            { floats: { 1: 'f32', 2: 'f32' } })),
-        /** Status GdipGetPathGradientPresetBlendCount(GpPathGradient *brush, INT *count) */
-        GdipGetPathGradientPresetBlendCount: signed(
-            'Status GdipGetPathGradientPresetBlendCount(GpPathGradient *brush, '
-                + 'INT *count)',
-            fn(8, onBrush(PATH, (brush, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, /** @type {number[]} */ (brush.presetColors).length);
-                return Ok;
-            }))),
-        /** Status GdipGetPathGradientPresetBlend(GpPathGradient*, ARGB*, REAL*, INT count) */
-        GdipGetPathGradientPresetBlend: signed(
-            'Status GdipGetPathGradientPresetBlend(GpPathGradient*, '
-                + 'ARGB*, REAL*, INT count)',
-            fn(16, onBrush(PATH, (brush, [colors, positions, count])=>
-                getPreset(brush, colors, positions, count | 0, OutOfMemory)))),
-        /** Status GdipSetPathGradientPresetBlend(GpPathGradient*, const ARGB*, const REAL*, INT) */
-        GdipSetPathGradientPresetBlend: signed(
-            'Status GdipSetPathGradientPresetBlend(GpPathGradient*, '
-                + 'const ARGB*, const REAL*, INT)',
-            fn(16, onBrush(PATH, (brush, [colors, positions, count])=>
-                setPreset(brush, colors, positions, count)))),
-        /** Status GdipGetPathGradientTransform(GpPathGradient *brush, GpMatrix *matrix) */
-        GdipGetPathGradientTransform: signed(
-            'Status GdipGetPathGradientTransform(GpPathGradient *brush, '
-                + 'GpMatrix *matrix)',
-            fn(8, onBrush(PATH, (brush, [matrix])=>
-                (matrices.set(matrix, /** @type {import('./matrix.js').Elements} */ (brush.transform))
-                    ? Ok : InvalidParameter)))),
-        /** Status GdipSetPathGradientTransform(GpPathGradient *brush, GpMatrix *matrix) */
-        GdipSetPathGradientTransform: signed(
-            'Status GdipSetPathGradientTransform(GpPathGradient *brush, '
-                + 'GpMatrix *matrix)',
-            fn(8, onBrush(PATH, (brush, [matrix])=>
-                setTransform(brush, matrix)))),
-        /** Status GdipResetPathGradientTransform(GpPathGradient *brush) */
-        GdipResetPathGradientTransform: signed(
-            'Status GdipResetPathGradientTransform(GpPathGradient *brush)',
-            fn(4, onBrush(PATH, brush=>{
-                brush.transform = [...IDENTITY];
-                return Ok;
-            }))),
-        /** Status GdipMultiplyPathGradientTransform(GpPathGradient*, const GpMatrix*, order) */
-        GdipMultiplyPathGradientTransform: signed(
-            'Status GdipMultiplyPathGradientTransform(GpPathGradient*, '
-                + 'const GpMatrix*, order)',
-            fn(12, onBrush(PATH, (brush, [matrix, order])=>
-                multiplyTransform(brush, matrix, order)))),
-        /**
-         * Status GdipTranslatePathGradientTransform(GpPathGradient*, REAL dx, REAL dy, REAL order)
-         */
-        GdipTranslatePathGradientTransform: signed(
-            'Status GdipTranslatePathGradientTransform(GpPathGradient*, '
-                + 'REAL dx, REAL dy, REAL order)',
-            fn(16, onBrush(PATH, (brush, [dx, dy, order])=>
-                applyTransform(brush, [1, 0, 0, 1, kit.real(dx), kit.real(dy)], order)),
-            { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } })),
-        /** Status GdipScalePathGradientTransform(GpPathGradient*, REAL sx, REAL sy, REAL order) */
-        GdipScalePathGradientTransform: signed(
-            'Status GdipScalePathGradientTransform(GpPathGradient*, '
-                + 'REAL sx, REAL sy, REAL order)',
-            fn(16, onBrush(PATH, (brush, [sx, sy, order])=>
-                applyTransform(brush, [kit.real(sx), 0, 0, kit.real(sy), 0, 0], order)),
-            { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } })),
-        /** Status GdipRotatePathGradientTransform(GpPathGradient*, REAL angle, REAL order) */
-        GdipRotatePathGradientTransform: signed(
-            'Status GdipRotatePathGradientTransform(GpPathGradient*, '
-                + 'REAL angle, REAL order)',
-            fn(12, onBrush(PATH, (brush, [angle, order])=>
-                applyTransform(brush, rotation(kit.real(angle)), order)),
-            { floats: { 1: 'f32', 2: 'f32' } })),
+            })),
+        GdipGetPathGradientRect: fn('Status GdipGetPathGradientRect(GpPathGradient *brush, '
+            + 'GpRectF *rect)', onBrush(PATH, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            kit.putF32s(out, /** @type {number[]} */ (brush.rect));
+            return Ok;
+        })),
+        GdipGetPathGradientRectI: fn('Status GdipGetPathGradientRectI(GpPathGradient *brush, '
+            + 'GpRect *rect)', onBrush(PATH, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32s(out, /** @type {number[]} */ (brush.rect).map(Math.round));
+            return Ok;
+        })),
+        GdipGetPathGradientWrapMode: fn('Status GdipGetPathGradientWrapMode('
+            + 'GpPathGradient *brush, GpWrapMode *wrap)', onBrush(PATH, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, /** @type {number} */ (brush.wrap));
+            return Ok;
+        })),
+        GdipSetPathGradientWrapMode: fn('Status GdipSetPathGradientWrapMode('
+            + 'GpPathGradient *brush, GpWrapMode wrap)', onBrush(PATH, (brush, [wrap])=>{
+            brush.wrap = wrap >>> 0;
+            return Ok;
+        })),
+        GdipGetPathGradientGammaCorrection: fn('Status GdipGetPathGradientGammaCorrection('
+            + 'GpPathGradient *brush, BOOL *gamma)', onBrush(PATH, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, Number(brush.gamma === true));
+            return Ok;
+        })),
+        GdipSetPathGradientGammaCorrection: fn('Status GdipSetPathGradientGammaCorrection('
+            + 'GpPathGradient *brush, BOOL gamma)', onBrush(PATH, (brush, [gamma])=>{
+            brush.gamma = gamma !== 0;
+            return Ok;
+        })),
+        GdipGetPathGradientFocusScales: fn('Status GdipGetPathGradientFocusScales('
+            + 'GpPathGradient *brush, REAL *x, REAL *y)', onBrush(PATH, (brush, [x, y])=>{
+            if (!x || !y)
+            {
+                return InvalidParameter;
+            }
+            const [sx, sy] = /** @type {[number, number]} */ (brush.focus);
+            guest.setF32(x, sx);
+            guest.setF32(y, sy);
+            return Ok;
+        })),
+        GdipSetPathGradientFocusScales: fn('Status GdipSetPathGradientFocusScales('
+            + 'GpPathGradient *brush, REAL x, REAL y)', onBrush(PATH, (brush, [x, y])=>{
+            brush.focus = [kit.real(x), kit.real(y)];
+            return Ok;
+        })),
+        GdipGetPathGradientBlendCount: fn('Status GdipGetPathGradientBlendCount('
+            + 'GpPathGradient *brush, INT *count)', onBrush(PATH, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, /** @type {number[]} */ (brush.factors).length);
+            return Ok;
+        })),
+        GdipGetPathGradientBlend: fn('Status GdipGetPathGradientBlend(GpPathGradient*, '
+            + 'REAL *factors, REAL *positions, INT)',
+        onBrush(PATH, (brush, [factors, positions, count])=>{
+            const held = /** @type {number[]} */ (brush.factors);
+            if (!factors || !positions || (count | 0) <= 0)
+            {
+                return InvalidParameter;
+            }
+            if ((count | 0) < held.length)
+            {
+                return InsufficientBuffer;
+            }
+            writeBlend(held, /** @type {number[]} */ (brush.positions), factors, positions,
+                held.length, false, false);
+            return Ok;
+        })),
+        GdipSetPathGradientBlend: fn('Status GdipSetPathGradientBlend(GpPathGradient*, '
+            + 'const REAL*, const REAL*, INT)',
+        onBrush(PATH, (brush, [factors, positions, count])=>{
+            const blend = readBlend(factors, positions, count, 1, false);
+            if (!blend)
+            {
+                return InvalidParameter;
+            }
+            brush.factors = blend.values;
+            brush.positions = blend.positions;
+            return Ok;
+        })),
+        GdipSetPathGradientLinearBlend: fn('Status GdipSetPathGradientLinearBlend('
+            + 'GpPathGradient*, REAL focus, REAL scale)', onBrush(PATH, (brush, [focus, scale])=>{
+            const at = kit.real(focus);
+            const peak = kit.real(scale);
+            [brush.factors, brush.positions] = at === 0 ? [[peak, 0], [0, 1]]
+                : at === 1 ? [[0, peak], [0, 1]] : [[0, peak, 0], [0, at, 1]];
+            return Ok;
+        })),
+        GdipSetPathGradientSigmaBlend: fn('Status GdipSetPathGradientSigmaBlend('
+            + 'GpPathGradient *brush, REAL focus, REAL scale)',
+        onBrush(PATH, (brush, [focus, scale])=>
+            sigmaBlend(brush, kit.real(focus), kit.real(scale)))),
+        GdipGetPathGradientPresetBlendCount: fn('Status GdipGetPathGradientPresetBlendCount('
+            + 'GpPathGradient *brush, INT *count)', onBrush(PATH, (brush, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, /** @type {number[]} */ (brush.presetColors).length);
+            return Ok;
+        })),
+        GdipGetPathGradientPresetBlend: fn('Status GdipGetPathGradientPresetBlend('
+            + 'GpPathGradient*, ARGB*, REAL*, INT count)',
+        onBrush(PATH, (brush, [colors, positions, count])=>
+            getPreset(brush, colors, positions, count | 0, OutOfMemory))),
+        GdipSetPathGradientPresetBlend: fn('Status GdipSetPathGradientPresetBlend('
+            + 'GpPathGradient*, const ARGB*, const REAL*, INT)',
+        onBrush(PATH, (brush, [colors, positions, count])=>
+            setPreset(brush, colors, positions, count))),
+        GdipGetPathGradientTransform: fn('Status GdipGetPathGradientTransform('
+            + 'GpPathGradient *brush, GpMatrix *matrix)', onBrush(PATH, (brush, [matrix])=>
+            (matrices.set(matrix, /** @type {import('./matrix.js').Elements} */ (brush.transform))
+                ? Ok : InvalidParameter))),
+        GdipSetPathGradientTransform: fn('Status GdipSetPathGradientTransform('
+            + 'GpPathGradient *brush, GpMatrix *matrix)', onBrush(PATH, (brush, [matrix])=>
+            setTransform(brush, matrix))),
+        GdipResetPathGradientTransform: fn('Status GdipResetPathGradientTransform('
+            + 'GpPathGradient *brush)', onBrush(PATH, brush=>{
+            brush.transform = [...IDENTITY];
+            return Ok;
+        })),
+        GdipMultiplyPathGradientTransform: fn('Status GdipMultiplyPathGradientTransform('
+            + 'GpPathGradient *brush, const GpMatrix *matrix, GpMatrixOrder order)',
+        onBrush(PATH, (brush, [matrix, order])=>
+            multiplyTransform(brush, matrix, order))),
+        GdipTranslatePathGradientTransform: fn('Status GdipTranslatePathGradientTransform('
+            + 'GpPathGradient *brush, REAL dx, REAL dy, GpMatrixOrder order)',
+        onBrush(PATH, (brush, [dx, dy, order])=>
+            applyTransform(brush, [1, 0, 0, 1, kit.real(dx), kit.real(dy)], order))),
+        GdipScalePathGradientTransform: fn('Status GdipScalePathGradientTransform('
+            + 'GpPathGradient *brush, REAL sx, REAL sy, GpMatrixOrder order)',
+        onBrush(PATH, (brush, [sx, sy, order])=>
+            applyTransform(brush, [kit.real(sx), 0, 0, kit.real(sy), 0, 0], order))),
+        GdipRotatePathGradientTransform: fn('Status GdipRotatePathGradientTransform('
+            + 'GpPathGradient *brush, REAL angle, GpMatrixOrder order)',
+        onBrush(PATH, (brush, [angle, order])=>
+            applyTransform(brush, rotation(kit.real(angle)), order))),
     };
 
     /**

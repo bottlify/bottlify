@@ -204,10 +204,6 @@ export const ARGUMENT_WORDS = Object.freeze(Object.fromEntries(
             ...(EXTENSION_WORDS[Number(words)] ?? []),
         ]])));
 
-/** The words each export takes, by name. */
-const WORDS_OF = new Map(Object.entries(ARGUMENT_WORDS)
-    .flatMap(([words, names])=>names.map(name=>[name, Number(words)])));
-
 /**
  * WGL's functions as `registry.js` has OpenGL's, `return:arguments`, a letter each, from
  * wingdi.h's prototypes and the WGL extensions': Khronos' registry of OpenGL has none.
@@ -259,51 +255,25 @@ const WGL_SIGNATURES = Object.freeze({
     wglUseFontOutlinesW: 'i:iiiiffip',
 });
 
+/** A type of the kind each letter of a signature stands for (`registry.js`). */
+const LETTER_TYPES = /** @type {Record<string, string>} */ ({ i: 'GLint', f: 'GLfloat',
+    d: 'GLdouble', l: 'GLuint64', p: 'void *', z: 'size_t', v: 'void' });
+
 /**
- * What the bridge has to know of an export to call it for a 64-bit caller, who passes each
- * argument in one register or stack slot of eight bytes where the handler takes the 32-bit
- * layout: which words are floats and doubles, 64-bit integers, addresses and sizes, and
- * whether it answers an address. Read from the one declaration of the export's prototype.
+ * An export's declaration, as every other library's is written: the registry says its types by
+ * their width alone, so one of 32 bits stands as a GLint whatever its name there.
  *
  * @param {string} name
- * @returns {{ floats?: Record<number, 'f32' | 'f64'>, quadwords?: number[],
- *     addresses?: number[], sizes?: number[], returns?: 'pointer' }}
  */
-export function argumentShape(name){
+export function declarationOf(name){
     const signature = GL_SIGNATURES[name] ?? WGL_SIGNATURES[name];
     if (signature === undefined)
     {
         throw new Error(`opengl: ${name} has no signature`);
     }
     const [back, letters] = signature.split(':');
-    /** @type {ReturnType<typeof argumentShape>} */
-    const shape = back === 'p' ? { returns: 'pointer' } : {};
-    let at = 0;
-    for (const letter of letters)
-    {
-        if (letter === 'f' || letter === 'd')
-        {
-            (shape.floats ??= {})[at] = letter === 'f' ? 'f32' : 'f64';
-        }
-        else if (letter === 'l')
-        {
-            (shape.quadwords ??= []).push(at);
-        }
-        else if (letter === 'p')
-        {
-            (shape.addresses ??= []).push(at);
-        }
-        else if (letter === 'z')
-        {
-            (shape.sizes ??= []).push(at);
-        }
-        at += letter === 'd' || letter === 'l' ? 2 : 1;
-    }
-    if (at !== WORDS_OF.get(name))
-    {
-        throw new Error(`opengl: ${name}'s arguments take ${at} words, not ${WORDS_OF.get(name)}`);
-    }
-    return shape;
+    return `${LETTER_TYPES[back]} ${name}(${
+        [...letters].map(letter=>LETTER_TYPES[letter]).join(', ')})`;
 }
 
 /** Where the handles this layer hands out start. Nothing else mints these. */
@@ -2652,16 +2622,14 @@ export function createOpengl(services){
     }
 
     /**
-     * @type {Record<string, { argBytes?: number, sig?: string,
-     *     handler: (args: number[]) => number | Promise<number> }>}
+     * @type {Record<string, { handler: (args: number[]) => number | Promise<number> }>}
      */
     const table = {};
-    for (const [words, names] of Object.entries(ARGUMENT_WORDS))
+    for (const names of Object.values(ARGUMENT_WORDS))
     {
         for (const name of names)
         {
             table[name] = {
-                argBytes: Number(words) * 4,
                 handler: ()=>{
                     services.divergence?.('OpenGL', `${name} is not implemented: answered 0`,
                         'loss');

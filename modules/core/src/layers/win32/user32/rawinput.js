@@ -460,9 +460,6 @@ export function createRawInput({ host, isWindow, focus, foreground }){
         },
 
         /**
-         * UINT GetRawInputDeviceInfoA(HANDLE hDevice, UINT uiCommand, LPVOID pData,
-         *   PUINT pcbSize), and the W form
-         *
          * The device's interface name (its size in characters), its
          * RID_DEVICE_INFO, or its preparsed data, which a mouse or a
          * keyboard has none of. A null buffer is told the size; one too

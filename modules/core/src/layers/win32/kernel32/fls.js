@@ -37,7 +37,6 @@
 import { TEB, TEB64 } from './teb.js';
 import { wholeAddress } from '../common/pointers.js';
 import { imm32 } from '../../../system/x86.js';
-import { argBytesOf, shapeOf } from '../../../system/signature.js';
 
 /** FLS_MAXIMUM_AVAILABLE: indexes 1 to 127, 0 being none. */
 const FLS_SLOTS = 128;
@@ -372,8 +371,7 @@ export function createFiberLocalStorage(host){
      * @param {string} label @param {any} spec
      */
     const placed = (make, label, spec)=>(/** @type {any} */ builder)=>{
-        const trap = builder.register(label, { argBytes: argBytesOf(spec), handler: spec.handler,
-            returns: shapeOf(spec).returns });
+        const trap = builder.register(label, spec);
         const size = make(0, trap).length;
         const at = host.allocateCode?.(size) ?? 0;
         if (at !== 0)

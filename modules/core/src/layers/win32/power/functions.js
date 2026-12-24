@@ -6,7 +6,6 @@
 
 import { guestBytesEqual } from '../../../system/port.js';
 import { utf16z } from '../common/utf16.js';
-import { signed } from '../../../system/signature.js';
 import { powerInformation } from './information.js';
 
 /**
@@ -50,8 +49,8 @@ const PLATFORM_ROLE_DESKTOP = 1;
 export function createPowrprofFunctions(host){
     const { guest } = host;
     /** A policy call this machine has no policy for: FALSE, as Vista on answers it. */
-    const noPolicy = (/** @type {number} */ argBytes)=>({
-        argBytes,
+    const noPolicy = (/** @type {string} */ sig)=>({
+        sig,
         /** @type {(args: number[]) => number} */
         handler: ()=>{
             host.setLastError(ERROR_NOT_SUPPORTED);
@@ -86,7 +85,10 @@ export function createPowrprofFunctions(host){
             sig: 'POWER_PLATFORM_ROLE PowerDeterminePlatformRoleEx(ULONG Version)',
             handler: ()=>PLATFORM_ROLE_DESKTOP,
         },
-        PowerDeterminePlatformRole: { argBytes: 0, handler: ()=>PLATFORM_ROLE_DESKTOP },
+        PowerDeterminePlatformRole: {
+            sig: 'POWER_PLATFORM_ROLE PowerDeterminePlatformRole(void)',
+            handler: ()=>PLATFORM_ROLE_DESKTOP,
+        },
 
         /** Balanced, the one scheme, in a block the caller LocalFrees. */
         PowerGetActiveScheme: {
@@ -109,9 +111,7 @@ export function createPowrprofFunctions(host){
         },
 
         /**
-         * DWORD PowerReadACValue(HKEY, const GUID *Scheme, const GUID *SubGroup,
-         *     const GUID *Setting, PULONG Type, LPBYTE Buffer, LPDWORD BufferSize),
-         *     PowerReadDCValue alike
+         * PowerReadACValue and PowerReadDCValue
          *
          * The scheme keeps no settings to read: ERROR_FILE_NOT_FOUND, as for a
          * setting the scheme does not have.
@@ -122,7 +122,12 @@ export function createPowrprofFunctions(host){
                 + 'LPBYTE Buffer, LPDWORD BufferSize)',
             handler: ()=>ERROR_FILE_NOT_FOUND,
         },
-        PowerReadDCValue: { argBytes: 28, handler: ()=>ERROR_FILE_NOT_FOUND },
+        PowerReadDCValue: {
+            sig: 'DWORD PowerReadDCValue(HKEY RootPowerKey, const GUID *SchemeGuid, '
+                + 'const GUID *SubGroupOfPowerSettingsGuid, const GUID *PowerSettingGuid, '
+                + 'PULONG Type, LPBYTE Buffer, LPDWORD BufferSize)',
+            handler: ()=>ERROR_FILE_NOT_FOUND,
+        },
 
         /**
          * The schemes are Balanced alone; it has no subgroups or settings,
@@ -198,22 +203,16 @@ export function createPowrprofFunctions(host){
             },
         },
 
-        ReadProcessorPwrScheme: signed(
-            'BOOLEAN ReadProcessorPwrScheme(UINT, '
-                + 'PMACHINE_PROCESSOR_POWER_POLICY)',
-            noPolicy(8)),
-        WriteProcessorPwrScheme: signed(
-            'BOOLEAN WriteProcessorPwrScheme(UINT, '
-                + 'PMACHINE_PROCESSOR_POWER_POLICY)',
-            noPolicy(8)),
-        ReadPwrScheme: signed('BOOLEAN ReadPwrScheme(UINT uiID, PPOWER_POLICY)', noPolicy(8)),
-        WritePwrScheme: signed(
-            'BOOLEAN WritePwrScheme(PUINT puiID, LPWSTR lpszName, '
-                + 'LPWSTR lpszDescription, PPOWER_POLICY)',
-            noPolicy(16)),
-        DeletePwrScheme: signed('BOOLEAN DeletePwrScheme(UINT uiID)', noPolicy(4)),
+        ReadProcessorPwrScheme: noPolicy('BOOLEAN ReadProcessorPwrScheme(UINT, '
+            + 'PMACHINE_PROCESSOR_POWER_POLICY)'),
+        WriteProcessorPwrScheme: noPolicy('BOOLEAN WriteProcessorPwrScheme(UINT, '
+            + 'PMACHINE_PROCESSOR_POWER_POLICY)'),
+        ReadPwrScheme: noPolicy('BOOLEAN ReadPwrScheme(UINT uiID, PPOWER_POLICY)'),
+        WritePwrScheme: noPolicy('BOOLEAN WritePwrScheme(PUINT puiID, LPWSTR lpszName, '
+            + 'LPWSTR lpszDescription, PPOWER_POLICY)'),
+        DeletePwrScheme: noPolicy('BOOLEAN DeletePwrScheme(UINT uiID)'),
         /** No XP-era policy to hand the callback. */
-        EnumPwrSchemes: signed('BOOLEAN EnumPwrSchemes(PWRSCHEMESENUMPROC, LPARAM)', noPolicy(8)),
+        EnumPwrSchemes: noPolicy('BOOLEAN EnumPwrSchemes(PWRSCHEMESENUMPROC, LPARAM)'),
         /** No scheme here takes a write. */
         CanUserWritePwrScheme: { sig: 'BOOLEAN CanUserWritePwrScheme(void)', handler: ()=>0 },
 
@@ -242,7 +241,8 @@ export function createPdhFunctions(host){
     let nextQuery = 0x5100;
 
     const openQuery = {
-        argBytes: 12,
+        sig: 'PDH_STATUS PdhOpenQuery(LPCSTR szDataSource, DWORD_PTR dwUserData, '
+            + 'PDH_HQUERY *phQuery)',
         /** @param {number[]} args */
         handler: ([, , out])=>{
             if (!out)
@@ -257,12 +257,7 @@ export function createPdhFunctions(host){
         },
     };
 
-    /**
-     * PDH_STATUS PdhAddCounter(PDH_HQUERY hQuery, LPCSTR szFullCounterPath,
-     *     DWORD_PTR dwUserData, PDH_HCOUNTER *phCounter)
-     *
-     * No counter path names an object here.
-     */
+    /** No counter path names an object here. */
     const addCounter = {
         sig: 'PDH_STATUS PdhAddCounterA(PDH_HQUERY hQuery, LPCSTR szFullCounterPath, '
             + 'DWORD_PTR dwUserData, PDH_HCOUNTER *phCounter)',
@@ -271,18 +266,9 @@ export function createPdhFunctions(host){
     };
 
     return {
-        PdhOpenQueryA: signed(
-            'PDH_STATUS PdhOpenQueryA(LPCSTR szDataSource, '
-                + 'DWORD_PTR dwUserData, PDH_HQUERY *phQuery)',
-            openQuery),
-        PdhOpenQueryW: signed(
-            'PDH_STATUS PdhOpenQueryW(LPCSTR szDataSource, '
-                + 'DWORD_PTR dwUserData, PDH_HQUERY *phQuery)',
-            openQuery),
-        PdhOpenQuery: signed(
-            'PDH_STATUS PdhOpenQuery(LPCSTR szDataSource, '
-                + 'DWORD_PTR dwUserData, PDH_HQUERY *phQuery)',
-            openQuery),
+        PdhOpenQueryA: openQuery,
+        PdhOpenQueryW: openQuery,
+        PdhOpenQuery: openQuery,
         PdhAddCounterA: addCounter,
         PdhAddCounterW: addCounter,
         PdhAddEnglishCounterA: addCounter,

@@ -25,18 +25,7 @@ import { scanInteger, scanFloat, scanStandardDecimal } from './convert.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16, utf16z } from '../common/utf16.js';
-import { signed } from '../../../system/signature.js';
-
-/**
- * How many stack slots a variadic function reads past its fixed arguments.
- *
- * The bridge reads exactly `argBytes` off the stack, and a format string is
- * what decides how many of those a call actually uses. Under cdecl the caller
- * pops, so declaring more than were pushed costs nothing: the slots nobody
- * asked for are never looked at. Declaring only the fixed part hands every
- * conversion a zero.
- */
-export const VARIADIC_SLOTS = 32;
+import { VARIADIC_SLOTS, variadic } from './cdecl.js';
 
 const MAX_STRING = 1 << 20;
 
@@ -681,7 +670,7 @@ export function createScanFunctions(host){
     const store = createScanStore(host);
 
     /**
-     * @param {number} fixed  Slots before the variadic tail begins.
+     * @param {string} sig @param {number} fixed  Slots before the variadic tail begins.
      * @param {(args: number[]) => string} inputOf
      * @param {(pointer: number) => string} [formatOf]
      * @param {boolean} [wide]
@@ -689,81 +678,64 @@ export function createScanFunctions(host){
      * @param {boolean} [standard]
      * @param {boolean} [floats]
      */
-    const scanf = (fixed, inputOf, formatOf = narrowAt, wide = false, secure = false,
-        standard = false, floats = true)=>({
-        convention: 'cdecl',
-        // The pointers to store through are the variadic tail, and only as
-        // many slots as are declared are read: with the fixed part alone,
-        // every conversion would be stored through a null pointer.
-        argBytes: (fixed + VARIADIC_SLOTS) * 4,
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ args)=>{
-            let taken = fixed;
-            const assigned = runScan(inputOf(args), formatOf(args[fixed - 1]),
-                ()=>args[taken++] ?? 0, store,
-                { wide, secure, standard, floats, pointerBytes: guest.pointerSize });
-            // msvcrt's wide scan answers no input with nothing assigned, not
-            // with EOF, as the later runtimes do.
-            return wide && !standard && assigned === SCAN_EOF ? 0 : assigned;
-        },
+    const scanf = (sig, fixed, inputOf, formatOf = narrowAt, wide = false, secure = false,
+        standard = false, floats = true)=>variadic(sig, args=>{
+        let taken = fixed;
+        const assigned = runScan(inputOf(args), formatOf(args[fixed - 1]),
+            ()=>args[taken++] ?? 0, store,
+            { wide, secure, standard, floats, pointerBytes: guest.pointerSize });
+        // msvcrt's wide scan answers no input with nothing assigned, not
+        // with EOF, as the later runtimes do.
+        return wide && !standard && assigned === SCAN_EOF ? 0 : assigned;
     });
 
 
     return {
-        /** int sscanf(const char *buffer, const char *format, ...) */
-        sscanf: signed(
+        sscanf: scanf(
             'int sscanf(const char *buffer, const char *format, ...)',
-            scanf(2, args=>narrowAt(args[0]))),
+            2, args=>narrowAt(args[0])),
 
         /**
-         * int _snscanf(const char *buffer, size_t count, const char *format, ...)
-         *
          * The count bounds the input rather than the output, so a buffer that
          * is not terminated at all is still safe to read from.
          */
-        _snscanf: signed(
-            'int _snscanf(const char *buffer, size_t count, '
-                + 'const char *format, ...)',
-            scanf(3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0))),
+        _snscanf: scanf(
+            'int _snscanf(const char *buffer, size_t count, const char *format, ...)',
+            3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0)),
 
-        /** int sscanf_s(const char *buffer, const char *format, ...) */
-        sscanf_s: signed(
+        sscanf_s: scanf(
             'int sscanf_s(const char *buffer, const char *format, ...)',
-            scanf(2, args=>narrowAt(args[0]), narrowAt, false, true)),
+            2, args=>narrowAt(args[0]), narrowAt, false, true),
 
-        [KERNEL_SCAN]: scanf(2, args=>narrowAt(args[0]), narrowAt, false, false, false,
-            false),
+        [KERNEL_SCAN]: scanf(
+            'int sscanf(const char *buffer, const char *format, ...)',
+            2, args=>narrowAt(args[0]), narrowAt, false, false, false, false),
 
         // The universal runtime's string scans (`runScan`'s `standard`), the
         // count bounding the input or not, secure or not.
         [STANDARD_SCAN]: {
-            sscanf: signed(
+            sscanf: scanf(
                 'int sscanf(const char *buffer, const char *format, ...)',
-                scanf(2, args=>narrowAt(args[0]), narrowAt, false, false, true)),
-            sscanf_s: signed(
+                2, args=>narrowAt(args[0]), narrowAt, false, false, true),
+            sscanf_s: scanf(
                 'int sscanf_s(const char *buffer, const char *format, ...)',
-                scanf(2, args=>narrowAt(args[0]), narrowAt, false, true, true)),
-            _snscanf: signed(
-                'int _snscanf(const char *buffer, size_t count, '
-                    + 'const char *format, ...)',
-                scanf(3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0), narrowAt,
-                    false, false, true)),
-            _snscanf_s: scanf(3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0), narrowAt,
-                false, true, true),
+                2, args=>narrowAt(args[0]), narrowAt, false, true, true),
+            _snscanf: scanf(
+                'int _snscanf(const char *buffer, size_t count, const char *format, ...)',
+                3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0), narrowAt,
+                false, false, true),
+            _snscanf_s: scanf(
+                'int _snscanf_s(const char *input, size_t length, const char *format, ...)',
+                3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0), narrowAt, false, true, true),
         },
 
-        /**
-         * int swscanf(const wchar_t *buffer, const wchar_t *format, ...)
-         *
-         * %s and %c store wide text here, %S, %C and an h narrow.
-         */
-        swscanf: signed(
+        /** %s and %c store wide text here, %S, %C and an h narrow. */
+        swscanf: scanf(
             'int swscanf(const wchar_t *buffer, const wchar_t *format, ...)',
-            scanf(2, args=>unitsAt(args[0]), unitsAt, true)),
+            2, args=>unitsAt(args[0]), unitsAt, true),
 
-        /** int swscanf_s(const wchar_t *buffer, const wchar_t *format, ...) */
-        swscanf_s: signed(
+        swscanf_s: scanf(
             'int swscanf_s(const wchar_t *buffer, const wchar_t *format, ...)',
-            scanf(2, args=>unitsAt(args[0]), unitsAt, true, true)),
+            2, args=>unitsAt(args[0]), unitsAt, true, true),
     };
 }

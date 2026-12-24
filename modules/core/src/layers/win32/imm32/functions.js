@@ -33,7 +33,6 @@
  *           Absent, the message is only classified.
  */
 
-import { signed } from '../../../system/signature.js';
 
 /** What a call on an input context answers in the last error when it was handed none. */
 const ERROR_INVALID_HANDLE = 6;
@@ -67,10 +66,10 @@ export function createImmFunctions(host){
      * other is not one of ours, and Windows answers FALSE with
      * ERROR_INVALID_HANDLE for both.
      *
-     * @param {number} argBytes
+     * @param {string} sig
      */
-    const noContext = argBytes=>({
-        argBytes,
+    const noContext = sig=>({
+        sig,
         handler: ()=>{
             host.setLastError?.(ERROR_INVALID_HANDLE);
             return 0;
@@ -84,7 +83,8 @@ export function createImmFunctions(host){
      * is not one of ours sets ERROR_INVALID_HANDLE, as Windows does.
      */
     const compositionString = {
-        argBytes: 16,
+        sig: 'LONG ImmGetCompositionString(HIMC hIMC, DWORD dwIndex, LPVOID lpBuf, '
+            + 'DWORD dwBufLen)',
         /** @param {number[]} args */
         handler: ([himc])=>{
             if (himc !== 0)
@@ -133,37 +133,25 @@ export function createImmFunctions(host){
          * locked: NULL, and FALSE for the unlock, as an invalid handle answers.
          */
         ImmLockIMC: { sig: 'LPINPUTCONTEXT ImmLockIMC(HIMC hIMC)', handler: ()=>0 },
-        ImmUnlockIMC: { argBytes: 4, handler: ()=>0 },
+        ImmUnlockIMC: { sig: 'BOOL ImmUnlockIMC(HIMC hIMC)', handler: ()=>0 },
         ImmLockIMCC: { sig: 'LPVOID ImmLockIMCC(HIMCC hIMCC)', handler: ()=>0 },
-        ImmUnlockIMCC: { argBytes: 4, handler: ()=>0 },
+        ImmUnlockIMCC: { sig: 'BOOL ImmUnlockIMCC(HIMCC hIMCC)', handler: ()=>0 },
 
-        ImmGetCompositionStringA: signed(
-            'LONG ImmGetCompositionStringA(HIMC hIMC, '
-                + 'DWORD dwIndex, LPVOID lpBuf, DWORD dwBufLen)',
-            compositionString),
-        ImmGetCompositionStringW: signed(
-            'LONG ImmGetCompositionStringW(HIMC, DWORD, '
-                + 'LPVOID, DWORD)',
-            compositionString),
+        ImmGetCompositionStringA: compositionString,
+        ImmGetCompositionStringW: compositionString,
 
         /**
          * A program sets the font its composition window would draw in; there
          * is no window to draw, and no context to keep the font in.
          */
-        ImmSetCompositionFontA: signed(
-            'BOOL ImmSetCompositionFontA(HIMC hIMC, '
-                + 'LPLOGFONTA lplf)',
-            noContext(8)),
-        ImmSetCompositionFontW: signed(
-            'BOOL ImmSetCompositionFontW(HIMC hIMC, '
-                + 'LPLOGFONTW lplf)',
-            noContext(8)),
+        ImmSetCompositionFontA: noContext('BOOL ImmSetCompositionFontA(HIMC hIMC, '
+            + 'LPLOGFONTA lplf)'),
+        ImmSetCompositionFontW: noContext('BOOL ImmSetCompositionFontW(HIMC hIMC, '
+            + 'LPLOGFONTW lplf)'),
 
         /** Where the composition window would stand, refused as the font is. */
-        ImmSetCompositionWindow: signed(
-            'BOOL ImmSetCompositionWindow(HIMC hIMC, '
-                + 'LPCOMPOSITIONFORM lpCompForm)',
-            noContext(8)),
+        ImmSetCompositionWindow: noContext('BOOL ImmSetCompositionWindow(HIMC hIMC, '
+            + 'LPCOMPOSITIONFORM lpCompForm)'),
 
         ImmGetCandidateListA: {
             sig: 'DWORD ImmGetCandidateListA(HIMC, DWORD, LPCANDIDATELIST, '
@@ -239,7 +227,7 @@ export function createImmFunctions(host){
          * open one on -- ImmGetContext is null -- so, as on Windows for a null or
          * foreign handle, it fails.
          */
-        ImmSetOpenStatus: signed('BOOL ImmSetOpenStatus(HIMC hIMC, BOOL fOpen)', noContext(8)),
+        ImmSetOpenStatus: noContext('BOOL ImmSetOpenStatus(HIMC hIMC, BOOL fOpen)'),
 
         /** Runs an input method's hot key, of which there are none. */
         ImmSimulateHotKey: {
@@ -267,39 +255,24 @@ export function createImmFunctions(host){
          * Where the candidate list would stand: refused for the context, as
          * the composition window's place is.
          */
-        ImmSetCandidateWindow: signed(
-            'BOOL ImmSetCandidateWindow(HIMC hIMC, '
-                + 'LPCANDIDATEFORM lpCandidate)',
-            noContext(8)),
+        ImmSetCandidateWindow: noContext('BOOL ImmSetCandidateWindow(HIMC hIMC, '
+            + 'LPCANDIDATEFORM lpCandidate)'),
 
-        ImmSetCompositionStringA: signed(
-            'BOOL ImmSetCompositionStringA(HIMC hIMC, '
-                + 'DWORD dwIndex, LPVOID lpComp, DWORD dwCompLen, LPVOID lpRead, DWORD dwReadLen)',
-            noContext(24)),
-        ImmSetCompositionStringW: signed(
-            'BOOL ImmSetCompositionStringW(HIMC hIMC, '
-                + 'DWORD dwIndex, LPVOID lpComp, DWORD dwCompLen, LPVOID lpRead, DWORD dwReadLen)',
-            noContext(24)),
+        ImmSetCompositionStringA: noContext('BOOL ImmSetCompositionStringA(HIMC hIMC, '
+            + 'DWORD dwIndex, LPVOID lpComp, DWORD dwCompLen, LPVOID lpRead, DWORD dwReadLen)'),
+        ImmSetCompositionStringW: noContext('BOOL ImmSetCompositionStringW(HIMC hIMC, '
+            + 'DWORD dwIndex, LPVOID lpComp, DWORD dwCompLen, LPVOID lpRead, DWORD dwReadLen)'),
 
         /**
-         * BOOL ImmGetCompositionFontA(HIMC hIMC, LPLOGFONTA lplf), and the W form
-         *
          * The context's font: no context is handed out, so there is none to
          * read, refused as the other calls on a context are.
          */
-        ImmGetCompositionFontA: signed(
-            'BOOL ImmGetCompositionFontA(HIMC hIMC, '
-                + 'LPLOGFONTA lplf)',
-            noContext(8)),
-        ImmGetCompositionFontW: signed(
-            'BOOL ImmGetCompositionFontW(HIMC hIMC, '
-                + 'LPLOGFONTA lplf)',
-            noContext(8)),
+        ImmGetCompositionFontA: noContext('BOOL ImmGetCompositionFontA(HIMC hIMC, '
+            + 'LPLOGFONTA lplf)'),
+        ImmGetCompositionFontW: noContext('BOOL ImmGetCompositionFontW(HIMC hIMC, '
+            + 'LPLOGFONTA lplf)'),
 
         /**
-         * UINT ImmGetIMEFileNameA(HKL hKL, LPSTR lpszFileName, UINT uBufLen), and
-         * the W form
-         *
          * The input method's file. A layout that is none has no file: zero
          * characters, as for its description.
          */
