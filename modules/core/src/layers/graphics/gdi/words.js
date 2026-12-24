@@ -11,8 +11,7 @@
  * and a channel's low bits would be lost (Wine's dib.c, every operation in every format).
  */
 
-import { TRANSPARENT_PIXEL } from './brush.js';
-import { INDEXED, MONOCHROME } from './surface.js';
+import { INDEXED, MONOCHROME, TRANSPARENT_PIXEL } from './surface.js';
 import {
     combineRow, combineWord, ropUsesDestination, ropUsesPattern, ropUsesSource,
 } from './rop.js';

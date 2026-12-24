@@ -227,7 +227,11 @@ flowchart TB
   again with it added. Named by what they hold (a family a program added a face to is named by
   that face's bytes), they are shared by the run's processes; one the cache lets go of is drawn
   again as it is asked for, and one it has no room for is read where it was built for that
-  read and drawn again at the next, counted (`pagesRefused`). A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
+  read and drawn again at the next, counted (`pagesRefused`). A glyph is
+  laid where its strokes fill whole pixels, up to half a pixel from its place, if fewer are partly
+  covered there than as the browser draws it (`gdi/whole-pixels.js`). A font asked for unsmoothed,
+  any font on a surface of eight bits a pixel and fewer, and GetGlyphOutline's one-bit bitmap have
+  glyphs of their own, cut at half a coverage after that. A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
   GetGlyphOutline, DirectWrite's system faces and D3DX's font read its coverage inside the
   read, and D3DX's font reads it again when it writes its page of the device. An OpenGL sized level's RGBA, which a read-back or a copy makes from its
   bytes on a device, is made again at each read and not kept; the processor's rasteriser keeps
@@ -326,8 +330,13 @@ flowchart TB
   address, and an unmap reads the pages written since (`d3d10/render.js`, `GuestStorage`).
   The host's copy of every resource's bytes, which a copy, an update and a read-back work in,
   is held in the run's cache (`backingOf`, `cache/scratch.js` `hold`): from the start for one the
-  program may map or gives its first bytes, and for a DEFAULT one from the first call that writes or
-  reads them, so a target only the GPU draws into holds none. It is zero when made, of its length rounded to a page (the cache places it in a block of a power of
+  program may map or a buffer given its first bytes, for another from the first call that writes or
+  reads them. A texture the program cannot map holds none (`unkept`): its texels go to the GPU
+  through room held for the passing, and what is asked of them later is copied or read back there.
+  Kept as before are the textures the GPU holds in another format than the program's, those of a
+  depth buffer's typeless families, and multisampled ones. A device recorded for the graphics
+  worker holds no texture's bytes but the mapped ones'; a staging resource copied into out of the
+  GPU's is mapped through the device that draws (`playedHolds`). It is zero when made, of its length rounded to a page (the cache places it in a block of a power of
   two, or past a quarter of a segment in a segment of its own), under the process's `scratch/<n>/`
   names on the program's thread (in a worker of its own too) and under the root's `resources/<n>/` names in the graphics
   worker; refused (`NoRoom`: the maker fails, a later call is a loss) where the cache has no room. It is let go of with the

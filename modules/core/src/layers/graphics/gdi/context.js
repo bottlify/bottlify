@@ -31,6 +31,7 @@
  * goes.
  */
 
+import { unsmoothed } from '../../win32/gdi32/faces.js';
 import { BS_SOLID, OPAQUE, createPattern, solidPattern } from './brush.js';
 import {
     BLACKONWHITE, STRETCH_MODES, WHITEONBLACK, alphaBlend, bitBlt, patBlt, sourceConversion,
@@ -47,6 +48,7 @@ import {
     isEmptyRect, nearestEntry, pixelToColor, surfaceBounds,
 } from './surface.js';
 import { encodeDib, setDIBitsToDevice, stretchDIBits } from './dib.js';
+import { DEFAULT_FONT } from './fonts.js';
 import { extTextOut, textExtent } from './text.js';
 import { FLOODFILLSURFACE, floodFill } from './flood.js';
 import { gradientFill, meshBounds } from './gradient.js';
@@ -374,10 +376,10 @@ export function createGdiDrawing(options = {}){
     };
 
     /**
-     * The colour a pen or a brush draws a COLORREF in. On one bit, a section's or a monochrome
-     * bitmap's, a colour it does not have is the entry the background is not nearest to, unless
-     * it is the background, the same COLORREF with its flags (Wine's dib.c "h and v solid
-     * lines" and "Colors" on "1" and "1 ddb", and bitmap.c test_mono_bitmap).
+     * The colour a pen or a section's brush draws a COLORREF in. On one bit, a section's or a
+     * monochrome bitmap's, a colour it does not have is the entry the background is not nearest
+     * to, unless it is the background, the same COLORREF with its flags (Wine's dib.c "h and v
+     * solid lines" and "Colors" on "1" and "1 ddb", and bitmap.c test_mono_bitmap).
      *
      * @param {any} context @param {number} color
      */
@@ -439,11 +441,14 @@ export function createGdiDrawing(options = {}){
      */
     const patternBy = (context, attributes)=>createPattern({
         attributes: attributes.color === undefined ? attributes
-            : { ...attributes, color: inkColor(context, attributes.color) },
+            : { ...attributes, color: context.surface.mono === true
+                && (attributes.style ?? BS_SOLID) === BS_SOLID
+                ? exactColor(context, attributes.color) : inkColor(context, attributes.color) },
         bkMode: context.state.bkMode,
         bkColor: inkColor(context, context.state.bkColor),
         textColor: inkColor(context, context.state.textColor),
         mono: context.surface.mono === true,
+        dest: context.surface,
         oneBit: context.surface.bitCount !== 1 ? undefined : context.surface.mono === true
             ? MONOCHROME : [context.state.textColor, context.state.bkColor].map(color=>
                 colorToPixel(inkColor(context, color))),
@@ -487,7 +492,8 @@ export function createGdiDrawing(options = {}){
         // The engine is asked for the font the program selected; a context
         // with no font record -- one bound outside win32 -- gets its default.
         const record = objects.get(context.state.font);
-        const font = record && record.type === 'font' ? record.attributes : null;
+        const given = record && record.type === 'font' ? record.attributes : DEFAULT_FONT;
+        const font = context.surface.bitCount <= 8 ? unsmoothed(given) : given;
         return { ...cell, glyphs: (text, read, arg)=>fonts.string(text, font, read, arg) };
     };
 

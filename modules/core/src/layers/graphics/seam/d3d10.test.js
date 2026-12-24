@@ -2892,7 +2892,7 @@ test('a swap chain made GDI-compatible makes its buffers so, and only then hands
     assert.equal(h.box.call(gdiBuffer, slot(IDXGISURFACE1_SLOTS, 'ReleaseDC'), [0]), S_OK);
 });
 
-test('UpdateSubresource hands the device the program\'s bytes where they lie, copied once', ()=>{
+test('UpdateSubresource hands the device the program\'s bytes in place, copied once', async()=>{
     const h = seamed();
     const { device } = h.createDeviceAndSwapChain();
     const services = /** @type {any} */ (h.box.services);
@@ -2921,6 +2921,8 @@ test('UpdateSubresource hands the device the program\'s bytes where they lie, co
     h.device(device, 'UpdateSubresource', [texture, 0, 0, dataAt, 16, 64]);
     assert.ok(!copiedFrom.includes(dataAt), 'the program\'s bytes not read through a copy');
     h.device(device, 'CopyResource', [staging, texture]);
+    h.device(device, 'Flush', []);
+    await /** @type {any} */ (h.publisher.objectAt(device)).idle();
     const mapped = h.box.place([0, 0]);
     assert.equal(h.box.call(staging, slot(ID3D10TEXTURE_SLOTS, 'Map'),
         [0, D3D10_MAP.READ, 0, mapped]), S_OK);
