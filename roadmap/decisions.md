@@ -2013,6 +2013,8 @@ card until games have been run with each (`choice.js` `DIRECTX9_CARD`), and so d
 Direct3D 9 has the depth format INTZ beside the cards whose drivers had it (GeForce 8 on, by Aras
 Pranckevicius' "D3D9 GPU Hacks") and the browser's: the depth itself in every channel, at one point
 whatever the filter, as WebGPU filters no depth, so CheckDeviceFormat says no to filtering it.
+And the target format NULL (from the GeForce 7800 on): a colour target that is none, no texture and
+no attachment of a pass.
 `nvapi.dll` and `nvapi64.dll` are beside an NVIDIA card alone, as its driver brings them, from
 release 81.20 on (NVIDIA's own system requirements for them), so not beside the GeForce4: they give
 the driver, the one GPU and its name, and no SLI. An interface they lack is absent and said, the

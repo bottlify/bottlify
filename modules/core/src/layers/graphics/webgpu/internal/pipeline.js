@@ -214,7 +214,7 @@ function lookUp(table, value, what){
  * @property {number} fvf                 Zero when a vertex shader is bound.
  * @property {number} vertexShader        Handle, or zero for fixed function.
  * @property {number} pixelShader         Handle, or zero for fixed function.
- * @property {string} targetFormat
+ * @property {string | undefined} targetFormat  Undefined where the target holds nothing.
  * @property {string} [depthFormat]       Absent when there is no depth target.
  * @property {number} [sampleCount]
  * @property {string} [topology]
@@ -622,7 +622,9 @@ export function pipelineDescriptor(state, layout){
         },
         // Every colour target, by location: the first, then the extra ones.
         targets: [
-            { format: state.targetFormat, blend, writeMask: colorWriteMask(state.colorWrite) },
+            state.targetFormat === undefined ? null
+                : { format: state.targetFormat, blend,
+                    writeMask: colorWriteMask(state.colorWrite) },
             ...(state.extraTargets ?? []).map(extra=>(extra
                 ? {
                     format: extra.format,

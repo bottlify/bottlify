@@ -2249,19 +2249,69 @@ test('an INTZ texture is read as the depth it holds, unfiltered, in the frame it
         entry.texture?.sampleType === 'unfilterable-float'));
 });
 
-test('INTZ is a depth texture alone, and only a card whose driver has it offers it', ()=>{
-    for (const driverFormats of [['INTZ'], []])
+test('a depth buffer is drawn beside a NULL target, which is none to the GPU, cleared and all',
+    async()=>{
+        const h = harness({ width: 8, height: 8 });
+        const { device } = h;
+        /** @type {{ surface?: any }} */
+        const made = {};
+        assert.equal(device.CreateRenderTarget(8, 8, D3DFMT.NULL, true, made), D3DERR_INVALIDCALL);
+        assert.equal(device.CreateRenderTarget(16, 16, D3DFMT.NULL, false, made), D3D_OK);
+        const depth = {};
+        assert.equal(device.CreateDepthStencilSurface(32, 32, D3DFMT.D24S8, depth), D3D_OK);
+        const triangle = new Uint8Array([vertex(0, 0, 0), vertex(8, 0, 0), vertex(0, 8, 0)]
+            .flatMap(bytes=>[...bytes]));
+        assert.equal(device.SetFVF(FVF_TRIANGLE), D3D_OK);
+        assert.equal(device.BeginScene(), D3D_OK);
+        const draw = ()=>assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, triangle,
+            TRIANGLE_STRIDE), D3D_OK);
+        /** @type {{ surface?: any }} */
+        const back = {};
+        assert.equal(device.GetRenderTarget(0, back), D3D_OK);
+        assert.equal(device.SetRenderTarget(0, made.surface), D3D_OK);
+        // A depth buffer larger than the target, where a real one is drawn through a stand-in.
+        assert.equal(device.SetDepthStencilSurface(/** @type {any} */ (depth).surface), D3D_OK);
+        assert.equal(device.Clear(0, null, D3DCLEAR.TARGET | D3DCLEAR.ZBUFFER, 0xff112233, 1, 0),
+            D3D_OK);
+        draw();
+        // With no depth buffer either, nothing is there to draw into.
+        assert.equal(device.SetDepthStencilSurface(null), D3D_OK);
+        assert.equal(device.Clear(0, null, D3DCLEAR.TARGET, 0, 1, 0), D3D_OK);
+        draw();
+        assert.equal(device.StretchRect(made.surface, null, back.surface, null, 1),
+            D3DERR_INVALIDCALL);
+        assert.equal(device.SetRenderTarget(0, back.surface), D3D_OK);
+        draw();
+        assert.equal(device.EndScene(), D3D_OK);
+        await h.present();
+        assert.deepEqual(h.gpu.errors, [], 'the device took the frame');
+        assert.equal(h.gpu.of('draw').length, 3,
+            'the clear under the target\'s corner, the draw beside it, the last into the screen');
+        assert.ok(h.gpu.of('beginRenderPass').some((/** @type {any} */ call)=>
+            call.descriptor.colorAttachments.every((/** @type {any} */ one)=>one === null)));
+        assert.ok(!h.gpu.of('createTexture').some((/** @type {any} */ call)=>
+            call.descriptor.size?.width === 16 || call.descriptor.label === 'colour-stand-in'),
+        'no texture stands for it');
+    });
+
+test('INTZ is a depth texture alone and NULL a target alone, beside a card that has them', ()=>{
+    for (const driverFormats of [['INTZ', 'NULL'], ['NULL'], []])
     {
         const root = createDirect3D9({ ...deviceRooms(), driverFormats });
-        const has = driverFormats.length > 0;
-        /** @param {number} usage @param {number} type */
-        const asked = (usage, type)=>root.CheckDeviceFormat(usage, type, D3DFMT.INTZ);
-        assert.equal(asked(D3DUSAGE.DEPTHSTENCIL, D3DRTYPE.TEXTURE),
-            has ? D3D_OK : D3DERR_NOTAVAILABLE);
-        assert.equal(asked(0, D3DRTYPE.TEXTURE), D3DERR_NOTAVAILABLE);
-        assert.equal(asked(D3DUSAGE.DEPTHSTENCIL, D3DRTYPE.SURFACE), D3DERR_NOTAVAILABLE);
-        assert.equal(asked(D3DUSAGE.DEPTHSTENCIL | 0x20000, D3DRTYPE.TEXTURE),
-            D3DERR_NOTAVAILABLE, 'filtered');
+        for (const [name, format, use, kind] of /** @type {const} */ ([
+            ['INTZ', D3DFMT.INTZ, D3DUSAGE.DEPTHSTENCIL, D3DRTYPE.TEXTURE],
+            ['NULL', D3DFMT.NULL, D3DUSAGE.RENDERTARGET, D3DRTYPE.SURFACE]]))
+        {
+            for (const usage of [0, D3DUSAGE.DEPTHSTENCIL, D3DUSAGE.RENDERTARGET, use | 0x20000])
+            {
+                for (const type of [D3DRTYPE.TEXTURE, D3DRTYPE.SURFACE, D3DRTYPE.CUBETEXTURE])
+                {
+                    assert.equal(root.CheckDeviceFormat(usage, type, format),
+                        driverFormats.includes(name) && usage === use && type === kind
+                            ? D3D_OK : D3DERR_NOTAVAILABLE, `${name} ${usage} ${type}`);
+                }
+            }
+        }
     }
 });
 

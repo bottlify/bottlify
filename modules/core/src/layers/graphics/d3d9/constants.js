@@ -307,6 +307,8 @@ export const D3DFMT = Object.freeze({
     ATI2: 0x32495441,
     // A depth buffer a shader reads the depth of, where D24S8 is compared with.
     INTZ: 0x5a544e49,
+    // A colour target that is none: what a depth buffer alone is drawn into beside.
+    NULL: 0x4c4c554e,
     // Packed 4:2:2 video, two pixels to four bytes.
     YUY2: 0x32595559,
     UYVY: 0x59565955,
@@ -411,6 +413,8 @@ export const FORMAT_INFO = Object.freeze({
     [D3DFMT.D16]: Object.freeze({ bytesPerPixel: 2, depth: true, alpha: false }),
     [D3DFMT.INTZ]: Object.freeze({ bytesPerPixel: 4, depth: true, alpha: false,
         driver: 'INTZ' }),
+    [D3DFMT.NULL]: Object.freeze({ bytesPerPixel: 4, depth: false, alpha: false,
+        driver: 'NULL' }),
     // Video the runtime holds and no device samples or draws into: made in the
     // scratch pool, and as a plain surface in system memory, and nowhere else
     // (Wine's test_surface_blocks and test_volume_blocks, in any size).

@@ -5832,6 +5832,22 @@ export function createRenderer(options){
     };
 
     /**
+     * A colour target there is none of (D3DFMT NULL), by the size a pass takes from it.
+     *
+     * @param {number} width @param {number} height
+     */
+    const noTarget = (width, height)=>({ width, height, label: 'none', format: undefined,
+        texture: null, view: null });
+
+    /**
+     * Whether nothing a draw does can be seen: no colour target, and no depth buffer beside it.
+     *
+     * @param {RenderModel} model
+     */
+    const drawsNowhere = model=>!model.depthStencil && !model.extraTargets?.length
+        && surfaceFor(model.renderTarget).view === null;
+
+    /**
      * The one backend texture behind a d3d8 surface, made on first use.
      *
      * A texture's level is a view of the texture's own backend texture: a
@@ -5869,6 +5885,12 @@ export function createRenderer(options){
                     + ' has no GPU format');
             }
             const depth = info.depth;
+            if (info.driver === 'NULL')
+            {
+                made = noTarget(desc.Width, desc.Height);
+                surfaces.set(surface, made);
+                return made;
+            }
             const format = gpuFormatOf(desc.Format, desc.Width, desc.Height, compressedTextures,
                 float32);
             made = backend.createSurface({
@@ -9241,7 +9263,7 @@ export function createRenderer(options){
      */
     const record = (model, prepared, geometry, scissored = true, bias = 0, span = undefined)=>{
         const cut = maxDrawsNow();
-        if (cut >= 0 && kept >= cut)
+        if ((cut >= 0 && kept >= cut) || drawsNowhere(model))
         {
             return;
         }
@@ -11735,7 +11757,7 @@ export function createRenderer(options){
         clear(model, rects, flags, color, z, stencil, count = rects?.length ?? 0, scissor){
             const target = describe(model.renderTarget);
             const rect = model.viewport.rect;
-            if (!rects?.length && !(rect.width > 0 && rect.height > 0))
+            if ((!rects?.length && !(rect.width > 0 && rect.height > 0)) || drawsNowhere(model))
             {
                 return;
             }
@@ -13036,6 +13058,10 @@ export function createRenderer(options){
      * @param {any} target @param {any} depth
      */
     function standInOf(target, depth){
+        if (target.view === null)
+        {
+            return noTarget(depth.width, depth.height);
+        }
         let sizes = colourStandIns.get(target);
         if (!sizes)
         {
@@ -13093,7 +13119,7 @@ export function createRenderer(options){
         {
             const standIn = index ? opened.extra[index - 1] : opened.target;
             const real = index ? opened.extraWithin?.[index - 1] : opened.within;
-            if (standIn && real)
+            if (standIn?.texture && real)
             {
                 copyCorner(frame, into ? real : standIn, into ? standIn : real, real);
             }
