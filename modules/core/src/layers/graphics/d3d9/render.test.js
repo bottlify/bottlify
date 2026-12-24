@@ -2256,7 +2256,6 @@ test('a depth buffer is drawn beside a NULL target, which is none to the GPU, cl
         const { device } = h;
         /** @type {{ surface?: any }} */
         const made = {};
-        assert.equal(device.CreateRenderTarget(8, 8, D3DFMT.NULL, true, made), D3DERR_INVALIDCALL);
         assert.equal(device.CreateRenderTarget(16, 16, D3DFMT.NULL, false, made), D3D_OK);
         const depth = {};
         assert.equal(device.CreateDepthStencilSurface(32, 32, D3DFMT.D24S8, depth), D3D_OK);
@@ -2295,20 +2294,89 @@ test('a depth buffer is drawn beside a NULL target, which is none to the GPU, cl
         'no texture stands for it');
     });
 
+test('a NULL target is locked where it was made to be, and one is a texture\'s level, drawn into'
+    + ' and read as empty', async()=>{
+    // Wine's d3d9 device.c test_surface_format_null, and what a shadow map's program draws.
+    const h = harness({ width: 16, height: 16 });
+    const { device } = h;
+    /** @type {{ surface?: any }} */
+    const locked = {};
+    assert.equal(device.CreateRenderTarget(128, 128, D3DFMT.NULL, true, locked), D3D_OK);
+    /** @type {{ surface?: any }} */
+    const back = {};
+    assert.equal(device.GetRenderTarget(0, back), D3D_OK);
+    /** @type {{ surface?: any }} */
+    const depth = {};
+    assert.equal(device.CreateDepthStencilSurface(16, 16, D3DFMT.D24S8, depth), D3D_OK);
+    assert.equal(device.SetRenderTarget(0, locked.surface), D3D_OK);
+    assert.equal(device.SetDepthStencilSurface(null), D3D_OK);
+    assert.equal(device.Clear(0, null, D3DCLEAR.TARGET, 0, 0, 0), D3D_OK);
+    /** @type {{ desc?: any }} */
+    const described = {};
+    assert.equal(locked.surface.GetDesc(described), D3D_OK);
+    assert.deepEqual([described.desc.Width, described.desc.Height, described.desc.Format],
+        [128, 128, D3DFMT.NULL]);
+    /** @type {{ Pitch?: number, pBits?: number }} */
+    const bits = {};
+    assert.equal(await locked.surface.LockRect(bits, null, 0), D3D_OK);
+    assert.equal(bits.Pitch, 128 * 4);
+    assert.ok(bits.pBits);
+    assert.equal(locked.surface.UnlockRect(), D3D_OK);
+
+    /** @type {{ texture?: any }} */
+    const texture = {};
+    assert.equal(device.CreateTexture(16, 16, 0, D3DUSAGE.RENDERTARGET, D3DFMT.NULL,
+        D3DPOOL.DEFAULT, texture), D3D_OK);
+    assert.equal(texture.texture.levels, 5);
+    assert.equal(device.CreateTexture(16, 16, 1, 0, D3DFMT.NULL, D3DPOOL.DEFAULT, {}),
+        D3DERR_INVALIDCALL, 'as a target alone');
+    assert.equal(device.SetFVF(FVF_TRIANGLE), D3D_OK);
+    const triangle = new Uint8Array([vertex(0, 0, 0), vertex(8, 0, 0), vertex(0, 8, 0)]
+        .flatMap(bytes=>[...bytes]));
+    const draw = ()=>assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, triangle,
+        TRIANGLE_STRIDE), D3D_OK);
+    assert.equal(device.BeginScene(), D3D_OK);
+    for (const level of [0, 2])
+    {
+        /** @type {{ surface?: any }} */
+        const into = {};
+        assert.equal(texture.texture.GetSurfaceLevel(level, into), D3D_OK);
+        assert.equal(device.SetRenderTarget(0, into.surface), D3D_OK);
+        assert.equal(device.SetDepthStencilSurface(depth.surface), D3D_OK);
+        assert.equal(device.Clear(0, null, D3DCLEAR.TARGET | D3DCLEAR.ZBUFFER, 0, 1, 0), D3D_OK);
+        draw();
+    }
+    assert.equal(device.SetRenderTarget(0, back.surface), D3D_OK);
+    // Beside a real target at index 1, and sampled.
+    assert.equal(device.SetRenderTarget(1, locked.surface), D3D_OK);
+    draw();
+    assert.equal(device.SetRenderTarget(1, null), D3D_OK);
+    assert.equal(device.SetTexture(0, texture.texture), D3D_OK);
+    draw();
+    assert.equal(device.EndScene(), D3D_OK);
+    await h.present();
+    assert.deepEqual(h.gpu.errors, [], 'the device took the frame');
+    assert.ok(!h.gpu.of('createTexture').some((/** @type {any} */ call)=>
+        call.descriptor.size?.width === 128 || (call.descriptor.label === 'texture')),
+    'no texture stands for either');
+});
+
 test('INTZ is a depth texture alone and NULL a target alone, beside a card that has them', ()=>{
     for (const driverFormats of [['INTZ', 'NULL'], ['NULL'], []])
     {
         const root = createDirect3D9({ ...deviceRooms(), driverFormats });
-        for (const [name, format, use, kind] of /** @type {const} */ ([
-            ['INTZ', D3DFMT.INTZ, D3DUSAGE.DEPTHSTENCIL, D3DRTYPE.TEXTURE],
-            ['NULL', D3DFMT.NULL, D3DUSAGE.RENDERTARGET, D3DRTYPE.SURFACE]]))
+        for (const [name, format, use, kinds] of /** @type {const} */ ([
+            ['INTZ', D3DFMT.INTZ, D3DUSAGE.DEPTHSTENCIL, [D3DRTYPE.TEXTURE]],
+            ['NULL', D3DFMT.NULL, D3DUSAGE.RENDERTARGET,
+                [D3DRTYPE.SURFACE, D3DRTYPE.TEXTURE]]]))
         {
             for (const usage of [0, D3DUSAGE.DEPTHSTENCIL, D3DUSAGE.RENDERTARGET, use | 0x20000])
             {
                 for (const type of [D3DRTYPE.TEXTURE, D3DRTYPE.SURFACE, D3DRTYPE.CUBETEXTURE])
                 {
                     assert.equal(root.CheckDeviceFormat(usage, type, format),
-                        driverFormats.includes(name) && usage === use && type === kind
+                        driverFormats.includes(name) && usage === use
+                            && /** @type {readonly number[]} */ (kinds).includes(type)
                             ? D3D_OK : D3DERR_NOTAVAILABLE, `${name} ${usage} ${type}`);
                 }
             }

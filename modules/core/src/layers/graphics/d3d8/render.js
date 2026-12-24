@@ -5858,6 +5858,12 @@ export function createRenderer(options){
      */
     const surfaceFor = surface=>{
         const record = textures.get(surface);
+        if (record && FORMAT_INFO[record.format]?.driver === 'NULL')
+        {
+            const level = surfaceLevels.get(surface) ?? 0;
+            return (record.none ??= [])[level] ??= noTarget(levelExtent(record.width, level),
+                levelExtent(record.height, level));
+        }
         if (record)
         {
             uploadIfDirty(record.texture);
@@ -6681,6 +6687,13 @@ export function createRenderer(options){
         if (!record)
         {
             throw new Error('graphics/d3d8: a texture from another device was bound');
+        }
+        if (!record.gpu && FORMAT_INFO[record.format]?.driver === 'NULL')
+        {
+            // Sampled all the same, it is one empty texel: there is nothing in it to read.
+            record.gpu = backend.createSurface({ width: 1, height: 1, format: COLOR_FORMAT,
+                label: 'none', usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
+            return record;
         }
         if (!record.gpu)
         {
