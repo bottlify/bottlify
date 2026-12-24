@@ -26,3 +26,36 @@ export function visibleCursor(system, device, mouseHeld){
     }
     return mouseHeld ? { ...system, shown: false } : system;
 }
+
+/**
+ * The run's one cursor, of its processes': what the last of them to say put on
+ * the page, and as that one ends what the last still standing had said - the
+ * page's own once none has.
+ *
+ * @param {(cursor: any) => void} tell  puts one on the page
+ * @param {boolean} [alone]  no: another thread keeps the run's, and is told of the end itself
+ */
+export function createRunCursor(tell, alone = true){
+    /** What each process said last, the latest to say the last. @type {Map<number, any>} */
+    const said = new Map();
+    const latest = ()=>[...said.values()].at(-1);
+    const own = (/** @type {any} */ cursor)=>cursor.shown !== false && !cursor.bgra;
+    return {
+        /** @param {number} processId @param {any} cursor */
+        report(processId, cursor){
+            said.delete(processId);
+            said.set(processId, cursor);
+            tell(cursor);
+        },
+        /** @param {number} processId */
+        ended(processId){
+            const before = latest();
+            said.delete(processId);
+            const now = latest() ?? (alone ? { shown: true } : before);
+            if (before !== undefined && now !== before && !(own(before) && own(now)))
+            {
+                tell(now);
+            }
+        },
+    };
+}

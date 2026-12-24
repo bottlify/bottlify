@@ -53,6 +53,7 @@ export const STATUS = Object.freeze({
     OBJECT_PATH_NOT_FOUND: 0xc000003a,
     SHARING_VIOLATION: 0xc0000043,
     DISK_FULL: 0xc000007f,
+    IO_DEVICE_ERROR: 0xc0000185,
     INSUFFICIENT_RESOURCES: 0xc000009a,
     NOT_SUPPORTED: 0xc00000bb,
     /** The second argument, counting from one, as the native codes number them. */

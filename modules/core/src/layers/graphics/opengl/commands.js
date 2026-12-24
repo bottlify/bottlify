@@ -655,12 +655,12 @@ export function markRing(records, since, keep){
     {
         return MARKED;
     }
-    const near = placedRecords(records, records.length, PLACED) ? null
+    const near = placedRecords(records, records.byteLength, PLACED) ? null
         : WALKED.of(/** @type {import('../internal/guest-span.js').GuestSpan} */ (records));
     const placed = PLACED.words;
     const all = near ?? placed;
     const base = near ? 0 : PLACED.at;
-    const words = Math.floor(records.length / 4);
+    const words = Math.floor(records.byteLength / 4);
     for (let at = 0; at < words;)
     {
         // In their order: the words are copied from the one asked for on (`SpanWords`).
@@ -796,14 +796,14 @@ function ringRun(context, records, since, named){
     if (marks === 0)
     {
         cuts[0] = 0;
-        cuts[1] = records.length;
+        cuts[1] = records.byteLength;
         kinds[0] = 0;
         pieces.count = 1;
         return context.commands(pieces, null);
     }
     const all = walkWords(records, WALKED);
     const base = wordBase(records);
-    const words = records.length >>> 2;
+    const words = records.byteLength >>> 2;
     /** @type {number[]} */
     const whole = nested ? [] : RUN.whole;
     let count = 0;
@@ -843,7 +843,7 @@ function ringRun(context, records, since, named){
     {
         kinds[count] = 0;
         cuts[count * 2] = from * 4;
-        cuts[count * 2 + 1] = records.length;
+        cuts[count * 2 + 1] = records.byteLength;
         count++;
     }
     pieces.count = count;

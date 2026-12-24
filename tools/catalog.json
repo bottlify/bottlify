@@ -932,6 +932,15 @@
    ]
   },
   {
+   "path": "tools/gates/player-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the player page show the same picture with the canvas in the graphics worker as with the frames sent back to the engine's thread, by the browser's own screenshot? (CI)",
+   "command": "npm run cdp:player",
+   "tests": []
+  },
+  {
    "path": "tools/gates/high-address-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -1147,6 +1156,17 @@
    "tests": []
   },
   {
+   "path": "tools/lib/view-lengths.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "In a node run (node --import), which functions of ours ask a view of a whole memory for its `length`, which V8 13.6 can take for a negative number from 2 GiB on? BOTTLIFY_VIEW_LENGTHS names the file they go to; its test holds core and cork to none.",
+   "command": "",
+   "tests": [
+    "tools/lib/view-lengths.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/copy-guard.mjs",
    "category": "lib",
    "kind": "library",
@@ -1154,6 +1174,17 @@
    "question": "In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs",
    "command": "",
    "tests": []
+  },
+  {
+   "path": "tools/checks/check-view-lengths.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does core or cork ask a view over a wasm memory for its `length`, which V8 13.6 can take for a negative number once the memory has grown past 2 GiB, where `byteLength` is right?",
+   "command": "node tools/checks/check-view-lengths.mjs",
+   "tests": [
+    "tools/checks/check-view-lengths.test.js"
+   ]
   },
   {
    "path": "tools/checks/copy-inventory.mjs",
@@ -2166,6 +2197,24 @@
    ]
   },
   {
+   "path": "tools/fixtures/width-code.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Write the instructions of a program of either width: a value into a register, a call, an instruction on memory (under `call-program.mjs` and `width-program.mjs`)",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/width-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Build a seeded program of either width whose every answer folds, in order, into its exit code, and run it counting the calls that crossed (`call-program.mjs` is for what the system hands a program's own routines)",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/gdi-frames-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
@@ -2180,6 +2229,15 @@
    "kind": "fixture",
    "browser": false,
    "question": "Programs that play a tone of a known pitch and length through WASAPI, waveOut and DirectSound, for the sound delivery test",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/still-programs.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Programs that show a few frames and leave the last standing, each with the pixels it has: Direct3D 8, OpenGL, a GDI window over a device's picture, one that ends",
    "command": "",
    "tests": []
   },

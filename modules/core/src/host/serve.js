@@ -25,7 +25,8 @@ import { bundleReaders, rangeFetcher } from '../bundle-fetch.js';
 import { linkable, openEngineEnd, placePageLink } from './page-link.js';
 import { journalPlaces } from './keeper.js';
 import { createFrameClock } from './frame-clock.js';
-import { openGraphicsWorker } from './graphics-worker.js';
+import { giveCanvas } from '../layers/graphics/remote/screen-there.js';
+import { leaveRun, openGraphicsWorker } from './graphics-worker.js';
 import { exitVolume } from './exit-volume.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../layers/graphics/webgpu/features.js';
 
@@ -299,15 +300,22 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
      * @type {any}
      */
     let viewport = null;
+    /** Whether it went to a graphics worker, and the size of what is shown there. */
+    let canvasGiven = false;
+    /** @type {{ width: number, height: number } | null} */
+    let shownSize = null;
     /** The GPU device of the running program. @type {any} */
     let device = null;
     /**
      * The run's graphics worker: made for each run, joined to its memory by the
-     * run (`attach`), and ended with it.
+     * run (`attach`), and ended with it, but for one that was given the canvas: that
+     * cannot be taken back, so the worker leaves the run and waits for the next.
      *
      * @type {any}
      */
     let drawing = null;
+    /** The memory of the run it is in. @type {import('@bottlify/cellar').MemoryHandle | null} */
+    let drawingRun = null;
 
     /**
      * Each distinct refusal of the device and how often it has been made. A
@@ -503,6 +511,11 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         };
     };
 
+    /** Shown on the graphics thread, each frame's record is not kept: said, not left empty. */
+    const presentedNow = ()=>(shownSize ? { count: frames(), history: null,
+        notRecorded: 'the frames are shown on the graphics thread' }
+        : { count: frames(), history: presented.slice() });
+
     /** @type {Record<string, (...args: any[]) => unknown>} */
     const methods = {
         /**
@@ -512,38 +525,95 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
          * @returns {Promise<import('./messages.js').Started>}
          */
         async start(options, canvas){
-            viewport = canvas ?? viewport;
+            if (canvas)
+            {
+                // Another canvas: a worker that has the one before is of no use to it.
+                drawing?.terminate();
+                drawing = drawingRun = shownSize = null;
+                canvasGiven = false;
+                viewport = canvas;
+            }
             frameClock = null;
             presented.length = 0;
+            const { graphicsWorker = true, ...deviceKnobs } = options.device ?? {};
+            if (viewport && canvasGiven && (!drawing || !graphicsWorker
+                || graphicsWorker === 'pixels'))
+            {
+                throw Object.assign(new Error(drawing
+                    ? 'this canvas is with a graphics worker since the program before: another'
+                        + ' in it cannot be drawn without one or have its frames sent back'
+                    : 'the graphics worker that had this canvas is gone: a program needs a'
+                        + ' canvas of its own'), { reason: 'gpu' });
+            }
             const opened = viewport ? await openDevice(options) : null;
             device = opened?.device ?? null;
             const adapter = opened?.adapter ?? { vendor: '', architecture: '', description: '' };
-            const screen = viewport ? contextOf(viewport) : null;
-            if (viewport && !screen)
+            // The canvas is the graphics worker's once that has answered with a device; asked
+            // for a context here it could not be sent there any more.
+            const waits = viewport && (graphicsWorker === true || graphicsWorker === 'canvas')
+                && !screenOf && typeof OffscreenCanvas === 'function'
+                && viewport instanceof OffscreenCanvas;
+            /** What the frames shown there said of their size, for the pointer's scale. */
+            const picture = viewport && { width: (shownSize ?? viewport).width,
+                height: (shownSize ?? viewport).height };
+            const screen = viewport && !waits ? contextOf(viewport) : null;
+            if (viewport && !screen && !waits)
             {
                 throw Object.assign(new Error('the canvas would not give a WebGPU context'),
                     { reason: 'gpu' });
             }
-            const { bundle, storage, watch, hooks, device: knobs, network: relay,
+            const { bundle, storage, watch, hooks, network: relay,
                 ...rest } = options;
-            const { graphicsWorker = true, ...deviceKnobs } = knobs ?? {};
             // Neither worker setup nor pacing needs to keep the image after loading.
             const { concurrency, cork, watchBuffers } = rest;
             const software = rest.gpuAdapter === 'software';
             const returned = graphicsWorker === 'pixels' ? 'pixels' : 'bitmap';
             /** @param {import('@bottlify/cellar').MemoryHandle} run */
             const openWorker = async run=>{
+                const before = drawing;
+                drawing = null;
                 const answer = await openGraphicsWorker(run, { frames: returned,
-                    software, watchBuffers: watchBuffers ?? false });
+                    software, watchBuffers: watchBuffers ?? false,
+                    ...before ? { make: ()=>before } : {} });
                 if (answer.worker)
                 {
                     drawing = answer.worker;
+                    drawingRun = run;
+                }
+                else if (canvasGiven)
+                {
+                    throw Object.assign(new Error(`the graphics worker has the canvas and did`
+                        + ` not join the next program: ${answer.reason}`), { reason: 'gpu' });
                 }
                 else
                 {
                     console.warn(`graphics worker: ${answer.reason}. Drawing on the engine thread`);
                 }
-                return answer;
+                if (!waits)
+                {
+                    return answer;
+                }
+                // SwiftShader loses `mapAsync` where a canvas has a context, but for a page
+                // that says otherwise.
+                const { vendor = '', architecture = '', description = '' } = answer.adapter ?? {};
+                if (!answer.worker || !canvasGiven && graphicsWorker !== 'canvas'
+                    && /swiftshader/i.test(`${vendor} ${architecture} ${description}`))
+                {
+                    return { ...answer, screen: contextOf(viewport) };
+                }
+                const ticked = frameClock && { at: frameClock.memory.byteOffset,
+                    length: frameClock.memory.byteLength };
+                canvasGiven = await giveCanvas(answer.worker, /** @type {any} */ (answer.link),
+                    canvasGiven ? null : viewport, ticked, {
+                        shown(width, height, count){
+                            picture.width = width;
+                            picture.height = height;
+                            emit('frame', { width, height, presented: count });
+                        },
+                        failed: message=>emit('present-failed', { index: -1, message }),
+                    });
+                return canvasGiven ? { ...answer, shows: true }
+                    : { ...answer, screen: contextOf(viewport) };
             };
             if (relay)
             {
@@ -687,7 +757,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             // events themselves come from the page, through `input`.
             if (viewport)
             {
-                app.input.attach(viewport, { listen: false });
+                app.input.attach(canvasGiven ? picture : viewport, { listen: false });
+                shownSize = canvasGiven ? picture : null;
             }
 
             /** @type {import('./messages.js').Started['audio']} */
@@ -783,10 +854,18 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 const worker = drawing;
                 const relay = transport;
                 const gpuDevice = device;
-                drawing = transport = device = null;
+                const run = drawingRun;
+                drawing = drawingRun = transport = device = null;
                 try
                 {
-                    worker?.terminate();
+                    if (canvasGiven && worker && run)
+                    {
+                        drawing = await leaveRun(run, worker);
+                    }
+                    else
+                    {
+                        worker?.terminate();
+                    }
                 }
                 finally
                 {
@@ -820,7 +899,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         // reads: the threads and the guest's time by module.
         report: async()=>plain({
             ...await app.report(),
-            presented: { count: frames(), history: presented.slice() },
+            presented: presentedNow(),
         }),
         'files.list': (/** @type {string} */ path)=>volume().list(path),
         'files.read': (/** @type {string} */ path)=>volume().read(path),
@@ -835,7 +914,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         // Awaited: a program in a worker of its own answers across its link.
         'debug.read': async(/** @type {number} */ address, /** @type {number} */ length)=>
             (await app.debug.read(address, length)).slice(),
-        presented: ()=>({ count: frames(), history: presented.slice() }),
+        presented: ()=>presentedNow(),
         // The clock's range of the run's memory, which the link carries as the
         // range: the page reads every frame's time without asking again
         // (`host/frame-clock.js`); null before a program starts.
@@ -861,7 +940,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             app.log.setLevel(category, level),
         'log.setDefaultLevel': (/** @type {string | number} */ level)=>
             app.log.setDefaultLevel(level),
-        'input.attach': ()=>viewport && app.input.attach(viewport, { listen: false }),
+        'input.attach': ()=>viewport
+            && app.input.attach(shownSize ?? viewport, { listen: false }),
         'input.detach': ()=>app.input.detach(),
         /**
          * Subscribes the page to an event. Observing only: a handler on the

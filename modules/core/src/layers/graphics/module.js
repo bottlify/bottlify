@@ -595,7 +595,8 @@ export function createGraphicsModule(){
                     // read back come on it.
                     link: device?.link ?? config?.clientLink ?? null,
                     device: device?.device,
-                    presentTo: device?.presentTo,
+                    // Shown on the graphics thread, no frame comes back.
+                    presentTo: /** @type {any} */ (device)?.shows ? undefined : device?.presentTo,
                     uploadLayer: config?.presenter?.uploadLayer,
                     framePlayed: config?.framePlayed,
                     holdAnswer: bridge.holdAnswer,
@@ -1303,20 +1304,37 @@ export function createGraphicsModule(){
             };
 
             /**
-             * The windows over a GPU's picture that has the screen, from the
-             * desktop composed, laid over it by the presenter: the picture has
-             * no guest bytes to compose the desktop onto, and the message box a
-             * program put up over its full-screen picture - the one that says
-             * why it ended - was not seen.
+             * The windows over a GPU's picture that has the screen, from the desktop composed,
+             * laid over it by the presenter: a message box over a full-screen picture, which has
+             * no guest bytes to compose the desktop onto. Made at the turn's end, once: a draw
+             * says it is shown as it begins.
              *
              * @param {number} holder  The window whose picture has the screen.
              */
             const veilOver = holder=>{
-                const screen = services.screen;
-                const rects = windowsAbove(win32.windows(), holder,
-                    { left: 0, top: 0, right: screen.width, bottom: screen.height });
-                const desktop = rects.length > 0 ? screens.compose() : null;
-                state.shown.overlay(desktop, desktop ? rects : []);
+                if (veiled === null)
+                {
+                    queueMicrotask(()=>{
+                        const over = veiled;
+                        veiled = null;
+                        if (over)
+                        {
+                            const screen = services.screen;
+                            const rects = windowsAbove(win32.windows(), over,
+                                { left: 0, top: 0, right: screen.width, bottom: screen.height });
+                            const desktop = rects.length > 0 ? screens.compose() : null;
+                            state.shown.overlay(desktop, desktop ? rects : []);
+                        }
+                    });
+                }
+                veiled = holder;
+            };
+            /** The window `veilOver` is to lay windows over, 0 where they were lifted since.
+             * @type {number | null} */
+            let veiled = null;
+            const unveil = ()=>{
+                veiled &&= 0;
+                state.shown.overlay(null);
             };
 
             /**
@@ -1332,7 +1350,7 @@ export function createGraphicsModule(){
                 fullScreenWindow = window;
                 if (!exclusive)
                 {
-                    state.shown.overlay(null);
+                    unveil();
                 }
                 const screen = services.screen;
                 if (typeof surface === 'number' || state.shown.isClaimed(surface.buffer)
@@ -1769,7 +1787,7 @@ export function createGraphicsModule(){
                             return;
                         }
                     }
-                    state.shown.overlay(null, []);
+                    unveil();
                     if (screen)
                     {
                         desktops.presented++;

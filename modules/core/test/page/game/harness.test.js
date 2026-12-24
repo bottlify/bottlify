@@ -25,6 +25,8 @@ import { napOn } from '../../../src/app.js';
 import { drainTable } from './sound-drain.js';
 import { createMixer } from '../../../src/layers/audio/output/mixer.js';
 import { soundMemory } from '../../../src/layers/audio/output/sound.fixture.js';
+import { createApp } from '../../../src/app.js';
+import { buildExe } from '../../../../../tools/fixtures/make-pe.mjs';
 
 test('a watched run shows its frames, one on the stand-in GPU has none to show', ()=>{
     assert.equal(showsLive({ live: true }), true);
@@ -508,3 +510,23 @@ for (const concurrency of [1, 2])
             assert.ok(turns < 8, `${turns} trips to the event loop while it slept`);
         });
 }
+
+test('a report keeps what the engine says of the calls guest code hands to the host', async()=>{
+    const app = await createApp({ executable: buildExe({ imports: { 'USER32.dll':
+        ['GetForegroundWindow'], 'KERNEL32.dll': ['ExitProcess'] }, code: ()=>[0xf4] }) });
+    try
+    {
+        const of = (/** @type {string} */ name)=>scalars(app.diagnostics())
+            .find(layer=>layer.name === name)?.metrics ?? {};
+        assert.deepEqual(Object.keys(of('win32').looks ?? {}),
+            ['found', 'filtered', 'timed', 'emptied']);
+        assert.deepEqual(Object.keys(of('audio').inGuest ?? {}), ['cursors', 'unlocks', 'off',
+            'asleep', 'offStack', 'stale', 'arguments', 'locked', 'other']);
+        assert.equal(typeof (/** @type {any} */ (of('kernel').sync))?.waits, 'string');
+        assert.equal(typeof of('kernel').contended, 'string', 'who waits for whom at a mutex');
+    }
+    finally
+    {
+        await app.dispose();
+    }
+});

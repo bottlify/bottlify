@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { collectFrom, placementOf, publish, saveBottle, saveLayer } from './index.js';
+import { collect } from './prefix.js';
 
 /** A prefix with one installed file, which is the least a bottle is made of. */
 const PREFIX = {
@@ -43,6 +44,17 @@ test('a Windows that is not one of the four is refused before anything is sent',
     await assert.rejects(publish({ prefix: PREFIX, endpoint, id: 'a-title',
         manifest: { windows: 'win98' } }), /the choices are win2000, winxp, win7, win10/);
     assert.equal(sent.length, 0);
+});
+
+test('an installation that left no program of its own is no bottle', async()=>{
+    // What a failed setup leaves: a shared component, the registry.
+    const { sent, endpoint } = server();
+    const prefix = collect({ registry: {}, files: [{ bytes: new Uint8Array(9),
+        path: 'C:\\Program Files\\Common Files\\Microsoft Shared\\DW\\DW20.EXE' }] });
+    assert.equal(prefix.entry, null);
+    await assert.rejects(publish({ prefix, endpoint, id: 'a-title' }),
+        /the program to start, none, is not among the installed files/);
+    assert.equal(sent.length, 0, 'refused before anything is sent');
 });
 
 test('a bottle\'s manifest says where its installation put it', async()=>{

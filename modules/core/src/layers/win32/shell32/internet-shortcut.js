@@ -19,10 +19,12 @@
  * GetURL, InvokeCommand after IUnknown's three.
  */
 
+import { typesAt } from '../common/text.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { IPERSIST_FILE, describe } from '../common/com-interface.js';
 import { saveFile } from '../common/save-file.js';
-import { utf16z } from '../common/utf16.js';
+
+/** @typedef {import('../common/text.js').Text} Text */
 
 export const CLSID_INTERNET_SHORTCUT = '{FBF23B40-E3F0-101B-8488-00AA003E56F8}';
 export const IID_IURL_A = '{FBF23B80-E3F0-101B-8488-00AA003E56F8}';
@@ -52,14 +54,12 @@ const MAX_STRING = 2048;
 /** A scheme as RFC 3986 spells one, then its colon. */
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 
-/** IUniformResourceLocator's methods after IUnknown's three. @param {string} T  its TCHAR */
-const uniformResourceLocator = T=>[
-    `HRESULT SetURL(LPC${T}STR pcszURL, DWORD dwInFlags)`,
-    `HRESULT GetURL(LP${T}STR *ppszURL)`,
+/** IUniformResourceLocator's methods after IUnknown's three, in either width. */
+const [URL_LOCATOR_A, URL_LOCATOR_W] = /** @type {const} */ (['A', 'W']).map(letter=>[
+    'HRESULT SetURL(LPCTSTR pcszURL, DWORD dwInFlags)',
+    'HRESULT GetURL(LPTSTR *ppszURL)',
     'HRESULT InvokeCommand(PURLINVOKECOMMANDINFO purlici)',
-];
-const URL_LOCATOR_A = uniformResourceLocator('');
-const URL_LOCATOR_W = uniformResourceLocator('W');
+].map(sig=>typesAt(sig, letter)));
 
 /**
  * @typedef {Object} ShortcutState
@@ -130,9 +130,9 @@ export function createInternetShortcut(host){
      * A string in task memory, its pointer written to `slot`; S_FALSE and a
      * null for none.
      *
-     * @param {number} slot @param {string | null} text @param {boolean} wide
+     * @param {number} slot @param {string | null} text @param {Text} form
      */
-    const handBack = (slot, text, wide)=>{
+    const handBack = (slot, text, form)=>{
         if (slot === 0)
         {
             return E_INVALIDARG;
@@ -142,7 +142,7 @@ export function createInternetShortcut(host){
             guest.setPtr(slot, 0);
             return S_FALSE;
         }
-        const bytes = wide ? utf16z(text) : encodeAnsi(`${text}\0`);
+        const bytes = form.encode(text, true);
         const block = host.allocate(bytes.length);
         if (block === 0)
         {
@@ -154,8 +154,8 @@ export function createInternetShortcut(host){
         return S_OK;
     };
 
-    /** @param {boolean} wide @returns {Record<string, Method>} */
-    const locator = wide=>({
+    /** @param {Text} text @returns {Record<string, Method>} */
+    const locator = text=>({
         /**
          * HRESULT SetURL(LPCTSTR pcszURL, DWORD dwInFlags)
          *
@@ -169,7 +169,7 @@ export function createInternetShortcut(host){
                 state.dirty = true;
                 return S_OK;
             }
-            const given = host.guest.text(address, wide, MAX_STRING).trim();
+            const given = text.read(address, MAX_STRING).trim();
             if (!SCHEME.test(given))
             {
                 if (((flags >>> 0) & (IURL_SETURL_FL_GUESS_PROTOCOL
@@ -187,7 +187,7 @@ export function createInternetShortcut(host){
             return S_OK;
         },
         /** HRESULT GetURL(LPTSTR *ppszURL) */
-        GetURL: (state, [out])=>handBack(out, state.url, wide),
+        GetURL: (state, [out])=>handBack(out, state.url, text),
         /**
          * HRESULT InvokeCommand(PURLINVOKECOMMANDINFO purlici)
          *
@@ -288,14 +288,14 @@ export function createInternetShortcut(host){
             state.dirty = false;
             return S_OK;
         },
-        GetCurFile: (state, [out])=>handBack(out, state.curFile, true),
+        GetCurFile: (state, [out])=>handBack(out, state.curFile, guest.W),
     };
 
     return ()=>({
         state: /** @type {ShortcutState} */ ({ url: null, curFile: null, dirty: false }),
         interfaces: [
-            describe(IID_IURL_A, URL_LOCATOR_A, locator(false)),
-            describe(IID_IURL_W, URL_LOCATOR_W, locator(true)),
+            describe(IID_IURL_A, URL_LOCATOR_A, locator(guest.A)),
+            describe(IID_IURL_W, URL_LOCATOR_W, locator(guest.W)),
             describe(IID_IPERSIST_FILE, IPERSIST_FILE, persistFile),
         ],
     });

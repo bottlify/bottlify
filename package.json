@@ -32,6 +32,7 @@
     "cdp:pull": "node tools/gates/vertex-pull-gate.mjs",
     "cdp:triangle": "node tools/gates/triangle.mjs",
     "cdp:arb": "node tools/gates/arb-frames-gate.mjs",
+    "cdp:player": "node tools/gates/player-gate.mjs",
     "cdp:high": "node tools/gates/high-address-gate.mjs",
     "cdp:lighting": "node tools/gates/gl-lighting-gate.mjs",
     "cdp:spirv": "node tools/gates/spirv-gate.mjs",

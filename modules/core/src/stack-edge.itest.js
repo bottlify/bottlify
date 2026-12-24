@@ -7,9 +7,8 @@
 /**
  * The top of the first thread's stack: its last bytes are the program's, and an access that
  * runs past them faults, at both widths, through the frame table and in one run - but for a
- * read and a push in one run, which go untested there. A 64-bit process's thread begins a
- * frame below the top, since the last frame is dear to reach through the table; a 32-bit one's
- * a few hundred bytes below it, as on Windows.
+ * read and a push in one run, which go untested there. The thread itself begins
+ * a few hundred bytes below the top, as on Windows: a program can see how far.
  */
 
 import { test } from 'node:test';
@@ -129,7 +128,8 @@ const UNTESTED = ['a read', 'an SSE read', 'a push'];
 
 for (const [bits, config, form] of /** @type {[32 | 64, object, string][]} */ ([
     [32, {}, 'in one run'], [32, { flatSpace: false }, 'through the table'],
-    [32, { translate: false }, 'interpreted'], [64, {}, 'through the table'],
+    [32, { translate: false }, 'interpreted'], [64, {}, 'in one run'],
+    [64, { flatSpace: false }, 'through the table'],
     [64, { translate: false }, 'interpreted']]))
 {
     for (const access of Object.keys(ACCESSES)
@@ -159,31 +159,17 @@ for (const [bits, config, form] of /** @type {[32 | 64, object, string][]} */ ([
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {
-    const far = bits === 64 ? 'a frame' : 'a few hundred bytes';
-    test(`${bits} bits: the first thread begins ${far} below its stack's top`,
+    test(`${bits} bits: the first thread begins a few hundred bytes below its stack's top`,
         { timeout: 120_000 }, async t=>{
             // mov eax, ebx; sub eax, esp
             const below = await exitOf(t, programOf(bits, [0x89, 0xd8, 0x29, 0xe0]), {});
-            const frame = bits === 64 ? 0x10000 : 0;
-            assert.ok(below > frame && below < frame + 0x400, `${below} bytes below`);
+            assert.ok(below > 0 && below < 0x400, `${below} bytes below`);
         });
 }
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {
     const wide = bits === 64 ? [0x48] : [];
-
-    if (bits === 64)
-    {
-        test('64 bits: the frame left above the first thread is its stack\'s and reads as zeros',
-            { timeout: 120_000 }, async t=>{
-                // xor eax, eax; lea esi, [esp+64]; or eax, [esi]; add esi, 4; cmp esi, ebx; jnz
-                const scan = [0x31, 0xc0, ...wide, 0x8d, 0x74, 0x24, 0x40, { label: 'next' },
-                    0x0b, 0x06, ...wide, 0x83, 0xc6, 0x04, ...wide, 0x39, 0xde,
-                    { jump: 'jnz', to: 'next' }];
-                assert.equal(await exitOf(t, programOf(bits, scan), {}), 0);
-            });
-    }
 
     test(`${bits} bits: VirtualQuery and the thread block agree on where the stack lies`,
         { timeout: 120_000 }, async t=>{
@@ -217,7 +203,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 [...limit, 0xc7, 0x01, ...u32(7), 0x8b, 0x01]), {}), 7);
         });
 
-    for (const reserve of [0x10000, 0x20000, 0x100000, 0x180000, 0x800000])
+    // 0x180000 is the last that fits below the default stack pointer; 0x190000 goes to the
+    // bottom of the stacks' pool.
+    for (const reserve of [0x10000, 0x20000, 0x100000, 0x180000, 0x190000, 0x800000])
     {
         test(`${bits} bits: a stack of ${reserve >> 10} KiB asked for is there below the first`
             + ' thread\'s start', { timeout: 120_000 }, async t=>{
