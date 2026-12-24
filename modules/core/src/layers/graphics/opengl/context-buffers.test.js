@@ -449,7 +449,7 @@ test('a store made anew at about its size keeps its room, holds what was given o
 test('a stream defined small between its large stores asks the cache for no room after its first'
     + ' frame', ()=>{
     const rooms = createScratches(roomy.api.hold);
-    const root = createOpenglRoot({ run: glRun, model: true, holds: rooms.hold });
+    const root = createOpenglRoot({ run: glRun, holds: rooms.hold });
     const gl = /** @type {any} */ (root.CreateContext({}));
     gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
     const target = GL.ARRAY_BUFFER;

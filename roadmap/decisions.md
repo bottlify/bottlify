@@ -3275,3 +3275,9 @@ does with too many viewports; a getter writes as many places as there are slots 
 for a slot that is not there, so that a program releasing what it was handed finds nothing of its
 own memory. Each is said once (`d3d10/slot-calls.js`). Direct3D 10.0's sixteen vertex buffers are
 held to 10.1's thirty-two. *2026-12-24.*
+
+**A324. With a graphics worker an OpenGL buffer's store that finds no room is a loss in the report
+and not `GL_OUT_OF_MEMORY`.** The worker alone keeps a buffer object's bytes and takes their room
+when it plays `glBufferData`, after the program has gone on; `glGetError` would have to wait for
+it at each call. The program is not told, the report is. Without a worker, and for a buffer the
+program has asked the bytes of, the error is raised as the specification has it. *2026-12-24.*

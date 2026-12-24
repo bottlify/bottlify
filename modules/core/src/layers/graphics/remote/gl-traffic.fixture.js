@@ -231,7 +231,7 @@ export async function glTraffic(options = {}){
             gl('glDrawArrays', GL.TRIANGLES, 0, dynamicBytes / 8);
             // A buffer it maps and writes every frame.
             gl('glBindBufferARB', GL.ARRAY_BUFFER, mapped);
-            const at = gl('glMapBufferARB', GL.ARRAY_BUFFER, GL.WRITE_ONLY);
+            const at = await gl('glMapBufferARB', GL.ARRAY_BUFFER, GL.WRITE_ONLY);
             assert.notEqual(at, 0);
             fill(frame + 2, at, at + dynamicBytes);
             assert.equal(gl('glUnmapBufferARB', GL.ARRAY_BUFFER), 1);

@@ -831,6 +831,7 @@ export function createGlContext(options = {}){
         gpuBacked: ()=>gpu !== null && attached,
         twinDraws: ()=>drawsElsewhere && attached && plain(),
         keepTexels: options.keepTexels !== false,
+        storesElsewhere: drawsElsewhere,
         levels: gpu ? null : options.levels ?? null,
         holdTexels: holding('gl/rgba'),
         holdBuffer: holding('gl/buffer'),

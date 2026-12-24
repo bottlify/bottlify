@@ -1,6 +1,6 @@
 # One transport: the guest's ring read by the graphics worker
 
-Status: plan, no code. 2026-12-24. Card cellar-move, item 25. The counts are from
+Status: steps 1 and 2 done, the rest a plan. 2026-12-24. Card cellar-move, item 25. The counts are from
 `tools/bench/gl-ring-draws.mjs` (Doom 3's frame by its shape: 989 draws, lists of 100 indices, node
 24, a fake GPU) and from Doom 3 on the test machine where said. What was not measured is marked so.
 
@@ -58,22 +58,18 @@ engine's store, gone through in `opengl/`:
 - `glArrayElement` and display lists compiled from arrays;
 - a pack buffer and a query buffer write into it, on both sides.
 
-A draw from buffer objects never reads it, so the copy is for questions; but the bounds, the small
-tables and a copy between buffers cannot wait for an answer from the worker, as `glGetTexImage`
-does. So the engine keeps its store, and the worker's goes: the engine's is a hold in the run's
-cache, which the worker reads in place, and its upload takes the bytes from there. No lend of the
-program's memory is made for buffer data, and none is stashed.
+A draw from buffer objects never reads it, so the copy is for questions, and a program that never
+asks has the bytes twice for nothing. **So the engine keeps none until something there asks**
+(done 2026-12-24, `storesAsked` in `opengl/context-arrays.js`): the call that would read them waits
+once for the worker's answer, and from then on the engine keeps that buffer as before. A map of a
+store made with no data asks nothing, as its bytes are undefined. What a shader or transform
+feedback may write is asked for each time.
 
-**One rule keeps it right: bytes the worker has yet to read are never written.**
-
-- `glBufferData`, or a map that discards: a new room, the old one given back when the worker is past it.
-- `glBufferSubData` into a range nothing pending reads: written in place.
-- Into a range still pending: a new room for the buffer, the rest of the old one copied over. How often
-  a program does this is counted; done each draw on a large buffer, it asks for pieces.
-
-"Past it" is one number, how far the worker has played, beside each range's last use. The old rooms
-have a budget: a full one is waited for, and said when it hurts. A buffer mapped persistently, one
-the GPU wrote, a pack or a query buffer stay as today, each named by a test.
+The first plan was the other way round, one store of the engine's that the worker reads in place. It
+needed a rule that bytes the worker has yet to read are never written, new rooms for a store
+rewritten too soon, a budget for the old ones, and a way of its own for a small rewrite of a large
+buffer. With the store at the one side that writes and reads it in the order of the calls there is
+nothing to keep in order.
 
 ## The shape
 
@@ -113,9 +109,7 @@ One context, in the worker, and one ring from the guest to it.
    a draw of the ring can neither fail nor read the program's memory, the engine passes it on and
    makes nothing of it. A third of the playing by the samples; 73 `Map.get` a draw became 46. The mark is the one frame-played wants for Direct3D's setters. Small, and the
    shape needs it whatever comes after.
-2. **One store for a buffer, the engine's** (item 45), by the rule above. It pays the program's thread
-   only as far as Doom 3's stashed lends, 578 KiB a frame of all kinds, are buffer data: counted
-   first.
+2. **One store for a buffer, the worker's** (item 45, done): for memory, not for time.
 3. **Count the questions** on Doom 3, Call of Duty 4 and a program of each API: which crossing calls
    read state that the ring sets, and how often a frame. This says whether step 4 pays, and it
    changes nothing.

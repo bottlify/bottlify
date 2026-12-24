@@ -484,6 +484,11 @@ export class TextureLevels extends TextureMap
  *           bytes belong to the store.
  * @property {import('../../cache/scratch.js').Held | null} [held]  the store's room, let
  *           go of when the room changes or the buffer goes
+ * @property {boolean} away  its bytes are kept by the side that draws alone, `data` empty
+ * @property {boolean} asked  this side's calls ask for them: kept here too from then on
+ * @property {boolean} blank  nothing was written since the store was made with no data: its
+ *           bytes are undefined, and zeros here
+ * @property {boolean} device  bound where a shader or transform feedback writes
  * @property {boolean} [captured]  transform feedback has written it on the device
  * @property {boolean} immutable  its store was made by glBufferStorage (4.4)
  * @property {number} storageFlags  GL_BUFFER_STORAGE_FLAGS: what the store may be
@@ -815,7 +820,7 @@ export function createBufferObject(name){
     return { name, size: 0, usage: GL.STATIC_DRAW, access: GL.READ_WRITE, data: EMPTY_STORE,
         immutable: false, storageFlags: 0, mapped: 0, mapBlock: 0, accessFlags: 0, mapOffset: 0,
         mapLength: 0, flushed: [], written: null,
-        version: 1 };
+        version: 1, away: false, asked: false, blank: true, device: false };
 }
 
 /**
