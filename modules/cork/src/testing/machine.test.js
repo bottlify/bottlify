@@ -12,6 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { fingerprint } from '../helpers.js';
 import { createTestMachine } from './machine.js';
 
 const AT = 0x1000;
@@ -76,4 +77,23 @@ test('each precision control has its own translation, whichever ran before', ()=
     // Double keeps the small addend; single rounds it away.
     assert.deepEqual(sums, [1 + 2 ** -30, 1, 1 + 2 ** -30, 1]);
     assert.ok(made() >= 2, 'one translation would not do both');
+});
+
+test('two sets of helpers of one length are two translations', ()=>{
+    const { m } = counted();
+    const ROUTINE = 0x1100;
+    const code = [0xb8, 9, 0, 0, 0, 0xc3]; // mov eax, 9; ret
+    m.write(ROUTINE, code);
+    m.write(AT, [0xe8, 0xfb, 0, 0, 0, 0xf4]); // call ROUTINE; hlt
+    const read = (/** @type {number} */ address)=>m.read(address, 1)[0];
+    /** The routine, a call to it formed as `mov eax, value`. @param {number} value */
+    const formedAs = value=>[{ name: 'routine', length: code.length,
+        hash: fingerprint(read, ROUTINE, code.length), body: [0xb8, value, 0, 0, 0] }];
+    const [one, two] = [formedAs(1), formedAs(2)];
+    const answers = [one, two, false, one].map(helpers=>{
+        m.setReg('esp', 0x8000);
+        assert.equal(m.runProgram(AT, { helpers }).kind, 3);
+        return m.reg('eax');
+    });
+    assert.deepEqual(answers, [1, 2, 9, 1]);
 });

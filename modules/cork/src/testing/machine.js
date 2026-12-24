@@ -161,6 +161,20 @@ export function createTestMachine(given = {}){
     let formedOf = null;
     /** @param {number} address */
     const codeByte = address=>bytes()[layout.ramBase + place(address)];
+    /** A number for each object an option holds, a helper: as text they would all read alike.
+     * @type {WeakMap<object, number>} */
+    const numbers = new WeakMap();
+    let numbered = 0;
+    /** @param {unknown} value */
+    const named = value=>{
+        if (typeof value !== 'object' || value === null)
+        {
+            return String(value);
+        }
+        const known = numbers.get(value) ?? ++numbered;
+        numbers.set(value, known);
+        return `#${known}`;
+    };
     /**
      * The region `make` translates, or the one it made before where its bytes are the same.
      *
@@ -172,8 +186,9 @@ export function createTestMachine(given = {}){
         const { callTargets, ...plain } = options;
         const noStackRun = layout.stackHi !== undefined
             && view().getUint32(layout.stackHi, true) === 0;
-        // Each option by its name, so two of them never read as one.
-        const key = String([entry, noStackRun, Object.entries(plain).join(';'),
+        const how = Object.entries(plain).map(([name, value])=>
+            `${name}=${Array.isArray(value) ? value.map(named) : named(value)}`);
+        const key = String([entry, noStackRun, how.join(';'),
             [...callTargets ?? []].map(([at, to])=>`${at}>${to}`)]);
         const before = kept.get(key);
         if (before && [...before.from].every(([address, byte])=>codeByte(address) === byte))
