@@ -1724,7 +1724,11 @@ test('CharNext walks a string a byte at a time and stops at its end', ()=>{
     assert.equal(previous(3), 2);
     assert.equal(previous(6), 4, 'past a pair whose trail is NUL');
     // Nothing is read there: Wine's test passes a start that is no memory, as this is none.
-    assert.equal(fns.CharPrevExA.handler([0, 0x40000000, 0x40000010, 0]), 0x4000000f);
+    for (const page of [0, 1252])
+    {
+        assert.equal(fns.CharPrevExA.handler([page, 0x40000000, 0x40000010, 0]), 0x4000000f);
+    }
+    assert.throws(()=>fns.CharPrevExA.handler([932, 0x40000000, 0x40000010, 0]), 'walked to');
     assert.equal(fns.CharPrevExA.handler([0, TEXT_BUFFER, TEXT_BUFFER + 2, 0]), TEXT_BUFFER + 1,
         'one byte back in a single-byte page');
 });
