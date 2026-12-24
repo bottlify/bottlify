@@ -23,6 +23,7 @@
 import { verifyGuestRange } from '../../../system/port.js';
 import { createGdiObjects } from './objects.js';
 import { DEFAULT_PALETTE_COLORS, createDrawingFunctions } from './drawing.js';
+import { createTargetDraws } from './target-draws.js';
 import { copyPath, pathMoved } from './paths.js';
 import { createMetafileFunctions } from './metafiles.js';
 import { createFontResources } from './font-resources.js';
@@ -951,6 +952,8 @@ export function createGdiFunctions(host){
              * @type {import('./paths.js').Path | null}
              */
             path: null,
+            /** Counts what is drawn, where it is a render target's (`target-draws.js`). @type {any} */
+            targetDraws: null,
         };
         dc.hdc = host.handles.open('dc', dc);
         forEachSelection(dc, handle=>objects.retain(handle));
@@ -2806,6 +2809,7 @@ export function createGdiFunctions(host){
         textExtent: (dc, text)=>({ cx: extentOf(dc, text), cy: currentMetrics(dc).height }),
     });
 
+    const targetDraws = createTargetDraws();
     const table = paired(guest, {
         ...drawing.functions,
         ...metafiles.functions,
@@ -6001,10 +6005,12 @@ export function createGdiFunctions(host){
          * @param {{ width: number, height: number, pitch: number,
          *           bitCount: number, bits: number, palette?: number[] | null,
          *           format?: string, sizeImage?: number, compression?: number,
-         *           bitfields?: number[] }} attributes  `sizeImage`: what GetObject says
+         *           bitfields?: number[], target?: boolean }} attributes
+         *     `sizeImage`: what GetObject says
          *     the image's size is, where it is not its rows'; `compression` and
          *     `bitfields`: what it says the section is laid out as (a 16-bit
-         *     Direct3D 9 surface is BI_BITFIELDS with its masks)
+         *     Direct3D 9 surface is BI_BITFIELDS with its masks); `target`: the surface is a
+         *     render target, and what is drawn on it is counted
          * @returns {number} A device context handle, or zero.
          */
         createSurfaceDc(attributes){
@@ -6039,11 +6045,20 @@ export function createGdiFunctions(host){
                 ...(bitfields === undefined ? {} : { bitfields }),
             });
             select(dc, dc.defaultBitmap);
+            if (attributes.target)
+            {
+                dc.targetDraws = targetDraws.watched(attributes, text=>({ cx: extentOf(dc, text),
+                    cy: currentMetrics(dc).height }));
+            }
             return dc.hdc;
         },
 
+        /** What programs drew on render targets' contexts (`target-draws.js`); null for none. */
+        targetDraws: ()=>targetDraws.figures(),
+
         /** @param {number} handle */
         deleteSurfaceDc(handle){
+            dcOf(handle)?.targetDraws?.ended();
             return table.DeleteDC.handler([handle]) === 1;
         },
 

@@ -391,6 +391,10 @@ Reading it:
   graphics line. A managed texture's copy is owed by contract, a default one's is not. A default
   buffer is counted by whether it is DYNAMIC. `d3d9Shadows` beside it is what the side that draws
   keeps of the same buffers a second time.
+- What a program draws with GDI on a render target it took a context of (`GetDC`): `targetDraws` on
+  the win32 line, null where none did. `spared` contexts were drawn on without need of the pixels
+  under them, `firstNeeds` names the first call of each of the others, and `writtenBytes` is what
+  was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
 - What Direct3D 10 and 11 resources hold in the bottle, by kind: `d3d10Held` on the graphics line
   for the side that draws, and `heldByName` on the cache line (`d3d10/resource/<kind>`) for the
   program's thread, which with a graphics worker records and holds a copy of its own.
