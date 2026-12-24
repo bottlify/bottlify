@@ -101,6 +101,47 @@ export const STORAGE_TEXTURE_FORMAT = Object.freeze({
 });
 
 /**
+ * WGSL for the nearest float to `n / (2^bits - 1)`, `n` a float that holds a whole number of
+ * `bits` bits: a normalised number as Direct3D reads it. A card may divide, and unpack, by a
+ * rounded reciprocal, one unit off for half the bytes. The reciprocal is split instead, its first
+ * part so short that its product is exact: the sum is the one rounding, fused or not. By `fma`:
+ * SwiftShader's compiler makes two products of one `n` a product with the sum, the reciprocal.
+ *
+ * @param {string} n  an f32 expression, or a vector of `count` @param {number} bits
+ * @param {number} [count]
+ */
+export function normalized(n, bits, count = 1){
+    const max = 2 ** bits - 1;
+    // 24 less `bits` significant bits: the reciprocal is just over 2^-bits.
+    const high = Math.floor(2 ** 23 / max) / 2 ** 23;
+    const first = count === 1 ? `${high}` : `vec${count}<f32>(${high})`;
+    return `fma(${n}, ${first}, ${n} * ${Math.fround(1 / max - high)})`;
+}
+
+/**
+ * `count` normalised channels of a word from its lowest bit up, `bits` bits each, as WGSL: an
+ * f32, or a vector of them. A signed one's lowest value reads as the next, -1.
+ *
+ * @param {string} word  a u32 expression @param {number} bits @param {number} count
+ * @param {boolean} signed
+ */
+function channels(word, bits, count, signed){
+    /** @param {string} type @param {(k: number) => string} part */
+    const each = (type, part)=>{
+        const parts = Array.from({ length: count }, (_, k)=>part(k));
+        return count === 1 ? parts[0] : `vec${count}<${type}>(${parts.join(', ')})`;
+    };
+    if (!signed)
+    {
+        return normalized(each('f32', k=>`f32(extractBits(${word}, ${k * bits}u, ${bits}u))`),
+            bits, count);
+    }
+    const read = normalized(each('f32', k=>
+        `f32(extractBits(bitcast<i32>(${word}), ${k * bits}u, ${bits}u))`), bits - 1, count);
+    return `max(${read}, ${each('f32', ()=>'-1.0')})`;
+}
+
+/**
  * The texture formats a shader writes through a typed view as packed words,
  * where WebGPU stores into none of them (or only with texture-formats-tier1):
  * the view is held as its texels' bytes in a buffer (`words`), each store
@@ -151,8 +192,7 @@ export const PACKED_TEXELS = (()=>{
             `dot(vec4<u32>(round(clamp(select(${f}, vec4<f32>(0.0), ${f} != ${f}),`
                 + ' vec4<f32>(0.0), vec4<f32>(1.0)) * vec4<f32>(1023.0, 1023.0, 1023.0, 3.0))),'
                 + ' vec4<u32>(1u, 1024u, 1048576u, 1073741824u))',
-            floats(['f32(b & 1023u) / 1023.0', 'f32((b >> 10u) & 1023u) / 1023.0',
-                'f32((b >> 20u) & 1023u) / 1023.0', 'f32(b >> 30u) / 3.0'])]),
+            floats([channels('b', 10, 3, false), normalized('f32(b >> 30u)', 2)])]),
         rgb10a2uint: entry(4, [
             '(min(v.x, 1023u) | (min(v.y, 1023u) << 10u) | (min(v.z, 1023u) << 20u)'
                 + ' | (min(v.w, 3u) << 30u))',
@@ -160,29 +200,29 @@ export const PACKED_TEXELS = (()=>{
         rg16float: entry(4, [`pack2x16float(${f}.xy)`,
             `vec4<u32>(bitcast<vec2<u32>>(unpack2x16float(b)), 0u, ${one})`]),
         rg16unorm: entry(4, [`pack2x16unorm(${f}.xy)`,
-            `vec4<u32>(bitcast<vec2<u32>>(unpack2x16unorm(b)), 0u, ${one})`]),
+            `vec4<u32>(bitcast<vec2<u32>>(${channels('b', 16, 2, false)}), 0u, ${one})`]),
         rg16snorm: entry(4, [`pack2x16snorm(${f}.xy)`,
-            `vec4<u32>(bitcast<vec2<u32>>(unpack2x16snorm(b)), 0u, ${one})`]),
+            `vec4<u32>(bitcast<vec2<u32>>(${channels('b', 16, 2, true)}), 0u, ${one})`]),
         rg16uint: entry(4, uints(0xffff, 16, 2)),
         rg16sint: entry(4, sints(16, 2)),
         r16float: entry(2, [`(pack2x16float(vec2<f32>(${f}.x, 0.0)) & 0xffffu)`,
             `vec4<u32>(bitcast<u32>(unpack2x16float(b).x), 0u, 0u, ${one})`]),
         r16unorm: entry(2, [`(pack2x16unorm(vec2<f32>(${f}.x, 0.0)) & 0xffffu)`,
-            `vec4<u32>(bitcast<u32>(unpack2x16unorm(b).x), 0u, 0u, ${one})`]),
+            `vec4<u32>(bitcast<u32>(${channels('b', 16, 1, false)}), 0u, 0u, ${one})`]),
         r16snorm: entry(2, [`(pack2x16snorm(vec2<f32>(${f}.x, 0.0)) & 0xffffu)`,
-            `vec4<u32>(bitcast<u32>(unpack2x16snorm(b).x), 0u, 0u, ${one})`]),
+            `vec4<u32>(bitcast<u32>(${channels('b', 16, 1, true)}), 0u, 0u, ${one})`]),
         r16uint: entry(2, uints(0xffff, 16, 1)),
         r16sint: entry(2, sints(16, 1)),
         rg8unorm: entry(2, [`(pack4x8unorm(vec4<f32>(${f}.xy, 0.0, 0.0)) & 0xffffu)`,
-            `vec4<u32>(bitcast<vec2<u32>>(unpack4x8unorm(b).xy), 0u, ${one})`]),
+            `vec4<u32>(bitcast<vec2<u32>>(${channels('b', 8, 2, false)}), 0u, ${one})`]),
         rg8snorm: entry(2, [`(pack4x8snorm(vec4<f32>(${f}.xy, 0.0, 0.0)) & 0xffffu)`,
-            `vec4<u32>(bitcast<vec2<u32>>(unpack4x8snorm(b).xy), 0u, ${one})`]),
+            `vec4<u32>(bitcast<vec2<u32>>(${channels('b', 8, 2, true)}), 0u, ${one})`]),
         rg8uint: entry(2, uints(0xff, 8, 2)),
         rg8sint: entry(2, sints(8, 2)),
         r8unorm: entry(1, [`(pack4x8unorm(vec4<f32>(${f}.x, 0.0, 0.0, 0.0)) & 0xffu)`,
-            `vec4<u32>(bitcast<u32>(unpack4x8unorm(b).x), 0u, 0u, ${one})`]),
+            `vec4<u32>(bitcast<u32>(${channels('b', 8, 1, false)}), 0u, 0u, ${one})`]),
         r8snorm: entry(1, [`(pack4x8snorm(vec4<f32>(${f}.x, 0.0, 0.0, 0.0)) & 0xffu)`,
-            `vec4<u32>(bitcast<u32>(unpack4x8snorm(b).x), 0u, 0u, ${one})`]),
+            `vec4<u32>(bitcast<u32>(${channels('b', 8, 1, true)}), 0u, 0u, ${one})`]),
         r8uint: entry(1, uints(0xff, 8, 1)),
         r8sint: entry(1, sints(8, 1)),
     });
@@ -309,40 +349,42 @@ function bufferElement(){
         [[F.R32_UINT, F.R32_SINT], `${REG}(w.x, 0u, 0u, 1u)`],
         [[F.R16G16B16A16_FLOAT],
             floats('vec4<f32>(unpack2x16float(w.x), unpack2x16float(w.y))')],
-        [[F.R16G16B16A16_UNORM], floats('vec4<f32>(unpack2x16unorm(w.x), unpack2x16unorm(w.y))')],
-        [[F.R16G16B16A16_SNORM], floats('vec4<f32>(unpack2x16snorm(w.x), unpack2x16snorm(w.y))')],
+        [[F.R16G16B16A16_UNORM], floats(`vec4<f32>(${channels('w.x', 16, 2, false)}, `
+            + `${channels('w.y', 16, 2, false)})`)],
+        [[F.R16G16B16A16_SNORM], floats(`vec4<f32>(${channels('w.x', 16, 2, true)}, `
+            + `${channels('w.y', 16, 2, true)})`)],
         [[F.R16G16B16A16_UINT], `${REG}(w.x & 0xffffu, w.x >> 16u, w.y & 0xffffu, w.y >> 16u)`],
         [[F.R16G16B16A16_SINT], `${REG}(${signed16('w.x')}, ${bits('bitcast<i32>(w.x) >> 16u')},`
             + ` ${signed16('w.y')}, ${bits('bitcast<i32>(w.y) >> 16u')})`],
         [[F.R16G16_FLOAT], floats('vec4<f32>(unpack2x16float(w.x), 0.0, 1.0)')],
-        [[F.R16G16_UNORM], floats('vec4<f32>(unpack2x16unorm(w.x), 0.0, 1.0)')],
-        [[F.R16G16_SNORM], floats('vec4<f32>(unpack2x16snorm(w.x), 0.0, 1.0)')],
+        [[F.R16G16_UNORM], floats(`vec4<f32>(${channels('w.x', 16, 2, false)}, 0.0, 1.0)`)],
+        [[F.R16G16_SNORM], floats(`vec4<f32>(${channels('w.x', 16, 2, true)}, 0.0, 1.0)`)],
         [[F.R16G16_UINT], `${REG}(w.x & 0xffffu, w.x >> 16u, 0u, 1u)`],
         [[F.R16G16_SINT],
             `${REG}(${signed16('w.x')}, ${bits('bitcast<i32>(w.x) >> 16u')}, 0u, 1u)`],
         [[F.R16_FLOAT], floats(`vec4<f32>(unpack2x16float(${half}).x, 0.0, 0.0, 1.0)`)],
-        [[F.R16_UNORM], floats(`vec4<f32>(unpack2x16unorm(${half}).x, 0.0, 0.0, 1.0)`)],
-        [[F.R16_SNORM], floats(`vec4<f32>(unpack2x16snorm(${half}).x, 0.0, 0.0, 1.0)`)],
+        [[F.R16_UNORM], floats(`vec4<f32>(${channels(half, 16, 1, false)}, 0.0, 0.0, 1.0)`)],
+        [[F.R16_SNORM], floats(`vec4<f32>(${channels(half, 16, 1, true)}, 0.0, 0.0, 1.0)`)],
         [[F.R16_UINT], `${REG}(${half}, 0u, 0u, 1u)`],
         [[F.R16_SINT], `${REG}(${signed16(half)}, 0u, 0u, 1u)`],
-        [[F.R8G8B8A8_UNORM], floats('unpack4x8unorm(w.x)')],
-        [[F.B8G8R8A8_UNORM], floats('unpack4x8unorm(w.x).zyxw')],
-        [[F.R8G8B8A8_SNORM], floats('unpack4x8snorm(w.x)')],
+        [[F.R8G8B8A8_UNORM], floats(channels('w.x', 8, 4, false))],
+        [[F.B8G8R8A8_UNORM], floats(`${channels('w.x', 8, 4, false)}.zyxw`)],
+        [[F.R8G8B8A8_SNORM], floats(channels('w.x', 8, 4, true))],
         [[F.R8G8B8A8_UINT],
             `(${REG}(w.x) >> ${REG}(0u, 8u, 16u, 24u)) & ${REG}(0xffu)`],
         [[F.R8G8B8A8_SINT], `bitcast<${REG}>(bitcast<vec4<i32>>(${REG}(w.x)`
             + ` << ${REG}(24u, 16u, 8u, 0u)) >> ${REG}(24u))`],
-        [[F.R8G8_UNORM], floats(`vec4<f32>(unpack4x8unorm(${pair}).xy, 0.0, 1.0)`)],
-        [[F.R8G8_SNORM], floats(`vec4<f32>(unpack4x8snorm(${pair}).xy, 0.0, 1.0)`)],
+        [[F.R8G8_UNORM], floats(`vec4<f32>(${channels(pair, 8, 2, false)}, 0.0, 1.0)`)],
+        [[F.R8G8_SNORM], floats(`vec4<f32>(${channels(pair, 8, 2, true)}, 0.0, 1.0)`)],
         [[F.R8G8_UINT], `${REG}(${pair} & 0xffu, ${pair} >> 8u, 0u, 1u)`],
         [[F.R8G8_SINT], `${REG}(${signed8(`(${pair} & 0xffu)`)}, ${signed8(`(${pair} >> 8u)`)},`
             + ' 0u, 1u)'],
-        [[F.R8_UNORM], floats(`vec4<f32>(unpack4x8unorm(${byte}).x, 0.0, 0.0, 1.0)`)],
-        [[F.R8_SNORM], floats(`vec4<f32>(unpack4x8snorm(${byte}).x, 0.0, 0.0, 1.0)`)],
+        [[F.R8_UNORM], floats(`vec4<f32>(${channels(byte, 8, 1, false)}, 0.0, 0.0, 1.0)`)],
+        [[F.R8_SNORM], floats(`vec4<f32>(${channels(byte, 8, 1, true)}, 0.0, 0.0, 1.0)`)],
         [[F.R8_UINT], `${REG}(${byte}, 0u, 0u, 1u)`],
         [[F.R8_SINT], `${REG}(${signed8(byte)}, 0u, 0u, 1u)`],
-        [[F.R10G10B10A2_UNORM], floats(`vec4<f32>((${REG}(w.x) >> ${REG}(0u, 10u, 20u, 30u))`
-            + ` & ${REG}(0x3ffu, 0x3ffu, 0x3ffu, 3u)) / vec4<f32>(1023.0, 1023.0, 1023.0, 3.0)`)],
+        [[F.R10G10B10A2_UNORM], floats(`vec4<f32>(${channels('w.x', 10, 3, false)}, `
+            + `${normalized('f32(w.x >> 30u)', 2)})`)],
         [[F.R10G10B10A2_UINT], `(${REG}(w.x) >> ${REG}(0u, 10u, 20u, 30u))`
             + ` & ${REG}(0x3ffu, 0x3ffu, 0x3ffu, 3u)`],
     ];
@@ -3627,6 +3669,14 @@ function vertexPullOf(pull, inputs, registers){
 }
 
 /**
+ * What a shader drawn with binds of its own: the entries `linkProgram` gives its stage's group,
+ * less those the link adds, the streams pulled and the early depth test's.
+ *
+ * @param {TranslatedShader} shader @param {number} visibility
+ */
+export const ownEntries = (shader, visibility)=>declarations(shader, 0, visibility).entries;
+
+/**
  * Writes the two entry points around a vertex and a pixel shader body, with the
  * interface between them numbered once for both.
  *
@@ -4831,9 +4881,9 @@ export function vertexFetch(format){
     {
         return {
             bytes: 4,
-            register: ([word])=>`${REG}(${[0, 10, 20].map(shift=>
-                floatBits(`f32(extractBits(${word}, ${shift}u, 10u)) / 1023.0`)).join(', ')}, `
-                + `${floatBits(`f32(extractBits(${word}, 30u, 2u)) / 3.0`)})`,
+            register: ([word])=>`${REG}(${[[0, 10], [10, 10], [20, 10], [30, 2]].map(
+                ([shift, bits])=>floatBits(normalized(
+                    `f32(extractBits(${word}, ${shift}u, ${bits}u))`, bits))).join(', ')})`,
         };
     }
     const bgra = format === 'unorm8x4-bgra';
@@ -4865,13 +4915,12 @@ export function vertexFetch(format){
                 const raw = bits === 32 ? word : `extractBits(${word}, ${shift}u, ${bits}u)`;
                 const signed = bits === 32 ? `bitcast<i32>(${word})`
                     : `extractBits(bitcast<i32>(${word}), ${shift}u, ${bits}u)`;
-                const max = 2 ** (bits - 1) - 1;
                 components.push({
                     float: bits === 16 ? floatBits(`unpack2x16float(${raw}).x`) : raw,
                     uint: raw,
                     sint: `bitcast<u32>(${signed})`,
-                    unorm: floatBits(`f32(${raw}) / ${2 ** bits - 1}.0`),
-                    snorm: floatBits(`max(f32(${signed}) / ${max}.0, -1.0)`),
+                    unorm: floatBits(normalized(`f32(${raw})`, bits)),
+                    snorm: floatBits(`max(${normalized(`f32(${signed})`, bits - 1)}, -1.0)`),
                 }[kind] ?? raw);
             }
             if (bgra)

@@ -82,7 +82,8 @@ export function createFirstAsked(state){
         loose: rt.loose, wrapped: !rt.readsChecked, flat: !rt.mapped,
         checked: !settings.x87Shapes || rt.checkedKeys.has(keyOf(eip, entryTop)) });
 
-    /** A candidate as the batch carries it until it is formed.
+    /** A candidate as the batch carries it until it is formed; one that runs and is formed
+     * again carries what for (`again`).
      * @param {number} eip @param {number} entryTop */
     const firstOf = (eip, entryTop)=>({ first: true, entryTop, cached: null, waited: true,
         stamp: '', region: { entry: eip, entries: [eip], pages: new Set() },
@@ -105,6 +106,12 @@ export function createFirstAsked(state){
                 const { entry } = one.region;
                 Object.assign(one, compiledNow(entry, one.entryTop));
                 const seam = seamStops.get(keyOf(entry, one.entryTop));
+                if (one.again !== undefined)
+                {
+                    one.checked ||= one.replaces.checked === true;
+                    return { entry, entryTop: one.entryTop, checked: one.checked,
+                        ...precisionJob(one), again: one.again, copies: one.copies };
+                }
                 return { entry, entryTop: one.entryTop, checked: one.checked, ...precisionJob(one),
                     ...seam === undefined ? {} : { seam },
                     ...one.registers === undefined ? {} : { registers: one.registers } };
@@ -151,8 +158,23 @@ export function createFirstAsked(state){
             const { entry, entryTop } = first;
             const result = 'none' in first ? null : batch.results[made++];
             const meta = metas[known + at];
+            const replaces = meta?.replaces;
+            if (replaces !== undefined)
+            {
+                rt.noteUnformed(replaces, first.missed ?? []);
+                if ('none' in first || result === null || !result.ok
+                    || !rt.regions.has(replaces))
+                {
+                    // It runs on as it was, or is gone since.
+                    counts.predictNotFormed += Number('none' in first);
+                    return;
+                }
+                counts.reforms++;
+                counts.reformsApart++;
+                counts.predictQuiet += meta.quiet;
+            }
             inFlight.delete(keyOf(entry, entryTop));
-            counts.firstsApart++;
+            counts.firstsApart += Number(replaces === undefined);
             if ('none' in first || result === null)
             {
                 if ('none' in first && first.none === 'nothing')
@@ -173,12 +195,12 @@ export function createFirstAsked(state){
             const stored = meta === undefined && rt.recordThere(store, entry, entryTop);
             // Written since, or another batch's region answers for the address by now.
             const region = stored || !result.ok && result.message === 'changed'
-                || entries.entryOf(entry, entryTop) >= 0 ? null
+                || replaces === undefined && entries.entryOf(entry, entryTop) >= 0 ? null
                 : regionOfSummary(entry, first.hash, first.summary, { read,
                     bytesOf: (start, end)=>guestBytes(start, end)
                         ?? Uint8Array.from({ length: end - start }, (_, i)=>read(start + i)),
                     formable: formableFrom(entry),
-                    form: ()=>formAt(entry, first) });
+                    form: ()=>formAt(entry, { ...first, targets: meta?.targets }) });
             if (region === null)
             {
                 counts.firstsGone++;

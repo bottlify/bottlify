@@ -28,7 +28,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { gpuReads, idle } from '../seam/frames-contract.itest.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
-import { constantPixelShader, guestMemory, random } from './played-fixtures.js';
+import { constantPixelShader, guestMemory, random, WIDTHS } from './played-fixtures.js';
 
 const S_FALSE = 1;
 const STRIDE = 32;
@@ -42,14 +42,15 @@ const floatBytes = floats=>new Uint8Array(Float32Array.from(floats).buffer);
  * One program run on one root, its answers and what the GPU read.
  *
  * @param {number} seed @param {number} steps @param {boolean} recorded
+ * @param {32 | 64} bits  the process's width
  */
-async function run(seed, steps, recorded){
+async function run(seed, steps, recorded, bits){
     const gpu = createFakeDevice({ occlusionSamples: (/** @type {number} */ slot)=>slot + 5 });
     const reads = gpuReads(gpu);
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
-    const guest = await guestMemory();
+    const guest = await guestMemory(bits);
     /** @type {string[]} */
     const divergences = [];
     const drawing = {
@@ -283,8 +284,7 @@ async function run(seed, steps, recorded){
         readBack: async()=>{
             context.CopyResource(staging, fixed);
             const out = await map(staging, D3D10_MAP.READ);
-            answered('read', [...guest.memory.subarray(/** @type {number} */ (out.pData),
-                /** @type {number} */ (out.pData) + 64)]);
+            answered('read', [...guest.load(/** @type {number} */ (out.pData), 64)]);
             staging.Unmap(0);
         },
         present: async()=>{
@@ -301,12 +301,13 @@ async function run(seed, steps, recorded){
     return { answers, reads, divergences, level: made.featureLevel };
 }
 
-for (const seed of [1, 2, 3, 4])
+for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 4].map(
+    one=>/** @type {const} */ ([width, one]))))
 {
-    test(`Direct3D 11 recorded and played elsewhere gives the GPU what drawing itself does,`
-        + ` its command lists too, seed ${seed}`, async()=>{
-        const own = await run(seed, 140, false);
-        const played = await run(seed, 140, true);
+    test(`Direct3D 11 at ${bits} bits recorded and played elsewhere gives the GPU what drawing`
+        + ` itself does, its command lists too, seed ${seed}`, async()=>{
+        const own = await run(seed, 140, false, bits);
+        const played = await run(seed, 140, true, bits);
         assert.equal(own.level, D3D_FEATURE_LEVEL.LEVEL_11_0);
         assert.ok(own.reads.length > 0, 'the GPU drew something');
         assert.ok(own.answers.some(line=>line.startsWith('Finish')), 'a command list was played');

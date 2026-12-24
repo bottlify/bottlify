@@ -1060,6 +1060,62 @@ test('Direct3D 9: buffers locked plain, with DISCARD and with NOOVERWRITE, drawn
     });
 });
 
+test('Direct3D 9: locks of any bytes, one beginning where the one before it ends and written before'
+    + ' that is let go, play what the device drew itself', async()=>{
+    await same(9, async run=>{
+        const { device } = await device9(run);
+        // Its last byte in a word of its own.
+        const length = 16 * STRIDE + 1;
+        const next = seeded(0x0dd);
+        await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+        await run.call('SetRenderState LIGHTING', ()=>device.SetRenderState(D3DRS.LIGHTING, 0));
+        for (const [name, usage, pool, flags] of /** @type {const} */ ([
+            ['dynamic', D3DUSAGE.DYNAMIC, D3DPOOL.DEFAULT, D3DLOCK.NOOVERWRITE],
+            ['managed', 0, D3DPOOL.MANAGED, 0]]))
+        {
+            /** @type {{ buffer?: any }} */
+            const made = {};
+            await run.call(`CreateVertexBuffer ${name}`, ()=>device.CreateVertexBuffer(length,
+                usage, FVF_LIT, pool, made), [made]);
+            await run.call(`SetStreamSource ${name}`, ()=>device.SetStreamSource(0, made.buffer, 0,
+                STRIDE));
+            for (let frame = 0; frame < 12; frame++)
+            {
+                // Batches of a byte or more, all written, then each locked and let go.
+                const sizes = frame === 0 ? [length]
+                    : frame === 1 ? [1] : Array.from({ length: 3 }, ()=>1 + next(23));
+                const bytes = sizes.reduce((sum, size)=>sum + size, 0);
+                let at = frame === 0 ? 0 : frame === 1 ? length - 1 : next(length - bytes);
+                for (let batch = 0; batch < sizes.length; batch++)
+                {
+                    /** @type {{ pBits?: number }} */
+                    const locked = {};
+                    await run.call(`Lock ${name} ${frame}/${batch}`, ()=>made.buffer.Lock(at,
+                        sizes[batch], locked, flags), [locked]);
+                    if (batch === 0)
+                    {
+                        const written = new Uint8Array(run.on.memory.ram.buffer,
+                            byteAt(run, /** @type {number} */ (locked.pBits), bytes), bytes);
+                        for (let k = 0; k < bytes; k++)
+                        {
+                            written[k] = frame === 0 ? 1 : next(120);
+                        }
+                    }
+                    await run.call(`Unlock ${name} ${frame}/${batch}`, ()=>made.buffer.Unlock());
+                    at += sizes[batch];
+                }
+                await run.call('BeginScene', ()=>device.BeginScene());
+                await run.call(`DrawPrimitive ${name} ${frame}`, ()=>device.DrawPrimitive(
+                    D3DPT.TRIANGLESTRIP, 0, 14));
+                await run.call('EndScene', ()=>device.EndScene());
+                await run.call('Present', ()=>device.Present());
+                await run.call('idle', ()=>device.idle());
+                await run.look(`${name} ${frame}`);
+            }
+        }
+    });
+});
+
 /**
  * A dynamic buffer locked with DISCARD and unlocked at once, then written
  * through the pointer the lock gave and drawn from, as a game that skins its

@@ -331,6 +331,20 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/read/lock-lends.mjs",
+   "category": "read",
+   "browser": false,
+   "question": "Was the graphics worker lent a lock without its first bytes, so that a batch of indices behind another drew a wrong first one?",
+   "command": "node tools/read/lock-lends.mjs <capture> [--json] (from game.mjs --graphics-capture FILE; the program's memory is not needed)",
+   "tests": [
+    "tools/read/lock-lends.test.js"
+   ],
+   "sample": "2875 locks of a part of a buffer in 0 presents; 436 begin inside a word, 110 of them right behind the buffer's last\nlent without their first bytes: 6 (12 bytes), in 3 buffers",
+   "source": "the calls of the seam's frames gate for Direct3D 9 (frames-contract-9-worker.itest.js) on a884f189b, which had the defect, counted as they were played, node 24 on a 4-core Linux VM, 2026-12-24",
+   "read": "The second line is the finding: any number but 0 is a lock whose first bytes the worker never had, and the draws that read them read older ones. On the engine with d4317e5b2 it is 0. The first line says how much there was to go wrong: only a lock that begins inside a word right behind the buffer's last can lose any. Locks of a whole buffer, or several held at once, are not counted. A capture with no lock of a part of a buffer is said to be not measured.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/read/shader-diff.mjs",
    "category": "read",
    "browser": true,
@@ -929,7 +943,7 @@
    "category": "gates",
    "kind": "gate",
    "browser": true,
-   "question": "Do vertex streams a stage pulls itself match WebGPU's own fetch? (CI)",
+   "question": "Do vertex streams a stage pulls itself match WebGPU's own fetch, and is a normalised number the nearest float? (CI)",
    "command": "npm run cdp:pull",
    "tests": []
   },
@@ -1686,6 +1700,18 @@
    ]
   },
   {
+   "path": "tools/checks/check-cellar-commit.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does this tree stand with the commit of Cellar it needs (tools/checks/cellar-commit.json), or were its tests run over another?",
+   "command": "node tools/checks/check-cellar-commit.mjs",
+   "tests": [],
+   "parts": [
+    "tools/checks/cellar-commit.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-cork-settings.mjs",
    "category": "checks",
    "kind": "check",
@@ -1777,6 +1803,16 @@
    "browser": false,
    "question": "Rewrite the reference samples the MPEG layer III decoder is held to (minimp3 from git history)",
    "command": "node tools/generators/mp3-fixtures.mjs --reference <dir>/minimp3.js",
+   "tests": [],
+   "parts": []
+  },
+  {
+   "path": "tools/generators/films.mjs",
+   "category": "generators",
+   "kind": "generator",
+   "browser": false,
+   "question": "Rewrite the films the video decoder is held to, and what the reference build decodes them to (ffmpeg)",
+   "command": "node tools/generators/films.mjs --reference <checkout> --wasm <video-decoder.wasm>",
    "tests": [],
    "parts": []
   },
@@ -2021,6 +2057,17 @@
    ],
    "parts": [
     "tools/lib/qemu-count.c"
+   ]
+  },
+  {
+   "path": "tools/lib/cellar-commit.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "How does the Cellar in node_modules stand to the commit this tree needs: right, wrong, or not measured?",
+   "command": "",
+   "tests": [
+    "tools/lib/cellar-commit.test.js"
    ]
   },
   {
@@ -2356,6 +2403,15 @@
    "browser": false,
    "question": "A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport",
    "command": "node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/d3d11-frames-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 11 program of either width shaped like a game's frame: draws that map and update constants, polled occlusion queries, the pipeline read back by the getters and a present a frame, for counting what each of its calls costs in crossings",
+   "command": "node tools/fixtures/d3d11-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [SAVES] [64]",
    "tests": []
   },
   {
