@@ -49,6 +49,7 @@ import {
 } from '../../modules/core/src/layers/win32/kernel32/interlocked.js';
 import { queryPerformanceCounterCode, sleepCode }
     from '../../modules/core/src/layers/win32/kernel32/process.js';
+import { SLIST_LONG } from '../../modules/core/src/layers/win32/kernel32/slist-long.js';
 import { executeOnceCode, sleepCsCode, sleepSrwCode }
     from '../../modules/core/src/layers/win32/kernel32/slimsync.js';
 
@@ -156,6 +157,7 @@ const longRoutines = [
     ['GlobalAlloc', globalAllocLongCode(PLACED, 0x500000).code],
     ['GlobalFree', globalFreeLongCode(PLACED, 0x500000).code],
     ...locks(true),
+    ...Object.entries(SLIST_LONG),
     ['InterlockedCompareExchange', LONG_COMPARE_EXCHANGE_CODE],
     ['InterlockedDecrement', LONG_DECREMENT_CODE],
     ['InterlockedExchangeAdd', LONG_EXCHANGE_ADD_CODE],

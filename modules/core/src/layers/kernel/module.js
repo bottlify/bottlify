@@ -854,6 +854,8 @@ export function createKernelModule(){
                 processorOf: thread=>(live() ? state.scheduler.processorOf(thread) : 0),
                 /** The processor time the process's threads have taken, in milliseconds. */
                 processCpuMs: ()=>(live() ? state.scheduler.cpuMs() : 0),
+                /** One thread's. @param {any} thread */
+                threadCpuMs: thread=>(live() ? state.scheduler.cpuMs(thread) : 0),
 
                 /** @param {number} address @param {number} id */
                 writeThreadId: (address, id)=>memory.writeU32(address, id),

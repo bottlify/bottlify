@@ -241,6 +241,8 @@ export async function layerConfig(deps){
             // the first stands on the first one's, its writes and all, rather
             // than on a copy of it.
             volume: options.system?.volume,
+            // What a file read as it is saved misses of the bundle under it.
+            fetchBlocks: fetchBundleBlocks,
             watchReads: options.watchFileReads === true,
         },
         media: {
@@ -984,7 +986,8 @@ export async function layerConfig(deps){
                  * The image an address lies in, its base and size and its
                  * exception directory, for the x64 unwinder (`imageOf`): the
                  * `.pdata` table is an RVA and a size in the fourth data
-                 * directory, read off the image a module carries.
+                 * directory, read off the image a module carries. One of ours
+                 * carries none, and is one where its code is a leaf.
                  *
                  * @param {number} address
                  */
@@ -994,12 +997,17 @@ export async function layerConfig(deps){
                     const at = wholeAddress(address);
                     for (const module of modules.all())
                     {
-                        if (module.loaded === false || !module.image
+                        if (module.loaded === false
                             || at < module.base || at >= module.base + (module.size ?? 0))
                         {
                             continue;
                         }
-                        const directory = module.image.directories?.[DIR_EXCEPTION];
+                        if (!module.image && !module.leaves?.some(
+                            (/** @type {[number, number]} */ [from, to])=>at >= from && at < to))
+                        {
+                            return null;
+                        }
+                        const directory = module.image?.directories?.[DIR_EXCEPTION];
                         return {
                             base: module.base,
                             size: module.size ?? 0,
@@ -1108,6 +1116,13 @@ export async function layerConfig(deps){
                     module.place?.();
                     return borrowImage(/** @type {any} */ (memory()), module);
                 },
+                /**
+                 * Has the code a library's image is made of brought, where the image is not
+                 * made yet; null where nothing is to wait for.
+                 *
+                 * @param {string} name
+                 */
+                bringSystemImage: name=>modules.bring(modules.named(moduleKeyOf(name))),
                 /**
                  * A synthesised library's image, which its file holds where it
                  * stands in its folder (`withSystemLibraries`): read out of

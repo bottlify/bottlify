@@ -1255,7 +1255,8 @@ export function createWin32Module(){
                 filesOnly,
                 ()=>systemLibraryNames(),
                 { homeOf: libraryHome, programs: systemProgramFiles, wow64: machine64,
-                    borrow: name=>clientImage(name) ? null
+                    bring: name=>modules.bringSystemImage?.(name) ?? null,
+                    borrow: name=>clientImage(name) || modules.bringSystemImage?.(name) ? null
                         : modules.borrowSystemImage?.(name) ?? null,
                     sizeOf: name=>clientImage(name)?.length
                         ?? modules.systemImageSize?.(name) ?? null,
@@ -2579,6 +2580,14 @@ export function createWin32Module(){
                 guest,
                 allocate: bytes=>heap.allocate(bytes),
                 free: address=>heap.free(address),
+                readFile: name=>readIntoHeap(volume, { heap, guest }, locateFile(name, true)),
+                resource: (module, name, type)=>{
+                    const entry = modules.findResource?.(module, type, name) ?? null;
+                    return entry && { at: (modules.moduleBase?.(module) ?? module) + entry.rva,
+                        size: entry.size };
+                },
+                postMessage: (hwnd, message, wParam, lParam)=>
+                    queue.post({ hwnd, message, wParam, lParam }),
                 // A film MCI opens is played as a filter graph plays one: the
                 // same decoder, clock, window and presenter.
                 film: ()=>arrived('quartz.dll', ()=>quartz.film()),
@@ -6103,6 +6112,7 @@ export function createWin32Module(){
                     moduleBase: instance=>modules.moduleBase?.(instance) ?? 0,
                     // Where LoadImage reads a bitmap a program names by its file.
                     files: volume,
+                    sectionFromDib: gdi.sectionFromDib,
                     // A bitmap resource made a bitmap for the display: CreateDIBitmap
                     // on a screen context, as LoadBitmap and LoadImage make one.
                     /** @param {number} info @param {number} bits */

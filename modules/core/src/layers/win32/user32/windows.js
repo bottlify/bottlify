@@ -70,8 +70,8 @@ import { createClassRegistry } from './classes.js';
 import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
 import {
-    addressParams, forwarded, halvesOf, messageAddress, messageOf, paramsOf, passedOn, pointerWidth,
-    wholeAddress, wideOf,
+    addressParams, addressed, forwarded, halvesOf, messageAddress, messageOf, paramsOf, passedOn,
+    pointerWidth, wholeAddress, wideOf,
 } from '../common/pointers.js';
 import { afterWait } from './after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
@@ -179,6 +179,11 @@ const SC_MAXIMIZE = 0xf030;
 const SC_RESTORE = 0xf120;
 const SC_MOUSEMENU = 0xf090;
 const SC_KEYMENU = 0xf100;
+const VK_MENU = 0x12;
+const VK_F10 = 0x79;
+const SPACE = 0x20;
+/** The keys that open a window's menu when let go alone. */
+const MENU_KEYS = new Set([VK_MENU, VK_F10]);
 /** SW_RESTORE: back from minimised or maximised. */
 const SW_RESTORE = 9;
 /** System colours the frame is painted from. */
@@ -405,7 +410,7 @@ const lowLevelStructure = (kind, message)=>{
             carries ? (message.wParam & 0xffff0000) >>> 0 : 0, 0, time]);
     }
     const LLKHF_EXTENDED = 0x01, LLKHF_ALTDOWN = 0x20, LLKHF_UP = 0x80;
-    const VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, RIGHT_SHIFT_SCAN = 0x36;
+    const VK_SHIFT = 0x10, VK_CONTROL = 0x11, RIGHT_SHIFT_SCAN = 0x36;
     const scan = (message.lParam >>> 16) & 0xff;
     const extended = ((message.lParam >>> 24) & 1) !== 0;
     let vk = message.wParam & 0xff;
@@ -942,6 +947,9 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           A bitmap for the display made from a packed DIB in guest memory
  *           (its header and colours at `info`, its pixels at `bits`), as
  *           CreateDIBitmap on a screen context makes one; zero when it cannot.
+ * @property {(info: number, bits: number) => number} [sectionFromDib]
+ *           The same DIB as a section of its own depth and colours, as LoadImage
+ *           with LR_CREATEDIBSECTION makes one.
  * @property {(handle: number) => { width: number, height: number } | null} [bitmapSize]
  *           A GDI bitmap's size, or null for a handle that is no bitmap: the
  *           size a bitmap caret and an icon made from bitmaps take.
@@ -1532,6 +1540,7 @@ export function createWindowFunctions(host){
         {
             return 0;
         }
+        const carries = addressed(wParam, lParam, wide);
         // What the window manager sends itself -- activation, destruction,
         // the messages a call it answers makes -- runs the procedure on the
         // thread that caused it, even for another thread's window, where
@@ -1545,7 +1554,7 @@ export function createWindowFunctions(host){
         }
         return callProcedure(record.wndProc, {
             hwnd: record.hwnd, message: message >>> 0, wParam: wParam >>> 0, lParam: lParam >>> 0,
-            ...unicode ? { unicode } : {}, ...wide ? { wide } : {},
+            ...unicode ? { unicode } : {}, ...carries ? { wide: carries } : {},
         }, thread);
     };
 
@@ -1727,12 +1736,13 @@ export function createWindowFunctions(host){
         {
             return send(hwnd, message, wParam, lParam, thread, unicode, how.wide);
         }
+        const wide = addressed(wParam, lParam, how.wide);
         /** @type {SentMessage} */
         const sent = {
             hwnd: record.hwnd, message: message >>> 0, wParam: wParam >>> 0,
             lParam: lParam >>> 0, unicode, kind: how.kind ?? ISMEX_SEND, replied: false,
             result: 0, from: self, callback: how.callback ?? 0, data: how.data ?? 0,
-            ...how.wide ? { wide: how.wide } : {},
+            ...wide ? { wide } : {},
         };
         listOf(inbox, owner).push(sent);
         host.queue.sent?.(owner);
@@ -2151,8 +2161,8 @@ export function createWindowFunctions(host){
         // A class this process never registered can still be another's, named
         // by its string; an atom is only ever this process's to spell out.
         const className = classPointer === 0 ? null
-            : cls?.name ?? ((classPointer >>> 0) > LAST_ATOM
-                ? text.read(classPointer >>> 0, MAX_CLASS_NAME) : null);
+            : cls?.name ?? (wholeAddress(classPointer) > LAST_ATOM
+                ? text.read(wholeAddress(classPointer), MAX_CLASS_NAME) : null);
         if (classPointer !== 0 && className === null)
         {
             return 0;
@@ -3316,7 +3326,7 @@ export function createWindowFunctions(host){
             host.setLastError?.(ERROR_CLASS_DOES_NOT_EXIST);
             return 0;
         }
-        if ((out >>> 0) === 0)
+        if (wholeAddress(out) === 0)
         {
             return 0;
         }
@@ -3324,7 +3334,8 @@ export function createWindowFunctions(host){
         const reported = { ...procRead(cls, text.wide),
             instance: classes.reportedInstance(cls, instance),
             className: wholeAddress(className) };
-        writeWindowClass(guest, out >>> 0, reported, L, extended ? L.WNDCLASSEXA : undefined);
+        writeWindowClass(guest, wholeAddress(out), reported, L,
+            extended ? L.WNDCLASSEXA : undefined);
         return cls.atom || 1;
     };
 
@@ -6539,6 +6550,8 @@ export function createWindowFunctions(host){
     };
     let printSaid = false;
 
+    /** The key of `MENU_KEYS` held with nothing pressed since, or 0. */
+    let menuKey = 0;
     /**
      * The default window procedure, as every window procedure falls back on
      * it. The frame, the background, the hit test, the text, activation and
@@ -6660,6 +6673,22 @@ export function createWindowFunctions(host){
                 }
                 return 0;
             }
+            // Alt or F10 let go with nothing pressed since opens the menu, and Alt with a
+            // letter the letter's: the top-level window's, by its command.
+            case WM_KEYDOWN:
+            case WM_SYSKEYDOWN:
+                menuKey = MENU_KEYS.has(message.wParam & 0xff) ? message.wParam & 0xff : 0;
+                return 0;
+            case WM_SYSKEYUP: {
+                const alone = menuKey !== 0 && menuKey === (message.wParam & 0xff);
+                menuKey = 0;
+                return alone ? send(topLevelOf(record).hwnd, WM_SYSCOMMAND, SC_KEYMENU, 0, thread)
+                    : 0;
+            }
+            case WM_SYSCHAR:
+                return (message.wParam & 0xffff) < SPACE ? 0
+                    : send(topLevelOf(record).hwnd, WM_SYSCOMMAND, SC_KEYMENU,
+                        message.wParam & 0xffff, thread);
             // What was going on in the window by the mouse is given up: a menu, a drag.
             case WM_CANCELMODE:
                 menuTracking.cancel(record.hwnd);
@@ -6683,20 +6712,16 @@ export function createWindowFunctions(host){
                     }
                     if (command === SC_KEYMENU)
                     {
-                        if (message.lParam === 0x20)
+                        const typed = message.lParam & 0xffff;
+                        if (typed === SPACE)
                         {
                             host.divergence?.('DefWindowProc',
                                 'SC_KEYMENU with a space: the window\'s own menu is not opened');
                             return 0;
                         }
                         // The bar is the top-level window's, whichever control has the keys.
-                        let top = record;
-                        while (isChild(top) && live(top.parent))
-                        {
-                            top = live(top.parent);
-                        }
-                        return menuTracking.keys(top, message.lParam === 0 ? ''
-                            : String.fromCharCode(message.lParam & 0xffff), thread);
+                        return menuTracking.keys(topLevelOf(record), typed === 0 ? ''
+                            : guest[procReads(record) ? 'W' : 'A'].char(typed), thread);
                     }
                     // The window menu's size commands, as ShowWindow carries
                     // them out (Wine's d3d9 test_wndproc: sc_restore_messages,
@@ -9138,8 +9163,8 @@ export function createWindowFunctions(host){
                 {
                     return text.write(wholeAddress(out), (elsewhere ?? record).title, room);
                 }
-                return (/** @type {any} */ (table))[`SendMessage${text.wide ? 'W' : 'A'}`]
-                    .handler([record.hwnd, WM_GETTEXT, room, wholeAddress(out)]);
+                return sendAcross(record.hwnd, WM_GETTEXT, room, wholeAddress(out),
+                    host.callerThread?.(), text.wide);
             },
         },
 
