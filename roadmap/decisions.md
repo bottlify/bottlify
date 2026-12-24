@@ -3417,8 +3417,10 @@ runs each by turns): 28.8 and 30.9 frames a second in one run, 50.4 and 40.6 by 
 2,799 and 2,787 MB against 2,415 and 2,462, its peaks 3,248 and 3,954 against 2,939 and 2,762; the
 level 14 to 23 s later. In 1 GiB one run gave 54 frames, so it is not the way of reading: a memory in
 one run is longer (200 MiB with the same given out), and the engine counts its length, which puts
-off its collections. Why its malloc is 350 MB larger is not known. To be measured again once the
-memory grows there in steps. *2026-12-24.*
+off its collections. Why its malloc is 350 MB larger is not known. The frame rates are
+in doubt: the Mac has 8 GB, and that evening Safari's graphics process held 3,192 MB with no program
+open, 12.3 of 13.3 GB of swap were in use and 1.5 to 2.0 GB of the tab were swapped out. The 350 MB
+stand. To be measured again after a restart of Safari, before this is kept for speed. *2026-12-24.*
 
 **A341. In JavaScriptCore a bottle is 512 MiB unless the page asks for more; elsewhere 1 GiB.** Safari
 pays for a memory's length and not for what of it is written: with 1 GiB Doom 3's tab held 2,791 MB in
