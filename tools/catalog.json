@@ -723,11 +723,6 @@
    "tests": [
     "tools/bench/memory-road.test.js"
    ],
-   "parts": [
-    "tools/lib/memory-road-arm.mjs",
-    "tools/lib/memory-road.worker.mjs",
-    "tools/fixtures/heap-program.mjs"
-   ],
    "kind": "instrument",
    "sample": "node v24.24.0: a heap of 200 MB, 32 KB 16 times and on\nscattered, 40.3 G instructions an arm:\n512 MB               oneRun false  0.81 G/s (0.78-0.82)\n1024 MB              oneRun true  1.28 G/s (1.23-1.42)  x1.58 of the first, faster in 6 of 6\n1024 MB, run off     oneRun false  0.84 G/s (0.78-0.86)  x1.04 of the first, faster in 5 of 6\nordered, 20.1 G instructions an arm:\n512 MB               oneRun false  4.98 G/s (4.45-6.74)\n1024 MB              oneRun true  6.81 G/s (6.31-8.59)  x1.38 of the first, faster in 6 of 6\n1024 MB, run off     oneRun false  5.16 G/s (4.23-6.26)  x0.98 of the first, faster in 3 of 6",
    "source": "memory-road.mjs --rounds 6, core at 42fd8ff3b with Cellar e1c50ba5, node 24.24.0, 4-core VM, 2026-12-24",
@@ -1324,6 +1319,18 @@
    "sample": "quantum    20011  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    30011  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    50021  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    70001  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum   100003  100308593 instructions  exit 0, ^wrong (\\d+): 2\nquantum   130003  100308575 instructions  exit 0, ^wrong (\\d+): 1\nquantum   170003  100308575 instructions  exit 0, ^wrong (\\d+): 0\nquantum   250007  100308575 instructions  exit 0, ^wrong (\\d+): 1\nquantum   500009  100308575 instructions  exit 0, ^wrong (\\d+): 0\nquantum  1000003  100308575 instructions  exit 0, ^wrong (\\d+): 0\n\n10 runs, outcomes: 3\n  7 x exit 0, ^wrong (\\d+): 0: --quantum 20011 repeats it\n  1 x exit 0, ^wrong (\\d+): 2: --quantum 100003 repeats it\n  2 x exit 0, ^wrong (\\d+): 1: --quantum 130003 repeats it",
    "source": "node tools/run/quantum-sweep.mjs modules/core/test/fixtures/archive.exe --args '|opens 500 20000 1' --file archive.iwd='C:\\Game\\archive.iwd' --count '^wrong (\\d+)' (the archive as repeatable-run.itest.js makes it)",
    "read": "A line a quantum: the instructions run and what the counts came to. Then each outcome once, with a quantum that gives it: that one is run a second time, and `came out OTHERWISE` (exit code 1) says the program does not repeat, so no line above can be relied on. Here two threads share an archive with no lock, and a wrong lookup shows at three quanta of ten. One executor and one process only."
+  },
+  {
+   "path": "tools/lib/memory-road-arm.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "One arm of bench/memory-road.mjs: a program at two lengths, their difference timed, and the road its memory was on, the same in node and in a page's worker",
+   "command": "",
+   "parts": [
+    "tools/lib/memory-road.worker.mjs"
+   ],
+   "tests": []
   },
   {
    "path": "tools/lib/capture-borrower.mjs",
@@ -2738,6 +2745,15 @@
    "browser": false,
    "question": "An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end",
    "command": "node tools/fixtures/gl-arb-program.mjs OUT.exe",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/heap-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program that lives in its heap: VirtualAlloc of a size, each stretch gone through many times, in order or scattered, its exit code the sum",
+   "command": "",
    "tests": []
   },
   {
