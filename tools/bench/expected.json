@@ -1181,15 +1181,15 @@
      "regions": 1,
      "mechanisms": {
       "APART_SHAPE": 199598,
-      "CALL_ELSEWHERE": 275,
+      "CALL_ELSEWHERE": 334,
       "CALL_FORMED": 3,
-      "CALL_LINKED": 239,
+      "CALL_LINKED": 292,
       "CALL_REL": 199598,
-      "JUMP_LOOP": 199323,
-      "RET_LEFT": 235,
-      "RET_TO_CALL": 199323,
-      "TRANSFER": 238,
-      "WINDOW_HIT": 487
+      "JUMP_LOOP": 199264,
+      "RET_LEFT": 288,
+      "RET_TO_CALL": 199264,
+      "TRANSFER": 291,
+      "WINDOW_HIT": 593
      }
     },
     {
@@ -1198,14 +1198,14 @@
      "regions": 1,
      "mechanisms": {
       "APART_SHAPE": 199598,
-      "CALL_ELSEWHERE": 275,
+      "CALL_ELSEWHERE": 334,
       "CALL_FORMED": 3,
       "CALL_REL": 199598,
-      "JUMP_LOOP": 199323,
-      "RET_LEFT": 235,
-      "RET_TO_CALL": 199323,
-      "TRANSFER": 477,
-      "WINDOW_HIT": 250
+      "JUMP_LOOP": 199264,
+      "RET_LEFT": 288,
+      "RET_TO_CALL": 199264,
+      "TRANSFER": 583,
+      "WINDOW_HIT": 303
      }
     }
    ]
