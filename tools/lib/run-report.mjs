@@ -419,6 +419,39 @@ export function describeFootprint(looks){
 }
 
 /**
+ * What the watch of memory given back looked at (`--watch-left`) and found written since.
+ *
+ * @param {{ rooms: any, pages: any }} watched
+ */
+export function describeWatchedLeft({ rooms, pages }){
+    const said = (/** @type {string} */ what, /** @type {any} */ one)=>(one
+        ? `${one.given} ${what} given back, ${one.looked} looks, ${one.found} written after`
+        : `${what} NOT WATCHED`);
+    return `memory given back: ${said('rooms of the cache', rooms)}; ${said('pages', pages)}`;
+}
+
+/**
+ * Who holds the bottle's pages, by kind, the most first (`runPlaces`, `runCache`): what a run
+ * that is refused memory is short of.
+ *
+ * @param {any} places @param {any} cache
+ */
+export function describeBottle(places, cache){
+    if (!places || typeof cache?.segmentBytes !== 'number')
+    {
+        return 'the bottle\'s pages: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
+    const kinds = [['the programs\' frames', places.frames],
+        ['the cache\'s bodies', cache.segmentBytes],
+        ['the processes\' tables and the cache\'s own words', places.cache - cache.segmentBytes],
+        ['placed by the engine', places.placed + places.taken], ['free', places.free]];
+    return `the bottle's pages: ${kinds.sort((a, b)=>b[1] - a[1])
+        .map(([what, bytes])=>`${what} ${mb(bytes)}`).join(', ')}; the memory is ${
+        mb(places.length)} long, ${mb(places.above)} of what is no program's past its low part`;
+}
+
+/**
  * What the run's memory holds beside the cache and the programs' frames (`runPlaces`).
  *
  * @param {any} places

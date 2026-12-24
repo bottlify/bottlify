@@ -13,8 +13,8 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
     describeMemoryRoad, describeSoundTaken,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
-    describeRunCache, describeRunPlaces,
-    describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
+    describeRunCache, describeRunPlaces, describeBottle,
+    describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeTabMemory,
     describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
@@ -432,6 +432,12 @@ test('what the run\'s memory holds beside the cache, in how many places, the lon
         + ' the longest 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
 });
 
+test('a watch of memory given back says what it looked at, and that it did not', ()=>{
+    assert.equal(describeWatchedLeft({ rooms: { given: 9, looked: 40, found: 0 }, pages: null }),
+        'memory given back: 9 rooms of the cache given back, 40 looks, 0 written after;'
+            + ' pages NOT WATCHED');
+});
+
 test('a run on the slow road to its memory is said loudly, and one that does not say so too', ()=>{
     assert.equal(describeMemoryRoad({ oneRun: true }, flatBytesOf),
         'memory: oneRun true, read at a constant');
@@ -453,4 +459,14 @@ test('a program that plays to a device that takes nothing is said loudly', ()=>{
         'sound: the program opened none');
     assert.equal(describeSoundTaken({}), 'sound: what the device took is not measured');
     assert.equal(describeSoundTaken(null), 'sound: what the device took is not measured');
+});
+
+test('who holds the bottle, by kind, the most first', ()=>{
+    assert.equal(describeBottle(null, {}), 'the bottle\'s pages: not measured');
+    assert.equal(describeBottle({ frames: 167 * MIB, cache: 40 * MIB, taken: 0, placed: 30 * MIB,
+        free: 1 * MIB, length: 256 * MIB, above: 9 * MIB }, { segmentBytes: 15 * MIB }),
+    'the bottle\'s pages: the programs\' frames 167.0 MB, placed by the engine 30.0 MB, the'
+        + ' processes\' tables and the cache\'s own words 25.0 MB, the cache\'s bodies 15.0 MB,'
+        + ' free 1.0 MB; the memory is 256.0 MB long, 9.0 MB of what is no program\'s past its low'
+        + ' part');
 });
