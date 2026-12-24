@@ -353,7 +353,8 @@ export function createRunScreen(options){
      * Each process's newest picture, by process, kept in a texture of its own:
      * what it drew into is drawn over again by its next frame.
      *
-     * @type {Map<number, { texture: any, width: number, height: number, format: string }>}
+     * @type {Map<number, { texture: any, width: number, height: number, format: string,
+     *     label?: string }>}
      */
     const layers = new Map();
     let disposed = false;
@@ -600,6 +601,29 @@ export function createRunScreen(options){
     return {
         /** Whether pictures are kept here to lay windows over: there is a GPU. */
         keeps: Boolean(gpu && queue),
+
+        /**
+         * A finished frame that `show` puts on the canvas later: copied now, since what it was
+         * drawn into is its program's to draw over from here on.
+         *
+         * @param {any} frame  its surface the copy from here on
+         */
+        take(frame){
+            if (frame.source === undefined || !frame.surface || !options.windows || !gpu || !queue)
+            {
+                return;
+            }
+            const source = frame.source >>> 0;
+            if (layers.get(source) === frame.surface)
+            {
+                return;
+            }
+            shownFrom.set(source, sharedNow());
+            keep(source, frame.surface);
+            const layer = /** @type {any} */ (layers.get(source));
+            layer.label = labelOf(frame.surface);
+            frame.surface = layer;
+        },
 
         show,
 
