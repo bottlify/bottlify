@@ -2713,6 +2713,31 @@ export function createLevelLocks({ shadowOf }){
             }
             shadow.noteLevelLocked(level, locked);
         },
+        /**
+         * A copy back from the GPU was asked into a surface: while its pixels are coming
+         * (`filling`, a recording's) every lock of its levels is the host's, which waits for
+         * them. The guest answered from the third lock on with the bytes there were.
+         *
+         * @param {any} owner  the device
+         * @param {any} surface
+         */
+        filling(owner, surface){
+            const coming = surface?.filling;
+            const shadow = coming ? shadowOf(owner) : null;
+            if (!shadow)
+            {
+                return;
+            }
+            const family = surface.container ?? surface;
+            shadow.familyBusy(family, true);
+            coming.then(()=>{
+                // Another copy may be on its way by now.
+                if (!surface.filling)
+                {
+                    shadow.familyBusy(family, false);
+                }
+            });
+        },
     };
 }
 

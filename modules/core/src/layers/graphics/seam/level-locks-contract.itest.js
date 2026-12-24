@@ -33,6 +33,7 @@ import { deviceRooms } from '../../cache/testing.fixture.js';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { fnv1a } from '../../../system/hash.js';
 import * as cork from '../../../../../cork/src/index.js';
+import { FLAG_SLOW_PATH, LEVEL, SURFACE } from './block.js';
 import { createLevelLocks, createShadow, settledAfter } from './shadow.js';
 import { commandCode } from './routines/command.js';
 import { lockLevelCode, unlockLevelCode } from './routines/locks.js';
@@ -786,3 +787,53 @@ test('a draw samples, and an update carries, what the program\'s texture held wh
             'unlock surface', 'unlock system', 'unlock volume'], version.name);
     }
 });
+
+for (const version of VERSIONS)
+{
+    test(`${version.name}: a surface pixels are coming back into is locked by the host`
+        + ' until they have, whatever the guest locked before', async()=>{
+        const m = machine(version, false);
+        const port = portThrough(m.readMemory, m.writeMemory);
+        const shadow = createShadow({ allocate: m.allocate, guest: port, device: m.device,
+            commands: { take: ()=>0 } });
+        const levelLocks = createLevelLocks({ shadowOf: ()=>shadow });
+        const level = m.levelOf(m.textures.system, 0);
+        shadow.address();
+        const block = shadow.attachSurface(level, ()=>{});
+        for (let time = 0; time < 2; time++)
+        {
+            for (const [locked, hr] of [[true, level.LockRect({}, null, 0)],
+                [false, level.UnlockRect()]])
+            {
+                assert.equal(hr, D3D_OK);
+                levelLocks.locked(m.device, level, null, locked);
+            }
+        }
+        const slow = ()=>port.u32(port.u32(block + SURFACE.LEVEL) + LEVEL.FLAGS) & FLAG_SLOW_PATH;
+        assert.notEqual(port.u32(block + SURFACE.LEVEL), 0, 'the guest locks it');
+        assert.equal(slow(), 0);
+        levelLocks.filling(m.device, level);
+        assert.equal(slow(), 0, 'nothing is coming');
+        /** @type {(() => void)[]} */
+        const come = [];
+        /** As a recording fills it (`fillLater`), a later copy in place of the one before. */
+        const fill = ()=>{
+            const filled = new Promise(resolve=>come.push(()=>resolve(undefined)));
+            level.filling = filled;
+            filled.then(()=>{
+                level.filling = level.filling === filled ? null : level.filling;
+            });
+            levelLocks.filling(m.device, level);
+        };
+        const turn = ()=>new Promise(resolve=>setImmediate(resolve));
+        fill();
+        assert.notEqual(slow(), 0, 'the host waits for the pixels');
+        fill();
+        come[0]();
+        await turn();
+        assert.notEqual(slow(), 0, 'the second is on its way');
+        come[1]();
+        await turn();
+        assert.equal(slow(), 0, 'the guest\'s again');
+    });
+}
