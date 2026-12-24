@@ -52,7 +52,8 @@ import {
 import {
     SHADER_KIND, SYSTEM_VALUE, declaresBufferViews, readDxbc, parseShaderOfKind,
 } from './dxbc.js';
-import { createSharing } from './sharing.js';
+import { createShares } from '../internal/sharing.js';
+import { d3dFormatOf } from './sharing.js';
 import { isSixteenBit } from './blocks.js';
 import { createFactory } from './dxgi.js';
 import {
@@ -154,8 +155,8 @@ const PREDICATE_QUERIES = new Set([
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
  * @property {import('./render.js').GuestStorage} [guest]  Guest memory for the bytes of
  *     the resources a program maps, which a map then hands out as they are.
- * @property {ReturnType<typeof createSharing>} [sharing]  The shared resources of every
- *     device made with the same options (`sharing.js`).
+ * @property {import('../internal/sharing.js').Sharing} [sharing]  The shared resources of
+ *     the process, as the root these devices are of makes and opens them.
  */
 
 /**
@@ -171,9 +172,9 @@ const PREDICATE_QUERIES = new Set([
 
 /**
  * The devices made with one options object, as a root makes all of its own,
- * share their shared resources.
+ * share their shared resources, where the root was not given a process's.
  *
- * @type {WeakMap<object, ReturnType<typeof createSharing>>}
+ * @type {WeakMap<object, import('../internal/sharing.js').Sharing>}
  */
 const SHARINGS = new WeakMap();
 
@@ -186,7 +187,7 @@ function sharingOf(options){
     let sharing = SHARINGS.get(options);
     if (!sharing)
     {
-        sharing = createSharing();
+        sharing = createShares().of(0, options.backend);
         SHARINGS.set(options, sharing);
     }
     return sharing;
@@ -786,8 +787,10 @@ function createDevice(options = {}){
     // a headless build as under a GPU.
     const textureOptions = { compressed: options.compressedTextures ?? false,
         formatsTier1: options.formatsTier1, rg11b10Renderable: options.rg11b10Renderable };
+    const sharing = sharingOf(options);
     const renderer = createRenderer({
         backend: options.backend ?? null,
+        sharing,
         createSampler: options.createSampler ?? (()=>null),
         divergence: options.divergence,
         occlusionCounted: options.occlusionCounted,
@@ -842,7 +845,6 @@ function createDevice(options = {}){
     // program's last reference, and nothing else (test_state_refcounting).
     const state = createPipelineState({ diverge, keepsBound: d3d11, keepsRasterizer: true });
     const featureLevel = options.featureLevel ?? D3D_FEATURE_LEVEL.LEVEL_10_0;
-    const sharing = options.sharing ?? createSharing();
     /** The newest shader model the device takes, as 0xMm (`dxbc.js`). */
     const shaderModel = !d3d11 ? 0x40
         : featureLevel >= D3D_FEATURE_LEVEL.LEVEL_11_0 ? 0x50
@@ -1016,9 +1018,15 @@ function createDevice(options = {}){
         }
         if (keyed || (resolved.MiscFlags & D3D10_RESOURCE_MISC.SHARED) !== 0)
         {
-            made.share = sharing.share(made, renderer.shareBacking(made), { keyed,
+            const backing = renderer.shareBacking(made);
+            // One texture of two dimensions, which alone Direct3D 9 opens too.
+            const plain = dimension === D3D10_RESOURCE_DIMENSION.TEXTURE2D
+                && resolved.ArraySize === 1 && resolved.SampleDesc.Count === 1;
+            made.share = sharing.share(made, { keyed, backing, desc: plain ? resolved : null,
+                format: plain ? d3dFormatOf(resolved.Format) : 0,
                 nt: ((resolved.MiscFlags11 ?? 0) & D3D11_RESOURCE_MISC.SHARED_NTHANDLE) !== 0,
                 interfaces: keyed ? [...interfaces, IID.IDXGIKeyedMutex] : interfaces });
+            sharing.use(made.share, backing.texture);
         }
         return S_OK;
     };
@@ -1052,11 +1060,21 @@ function createDevice(options = {}){
         {
             return E_INVALIDARG;
         }
-        const source = share.resource;
+        const { backing } = share;
+        if (!backing && !share.desc)
+        {
+            diverge('a texture Direct3D 9 made shared is of a format or a kind that is not opened'
+                + ' here');
+            return E_INVALIDARG;
+        }
+        const dimension = backing ? share.resource.dimension
+            : D3D10_RESOURCE_DIMENSION.TEXTURE2D;
+        const desc = backing ? share.resource.desc : share.desc;
         const opened = createResource({
-            dimension: source.dimension,
-            desc: source.desc,
-            interfaces: share.interfaces,
+            dimension,
+            desc,
+            interfaces: share.interfaces ?? elevenOnly(desc, textureInterfaces(desc,
+                IID.ID3D10Texture2D, dimension)),
             retainDevice,
             releaseDevice,
             device: deviceHandle,
@@ -1065,7 +1083,14 @@ function createDevice(options = {}){
         });
         sharing.hold(share);
         opened.share = share;
-        renderer.adoptBacking(opened, share.backing);
+        if (backing)
+        {
+            renderer.adoptBacking(opened, backing);
+        }
+        else
+        {
+            renderer.resourceCreated(opened, null);
+        }
         out.resource = opened;
         return S_OK;
     };

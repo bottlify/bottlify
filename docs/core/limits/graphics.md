@@ -148,6 +148,12 @@
 - DXT textures are decoded on the CPU where the GPU has no `texture-compression-bc`, or
   `graphics.compressedTextures` is false.
 - Shaders and pipelines are cached in memory only; every run builds them again.
+- A shared handle is opened, by any device of the process, for a texture of two dimensions or a
+  render target. Direct3D 9Ex makes a cube, a volume, a depth surface, a plain surface and a
+  vertex buffer shared too, and writes their handles, but opens none of those, and says so. Between
+  Direct3D 9Ex and Direct3D 10 or 11 the format is A8R8G8B8, X8R8G8B8 or A16B16G16R16F. What one
+  device drew the other sees once the first flushed it, as on Windows. A handle is not known to
+  another process.
 - Direct3D 9 claims vertex and pixel shader model 3.0. A draw from a stream whose offset, past
   its whole vertices, is not a multiple of four bytes is refused (WebGPU binds a vertex buffer
   only at such offsets). What WebGPU lacks, the shader makes up, at a cost only to the draws that

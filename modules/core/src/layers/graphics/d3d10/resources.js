@@ -363,7 +363,7 @@ class Resource extends ComObject {
      * The share this object is one of, when it was made or opened shared
      * (`sharing.js`).
      *
-     * @type {import('./sharing.js').Share | null}
+     * @type {import('../internal/sharing.js').Share | null}
      */
     share = null;
 

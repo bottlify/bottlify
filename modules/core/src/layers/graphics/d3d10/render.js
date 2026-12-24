@@ -104,6 +104,8 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  * @typedef {Object} RenderServices
  * @property {any} backend  The WebGPU backend (`webgpu/backend.js`), or null to keep
  *                          every resource's bytes without a GPU behind them.
+ * @property {import('../internal/sharing.js').Sharing} [sharing]  What the root shares with
+ *     the process's others.
  * @property {(descriptor: object) => any} createSampler
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
@@ -725,7 +727,7 @@ export function createRenderer(services){
         for (const { texture } of [backing, backing.presented ?? {}, backing.depthFloats ?? {},
             ...twins?.values() ?? [], ...standIns?.values() ?? []])
         {
-            if (texture)
+            if (texture && !services.sharing?.leave(texture))
             {
                 maker.destroyTexture(texture);
             }
@@ -1510,7 +1512,7 @@ export function createRenderer(services){
             // since the guest's were, so a map writes them there first.
             hostNewer: false,
             // A shared texture outlives the device it was made on.
-            maker: isShared(desc) ? services.backend : backend,
+            maker: isShared(desc) ? services.sharing?.backend ?? services.backend : backend,
             holders: 0,
         };
         const buffer = resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER;
@@ -1572,6 +1574,12 @@ export function createRenderer(services){
             {
                 usage |= TextureUsage.STORAGE_BINDING;
             }
+            // Another API may draw into one shared, and sample it (`internal/sharing.js`).
+            if (isShared(desc) && backing.sampleCount === 1 && !layout.storage?.depth)
+            {
+                usage |= TextureUsage.TEXTURE_BINDING
+                    | (backing.drawable ? TextureUsage.RENDER_ATTACHMENT : 0);
+            }
             const size = {
                 width: desc.Width,
                 height: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE1D
@@ -1586,7 +1594,8 @@ export function createRenderer(services){
                 dimension: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D ? '3d' : '2d',
                 layers: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D
                     ? 1 : desc.ArraySize };
-            backing.texture = madeTexture({
+            const shared = resource.share && services.sharing?.use(resource.share);
+            backing.texture = shared || madeTexture({
                 label: resource.backBufferIndex === undefined
                     ? `d3d10:texture${resource.dimension - 1}d:${layout.format}`
                     : 'd3d10:back-buffer',
@@ -6044,7 +6053,7 @@ export function createRenderer(services){
     return {
         /**
          * The storage a resource made shared keeps, for another device's
-         * renderer to take as its object's own (`sharing.js`).
+         * renderer to take as its object's own (`internal/sharing.js`).
          *
          * @param {any} resource
          */
