@@ -62,6 +62,7 @@ import {
 } from './block.js';
 import { RECT_BYTES, usagesOf } from './routines/command.js';
 import { indexedBytes } from '../d3d8/commands.js';
+import { ringTally } from './ring-tally.js';
 import { ANSWERED_TRANSFORMS } from './routines/getters.js';
 import { transformInto } from './structs.js';
 
@@ -264,9 +265,10 @@ const LENGTH_WORD = COMMAND.BYTES >>> 2;
  * The host's end of a command ring (`commandCode`): what the guest wrote into
  * it since the host last read it, handed to `take` in order -- every record
  * whose length is there, up to the first one a routine has taken the space
- * for and not yet finished. The head is the guest's; the host starts the ring
- * over -- zeroing what it read, so that a length is only ever a finished
- * record's -- once it has read everything up to a head near the end.
+ * for and not yet finished. The host zeroes what it read as soon as it is made,
+ * so that a length is only ever a finished record's, and starts the ring over
+ * once it has read everything up to a head near the end: a ring zeroed there,
+ * whole, held the program's thread a megabyte at a time. The head is the guest's.
  *
  * @param {Object} deps
  * @param {number} deps.block @param {number} deps.ring
@@ -418,6 +420,7 @@ export function createCommandReader(deps){
                     // re-enter memory, so pass addresses, never borrowed pages.
                     taken += takeSpan(whole * 4);
                 }
+                guest.fill(ring + tail, 0, whole * 4);
             }
             tail += whole * 4;
             if (tail === head && head > bytes - COMMAND_SLACK)
@@ -427,7 +430,6 @@ export function createCommandReader(deps){
                 // another executor may have taken space since the head was read
                 // here: the head goes back only from where it was read, as one
                 // compare-and-swap, and otherwise the next take starts it over.
-                guest.fill(ring, 0, head);
                 if (guest.compareExchange32(block + SHADOW.COMMAND_HEAD, head, 0) === head)
                 {
                     tail = 0;
@@ -509,18 +511,21 @@ export function createCommandReader(deps){
  *     storage, the ring's `Buffer.Rename` made
  */
 
+/** What plays a ring where the caller names nothing. */
+const UNNAMED = 'another host call';
+
 /**
- * Play the guest's commands before the host call. Refresh the mirror
- * when its answer arrives, before reporting any failure.
+ * Plays the guest's commands, then the host call; its answer refreshes the mirror first.
  * @template T
- * @param {{ sync: () => void, settled: () => void } | null | undefined} shadow
+ * @param {{ sync: (why?: string) => void, settled: () => void } | null | undefined} shadow
  * @param {(...args: any[]) => T} call
  * @param {any} [device] @param {number[]} [args]  a device method and its arguments
  * @param {(value: any, args: number[]) => void} [report]  the answer, after the mirror is current
+ * @param {string} [why]  the call's name, for the tally of what plays the ring
  * @returns {T}
  */
-export function settledAfter(shadow, call, device, args, report){
-    shadow?.sync();
+export function settledAfter(shadow, call, device, args, report, why){
+    shadow?.sync(why);
     const answer = args ? call(device, args) : call();
     if (!shadow && !report)
     {
@@ -550,7 +555,8 @@ export function settledAfter(shadow, call, device, args, report){
  * can then rely on the same state as the guest's.
  *
  * @param {Record<string, (device: any, args: number[]) => any>} methods
- * @param {(device: any) => { sync: () => void, settled: () => void } | null | undefined} shadowOf
+ * @param {(device: any) => { sync: (why?: string) => void,
+ *     settled: () => void } | null | undefined} shadowOf
  * @param {(name: string, value: any, args: number[]) => void} refused
  */
 export function syncedMethods(methods, shadowOf, refused){
@@ -558,7 +564,8 @@ export function syncedMethods(methods, shadowOf, refused){
         /** @param {any} value @param {number[]} args */
         const report = (value, args)=>refused(name, value, args);
         /** @param {any} device @param {number[]} args */
-        const call = (device, args)=>settledAfter(shadowOf(device), method, device, args, report);
+        const call = (device, args)=>settledAfter(shadowOf(device), method, device, args, report,
+            name);
         return [name, call];
     }));
 }
@@ -1649,11 +1656,21 @@ export function createShadow(deps){
 
     /** `sync`'s work, once the block is made. */
     const syncAll = ()=>{
-        if (address !== 0)
+        if (address === 0)
         {
-            syncNow();
+            return;
         }
+        const why = asking;
+        asking = UNNAMED;
+        if (ringTally.on && commandReader !== null && !taking && commandReader.waiting() > 0)
+        {
+            ringTally.played(why, syncNow, commandReader.taken);
+            return;
+        }
+        syncNow();
     };
+    /** What asks for the next play of the ring, for the tally. */
+    let asking = UNNAMED;
     /**
      * Before the host writes a mirror from what the device holds: the calls
      * other threads' routines recorded meanwhile made first, so the mirror is
@@ -1875,9 +1892,10 @@ export function createShadow(deps){
          * buffers it let go of first, then the calls in the command ring that
          * may read them.
          */
-        sync(){
+        sync(why = UNNAMED){
             if (address !== 0)
             {
+                asking = why;
                 holding(syncAll);
             }
         },
@@ -1897,7 +1915,10 @@ export function createShadow(deps){
             {
                 return false;
             }
-            return lock.whenFree(syncAll);
+            asking = 'the drain between turns';
+            const played = lock.whenFree(syncAll);
+            asking = UNNAMED;
+            return played;
         },
 
         /**
@@ -1923,6 +1944,7 @@ export function createShadow(deps){
                 && !(commandReader?.holds(word=>pointers.has(word)) ?? false);
             if (!free)
             {
+                asking = 'a reference given back';
                 holding(syncAll);
             }
         },
@@ -2066,6 +2088,14 @@ export function createShadow(deps){
             surfaceBlocks.set(surface, block);
             return block;
         },
+
+        /**
+         * Whether the program was handed a surface of a texture, whose block has to hear of
+         * the texture's own locks.
+         *
+         * @param {object} texture @returns {boolean}
+         */
+        surfaced: texture=>containerNumbers.has(texture),
 
         /**
          * A query's block, made on first use: its type, for the guest's
@@ -2631,8 +2661,33 @@ export const levelIndex = args=>(args.length === 3 ? null : args.length === 4 ? 
 export function createLevelLocks({ shadowOf }){
     /** Each texture's levels the host has reached, by index. @type {WeakMap<object, any[]>} */
     const reached = new WeakMap();
-    /** Levels the host has locked once. @type {WeakSet<object>} */
-    const lockedOnce = new WeakSet();
+    /**
+     * The levels the host has locked once, by what they are levels of: a bit a level, kept
+     * so that a level locked only once is not made a surface for it.
+     *
+     * @type {WeakMap<object, number[]>}
+     */
+    const lockedOnce = new WeakMap();
+    /** Whether the host locks it for the first time. @param {any} object @param {number | null} index */
+    const firstLock = (object, index)=>{
+        const inside = index === null && object.container && typeof object.place === 'number';
+        const of = inside ? object.container : object;
+        const place = inside ? object.place : index ?? 0;
+        let words = lockedOnce.get(of);
+        if (!words)
+        {
+            words = [];
+            lockedOnce.set(of, words);
+        }
+        while (words.length <= place >> 5)
+        {
+            words.push(0);
+        }
+        const bit = 1 << (place & 31);
+        const first = (words[place >> 5] & bit) === 0;
+        words[place >> 5] |= bit;
+        return first;
+    };
 
     /**
      * A texture's level, taken and given back as GetSurfaceLevel and a
@@ -2734,14 +2789,19 @@ export function createLevelLocks({ shadowOf }){
          */
         locked(owner, object, index, locked){
             const shadow = shadowOf(owner);
-            const level = index === null ? object : levelOf(object, index);
-            if (!shadow || !level)
+            if (!shadow || (locked && firstLock(object, index)))
             {
                 return;
             }
-            if (locked && !lockedOnce.has(level))
+            // No block to tell: neither the guest nor the program has this level.
+            if (!locked && index !== null && !reached.get(object)?.[index]
+                && !shadow.surfaced(object))
             {
-                lockedOnce.add(level);
+                return;
+            }
+            const level = index === null ? object : levelOf(object, index);
+            if (!level)
+            {
                 return;
             }
             const info = locked ? describe(level) : null;

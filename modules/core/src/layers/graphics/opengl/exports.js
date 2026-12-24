@@ -831,10 +831,13 @@ export function createOpengl(services){
      */
     const drain = ()=>{
         const context = current();
-        if (!context)
+        if (context)
         {
-            return;
+            drainFor(context);
         }
+    };
+    /** `drain` for a context current on any thread. @param {any} context */
+    const drainFor = context=>{
         // One context current is every call's case: walking the map makes an iterator a call.
         if (tebsOf.size > (tebsOf.has(context) ? 1 : 0))
         {
@@ -1222,6 +1225,8 @@ export function createOpengl(services){
      * @returns {number}
      */
     const answer = result=>(typeof result === 'number' ? result : 0);
+    /** No answer, once what the call waits for has come. @param {any} result @returns {any} */
+    const onceDone = result=>(result instanceof Promise ? result.then(()=>0) : 0);
 
     /** @type {Record<string, (args: number[]) => number>} */
     const implemented = {};
@@ -2325,17 +2330,16 @@ export function createOpengl(services){
                     return 0;
                 };
                 // With a query buffer bound (4.4) the pointer is an offset
-                // into it, and the answer is written there without a wait.
+                // into it, and the answer is written there.
                 if (context.glGetIntegerv(GL.QUERY_BUFFER_BINDING)?.[0])
                 {
-                    context.queryIntoBuffer(name >>> 0, pname >>> 0, wholeAddress(out), wide,
-                        !suffix.startsWith('u'), null);
-                    return 0;
+                    return onceDone(context.queryIntoBuffer(name >>> 0, pname >>> 0,
+                        wholeAddress(out), wide, !suffix.startsWith('u'), null));
                 }
                 const answered = context.glGetQueryObject(name >>> 0, pname >>> 0);
                 return answered instanceof Promise ? answered.then(write) : write(answered);
             };
-            forms[`glGetQueryBufferObject${suffix}`] = ([name, buffer, pname, offset])=>answer(
+            forms[`glGetQueryBufferObject${suffix}`] = ([name, buffer, pname, offset])=>onceDone(
                 current()?.queryIntoBuffer(name >>> 0, pname >>> 0, offset | 0, wide,
                     !suffix.startsWith('u'), buffer >>> 0));
         }
@@ -2679,6 +2683,29 @@ export function createOpengl(services){
             {
                 publishSources();
             }
+        },
+
+        /**
+         * Plays the ring of each context current on a thread that holds `least` bytes or
+         * more, between the engine's turns, as a call of that thread's would: how many. The
+         * block is left alone, as nothing but the routines' own calls was made.
+         *
+         * @param {number} least
+         */
+        drainRings(least){
+            let played = 0;
+            if (tebsOf.size > 0)
+            {
+                for (const context of tebsOf.keys())
+                {
+                    if ((rings.get(context)?.reader.waiting() ?? 0) >= least)
+                    {
+                        drainFor(context);
+                        played++;
+                    }
+                }
+            }
+            return played;
         },
 
         /**

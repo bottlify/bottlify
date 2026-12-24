@@ -40,6 +40,8 @@ const swapped = ()=>1;
  * @property {() => any} [backend]  with `createSampler`, a device every context draws on
  * @property {(descriptor: any) => any} [createSampler]
  * @property {boolean} [model]  the renderer only keeps state: a twin elsewhere draws
+ * @property {() => void} [occlusionCounted]  told whenever a query's count is known, where
+ *     a twin elsewhere is to be told it (`remote/counted.js`)
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
  * @property {(detail: string, severity?: 'loss') => void} [divergence]
  * @property {boolean} [raster]
@@ -185,6 +187,8 @@ export function createOpenglRoot(services){
                 // level: 161 MB of texels and 47 MB of blocks on the engine's
                 // thread).
                 keepTexels: !services.model,
+                twinCounts: services.model,
+                occlusionCounted: services.occlusionCounted,
                 raster: services.raster,
                 keepPrimitives: services.keepPrimitives,
                 holds: services.holds,

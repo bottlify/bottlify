@@ -123,15 +123,17 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const end = imageBase + Math.ceil(library.length / FRAME) * FRAME;
         const load = [{ call: 'LoadLibraryA', with: [{ text: 'C:\\lib.dll' }], into: 'lib' },
             { note: 'lib' }];
-        const app = await createApp({ bundle, executable: programOf(bits,
+        // Out of one run, where a library this long is read whole as it is mapped.
+        const app = await createApp({ bundle, cork: { config: { flatSpace: false } },
+            executable: programOf(bits,
             /** @type {import('../../../tools/fixtures/file-programs.mjs').Step[]} */ ([
-                ...load,
-                // The rest of its last frame, then the frame after it.
-                { call: 'VirtualAlloc', with: [end - 0x1000, 0x1000, 0x3000, 4], into: 'rest' },
-                { note: 'rest' },
-                { call: 'VirtualAlloc', with: [end, 0x1000, 0x3000, 4], into: 'next' },
-                { note: 'next' },
-                { call: 'FreeLibrary', with: [{ of: 'lib' }] }, ...load])) });
+                    ...load,
+                    // The rest of its last frame, then the frame after it.
+                    { call: 'VirtualAlloc', with: [end - 0x1000, 0x1000, 0x3000, 4], into: 'rest' },
+                    { note: 'rest' },
+                    { call: 'VirtualAlloc', with: [end, 0x1000, 0x3000, 4], into: 'next' },
+                    { note: 'next' },
+                    { call: 'FreeLibrary', with: [{ of: 'lib' }] }, ...load])) });
         try
         {
             assert.equal(await app.run({ timeoutMs: 30000 }), 0);

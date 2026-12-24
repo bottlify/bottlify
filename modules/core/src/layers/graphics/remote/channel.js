@@ -284,6 +284,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             flush();
             mark(number);
         }
+        if (open === 0)
+        {
+            lender?.recordEnded();
+        }
     };
     let serial = 0;
     /** The fences sent, and the last the played side reached. */
@@ -846,6 +850,14 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                         + ' bytes it may not have read', 'loss');
                     return;
                 }
+            }
+        },
+
+        /** Takes what the played side has said by now, for a poll that finds nothing yet. */
+        heard(){
+            if (!ended && !failure)
+            {
+                back.drain();
             }
         },
 

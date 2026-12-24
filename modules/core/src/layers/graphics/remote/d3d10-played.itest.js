@@ -240,7 +240,7 @@ async function run(seed, steps, recorded, bits){
             query.query.Begin();
             draw();
             query.query.End();
-            /** @type {{ value?: any }} */
+            /** @type {{ data?: Uint8Array | null }} */
             const counted = {};
             let hr;
             for (let tries = 0; tries < 64; tries++)
@@ -252,7 +252,7 @@ async function run(seed, steps, recorded, bits){
                 }
                 await idle(gpu);
             }
-            answered('GetData', [hr, String(counted.value)]);
+            answered('GetData', [hr, ...counted.data ?? []]);
         },
         present: async()=>{
             answered('Present', await swapChain.Present(0, 0));

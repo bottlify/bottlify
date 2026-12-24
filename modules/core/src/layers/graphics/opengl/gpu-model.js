@@ -61,6 +61,9 @@ export function createModelRenderer(){
     const rangeNow = { min: 0, max: 0 };
 
     return {
+        /** A twin draws what is drawn on its contexts (`passedOn`). */
+        drawsElsewhere: true,
+
         /** @param {object} context */
         attach(context){
             drawables.add(context);

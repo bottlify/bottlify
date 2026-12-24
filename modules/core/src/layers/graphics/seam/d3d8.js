@@ -85,6 +85,7 @@ import {
 } from './routines/locks.js';
 import { COMPILED as IN_GUEST } from './inguest.calls.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
+import { ringTally } from './ring-tally.js';
 import { D3DTSS } from '../d3d8/constants.js';
 import { loudRefusals } from './refusals.js';
 
@@ -508,7 +509,7 @@ export function createDirect3D8Seam(
                 {
                     levelLocks.hostLock(ownerOf(object), object, levelIndex(args));
                 }
-                shadow?.sync();
+                shadow?.sync(name);
                 return method(object, args);
             }])), ...rest);
     /**
@@ -520,7 +521,7 @@ export function createDirect3D8Seam(
      */
     const retire = resource=>{
         privateData.released(resource);
-        resourceShadows.get(resource)?.sync();
+        resourceShadows.get(resource)?.sync('a resource let go of');
     };
     /**
      * @param {(at: number) => Uint8Array} code
@@ -3080,8 +3081,19 @@ export function createDirect3D8Seam(
                         : 0),
                     countCell: surface=>publisher.countCell(surface),
                     commands: { take: records=>{
-                        const made = held.device.commands(records, D3D8_COMMANDS.commandObjects(
-                            records, publisher.objectAt, null, runObjects));
+                        ringTally.finding();
+                        const objects = D3D8_COMMANDS.commandObjects(records, publisher.objectAt,
+                            null, runObjects);
+                        ringTally.making();
+                        let made;
+                        try
+                        {
+                            made = held.device.commands(records, objects);
+                        }
+                        finally
+                        {
+                            ringTally.handed();
+                        }
                         // A state block applied or a target set in the ring:
                         // the block is brought to what the blocks applied hold
                         // and to the viewport, and what a draw is checked
@@ -3110,7 +3122,7 @@ export function createDirect3D8Seam(
                 held.device.guestState = ()=>shadow.address();
                 // The device's count holds what is bound at a count of zero
                 // until it is unbound, which may be a record in the ring.
-                held.device.settleGuestRefs = ()=>shadow.sync();
+                held.device.settleGuestRefs = ()=>shadow.sync('the device\'s count');
             }
             const result = handBack(held.device, deviceInterfaces, IID_IDirect3DDevice8,
                 out, D3DERR_OUTOFVIDEOMEMORY);

@@ -67,8 +67,8 @@ import { GuestSpan } from '../internal/guest-span.js';
 import { unpackDepths, writeDepths } from './depth.js';
 import {
     DDCKEY_SRCBLT, DDPF_ALPHAPIXELS, DDPF_FOURCC, DXT_CODES, DDPF_PALETTEINDEXED_ANY, DDPF_ZBUFFER,
-    DDSCAPS_ZBUFFER, DDERR_INVALIDCAPS, DDERR_INVALIDPIXELFORMAT, DDSCAPS_3DDEVICE,
-    DDSCAPS_FLIP, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, E_FAIL,
+    DDSCAPS_ZBUFFER, DDERR_INVALIDCAPS, DDERR_INVALIDPIXELFORMAT, DDERR_OUTOFMEMORY,
+    DDSCAPS_3DDEVICE, DDSCAPS_FLIP, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, E_FAIL,
 } from '../ddraw/constants.js';
 
 /**
@@ -415,6 +415,20 @@ export function createDirect3D7(ddraw, services = {}){
 
     /** Each texture surface's adapter. @type {WeakMap<object, any>} */
     const textureAdapters = new WeakMap();
+    // A texture gone leaves the renderer, whichever devices there are: untold, its texture
+    // on the GPU and its record stayed for the rest of the run.
+    if (renderer)
+    {
+        ddraw.watchPixels?.({
+            readBack: ()=>null,
+            written: ()=>{},
+            freed: (/** @type {number} */ _buffer, /** @type {object} */ surface)=>{
+                const adapter = textureAdapters.get(surface);
+                textureAdapters.delete(surface);
+                adapter?.release();
+            },
+        });
+    }
 
     /**
      * @param {any} surface
@@ -461,6 +475,8 @@ export function createDirect3D7(ddraw, services = {}){
         const adapter = {
             levels,
             seen: levels.map(()=>-1),
+            /** Its surface is gone. The renderer puts its own over it, and lets the GPU's go. */
+            release: ()=>0,
             /** @param {number} level @param {{ surface?: any }} out */
             GetSurfaceLevel(level, out){
                 if (!views[level])
@@ -471,9 +487,15 @@ export function createDirect3D7(ddraw, services = {}){
                 out.surface = views[level];
                 return D3D_OK;
             },
-            /** Replaced by the renderer with the one that marks the copy stale. */
-            UnlockRect(){
-                return D3D_OK;
+            /** @param {number} _face @param {number} level */
+            levelBase: (_face, level)=>levels[level].buffer,
+            /** DirectDraw's rows, or the program's: longer than the format's. @param {number} level */
+            levelPitch: level=>levels[level].pitch,
+            /** @type {import('../d3d9/resources.js').UnlockNotice} */
+            written(){},
+            /** @param {import('../d3d9/resources.js').UnlockNotice} told */
+            watchUnlocks(told){
+                this.written = told;
             },
             /**
              * The source colour key COLORKEYENABLE draws against, as the
@@ -509,7 +531,7 @@ export function createDirect3D7(ddraw, services = {}){
             if (now !== adapter.seen[index])
             {
                 adapter.seen[index] = now;
-                adapter.UnlockRect(index);
+                adapter.written(index, 0, null);
             }
         });
         return adapter;
@@ -594,7 +616,8 @@ export function createDirect3D7(ddraw, services = {}){
             {
                 return { hr: DDERR_INVALIDPARAMS, buffer: null };
             }
-            return { hr: D3D_OK, buffer: createVertexBuffer(desc, layout) };
+            const buffer = createVertexBuffer(desc, layout);
+            return { hr: buffer ? D3D_OK : DDERR_OUTOFMEMORY, buffer };
         },
     };
 
@@ -605,6 +628,10 @@ export function createDirect3D7(ddraw, services = {}){
     function createVertexBuffer(desc, layout){
         const length = layout.stride * desc.numVertices;
         const base = allocate(length);
+        if (base === 0)
+        {
+            return null;
+        }
         let locked = false;
         // Whether the lock held is one the renderer was not told of.
         let inPlace = false;
@@ -1003,6 +1030,8 @@ export function createDirect3D7(ddraw, services = {}){
                 return surface && !(hardware && notTexture(surface))
                     ? refreshedTexture(surface) : null;
             },
+            /** Those bound now, for what the renderer lets go of: no texture still bound. */
+            values: ()=>[...textures.values()].map(surface=>textureAdapters.get(surface)),
         };
 
         /**

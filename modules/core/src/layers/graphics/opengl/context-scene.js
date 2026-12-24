@@ -446,6 +446,67 @@ export function createSceneBuilder(kernel){
             s[k] * blendFactor(blendSrc, sf, df, k) + d[k] * blendFactor(blendDst, sf, df, k)));
     };
 
+    // Each query's record is one for the context's life, its values set in it.
+    const pointSize = record(GL.POINT_SIZE);
+    const programSizes = record(GL.VERTEX_PROGRAM_POINT_SIZE_ARB);
+    const pointSmooth = record(GL.POINT_SMOOTH);
+    const lineWidth = record(GL.LINE_WIDTH);
+    const lineStipple = record(GL.LINE_STIPPLE);
+    const lineSmooth = record(GL.LINE_SMOOTH);
+    const polygonSmooth = record(GL.POLYGON_SMOOTH);
+    const fogMode = record(GL.FOG_MODE);
+    const fogDensity = record(GL.FOG_DENSITY);
+    const fogStart = record(GL.FOG_START);
+    const fogEnd = record(GL.FOG_END);
+    const fogColour = record(GL.FOG_COLOR);
+    const fogSource = record(GL.FOG_COORDINATE_SOURCE);
+    /**
+     * Tells `say` what the state asks of a primitive's rasterization that a device's points,
+     * lines and triangles are not: a size or a width past a pixel, a broken or a smooth one.
+     *
+     * @param {'point-list' | 'line-list' | 'triangle-list'} topology
+     * @param {boolean} sized  whether the vertex program writes a point's size
+     * @param {(detail: string) => void} say
+     */
+    const unrasterised = (topology, sized, say)=>{
+        if (topology === 'triangle-list')
+        {
+            if (polygonSmooth.values[0] !== 0)
+            {
+                say('smooth polygons (GL_POLYGON_SMOOTH) are drawn with hard edges');
+            }
+            return;
+        }
+        if (topology === 'point-list')
+        {
+            if (sized && programSizes.values[0] !== 0)
+            {
+                say('points sized by a vertex program are drawn one pixel large');
+            }
+            else if (pointSize.values[0] !== 1)
+            {
+                say('points of another size than one (glPointSize) are drawn one pixel large');
+            }
+            if (pointSmooth.values[0] !== 0)
+            {
+                say('smooth points (GL_POINT_SMOOTH) are drawn as whole pixels');
+            }
+            return;
+        }
+        if (lineWidth.values[0] !== 1)
+        {
+            say('lines of another width than one (glLineWidth) are drawn one pixel wide');
+        }
+        if (lineStipple.values[0] !== 0)
+        {
+            say('stippled lines (GL_LINE_STIPPLE) are drawn unbroken');
+        }
+        if (lineSmooth.values[0] !== 0)
+        {
+            say('smooth lines (GL_LINE_SMOOTH) are drawn as whole pixels');
+        }
+    };
+
     /**
      * The one scene, filled again by every draw: a draw reads it before the state can change,
      * and nothing keeps it or the parts of it filled here (`gpu-draw-state.itest.js`).
@@ -455,7 +516,9 @@ export function createSceneBuilder(kernel){
     const built = /** @type {any} */ ({
         modelview: null, projection: null, matrices: null, viewport: null, depthRange: null,
         clipControl: { upperLeft: false, zeroToOne: false }, framebuffer: null, scissor: null,
-        viewportAt: null, clipPlanes: NO_PLANES, lighting: null, fog: null, units: NO_UNITS,
+        viewportAt: null, clipPlanes: NO_PLANES, clipNumbers: null,
+        lighting: null, fog: null, fogState: null,
+        units: NO_UNITS,
         current: null, blend: null, blendColor: null, perBuffer: null, samplers: null,
         target: null, readFramebuffer: null, twoSide: false, glslState, stencil: null,
         stencilBack: null, polygonStipple: null, polygonOffset: null, colourSum: false,
@@ -468,7 +531,7 @@ export function createSceneBuilder(kernel){
         genericAttribs: NO_PLANES, textureMatrices: NO_MATRICES, boundTextures: NO_UNITS,
         uniformBuffers: NO_PLANES, storageBuffers: NO_PLANES, counterBuffers: NO_PLANES,
         imageUnits: NO_PLANES, feedback: null, subroutines: null, patch: null, discard: false,
-        lit,
+        lit, unrasterised,
     });
 
     /** The scene's scissor box, filled again by every draw. */
@@ -481,6 +544,8 @@ export function createSceneBuilder(kernel){
         colour: /** @type {readonly number[]} */ (NO_PLANES), fromCoordinate: false };
     /** @type {(readonly number[])[]} */
     const planesBox = [];
+    /** Which of the six each of them is. @type {number[]} */
+    const planeNumbers = [];
 
     /** @returns {typeof built} */
     function scene(){
@@ -509,16 +574,13 @@ export function createSceneBuilder(kernel){
                 + ' front colour on both');
         }
 
-        const fog = on(GL.FOG) ? fogBox : null;
-        if (fog)
-        {
-            fog.mode = record(GL.FOG_MODE).values[0];
-            fog.density = record(GL.FOG_DENSITY).values[0];
-            fog.start = record(GL.FOG_START).values[0];
-            fog.end = record(GL.FOG_END).values[0];
-            fog.colour = record(GL.FOG_COLOR).values;
-            fog.fromCoordinate = record(GL.FOG_COORDINATE_SOURCE).values[0] === GL.FOG_COORDINATE;
-        }
+        // Read with fog off too, by a program (`fogState`).
+        fogBox.mode = fogMode.values[0];
+        fogBox.density = fogDensity.values[0];
+        fogBox.start = fogStart.values[0];
+        fogBox.end = fogEnd.values[0];
+        fogBox.colour = fogColour.values;
+        fogBox.fromCoordinate = fogSource.values[0] === GL.FOG_COORDINATE;
 
         const active = side.activeTextures();
         for (let k = 0; k < active.length; k++)
@@ -535,10 +597,11 @@ export function createSceneBuilder(kernel){
             {
                 if (clipPlanes === NO_PLANES)
                 {
-                    planesBox.length = 0;
+                    planesBox.length = planeNumbers.length = 0;
                     clipPlanes = planesBox;
                 }
                 planesBox.push(side.clipPlanes[i]);
+                planeNumbers.push(i);
             }
         }
 
@@ -591,8 +654,10 @@ export function createSceneBuilder(kernel){
         built.scissor = kernel.scissorBox(undefined, undefined, sceneBox);
         built.viewportAt = kernel.side.viewportAt;
         built.clipPlanes = clipPlanes;
+        built.clipNumbers = planeNumbers;
         built.lighting = lighting;
-        built.fog = fog;
+        built.fog = on(GL.FOG) ? fogBox : null;
+        built.fogState = fogBox;
         built.units = units;
         built.current = kernel.currentAttributes();
         built.blend = blending ? recent(blends, sameBlend, makeBlend, src, dst, srcAlpha,
@@ -616,8 +681,9 @@ export function createSceneBuilder(kernel){
         built.polygonOffset = offsetOn ? recent(offsets, sameOffset, makeOffset,
             record(GL.POLYGON_OFFSET_FACTOR).values[0], record(GL.POLYGON_OFFSET_UNITS).values[0],
             record(GL.POLYGON_OFFSET_CLAMP).values[0]) : null;
-        built.colourSum = on(GL.COLOR_SUM)
-            || (lighting !== null && lighting.model.separateSpecular);
+        // A vertex program or shader lights for itself: its sum is GL_COLOR_SUM's alone (3.9).
+        built.colourSum = on(GL.COLOR_SUM) || (lighting !== null
+            && lighting.model.separateSpecular && programs.vertex === null && !glsl?.linked.vertex);
         built.cull = cullOn ? recent(culls, sameCull, makeCull,
             record(GL.CULL_FACE_MODE).values[0]) : null;
         built.frontIsCcw = record(GL.FRONT_FACE).values[0] === GL.CCW;

@@ -866,6 +866,29 @@ test('a run\'s list of objects is read into the reading\'s one list, an answer\'
         assert.notEqual(first, owned.value(given.buffer, given.length), 'a list of its own');
     });
 
+test('a list reads back as given, of numbered objects or with anything else among them', ()=>{
+    const service = { service: true };
+    const refOf = (/** @type {any} */ value)=>(value === service ? SERVICE_REF : value?.number);
+    // Object 0 and a null are told apart; the long one goes over many parts of a batch.
+    const lists = [[], [null], [{ number: 0 }, null, { number: 0xfffffffe }],
+        [{ number: 1 }, 5, { number: 2 }], [{ number: 1 }, undefined], [{ number: 3 }, service],
+        [{ number: 3 }, { plain: 1 }], Array.from({ length: 30000 }, (_, at)=>(at % 7 === 0
+            ? null : { number: at }))];
+    for (const [at, list] of lists.entries())
+    {
+        const writer = writerOverRing({ capacity: 4 << 20 });
+        writer.list(list, refOf);
+        writer.value('after', refOf);
+        const { buffer, length } = writer.give();
+        /** @type {any[]} */
+        const read = [];
+        const reader = createReader({ ref: number=>({ number }), service: ()=>service,
+            owned: true });
+        read.push(reader.value(buffer, length));
+        assert.deepEqual(read[0], list, `list ${at}`);
+    }
+});
+
 test('a command run reads its records between two offsets in the batch', ()=>{
     const writer = writerOverRing();
     const ref = (/** @type {number} */ n)=>n;
