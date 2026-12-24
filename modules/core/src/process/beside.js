@@ -29,6 +29,7 @@ import { crossingFiles, handedFiles, inheritedOpen } from '../system/inherited-f
 import { placeGraphicsClient } from '../layers/graphics/remote/client-link.js';
 import { processDisplay } from '../layers/graphics/remote/connect.js';
 import { openProcessWorker } from '../host/process-worker.js';
+import { outlivedBy } from './outlived.js';
 import { receiveResult } from './result.js';
 import { teardown } from '../teardown.js';
 import { diagnosticsSummary } from '../events.js';
@@ -339,6 +340,10 @@ export function processesBeside(deps){
         const windowsAcross = new Set();
         // Its owners of the run's cache, numbered here and let go of with it.
         const cacheAcross = runCache.across();
+        /** What it holds of the run's memory, should it be killed. */
+        const outlived = outlivedBy(options.run, runCache.pageFile,
+            detail=>events.emit('loss', { api: 'process',
+                detail: `process ${request.id}: ${detail}` }));
         /** Settled once its worker has built its machine, or has ended without. */
         const built = settled();
         /**
@@ -360,6 +365,8 @@ export function processesBeside(deps){
             // The run's cache, whose keeper only this thread runs.
             ...cacheAcross.handlers,
             process: {
+                space: outlived.space,
+                thread: outlived.thread,
                 output: (/** @type {number} */ handle, /** @type {string} */ text)=>
                     events.emit('output', { handle, text }),
                 built: ()=>{
@@ -681,6 +688,8 @@ export function processesBeside(deps){
                 // Ended and said gone in the run's memory, its link closed, where it was
                 // attached; its attach ended it otherwise.
                 ()=>(held.attached ? options.run.end(held.worker?.raw) : held.worker?.terminate()),
+                // Its memory, where it had not ended its space itself.
+                ()=>outlived.end(),
                 // A worker ended without saying so: what it held goes with it.
                 ()=>{
                     if (held.holder !== undefined)

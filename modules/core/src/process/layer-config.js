@@ -189,6 +189,7 @@ export async function layerConfig(deps){
             divergence: reportDivergence,
             learnExecutors: options.startedBeside !== true,
             executorIdleMs: options.cpu?.executorIdleMs,
+            ...options.cpu?.outlived ? { outlived: options.cpu.outlived } : {},
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,
             engineUrl: corkArtifacts(options.cork).moduleUrl,

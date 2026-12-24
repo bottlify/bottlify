@@ -436,6 +436,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     its bundle fetched on the run's thread), so a host call that touches it waits as a
  *     guest access does: whether it is here now; null where only this thread's event
  *     loop fetches it
+ * @property {(at: number, page: number, pages: number) => void} [onSpace]  Told the space the
+ *     process made: where its head lies, and its own range, `pages` pages from `page`
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
  *     the frame table from then on (`flatSpace`), slower by a tenth.
  * @property {(detail: string) => void} [onLoss]  Says what the guest lost (a frame that
@@ -1158,6 +1160,10 @@ export function createCorkHost(config){
         // memory under it told translated code by the flag a held page has.
         window: corkConfig?.flatSpace !== false && !long && entryWords === 1
             ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_HELD } } : false });
+    if (frames !== null && executor === 0)
+    {
+        config.onSpace?.(framesAt, /** @type {number} */ (stateAt) / 65536, slotBytes / 65536);
+    }
     /** The space's one run (Cellar's `Frames.window`), null where it has none. */
     const spaceRun = frames?.window ?? null;
     /** Why a process that asked for one run has none, for the diagnostics. */

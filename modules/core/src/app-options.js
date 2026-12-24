@@ -252,6 +252,8 @@
  * @property {{ cores?: number, eager?: boolean, placement?: 'spread' | 'concentrate',
  *           executorIdleMs?: number,
  *           stretch?: boolean,
+ *           outlived?: { space: (at: number, page: number, pages: number) => void,
+ *               thread: (id: number) => void },
  *           executorTranslators?: { add: (index: number, reach: any) => void,
  *               remove: (index: number) => void },
  *               executorWorker?: string | URL }} [cpu]
@@ -271,6 +273,8 @@
  *           program is told of stay `cores`.
  *           `stretch`: a stretch of the run can be recorded (`debug.stretch`), for a
  *           32-bit program on one core and the virtual clock: a diagnostic run.
+ *           `outlived`, a process's in a worker of its own: told what the run's thread ends
+ *           for it where it is killed (`process/outlived.js`).
  *           The process's own core is kept for the host's answers while a thread is
  *           pinned to its processor (a game's main thread, pinned to the first): that
  *           processor is played by another core.

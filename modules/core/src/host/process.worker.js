@@ -430,6 +430,9 @@ export async function serveProcess(start, here, handlers, link, built, loans){
             // The translator rings the link's bell after each batch it posts, so
             // the batch is taken at the next turn rather than at the next timed
             // yield, as the engine's thread takes its own.
+            cpu: { ...options.cpu, outlived: {
+                space: (/** @type {number[]} */ ...range)=>tell('process', 'space', range),
+                thread: (/** @type {number} */ id)=>tell('process', 'thread', [id]) } },
             cache: { reader: cacheReader, join: ()=>cache, own: cacheOwners.own,
                 serve: cacheOwners.serve, room: cacheOwners.room, pageFile: cacheOwners.pageFile },
             cork: { ...options.cork, config: { ...options.cork?.config,
