@@ -220,6 +220,9 @@ const OF_PIXELS = new RegExp('^gl((Compressed)?(Multi)?Tex(ture)?(Sub)?Image|Dra
 export const READS_STORES = new RegExp(`${OF_ONE_BUFFER.source}|${OF_PIXELS.source}`
     + '|^gl(Multi)?Draw(Arrays|Elements|Range)');
 
+/** What `storesAsked` answers. @type {number[]} */
+const STORES = [];
+
 /** Zeros, for a map of a store nothing was written into. */
 const ZEROS = new Uint8Array(4096);
 /**
@@ -1898,58 +1901,55 @@ export function installArrayCalls(context, kernel){
      *
      * @param {string} name @param {number} first  the call's first argument, a target or a name
      * @param {number} access  its fourth, a range map's bits
-     * @returns {number[]}
+     * @returns {readonly number[]}  filled again by the next call
      */
     function storesAsked(name, first, access){
-        /** @type {number[]} */
-        const asked = [];
-        /** @param {number | undefined} buffer */
-        const ask = buffer=>{
-            const object = buffer ? kernel.shareGroup().buffers.objects.get(buffer) : undefined;
-            // What the device may have written is asked for each time.
-            if (object && (object.away || (kernel.storesElsewhere
-                && (object.captured || object.device)))
-                && !asked.includes(object.name))
-            {
-                asked.push(object.name);
-            }
-            return object;
-        };
-        const bound = (/** @type {number} */ query)=>record(query).values[0];
+        STORES.length = 0;
         if (OF_ONE_BUFFER.test(name))
         {
             const target = BINDING_QUERIES.get(first >>> 0);
             const buffer = name.includes('Named') ? first >>> 0
-                : target === undefined ? 0 : bound(target);
+                : target === undefined ? 0 : record(target).values[0];
             const object = kernel.shareGroup().buffers.objects.get(buffer);
             const discards = name.endsWith('Range') && (access & (GL.MAP_INVALIDATE_RANGE_BIT
                 | GL.MAP_INVALIDATE_BUFFER_BIT)) !== 0;
             if (!name.startsWith('glMap') || !(discards || (object?.blank && !object.captured
                 && !object.device)))
             {
-                ask(buffer);
+                askStore(buffer);
             }
-            return asked;
+            return STORES;
         }
         if (OF_PIXELS.test(name))
         {
-            ask(bound(name.startsWith('glGet') ? GL.PIXEL_PACK_BUFFER_BINDING
-                : GL.PIXEL_UNPACK_BUFFER_BINDING));
-            return asked;
+            askStore(record(name.startsWith('glGet') ? GL.PIXEL_PACK_BUFFER_BINDING
+                : GL.PIXEL_UNPACK_BUFFER_BINDING).values[0]);
+            return STORES;
         }
         // Which of the program's vertices the indices reach, whose bytes are lent. What a list
         // or a primitive takes out of stores is taken where it is drawn.
         const words = drawSources();
         if ((words[3] & words[4]) !== 0)
         {
-            ask(words[1]);
+            askStore(words[1]);
         }
         if (name.includes('Indirect'))
         {
-            ask(bound(GL.DRAW_INDIRECT_BUFFER_BINDING));
-            ask(name.endsWith('Count') ? bound(GL.PARAMETER_BUFFER_BINDING) : 0);
+            askStore(record(GL.DRAW_INDIRECT_BUFFER_BINDING).values[0]);
+            askStore(name.endsWith('Count') ? record(GL.PARAMETER_BUFFER_BINDING).values[0] : 0);
         }
-        return asked;
+        return STORES;
+    }
+
+    /** Lists a buffer object in `STORES` where its bytes are not here. @param {number} name */
+    function askStore(name){
+        const object = name === 0 ? undefined : kernel.shareGroup().buffers.objects.get(name);
+        // What the device may have written is asked for each time.
+        if (object && (object.away || (kernel.storesElsewhere
+            && (object.captured || object.device))) && !STORES.includes(object.name))
+        {
+            STORES.push(object.name);
+        }
     }
 
     /**

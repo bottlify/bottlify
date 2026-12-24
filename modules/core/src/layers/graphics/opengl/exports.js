@@ -2707,14 +2707,23 @@ export function createOpengl(services){
     const afterStores = (make, name, args)=>{
         drain();
         const context = current();
-        const asked = context?.storesAsked(name, args[0], args[3]) ?? NO_STORES;
-        if (asked.length === 0)
-        {
-            return make(args);
-        }
+        const asked = context?.storesAsked(name, args[0],
+            // Another call's may be an address, a number made anew where it is handed on.
+            name.endsWith('Range') ? args[3] : 0) ?? NO_STORES;
+        return asked.length === 0 ? make(args)
+            : onceStored(make, name, args, context, [...asked]);
+    };
+    /**
+     * Apart from `afterStores`, which would make a scope for the wait at every call.
+     *
+     * @param {(args: number[]) => number | Promise<number>} make @param {string} name
+     * @param {number[]} args @param {any} context @param {number[]} asked  buffer objects
+     * @returns {number | Promise<number>}
+     */
+    const onceStored = (make, name, args, context, asked)=>{
         storesFor[name] = (storesFor[name] ?? 0) + asked.length;
-        const versions = asked.map((/** @type {number} */ buffer)=>context.storeVersion(buffer));
-        const coming = asked.map((/** @type {number} */ buffer)=>context.bufferStore(buffer));
+        const versions = asked.map(buffer=>context.storeVersion(buffer));
+        const coming = asked.map(buffer=>context.bufferStore(buffer));
         const answered = (/** @type {(Uint8Array | null)[]} */ stores)=>{
             stores.forEach((bytes, k)=>context.takeStore(asked[k], bytes, versions[k]));
             const before = acting;
@@ -2722,8 +2731,7 @@ export function createOpengl(services){
             try
             {
                 // Written through another context meanwhile: asked for again.
-                return asked.some((/** @type {number} */ buffer, /** @type {number} */ k)=>
-                    context.storeVersion(buffer) !== versions[k])
+                return asked.some((buffer, k)=>context.storeVersion(buffer) !== versions[k])
                     ? afterStores(make, name, args) : make(args);
             }
             finally
@@ -2731,7 +2739,7 @@ export function createOpengl(services){
                 acting = before;
             }
         };
-        return coming.some((/** @type {any} */ bytes)=>bytes instanceof Promise)
+        return coming.some(bytes=>bytes instanceof Promise)
             ? Promise.all(coming).then(answered) : answered(coming);
     };
     /** The buffer objects whose bytes were asked of the side that draws, by the call. */
