@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { CACHE_VERSION, moduleDigest, packRegion, unpackRegion } from './cache.js';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { relinkBatch } from './emit-built.js';
+import { tablesSize } from './layout.js';
 import { growElsewhere } from '../../../core/src/system/memory-reach.fixture.js';
 import { machine, observe, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
@@ -496,6 +497,48 @@ test('a run that ends in the middle of publishing a batch has stored the whole o
     const regions = [...records.keys()].filter(key=>!key.includes('/module/'));
     assert.equal(regions.length, made, regions.join(' '));
 });
+
+for (const [when, config, wait] of /** @type {[string, any, 'batch' | 'one']} [] */ ([
+    ['its answer comes', { translators: 0 }, 'batch'],
+    ['a batch is half published', { translators: 0, holdMs: 1e-6 }, 'one'],
+]))
+{
+    test(`a runtime that ended writes nothing more into its tables: ended as ${when}`, async()=>{
+        // An executor closed and opened again has the same pages, cleared for it. The one before,
+        // its worker not stopped at once, published a translator's answer there: the new one's
+        // code called functions its table never had.
+        const m = machine({ worker: true, leafCalls: false, formsApart: false, ...config });
+        const fake = fakeTranslator();
+        const starts = Array.from({ length: 12 }, (_, k)=>0x2000 + k * 0x200);
+        m.runtime.attachTranslator?.(fake.adapter);
+        starts.forEach((at, k)=>m.write(at, piece(k, 20, 2).code));
+        starts.forEach(at=>m.runtime.noteHot(at, 0, 64));
+        const answers = ()=>fake.batches.splice(0).forEach(
+            ({ id, relink, layout, features, options })=>fake.say({ id, compiled: null,
+                batch: relinkBatch(relink, layout, features, options) }));
+        const published = ()=>starts.filter(at=>m.runtime.entryOf(at) >= 0).length;
+        while (wait === 'batch' ? fake.batches.length === 0 : published() === 0)
+        {
+            await m.runtime.translatePending();
+            await later(1);
+            if (wait === 'one')
+            {
+                answers();
+            }
+        }
+        assert.ok(published() < starts.length, `${published()} published`);
+        m.runtime.releaseModules();
+        const tables = new Uint8Array(m.memory.buffer, m.layout.tables, tablesSize(m.layout));
+        tables.fill(0);
+        answers();
+        for (let turn = 0; turn < 20; turn++)
+        {
+            await later(2);
+        }
+        const written = tables.findIndex(byte=>byte !== 0);
+        assert.equal(written, -1, `byte ${written} of its tables`);
+    });
+}
 
 /** A batch of three regions a translator answered, the second with a function its first call
  * would be felt of. */

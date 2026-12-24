@@ -459,6 +459,40 @@ test('an executor gets a native port and returns it on a Cellar recall',
         }
     });
 
+test('an executor closed has ended its translator before it says it left', { timeout: 20_000 },
+    async()=>{
+        // Its worker is not stopped at once: an answer that came after published into the pages
+        // the next executor of its place was given, cleared.
+        const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+        handle(process);
+        const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+            account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
+            config: { ...CONFIG, executors: 2 } });
+        const { port1, port2 } = new MessageChannel();
+        /** @type {any[]} */
+        const said = [];
+        port1.onmessage = event=>said.push(event.data);
+        try
+        {
+            remote.lendTranslator(port2, 16);
+            while (said.length === 0)
+            {
+                await settle();
+            }
+            await remote.close();
+            for (let turn = 0; turn < 50 && said.length < 2; turn++)
+            {
+                await settle();
+            }
+            assert.deepEqual(said.at(-1), { done: true }, 'the translator lent to it is let go of');
+        }
+        finally
+        {
+            port1.close();
+            await remote.close();
+        }
+    });
+
 test('an executor\'s diagnostics are asked and answered on its link, between slices and inside'
     + ' one, and no message crosses for them', async()=>{
     const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
