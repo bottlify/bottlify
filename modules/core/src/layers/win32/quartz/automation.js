@@ -4,9 +4,11 @@
  * See LICENSE for details
  */
 
-import { partsOf } from '../../../system/signature.js';
+import { parametersOf, partsOf } from '../../../system/signature.js';
 import { GUID_NULL } from './filter.js';
-import { IBASIC_AUDIO_SLOTS, IID_IBASIC_AUDIO } from './interfaces.js';
+import {
+    IBASIC_AUDIO_SLOTS, IBASIC_VIDEO_SLOTS, IID_IBASIC_AUDIO, IID_IBASIC_VIDEO,
+} from './interfaces.js';
 
 const S_OK = 0;
 const E_POINTER = 0x80004003;
@@ -16,11 +18,14 @@ const DISP_E_UNKNOWNINTERFACE = 0x80020001;
 const IID_IDISPATCH = '{00020400-0000-0000-C000-000000000046}';
 const VT_HRESULT = 25;
 const VT_I4 = 3;
+const VT_R8 = 5;
 const VT_PTR = 26;
+const METHOD = 1;
 const PROPERTYGET = 2;
 const PROPERTYPUT = 4;
 const PARAM_IN = 1;
-const PARAM_RETURN = 2 | 8;
+const PARAM_OUT = 2;
+const PARAM_RETURN = PARAM_OUT | 8;
 const TKIND_DISPATCH = 4;
 const TYPEFLAG_FDUAL = 0x40;
 const TYPEFLAG_FDISPATCHABLE = 0x1000;
@@ -36,34 +41,58 @@ const scalar = vt=>({ vt, element: null, array: null, hreftype: -1 });
 const WORD = 4;
 const IDISPATCH_SLOTS = 7;
 
-/** @type {import('../oleaut32/typelib.js').TypeInfoDescription} */
-const audio = {
-    index: 0, hreftype: 0, name: 'IBasicAudio', guid: IID_IBASIC_AUDIO, kind: TKIND_DISPATCH,
-    flags: TYPEFLAG_FDUAL | TYPEFLAG_FDISPATCHABLE, majorVersion: 0, minorVersion: 0,
-    helpString: null, instanceSize: WORD, alignment: WORD, alias: null, variables: [],
-    vtableSize: (3 + IBASIC_AUDIO_SLOTS.length) * WORD,
-    implementedTypes: [{ hreftype: 1, flags: 0 }],
-    functions: IBASIC_AUDIO_SLOTS.slice(IDISPATCH_SLOTS - 3).map((sig, index)=>{
-        const method = partsOf(sig).name;
-        const name = method.slice(4);
-        const get = method.startsWith('get_');
-        const type = get ? { ...scalar(VT_PTR), element: scalar(VT_I4) } : scalar(VT_I4);
-        return {
-            name, memberId: 0x60020000 + (index & ~1), funcKind: 1,
-            invokeKind: get ? PROPERTYGET : PROPERTYPUT, callingConvention: CC_STDCALL,
-            vtableOffset: (IDISPATCH_SLOTS + index) * WORD, flags: 0, helpString: null,
-            returns: scalar(VT_HRESULT), optionalParameters: 0,
-            parameters: [{ name: get ? 'p' + name : name, type,
-                flags: get ? PARAM_RETURN : PARAM_IN }],
-        };
-    }),
-};
+/** A local HREFTYPE is a byte offset into the MSFT type table. */
+const TYPEINFO_BYTES = 0x64;
+
+/**
+ * Both basic interfaces use long values except for the frame interval.
+ * A property's two accessors share the first one's dispatch ID.
+ * @param {number} index @param {string} name @param {string} guid @param {string[]} slots
+ * @returns {import('../oleaut32/typelib.js').TypeInfoDescription}
+ */
+function basic(index, name, guid, slots){
+    const members = slots.slice(IDISPATCH_SLOTS - 3);
+    return {
+        index, hreftype: index * TYPEINFO_BYTES, name, guid, kind: TKIND_DISPATCH,
+        flags: TYPEFLAG_FDUAL | TYPEFLAG_FDISPATCHABLE, majorVersion: 0, minorVersion: 0,
+        helpString: null, instanceSize: WORD, alignment: WORD, alias: null, variables: [],
+        vtableSize: (3 + slots.length) * WORD,
+        implementedTypes: [{ hreftype: 1, flags: 0 }],
+        functions: members.map((sig, slot)=>{
+            const method = partsOf(sig);
+            const get = method.name.startsWith('get_');
+            const put = method.name.startsWith('put_');
+            const member = get || put ? method.name.slice(4) : method.name;
+            const paired = get && slot > 0 && partsOf(members[slot - 1]).name === 'put_' + member;
+            return {
+                name: member, memberId: 0x60020000 + slot - Number(paired), funcKind: 1,
+                invokeKind: get ? PROPERTYGET : put ? PROPERTYPUT : METHOD,
+                callingConvention: CC_STDCALL, vtableOffset: (IDISPATCH_SLOTS + slot) * WORD,
+                flags: 0, helpString: null, returns: scalar(VT_HRESULT), optionalParameters: 0,
+                parameters: parametersOf(method.params).map(({ written })=>{
+                    const value = scalar(written.startsWith('REFTIME ') ? VT_R8 : VT_I4);
+                    const pointer = written.includes('*');
+                    const size = member === 'GetCurrentImage' && written.endsWith('pBufferSize');
+                    return {
+                        name: written.slice(written.lastIndexOf(' ') + 1).replace(/^\*/, ''),
+                        type: pointer ? { ...scalar(VT_PTR), element: value } : value,
+                        flags: get ? PARAM_RETURN : size ? PARAM_IN | PARAM_OUT
+                            : pointer ? PARAM_OUT : PARAM_IN,
+                    };
+                }),
+            };
+        }),
+    };
+}
 
 /** @type {import('../oleaut32/typelib.js').TypeLibrary} */
 const quartz = {
     name: 'QuartzTypeLib', guid: '{56A868B0-0AD4-11CE-B03A-0020AF0BA770}',
     lcid: 0, sysKind: 1, majorVersion: 1, minorVersion: 0, flags: 0,
-    helpString: null, helpFile: null, typeInfos: [audio],
+    helpString: null, helpFile: null, typeInfos: [
+        basic(0, 'IBasicAudio', IID_IBASIC_AUDIO, IBASIC_AUDIO_SLOTS),
+        basic(1, 'IBasicVideo', IID_IBASIC_VIDEO, IBASIC_VIDEO_SLOTS),
+    ],
     imports: [{ hreftype: 1, kind: 3, guid: IID_IDISPATCH, typeIndex: -1,
         library: { name: 'stdole2.tlb', guid: '{00020430-0000-0000-C000-000000000046}',
             lcid: 0, majorVersion: 2, minorVersion: 0 } }],

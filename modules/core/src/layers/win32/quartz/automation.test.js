@@ -6,14 +6,17 @@
 
 import assert from 'node:assert/strict';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
-import { createComObject } from '../ole32/objects.js';
+import { createComRegistry } from '../ole32/objects.js';
 import { createTypeLibraryObjects } from '../oleaut32/objects.js';
-import { createFilterBase } from './filter.js';
-import { createPassThru } from './passthru.js';
-import { CLSID_DSOUND_RENDER, createRenderers } from './renderers.js';
-import { IID_IBASIC_AUDIO } from './interfaces.js';
+import { CLSID_DSOUND_RENDER } from './renderers.js';
+import { registerQuartzClasses } from './graph.js';
+import { CLSID_FILTER_GRAPH, IID_IBASIC_AUDIO, IID_IBASIC_VIDEO } from './interfaces.js';
 
-testAtWidths('audio type information resolves its property names', async width=>{
+/**
+ * @param {4 | 8} width
+ * @param {string} iid
+ */
+function automation(width, iid){
     const guest = guestOver(new Uint8Array(4096), width);
     /** @type {any[]} */
     const objects = [null];
@@ -37,42 +40,64 @@ testAtWidths('audio type information resolves its property names', async width=>
     });
     const types = createTypeLibraryObjects(host);
     host.automation = ()=>types;
-    const base = createFilterBase(host);
-    const make = createRenderers(base, host, createPassThru(base, host)).get(CLSID_DSOUND_RENDER);
-    assert.ok(make);
-    const object = createComObject(CLSID_DSOUND_RENDER, make());
-    const face = object.interfaceFor(IID_IBASIC_AUDIO);
+    const registry = createComRegistry();
+    registerQuartzClasses(registry, { ...host, filters: host });
+    const clsid = iid === IID_IBASIC_AUDIO ? CLSID_DSOUND_RENDER : CLSID_FILTER_GRAPH;
+    const object = registry.create(clsid);
+    assert.ok(object);
+    const face = object.interfaceFor(iid);
     const call = (/** @type {string} */ name, /** @type {number[]} */ args)=>{
         const method = face?.methods.find(m=>m.name === name);
         assert.ok(method?.invoke, name);
         return method.invoke(object, args);
     };
-    assert.equal(await call('GetTypeInfoCount', [32]), 0);
-    assert.equal(guest.u32(32), 1);
-    assert.equal(await call('GetTypeInfo', [1, 0, 40]) >>> 0, 0x8002000b);
-    assert.equal(guest.ptr(40), 0);
-    assert.equal(await call('GetTypeInfo', [0, 0, 40]), 0);
-    const address = guest.ptr(40);
-    const info = objects[address];
-    const methods = info.interfaceFor('{00020401-0000-0000-C000-000000000046}').methods;
-    assert.equal(methods[3].invoke(info, [48]), 0);
-    assert.equal(guest.guid(guest.ptr(48)), IID_IBASIC_AUDIO);
-    methods[19].invoke(info, [guest.ptr(48)]);
-    assert.equal(blocks.size, 0);
-    guest.writeWide(128, 'bALance');
-    guest.setPtr(64, 128);
-    assert.equal(await call('GetIDsOfNames', [80, 64, 1, 0, 104]), 0);
-    const id = guest.u32(104);
-    assert.equal(methods[10].invoke(info, [64, 1, 108]), 0);
-    assert.equal(guest.u32(108), id);
-    host.publish = ()=>1024;
-    guest.setPtr(1024, 2048);
-    guest.setPtr(2048 + width * 10, 55);
-    assert.equal(await call('Invoke', [id, 80, 0, 2, 256, 320, 0, 0]), 0);
-    assert.equal(guest.u16(320), 3);
-    assert.equal(guest.i32(328), 2300);
-    assert.equal(blocks.size, 0);
-    assert.equal(info.release(), 0);
-    assert.equal(types.typeInfoAt(address), null);
-    assert.ok(objects.slice(1).every(entry=>entry.destroyed));
-});
+    return { host, guest, call, objects, blocks, types, object };
+}
+
+for (const [iid, property] of [[IID_IBASIC_AUDIO, 'bALance'], [IID_IBASIC_VIDEO, 'videoWidth']])
+{
+    testAtWidths('type information resolves and invokes ' + property, async width=>{
+        const { host, guest, call, objects, blocks, types, object } = automation(width, iid);
+        assert.equal(await call('GetTypeInfoCount', [32]), 0);
+        assert.equal(guest.u32(32), 1);
+        assert.equal(await call('GetTypeInfo', [1, 0, 40]) >>> 0, 0x8002000b);
+        assert.equal(guest.ptr(40), 0);
+        assert.equal(await call('GetTypeInfo', [0, 0, 40]), 0);
+        const address = guest.ptr(40);
+        if (iid === IID_IBASIC_VIDEO)
+        {
+            const members = types.typeInfoAt(address)?.description.functions;
+            assert.ok(members);
+            assert.equal(members[0].parameters[0].type.element?.vt, 5);
+            assert.equal(members[5].memberId, members[6].memberId);
+            assert.notEqual(members[4].memberId, members[5].memberId);
+            const size = members.find(member=>member.name === 'GetVideoSize');
+            assert.deepEqual(size?.parameters.map(param=>param.flags), [2, 2]);
+            assert.equal(size?.invokeKind, 1);
+            assert.equal(members.at(-1)?.parameters.length, 0);
+        }
+        const info = objects[address];
+        const methods = info.interfaceFor('{00020401-0000-0000-C000-000000000046}').methods;
+        assert.equal(methods[3].invoke(info, [48]), 0);
+        assert.equal(guest.guid(guest.ptr(48)), iid);
+        methods[19].invoke(info, [guest.ptr(48)]);
+        assert.equal(blocks.size, 0);
+        guest.writeWide(128, property);
+        guest.setPtr(64, 128);
+        assert.equal(await call('GetIDsOfNames', [80, 64, 1, 0, 104]), 0);
+        const id = guest.u32(104);
+        assert.equal(methods[10].invoke(info, [64, 1, 108]), 0);
+        assert.equal(guest.u32(108), id);
+        host.publish = ()=>1024;
+        guest.setPtr(1024, 2048);
+        guest.setPtr(2048 + width * 10, 55);
+        assert.equal(await call('Invoke', [id, 80, 0, 2, 256, 320, 0, 0]), 0);
+        assert.equal(guest.u16(320), 3);
+        assert.equal(guest.i32(328), 2300);
+        assert.equal(blocks.size, 0);
+        assert.equal(info.release(), 0);
+        assert.equal(types.typeInfoAt(address), null);
+        assert.ok(objects.slice(1).every(entry=>entry.destroyed));
+        object.release();
+    });
+}
