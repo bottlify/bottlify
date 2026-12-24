@@ -123,6 +123,10 @@ export const POPUP_CLASS = '#32768';
  *     translate: Function, repaintBar: (record: any) => unknown }} TrackingHost
  */
 
+/** The text of WM_CHAR's character. @param {number} code @param {boolean} unicode */
+const characterOf = (code, unicode)=>(unicode ? String.fromCharCode(code & 0xffff)
+    : decodeAnsi(Uint8Array.of(code & 0xff)));
+
 /** @param {TrackingHost} given */
 export function createMenuTracking(given){
     const { host, controls, toolkit, live, menuOf, submenuOf } = given;
@@ -136,11 +140,12 @@ export function createMenuTracking(given){
     /** @typedef {(size: { width: number, height: number }) => { x: number, y: number }} Place */
     /**
      * Follows a menu until something is chosen or it is dismissed: `start`, the item of the
-     * bar pressed; `place`, where a popup of the size goes. Answers the command, or 0, and
-     * whether there was anything to choose from.
+     * bar pressed, or `letter`, what a key opened it for, empty for its first; `place`, where a
+     * popup of the size goes. Answers the command, or 0, and whether there was any to choose.
      *
      * @param {any} owner  The window told of it. @param {any} menu
-     * @param {{ bar?: boolean, start?: number, flags?: number, place?: Place }} how
+     * @param {{ bar?: boolean, start?: number, letter?: string, flags?: number,
+     *     place?: Place }} how
      * @param {unknown} thread @returns {Promise<{ id: number, empty: boolean }>}
      */
     const follow = async(owner, menu, how, thread)=>{
@@ -450,6 +455,8 @@ export function createMenuTracking(given){
             {
                 await select(depth, index);
                 await key(VK_RETURN);
+                // A gray one is not chosen, and the menu is over all the same.
+                tracked.ended ||= !usable(shown.items[index]);
                 return;
             }
             const answer = await say(WM_MENUCHAR, (levels[depth].bar ? 0 : MF_POPUP) << 16
@@ -470,6 +477,23 @@ export function createMenuTracking(given){
         const letGo = async()=>{
             tracked.holding = false;
             await (controls.capture() === owner.hwnd ? controls.releaseCapture(thread) : 0);
+        };
+
+        /** The bar's item pressed, its popup open. @param {number} index */
+        const pressed = async index=>{
+            await select(0, index, true);
+            await enter(0, index);
+        };
+
+        /** The bar opened by a key: its first item chosen, or the letter's opened. @param {string} typed */
+        const keyed = async typed=>{
+            if (typed === '')
+            {
+                await select(0, next(levels[0], 0, 1));
+                return;
+            }
+            await letter(typed);
+            tracked.ended ||= levels[0].selected < 0;
         };
 
         /**
@@ -539,8 +563,7 @@ export function createMenuTracking(given){
                 if (placed)
                 {
                     levels.push({ menu, hwnd: 0, bar: true, ...placed, selected: -1 });
-                    await select(0, start, true);
-                    await enter(0, start);
+                    await (how.letter === undefined ? pressed(start) : keyed(how.letter));
                 }
             }
             else
@@ -583,8 +606,7 @@ export function createMenuTracking(given){
                 }
                 else if (message === WM_CHAR || message === WM_SYSCHAR)
                 {
-                    const typedText = entry.unicode ? String.fromCharCode(entry.wParam & 0xffff)
-                        : decodeAnsi(Uint8Array.of(entry.wParam & 0xff));
+                    const typedText = characterOf(entry.wParam, entry.unicode);
                     await (typedText > ' ' && typedText !== '\x7f' ? letter(typedText) : 0);
                 }
                 else if (message === WM_KEYDOWN || message === WM_SYSKEYDOWN)
@@ -696,6 +718,20 @@ export function createMenuTracking(given){
                 && point.x - placed.x < rect.right && point.y - placed.y >= rect.top
                 && point.y - placed.y < rect.bottom);
             return start < 0 ? 0 : follow(record, menu, { bar: true, start }, thread).then(()=>0);
+        },
+
+        /**
+         * SC_KEYMENU to a window: its bar followed from a key. Answers once the menu is gone.
+         *
+         * @param {any} record @param {number} code  A character, or 0 for Alt or F10 alone.
+         * @param {boolean} unicode @param {unknown} thread
+         * @returns {number | Promise<number>}
+         */
+        keyed(record, code, unicode, thread){
+            const menu = menuOf(record.menu);
+            return menu && menu.items.length > 0 && !active && given.bar(record)
+                ? follow(record, menu, { bar: true, letter: code === 0 ? ''
+                    : characterOf(code, unicode) }, thread).then(()=>0) : 0;
         },
 
         /**
