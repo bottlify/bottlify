@@ -289,7 +289,10 @@ for the access keeps testing one window for several (`closedReached`).
   frame with no memory under it, or one outside the run, has a page flag of its own (`AWAY`) that
   closes it to this code alone, so the access is left to the interpreter. The places are the bottle's
   own RAM, so one of less than 512 MiB has too few for a program's addresses and its processes
-  read the table (`flatBytesOf`; `noRunFor` in the diagnostics says why one has no run). While every frame given
+  read the table (`flatBytesOf`; `noRunFor` in the diagnostics says why one has no run); in
+  JavaScriptCore, which pays for a memory's length, one of less than 640. Places for a part of a
+  program are worth nothing: a region whose accesses go both ways reads the table for all of
+  them. While every frame given
   has its page there, a read is one compare with how far the run's memory reaches, a word each
   executor's state page holds (`runTop`), and tests no page; reads at addresses of the code's own,
   three or more in a region, share one such look at its entry (`reaches`). It tests them once one may

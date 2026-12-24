@@ -3391,3 +3391,10 @@ The exceptions, each with its reason. `MSVCR80.dll` stays ours, its calls being 
 where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. D3DX stays as it is,
 the engine's before a copy in `system32`: two of it in a process share no format. A file put in
 place while a process runs counts from the next one. *2026-12-24.*
+
+**A340. Temporary: in JavaScriptCore a bottle under 640 MiB reads memory by the frame table.** A
+process in one run has the run's memory at its full length from the start, and Safari pays for
+length: Doom 3 in 512 MiB, two runs each, held 2,797 and 2,908 MB in the second minute with it whole
+and 2,303 and 2,312 as it grew (Safari 26.6.2, M1). V8 pays for written pages alone and has such a
+bottle in one run from 512 MiB. It goes once the two ways are measured there with frames a second,
+or the run's memory need not be as long as its places. *2026-12-24.*
