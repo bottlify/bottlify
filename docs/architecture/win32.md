@@ -244,6 +244,8 @@ sequenceDiagram
   For a crop or a scale, the decompressor passes source and target rectangles through
   the extended codec calls. Preroll updates the decoder without displaying a frame.
   After a gap, decoding resumes at a key frame.
+  During ReceiveConnection the output pin reports its proposed peer and type.
+  A refusal releases the peer and clears the proposal before the next attempt.
   A pin that exhausts the choices for a partial type
   returns `VFW_E_NO_ACCEPTABLE_TYPES`. A rejected complete type gives `VFW_E_TYPE_NOT_ACCEPTED`.
   A filter commits its output allocators before streaming. If one fails, the filter

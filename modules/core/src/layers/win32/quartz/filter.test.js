@@ -6,7 +6,8 @@
 
 import assert from 'node:assert/strict';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
-import { createFilterBase } from './filter.js';
+import { IID_IPIN } from './interfaces.js';
+import { createFilterBase, FORMAT_NONE, MEDIATYPE_STREAM } from './filter.js';
 
 const NEW_SEGMENT = 17;
 
@@ -116,3 +117,56 @@ testAtWidths('a failed allocator commit rolls back the outputs before the filter
         assert.equal(await base.changeState(filter, base.STATE_STOPPED), 0);
         assert.deepEqual(calls, [[first, 5], [second, 5], [first, 6], [second, 6]]);
     });
+
+testAtWidths('ReceiveConnection sees the proposed peer and type until it refuses', async width=>{
+    const guest = guestOver(new Uint8Array(0x4000), width);
+    const [peer, table, given, back, info] = [0x100, 0x200, 0x300, 0x400, 0x500];
+    guest.setPtr(peer, table);
+    for (const slot of [1, 2, 4])
+    {
+        guest.setPtr(table + slot * width, slot);
+    }
+    let references = 0;
+    let accept = false;
+    /** @param {string} name @param {number[]} args @returns {Promise<number>} */
+    const invoke = async(name, ...args)=>{
+        const object = /** @type {any} */ (pin.object);
+        const methods = object.interfaceFor(IID_IPIN).methods;
+        return await methods.find((/** @type {any} */ entry)=>entry.name === name)
+            .invoke(object, args) >>> 0;
+    };
+    /** @type {import('./filter.js').FilterHost} */
+    const host = {
+        guest, currentThread: ()=>null, publish: ()=>1, createInstance: ()=>0,
+        allocate: ()=>0x800, free: ()=>{},
+        callGuest: async(slot, args)=>{
+            if (slot === 4)
+            {
+                assert.equal(await invoke('ConnectedTo', back), 0);
+                assert.equal(args[2], given);
+                assert.equal(guest.ptr(back), peer);
+                await base.release(peer);
+                assert.equal(await invoke('ConnectionMediaType', info), 0);
+                assert.equal(guest.guid(info), MEDIATYPE_STREAM);
+                return accept ? 0 : 0x8004022a;
+            }
+            references += slot === 1 ? 1 : -1;
+            return references;
+        },
+    };
+    const base = createFilterBase(host);
+    const pin = base.makePin(/** @type {any} */ ({ state: 0 }), {
+        direction: 'output', name: 'Output', accepts: ()=>true,
+    });
+    base.writeMediaType(given, base.mediaType({ major: MEDIATYPE_STREAM,
+        sub: '{E436EB88-524F-11CE-9F53-0020AF0BA770}', formatType: FORMAT_NONE }));
+    assert.equal(await invoke('Connect', peer, given), 0x8004022a);
+    assert.equal(await invoke('ConnectedTo', back), 0x80040209);
+    assert.equal(await invoke('ConnectionMediaType', info), 0x80040209);
+    assert.equal(references, 0);
+    accept = true;
+    assert.equal(await invoke('Connect', peer, given), 0);
+    assert.equal(references, 1);
+    assert.equal(await invoke('Disconnect'), 0);
+    assert.equal(references, 0);
+});
