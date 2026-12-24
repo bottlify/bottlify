@@ -100,9 +100,9 @@ const SKIPPED = new Set([
 /** Control words that stand for a character. */
 const CHARACTERS = new Map([
     ['par', '\r\n'], ['line', '\r\n'], ['sect', '\r\n'], ['page', '\r\n'], ['row', '\r\n'],
-    ['tab', '\t'], ['cell', '\t'], ['emdash', '—'], ['endash', '–'],
-    ['bullet', '•'], ['lquote', '‘'], ['rquote', '’'],
-    ['ldblquote', '“'], ['rdblquote', '”'], ['emspace', ' '], ['enspace', ' '],
+    ['tab', '\t'], ['cell', '\t'], ['emdash', '\u2014'], ['endash', '\u2013'],
+    ['bullet', '\u2022'], ['lquote', '\u2018'], ['rquote', '\u2019'],
+    ['ldblquote', '\u201c'], ['rdblquote', '\u201d'], ['emspace', ' '], ['enspace', ' '],
 ]);
 
 /**

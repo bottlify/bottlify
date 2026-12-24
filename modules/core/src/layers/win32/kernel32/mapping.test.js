@@ -526,18 +526,23 @@ test('OpenFileMapping finds a named mapping, and says why when it cannot', ()=>{
     assert.equal(argBytesOf(fns.OpenFileMappingW), 12);
 });
 
-test('a section in the global namespace is not the program\'s to make, not being elevated', ()=>{
-    // SeCreateGlobalPrivilege, which a program started the usual way does not
-    // hold (Wine's dinput hid.c skips its driver tests on this answer).
+test('a section in the global namespace is made with SeCreateGlobalPrivilege enabled', ()=>{
+    // Microsoft's CreateFileMapping: creating one asks for the privilege, opening does not.
     const GLOBAL = 0x900;
     const LOCAL = 0x940;
-    const { fns, errors } = setup({ [GLOBAL]: 'Global\\winetest_section', [LOCAL]: 'Local\\Foo' });
+    let privilege = 'held';
+    const { fns, errors } = setup({ [GLOBAL]: 'Global\\winetest_section', [LOCAL]: 'Local\\Foo' },
+        { globalPrivilege: ()=>privilege });
+    const make = (/** @type {number} */ name)=>fns.CreateFileMappingW.handler(
+        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x1000, name]);
     errors.length = 0;
-    assert.equal(fns.CreateFileMappingW.handler(
-        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x1000, GLOBAL]), 0);
+    assert.equal(make(GLOBAL), 0);
     assert.deepEqual(errors, [5], 'ERROR_ACCESS_DENIED');
-    assert.notEqual(fns.CreateFileMappingW.handler(
-        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x1000, LOCAL]), 0);
+    assert.notEqual(make(LOCAL), 0);
+    privilege = 'enabled';
+    assert.notEqual(make(GLOBAL), 0);
+    privilege = 'held';
+    assert.notEqual(make(GLOBAL), 0, 'one that is there is opened');
 });
 
 const SEC_FILE = 0x800000;
@@ -1013,6 +1018,51 @@ test('an image information is read from the headers in its mapping, as from its 
     assert.equal(view.getUint32(0, true), laid.base + laid.image.entryPointRva, 'entry');
     assert.equal(view.getUint32(40, true), file.length, 'ImageFileSize');
     assert.equal(view.getUint16(32, true), 0x014c, 'Machine');
+});
+
+test('a section says of its image what the file\'s headers do, however few SizeOfHeaders counts',
+    ()=>{
+        // Wine's kernel32:loader maps files whose SizeOfHeaders ends inside their headers.
+        /** @param {number | null} counted */
+        const informationOf = counted=>{
+            const { fns, bytes, file, fileHandle } = setup();
+            file.data = imageAt(0x79720000);
+            if (counted !== null)
+            {
+                const pe = dword(file.data, 0x3c);
+                new DataView(file.data.buffer, file.data.byteOffset)
+                    .setUint32(pe + 24 + 60, counted, true);
+            }
+            const section = fns.CreateFileMappingA.handler(
+                [fileHandle, 0, PAGE_READONLY | SEC_IMAGE, 0, 0, 0]);
+            assert.notEqual(section, 0);
+            assert.equal(fns.CreateFileMappingW.natives.NtQuerySection.handler(
+                [section, 1, 0x300, 48, 0]), 0);
+            return bytes.slice(0x300, 0x300 + 48);
+        };
+        const whole = informationOf(null);
+        for (const counted of [0, 0x20, 0x40, 0x80, 0xa0])
+        {
+            assert.deepEqual(informationOf(counted), whole, `SizeOfHeaders ${counted}`);
+        }
+    });
+
+test('a program\'s own image is described where its headers count fewer bytes than they are', ()=>{
+    const file = buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] }, code: ()=>[0x90] });
+    const laid = mapImage(file);
+    const mappedAt = 0x400000;
+    const guest = splitGuestOver(laid.bytes.slice(), 4, [], 0, mappedAt);
+    const described = (/** @type {number} */ sizeOfHeaders)=>{
+        const into = new Uint8Array(48);
+        const target = guestOver(into);
+        writeImageInformation(Object.assign(Object.create(guest), { set32: target.set32,
+            setPtr: target.setPtr }), 0,
+        { mappedAt, size: file.length, image: { ...laid.image, sizeOfHeaders } });
+        return into;
+    };
+    const whole = described(laid.image.sizeOfHeaders);
+    assert.notDeepEqual(whole, new Uint8Array(48));
+    assert.deepEqual(described(0x20), whole);
 });
 
 test('process image queries read live PE and CLR fields across frames before writing', ()=>{

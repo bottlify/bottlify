@@ -8,7 +8,8 @@
  * What `translator-bench.mjs` needs that the repository does not hold, made in DIR from pinned
  * sources on a clean x86-64 Linux: `DIR/qemu`, a user-mode QEMU that takes plugins, with its
  * plugin header; `DIR/programs`, SQLite's speedtest1 and Lua for Windows at both widths, with
- * the bench's own Lua script beside them. A part that is there already is left as it is.
+ * the bench's own Lua script beside them, and a 64-bit program that lives in large
+ * reservations (`programs/pieces.c`). A part that is there already is left as it is.
  *
  *     sudo apt-get install -y build-essential ninja-build pkg-config python3-venv \
  *         libglib2.0-dev gcc-mingw-w64 curl unzip
@@ -92,6 +93,8 @@ const makePrograms = (out, work)=>{
             '-o', join(out, `sqlite${bits}.exe`)]);
         run(compiler, [...common, ...luaFiles, '-o', join(out, `lua${bits}.exe`)]);
     }
+    run(COMPILERS[64], ['-O2', '-static', '-s', '-o', join(out, 'pieces64.exe'),
+        fileURLToPath(new URL('programs/pieces.c', import.meta.url))]);
     copyFileSync(fileURLToPath(new URL('programs/frame.lua', import.meta.url)),
         join(out, 'frame.lua'));
 };
