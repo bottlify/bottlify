@@ -14,13 +14,30 @@ import { PACKAGES, asked, filesOf } from './test-stages.mjs';
 test('words name stages and packages, none of either is all, and an unknown one is refused', ()=>{
     const all = Object.keys(PACKAGES);
     assert.deepEqual(asked(['unit', 'core']),
-        { stages: ['unit'], packages: ['core'], limitMs: 180_000 });
+        { stages: ['unit'], packages: ['core'], paths: [], limitMs: 180_000 });
     assert.deepEqual(asked(['integration', '--limit', '20']),
-        { stages: ['integration'], packages: all, limitMs: 20_000 });
+        { stages: ['integration'], packages: all, paths: [], limitMs: 20_000 });
     assert.deepEqual(asked([]),
-        { stages: ['lint', 'unit', 'integration'], packages: all, limitMs: 180_000 });
-    assert.throws(()=>asked(['unti']), /'unti' is no stage .* and no package/);
+        { stages: ['lint', 'unit', 'integration'], packages: all, paths: [], limitMs: 180_000 });
+    assert.throws(()=>asked(['unti']), /'unti' is no stage .*, no package .* and no path/);
     assert.throws(()=>asked(['unit', '--limit', 'long']), /no number of seconds/);
+});
+
+test('a path names the tests under it, of both stages, and none of a neighbour', ()=>{
+    const folder = 'modules/core/src/layers/log';
+    const at = join(REPO_ROOT, folder);
+    assert.deepEqual(asked([at]), { stages: ['unit', 'integration'],
+        packages: Object.keys(PACKAGES), paths: [folder], limitMs: 180_000 });
+    assert.deepEqual(asked(['unit', at]).stages, ['unit']);
+    assert.throws(()=>asked([join(REPO_ROOT, 'modules/core/src/no-such')]), /no path there is/);
+    const found = filesOf('core', 'unit', [folder]);
+    assert.ok(found.length > 0);
+    assert.deepEqual(found, filesOf('core', 'unit').filter(file=>
+        file.replaceAll('\\', '/').startsWith('src/layers/log/')));
+    assert.deepEqual(filesOf('cork', 'unit', [folder]), []);
+    assert.deepEqual(filesOf('core', 'unit', ['modules/core/src/layers/lo']), []);
+    const file = 'tools/run/test-stages.test.js';
+    assert.deepEqual(filesOf('tools', 'unit', [file]), [file]);
 });
 
 test('every test file of the repository is in one stage of one package', ()=>{
