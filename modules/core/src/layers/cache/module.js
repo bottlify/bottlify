@@ -105,9 +105,6 @@ const heldLine = byName=>Object.entries(byName).sort(([, one], [, two])=>two.byt
  */
 const OWNED = reserveFlags({ onlyCopy: true, disk: 'run' });
 
-/** Whole names a space keeps made, at most: past it it makes them again. */
-const NAMES_KEPT = 1 << 16;
-
 /**
  * The names `name/...` of the run's cache as a space, read through `reader`.
  * Whoever holds the run's reader outside a layer (the bundle's mount) takes
@@ -133,27 +130,12 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
     /** What every put of the space asks for, as the word Cellar reads. */
     const writes = cacheWrites(reader, reserveFlags({ onlyCopy, disk, idle }));
     /**
-     * Each key's whole name, made once: a hit is then a lookup by the same
-     * string, whose hash the engine keeps (a key is a caller's own string
-     * kept the same way, a block's or a range's).
+     * Joined at each ask and not kept: most names are read once, and the reader remembers those
+     * read lately.
      *
-     * @type {Map<string, string>}
+     * @param {string} key
      */
-    const names = new Map();
-    /** @param {string} key */
-    const named = key=>{
-        let whole = names.get(key);
-        if (whole === undefined)
-        {
-            if (names.size >= NAMES_KEPT)
-            {
-                names.clear();
-            }
-            whole = `${name}/${key}`;
-            names.set(key, whole);
-        }
-        return whole;
-    };
+    const named = key=>`${name}/${key}`;
     return {
         look: key=>reader.look(named(key)),
         with: (key, read, options)=>reader.with(named(key), read, options),
@@ -163,8 +145,8 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
         fill: (key, length, write)=>writes.write(named(key), length, write) === true,
         room: (key, length)=>writes.room(named(key), length),
         drop: key=>reader.drop(named(key)),
-        dropPrefix: prefix=>dropCommitted(reader, `${name}/${prefix}`),
-        hold: (key, length, options)=>writes.hold(`${name}/${key}`, length, options),
+        dropPrefix: prefix=>dropCommitted(reader, named(prefix)),
+        hold: (key, length, options)=>writes.hold(named(key), length, options),
     };
 }
 
