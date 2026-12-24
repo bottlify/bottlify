@@ -52,7 +52,7 @@ import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
     emitFlag, kindOf, recordOffsets, widthCode,
 } from './flags.js';
-import { CallStack, addGuestCall, answerCall, backToCall } from './calls.js';
+import { CallStack, addGuestCall, answerCall, backToCall, countReturn } from './calls.js';
 import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
@@ -3297,6 +3297,7 @@ export class RegionEmitter {
      * there, as inline they cost a hot loop its registers (vm-x64 2.2x slower).
      */
     returnOut(){
+        countReturn(this.context, this.b);
         if (this.context.callReturn !== true || this.width.bits === 64)
         {
             this.exitDynamic(Exit.UNTRANSLATED);

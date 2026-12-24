@@ -20,7 +20,7 @@ import { I32, I64 } from './flags.js';
 import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, mechanismAt } from '../runtime/layout.js';
 import { ANY_TOP, TransferPath } from '../runtime/entries.js';
 import { atState, atTables, helperMemory, intoState, intoTables } from './bases.js';
-import { Exit, Local, STATE_PARAMS, checkSlot, regionParams, writeCarried } from './region.js';
+import { Exit, Local, STATE_PARAMS, checkSlot, writeCarried } from './region.js';
 
 /** @typedef {import('./region.js').ModuleContext} ModuleContext */
 
@@ -42,9 +42,16 @@ export const CallStack = Object.freeze({
     // its runtime (`callDepth`): read, not compiled in, so a translation is the same
     // on every executor whatever stack its thread has.
     SHORT: 2568,
+    // What a region tells the module's guest call beside the parameters it hands on: where the
+    // call returns, and its own address where it is sampled. Two parameters more moved all that
+    // lie on the stack at every call and every way on from it.
+    NEXT: 2572,
+    SITE: 2576,
+    // In a run that counts, whether a region's `ret` was counted as it left (`countReturn`).
+    COUNTED: 2580,
     // One more than `LIMIT` of them: over all that wait, where the host enters more code
     // meanwhile, lies an address no code is at.
-    STACK: 2576,
+    STACK: 2584,
     // A deeper call leaves for the host, which enters its callee with the stack empty: the
     // wasm stack stays bounded, at the most the stack holds, less `SHORT`.
     LIMIT: 256,
@@ -94,11 +101,12 @@ export function sampleCall(context, b, scratch, site, target){
 }
 
 /**
- * Writes the module's guest call: the region parameters with the target in the label's place,
- * then the return address and, `sampled`, the address of the call. Past the thread's depth or
- * with the budget spent it leaves for the host, which every call waiting passes up. Its slot is
- * the first the target hashes to, holding it compiled for any top as a function that does
- * something, or for the machine's top; anything else is the transfer's to find.
+ * Writes the module's guest call, a function of a region's type with the target in the label's
+ * place; the return address and, `sampled`, the call's own are in the state page. Past the
+ * thread's depth or with the budget spent it leaves for the host, which every call waiting
+ * passes up. Its slot is the first the target hashes to, holding it compiled for any top as a
+ * function that does something, or for the machine's top; anything else is the transfer's to
+ * find.
  *
  * @param {ModuleContext} context @param {boolean} sampled
  * @returns {number} its function index
@@ -106,8 +114,8 @@ export function sampleCall(context, b, scratch, site, target){
 export function addGuestCall(context, sampled){
     const { m, layout } = context;
     const { i32, i64 } = ValType;
-    const target = Local.label, next = STATE_PARAMS, site = STATE_PARAMS + 1;
-    const depth = STATE_PARAMS + (sampled ? 2 : 1), slot = depth + 1, word = depth + 2;
+    const target = Local.label;
+    const depth = STATE_PARAMS, slot = depth + 1, word = depth + 2;
     const locals = [i32, i32, i64];
     const b = new Body();
     b.range = context.width.range ?? -1;
@@ -120,7 +128,8 @@ export function addGuestCall(context, sampled){
     };
     if (sampled)
     {
-        sampleCall(context, b, depth, ()=>b.localGet(site), ()=>b.localGet(target));
+        sampleCall(context, b, depth, ()=>atState(context, b)
+            .loadAt('i32', layout.regs + CallStack.SITE), ()=>b.localGet(target));
     }
     b.block(EMPTY); // leaves
     atState(context, b).loadAt('i32', layout.regs + CallStack.DEPTH).localTee(depth);
@@ -128,7 +137,9 @@ export function addGuestCall(context, sampled){
         .i32const(CallStack.LIMIT).op(I32.geU).brIf(0);
     b.localGet(Local.budget).i32const(0).op(I32.leS).brIf(0);
     b.localGet(depth).i32const(2).op(I32.shl);
-    intoState(context, b).localGet(next).storeAt('i32', layout.regs + CallStack.STACK);
+    intoState(context, b);
+    atState(context, b).loadAt('i32', layout.regs + CallStack.NEXT)
+        .storeAt('i32', layout.regs + CallStack.STACK);
     atState(context, b).localGet(depth).i32const(1).op(I32.add)
         .storeAt('i32', layout.regs + CallStack.DEPTH);
     if (context.placed === undefined)
@@ -172,8 +183,33 @@ export function addGuestCall(context, sampled){
     b.end(); // leaves
     writeCarried(context, b, target);
     b.i32const(Exit.UNTRANSLATED);
-    return m.function(m.type({ params: [...regionParams(layout, context.width), i32,
-        ...sampled ? [i32] : []], results: [i32] }), locals, b, { hints: b.hints });
+    return m.function(context.regionType, locals, b, { hints: b.hints });
+}
+
+/** Counts a region's `ret` as one that left, till it is known to answer a call.
+ * @param {ModuleContext} context @param {Body} b */
+export function countReturn(context, b){
+    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.blockProfile)
+    {
+        count(context, b, Mechanism.RET_LEFT);
+        atState(context, b).i32const(1)
+            .storeAt('i32', context.layout.regs + CallStack.COUNTED);
+    }
+}
+
+/** One that answered a call, no longer left: the interpreter's were never counted so.
+ * @param {ModuleContext} context @param {Body} b */
+function countAnswer(context, b){
+    count(context, b, Mechanism.RET_TO_CALL);
+    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.blockProfile)
+    {
+        const at = context.layout.regs + CallStack.COUNTED;
+        atState(context, b).loadAt('i32', at);
+        b.if(EMPTY);
+        count(context, b, Mechanism.RET_LEFT, -1n);
+        atState(context, b).i32const(0).storeAt('i32', at);
+        b.end();
+    }
 }
 
 /**
@@ -191,9 +227,7 @@ export function backToCall(context, b, target, depth){
     intoState(context, b).loadAt('i32', layout.regs + CallStack.STACK - 4)
         .localGet(target).op(I32.eq);
     b.if(EMPTY);
-    // Counted as it left its region, not known then for one of these.
-    count(context, b, Mechanism.RET_LEFT, -1n);
-    count(context, b, Mechanism.RET_TO_CALL);
+    countAnswer(context, b);
     answerCall(context, b, depth, ()=>b.localGet(Local.budget));
     b.end();
     b.end();

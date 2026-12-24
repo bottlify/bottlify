@@ -301,20 +301,18 @@ function callAndReturn(e, next, target, mechanism, site = undefined){
     {
         b.i32const(e.region.entry).globalSet(context.check.caller);
     }
+    const sampled = site !== undefined && samples(e);
+    atState(context, b).i32const(next).storeAt('i32', layout.regs + CallStack.NEXT);
+    if (sampled)
+    {
+        atState(context, b).i32const(site | 0).storeAt('i32', layout.regs + CallStack.SITE);
+    }
     b.localGet(Local.eip);
     for (let local = Local.budget; local < STATE_PARAMS; local++)
     {
         b.localGet(local);
     }
-    b.i32const(next);
-    if (site !== undefined && samples(e))
-    {
-        b.i32const(site | 0).call(/** @type {number} */ (context.sampledCall));
-    }
-    else
-    {
-        b.call(/** @type {number} */ (context.guestCall));
-    }
+    b.call(/** @type {number} */ (sampled ? context.sampledCall : context.guestCall));
     b.localTee(Local.t0).i32const(Exit.RETURNED).op(I32.ne);
     e.openGuard('elsewhere');
     e.countMechanism(Mechanism.CALL_ELSEWHERE);
@@ -381,7 +379,6 @@ function returnToCall(e, popped = 0){
     {
         addStack(e, popped);
     }
-    e.countMechanism(Mechanism.RET_LEFT);
     e.returnOut();
     e.close();
     e.close();
@@ -920,7 +917,6 @@ export function emitInstruction(e, instruction, flagsLive){
                 e.jumpTo(at);
                 e.close();
             }
-            e.countMechanism(Mechanism.RET_LEFT);
             e.returnOut();
             e.dead = true;
             return true;
@@ -1857,7 +1853,6 @@ function returnLong(e, instruction){
     e.close();
     addStack(e, popped);
     e.charge();
-    e.countMechanism(Mechanism.RET_LEFT);
     e.returnOut();
     e.dead = true;
 }
