@@ -79,7 +79,7 @@ import { IDENTITY, afterBlock, hasMm, isX87, slotOf, stackUse, stackUseRecord, s
 const F64 = Object.freeze({
     eq: 0x61, ne: 0x62, lt: 0x63, gt: 0x64, le: 0x65, ge: 0x66,
     abs: 0x99, neg: 0x9a, ceil: 0x9b, floor: 0x9c, trunc: 0x9d, nearest: 0x9e, sqrt: 0x9f,
-    add: 0xa0, sub: 0xa1, mul: 0xa2, div: 0xa3, copysign: 0xa6,
+    add: 0xa0, sub: 0xa1, mul: 0xa2, div: 0xa3, max: 0xa5, copysign: 0xa6,
     convertI32S: 0xb7, convertI64S: 0xb9, convertI64U: 0xba, promoteF32: 0xbb,
     reinterpretI64: 0xbf,
 });
@@ -3088,17 +3088,9 @@ function emitForm(cx){
             {
                 writeFloats(cx);
             }
-            if (precise)
-            {
-                // A negative other than -0 is invalid: IE, and the result is a NaN.
-                b.localGet(st(cx, 0)).f64const(0).op(F64.lt);
-                e.openGuard('negative', EMPTY);
-                setStatus(cx, Status.IE);
-                noteMade(cx, st(cx, 0), null);
-                e.close();
-            }
+            // A negative other than -0 is invalid.
             b.localGet(st(cx, 0)).localTee(x.temp).op(F64.sqrt);
-            hostNaN(cx, [x.temp]);
+            hostNaN(cx, [x.temp], true);
             byPrecision(cx);
             orIndefinite(cx);
             b.localSet(st(cx, 0));
@@ -3114,6 +3106,7 @@ function emitForm(cx){
         case 'frndint':
             guard(cx);
             roundLocal(e, st(cx, 0));
+            hostNaN(cx, [st(cx, 0)], true);
             orIndefinite(cx);
             b.localSet(st(cx, 0));
             dirty(cx, 0);
@@ -3124,7 +3117,7 @@ function emitForm(cx){
             // exponent past a double's range still lands where it should.
             guard(cx);
             // The guard's flag is t1: the scratch here is t0 and count.
-            // n = trunc(ST1) clamped to ±2100 (a NaN becomes 0 through the saturation).
+            // n = trunc(ST1) clamped to ±2100.
             b.localGet(st(cx, 1)).op(F64.trunc).f64const(2100).op(0xa4).f64const(-2100).op(0xa5)
                 .op(TRUNC_SAT_I32[0], [TRUNC_SAT_I32[1]]).localSet(Local.count);
             b.localGet(st(cx, 0));
@@ -3139,6 +3132,11 @@ function emitForm(cx){
                     .op(I64.shl).op(F64.reinterpretI64).op(F64.mul);
                 b.localGet(Local.count).localGet(Local.t0).op(I32.sub).localSet(Local.count);
             }
+            // By an infinity or by zero where ST1 is one, as 2 to the power is: 0 and an
+            // infinity the other way are invalid.
+            b.localGet(st(cx, 0)).localGet(st(cx, 1)).f64const(0).op(F64.max).op(F64.mul);
+            b.localGet(st(cx, 1)).op(F64.abs).f64const(Infinity).op(F64.lt).select();
+            ownNaN(cx, st(cx, 0), st(cx, 1));
             orIndefinite(cx);
             b.localSet(st(cx, 0));
             dirty(cx, 0);
@@ -3179,7 +3177,10 @@ function emitForm(cx){
                 .i64const(0x3ff0000000000000n).op(I64.or).op(F64.reinterpretI64).localSet(x.temp);
             e.close();
             b.else();
-            // The exponent: +inf of an infinity, the NaN itself of a NaN.
+            // The exponent: +inf of an infinity, the NaN itself, quieted, of a NaN.
+            b.localGet(x.temp).localGet(x.temp).op(F64.add);
+            hostNaN(cx, [st(cx, 0)], true);
+            b.localSet(x.temp);
             b.localGet(x.temp).f64const(Infinity).localGet(x.temp).localGet(x.temp).op(F64.ne)
                 .select().localSet(x.temp2);
             e.close();
@@ -3227,17 +3228,20 @@ function emitForm(cx){
                 dirty(cx, 0);
             }
             b.else();
-            // A NaN or an empty register: the indefinite in ST0 (and a push of
-            // it); out of range: C2 and nothing else.
-            b.localGet(x.temp).localGet(x.temp).op(F64.ne);
+            // A NaN: itself, quieted, in ST0 (and a push of it); an infinity, which is
+            // invalid, or an empty register: the indefinite so; out of range: C2 and nothing
+            // else.
+            b.localGet(x.temp).op(F64.abs).f64const(Infinity).op(F64.lt).op(I32.eqz);
             pushFault(cx).op(I32.or);
             e.openGuard('invalid', EMPTY);
-            indefinite(cx);
-            b.localSet(st(cx, 0));
+            b.localGet(x.temp).localGet(x.temp).op(F64.sub);
+            hostNaN(cx, [st(cx, 0)], true);
+            orIndefinite(cx);
+            b.localTee(x.temp).localSet(st(cx, 0));
             dirty(cx, 0);
             if (op === 'fsincos' || op === 'fptan')
             {
-                indefinite(cx);
+                b.localGet(x.temp);
                 push(cx);
             }
             b.else();
@@ -3258,6 +3262,7 @@ function emitForm(cx){
             // ST1 = atan2(ST1, ST0), then a pop.
             guard(cx);
             b.localGet(st(cx, 1)).localGet(st(cx, 0)).call(e.context.math.atan2);
+            ownNaN(cx, st(cx, 1), st(cx, 0));
             orIndefinite(cx);
             b.localSet(st(cx, 1));
             dirty(cx, 1);
@@ -3267,6 +3272,7 @@ function emitForm(cx){
         case 'f2xm1':
             guard(cx);
             b.localGet(st(cx, 0)).call(e.context.math.exp2m1);
+            ownNaN(cx, st(cx, 0));
             orIndefinite(cx);
             b.localSet(st(cx, 0));
             dirty(cx, 0);
@@ -3274,61 +3280,35 @@ function emitForm(cx){
         case 'fyl2x': case 'fyl2xp1':
         {
             // ST1 = ST1 * log2(ST0) (or of ST0 + 1), then a pop: a zero
-            // argument is a zero-divide, a negative one invalid.
+            // argument is a zero-divide, one below the domain invalid.
             const math = e.context.math;
-            // A NaN's logarithm is the NaN itself: the host's keeps no NaN's bits.
-            const logOfNaN = ()=>{
-                b.localGet(x.temp).localGet(x.temp2).localGet(x.temp).localGet(x.temp).op(F64.ne)
-                    .select().localSet(x.temp2);
-            };
             guard(cx);
             b.localGet(st(cx, 0)).localSet(x.temp);
+            if (op === 'fyl2x' && precise)
+            {
+                b.localGet(x.temp).f64const(0).op(F64.eq);
+                b.localGet(st(cx, 1)).op(F64.abs).f64const(Infinity).op(F64.lt).op(I32.and);
+                b.localGet(st(cx, 1)).f64const(0).op(F64.ne).op(I32.and);
+                pushFault(cx).op(I32.eqz).op(I32.and);
+                e.openIf('zero', EMPTY);
+                setStatus(cx, Status.ZE);
+                e.close();
+            }
+            b.localGet(x.temp);
             if (op === 'fyl2x')
             {
-                if (precise)
-                {
-                    b.localGet(x.temp).f64const(0).op(F64.eq);
-                    b.localGet(st(cx, 1)).op(F64.abs).f64const(Infinity).op(F64.lt).op(I32.and);
-                    b.localGet(st(cx, 1)).f64const(0).op(F64.ne).op(I32.and);
-                    pushFault(cx).op(I32.eqz).op(I32.and);
-                    e.openIf('zero', EMPTY);
-                    setStatus(cx, Status.ZE);
-                    e.close();
-                    b.localGet(x.temp).f64const(0).op(F64.lt);
-                    e.openGuard('negative', EMPTY);
-                    setStatus(cx, Status.IE);
-                    e.close();
-                }
-                // A negative argument's logarithm is the invalid operation's
-                // indefinite, not the host's NaN.
-                b.localGet(x.temp).call(math.log2).localSet(x.temp2);
-                indefinite(cx);
-                b.localGet(x.temp2).localGet(x.temp).f64const(0).op(F64.lt).select()
-                    .localSet(x.temp2);
-                logOfNaN();
-                b.localGet(st(cx, 1)).localGet(x.temp2).op(F64.mul);
-                noteIfMade(cx, st(cx, 1), x.temp);
-                hostNaN(cx, [st(cx, 1), x.temp2]);
+                b.call(math.log2);
             }
             else
             {
-                if (precise)
-                {
-                    b.localGet(x.temp).f64const(-1).op(F64.lt);
-                    e.openGuard('negative', EMPTY);
-                    setStatus(cx, Status.IE);
-                    e.close();
-                }
-                b.localGet(x.temp).call(math.log1p).f64const(Math.LN2).op(F64.div)
-                    .localSet(x.temp2);
-                indefinite(cx);
-                b.localGet(x.temp2).localGet(x.temp).f64const(-1).op(F64.lt).select()
-                    .localSet(x.temp2);
-                logOfNaN();
-                b.localGet(st(cx, 1)).localGet(x.temp2).op(F64.mul);
-                noteIfMade(cx, st(cx, 1), x.temp);
-                hostNaN(cx, [st(cx, 1), x.temp2]);
+                b.call(math.log1p).f64const(Math.LN2).op(F64.div);
             }
+            b.localSet(x.temp2);
+            // Below the domain the indefinite, not the host's NaN, whose sign is its own.
+            indefinite(cx);
+            b.localGet(st(cx, 1)).localGet(x.temp2).op(F64.mul);
+            b.localGet(x.temp).f64const(op === 'fyl2x' ? 0 : -1).op(F64.lt).select();
+            ownNaN(cx, st(cx, 1), x.temp);
             orIndefinite(cx);
             b.localSet(st(cx, 1));
             dirty(cx, 1);
@@ -4223,27 +4203,6 @@ function noteMade(cx, a, c){
 }
 
 /**
- * The result on the stack noted when it is a NaN made from numbers: for
- * what the host's `Math` computes, which hands its NaN out positive.
- *
- * @param {X87Context} cx
- * @param {number} a
- * @param {number | null} c
- */
-function noteIfMade(cx, a, c){
-    const { x, b, nanAt } = cx;
-    if (nanAt < 0)
-    {
-        return;
-    }
-    b.localTee(x.temp3).localGet(x.temp3).op(F64.ne);
-    b.if(EMPTY);
-    noteMade(cx, a, c);
-    b.end();
-    b.localGet(x.temp3);
-}
-
-/**
  * Pushes the QNaN indefinite.
  *
  * @param {X87Context} cx
@@ -4454,6 +4413,25 @@ function orIndefinite(cx){
     indefinite(cx);
     b.localGet(Local.t1).op(I32.eqz);
     b.select();
+}
+
+/**
+ * The result on the stack of what no operation of wasm's own made of its operands, answered as
+ * one is: where an operand is a NaN, what wasm's sum makes of them, as JavaScript does not
+ * carry a NaN's bits (`nan-bits.js`); any other NaN is the invalid operation's.
+ *
+ * @param {X87Context} cx @param {number} a @param {number} [c]  the locals of its operands
+ */
+function ownNaN(cx, a, c = a){
+    const { b } = cx;
+    b.localGet(a).localGet(c).op(F64.add);
+    b.localGet(a).localGet(a).op(F64.eq);
+    if (c !== a)
+    {
+        b.localGet(c).localGet(c).op(F64.eq).op(I32.and);
+    }
+    b.select();
+    hostNaN(cx, c === a ? [a] : [a, c], true);
 }
 
 /**

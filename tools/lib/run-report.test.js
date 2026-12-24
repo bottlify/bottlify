@@ -12,7 +12,7 @@ import {
     describeShare, describeTaken, describeCauses,
     describeLinks,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
-    describeMappings, describeMemoryRoad,
+    describeMappings, describeMemoryRoad, describeHotFolds,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces,
     describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
@@ -511,4 +511,13 @@ test('a run on the slow road to its memory is said loudly, and one that does not
     assert.match(slow, /under 640 MB/);
     assert.equal(describeMemoryRoad({}), 'memory: oneRun not measured');
     assert.equal(describeMemoryRoad(null), 'memory: oneRun not measured');
+});
+
+test('the hot counts are told by how full they are and what fewer would fold', ()=>{
+    assert.deepEqual(describeHotFolds({ frames: 64, framesUsed: 20, folds: [
+        { slots: 1 << 22, used: 41943, shared: 0, early: 0 },
+        { slots: 1 << 20, used: 40000, shared: 3000, early: 7 }] }),
+    ['20 of 64 frames of 64 KiB written',
+        '4096 Ki slots: 41943 used (1.0 %), 0 starts share one, 0 hot only together',
+        '1024 Ki slots: 40000 used (3.8 %), 3000 starts share one, 7 hot only together']);
 });

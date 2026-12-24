@@ -5320,13 +5320,13 @@ test('under precise the first x87 NaN made from numbers, NaN result, stack fault
     await runToHalt(loaded);
     assert.deepEqual(loaded.runtime.diagnostics().nanLoadFirst,
         { eip: `0x${CODE.toString(16)}`, count: 1, order: 1, from: '0x2000' });
-    // fld1; fld1; fchs; fyl2x (1 * log2 -1, the host's Math); fstp st0; hlt
+    // fld1; fld1; fchs; fyl2x (1 * log2 -1, the host's Math); fstp st0; hlt: noted as the 0/0.
     const log = machine({ precise: true });
     log.write(CODE, [0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe0, 0xd9, 0xf1, 0xdd, 0xd8, 0xf4]);
     new DataView(log.memory.buffer).setUint32(log.layout.eip, CODE, true);
     await runToHalt(log);
     assert.deepEqual(log.runtime.diagnostics().nanFirst,
-        { eip: `0x${(CODE + 6).toString(16)}`, count: 1, order: 1, a: 1, c: -1 });
+        { eip: `0x${(CODE + 6).toString(16)}`, count: 1, order: 2, a: 1, c: -1 });
     // fld dword [0x2000]; fstp qword [0x2010]; hlt: the store and where it went.
     const stored = machine({ precise: true });
     stored.write(CODE, [0xd9, 0x05, 0x00, 0x20, 0, 0, 0xdd, 0x1d, 0x10, 0x20, 0, 0, 0xf4]);

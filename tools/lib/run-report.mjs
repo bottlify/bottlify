@@ -318,6 +318,20 @@ export function describeCauses({ byCause }){
 }
 
 /**
+ * How full the interpreters' hot counts are and what fewer slots would fold together (`madeLog`).
+ *
+ * @param {ReturnType<typeof
+ *     import('../../modules/core/src/layers/cpu/internal/hot-folds.js').hotFolds>} seen
+ * @returns {string[]}
+ */
+export function describeHotFolds({ frames, framesUsed, folds }){
+    return [`${framesUsed} of ${frames} frames of 64 KiB written`,
+        ...folds.map(({ slots, used, shared, early })=>`${slots / 1024} Ki slots: ${used} used (${
+            (used * 100 / slots).toFixed(1)} %), ${shared} starts share one, ${
+            early} hot only together`)];
+}
+
+/**
  * The regions let go and asked for again (cork's `returns`): how many, after how long, and
  * how many of them had been let go before.
  *

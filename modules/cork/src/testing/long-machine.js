@@ -12,8 +12,7 @@
  * `emit/width64.itest.js` share it.
  */
 
-import { readFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
+import { CORPUS } from './x64-corpus.js';
 import { markFrameClosed, markSeams } from '@bottlify/cellar';
 import {
     PAGE, Tables, frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, tablesSize,
@@ -51,8 +50,7 @@ function wideMemory(bytes){
     return lastWide;
 }
 
-export const CORPUS = JSON.parse(gunzipSync(readFileSync(new URL('../x64-corpus.json.gz',
-    import.meta.url))).toString('utf8'));
+export { CORPUS };
 /** CF, PF, AF, ZF, SF and OF. */
 export const STATUS = 0x8d5;
 /** The flags a case is compared on: the status flags and DF. */

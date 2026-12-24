@@ -82,6 +82,7 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
     describePageFile, describeProcesses, describeRelinkAlive, describeRelinkTook,
     describeRelinkWave, describeRelinked, describeReturns, describeRunCache, describeShare,
     describeStoreModules, describeTaken, describeCauses, describeMade, describeRunPlaces,
+    describeHotFolds,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
     describeMemoryRoad,
@@ -1067,6 +1068,8 @@ function describeCork(cork, say){
     {
         describeMade(cork.madeLog).forEach(line=>say(`    made, ${line}`));
         describeCauses(cork.entered ?? {}).forEach(line=>say(`    why held, ${line}`));
+        (cork.hotFolds ? describeHotFolds(cork.hotFolds) : ['not measured'])
+            .forEach(line=>say(`    hot counts, ${line}`));
     }
     if (cork.entered)
     {

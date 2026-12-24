@@ -42,6 +42,7 @@ import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
 import { openTsc } from './tsc.js';
+import { hotFolds } from './hot-folds.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
 import { bodiesFile, bodiesOf, laidSource, readMapped, writeMapped } from '../../../system/laid-image.js';
@@ -3683,8 +3684,8 @@ export function createCorkHost(config){
         asked: false,
         /** @type {boolean | undefined} set by the interpreter on return */
         jumped: false,
-        // One run and no more: an instruction the wasm tier left, and the rest
-        // of its run, before the wasm tier goes on.
+        // One run and no more: an instruction the wasm tier left, and at 32 bits, whose runs
+        // are kept compiled, the rest of its run, before the wasm tier goes on.
         once: false,
     };
     /**
@@ -3904,6 +3905,18 @@ export function createCorkHost(config){
         {
             state.frameAway = (/** @type {number} */ frame)=>faultIn(frame, true);
         }
+        if (!long)
+        {
+            state.pageHeld = (/** @type {number} */ address)=>{
+                const page = pageOf(address);
+                if (address >= spaceTop || !isHeld(runtime.pages.get(page), page))
+                {
+                    return false;
+                }
+                runtime.closedReached?.();
+                return reopened(address);
+            };
+        }
         return state;
     };
     /** @param {number} address */
@@ -3947,7 +3960,9 @@ export function createCorkHost(config){
             hooks.asked = once || state.trapped.length === 0;
             if (long)
             {
-                engine.interpret64(state, budget, hooks);
+                // One, and the tier has the rest: nothing of long mode's is kept from a run to
+                // the next here, and each instruction makes garbage.
+                engine.interpret64(state, once ? 1 : budget, hooks);
             }
             else
             {
@@ -4676,6 +4691,8 @@ export function createCorkHost(config){
                 // How its frames lie to their homes there, and when and why its code left it.
                 ...spaceRun === null ? {} : { runHomes: homesNow(), runLeft },
                 translationMemory: translationMemory(),
+                ...import.meta.BOTTLIFY_DIAGNOSTICS !== false && corkConfig?.madeLog
+                    ? { hotFolds: hotFolds(hotCounts, hotThreshold) } : {},
             };
         },
 
