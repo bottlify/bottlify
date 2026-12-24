@@ -57,6 +57,14 @@ const WRITE_LEAD_MS = 30;
 const DEVICE_BURST_MS = 40;
 
 /**
+ * A device cursor's own: the clock at its last report and at the last look, and the cursor as
+ * last answered, which never goes back.
+ */
+const REPORTED_AT = 0;
+const LOOKED_AT = 1;
+const SHOWN = 2;
+
+/**
  * How far behind the play cursor the write cursor sits when stopped.
  *
  * A stopped buffer is entirely writable, and a program that locks from the
@@ -251,11 +259,10 @@ export function createSoundBuffer({
     let effected = 0;
     /** The device's lap count as last seen. */
     let seenLaps = 0;
-    /** The device's position as it last reported it, and the clock then (`devicePosition`). */
+    /** The device's position as it last reported it (`devicePosition`). */
     let lastReported = -1;
-    let reportedAt = 0;
-    /** The device cursor as last answered, which never goes back. */
-    let shownDevice = 0;
+    /** `REPORTED_AT`, `LOOKED_AT`, `SHOWN`: in a variable each would be an object at every look. */
+    const cursor = new Float64Array(3);
     /**
      * Which bytes the program has written since they were last handed over.
      *
@@ -433,9 +440,9 @@ export function createSoundBuffer({
         }
     };
 
-    /** How far the clock carries the cursor past the device's last report. @param {number} at */
-    const carriedNow = at=>Math.min(Math.max(0, Math.floor((at - reportedAt) * byteRate() / 1000)),
-        Math.floor(byteRate() * DEVICE_BURST_MS / 1000));
+    /** How far the clock carries the cursor past the device's last report, at `LOOKED_AT`. */
+    const carriedNow = ()=>Math.min(Math.max(0, (cursor[LOOKED_AT] - cursor[REPORTED_AT])
+        * byteRate() / 1000), byteRate() * DEVICE_BURST_MS / 1000) | 0;
     /** Whether the cursor is read by a line of it too (`cursorLine`), between two looks here. */
     let shownElsewhere = false;
 
@@ -459,16 +466,17 @@ export function createSoundBuffer({
         // is ahead however much of a short buffer it covers: read round the
         // circle, a jump past half of one looked like a step back.
         const reported = deviceBytes();
-        const at = now();
+        cursor[LOOKED_AT] = now();
         if (reported !== lastReported)
         {
             // Read elsewhere meanwhile, the cursor was shown as far as the clock took it.
-            shownDevice = Math.max(shownDevice, shownElsewhere ? lastReported + carriedNow(at) : 0);
+            cursor[SHOWN] = Math.max(cursor[SHOWN],
+                shownElsewhere ? lastReported + carriedNow() : 0);
             lastReported = reported;
-            reportedAt = at;
+            cursor[REPORTED_AT] = cursor[LOOKED_AT];
         }
-        shownDevice = Math.max(shownDevice, reported + carriedNow(at));
-        return shownDevice % bytes;
+        cursor[SHOWN] = Math.max(cursor[SHOWN], reported + carriedNow());
+        return cursor[SHOWN] % bytes | 0;
     };
 
     /** The device's cursor in bytes from the start: its laps and its position read as one. */
@@ -493,8 +501,8 @@ export function createSoundBuffer({
     const placeDevice = position=>{
         /** @type {NonNullable<typeof device>} */ (device).voice.position = position;
         lastReported = deviceBytes();
-        reportedAt = now();
-        shownDevice = lastReported;
+        cursor[REPORTED_AT] = now();
+        cursor[SHOWN] = lastReported;
     };
 
     /** The play cursor as a program sees it. */
@@ -805,8 +813,9 @@ export function createSoundBuffer({
             {
                 const reported = lastReported - lastReported % frame;
                 into[1] = (reported + span(WRITE_LEAD_MS)) % bytes;
-                into[2] = Math.floor((shownDevice - reported) / frame);
-                into[3] = Math.floor(carriedNow(now()) / frame);
+                into[2] = Math.floor((cursor[SHOWN] - reported) / frame);
+                cursor[LOOKED_AT] = now();
+                into[3] = Math.floor(carriedNow() / frame);
                 into[4] = Math.floor(byteRate() * DEVICE_BURST_MS / 1000 / frame);
                 into[5] = Math.max(1, frequency);
                 shownElsewhere = true;
