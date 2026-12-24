@@ -640,6 +640,8 @@ export async function layerConfig(deps){
                 const bundle = blocks();
                 return bundle?.refusal?.(space, name) ?? bundle?.bring?.(space, name) ?? null;
             },
+            need: (/** @type {string} */ space, /** @type {string[]} */ names)=>
+                blocks()?.need?.(space, names) ?? null,
             bringNow: (/** @type {string} */ space, /** @type {string} */ name)=>{
                 const bundle = blocks();
                 if (typeof bundle?.bringNow !== 'function')

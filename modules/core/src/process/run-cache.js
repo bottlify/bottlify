@@ -742,6 +742,10 @@ export async function openRunCache(opened = {}){
          */
         under: (/** @type {string} */ prefix)=>keeper.under(prefix),
 
+        /** A body that must not leave for nowhere until it is needed no more, by its name. */
+        need: (/** @type {string} */ name)=>keeper.need(name),
+        needNoMore: (/** @type {string} */ name)=>keeper.needNoMore(name),
+
         /**
          * What the memory of each space's bodies is held for (Cellar's `inMemoryFor`): kept by
          * a reader, or last read within 10, 30, 60 s and longer. A walk of every body.
