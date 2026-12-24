@@ -156,6 +156,22 @@ const CASES = [
                     { note: 'size' }]),
             section('s', 'f'), map('v', 's'), peek('v', 0xffc), peek('v', 0x23400)],
         sees: [8, 0x1000, 0, 0x23456, 0, 0x23456, wordAt(0xffc), 0] },
+    // The part added is zeros though what lay there before, another file's, was not.
+    { name: 'a file grown by a section is as large to every handle, zeros where a deleted file was',
+        size: 0x1000, steps: [
+            { call: 'CreateFileA', into: 'old',
+                with: [{ text: 'C:\\old.bin' }, (READ | WRITE) | 0, 7, 0, 2, 0, 0] },
+            { call: 'CreateFileMappingA', with: [{ of: 'old' }, 0, PAGE_READWRITE, 0, 0x40000, 0],
+                into: 'o' }, map('w', 'o', MAP_WRITE),
+            ...[0, 0x1000, 0x10000, 0x23400, 0x3fffc].map(at=>poke('w', at)), unmap('w'),
+            close('o'), close('old'),
+            { call: 'DeleteFileA', with: [{ text: 'C:\\old.bin' }], into: 'ok' }, { note: 'ok' },
+            open('g', 'data.bin'), open('f', 'data.bin', READ | WRITE),
+            { call: 'CreateFileMappingA', with: [{ of: 'f' }, 0, PAGE_READWRITE, 0, 0x40000, 0],
+                into: 's' },
+            { call: 'GetFileSize', with: [{ of: 'g' }, 0], into: 'size' }, { note: 'size' },
+            ...[0xffc, 0x1000, 0x10000, 0x23400, 0x3fffc].flatMap(at=>readWord('g', at))],
+        sees: [1, 0x40000, wordAt(0xffc), 0, 0, 0, 0] },
     // Everything the file allows: a read-only one is opened, for all but its data's writing.
     ...[0x80, 1].map((attributes, i)=>({
         name: 'a file opened with MAXIMUM_ALLOWED is '

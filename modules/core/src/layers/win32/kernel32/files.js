@@ -28,7 +28,7 @@
  * no way to notice.
  */
 
-import { ERROR_DISK_FULL, diskFull, guestPut } from './vfs.js';
+import { ERROR_DISK_FULL, ERROR_IO_DEVICE, diskFull, guestPut, lengthSet } from './vfs.js';
 import { guestFields } from '../../../system/port.js';
 import { HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR } from './console.js';
 import { FILE_OBJECT_KINDS } from './handle-tags.js';
@@ -122,7 +122,6 @@ const ERROR_NOT_LOCKED = 158;
 const ERROR_INVALID_NAME = 123;
 const ERROR_REQUEST_ABORTED = 1235;
 const ERROR_DIRECTORY = 267;
-const ERROR_IO_DEVICE = 1117;
 const ERROR_HANDLE_EOF = 38;
 const ERROR_FILENAME_EXCED_RANGE = 206;
 
@@ -2343,33 +2342,9 @@ export function createFileFunctions(host){
         {
             return ERROR_USER_MAPPED_FILE;
         }
-        let done;
-        try
-        {
-            done = (files.truncateOrFetch ?? files.truncate).call(files, file.node, at);
-        }
-        catch (e){
-            if (diskFull(e))
-            {
-                return ERROR_DISK_FULL;
-            }
-            throw e;
-        }
-        if (typeof (/** @type {any} */ (done))?.then !== 'function')
-        {
-            return 0;
-        }
-        // Parked on the blocks a copy up needs, as a write is: a fetch that
-        // fails is a loss, said, and the device's error.
-        return /** @type {Promise<void>} */ (done).then(()=>0, (/** @type {any} */ e)=>{
-            if (diskFull(e))
-            {
-                return ERROR_DISK_FULL;
-            }
-            host.divergence?.('SetEndOfFile', `${file.path} not ended at ${at}: ${e?.message ?? e}`,
-                'loss');
-            return ERROR_IO_DEVICE;
-        });
+        return lengthSet(()=>(files.truncateOrFetch ?? files.truncate).call(files, file.node, at),
+            why=>host.divergence?.('SetEndOfFile', `${file.path} not ended at ${at}: ${why}`,
+                'loss'));
     };
 
     /**
