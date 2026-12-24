@@ -366,6 +366,8 @@ export function createRunQueue(hadOf){
         /** @param {any} thread */
         isReady: thread=>thread.place !== null && thread.place.takes
             && thread.place.state === ThreadState.READY,
+        /** Suspended, or held in a host call. @param {any} thread */
+        isAway: thread=>thread.place !== null && (thread.place.held || thread.place.suspended),
         /** Ready or running, and not leaving with the slice it is in. @param {any} thread */
         takesPart: thread=>thread.place !== null && thread.place.takes,
         /** The priority it runs at. @param {any} thread */

@@ -135,8 +135,8 @@ export function runProgram(schedule, draw, { executors, ends, timed, turns = 400
         ...executors > 1 && { executors: ()=>remotes, executorBell: ()=>bell,
             onExecutor: (/** @type {number} */ index, /** @type {() => void} */ run)=>run() } };
     const sched = schedule({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
-        starvation: 40, wall: ()=>wall, now: ()=>wall, readyChanged(){},
-        ...timed && { turnMs: 0.25, quantumMs: 3, leadMs: 5, boostMs: 20 },
+        starvation: 12, wall: ()=>wall, now: ()=>wall, readyChanged(){},
+        ...timed && { turnMs: 0.25, quantumMs: 3, leadMs: 5, boostMs: 4 },
         skipTo: (/** @type {number} */ deadline)=>{
             const skipped = Math.max(0, deadline - wall);
             wall += skipped;
