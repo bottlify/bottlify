@@ -122,24 +122,10 @@ export const WSAPROTOCOL_INFO = Object.freeze({
     iProtocol: 92,
 });
 
-/**
- * WSAOVERLAPPED: the status and the byte count the system keeps in the first
- * two words, and the event it signals at completion.
- */
-export const WSAOVERLAPPED = Object.freeze({ Internal: 0, InternalHigh: 4, hEvent: 16 });
-
-/** ADDRINFOA on 32-bit Windows, eight words; a node's address follows it here. */
-export const ADDRINFO = Object.freeze({
-    ai_flags: 0,
-    ai_family: 4,
-    ai_socktype: 8,
-    ai_protocol: 12,
-    ai_addrlen: 16,
-    ai_canonname: 20,
-    ai_addr: 24,
-    ai_next: 28,
-    SIZE: 32,
-});
+/** ADDRINFOA; a node's address follows it here. */
+export const ADDRINFO = struct([['ai_flags', 'i32'], ['ai_family', 'i32'], ['ai_socktype', 'i32'],
+    ['ai_protocol', 'i32'], ['ai_addrlen', 'ptr'], ['ai_canonname', 'ptr'], ['ai_addr', 'ptr'],
+    ['ai_next', 'ptr']]);
 
 /** getaddrinfo's flags, as Windows XP takes them. */
 export const AI_PASSIVE = 0x1;

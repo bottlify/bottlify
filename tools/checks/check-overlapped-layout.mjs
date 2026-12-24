@@ -24,7 +24,8 @@ import { fileURLToPath } from 'node:url';
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const SRC = process.argv[2] ? resolve(process.argv[2]) : join(ROOT, 'modules', 'core', 'src');
 const OWNER = join('layers', 'win32', 'common', 'overlapped.js');
-const DEFINED = /^\s*const OVERLAPPED_[A-Z_]+\s*=/m;
+/** An offset of its own by name, or a table of them: `WSAOVERLAPPED = { ..., hEvent: 16 }`. */
+const DEFINED = /^\s*const OVERLAPPED_[A-Z_]+\s*=|\bhEvent:\s*(?:0x)?\d/m;
 
 /** @param {string} directory @returns {string[]} */
 const sources = directory=>readdirSync(directory).flatMap(name=>{

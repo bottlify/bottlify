@@ -1050,6 +1050,10 @@ const INFO = 0x30300;
 const TEXT = 0x30400;
 const TEXT2 = 0x30480;
 
+/** ADDRINFOA's fields after its four ints, a node's address after it, as ws2tcpip.h has them. */
+const ADDRINFO_AT = { 4: { addrlen: 16, canonname: 20, addr: 24, next: 28, SIZE: 32 },
+    8: { addrlen: 16, canonname: 24, addr: 32, next: 40, SIZE: 48 } };
+
 /** @param {ReturnType<typeof fixture>} fx @param {number} hEvent */
 function overlapped(fx, hEvent = EVENT){
     fx.bytes.fill(0xcc, OVERLAPPED, OVERLAPPED + 20);
@@ -1464,6 +1468,127 @@ test('getaddrinfo answers a list of ADDRINFOA in guest memory, and freeaddrinfo 
         fx.call('freeaddrinfo', [0x1234]);
         assert.deepEqual(freed, [node], 'a node it did not make, or made and took back, is left');
     });
+
+for (const pointerSize of /** @type {const} */ ([4, 8]))
+{
+    test(`getaddrinfo's list is ADDRINFOA as a ${pointerSize * 8}-bit program has it`, async()=>{
+        const base = pointerSize === 8 ? 2 ** 32 + 0x100000 : 0;
+        const fx = fixture({ pointerSize, at: base });
+        fx.registry.resolve = ()=>Promise.resolve([0x0a000001, 0x0a000002]);
+        const { guest } = fx.host;
+        /** @type {number[]} */
+        const freed = [];
+        /** @type {any} */ (fx.host.heap).free = (/** @type {number} */ address)=>
+            freed.push(address);
+        const at = ADDRINFO_AT[pointerSize];
+        guest.writeAnsi(base + TEXT, 'two.example');
+        guest.writeAnsi(base + TEXT2, '2222');
+        guest.fill(base + HINTS, 0, at.SIZE);
+        guest.set32(base + HINTS, 2);
+        guest.set32(base + HINTS + 8, SOCK_STREAM);
+        assert.equal(await fx.call('getaddrinfo', [base + TEXT, base + TEXT2, base + HINTS,
+            base + RESULT]), 0);
+        const first = guest.ptr(base + RESULT);
+        const second = guest.ptr(first + at.next);
+        assert.deepEqual([first, second].map(node=>[guest.i32(node + 4), guest.i32(node + 8),
+            guest.ptr(node + at.addrlen), guest.u16(guest.ptr(node + at.addr)),
+            guest.u32(guest.ptr(node + at.addr) + 4)]),
+        [[AF_INET, SOCK_STREAM, SOCKADDR_IN_SIZE, AF_INET, 0x0100000a],
+            [AF_INET, SOCK_STREAM, SOCKADDR_IN_SIZE, AF_INET, 0x0200000a]]);
+        assert.equal(guest.cstr(guest.ptr(first + at.canonname), 32), 'two.example');
+        assert.equal(guest.ptr(second + at.next), 0);
+        fx.call('freeaddrinfo', [first]);
+        assert.deepEqual(freed, [first, second], 'the whole chain is freed');
+        // Any member of a hint after its four is to be zero, each at its own place.
+        for (const field of /** @type {const} */ (['addrlen', 'canonname', 'addr', 'next']))
+        {
+            guest.setPtr(base + HINTS + at[field], 1);
+            assert.equal(await fx.call('getaddrinfo', [base + TEXT, 0, base + HINTS,
+                base + RESULT]), WSANO_RECOVERY, field);
+            guest.setPtr(base + HINTS + at[field], 0);
+        }
+    });
+
+    test(`an overlapped operation completes in a ${pointerSize * 8}-bit WSAOVERLAPPED`, async()=>{
+        const base = pointerSize === 8 ? 2 ** 32 + 0x100000 : 0;
+        /** @type {number[][]} */
+        const packets = [];
+        const fx = fixture({ pointerSize, at: base,
+            completed: (/** @type {number[]} */ ...packet)=>packets.push(packet) });
+        const { guest } = fx.host;
+        const { client, accepted } = connected(fx, base);
+        const [ov, high, event] = [base + OVERLAPPED, pointerSize, 2 * pointerSize + 8];
+        const buffer = (/** @type {number} */ length)=>{
+            guest.set32(base + WSABUF, length);
+            guest.setPtr(base + WSABUF + pointerSize, base + BUFFER);
+        };
+        const start = (/** @type {number} */ hEvent)=>{
+            guest.fill(ov, 0xcc, 40);
+            guest.setPtr(ov + event, hEvent);
+        };
+        buffer(16);
+        start(EVENT);
+        assert.equal(fx.call('WSARecv', [accepted, base + WSABUF, 1, 0, base + OUT2, ov, 0]),
+            SOCKET_ERROR);
+        assert.equal(fx.call('WSAGetLastError'), WSA_IO_PENDING);
+        assert.deepEqual([guest.ptr(ov), guest.ptr(ov + high)], [STATUS_PENDING, 0]);
+        guest.writeAnsi(base + BUFFER, 'hello');
+        buffer(5);
+        assert.equal(fx.call('WSASend', [client, base + WSABUF, 1, base + OUT, 0, 0, 0]), 0);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.deepEqual([guest.ptr(ov), guest.ptr(ov + high)], [0, 5]);
+        assert.deepEqual(fx.signalled, [EVENT], 'the event at its own place');
+        assert.equal(packets.length, 1);
+        assert.equal(fx.call('WSAGetOverlappedResult', [accepted, ov, base + OUT, 0, 0]), 1);
+        assert.equal(guest.u32(base + OUT), 5);
+        start(EVENT | 1);
+        assert.equal(fx.call('WSASend', [client, base + WSABUF, 1, base + OUT, 0, ov, 0]), 0);
+        assert.deepEqual(fx.signalled, [EVENT, EVENT]);
+        assert.equal(packets.length, 1, 'the low bit of hEvent: no packet');
+    });
+
+    test(`a datagram's address and overlapped block, ${pointerSize * 8} bits`, ()=>{
+        const base = pointerSize === 8 ? 2 ** 32 + 0x100000 : 0;
+        const fx = fixture({ pointerSize, at: base });
+        const { guest } = fx.host;
+        const [ov, high] = [base + OVERLAPPED, pointerSize];
+        const socket = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+        writeSockaddr(guest, base + NAME, { host: 0x7f000001, port: PORT });
+        assert.equal(fx.call('bind', [socket, base + NAME, SOCKADDR_IN_SIZE]), 0);
+        guest.writeAnsi(base + BUFFER, 'hello');
+        guest.set32(base + WSABUF, 5);
+        guest.setPtr(base + WSABUF + pointerSize, base + BUFFER);
+        guest.fill(ov, 0, 40);
+        assert.equal(fx.call('WSASendTo', [socket, base + WSABUF, 1, base + OUT, 0, base + NAME,
+            SOCKADDR_IN_SIZE, ov, 0]), 0);
+        assert.deepEqual([guest.ptr(ov), guest.ptr(ov + high)], [0, 5]);
+        guest.fill(ov, 0, 40);
+        guest.set32(base + OUT2, 0);
+        guest.set32(base + TIMEVAL, SOCKADDR_IN_SIZE);
+        assert.equal(fx.call('WSARecvFrom', [socket, base + WSABUF, 1, base + OUT, base + OUT2,
+            base + NAME2, base + TIMEVAL, ov, 0]), 0);
+        assert.deepEqual([guest.ptr(ov), guest.ptr(ov + high)], [0, 5]);
+        assert.equal(guest.u16(base + NAME2), AF_INET, 'who sent it');
+
+        // WSAMSG: name, namelen, lpBuffers, dwBufferCount, each at the width's place.
+        const message = base + INFO;
+        guest.setPtr(message, base + NAME);
+        guest.set32(message + pointerSize, SOCKADDR_IN_SIZE);
+        guest.setPtr(message + 2 * pointerSize, base + WSABUF);
+        guest.set32(message + 3 * pointerSize, 1);
+        guest.fill(ov, 0xcc, 40);
+        assert.equal(fx.call('WSASendMsg', [socket, message, 0, base + OUT, ov, 0]), 0);
+        assert.deepEqual([guest.ptr(ov), guest.ptr(ov + high)], [0, 5]);
+
+        // SOCKET_ADDRESS_LIST: a count, then a pointer and its length.
+        const list = base + BUFFER;
+        assert.equal(fx.call('WSAIoctl', [socket, 0x48000016, 0, 0, list, 64, base + OUT, 0, 0]),
+            0);
+        const address = guest.ptr(list + pointerSize);
+        assert.deepEqual([guest.u32(list), address - list, guest.i32(list + 2 * pointerSize),
+            guest.u16(address)], [1, 3 * pointerSize, SOCKADDR_IN_SIZE, AF_INET]);
+    });
+}
 
 test('getaddrinfo with no node is the loopback, or any address with AI_PASSIVE', ()=>{
     const fx = fixture();
