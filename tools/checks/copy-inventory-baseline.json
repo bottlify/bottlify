@@ -298,7 +298,7 @@
    "block into block (.set)": 1
   },
   "src/layers/graphics/gdi/screen.js": {
-   "block into block (.set)": 2
+   "block into block (.set)": 1
   },
   "src/layers/graphics/gdi/surface.js": {
    "block into block (.set)": 1
@@ -1017,7 +1017,8 @@
    "block into block (.set)": 1,
    "guest -> host (readMemory)": 1,
    "guest -> host, string": 1,
-   "guest read use": 2,
+   "guest -> unverified destination": 1,
+   "guest read use": 1,
    "host -> guest (writeMemory)": 6
   },
   "src/layers/win32/gdi32/emf.js": {

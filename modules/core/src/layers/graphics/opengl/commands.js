@@ -626,11 +626,10 @@ export const RING_HANDED = 2;
 
 /**
  * The words of the shortest record whose indices are kept and named by address: of bytes, so
- * lists of 16-bit indices reach it at twice the count that 32-bit ones do. A list goes
- * with its record already, and a shorter one costs the worker less to take from there than it
- * costs the engine to look for it, watch its pages and cut the run around it: some 2.5 us a
- * draw at 100 and 300 indices. At 1500 the two threads come out even; at 4000 the worker took
- * twice as long to take each list as to bind the one it keeps.
+ * lists of 16-bit indices reach it at twice the count that 32-bit ones do. A shorter list goes
+ * with its record already, and to look for it, watch its pages and cut the run around it costs
+ * the engine's thread more than the bytes do: Doom 3's play is 4 to 6 % faster without
+ * (roadmap/trade-offs.md). A list of 16 KB is dearer for the worker to take than to bind.
  */
 const KEPT_RECORD_WORDS = 512;
 
