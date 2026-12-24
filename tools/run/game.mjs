@@ -76,6 +76,7 @@ import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces,
+    describeWatchedLeft,
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
@@ -1565,6 +1566,7 @@ function describe(result, context, calls, symbols){
     }
     say(`  ${describeRunCache(result.runCache)}`);
     say(`  ${describeRunPlaces(result.runPlaces)}`);
+    result.watchedLeft && say(`  ${describeWatchedLeft(result.watchedLeft)}`);
     say(`  ${describeStoreModules(result.storeModules)}`);
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
         : 'not measured'}`);

@@ -12,7 +12,7 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces,
-    describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
+    describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeTabMemory,
     describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
@@ -408,4 +408,10 @@ test('what the run\'s memory holds beside the cache, in how many places, the lon
         { bytes: 20 * MIB, touched: 4 * MIB }, { bytes: 65536, touched: 65536 }] }),
     'placed in the run\'s memory: 30.0 MB, 5.0 MB of it touched, in 2666 places of whole pages;'
         + ' the longest 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
+});
+
+test('a watch of memory given back says what it looked at, and that it did not', ()=>{
+    assert.equal(describeWatchedLeft({ rooms: { given: 9, looked: 40, found: 0 }, pages: null }),
+        'memory given back: 9 rooms of the cache given back, 40 looks, 0 written after;'
+            + ' pages NOT WATCHED');
 });
