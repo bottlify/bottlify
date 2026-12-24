@@ -1437,7 +1437,7 @@ export function createKernelModule(){
                         state.readyWord = address >>> 0;
                         memory.writeU32(state.readyWord, state.scheduler.readyCount());
                         // Told at most turns: through the RAM itself where it has the words.
-                        state.readyWords = memory.wordsOver?.(state.readyWord, 4) ?? null;
+                        state.readyWords = memory.wordsOver(state.readyWord, 4);
                     }
                 },
 
