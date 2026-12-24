@@ -79,20 +79,28 @@ async function copies(bits, cork){
     const wide = bits === 64 ? [0x48] : [];
     const sizes = [1, 2, 4, 8].filter(size=>size <= bits / 8);
     const kinds = sizes.flatMap(size=>LENGTHS.flatMap(length=>[
-        ...[false, true].map(down=>({ size, count: length / size, down, looped: false })),
-        { size, count: length / size, down: false, looped: true }]));
+        ...[false, true].map(down=>({ size, count: length / size, down, by: 'rep' })),
+        { size, count: length / size, down: false, by: 'a loop' },
+        ...bits === 64 && size === 1 ? [{ size, count: length, down: false, by: 'an index' }]
+            : []]));
     // lea eax, [ebx+length]; L: movs; cmp esi, eax; jne L
     const loop = (/** @type {number} */ size, /** @type {number} */ length)=>{
         const turn = [...MOVES[size].filter(byte=>byte !== 0xf3), ...wide, 0x39, 0xc6, 0x75];
         return [...wide, 0x8d, 0x83, ...le(length), ...turn, -(turn.length + 1) & 0xff];
     };
-    for (const [k, { size, count, down, looped }] of kinds.entries())
+    // xor ecx, ecx; mov edx, length; L: movzx eax, byte [rsi+rcx]; mov [rdi+rcx], al;
+    // add rcx, 1; cmp rcx, rdx; jne L
+    const indexed = (/** @type {number} */ length)=>[0x31, 0xc9, 0xba, ...le(length),
+        0x0f, 0xb6, 0x04, 0x0e, 0x88, 0x04, 0x0f, 0x48, 0x83, 0xc1, 0x01, 0x48, 0x39, 0xd1,
+        0x75, 0xf0];
+    for (const [k, { size, count, down, by }] of kinds.entries())
     {
         const at = CODE + k * 0x40;
-        // cld or std; mov esi, ebx; mov edi, ebp; then mov ecx, count; rep movs, or the loop; hlt
+        // cld or std; mov esi, ebx; mov edi, ebp; then mov ecx, count; rep movs, or a loop; hlt
         h.writePhysical(at, Uint8Array.from([down ? 0xfd : 0xfc, ...wide, 0x89, 0xde, ...wide,
-            0x89, 0xef, ...looped ? loop(size, count * size)
-                : [0xb9, ...le(count), ...MOVES[size]], 0xf4]));
+            0x89, 0xef, ...by === 'a loop' ? loop(size, count * size)
+                : by === 'an index' ? indexed(count)
+                    : [0xb9, ...le(count), ...MOVES[size]], 0xf4]));
         h.cork().noteHot(at, 0);
         await h.cork().translatePending();
         for (let lead = -64; lead <= 64; lead++)
@@ -106,8 +114,8 @@ async function copies(bits, cork){
             h.runSlice(1 << 16);
             assert.ok(h.halted());
             assert.deepEqual(h.readPhysical(HERE, 0x3000), left(size, count, lead, down),
-                `${size} bytes an element, ${count} of them, ${looped ? 'a loop'
-                    : down ? 'down' : 'up'}, ${lead} on`);
+                `${size} bytes an element, ${count} of them, by ${by}, ${
+                    down ? 'down' : 'up'}, ${lead} on`);
         }
     }
     const { retired } = h.corkDiagnostics();
