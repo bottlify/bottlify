@@ -61,6 +61,9 @@ level 5 s later in 3 of 3, the tab 7 % larger before it. The scans were most of 
 SQLite, Lua and CoreMark. Its scan took a block that only returns for one of the loop before it.
 They are not to be cited.
 
+What else a scan could tell, in the prototype: how deep a function takes the stack is bounded in
+97.5 to 99.7 % of the functions of four images. Nothing uses it.
+
 ## Stops at a short tail
 
 `entities` has twice the transfers for 20 KB of wasm. Six functions make them, 5 to 7 thousand
