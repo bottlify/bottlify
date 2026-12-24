@@ -55,7 +55,7 @@ const STEPS = { threads: hostCalls, input: app=>hostCalls(app) / INPUT_CALLS,
     files: app=>hostCalls(app) / FILE_CALLS, sound: turns,
     'sound-heard': turns, 'sound-voices': turns, 'sound-waves': turns, 'sound-stream': turns,
     gdi: pictures, 'gdi-depths': pictures, gl: frames, d3d8: frames, d3d9: frames,
-    'gl-high': frames, 'd3d8-high': frames, 'd3d9-high': frames };
+    'gl-high': frames, 'd3d8-high': frames, 'd3d9-high': frames, d3d11: frames };
 
 /** A thread by what it does. @param {string} name */
 const kindOf = name=>(name === MAIN ? 'engine' : name.startsWith('executor') ? 'executor'

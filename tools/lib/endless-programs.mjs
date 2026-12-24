@@ -10,6 +10,7 @@
  * (`tools/run/jsc-heap.mjs`).
  */
 
+import { d3d11FramesProgram } from '../fixtures/d3d11-frames-program.mjs';
 import { d3d8FramesProgram } from '../fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
 import { fileRoundsProgram } from '../fixtures/file-rounds-program.mjs';
@@ -47,6 +48,8 @@ export const ENDLESS = {
     gl: { program: ()=>glFramesProgram({ frames, draws, stream: true }), graphics: true },
     d3d8: { program: ()=>d3d8FramesProgram({ frames, draws }), graphics: true },
     d3d9: { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true }),
+        graphics: true },
+    d3d11: { program: ()=>d3d11FramesProgram({ frames, draws, queries: 0, saves: 0 }),
         graphics: true },
     // The same with their memory where a game's lies, each address a number V8 boxes.
     'gl-high': { program: ()=>glFramesProgram({ frames, draws, stream: true, high: true }),
