@@ -29,6 +29,7 @@ import {
 } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { drawsOf } from '../webgpu/internal/shader-reads.fixture.js';
 import { GROUP_GENERATION } from '../webgpu/internal/bindings.js';
 import { multiplyMatrices } from '../d3d8/matrix.js';
 import { UNIFORM_FLOATS, normalMatrixOf } from '../d3d8/render.js';
@@ -2474,4 +2475,120 @@ test('draws cycling through textures on three samplers keep a bounded number of 
         vs.shader.release();
         ps.shader.release();
         textures.forEach(texture=>texture.release());
+    });
+
+/** One draw's state in the comparison below, each value drawn from what a sampler can hold. */
+const SAMPLED = {
+    pixel: [0, 1, 2], vertex: [0, 1],
+    // Four channels, one, two, luminance with and without alpha, two signed ones of a bump map.
+    texture: [D3DFMT.A8R8G8B8, D3DFMT.R32F, D3DFMT.G16R16F, D3DFMT.L8, D3DFMT.A8L8, D3DFMT.V8U8],
+    displaced: [D3DFMT.A8R8G8B8, D3DFMT.R32F],
+    // D3DTADDRESS WRAP, CLAMP, BORDER, MIRRORONCE.
+    u: [1, 3, 4, 5], v: [1, 3, 4, 5], border: [0, 0xff00ff00, 0x80ffffff],
+    bias: [0, 0, 0.5, -1.25].map(floatBits), displacedU: [1, 4, 5],
+    projected: [0, 0x100 | 3],
+};
+
+/** A harness with every shader and texture of `SAMPLED`, and what its last draw gave the GPU. */
+function samplingDevice(){
+    const h = harness({ model: 3 });
+    /** @type {any[]} */
+    const held = [];
+    const made = (/** @type {string} */ call, /** @type {number[]} */ tokens)=>{
+        /** @type {{ shader?: any }} */
+        const out = {};
+        assert.equal(h.device[call](tokens, out), D3D_OK);
+        held.push(out.shader);
+        return out.shader;
+    };
+    const output = (/** @type {number} */ usage, /** @type {number} */ register)=>[
+        op(OPCODE.DCL, 2), (0x80000000 | usage) >>> 0, dst(REGISTER.OUTPUT, register)];
+    const vertex = [made('CreateVertexShader', VERTEX_SHADER), made('CreateVertexShader', [
+        // vs_3_0: dcl_2d s0; texldl o2, v0, s0; mov o0, v0; mov o1, v0.
+        versionToken(SHADER_KIND.VERTEX, 3, 0), ...dclInput(D3DDECLUSAGE.POSITION, 0),
+        ...output(D3DDECLUSAGE.POSITION, 0), ...output(D3DDECLUSAGE.TEXCOORD, 1),
+        ...output(D3DDECLUSAGE.COLOR, 2),
+        op(OPCODE.DCL, 2), (2 << 27) >>> 0, dst(REGISTER.SAMPLER, 0),
+        op(OPCODE.TEXLDL, 3), dst(REGISTER.OUTPUT, 2), src(REGISTER.INPUT, 0),
+        src(REGISTER.SAMPLER, 0),
+        op(OPCODE.MOV, 2), dst(REGISTER.OUTPUT, 0), src(REGISTER.INPUT, 0),
+        op(OPCODE.MOV, 2), dst(REGISTER.OUTPUT, 1), src(REGISTER.INPUT, 0), END_TOKEN])];
+    // ps_2_0; ps_1_1: tex t0; mov r0, t0; ps_1_4: texld r0, t0.
+    const pixel = [made('CreatePixelShader', PIXEL_SHADER), made('CreatePixelShader', [
+        versionToken(SHADER_KIND.PIXEL, 1, 1),
+        0x00000042, 0xb00f0000, 0x00000001, 0x800f0000, 0xb0e40000, END_TOKEN]),
+    made('CreatePixelShader', [versionToken(SHADER_KIND.PIXEL, 1, 4),
+        0x00000042, 0x800f0000, 0xb0e40000, END_TOKEN])];
+    const textures = new Map(SAMPLED.texture.map(format=>[format, narrowTexture(h, format)]));
+    held.push(...textures.values());
+    return {
+        reset: ()=>assert.equal(h.device.Reset(), D3D_OK),
+        /** @param {Record<keyof typeof SAMPLED, any>} state */
+        async drawn(state){
+            const { device } = h;
+            device.SetStreamSource(0, h.vb, 0, STRIDE);
+            device.SetVertexDeclaration(h.declaration);
+            device.SetVertexShader(vertex[state.vertex]);
+            device.SetPixelShader(pixel[state.pixel]);
+            device.SetTexture(0, textures.get(state.texture));
+            device.SetTexture(257, textures.get(state.displaced));
+            for (const [name, value] of [[D3DSAMP.ADDRESSU, state.u], [D3DSAMP.ADDRESSV, state.v],
+                [D3DSAMP.BORDERCOLOR, state.border], [D3DSAMP.MIPMAPLODBIAS, state.bias]])
+            {
+                assert.equal(device.SetSamplerState(0, name, value), D3D_OK);
+            }
+            device.SetSamplerState(257, D3DSAMP.ADDRESSU, state.displacedU);
+            device.SetTextureStageState(0, D3DTSS.TEXTURETRANSFORMFLAGS, state.projected);
+            h.gpu.reset();
+            await h.draw();
+            const [{ vertex: before, pixel: after, groups }] = drawsOf(h.gpu.calls);
+            return { vertex: before.module.descriptor.code, pixel: after.module.descriptor.code,
+                constants: [before.bits, after.bits], sampled: groups.flatMap(({ group })=>
+                    group.descriptor.entries.flatMap((/** @type {any} */ { binding, resource })=>
+                        resource.buffer ? [] : [[binding, resource.descriptor?.addressModeU
+                            ? resource.descriptor : resource.texture?.descriptor?.format]])) };
+        },
+        end(){
+            for (const [stage] of [[0], [257]])
+            {
+                h.device.SetTexture(stage, null);
+            }
+            h.device.SetPixelShader(null);
+            h.device.SetVertexShader(null);
+            held.forEach(one=>one.release());
+        },
+    };
+}
+
+test('a draw samples as on a device that drew nothing before, two devices by turns and a Reset',
+    async()=>{
+        let seed = 11;
+        const next = (/** @type {number} */ below)=>{
+            seed = Math.imul(seed, 1664525) + 1013904223 | 0;
+            return (seed >>> 16) % below;
+        };
+        const names = /** @type {(keyof typeof SAMPLED)[]} */ (Object.keys(SAMPLED));
+        const devices = [samplingDevice(), samplingDevice()];
+        const states = devices.map(()=>/** @type {any} */ (Object.fromEntries(
+            names.map(name=>[name, SAMPLED[name][0]]))));
+        const kinds = new Set();
+        for (let draw = 0; draw < 240; draw++)
+        {
+            const at = draw & 1;
+            const state = states[at];
+            const name = names[next(names.length)];
+            state[name] = SAMPLED[name][next(SAMPLED[name].length)];
+            if (next(20) === 0)
+            {
+                devices[at].reset();
+            }
+            const fresh = samplingDevice();
+            const answer = await devices[at].drawn(state);
+            assert.deepEqual(answer, await fresh.drawn(state), `draw ${draw}: ${
+                JSON.stringify(state)}`);
+            fresh.end();
+            kinds.add(`${answer.pixel}${answer.vertex}`);
+        }
+        devices.forEach(device=>device.end());
+        assert.ok(kinds.size > 48, `${kinds.size} pairs of modules, past sixteen a pixel shader`);
     });
