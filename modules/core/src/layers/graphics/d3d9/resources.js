@@ -764,10 +764,9 @@ const BI_BITFIELDS = 3;
 /**
  * @typedef {Object} TargetPixels
  * @property {(surface: Surface) => Promise<void> | null} readBack
- *           Settles once the surface's guest bytes hold what the GPU holds; null where they do,
- *           or on a device that draws elsewhere, whose played one answers with them.
- * @property {(surface: Surface) => boolean} asked
- *           Whether the last `readBack` found them other than the GPU's.
+ *           Settles once its guest bytes are what the GPU holds; null where they are, or where
+ *           the played device answers.
+ * @property {(surface: Surface) => boolean} asked  whether the last `readBack` had to ask
  * @property {(surface: Surface) => void} lost  what was asked for did not come
  * @property {(surface: Surface) => void} written
  *           The guest bytes are newer than the GPU's now.
