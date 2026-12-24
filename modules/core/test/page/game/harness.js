@@ -1574,24 +1574,18 @@ function recordStretch(app, { afterSeconds, to, ...asked }, ended){
  * harness's own, a run said nothing of the sleep an idle machine takes for a player.
  *
  * @param {Pick<import('../../../src/host/engine-pacing.js').PacingDeps,
- *     'run' | 'turn' | 'nap' | 'concurrency' | 'cork'>} deps
+ *     'run' | 'turn' | 'concurrency' | 'cork'>} deps
  */
 export function asPlayed(deps){
     const memory = placePageLink(deps.run);
     /** @type {((event: any) => void) | null} */
     let take = null;
-    /** @type {ReturnType<typeof enginePacing> | null} */
-    let paced = null;
     const engine = openEngineEnd(memory.a, { engine: {
-        input: event=>{
-            paced?.wake?.();
-            take?.(event);
-        },
+        input: event=>take?.(event),
     } }, console.error, deps.run);
     const page = openPageEnd(memory.b, ()=>{});
-    paced = enginePacing({ ...deps, link: engine.link, threaded: true, hidden: ()=>false });
     return {
-        options: paced.options,
+        options: enginePacing({ ...deps, link: engine.link, threaded: true, hidden: ()=>false }),
         /** Puts what the harness sends on the link. @param {{ send: (event: any) => void }} input */
         inputTo(input){
             const { send } = input;
@@ -1908,8 +1902,8 @@ export function createHarness(canvas, how = {}){
         /** @type {ReturnType<typeof asPlayed> | null} */
         let player = null;
         /** @type {NonNullable<import('../../../src/app-options.js').AppOptions['onRunMemory']>} */
-        const onRunMemory = (memory, turn, nap)=>{
-            player = asPlayed({ run: memory, turn, nap,
+        const onRunMemory = (memory, turn)=>{
+            player = asPlayed({ run: memory, turn,
                 concurrency: request.concurrency ?? undefined, cork: request.cork || undefined });
             return player.options;
         };

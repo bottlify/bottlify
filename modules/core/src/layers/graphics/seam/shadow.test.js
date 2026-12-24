@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { HostWait } from '../../../system/host-wait.js';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -1111,18 +1110,6 @@ test('a Direct3D 9 device\'s render states, stage states and transforms are mirr
         + (SHADOW.STAGE_STATE_STRIDE + D3DTSS9.COLOROP) * 4, true), 2);
     assert.equal(view.getFloat32(at + SHADOW.TRANSFORMS + transformSlot(256) * 64 + 12 * 4,
         true), 12);
-});
-
-test('a waiting device refreshes its shadow when the guest is released', ()=>{
-    const order = /** @type {string[]} */ ([]);
-    const shadow = { sync: ()=>order.push('sync'), settled: ()=>order.push('settled') };
-    const wait = new HostWait(()=>wait.beforeResume?.());
-    const methods = syncedMethods({ Present: ()=>wait }, ()=>shadow,
-        ()=>assert.fail('reported a successful present'));
-    assert.equal(methods.Present(3, [5, 6]), wait);
-    assert.deepEqual(order, ['sync']);
-    wait.release();
-    assert.deepEqual(order, ['sync', 'settled']);
 });
 
 test('a late answer refreshes the guest before reporting the refused call', async()=>{

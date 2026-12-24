@@ -20,8 +20,7 @@ import {
     byModule, guestSamples, seedFiles, bundleStoreOptions, presentingProcess, scalars,
     executorsAnswered, asPlayed, showsLive,
 } from './harness.js';
-import { createDoorbell, createMemory, openDoorbell } from '@bottlify/cellar';
-import { napOn } from '../../../src/app.js';
+import { createMemory } from '@bottlify/cellar';
 import { drainTable } from './sound-drain.js';
 import { createMixer } from '../../../src/layers/audio/output/mixer.js';
 import { soundMemory } from '../../../src/layers/audio/output/sound.fixture.js';
@@ -470,9 +469,8 @@ for (const concurrency of [1, 2])
     test(`an idle machine sleeps as a player's and an input ends it, concurrency ${concurrency}`,
         { timeout: 5_000 }, async t=>{
             const run = await createMemory({ memory: { hot: 16 << 20 } });
-            const nap = napOn(openDoorbell(createDoorbell()));
             let turns = 0;
-            const player = asPlayed({ run, nap, concurrency, turn: async()=>{
+            const player = asPlayed({ run, concurrency, turn: async()=>{
                 turns++;
                 await new Promise(resolve=>setImmediate(resolve));
             } });

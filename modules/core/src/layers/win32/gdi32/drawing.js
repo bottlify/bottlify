@@ -361,8 +361,7 @@ function readGammaRamp(guest, address){
  *           program sets it through this library and creates its context
  *           through OPENGL32, and the two must be reading one record. Absent
  *           in a build with no rendering surface.
- * @property {(hdc: number) => number | Promise<number>
- *     | import('../../../system/host-wait.js').HostWait} [swapBuffers]
+ * @property {(hdc: number) => number | Promise<number>} [swapBuffers]
  *           Presents the frame and answers the Win32 BOOL both GDI and WGL return.
  *           Absent in a build that cannot draw, where SwapBuffers fails rather
  *           than presenting nothing. A promise is a frame presented and the

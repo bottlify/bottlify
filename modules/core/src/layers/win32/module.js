@@ -4095,8 +4095,7 @@ export function createWin32Module(){
                         // guest's clock when nothing else can run.
                         /** @param {number} milliseconds */
                         sleep: milliseconds=>kernel.sleep(kernel.currentThread(), milliseconds),
-                        // The scheduler has the whole wait. No handler resumes to read the call.
-                        park: ()=>bridge.park(undefined, true),
+                        park: ()=>bridge.park(),
                         // The caller gives up its turn and is woken at once with
                         // `result`: the scheduler chooses its processor again.
                         /** @param {string} reason @param {number} result */

@@ -354,8 +354,6 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
      * @type {ReturnType<typeof openEngineEnd> | null}
      */
     let pageLink = null;
-    /** A machine asleep while the link serves the page. @type {(() => void) | undefined} */
-    let wake;
     /** @param {number} base */
     const publishJournal = async base=>{
         if (!pageLink)
@@ -401,7 +399,6 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         placed.link.whenReleased()?.then(()=>{
             if (pageLink === placed)
             {
-                wake = undefined;
                 pageLink = null;
             }
         });
@@ -636,16 +633,13 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             /**
              * @param {import('../system/run-link.js').PlacingRun} run
              * @param {() => Promise<void>} turn
-             * @param {import('../app-options.js').Nap} nap
              */
-            const onRunMemory = (run, turn, nap)=>{
+            const onRunMemory = (run, turn)=>{
                 const { link } = linkPage(run);
                 frameClock = createFrameClock(run);
-                const paced = enginePacing({ run, link, turn, nap, concurrency, threaded,
-                    hidden: ()=>hidden, now: clock, cork });
-                wake = paced.wake;
                 return { ...deviceOptions ? { device: { ...deviceOptions, frameClock } } : {},
-                    ...paced.options };
+                    ...enginePacing({ run, link, turn, concurrency, threaded,
+                        hidden: ()=>hidden, now: clock, cork }) };
             };
             /**
              * A layer read as the bundle is, its preload told as its own: the
@@ -1023,7 +1017,6 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     const linkHandlers = { engine: {
         /** @param {string} name @param {unknown[]} args */
         request: async(name, args)=>{
-            wake?.();
             try
             {
                 return linkable(await handle(name, args));
@@ -1035,12 +1028,10 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         },
         /** @param {import('../layers/input/router.js').HostInputEvent} event */
         input: event=>{
-            wake?.();
             app?.input.send(event);
         },
         /** @param {boolean} pageHidden */
         visibility: pageHidden=>{
-            wake?.();
             hidden = pageHidden;
         },
     } };

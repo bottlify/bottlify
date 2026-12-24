@@ -43,7 +43,6 @@
  * them a program actually wanted.
  */
 
-import { HostWait } from '../../../system/host-wait.js';
 import { keptLooks, localKeep } from './kept-ranges.js';
 import { playRing } from './commands.js';
 import { ownBytes } from './objects.js';
@@ -1130,7 +1129,7 @@ export function createOpengl(services){
      * goes to guest memory where the presenter reads it.
      * ponytail: the processor copies the whole buffer on every swap.
      *
-     * @returns {number | Promise<number> | HostWait | null} the device's answer, if any
+     * @returns {number | Promise<number> | null} the device's answer, if any
      */
     const presentCurrentFrame = (/** @type {import('./wgl.js').DrawableInfo} */ drawable)=>{
         const held = showFrame(drawable);
@@ -1146,7 +1145,7 @@ export function createOpengl(services){
         return held;
     };
 
-    /** @returns {number | Promise<number> | HostWait | null} */
+    /** @returns {number | Promise<number> | null} */
     const showFrame = (/** @type {import('./wgl.js').DrawableInfo} */ drawable)=>{
         services.presented?.();
         const context = current();
@@ -1215,7 +1214,7 @@ export function createOpengl(services){
      * for the device can need a wait for the display.
      *
      * @param {number} hdc
-     * @returns {DeviceAnswer}
+     * @returns {number | Promise<number>}
      */
     const swap = hdc=>{
         const drawable = wgl.SwapBuffers(hdc >>> 0);
@@ -1224,7 +1223,7 @@ export function createOpengl(services){
             return 0;
         }
         const answer = presentCurrentFrame(drawable);
-        return answer instanceof Promise || answer instanceof HostWait ? answer : paced(drawable);
+        return answer instanceof Promise ? answer : paced(drawable);
     };
 
     /**
@@ -2380,7 +2379,6 @@ export function createOpengl(services){
         return forms;
     }
 
-    /** @typedef {number | Promise<number> | HostWait} DeviceAnswer */
     /**
      * The calls here that may wait before they answer: a swap on the device
      * waits, once it is enough frames behind, for the oldest to finish, and a
@@ -2388,7 +2386,7 @@ export function createOpengl(services){
      * apart from `implemented` so that `entry` never hands one out -- a
      * caller already on this side of the boundary has no thread to park.
      *
-     * @type {Record<string, (args: number[]) => DeviceAnswer>}
+     * @type {Record<string, (args: number[]) => number | Promise<number>>}
      */
     const swaps = {
         /**
@@ -2609,7 +2607,7 @@ export function createOpengl(services){
 
     /**
      * @type {Record<string, { argBytes?: number, sig?: string,
-     *     handler: (args: number[]) => DeviceAnswer }>}
+     *     handler: (args: number[]) => number | Promise<number> }>}
      */
     const table = {};
     for (const [words, names] of Object.entries(ARGUMENT_WORDS))
@@ -2646,7 +2644,7 @@ export function createOpengl(services){
     let untilTimed = TIMED_EVERY;
     const timed = { ringMs: 0, callMs: 0 };
     /** The handlers that answer at once, for a caller on this side that cannot wait.
-     * @type {Record<string, (args: number[]) => DeviceAnswer>} */
+     * @type {Record<string, (args: number[]) => number | Promise<number>>} */
     const atOnce = {};
     for (const [name, entry] of Object.entries(table))
     {
@@ -2768,7 +2766,7 @@ export function createOpengl(services){
          * presents is not the frame the program drew.
          *
          * @param {number} hdc
-         * @returns {DeviceAnswer} the caller's BOOL, once it may go on
+         * @returns {number | Promise<number>} the caller's BOOL, once it may go on
          */
         swapBuffers(hdc){
             drain();

@@ -605,7 +605,6 @@ export function createGraphicsModule(){
                     presentTo: /** @type {any} */ (device)?.shows ? undefined : device?.presentTo,
                     uploadLayer: config?.presenter?.uploadLayer,
                     framePlayed: config?.framePlayed,
-                    holdAnswer: bridge.holdAnswer,
                     guest: memory.port(config?.pointerSize === 8 ? 8 : 4),
                     pointerSize: config?.pointerSize === 8 ? 8 : 4,
                     // Where the memory is shared the worker writes what it reads
