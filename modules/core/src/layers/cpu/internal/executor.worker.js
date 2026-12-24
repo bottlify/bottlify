@@ -150,14 +150,15 @@ async function takeAhead(keys){
     const began = performance.now();
     const runtime = running.cork();
     running.catchUp();
-    runtime.takeAhead(keys);
-    while (!runtime.settled() && performance.now() - began < TAKE_AHEAD_MS)
+    const taking = runtime.takeAhead(keys);
+    while (!taking.settled() && performance.now() - began < TAKE_AHEAD_MS)
     {
         running.catchUp();
         running.formPending();
         await new Promise(resolve=>setTimeout(resolve, 1));
     }
-    return { ms: performance.now() - began, settled: runtime.settled(),
+    taking.end();
+    return { ms: performance.now() - began, settled: taking.settled(),
         regions: runtime.counters().regions };
 }
 
