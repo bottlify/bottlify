@@ -5149,6 +5149,11 @@ export function createWin32Module(){
                         // ones WinVerifyTrust judges a signature by.
                         // CryptQueryObject's files.
                         files: volume,
+                        fullPath: path=>filesystem.resolve(path).path,
+                        pathOfHandle: handle=>(kernel.handles.typeOf(handle) === 'file'
+                            ? kernel.handles.resolve(handle, 'file').path ?? null : null),
+                        callerThread: ()=>bridge.callerThread(),
+                        setLastErrorFor: setErrorOn,
                         trustedRoots: ()=>(config?.trustedRoots ?? defaultTrustedRoots()).map((
                         /** @type {Uint8Array | string} */ root)=>
                             (typeof root === 'string'
@@ -7132,6 +7137,9 @@ export function createWin32Module(){
                 {
                     libraries['ntdll.dll'][name] = /** @type {any} */ (seh64.table)[name];
                 }
+                // kernel32 exports it at 64 bits alone, in every Windows that has them.
+                libraries['KERNEL32.dll'].RtlCompareMemory =
+                    libraries['ntdll.dll'].RtlCompareMemory;
                 // The growable tables are ntdll's alone, from Windows 8 on: a
                 // JIT that finds none installs a callback range instead.
                 const growable = ['RtlAddGrowableFunctionTable', 'RtlGrowFunctionTable',

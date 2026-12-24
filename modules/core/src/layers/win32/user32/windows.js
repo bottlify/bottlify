@@ -177,6 +177,7 @@ const SC_MINIMIZE = 0xf020;
 const SC_MAXIMIZE = 0xf030;
 const SC_RESTORE = 0xf120;
 const SC_MOUSEMENU = 0xf090;
+const SC_KEYMENU = 0xf100;
 /** SW_RESTORE: back from minimised or maximised. */
 const SW_RESTORE = 9;
 /** System colours the frame is painted from. */
@@ -6709,6 +6710,23 @@ export function createWindowFunctions(host){
                     {
                         return menuTracking.press(record, pointOf(message.lParam), thread);
                     }
+                    if (command === SC_KEYMENU)
+                    {
+                        if (message.lParam === 0x20)
+                        {
+                            host.divergence?.('DefWindowProc',
+                                'SC_KEYMENU with a space: the window\'s own menu is not opened');
+                            return 0;
+                        }
+                        // The bar is the top-level window's, whichever control has the keys.
+                        let top = record;
+                        while (isChild(top) && live(top.parent))
+                        {
+                            top = live(top.parent);
+                        }
+                        return menuTracking.keys(top, message.lParam === 0 ? ''
+                            : String.fromCharCode(message.lParam & 0xffff), thread);
+                    }
                     // The window menu's size commands, as ShowWindow carries
                     // them out (Wine's d3d9 test_wndproc: sc_restore_messages,
                     // sc_minimize_messages, sc_maximize_messages).
@@ -7185,6 +7203,7 @@ export function createWindowFunctions(host){
         toolkit: controls.toolkit, live, deliver, translate, threadId: threadIdOf,
         menuOf: handle=>menus.menuOf(handle),
         submenuOf: item=>menus.submenuOf(item),
+        lineHeight: ()=>/** @type {any} */ (table).GetDialogBaseUnits.handler([]) >>> 16,
         take: thread=>andThen(receiveSent(thread),
             ()=>takeThrough({ hwnd: ANY_WINDOW, first: 0, last: 0, remove: true }, thread)),
         // Each message is shown to the filter hooks as a MSG.
