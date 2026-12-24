@@ -20,6 +20,14 @@
  */
 
 /**
+ * The modules in the making at once. The GPU process parses each on its main thread, where every
+ * write to a buffer waits its turn, while pipelines are built beside it: a level that asked for
+ * hundreds of modules in one go held a program's writes until the last was parsed. Two, so that
+ * one lies ready while the answer to the other is on its way.
+ */
+const AT_ONCE = 2;
+
+/**
  * A module is held while something builds from it, and weakly after: alive, one costs
  * the GPU process 340 KB to 1.1 MB, the pipeline built from it 64 to 250 KB, and it is
  * made again in a tenth of a pipeline's time (Chromium 158, its software adapter).
@@ -38,6 +46,10 @@ export function createShaderCache(options){
     let warnings = 0;
     let builds = 0;
     let reused = 0;
+    let making = 0;
+    /** What lets each that waits for its turn begin, the first first. @type {(() => void)[]} */
+    const waiting = [];
+    let waitedMost = 0;
     /** Milliseconds from a module's creation until the compiler answered, summed. */
     let buildMs = 0;
     const now = options.now ?? (()=>performance.now());
@@ -90,7 +102,7 @@ export function createShaderCache(options){
                 reused++;
                 return Promise.resolve(found);
             }
-            const building = compile(label, code);
+            const building = inTurn(label, code);
             built.set(code, building);
             building.then(module=>{
                 built.set(code, new WeakRef(module));
@@ -106,9 +118,44 @@ export function createShaderCache(options){
 
         stats(){
             return { builds, reused, buildMs: Math.round(buildMs), errors, warnings, dropped,
-                distinct: ring.size };
+                distinct: ring.size, waitedMost };
         },
     };
+
+    /**
+     * @param {string} label @param {string} code
+     * @returns {Promise<any>}
+     */
+    async function inTurn(label, code){
+        if (making === AT_ONCE)
+        {
+            await new Promise(begin=>{
+                waiting.push(()=>begin(undefined));
+                waitedMost = Math.max(waitedMost, waiting.length);
+            });
+        }
+        else
+        {
+            making++;
+        }
+        try
+        {
+            return await compile(label, code);
+        }
+        finally
+        {
+            // Its place goes to the next, or is free.
+            const next = waiting.shift();
+            if (next)
+            {
+                next();
+            }
+            else
+            {
+                making--;
+            }
+        }
+    }
 
     /**
      * @param {string} label @param {string} code
