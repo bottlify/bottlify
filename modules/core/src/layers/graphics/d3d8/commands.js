@@ -25,7 +25,8 @@ import { intsOf, wordsOf } from '../internal/buffer-words.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
 import { DRAW, SHADOW } from '../seam/block.js';
-import { D3DERR_INVALIDCALL, D3DFMT_INDEX, D3DFVF_RESERVED0, D3DUSAGE } from './constants.js';
+import { D3DERR_INVALIDCALL, D3DFMT_INDEX, D3DFVF_RESERVED0, D3DRS, D3DUSAGE }
+    from './constants.js';
 import { lightFromDwords, materialOf } from '../seam/structs.js';
 import { blankLight, blankMaterial } from './state-values.js';
 import { vertexCountOf } from './primitives.js';
@@ -159,6 +160,11 @@ export function commandRefusals(report){
  * @property {boolean} [stale]  it may change state the device's block mirrors
  * @property {'empty' | 'any'} [nullable]  its pointer may be null: with a count of zero
  *     alone, or whatever the count
+ * @property {'twin' | 'block' | 'next'} [knownFrom]  a device that records leaves the call out:
+ *     what it sets is read by the device that draws, or kept in the guest's block. One that
+ *     says nothing is played
+ * @property {{ arg: number, values: readonly number[] }} [playedWhen]  played all the same where
+ *     an argument is one of these
  * @property {boolean} [draws]
  * @property {boolean} [arrays]  an OpenGL draw by the arrays (`commandCode`)
  * @property {{ count: number, type: number, indices: number, most: number }} [elements]
@@ -333,9 +339,19 @@ export function commandSet(slots, table){
     const commandSlot = name=>3 + slots.findIndex(([entry])=>entry === name);
     /** @type {(CommandEntry | undefined)[]} */
     const bySlot = [];
+    /** Of each slot, whether a recording device leaves it out: 2 where an argument says. */
+    const leftOut = new Uint8Array(3 + slots.length);
     for (const [name, entry] of Object.entries(table))
     {
         bySlot[commandSlot(name)] = entry;
+        if (entry.knownFrom)
+        {
+            if (entry.objects || entry.copiedObjects)
+            {
+                throw new Error(`commands: ${name} names objects, which every ring counts`);
+            }
+            leftOut[commandSlot(name)] = entry.playedWhen ? 2 : 1;
+        }
     }
     /** @type {Map<CommandEntry, string>} */
     const names = new Map(Object.entries(table).map(([name, entry])=>[entry, name]));
@@ -445,9 +461,12 @@ export function commandSet(slots, table){
      * @param {(name: string, hr: number) => void} refused  told each call the device refused
      * @param {number} [from]  where in `records` the run begins, in bytes
      * @param {number} [to]  and where it ends
-     * @returns {number} how many calls were made
+     * @param {Uint8Array | null} [passed]  the slots left out (`leftOut`); null, every one is made
+     * @returns {number} how many calls the run holds
      */
-    const runCommands = (device, records, objects, refused, from = 0, to = records.byteLength)=>{
+    const runCommands = (device, records, objects, refused, from = 0, to = records.byteLength,
+        passed = null)=>
+    {
         // The run's reader is the set's own, made once: a frame drains its
         // rings many times. A run made from inside another (a call that
         // drains a ring) gets one of its own.
@@ -458,7 +477,7 @@ export function commandSet(slots, table){
         running++;
         try
         {
-            return playRun(run, device, records, objects, refused, from, to);
+            return playRun(run, device, records, objects, refused, from, to, passed);
         }
         finally
         {
@@ -531,8 +550,9 @@ export function commandSet(slots, table){
      * @param {ReturnType<typeof makeRun>} run
      * @param {any} device @param {ByteSource} records @param {readonly any[]} objects
      * @param {(name: string, hr: number) => void} refused @param {number} from @param {number} to
+     * @param {Uint8Array | null} passed
      */
-    const playRun = (run, device, records, objects, refused, from, to)=>{
+    const playRun = (run, device, records, objects, refused, from, to, passed)=>{
         const end = Math.min(to, records.byteLength);
         // Where the records lie together they are read there; else a record at a time, copied.
         const whole = placedRecords(records, end, run.lie);
@@ -549,12 +569,24 @@ export function commandSet(slots, table){
         let made = 0;
         for (let at = Math.floor(from / 4); at < last;)
         {
-            const entry = bySlot[near === null ? placed[base + at] : near.at(at)];
+            const slot = near === null ? placed[base + at] : near.at(at);
+            const entry = bySlot[slot];
             const length = (near === null ? placed[base + at + 1] : near.at(at + 1)) >>> 2;
             if (entry === undefined || length < ARGS + entry.args || at + length > last)
             {
                 refused('commands', 0);
                 break;
+            }
+            if (passed !== null && passed[slot] !== 0)
+            {
+                const when = passed[slot] === 2 ? entry.playedWhen : undefined;
+                if (when === undefined || !when.values.includes(near === null
+                    ? placed[base + at + ARGS + when.arg] : near.at(at + ARGS + when.arg)))
+                {
+                    made++;
+                    at += length;
+                    continue;
+                }
             }
             let own = placed;
             let args = base + at + ARGS;
@@ -609,7 +641,7 @@ export function commandSet(slots, table){
     };
 
     return { COMMANDS: table, commandSlot, commandObjects, runCommands, appliesBlocks,
-        tokensApplied };
+        tokensApplied, leftOut };
 }
 
 /**
@@ -741,19 +773,24 @@ const drawChecks = (type, count)=>({
  * @type {Record<string, CommandEntry>}
  */
 export const SHARED_COMMANDS = {
-    SetRenderState: { args: 2, make: (d, c)=>d.SetRenderState(c.arg(0), c.arg(1)) },
-    SetTransform: { args: 2, pointer: 1, bytes: 64,
+    // How triangles are filled and shaded says what the processor reads of the buffers a draw
+    // names (`reportProcessorReads`), so those are set in their place among the draws.
+    SetRenderState: { args: 2, knownFrom: 'block',
+        playedWhen: { arg: 0, values: [D3DRS.FILLMODE, D3DRS.SHADEMODE] },
+        make: (d, c)=>d.SetRenderState(c.arg(0), c.arg(1)) },
+    SetTransform: { args: 2, pointer: 1, bytes: 64, knownFrom: 'block',
         make: (d, c)=>d.SetTransform(c.arg(0), c.first('floats', 16)) },
-    SetTextureStageState: { args: 3,
+    SetTextureStageState: { args: 3, knownFrom: 'block',
         make: (d, c)=>d.SetTextureStageState(c.arg(0), c.arg(1), c.arg(2)) },
-    SetMaterial: { args: 1, pointer: 0, bytes: 68,
+    SetMaterial: { args: 1, pointer: 0, bytes: 68, knownFrom: 'twin',
         make: (d, c)=>d.SetMaterial(materialOf(c.floats, MATERIAL)) },
     SetViewport: { args: 1, pointer: 0, bytes: 24,
         make: (d, c)=>d.SetViewport(viewportIn(c)) },
-    SetLight: { args: 2, pointer: 1, bytes: 104,
+    SetLight: { args: 2, pointer: 1, bytes: 104, knownFrom: 'twin',
         make: (d, c)=>d.SetLight(c.arg(0), lightFromDwords(c.floats, c.words, LIGHT)) },
-    LightEnable: { args: 2, make: (d, c)=>d.LightEnable(c.arg(0), c.arg(1) !== 0) },
-    SetClipPlane: { args: 2, pointer: 1, bytes: 16,
+    LightEnable: { args: 2, knownFrom: 'twin',
+        make: (d, c)=>d.LightEnable(c.arg(0), c.arg(1) !== 0) },
+    SetClipPlane: { args: 2, pointer: 1, bytes: 16, knownFrom: 'twin',
         below: { arg: 0, word: SHADOW.CLIP_PLANES },
         make: (d, c)=>d.SetClipPlane(c.arg(0), c.first('floats', 4)) },
     DrawPrimitive: { args: 3, draws: true, ...drawChecks(0, 2),

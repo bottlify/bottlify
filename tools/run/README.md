@@ -395,6 +395,9 @@ Reading it:
   the win32 line, null where none did. `spared` contexts were drawn on without need of the pixels
   under them, `firstNeeds` names the first call of each of the others, and `writtenBytes` is what
   was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
+- `d3d9Ring` on the graphics line: how many Direct3D 9 devices record for the graphics worker, and
+  how many of them are played whole on the engine's thread, by the call that needed a value the
+  others leave out (a state block, a getter the guest's block does not answer).
 - Whose the run cache's rooms are: `workerHeld` on the graphics line is the graphics worker's, by
   who asked for them (its roots' and its backend's), and `heldByName` on the cache line the
   program's thread's; each with the most it came to. `texelsHeld` is the texels a device keeps past

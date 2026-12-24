@@ -106,6 +106,7 @@ import {
 import { COMPILED as IN_GUEST } from './inguest.calls.js';
 import { D3DTSS9 } from '../d3d9/samplerstates.js';
 import { COMMANDS, commandObjects, commandSlot } from '../d3d9/commands.js';
+import { createLeftOut, leftOutLine, leftOutTally } from './left-out.js';
 import { ringTally } from './ring-tally.js';
 import { loudRefusals } from './refusals.js';
 import { createPresentWindows } from './present-window.js';
@@ -186,6 +187,21 @@ export const HOST_COMMAND_MIRRORS = {
     SetDepthStencilSurface: HOST_MIRRORS.depthStencil,
     StretchRect: HOST_MIRRORS.stretch,
 };
+
+/**
+ * The calls that read, or put where the guest reads it, state a ring's setters set
+ * (`left-out.js`): the getters, what is made of several states at once, and a Reset that keeps
+ * them, an Ex device's.
+ *
+ * @type {Record<string, true | ((device: any) => boolean)>}
+ */
+const NEEDS_VALUES = { ...Object.fromEntries(['GetRenderState', 'GetTransform',
+    'MultiplyTransform', 'GetTextureStageState', 'GetSamplerState', 'GetMaterial', 'GetLight',
+    'GetLightEnable', 'GetClipPlane', 'GetVertexShaderConstantF', 'GetVertexShaderConstantI',
+    'GetVertexShaderConstantB', 'GetPixelShaderConstantF', 'GetPixelShaderConstantI',
+    'GetPixelShaderConstantB', 'BeginStateBlock', 'CreateStateBlock', 'ValidateDevice',
+    'ProcessVertices', 'ResetEx'].map(name=>[name, /** @type {const} */ (true)])),
+Reset: device=>device.extended === true };
 
 const D3D_OK = 0;
 const S_FALSE = 1;
@@ -3100,8 +3116,11 @@ export function createDirect3D9Seam(
 
     /** A device method's failure, said once as a divergence (refusals.js). */
     const refusedLoudly = loudRefusals('Direct3D 9', divergence);
+    const leftOutCount = leftOutTally();
+    const leftOut = createLeftOut(leftOutCount, divergence);
     /** @param {Record<string, any>} methods */
-    const synced = methods=>syncedMethods(methods, shadowOf, refusedLoudly);
+    const synced = methods=>syncedMethods(leftOut.withValues(methods, NEEDS_VALUES), shadowOf,
+        refusedLoudly);
     /** @type {Record<string, (builder: { trap: number }) => number>} */
     const deviceGuests = guestsBut(deviceGroup, allocate
         ? {
@@ -3677,6 +3696,7 @@ export function createDirect3D9Seam(
                 } },
             });
             shadows.set(held.device, shadow);
+            leftOutCount.devices += held.device.playWhole ? 1 : 0;
             // The last reference can be a resource's: the device's pointers end with it.
             held.device.whenGone = ()=>{
                 shadow.close();
@@ -3875,6 +3895,8 @@ export function createDirect3D9Seam(
 
         /** What the device this program is drawing through has counted. */
         diagnostics: ()=>lastDevice?.diagnostics?.() ?? null,
+        /** What the devices leave out of their rings, and what had one played whole. */
+        leftOut: ()=>leftOutLine(leftOutCount),
 
         /**
          * What a live view reads of the device this program draws through

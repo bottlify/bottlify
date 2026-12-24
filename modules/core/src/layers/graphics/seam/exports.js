@@ -1031,6 +1031,7 @@ export function createGraphicsLibraries(
                 // and compressed blocks.
                 openglHeld: gl ? gl.held : null,
                 vulkan: vulkan.made()?.diagnostics() ?? null,
+                direct3d9: d3d9.made()?.leftOut() ?? null,
                 direct3d10: d3d10.made()?.diagnostics() ?? null,
                 // How the Presents of the version that presented were paced.
                 presentPacing: [d3d9.made()?.presentPacing(), d3d8.made()?.presentPacing()]

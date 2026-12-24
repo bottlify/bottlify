@@ -70,6 +70,9 @@ const PURE_GETTERS = new Set([
     // OpenGL's: which of a ring run's draws' copied indices still lie at their address, by
     // this side's write watch (`playRing`); the run made then is what is sent.
     'ringMarks',
+    // Direct3D 8's and 9's: whether this side has the values its rings left out
+    // (`seam/left-out.js`), and those the played side answered.
+    'playWhole', 'takeStateValues',
 ]);
 
 /**
