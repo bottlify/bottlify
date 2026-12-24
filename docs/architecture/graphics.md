@@ -516,7 +516,9 @@ flowchart TB
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
   engine thread and a warning goes to the console. A lost WebGPU device is not recovered for the
   program's devices ([`core/limits.md`](../core/limits/graphics.md)); the screen takes another
-  device on the same canvas, so what its windows draw themselves is still seen. An OpenGL entry point that is declared and
+  device on the same canvas, so what its windows draw themselves is still seen. The canvas goes
+  black, the frames nobody can show are counted (`lost` in the presenter's figures), and the first
+  of them is said as a `loss`. An OpenGL entry point that is declared and
   not implemented answers 0, and each call is a loss in the report (`opengl/exports.js`).
 
 Where to look in the code: [`core/src/layers/graphics/`](../../modules/core/src/layers/graphics/) (`d3d7`, `d3d8`, `d3d9`, `d3d10`, `ddraw`,

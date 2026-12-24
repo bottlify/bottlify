@@ -76,6 +76,12 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
     const ended = new Set();
     /** Frames a newer one took the place of before they were seen. */
     let unseen = 0;
+    /** Those nobody can show: drawn on a lost device, or come while the screen has none. */
+    let lostFrames = 0;
+    const lose = (count = 1)=>{
+        lostFrames += count;
+        tell('lost', [lostFrames]);
+    };
     const show = ()=>{
         const frames = [...newest.values()];
         newest.clear();
@@ -102,9 +108,13 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
      */
     const put = (frame, at, on = device)=>{
         const { source } = frame;
-        gone = gone === null ? null : gone + 1;
-        if (!screen || on !== device || late(source, at))
+        if (late(source, at))
         {
+            return;
+        }
+        if (!screen || on !== device)
+        {
+            lose();
             return;
         }
         newestAt.set(source, at);
@@ -142,6 +152,12 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         if (late(source, at))
         {
             picture.bitmap?.close();
+            return;
+        }
+        if (!screen)
+        {
+            picture.bitmap?.close();
+            lose();
             return;
         }
         let own = uploads.get(source);
@@ -196,14 +212,13 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             display.taken.show(serial, sharedNow());
         }
     };
-    /** Frames not shown since there is no device for good. @type {number | null} */
-    let gone = null;
     /** When the screen's devices were lost, the last ones. @type {number[]} */
     const losses = [];
     /**
      * The device is gone, and with it every picture kept. What a program drew with it stays
      * lost; what its windows show from now on is drawn by another, on the same canvas. That one
      * may go too, as the GPU's process restarts; with too many in a short time it is given up.
+     * The canvas goes black: nothing is left to copy the last picture from.
      *
      * @param {() => Promise<any>} another
      */
@@ -217,7 +232,11 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         making = new Promise(resolve=>{
             made = resolve;
         });
-        newest.clear();
+        if (newest.size > 0)
+        {
+            lose(newest.size);
+            newest.clear();
+        }
         uploads.clear();
         device = null;
         screen = null;
@@ -232,6 +251,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             const next = await another();
             ownDevice = next;
             make(next);
+            /** @type {any} */ (screen).blank();
             next.lost?.then((/** @type {{ reason?: string }} */ info)=>{
                 if (info?.reason !== 'destroyed')
                 {
@@ -242,7 +262,6 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         catch (e){
             tell('failed', [`no other GPU device for the canvas: ${
                 e instanceof Error ? e.message : e}`]);
-            gone = 0;
             tell('gone', []);
         }
         making = null;
@@ -275,8 +294,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             return kept;
         },
         showing: ()=>make !== null,
-        figures: ()=>(screen ? { unseen, ...screen.figures() }
-            : gone === null ? null : { unseen, lost: gone }),
+        figures: ()=>(make && { unseen, lost: lostFrames, ...screen?.figures() }),
         answers: {
             /**
              * Whether this browser gives a worker's canvas a WebGPU context, asked of another

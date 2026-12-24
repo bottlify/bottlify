@@ -430,9 +430,11 @@ test('the next device is watched as well, and three lost within a minute are the
     child.handlers.frame(0, 32, 4, 2, 16, 'bgra8unorm', 7);
     assert.equal(child.handlers.drain(), 7, 'its memory is the child\'s again');
     assert.deepEqual(crossed.slice(before), []);
-    assert.equal(/** @type {any} */ (there.presenter.diagnostics()).lost, 4);
+    assert.equal(/** @type {any} */ (there.presenter.diagnostics()).lost, 5,
+        'and the one under way');
     there.frame(filled(there.gpu, 7, 1), 9);
-    assert.equal(there.figures().lost, 1, 'and what is played there is counted there');
+    assert.equal(there.figures().lost, 2, 'and what is played there is counted there');
+    assert.equal(/** @type {any} */ (there.presenter.diagnostics()).lost, 6);
     assert.equal(there.losses.length, 2, 'said once');
 });
 
@@ -458,7 +460,7 @@ test('a lost device costs the picture, not the screen: the next is on another de
     assert.equal(there.taken(), 1);
     assert.deepEqual(next.of('writeTexture').map(call=>call.bytes[0]), [5]);
     assert.equal(next.of('draw').length, 1, 'through the ramp still set');
-    assert.deepEqual(there.losses, []);
+    assert.match(there.losses.join('; '), /^the GPU device was lost: [^;]*$/, 'of what it drew');
     there.frame(filled(there.gpu, 9, 1), 4, there.gpu.device);
     await Promise.resolve();
     assert.equal(next.of('draw').length, 1);
@@ -466,6 +468,43 @@ test('a lost device costs the picture, not the screen: the next is on another de
         throw new Error('none');
     });
     assert.match(there.losses.join(), /no other GPU device for the canvas: .*none/);
+});
+
+test('a program that goes on presenting on a lost device: each frame counted, said once', async()=>{
+    const there = await arm(true);
+    const old = there.gpu.device;
+    /** @param {number} value @param {number} at */
+    const present = (value, at)=>there.frame(filled(there.gpu, value, 1), at, old);
+    const lost = ()=>[there.figures()?.lost,
+        /** @type {any} */ (there.presenter.diagnostics()).lost];
+    present(1, 1);
+    await Promise.resolve();
+    assert.deepEqual(lost(), [0, 0]);
+    const next = createFakeDevice();
+    /** @type {(device: any) => void} */
+    let grant = ()=>{};
+    const made = there.lost(()=>new Promise(resolve=>{
+        grant = resolve;
+    }));
+    assert.deepEqual(there.losses, [], 'no frame is lost yet');
+    present(2, 2);
+    present(3, 3);
+    assert.deepEqual(lost(), [2, 2], 'while the screen is being made');
+    grant(Object.assign(next.device, { queue: next.queue }));
+    await made;
+    assert.deepEqual([...there.gpu.screen.getCurrentTexture().bytes.subarray(0, 4)],
+        [0, 0, 0, 0xff], 'black, where an empty canvas shows the page behind it');
+    present(4, 4);
+    there.frame(filled(there.gpu, 5, 1), 0, old);
+    assert.deepEqual(lost(), [3, 3], 'and once it is, but one presented before those');
+    assert.equal(there.figures().unseen, 1);
+    assert.equal(there.losses.length, 1, there.losses.join());
+    assert.match(there.losses[0], /GPU device was lost.*not shown from here on/);
+    handOver(there, 6, 1, 1, 5);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(next.of('writeTexture').map(call=>call.bytes[0]), [6]);
+    assert.equal(there.gpu.screen.getCurrentTexture().bytes[0], 6, 'what a window paints is seen');
+    assert.deepEqual(lost(), [3, 3]);
 });
 
 test('the surfaces of a second process on the engine\'s thread are its own', async()=>{

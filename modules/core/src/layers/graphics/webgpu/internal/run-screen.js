@@ -239,12 +239,26 @@ export function createRunScreen(options){
     };
 
     /**
-     * The finished frame, onto the canvas. That is configured in the frame's own format the first
-     * time and not again: a reconfigure clears it, and the last frame of a process that ended is
-     * to stay until the next has something to show.
+     * The canvas in a frame's own format, so the copy is a copy and not a conversion. Configured
+     * the first time and not again: a reconfigure clears it, and the last frame of a process that
+     * ended is to stay until the next has something to show.
      *
-     * @param {any} frame
+     * @param {string} format
      */
+    const configured = format=>{
+        if (screenFormat !== format)
+        {
+            screen.configure({
+                device: gpu,
+                format,
+                usage: TEXTURE_USAGE.COPY_DST | TEXTURE_USAGE.RENDER_ATTACHMENT,
+                alphaMode: 'opaque',
+            });
+            screenFormat = format;
+        }
+    };
+
+    /** The finished frame, onto the canvas. @param {any} frame */
     const showNow = frame=>{
         const surface = frame.surface;
         if (!gpu || !queue || !screen)
@@ -266,18 +280,7 @@ export function createRunScreen(options){
                 canvas.width = surface.width;
                 canvas.height = surface.height;
             }
-            if (screenFormat !== surface.format)
-            {
-                // Configured in the frame's own format, so the copy is a
-                // copy and not a conversion.
-                screen.configure({
-                    device: gpu,
-                    format: surface.format,
-                    usage: TEXTURE_USAGE.COPY_DST | TEXTURE_USAGE.RENDER_ATTACHMENT,
-                    alphaMode: 'opaque',
-                });
-                screenFormat = surface.format;
-            }
+            configured(surface.format);
             const encoder = gpu.createCommandEncoder({ label: 'present' });
             const canvasTexture = screen.getCurrentTexture();
             if (gammaInEffect && readable(surface.texture))
@@ -585,6 +588,16 @@ export function createRunScreen(options){
         keeps: Boolean(gpu && queue),
 
         show,
+
+        /** Black until something is shown: a canvas with nothing on it lets the page through. */
+        blank(){
+            configured(FORMAT);
+            const encoder = gpu.createCommandEncoder({ label: 'blank' });
+            encoder.beginRenderPass({ label: 'blank', colorAttachments: [{
+                view: screen.getCurrentTexture().createView(), loadOp: 'clear',
+                clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] }).end();
+            queue.submit([encoder.finish()]);
+        },
 
         /**
          * A process's windows over its own picture: where they are on its desktop, inside it, and
