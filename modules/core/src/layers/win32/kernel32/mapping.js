@@ -1558,7 +1558,7 @@ export function createMappingFunctions(host){
                             const { process, shared, share, take } = host.sharedViews;
                             const external = mapping.contents || mapping.watch;
                             const window = { process, address, offset, length: wanted,
-                                foldBytes: guest.foldBytes, write: guest.setBytes, region,
+                                foldRuns: guest.foldRuns, write: guest.setBytes, region,
                                 zero: (/** @type {number} */ at, /** @type {number} */ n)=>
                                     guest.fill(at, 0, n),
                                 share: external ? undefined : share,

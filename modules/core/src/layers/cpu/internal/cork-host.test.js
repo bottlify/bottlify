@@ -427,6 +427,14 @@ test('bytes read into a buffer at an offset are the fold\'s, across disjoint fra
             out.set(part, offset);
             return out;
         }, new Uint8Array(length));
+        /** @type {import('../../../system/port.js').FoldRuns} */
+        const runs = h.foldPhysicalRuns;
+        const inPlace = runs(at, length, (out, offset, bytes, from = NaN, size = NaN)=>{
+            assert.ok(size < bytes.length, 'a place in the memory, not a view of the piece');
+            out.set(bytes.subarray(from, from + size), offset);
+            return out;
+        }, new Uint8Array(length));
+        assert.deepEqual([...inPlace], [...folded]);
         const into = new Uint8Array(length + 10).fill(0xee);
         assert.equal(h.readInto(at, length, into, 5), length);
         assert.deepEqual([...into.subarray(5, 5 + length)], [...folded]);

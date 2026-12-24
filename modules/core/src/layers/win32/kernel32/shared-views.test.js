@@ -22,13 +22,13 @@ function processMemory(piece = 0x10000){
     const bytes = new Uint8Array(0x10000);
     /** How often it was read. */
     const reads = { folds: 0 };
-    /** @type {import('../../../system/port.js').FoldBytes} */
-    const foldBytes = (at, count, take, seed)=>{
+    /** @type {import('../../../system/port.js').FoldRuns} */
+    const foldRuns = (at, count, take, seed)=>{
         reads.folds++;
         for (let done = 0; done < count;)
         {
             const size = Math.min(count - done, piece - (at + done) % piece);
-            seed = take(seed, done, bytes.subarray(at + done, at + done + size));
+            seed = take(seed, done, bytes, at + done, size);
             done += size;
         }
         return seed;
@@ -38,7 +38,7 @@ function processMemory(piece = 0x10000){
         /** @param {number} process @param {number} address @param {number} offset @param {number} length */
         view: (process, address, offset, length)=>({
             process, address, offset, length,
-            foldBytes,
+            foldRuns,
             zero: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.fill(0, at, at + n),
             write: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>bytes.set(data, at),
         }),
@@ -321,7 +321,7 @@ function mapped(process){
         process, address: 0, offset: 0, length: bytes.length,
         region: { length: bytes.length, writable: true, pages: new Map(),
             copies: { watch: null }, protect: 4 },
-        foldBytes: (at, count, take, seed)=>take(seed, 0, bytes.subarray(at, at + count)),
+        foldRuns: (at, count, take, seed)=>take(seed, 0, bytes.subarray(at, at + count)),
         zero: (at, n)=>bytes.fill(0, at, at + n),
         write: (address, data)=>bytes.set(data, address),
         share: (address, length, other)=>{
@@ -634,7 +634,7 @@ function wideView(process, size){
     const bytes = new Uint8Array(size);
     /** @type {import('./shared-views.js').SharedView} */
     const view = { process, address: 0, offset: 0, length: size,
-        foldBytes: (at, count, take, seed)=>take(seed, 0, bytes.subarray(at, at + count)),
+        foldRuns: (at, count, take, seed)=>take(seed, 0, bytes.subarray(at, at + count)),
         zero: (at, count)=>bytes.fill(0, at, at + count),
         write: (at, data)=>bytes.set(data, at) };
     return { bytes, view };
@@ -706,14 +706,14 @@ test('a later read failure cannot hide an already merged page from its reader', 
     shared.attach(mapping, 8192, owner.view);
     shared.attach(mapping, 8192, reader.view);
     owner.bytes[0] = 17;
-    const read = owner.view.foldBytes;
-    owner.view.foldBytes = (at, length, take, seed)=>{
+    const read = owner.view.foldRuns;
+    owner.view.foldRuns = (at, length, take, seed)=>{
         // The first page is handed over, the next is not to be had.
         read(at, 4096, take, seed);
         throw new Error('test read');
     };
     assert.throws(()=>shared.leave(1), /test read/);
-    owner.view.foldBytes = read;
+    owner.view.foldRuns = read;
     shared.enter(2);
     assert.equal(reader.bytes[0], 17);
     shared.close(mapping);
@@ -970,7 +970,7 @@ test('Cellar separates two live aliases in one protection change and frees the p
     const read = (at, count)=>new Uint8Array(run.memory.buffer, placeOf(table, at), count);
     /** @param {number} address @returns {import('./shared-views.js').SharedView} */
     const view = address=>({ address, length: size, offset: 0, process: 1,
-        foldBytes: (at, count, take, seed)=>take(seed, 0, read(at, count)),
+        foldRuns: (at, count, take, seed)=>take(seed, 0, read(at, count)),
         region: { length: size, writable: true, pages: new Map(), protect: 4,
             copies: { watch: null } },
         write: (at, data)=>read(at, data.length).set(data),
@@ -1109,8 +1109,8 @@ test('a short tail is saved before the full frames change owners and can fail fo
             taken++;
             return [a.page, b.page];
         };
-        const read = owner.view.foldBytes;
-        owner.view.foldBytes = (at, count, take, seed)=>{
+        const read = owner.view.foldRuns;
+        owner.view.foldRuns = (at, count, take, seed)=>{
             assert.ok(at >= 2 * F, 'read a transferable frame');
             return read(at, count, take, seed);
         };
@@ -1293,13 +1293,13 @@ test('a look begun inside another is refused, and the one after it is as any', (
     shared.attach(mapping, 64, one.view(1, 0, 0, 64));
     const other = two.view(2, 0, 0, 64);
     shared.attach(mapping, 64, other);
-    const { foldBytes } = other;
-    other.foldBytes = (at, length, take, seed)=>{
+    const { foldRuns } = other;
+    other.foldRuns = (at, length, take, seed)=>{
         shared.leave(1);
-        return foldBytes(at, length, take, seed);
+        return foldRuns(at, length, take, seed);
     };
     assert.throws(()=>shared.leave(2), /inside another/);
-    other.foldBytes = foldBytes;
+    other.foldRuns = foldRuns;
     two.bytes[3] = 9;
     shared.leave(2);
     shared.enter(1);

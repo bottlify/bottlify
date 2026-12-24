@@ -2323,7 +2323,20 @@ export function createCorkHost(config){
      * `take` runs. No generator, tuple or backing store per piece.
      * @type {import('../../../system/port.js').FoldBytes}
      */
-    const foldPhysical = (address, length, take, seed)=>{
+    const foldPhysical = (address, length, take, seed)=>
+        foldPieces(address, length, take, seed, false);
+    /** The same with each piece where it lies, no view of it made.
+     * @type {import('../../../system/port.js').FoldRuns} */
+    const foldPhysicalRuns = (address, length, take, seed)=>
+        foldPieces(address, length, take, seed, true);
+    /**
+     * @template T
+     * @param {number} address @param {number} length
+     * @param {(state: T, offset: number, bytes: Uint8Array, from?: number, length?: number)
+     *     => T} take
+     * @param {T} seed @param {boolean} inPlace
+     */
+    function foldPieces(address, length, take, seed, inPlace){
         const start = hostAt(address);
         for (let offset = 0; offset < length;)
         {
@@ -2331,13 +2344,13 @@ export function createCorkHost(config){
             const size = mmuWord < 0 ? length
                 : Math.min(length - offset, 0x10000 - at % 0x10000);
             const from = placed(at);
-            const bytes = holds(from, size) ? ram.subarray(from, from + size)
-                : padded(from, size);
-            seed = take(seed, offset, bytes);
+            seed = !holds(from, size) ? take(seed, offset, padded(from, size))
+                : inPlace ? take(seed, offset, ram, from, size)
+                    : take(seed, offset, ram.subarray(from, from + size));
             offset += size;
         }
         return seed;
-    };
+    }
     /**
      * The last destination `readInto` was given, and its first dword in the memory.
      * @type {Uint8Array}
@@ -4863,6 +4876,7 @@ export function createCorkHost(config){
             return padded(address, length);
         },
         foldPhysical,
+        foldPhysicalRuns,
         readInto,
         /** @param {number} at */
         readU32: at=>{
@@ -5888,7 +5902,8 @@ export function createCorkHost(config){
     {
         const inside = section;
         for (const name of /** @type {const} */ (['readPhysical', 'contiguousPhysical',
-            'viewStands', 'foldPhysical', 'readInto', 'readU32', 'readU32sInto', 'readF32',
+            'viewStands', 'foldPhysical', 'foldPhysicalRuns', 'readInto', 'readU32',
+            'readU32sInto', 'readF32',
             'writePhysical', 'writeData', 'moveData', 'writePhysicalInto', 'writeU32Data',
             'fillData']))
         {
