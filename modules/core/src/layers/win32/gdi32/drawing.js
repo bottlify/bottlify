@@ -602,11 +602,24 @@ export function createDrawingFunctions(
 
     const afterWaiting = afterWait(host);
     /**
-     * What `use` answers, once OpenGL's code is here, as the call of the thread that asked.
+     * What `use` answers of `handle`, once OpenGL's code is here, as the call of the thread
+     * that asked.
      *
-     * @param {() => number | Promise<number>} use @returns {number | Promise<number>}
+     * @param {(handle: number) => number | Promise<number>} use @param {number} [handle]
+     * @returns {number | Promise<number>}
      */
-    const withOpengl = use=>afterWaiting(services.bringOpengl?.(), use);
+    const withOpengl = (use, handle = 0)=>{
+        const coming = services.bringOpengl?.();
+        return coming ? whenHere(coming, use, handle) : use(handle);
+    };
+    /**
+     * Apart, so that a frame's SwapBuffers makes no closure for a wait it has not.
+     *
+     * @param {Promise<void>} coming @param {(handle: number) => number | Promise<number>} use
+     * @param {number} handle
+     */
+    const whenHere = (coming, use, handle)=>afterWaiting(coming, ()=>use(handle));
+    const swapBuffers = (/** @type {number} */ handle)=>services.swapBuffers?.(handle) ?? 0;
 
     /** @type {any} */
     let drawing;
@@ -4863,7 +4876,7 @@ export function createDrawingFunctions(
                 {
                     return refuse(ERROR_INVALID_HANDLE);
                 }
-                return withOpengl(()=>services.swapBuffers?.(handle >>> 0) ?? 0);
+                return withOpengl(swapBuffers, handle >>> 0);
             },
         },
     });
