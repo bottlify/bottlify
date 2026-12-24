@@ -585,7 +585,7 @@ export function processesBeside(deps){
                     // read where the run keeps them.
                     windowCells: system.windows?.cells ?? null,
                     objectNames: shareNames(options.run),
-                    cache: { shared: joined.shared },
+                    cache: { shared: joined.shared, pageFile: joined.pageFile },
                     // Where the run's store keeps its records in that cache, if it does.
                     records: sharedRecords(translationStore, joined) ?? null,
                     options: {

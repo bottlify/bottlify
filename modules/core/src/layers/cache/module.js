@@ -67,7 +67,8 @@ import { createScratches } from './scratch.js';
  * own (`join`): the keeper's one memory and the root of its index, which hold
  * every body placed before and after.
  *
- * @typedef {{ shared: import('@bottlify/cellar').SharedIndex }} Joined
+ * @typedef {{ shared: import('@bottlify/cellar').SharedIndex, pageFile?: boolean }} Joined
+ * `pageFile`: whether the run has one (`RunCache.pageFile`)
  */
 
 /** Joins a thread to the run's cache: what it makes its reader over. @typedef {() => Joined | null} Join */
