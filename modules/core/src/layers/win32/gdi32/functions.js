@@ -56,7 +56,6 @@ import {
     writeSize,
     writeTextMetrics,
     writeTextMetricsW,
-    isDashed,
 } from './structs.js';
 import { readRect } from '../user32/structs.js';
 import { floatBits } from '../../../system/floats.js';
@@ -3397,20 +3396,23 @@ export function createGdiFunctions(host){
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                // Dashes are drawn for a cosmetic pen of the four named styles alone.
-                if (user || kind === PS_ALTERNATE
-                    || geometric && isDashed(kind))
+                if (!geometric && (user || kind === PS_ALTERNATE))
                 {
-                    host.divergence?.('ExtCreatePen', user || kind === PS_ALTERNATE
-                        ? 'a pen of its own dashes draws whole lines'
-                        : 'a dashed geometric pen draws whole lines');
+                    host.divergence?.('ExtCreatePen',
+                        'a cosmetic pen of its own dashes draws whole lines');
                 }
+                // A pattern is copied into a brush of the pen's own: the bitmap may go.
+                const ink = !geometric || !pattern ? 0
+                    : (brushStyle >>> 0) === BS_PATTERN ? patternBrush(hatch)
+                        : dibPatternBrush((brushStyle >>> 0) === BS_DIBPATTERN
+                            ? host.lockGlobal?.(hatch) ?? hatch : wholeAddress(hatch), color >>> 0);
                 return objects.create('pen', {
                     style: kind, width: width | 0, color: pattern ? 0 : color >>> 0,
                     extended: style >>> 0,
                     brushStyle: (brushStyle >>> 0) === BS_DIBPATTERN ? BS_DIBPATTERNPT
                         : brushStyle >>> 0,
                     hatch: hatch >>> 0,
+                    ...ink ? { ink, free: ()=>objects.remove(ink) } : {},
                     entries: user ? Array.from({ length: count >>> 0 },
                         (_, index)=>guest.u32(wholeAddress(dashes) + index * 4)) : [],
                 });

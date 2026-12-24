@@ -112,6 +112,7 @@
  "layers/graphics/webgpu/internal/pipeline.js",
  "layers/graphics/webgpu/internal/presenter.js",
  "layers/graphics/webgpu/internal/programmable.js",
+ "layers/graphics/webgpu/internal/run-screen.js",
  "layers/graphics/webgpu/internal/textures.js",
  "layers/graphics/webgpu/internal/uploadable.js",
  "layers/graphics/webgpu/internal/vertexformat.js",

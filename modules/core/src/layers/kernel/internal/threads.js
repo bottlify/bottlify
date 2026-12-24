@@ -84,24 +84,22 @@ const threadFields = slotLayout({
     frozen: 'number', exitCode: 'nullable', waitId: 'number', awaitingHost: 'boolean',
     answeredElsewhere: 'boolean',
 }, ['lastRanAt', 'readySince', 'quantumUsed', 'sinceWait', 'betweenWaits', 'perMs',
-    'cpuMs', 'crossRate', 'instructions', 'hostTotal', 'blockedAt', 'publishedAt',
-    'aheadAt']);
+    'cpuMs', 'crossRate', 'instructions', 'hostTotal', 'blockedAt', 'publishedAt']);
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
     sinceWait: SINCE_WAIT, betweenWaits: BETWEEN_WAITS, perMs: RATE, cpuMs: CPU,
     crossRate: CROSS, instructions: RETIRED, hostTotal: HOST_TOTAL,
-    blockedAt: BLOCKED_AT, publishedAt: PUBLISHED_AT, aheadAt: AHEAD_AT } = threadFields.index;
+    blockedAt: BLOCKED_AT, publishedAt: PUBLISHED_AT } = threadFields.index;
 
 /**
  * What `times` holds: when the last slice ended; the processor time the threads took;
  * the rate (`perMs`) of the last thread measured here, given to one not measured yet; when
  * the last shared turn returned;
  * since when this executor has had nothing of its own while another ran a thread it could
- * run (`RECALL_MS`), below zero for not; when the slice running here began; the processor
- * time left of the boost a starved thread has (`raised`); and what the threads a wait's end put
- * ahead of their equals ran there (`rejoin`).
+ * run (`RECALL_MS`), below zero for not; when the slice running here began; and the processor
+ * time left of the boost a starved thread has (`raised`).
  */
-const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, BEGAN, BOOST_LEFT, AHEAD, TIMES] =
-    [0, 1, 2, 3, 4, 5, 6, 7, 8];
+const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, BEGAN, BOOST_LEFT, TIMES] =
+    [0, 1, 2, 3, 4, 5, 6, 7];
 
 /** How many seconds back the busy time by thread is kept. */
 const BUSY_SECONDS = 10;
@@ -925,53 +923,17 @@ export function createScheduler(options){
 
     const quantumMs = options.quantumMs ?? 0;
     /**
-     * Whether `other` is ready or running in its own place, not ahead of its equals, and no
-     * lower than `thread`: one below gets nothing of what a wait of `thread`'s gives.
-     * @param {any} other @param {any} thread
-     */
-    const computes = (other, thread)=>other !== thread && !other.ahead
-        && (other.state === ThreadState.READY || other.state === ThreadState.RUNNING)
-        && absolutePriority(other.priority) >= absolutePriority(thread.priority);
-    /**
      * To the back of the queue, its quantum whole again: what it had is used, or given away.
-     * Behind one that ran ahead the others' are whole too: what they ran in its waits has paid
-     * for it (`paidByWait`), and counted against them as well it left them less than their part.
-     * One whose slice goes on elsewhere uses that slice of it, counted at the slice's end.
      * @param {any} thread
      */
     const giveWay = thread=>{
-        for (let i = 0; thread.ahead && i < threads.length; i++)
-        {
-            if (computes(threads[i], thread))
-            {
-                threadFields.numbers(threads[i])[QUANTUM_USED] = 0;
-            }
-        }
         threadFields.numbers(thread)[QUANTUM_USED] = 0;
-        thread.ahead = false;
         moveTo(threads, threads.indexOf(thread), threads.length - 1);
     };
     /**
-     * What a wait gave each thread that computes, in ms: the time since, less what threads ran
-     * ahead of their equals in it (two that wait by turns would starve them), divided among
-     * them. So a thread keeps its place while it takes no more than its part.
-     * @param {any} thread @param {Float64Array} row  Its numbers.
-     */
-    const paidByWait = (thread, row)=>{
-        let computing = 0;
-        for (let i = 0; i < threads.length; i++)
-        {
-            computing += computes(threads[i], thread) ? 1 : 0;
-        }
-        const processors = cpu.executors().length + 1;
-        return Math.max(0, wall() - row[LAST_RAN] - (times[AHEAD] - row[AHEAD_AT]))
-            * Math.min(1, processors / computing);
-    };
-    /**
      * The place of a thread whose wait has ended: before those that compute, as Windows'
-     * boost for a wait satisfied puts it, and behind those woken before it. Its wait pays for
-     * the quantum it used (`paidByWait`); one whose quantum is used still goes to the back, or
-     * a thread that waits often would starve its equals (A311).
+     * boost for a wait satisfied puts it, and behind those woken before it. One whose quantum
+     * is used goes to the back, or a thread that waits often would starve its equals.
      * @param {any} thread
      */
     const rejoin = thread=>{
@@ -985,13 +947,7 @@ export function createScheduler(options){
             threadFields.numbers(thread)[QUANTUM_USED] = 0;
             return;
         }
-        const row = threadFields.numbers(thread);
-        // Woken before the slice it waits in has ended, it has not stood aside at all.
-        if (row[BLOCKED_AT] <= row[LAST_RAN])
-        {
-            row[QUANTUM_USED] -= Math.min(row[QUANTUM_USED], paidByWait(thread, row));
-        }
-        if (row[QUANTUM_USED] >= quantumMs)
+        if (threadFields.numbers(thread)[QUANTUM_USED] >= quantumMs)
         {
             giveWay(thread);
             return;
@@ -1004,7 +960,6 @@ export function createScheduler(options){
         }
         moveTo(threads, from, at);
         thread.rejoined = true;
-        thread.ahead = true;
     };
 
     const boostMs = options.boostMs ?? 0;
@@ -1352,8 +1307,6 @@ export function createScheduler(options){
         next.boosted = false;
         next.takesTurn = false;
         row[QUANTUM_USED] += held;
-        times[AHEAD] += next.ahead ? held : 0;
-        row[AHEAD_AT] = times[AHEAD];
         row[SINCE_WAIT] += held;
         // A turn given away is no wait: a thread spinning on Sleep(0) is no short visitor.
         if (next.state === ThreadState.BLOCKED && !next.gaveTurn)
@@ -3093,10 +3046,6 @@ export function createScheduler(options){
                 betweenWaits: -1,
                 /** Back from a wait and not run since (`rejoin`). */
                 rejoined: false,
-                /** In the place a wait's end gave it, till its quantum is used (`rejoin`). */
-                ahead: false,
-                /** What had been run so by any thread when its last slice ended, host ms. */
-                aheadAt: 0,
                 /** In a wait that gave its turn away: its place is behind its equals. */
                 gaveTurn: false,
                 /** Turns it was given for having been passed over too long. */

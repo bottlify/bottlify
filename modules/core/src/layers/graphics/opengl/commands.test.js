@@ -120,7 +120,15 @@ const word = i=>WORDS[i % WORDS.length];
  * @param {(i: number) => number} wordAt  an argument that is no pointer, count or choice
  */
 function compared({ bytes, log, table, context }, named, wordAt){
-    const guest = portOver(bytes);
+    const held = new Int32Array(bytes.buffer);
+    // The records lying together in the memory, and in frames apart, copied to be read.
+    const guests = [portOver(bytes), portOver(bytes, { placedWords: (address, count, into)=>{
+        into.words = held;
+        into.at = address / 4;
+        return address / 4 + count <= held.length;
+    } })];
+    assert.deepEqual(guests.map(one=>one.placedWords(RING, 4, { words: held, at: 0 })),
+        [false, true]);
     for (const [name, entry] of Object.entries(GL_COMMANDS.COMMANDS)
         .filter(([call])=>named(call)))
     {
@@ -168,11 +176,14 @@ function compared({ bytes, log, table, context }, named, wordAt){
                 `${name}${choice ? ` (${choice})` : ''} within a batch`);
             // The same record where a ring leaves it, in guest memory: the same calls.
             bytes.set(new Uint8Array(record.buffer), RING);
-            assert.equal(GL_COMMANDS.runCommands(context(),
-                new GuestSpan(guest, RING, record.byteLength), [], ()=>{}), 1);
-            assert.deepEqual(log.splice(0).map(made=>made.map(arg=>(arg instanceof GuestSpan
-                ? [...guest.snapshot(arg.address, arg.length)] : arg))), direct,
-            `${name}${choice ? ` (${choice})` : ''} from guest memory`);
+            for (const guest of guests)
+            {
+                assert.equal(GL_COMMANDS.runCommands(context(),
+                    new GuestSpan(guest, RING, record.byteLength), [], ()=>{}), 1);
+                assert.deepEqual(log.splice(0).map(made=>made.map(arg=>(arg instanceof GuestSpan
+                    ? [...guest.snapshot(arg.address, arg.length)] : arg))), direct,
+                `${name}${choice ? ` (${choice})` : ''} from guest memory`);
+            }
         }
     }
 }
