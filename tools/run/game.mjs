@@ -75,8 +75,8 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
     describeRelinked,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeSpoiled, describeStoresOnCode, describeFootprint, describeTabMemory, describeTogether,
-    describeWriteWatch,
+    describeOpenings, describeSpoiled, describeStoresOnCode, describeFootprint, describeTabMemory,
+    describeTogether, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -1325,6 +1325,10 @@ function describe(result, context, calls, symbols){
         say(`  ${line}`);
     }
     const executors = result.executors;
+    for (const line of describeOpenings(executors?.opened ?? [], result.frameRecords ?? []))
+    {
+        say(`  ${line}`);
+    }
     if (executors?.refused)
     {
         say(`  executors: REFUSED -- ${executors.refused}`);

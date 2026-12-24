@@ -11,11 +11,21 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeStart, describeCodeMarks,
     describeNoRoom, describeStoresOnCode, describeSpoiled, describeFootprint, describeTabMemory,
-    describeTogether,
-    describeWriteWatch, liveWriteWatch,
+    describeOpenings, describeTogether, describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
+
+test('what opening an executor cost a frame is read beside the frames before it', ()=>{
+    const frames = [[1000, 90], [16_000, 12], [19_990, 30], [20_100, 41], [25_000, 20],
+        [25_400, 70]].map(([startedAt, ms])=>({ startedAt, ms }));
+    assert.deepEqual(describeOpenings([{ index: 1, asked: 20_000, open: 20_250 }], frames), [
+        'executor 1 asked for at 20.0 s, open 250 ms later: longest frame 41.0 ms from then to'
+            + ' 5 s after, 30.0 ms in the 5 s before']);
+    assert.match(describeOpenings([{ index: 1, asked: 500, open: 600 }], [])[0],
+        /longest frame not measured from .*, not measured in/);
+    assert.deepEqual(describeOpenings([], frames), []);
+});
 
 test('the share of time two threads could compute at once, by thread, or not measured', ()=>{
     const lines = describeTogether({ ms: [9000, 800, 200, 0], most: 0.301, mostOver: 5,
