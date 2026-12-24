@@ -48,7 +48,7 @@ export async function giveCanvas(worker, link, canvas, clock, on){
         return false;
     }
     link.lost = null;
-    link.handlers.screen = { ...on, taken(){}, gone(){
+    link.handlers.screen = { ...on, taken(){}, lost(){}, gone(){
         link.lost ??= 0;
     } };
     if (canvas)
@@ -128,6 +128,17 @@ export async function displayThere(run, worker, there, source, windows, count, h
             sendBitmap(next[1]);
         }
     };
+    /** The frames lost on the graphics thread, as it counts them. */
+    let lostThere = 0;
+    /** @param {number} all */
+    screen.lost = all=>{
+        if (lostThere === 0 && typeof there.lost !== 'number')
+        {
+            lost('the GPU device was lost: what the program draws with it is not shown from here'
+                + ' on');
+        }
+        lostThere = all;
+    };
     const { gone } = screen;
     screen.gone = ()=>{
         gone();
@@ -200,8 +211,8 @@ export async function displayThere(run, worker, there, source, windows, count, h
             presented: ()=>({ count: count(), history: null,
                 notRecorded: 'the frames are shown on the graphics thread' }),
             shown: ()=>({ count: count(), by: {} }),
-            figures: ()=>({ shown: count(), unseen, lost: there.lost ?? 0, composes: true,
-                on: 'graphics worker' }),
+            figures: ()=>({ shown: count(), unseen, lost: lostThere + (there.lost ?? 0),
+                composes: true, on: 'graphics worker' }),
             dispose(){},
         },
     };
