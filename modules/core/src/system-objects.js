@@ -18,30 +18,18 @@
  * is told which of its waits ended and how. So who gets a signalled object is
  * decided once, by the same code for every process, whichever thread waits.
  *
- * With a shared directory, even numbers identify live Cellar slots and
- * odd numbers stay local to the link. A close releases the last holder.
+ * An object goes by the number the run's table gave its name
+ * (`object-names.js`), a wait by the word its result is written to
+ * (`wait-words.js`).
  */
 
-import { RunNames } from './system/object-names.js';
-import { createSyncObjects, unqueue } from './layers/kernel/internal/sync.js';
+import { NameHolds } from './system/object-names.js';
+import { KeyedRows } from './system/keyed-rows.js';
+import { LENT_WORDS, waitEnder } from './system/wait-words.js';
+import { WaitResult, createSyncObjects } from './layers/kernel/internal/sync.js';
 
 /** What a process may ask for, kind by kind. */
 const KINDS = new Set(['event', 'semaphore', 'mutex']);
-
-/**
- * @typedef {{ object: any } | { result: number }} WaitEntry
- *
- * Pending deliveries can outlive a link. Capture only its token table and
- * the particular result being delivered, even when the token is reused.
- * @param {Map<number, WaitEntry>} waits @param {number} token
- * @param {{ result: number }} receipt
- */
-const delivered = (waits, token, receipt)=>()=>{
-    if (waits.get(token) === receipt)
-    {
-        waits.delete(token);
-    }
-};
 
 /**
  * The scheduler of the objects made here, which never blocks anyone, since
@@ -60,64 +48,44 @@ const NOBODY = Object.freeze({
 
 /**
  * @param {Object} deps
- * @param {Map<string, { kind: string, object: any, refs: number }>} deps.table
+ * @param {import('./system/object-names.js').RunNames} deps.table
  *     the run's named objects, every process's
- * @param {(token: number, result: number) => Promise<unknown>} deps.wake
- *     tells the process across the link that one of its waits ended
+ * @param {import('./system/slot-rows.js').Run} deps.run
+ * @param {(threadId: number, token: number) => void} deps.wake
+ *     tells the process that one of its waits ended
  * @param {Map<number, any>} [deps.processes]
- *     the run's directory of processes by id, each with the event its exit
- *     sets: what a process across the link opens another by
+ *     the run's processes by id, each with the event its exit sets
  */
-export function objectHandlers({ table, wake, processes }){
+export function objectHandlers({ table, run, wake, processes }){
     // Made only for what a process across a link names first.
     /** @type {ReturnType<typeof createSyncObjects> | undefined} */
     let local;
     const sync = ()=>local ??= createSyncObjects({ scheduler: NOBODY });
-    // Named objects live in the run's table alone. A peek or a close here
-    // must not pin one when a different link drops its last reference.
-    /** @type {Map<number, { name: string, refs: number }> | undefined} */
-    let byId;
-    /** @type {WeakMap<object, number> | undefined} */
-    let ids;
-    /** @type {import('./system/object-names.js').ObjectNames | null} */
-    let directory = null;
-    /** @type {import('./system/object-names.js').Run | undefined} */
-    let nameRun;
-    let next = 1;
-    /** @param {any} object @param {string} name @param {number} [refs] */
-    const numberOf = (object, name, refs = 0)=>{
-        const slot = directory?.find(name);
-        let id = slot ? slot * 2 : ids?.get(object);
-        if (id === undefined)
+    /**
+     * What the link has here: its references to the run's names, its waits
+     * still queued, each by its token, and where the words lent to it lie.
+     *
+     * @type {{ holds: NameHolds, waits: KeyedRows, lent: number[] } | null}
+     */
+    let joined = null;
+    const ours = ()=>{
+        if (!joined)
         {
-            id = next;
-            next += directory ? 2 : 1;
-            (ids ??= new WeakMap()).set(object, id);
+            throw new Error('objects: the link has not joined, or has gone');
         }
-        const row = byId?.get(id);
-        if (row)
-        {
-            row.refs += refs;
-        }
-        else if (!slot || refs)
-        {
-            (byId ??= new Map()).set(id, { name, refs });
-        }
-        return id;
+        return joined;
     };
-    /** @param {any} object @param {number} id */
-    const current = (object, id)=>directory && id % 2 === 0
-        ? directory.slots.slot(id / 2) >= 0 : ids?.get(object) === id;
     /** @param {number} id */
-    const objectOf = id=>{
-        const name = byId?.get(id)?.name ?? directory?.nameOf(id);
-        const object = name != null ? table.get(name)?.object : undefined;
-        if (!object || !current(object, id))
+    const entryOf = id=>{
+        const entry = table.numbered(id);
+        if (!entry)
         {
             throw new Error(`objects: nothing is numbered ${id}`);
         }
-        return object;
+        return entry;
     };
+    /** @param {number} id */
+    const objectOf = id=>entryOf(id).object;
 
     // Process ids are unique for the run. Their exits already have a
     // directory, so use negative numbers on the link for waits on them.
@@ -141,24 +109,13 @@ export function objectHandlers({ table, wake, processes }){
     // A thread can wait on several objects at once. The queued record
     // belongs to one token, while ownership lasts only on the mutex itself.
     let usedMutex = false;
-    /** Queued waits and results awaiting delivery. @type {Map<number, WaitEntry> | undefined} */
-    let waits;
+    const end = waitEnder(run);
     const scheduler = {
         wake(/** @type {any} */ woken){
-            const { token } = woken;
-            woken.object = null;
-            const receipt = { result: woken.waitResult };
-            (waits ??= new Map()).set(token, receipt);
-            const finish = delivered(waits, token, receipt);
-            // A process gone meanwhile hears nothing. Either outcome retires the result.
-            try
-            {
-                wake(token, receipt.result).then(finish, finish);
-            }
-            catch (e){
-                finish();
-                throw e;
-            }
+            const { id, token } = woken;
+            ours().waits.remove(token);
+            end(token, woken.waitResult);
+            wake(id, token);
         },
     };
     /** @param {any} owner @param {number} id */
@@ -186,34 +143,28 @@ export function objectHandlers({ table, wake, processes }){
         return !entry ? null : entry.kind === kind ? entry : 'taken';
     };
 
-    /** @param {(thread: any) => boolean} ours */
-    const abandon = ours=>{
+    /** @param {(thread: any) => boolean} leaving */
+    const abandon = leaving=>{
         // The thread may still own a mutex after closing its handle.
         if (usedMutex)
         {
             for (const { kind, object } of table.values())
             {
-                if (kind === 'mutex' && object.owner && ours(object.owner))
+                if (kind === 'mutex' && object.owner && leaving(object.owner))
                 {
-                    sync().forsake(object, ours);
+                    sync().forsake(object, leaving);
                 }
             }
         }
     };
 
     return {
-        /** Before the first call, once the worker is ready to attach.
-         * @param {import('./system/object-names.js').Run} run */
-        shareNames(run){
-            if (table instanceof RunNames && !directory && next === 1 && !byId?.size)
-            {
-                directory = table.join(run);
-                if (directory)
-                {
-                    nameRun = run;
-                }
-            }
-            return directory?.memory ?? null;
+        /** Before the first call: the directory its worker reads the names in. */
+        join(){
+            const directory = table.join();
+            joined = { holds: new NameHolds(table), waits: new KeyedRows(run, []),
+                lent: [] };
+            return directory;
         },
         /**
          * The process across the link has ended: what it waited on forgets it,
@@ -221,62 +172,20 @@ export function objectHandlers({ table, wake, processes }){
          * abandons a dead thread's -- the next waiter takes it and is told.
          */
         dispose(){
-            /** @param {any} thread */
-            const ours = thread=>{
-                if (thread.scheduler !== scheduler)
-                {
-                    return false;
-                }
-                // One pass over this queue removes all of this link's
-                // waits. Do not visit it again for each removed token.
-                if (waits && waits.get(thread.token) === thread)
-                {
-                    waits.delete(thread.token);
-                }
-                return true;
-            };
-            if (waits)
+            if (!joined)
             {
-                for (const wait of waits.values())
-                {
-                    if ('object' in wait)
-                    {
-                        sync().forsake(wait.object, ours);
-                    }
-                }
-                waits.clear();
-                waits = undefined;
+                return;
             }
-            abandon(ours);
-            if (byId)
-            {
-                for (const [id, { name, refs }] of byId)
-                {
-                    if (!refs)
-                    {
-                        continue;
-                    }
-                    const entry = table.get(name);
-                    if (entry && current(entry.object, id))
-                    {
-                        entry.refs -= refs;
-                        if (entry.refs <= 0)
-                        {
-                            table.delete(name);
-                        }
-                    }
-                }
-                byId = undefined;
-            }
+            const { holds, waits, lent } = joined;
+            waits.forEach(row=>sync().stopWaiting(waits.objects[row]));
+            waits.dispose();
+            lent.forEach(at=>run.give(at));
+            abandon(thread=>thread.scheduler === scheduler);
+            holds.end();
+            table.leave();
             local = undefined;
-            ids = undefined;
             usedMutex = false;
-            if (nameRun && table instanceof RunNames)
-            {
-                table.leave(nameRun);
-                nameRun = undefined;
-                directory = null;
-            }
+            joined = null;
         },
         objects: {
             /** One thread ended while its link lives on. @param {number} threadId */
@@ -289,13 +198,13 @@ export function objectHandlers({ table, wake, processes }){
              * create looks at before deciding to make one.
              *
              * @param {string} kind @param {string} name
-             * @param {boolean} [probe]  report a match without numbering it
-             * @returns {{ id: number } | { taken: true } | true | null}
+             * @param {boolean} [probe]  only whether the name and kind match
+             * @returns {{ id: number | undefined } | { taken: true } | true | null}
              */
             peek(kind, name, probe = false){
                 const entry = held(name, kind);
                 return entry === null ? null : entry === 'taken' ? { taken: true }
-                    : probe ? true : { id: numberOf(entry.object, name) };
+                    : probe ? true : { id: entry.id };
             },
 
             /**
@@ -304,7 +213,7 @@ export function objectHandlers({ table, wake, processes }){
              * @param {string} kind @param {string} name
              * @param {{ manualReset?: boolean, signalled?: boolean, initial?: number,
              *     maximum?: number, owner?: number | null }} state
-             * @returns {{ id: number, reused: boolean } | { taken: true }}
+             * @returns {{ id: number | undefined, reused: boolean } | { taken: true }}
              */
             create(kind, name, state){
                 if (!KINDS.has(kind))
@@ -318,8 +227,8 @@ export function objectHandlers({ table, wake, processes }){
                 }
                 if (entry)
                 {
-                    entry.refs++;
-                    return { id: numberOf(entry.object, name, 1), reused: true };
+                    ours().holds.take(entry);
+                    return { id: entry.id, reused: true };
                 }
                 const object = kind === 'event'
                     ? sync().createEvent({ manualReset: state.manualReset === true,
@@ -332,91 +241,110 @@ export function objectHandlers({ table, wake, processes }){
                 {
                     poll(object, state.owner);
                 }
-                table.set(name, { kind, object, refs: 1 });
-                return { id: numberOf(object, name, 1), reused: false };
+                /** @type {import('./system/object-names.js').Named} */
+                const made = { kind, object, refs: 0 };
+                table.set(name, made);
+                ours().holds.take(made);
+                return { id: made.id, reused: false };
             },
 
-            /** One more handle onto it. @param {number} id */
+            /**
+             * One more handle onto it.
+             *
+             * @param {number} id
+             * @returns {boolean} false where its last one closed since it was found
+             */
             reference(id){
-                const row = byId?.get(id);
-                const name = row?.name ?? directory?.nameOf(id);
-                const entry = name != null ? table.get(name) : null;
-                if (!entry || name == null || !current(entry.object, id))
+                const entry = table.numbered(id);
+                if (entry)
                 {
-                    throw new Error(`objects: nothing is numbered ${id}`);
+                    ours().holds.take(entry);
                 }
-                if (row)
-                {
-                    row.refs++;
-                }
-                else
-                {
-                    (byId ??= new Map()).set(id, { name, refs: 1 });
-                }
-                entry.refs++;
+                return entry !== undefined;
             },
 
             /** A handle onto it closed; the last frees the name. @param {number} id */
             close(id){
-                const row = byId?.get(id);
-                if (!row || !row.refs)
+                const { holds } = ours();
+                const entry = holds.held(id);
+                if (entry)
                 {
-                    return;
-                }
-                const entry = table.get(row.name);
-                if (entry && current(entry.object, id) && --entry.refs <= 0)
-                {
-                    table.delete(row.name);
-                }
-                if (--row.refs === 0)
-                {
-                    byId?.delete(id);
+                    holds.drop(entry);
                 }
             },
 
+            /** `LENT_WORDS` more words for the link's waits: the first's index. */
+            lend(){
+                const at = run.place(LENT_WORDS * 4);
+                ours().lent.push(at);
+                return at / 4;
+            },
+
             /**
-             * Waits on behalf of a thread across the link: the answer now, or
-             * null and the thread is queued, to be told by `wake` with the
-             * token it named the wait by.
+             * Waits on behalf of a thread across the link for any of the
+             * objects: ended now, as its word says - the object's place among
+             * them over its own answer - or queued, to be told by `wake`. One
+             * wait whatever their number, so the one that comes ends it for
+             * all the others at once, as in one process.
              *
-             * @param {number} id @param {number} threadId @param {number} token
-             * @returns {number | null}
+             * @param {number} threadId @param {number} token @param {number[]} ids
              */
-            wait(id, threadId, token){
-                const object = waitable(id);
-                const now = poll(object, threadId);
-                if (now !== null)
+            wait(threadId, token, ...ids){
+                const objects = ids.map(waitable);
+                for (let index = 0; index < objects.length; index++)
                 {
-                    return now;
+                    const now = poll(objects[index], threadId);
+                    if (now !== null)
+                    {
+                        end(token, now + index);
+                        return;
+                    }
                 }
-                const wait = { id: threadId, scheduler, object, token, suspendCount: 0,
-                    waitSet: null, waitResult: null };
-                object.waiters.push(wait);
-                (waits ??= new Map()).set(token, wait);
-                return null;
+                const wait = { id: threadId, scheduler, token, suspendCount: 0,
+                    queuedOn: objects[0], waitSet: objects.length > 1
+                        ? { objects, all: false } : null, waitResult: null };
+                ours().waits.add(token, wait);
+                objects.forEach(object=>object.waiters.push(wait));
             },
 
             /**
-             * A wait the process gave up on, its time out. Null when it was
-             * still queued and is not any more; the result when it had ended
-             * here already -- the object is the thread's, whatever its clock
-             * said, and the process answers with that.
+             * A wait the process gave up on, its time out: queued no more, or
+             * ended here already, as its word says -- the object is the
+             * thread's then, whatever its clock said.
              *
-             * @param {number} token @returns {number | null}
+             * @param {number} token
              */
             cancel(token){
-                if (!waits)
+                const wait = ours().waits.remove(token);
+                if (wait)
                 {
-                    return null;
+                    sync().stopWaiting(wait);
                 }
-                const wait = waits.get(token);
-                if (wait && 'object' in wait)
+            },
+
+            /**
+             * An object handed to a wait something in its own process had
+             * ended first: as it was before, for the next waiter. Nobody's
+             * wait where its last handle closed meanwhile.
+             *
+             * @param {number} id @param {number} threadId
+             * @param {number} result  what the hand-over answered
+             */
+            giveBack(id, threadId, result){
+                const object = table.numbered(id)?.object;
+                if (object?.kind === 'event' && !object.manualReset)
                 {
-                    waits.delete(token);
-                    unqueue(wait, wait.object);
-                    return null;
+                    sync().setEvent(object);
                 }
-                return wait?.result ?? null;
+                else if (object?.kind === 'semaphore' && object.count < object.maximum)
+                {
+                    sync().releaseSemaphore(object);
+                }
+                else if (object?.kind === 'mutex' && oursById(object.owner, threadId))
+                {
+                    object.abandoned = result === WaitResult.ABANDONED;
+                    sync().releaseMutex(object, object.owner);
+                }
             },
 
             /**

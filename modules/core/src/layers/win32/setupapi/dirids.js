@@ -27,7 +27,7 @@ export function standardDirids(folders){
         16406: folders['Common Start Menu'], 16407: folders['Common Programs'],
         16408: folders['Common Startup'], 16409: folders['Common Desktop'],
         16419: folders['Common AppData'], 16422: folders.ProgramFiles,
-        16427: folders.CommonFiles, 16430: folders['Common Documents'],
+        16427: folders.ProgramFilesCommon, 16430: folders['Common Documents'],
     })[id] ?? `${system}\\unknown`);
 }
 

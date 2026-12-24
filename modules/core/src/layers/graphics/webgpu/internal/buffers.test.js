@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LockFlags, SPARE_FRAMES, alignOutward, createCarries, createDynamicBuffer }
     from './buffers.js';
-import { createFakeDevice } from './checked-device.js';
+import { createFakeDevice } from './checked-device.fixture.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
 import { bytesMadeIn } from '../../opengl/allocation-by-file.fixture.js';
 import { bytesAllocatedBy } from '../../opengl/allocation.fixture.js';

@@ -27,6 +27,7 @@ import { OBJECT_LAYOUT } from './objects.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testDirectory } from './directory.fixture.js';
 
 const CLASS_NAME = 0x10000;
 const CLASS_STRUCT = 0x10100;
@@ -162,7 +163,7 @@ function fakeHandles(){
 function setup(extra = {}, pointerSize = 4){
     const memory = fakeMemory(undefined, pointerSize);
     const queue = createMessageQueue();
-    const fns = createWindowFunctions({
+    const fns = createWindowFunctions({ directory: testDirectory(),
         ...extra,
         guest: memory.guest,
         handles: extra.handles ?? fakeHandles(),
@@ -1664,7 +1665,7 @@ function listening(){
     const errors = [];
     const memory = fakeMemory();
     const board = { text: /** @type {string | null} */ (null), version: 0 };
-    const fns = /** @type {any} */ (createWindowFunctions({
+    const fns = /** @type {any} */ (createWindowFunctions({ directory: testDirectory(),
         guest: memory.guest,
         handles: fakeHandles(),
         queue: createMessageQueue(),

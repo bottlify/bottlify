@@ -10,8 +10,12 @@ import { decodeAnsi } from '../kernel32/locale.js';
 import { LVCF_TEXT, LVCF_WIDTH, LVIF_PARAM, LVIF_STATE, LVIF_TEXT, LVIS_FOCUSED,
     LVIS_SELECTED, LVM, LVS_OWNERDATA, LVS_REPORT, LVS_SINGLESEL,
     createListViewProcedure } from './listview.js';
+import { createGdiDrawing } from '../../graphics/gdi/context.js';
+import * as surfaces from '../../graphics/gdi/surface.js';
+import { createScreen } from '../../graphics/gdi/screen.js';
 import { guestOver } from '../common/guest.fixture.js';
 import * as structs from './structs.js';
+import { ITEM as BLOCK, OUT as RECT, setupBars } from './bars.fixture.js';
 import { HIGH, wideControl } from './wide.fixture.js';
 
 const [LVITEM, LVCOLUMN] = [structs.LVITEM.at(4), structs.LVCOLUMN.at(4)];
@@ -484,6 +488,73 @@ test('the mouse and the keys are told to the parent, a double click and Enter ac
     assert.deepEqual(await told(UP, 6), [[CLICK, -1]]);
     assert.deepEqual(await told(DOUBLE, 6), [[DBLCLK, -1]]);
 });
+
+for (const destroyed of [false, true])
+{
+    test(`a click after Shift was let go in another thread's window${
+        destroyed ? ', gone since,' : ''} chooses that item alone`, async()=>{
+        const [first, second] = [{ id: 0x104 }, { id: 0x108 }];
+        const caller = { current: first };
+        /** The keyboard as it is now. @type {Set<number>} */
+        const held = new Set();
+        const context = setupBars({ createGdiDrawing, createScreen, ...surfaces },
+            { caller, keyState: vk=>(held.has(vk) ? 0x8000 : 0) });
+        const { fns, memory, queue, send } = context;
+        const own = await context.makeParent();
+        const list = await context.control('SysListView32', LVS_REPORT, [0, 0, 200, 150]);
+        memory.put32s(BLOCK, [LVCF_WIDTH, 0, 150, 0, 0, 0, 0, 0]);
+        await send([list, LVM.INSERTCOLUMNA, 0, BLOCK]);
+        for (const index of [0, 1, 2, 3])
+        {
+            memory.put32s(BLOCK, [LVIF_PARAM, index, 0, 0, 0, 0, 0, 0, index, 0]);
+            assert.equal(await send([list, LVM.INSERTITEMA, 0, BLOCK]), index);
+        }
+        caller.current = second;
+        const other = await context.makeParent();
+        /** A key or the button moved: the keyboard first, then its message. */
+        const moved = (/** @type {number} */ message, /** @type {number} */ vk,
+            /** @type {boolean} */ down, at = { x: 0, y: 0 })=>
+        {
+            held[down ? 'add' : 'delete'](vk);
+            queue.post({ hwnd: 0, message, wParam: message < 0x200 ? vk : 0,
+                lParam: 0x00010001, ...at });
+        };
+        /** @param {{ id: number }} thread @param {number} hwnd */
+        const focus = async(thread, hwnd)=>{
+            caller.current = thread;
+            await fns.SetForegroundWindow.handler([hwnd]);
+            await fns.SetFocus.handler([hwnd]);
+        };
+        /** The items chosen after a click on one. @param {number} index */
+        const click = async index=>{
+            memory.put32s(RECT, [0]);
+            await send([list, LVM.GETITEMRECT, index, RECT]);
+            const point = context.toScreen(list, 5, memory.i32(RECT + 4) + 2);
+            moved(0x0201, 1, true, point);
+            moved(0x0202, 1, false, point);
+            await context.pump();
+            /** @type {number[]} */
+            const states = [];
+            for (const at of [0, 1, 2, 3])
+            {
+                states.push(await send([list, LVM.GETITEMSTATE, at, LVIS_SELECTED]));
+            }
+            return [0, 1, 2, 3].filter(at=>states[at] !== 0);
+        };
+        await focus(second, other);
+        await fns.ShowWindow.handler([other, 0]);
+        await focus(first, own);
+        assert.deepEqual(await click(1), [1]);
+        moved(0x0100, 0x10, true);
+        assert.deepEqual(await click(2), [1, 2], 'held');
+        await fns.ShowWindow.handler([other, 5]);
+        await focus(second, other);
+        moved(0x0101, 0x10, false);
+        await fns[destroyed ? 'DestroyWindow' : 'ShowWindow'].handler([other, 0]);
+        await focus(first, own);
+        assert.deepEqual(await click(3), [3], 'let go');
+    });
+}
 
 test('Ctrl and a click choose one item more or less, Shift the items from the mark', async()=>{
     const [SHIFT, CONTROL] = [0x10, 0x11];
