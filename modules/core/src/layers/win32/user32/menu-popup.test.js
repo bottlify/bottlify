@@ -20,18 +20,30 @@ const lay = (items, most = 600)=>layOutPopup(items, measure,
 test('a popup is as wide as its longest text and shortcut, one item under another', ()=>{
     const { rects, width, height } = lay([item('&Open\tCtrl+O'), item('', { type: MFT_SEPARATOR }),
         item('Save as'), item('', { type: MFT_OWNERDRAW })]);
-    const right = POPUP_EDGE + 18 + 90 + (6 * 8 + 14) + 16;
+    const right = POPUP_EDGE + 18 + 7 * 8 + (6 * 8 + 14) + 16;
     assert.deepEqual(rects.map(rect=>[rect.left, rect.right]), new Array(4).fill([3, right]));
     assert.deepEqual(rects.map(rect=>[rect.top, rect.bottom]),
         [[3, 21], [21, 29], [29, 47], [47, 87]]);
     assert.deepEqual([width, height], [right + POPUP_EDGE, 87 + POPUP_EDGE]);
 });
 
+test('a column the program draws is as wide as its items, and four pixels from the next', ()=>{
+    // Wine's menu.c, test_menu_ownerdraw: the measured width and two average characters.
+    const own = (/** @type {number} */ type = 0)=>item('', { type: MFT_OWNERDRAW | type });
+    const of = (/** @type {any[]} */ items)=>layOutPopup(items, measure,
+        ()=>({ width: 10, height: 10 }), 600).rects;
+    const [a, b, c, d] = of([own(MFT_MENUBREAK), own(), own(MFT_MENUBREAK), own()]);
+    assert.deepEqual([a.right - a.left, a.bottom - a.top], [2 * 8 + 10, 10]);
+    assert.equal(b.top, a.bottom);
+    assert.deepEqual([c.left, c.top, d.left], [a.right + 4, a.top, c.left]);
+    assert.equal(of([own(), own()])[0].left, a.left - 4, 'a break at the very first counts too');
+});
+
 test('a break, or the end of the screen, begins a column', ()=>{
     const four = [item('a'), item('b'), item('c'), item('d')];
     /** @param {any} layout */
     const corners = layout=>layout.rects.map((/** @type {any} */ rect)=>[rect.left, rect.top]);
-    const second = POPUP_EDGE + 18 + 8 + 16;
+    const second = POPUP_EDGE + 18 + 8 + 16 + 4;
     assert.deepEqual(corners(lay(four, 50)), [[3, 3], [3, 21], [second, 3], [second, 21]]);
     assert.deepEqual(corners(lay([four[0], item('b', { type: MFT_MENUBREAK }), four[2]])),
         [[3, 3], [second, 3], [second, 21]]);

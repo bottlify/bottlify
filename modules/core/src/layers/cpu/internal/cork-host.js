@@ -269,7 +269,8 @@ const UNMAPPED = -(2 ** 30);
  *
  * @typedef {{ quiet: import('@bottlify/cellar').Quiet, enter: () => void,
  *     single: () => boolean, leave: () => void,
- *     outside: <T>(work: () => T) => T, close: () => void }} Section
+ *     outside: <T>(work: () => T) => T, close: () => void, holdTurn: () => void,
+ *     endTurn: () => void, turnHeld: () => boolean }} Section
  */
 
 /** This thread's sections, by quiet's memory and place. @type {WeakMap<object, Map<number, Section & { users: number }>>} */
@@ -294,11 +295,32 @@ function sectionOf(memory, at, open){
     const quiet = open(at);
     const slot = quiet.join();
     let depth = 0;
+    /** Whether the section stands for this turn of the event loop alone (`holdTurn`). */
+    let turn = false;
+    const endTurn = ()=>{
+        if (turn)
+        {
+            turn = false;
+            section.leave();
+        }
+    };
     /** @type {Section & { users: number }} */
     const section = {
         quiet,
         users: 1,
         single: ()=>depth === 1,
+        // The host's own code outside a call of the program - a control painted after an await -
+        // is in no section: one that uses a view on is, till its turn ends.
+        holdTurn: ()=>{
+            if (depth === 0)
+            {
+                turn = true;
+                section.enter();
+                queueMicrotask(endTurn);
+            }
+        },
+        endTurn,
+        turnHeld: ()=>turn,
         enter: ()=>{
             if (depth++ === 0)
             {
@@ -334,6 +356,7 @@ function sectionOf(memory, at, open){
         close: ()=>{
             if (--section.users === 0)
             {
+                endTurn();
                 byAt.delete(at);
                 quiet.close();
             }
@@ -466,6 +489,14 @@ const LOW_END = 2 ** 32;
 const frameOf = address=>(address < LOW_END ? address >>> 16 : Math.floor(address / 0x10000));
 /** The page an address lies in, of a space past 4 GiB too. @param {number} address */
 const pageOf = address=>(address < LOW_END ? address >>> 12 : Math.floor(address / 4096));
+
+/**
+ * How many halvings of the hot counts the interpreter's decoded runs are kept over, met
+ * again or not: some 17 thousand million instructions, half a minute or more of a game.
+ * Of the runs Call of Duty 4 holds after four minutes, nine in ten were last met two
+ * minutes before or earlier.
+ */
+const RUNS_KEPT_HALVINGS = 128;
 
 /** The least a runtime is given to hold its modules in: its own `cacheBytes` 0 would be none. */
 const LEAST_CACHE = 8 << 20;
@@ -958,6 +989,8 @@ export function createCorkHost(config){
     let ram = new Uint8Array(initialRam, ramFrom, held);
     /** All of the memory, the RAM within it: what a read into a place beside the RAM copies in. */
     let wholeMemory = new Uint8Array(initialRam);
+    /** Its end, held: a length past 2^31 is a number made at each ask. */
+    let wholeEnd = initialRam.byteLength;
     let ramData = new DataView(initialRam, ramFrom, held);
     /** The RAM's own dwords by place; `ramWords` are the memory's, the frame table's among them. */
     let dataWords = new Int32Array(initialRam, ramFrom, Math.floor(held / 4));
@@ -977,6 +1010,7 @@ export function createCorkHost(config){
         ram = new Uint8Array(buffer, ramFrom, held);
         ramWord = ramFrom / 4 >>> 0;
         wholeMemory = new Uint8Array(buffer);
+        wholeEnd = buffer.byteLength;
     };
     /**
      * The views over the RAM taken again where a space's memory grew since they
@@ -1328,7 +1362,8 @@ export function createCorkHost(config){
      * @param {() => T} ask
      * @returns {T}
      */
-    const askOutside = ask=>(trapDepth === 1 && section?.single() ? section.outside(ask) : ask());
+    const askOutside = ask=>((trapDepth === 1 && section?.single())
+        || section?.turnHeld() ? /** @type {Section} */ (section).outside(ask) : ask());
     /**
      * Whether the guest access that faulted last found its frame not back yet and waits
      * for it outside its slice (`faultIn`), not here.
@@ -1744,9 +1779,10 @@ export function createCorkHost(config){
             opened.unmap(first * 0x10000, bytes);
             answer = back(true);
         }
-        const owned = answer !== 'ok' ? 0 : written.reduce((sum, frame)=>
-            sum + opened.own(frame * 0x10000, 0x10000), 0);
-        if (answer !== 'ok' || owned < written.length)
+        // One filled as it was mapped is its program's already, and none is made so (0).
+        const refused = answer === 'ok' && written.some(frame=>
+            opened.own(frame * 0x10000, 0x10000, REFUSABLE) < 0);
+        if (answer !== 'ok' || refused)
         {
             if (answer === 'ok')
             {
@@ -1755,7 +1791,7 @@ export function createCorkHost(config){
             giveGuestRam(charge);
             return false;
         }
-        Atomics.store(clean, cleanAt, end - first - owned);
+        Atomics.store(clean, cleanAt, end - first - written.length);
         counts('source')[0] += end - first;
         sourced.set(first, { end, source, clean, cleanAt });
         fitRam();
@@ -2252,7 +2288,7 @@ export function createCorkHost(config){
                 ramWords.copyWithin(first + (at + offset) / 4, source, source + size / 4);
             }
             else if (fits && ramBuffers.has(into.buffer)
-                && into.byteOffset + at + length <= wholeMemory.length)
+                && into.byteOffset + at + length <= wholeEnd)
             {
                 wholeMemory.copyWithin(into.byteOffset + at + offset, ramFrom + from,
                     ramFrom + from + size);
@@ -2451,9 +2487,8 @@ export function createCorkHost(config){
     };
     /**
      * The translator reads only RAM already present. Leave the rest zero. Held to `held` as
-     * `holds` is, not to the view's length: in a record of a game on a machine of 2 GiB V8's
-     * Maglev (13.6) found a place in it past that length, and hot code's bytes were kept as
-     * zeros. No small program shows it yet.
+     * `holds` is, not to the view's length, which V8 13.6 can take for a negative number from
+     * 2 GiB on (`tools/lib/view-lengths.mjs`): hot code's bytes were kept as zeros.
      * @param {Uint8Array} out @param {number} offset @param {number} size @param {number} at
      */
     const codePiece = (out, offset, size, at)=>{
@@ -2985,6 +3020,7 @@ export function createCorkHost(config){
             // The tables are zero as the runtime starts: a memory just made, or
             // frames given zeroed.
             tablesZeroed: true,
+            onLoss: lose,
             // A translation's working tables lie in the run's memory, where there is one.
             ...(runMemory === undefined ? {} : { run: runMemory }),
             // Code it lets go brings this thread's full collection forward.
@@ -3009,9 +3045,14 @@ export function createCorkHost(config){
             trap: raiseTrap,
             rdtsc: putTsc,
         },
-        // To below the count a start is asked for at, which each comes to again as it runs.
-        onRegionsDropped: ()=>halveCounts(hotWords,
-            32 - Math.clz32(Math.floor(255 / hotThreshold))),
+        // One that ran stays one that ran (`seenWith`).
+        onPublished: (/** @type {ArrayLike<number>} */ labels)=>{
+            for (let i = 0; i < labels.length; i += 2)
+            {
+                const slot = (labels[i] >>> 2) & HOT_MASK;
+                hotCounts[slot] = Math.min(hotCounts[slot], 1);
+            }
+        },
         onFramesMapped: ()=>{
             if (spaceRun === null || runLeft !== null)
             {
@@ -3223,6 +3264,7 @@ export function createCorkHost(config){
     // fast or busy the machine. 0: counts only grow.
     const hotDecay = corkConfig?.hotDecay ?? 2 ** 27;
     const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset, HOT_SLOTS >>> 2);
+    let halvingsSinceForgot = 0;
     const decayHot = ()=>{
         const since = totals.hot - totals.decayedAt;
         const halvings = Math.min(8, Math.floor(since / hotDecay));
@@ -3232,6 +3274,12 @@ export function createCorkHost(config){
         }
         totals.decayedAt += halvings * hotDecay;
         halveCounts(hotWords, halvings);
+        halvingsSinceForgot += halvings;
+        if (halvingsSinceForgot >= RUNS_KEPT_HALVINGS && interpreter)
+        {
+            halvingsSinceForgot = 0;
+            engine.forgetRuns?.(interpreter);
+        }
     };
     // A region is formed of the code that ran: what these counts have seen a jump to,
     // which their halving keeps (`halveCounts`).
@@ -3881,6 +3929,7 @@ export function createCorkHost(config){
      */
     const runSlice = (maxInstructions, exact = false)=>{
         // Between slices this thread holds no frame's delta: what waited on it is done.
+        section?.endTurn();
         frames?.settle();
         section?.enter();
         try
@@ -4628,6 +4677,27 @@ export function createCorkHost(config){
             const from = placed(start);
             return holds(from, length) ? ram.subarray(from, from + length) : null;
         },
+        /**
+         * Whether a view `readPhysical` made of the bytes at `at` still lies where they do: a
+         * frame that went out comes back wherever a page is free, and its old page is another's.
+         * Asked before a view kept from an earlier call is used again, and holds it there till the
+         * turn of the event loop ends, or the call of the program it is asked in. A copy, of
+         * frames apart, is its holder's own and stands.
+         *
+         * @param {Uint8Array} bytes @param {number} at
+         */
+        viewStands: (bytes, at)=>{
+            const { length } = bytes;
+            if (frames === null || length === 0 || bytes.buffer instanceof ArrayBuffer)
+            {
+                return length > 0;
+            }
+            const start = hostAt(at);
+            return !framesApart(start, length)
+                && ram.byteOffset + placed(start) === bytes.byteOffset;
+        },
+        /** A number that is another once a frame lies elsewhere: Cellar's layout epoch. */
+        layoutEpoch: ()=>frames?.layoutEpoch() ?? 0,
         /** @param {number} at @param {number} length @param {boolean} [copy] */
         readPhysical: (at, length, copy = false)=>{
             const start = hostAt(at);
@@ -5664,8 +5734,9 @@ export function createCorkHost(config){
     {
         const inside = section;
         for (const name of /** @type {const} */ (['readPhysical', 'contiguousPhysical',
-            'foldPhysical', 'readInto', 'readU32', 'readU32sInto', 'readF32', 'writePhysical',
-            'writeData', 'moveData', 'writePhysicalInto', 'writeU32Data', 'fillData']))
+            'viewStands', 'foldPhysical', 'readInto', 'readU32', 'readU32sInto', 'readF32',
+            'writePhysical', 'writeData', 'moveData', 'writePhysicalInto', 'writeU32Data',
+            'fillData']))
         {
             const access = /** @type {(...args: any[]) => any} */ (host[name]);
             // Four, the most one takes: a list of them was an array made at each access.
@@ -5683,6 +5754,12 @@ export function createCorkHost(config){
             };
             /** @type {any} */ (host)[name] = guarded;
         }
+        // Asked before a view is used on: where it stands it does till the turn ends.
+        const { viewStands } = host;
+        host.viewStands = (/** @type {Uint8Array} */ bytes, /** @type {number} */ at)=>{
+            inside.holdTurn();
+            return viewStands(bytes, at);
+        };
     }
     return host;
 }
@@ -5718,6 +5795,9 @@ function twoBlockRuntime(image, low){
     /** @param {number} page */
     const storesTested = page=>image.storesTested?.(page) !== false
         && low.storesTested?.(page) !== false;
+    /** @param {number} page @param {number} last */
+    const untestedFrom = (page, last)=>Math.min(image.untestedFrom(page, last),
+        low.untestedFrom(page, last));
     /** @type {Record<string, any>} */
     const own = {
         /** @param {number} at @param {number} top */
@@ -5748,11 +5828,12 @@ function twoBlockRuntime(image, low){
             low.stackOffRun();
         },
         storesTested,
+        untestedFrom,
         // Both blocks can write the same low stack. Arm the shared flags once
         // and trust the mark only when stores from both blocks would set it.
         /** @param {number} address @param {number} length @param {number[]} written */
         takeWrites: (address, length, written)=>
-            image.takeWrites?.(address, length, written, storesTested),
+            image.takeWrites?.(address, length, written, untestedFrom),
         forcedStep: byRip('forcedStep'),
         interpretedAt: byRip('interpretedAt'),
         translatePending: ()=>Promise.all([image.translatePending(), low.translatePending()]),

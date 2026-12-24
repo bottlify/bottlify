@@ -22,6 +22,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import * as engine from '../../../../../cork/src/index.js';
+import { FrameFallback } from '../../../../../cork/src/emit/region.js';
 import { le, random } from '../../../../../cork/src/testing/frame-programs.js';
 import { testAccount, testPageFile } from '../testing.fixture.js';
 import { createCorkHost } from './cork-host.js';
@@ -67,6 +68,11 @@ function programOf(seed, bits, home){
     const wide = bits === 64 ? [0x48] : [];
     /** @param {number} rm  6 esi, 7 edi @param {number} reg */
     const at = (rm, reg)=>[0x80 | reg << 3 | rm, ...le(pick(0x80) - 0x40 | 0)];
+    /** An operand at an address of the code's own: some off the run, in memory laid elsewhere
+     * or past what the run is made of (`raised`). @param {number} reg */
+    const fixed = reg=>[...bits === 64 ? [4 | reg << 3, 0x25] : [5 | reg << 3],
+        ...le((pick(4) !== 0 ? NEAR : !home ? TWIN
+            : raised > 0 && raised < 2 ** 31 ? STACK[0] + raised : NEAR) + 0x100 + pick(0x80))];
     const forms = [
         ()=>[0x8b, ...at(6, 0)], //                      mov eax, [esi+d]
         ()=>[0x33, ...at(7, 3)], //                      xor ebx, [edi+d]
@@ -78,9 +84,13 @@ function programOf(seed, bits, home){
         ()=>[0xf3, 0x0f, 0x6f, ...at(6, 1), 0xf3, 0x0f, 0x7f, ...at(7, 1)], // movdqu, twice
         ()=>[0x50, 0x53, 0x58, 0x5b], //                 push eax; push ebx; pop eax; pop ebx
         ()=>[0xc1, 0xc3, 1 + pick(30)], //               rol ebx, n
+        // mov eax, [fixed]; xor ebx, [fixed]; add eax, [fixed]
+        ()=>[0x8b, ...fixed(0), 0x33, ...fixed(3), 0x03, ...fixed(0)],
         ...far ? [
             ()=>[0x4a, 0x8b, 0x84, 0xc6, ...at(6, 0).slice(1)], // mov rax, [rsi+r8*8+d]
             ()=>[0x42, 0x89, 0x9c, 0xc6, ...at(6, 0).slice(1)], // mov [rsi+r8*8+d], ebx
+            // mov al / eax, [offset]; mov [offset], al / eax: the offset a quadword
+            ()=>[0xa0 + pick(4), ...le(NEAR + 0x100 + pick(0x80)), ...le(1)],
             // push [rsp]; add dword [rsp], 3; pop rax
             ()=>[0xff, 0x34, 0x24, 0x83, 0x04, 0x24, 3, 0x58],
         ] : [],
@@ -107,7 +117,9 @@ function programOf(seed, bits, home){
     // dec ecx; jnz loop; hlt
     body.push(0xff, 0xc9, 0x0f, 0x85);
     body.push(...le(-(body.length + 4)), 0xf4);
-    const routine = [...some(2 + pick(4)), 0xc3];
+    // On the stack alone in half the programs: it stays over the run where the loop does not.
+    const routine = [...seed % 2 === 0 ? [0x50, 0x53, 0x58, 0x5b, 0xc1, 0xc3, 1 + pick(30)]
+        : some(2 + pick(4)), 0xc3];
     // Which pointers a program has, so some regions never leave the run and some always do.
     const kinds = [[0], [0, 0, 0, 1], [1], [0, 1]][seed % 4];
     const pointer = ()=>{
@@ -217,6 +229,13 @@ async function run(seed, bits, home, cork){
         const esp = START + (late ? 0 : raised);
         bits === 64 ? h.writeReg64('rsp', BigInt(esp)) : h.writeReg32('esp', esp);
     }
+    if (seed % 2 === 0)
+    {
+        // Translated before the loop, the routine keeps a region of its own beside it.
+        h.cork().noteHot(ROUTINE, 0);
+        await h.cork().translatePending();
+    }
+    let both = false;
     for (let slices = 0; slices < 4000 && !h.halted(); slices++)
     {
         h.runSlice(500);
@@ -225,16 +244,38 @@ async function run(seed, bits, home, cork){
             h.cork().noteHot(at, 0);
         }
         await h.cork().translatePending();
+        both ||= bothKinds(h.cork(), [[CODE, body.length], [ROUTINE, routine.length]]);
     }
     assert.ok(h.halted(), 'ended');
-    const { tabled, runMisses, framesMapped, regions } = h.corkDiagnostics();
+    const { tabled, runMisses, framesMapped } = h.corkDiagnostics();
     const registers = REGISTERS.map(name=>(bits === 32 ? h.readReg32(name) >>> 0
         : h.readReg64(/** @type {any} */ (name.replace('e', 'r'))).toString(16)));
     const left = { fault, traps, registers,
         memory: data.map(([from, to])=>Buffer.from(h.readPhysical(from, to - from))
             .toString('base64')) };
     memory.close();
-    return { left, tabled, runMisses, framesMapped, regions };
+    return { left, tabled, runMisses, framesMapped, both };
+}
+
+/**
+ * Whether regions of both kinds are published now, by the entries the program's code has.
+ *
+ * @param {any} cork @param {[number, number][]} code  where, and how many bytes
+ */
+function bothKinds(cork, code){
+    const kinds = new Set();
+    for (const [from, length] of code)
+    {
+        for (let at = from; at < from + length; at++)
+        {
+            const entry = cork.entryOf(at, 0);
+            if (entry >= 0)
+            {
+                kinds.add((cork.recordOf(entry).frameFallback & FrameFallback.TABLE) !== 0);
+            }
+        }
+    }
+    return kinds.size === 2;
 }
 
 const SEEDS = 24;
@@ -255,12 +296,12 @@ for (const [bits, home] of /** @type {const} */ ([[32, false], [64, false], [32,
             assert.deepEqual([flat.framesMapped, table.framesMapped, table.tabled],
                 [false, true, 0], `seed ${seed}`);
             met.tabled += flat.tabled;
-            met.mixed += Number(flat.tabled > 0 && flat.regions > flat.tabled);
+            met.mixed += Number(flat.both);
             met.faults += Number(flat.left.fault !== null);
         }
-        // At home a program of 32 bits has nothing off its run, and none meets a closed page.
-        const [tabled, mixed, faults] = !home ? [SEEDS / 2, 3, 3]
-            : bits === 64 ? [SEEDS / 2, 1, 0] : [0, 0, 0];
+        // At home a program of 32 bits has a stack alone off its run, and none meets a closed page.
+        const [tabled, mixed, faults] = !home ? [SEEDS / 2, 10, 3]
+            : [SEEDS / 2, bits === 64 ? 10 : 5, 0];
         assert.ok(met.tabled >= tabled && met.mixed >= mixed && met.faults >= faults,
             JSON.stringify(met));
         home && assert.equal(met.faults, 0);

@@ -32,6 +32,7 @@ import { readFileIcons } from '../shell32/icons.js';
 import { bitsFromPicture, pictureFromBits, scaleBits } from './icon-bits.js';
 import { characterOf, codeForScan, codeForVk, keyFor, keyForCharacter } from './keys.js';
 import { displayModes, refreshOf, registryMode } from './display.js';
+import { createUserWords } from './user-words.js';
 import {
     BORDER, CAPTION_HEIGHT, DIALOG_FRAME, MENU_HEIGHT, SCROLLBAR, TOOL_CAPTION_HEIGHT,
     WS_CAPTION, WS_CHILD, WS_THICKFRAME, WS_VISIBLE, frameOf,
@@ -1213,8 +1214,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @type {{ left: number, top: number, right: number, bottom: number } | null}
      */
     let clip = null;
-    /** ShowCursor's display count: the cursor is shown while it is not below zero. */
-    let cursorShowCount = 0;
+    /** The words this library's guest code reads, ShowCursor's display count among them. */
+    const userWords = host.words ?? createUserWords(host);
     /** Whether SetCursor named the null cursor, which hides it whatever the count says. */
     let cursorIsNull = false;
     /** The last picture handed up, so only a change is ever reported. */
@@ -1328,7 +1329,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * calls ShowCursor -- the last report wins.
      */
     const reportCursor = ()=>{
-        const shown = cursorShowCount >= 0 && !cursorIsNull;
+        const shown = userWords.showCount() >= 0 && !cursorIsNull;
         const shape = shown ? cursorPicture(currentCursor) : null;
         if (shown === cursorShown && shape === cursorShape)
         {
@@ -2095,10 +2096,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         formatWsprintf(text.optional(wholeAddress(format), 0x10000) ?? '(null)', slots, guest,
             text));
 
+    /** A bitmap of a DIB: its header's address, its pixels'. @typedef {(info: number, bits: number) => number} DibMaker */
+
     /**
-     * LoadImage in either spelling: a cursor or an icon out of a module's
-     * resources; a bitmap is a device bitmap, or with LR_CREATEDIBSECTION a
-     * DIB section of the resource's own depth.
+     * LoadImage in either spelling, out of a module's resources or a file: a bitmap is a device's,
+     * or with LR_CREATEDIBSECTION a section of the image's own depth and colours.
      *
      * @param {number} instance @param {number} name @param {number} type
      * @param {Text} text @param {number} [flags]  fuLoad.
@@ -2113,31 +2115,34 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         switch (type >>> 0){
             case IMAGE_ICON:
                 return (flags & LR_LOADFROMFILE) !== 0
-                    ? loadIconFile(text.counted(name >>> 0, -1), size)
+                    ? loadIconFile(text.counted(wholeAddress(name), -1), size)
                     : loadResourceObject(host, 'icon', RT_GROUP_ICON, instance, name, text,
                         size > 0 && height > 0 ? { width: size, height } : null);
             case IMAGE_CURSOR:
                 return (flags & LR_LOADFROMFILE) !== 0
-                    ? loadCursorFile(text.counted(name >>> 0, -1))
+                    ? loadCursorFile(text.counted(wholeAddress(name), -1))
                     : loadResourceObject(host, 'cursor', RT_GROUP_CURSOR, instance, name, text);
-            case IMAGE_BITMAP:
+            case IMAGE_BITMAP: {
+                const LR_CREATEDIBSECTION = 0x2000;
+                const asSection = (flags & LR_CREATEDIBSECTION) !== 0;
+                const make = asSection ? host.sectionFromDib : host.bitmapFromDib;
                 return andThen((flags & LR_LOADFROMFILE) !== 0
-                    ? loadBitmapFile(text.counted(name >>> 0, -1))
-                    : loadBitmap(instance, name, text), loaded=>{
-                    const LR_CREATEDIBSECTION = 0x2000;
-                    if ((flags & LR_CREATEDIBSECTION) === 0 || (loaded >>> 0) === 0
-                        || !host.copyBitmap)
+                    ? loadBitmapFile(text.counted(wholeAddress(name), -1), make)
+                    : loadBitmap(instance, name, text, make), loaded=>{
+                    const made = (loaded >>> 0) === 0 ? null : host.bitmapSize?.(loaded >>> 0);
+                    const across = (size | 0) > 0 ? size | 0 : made?.width;
+                    const down = (height | 0) > 0 ? height | 0 : made?.height;
+                    if (!made || across === undefined || down === undefined
+                        || (across === made.width && down === made.height))
                     {
                         return loaded;
                     }
-                    const section = host.copyBitmap(loaded >>> 0, 0, 0, LR_CREATEDIBSECTION) >>> 0;
-                    if (section === 0)
-                    {
-                        return loaded;
-                    }
+                    const stretched = host.copyBitmap?.(loaded >>> 0, across, down,
+                        flags & LR_CREATEDIBSECTION) ?? 0;
                     host.deleteObject?.(loaded >>> 0);
-                    return section;
+                    return stretched;
                 });
+            }
             default:
                 return 0;
         }
@@ -2151,21 +2156,22 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * file is only read: what comes back is a bitmap of its own, and the DIB
      * is copied into guest memory just long enough to make it.
      *
-     * @param {string} path
+     * @param {string} path @param {DibMaker | undefined} [make]  the kind of bitmap
      * @returns {number | Promise<number>}
      */
-    const loadBitmapFile = path=>{
-        const { files, allocate, release, bitmapFromDib } = host;
+    const loadBitmapFile = (path, make = host.bitmapFromDib)=>{
+        const { files, allocate, release } = host;
         const FILE_HEADER = 14;
         // The file straight to the block the bitmap is made from, two bytes
         // in: its DIB, behind the file header, is then on a dword.
         const PAD = 2;
         return (files && readNamed(files, path, (node, size)=>{
             const holdsDib = size > FILE_HEADER + 12;
-            const block = holdsDib && allocate && bitmapFromDib ? allocate(PAD + size) : 0;
+            const block = holdsDib && allocate && make !== undefined
+                ? allocate(PAD + size) : 0;
             const file = block + PAD;
             /** @param {number} count */
-            const make = count=>{
+            const read = count=>{
                 host.setLastError?.(0);
                 const dib = file + FILE_HEADER;
                 if (count < size || guest.u16(file) !== 0x4d42
@@ -2174,7 +2180,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     return 0;
                 }
                 const offBits = guest.u32(file + 10);
-                return /** @type {NonNullable<typeof bitmapFromDib>} */ (bitmapFromDib)(dib,
+                return /** @type {DibMaker} */ (make)(dib,
                     offBits > FILE_HEADER ? file + offBits : packedBits(dib));
             };
             if (block === 0)
@@ -2186,7 +2192,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             let made;
             try
             {
-                made = whenRead(files.readInto(node, 0, size, guestPut(guest, file)), make);
+                made = whenRead(files.readInto(node, 0, size, guestPut(guest, file)), read);
             }
             finally
             {
@@ -2282,7 +2288,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      */
     const extractIcons = ([file, index, cx, cy, icons, ids, count], text)=>{
         const volume = host.files;
-        const path = (text.optional(file >>> 0, MAX_PATH) ?? '').trim();
+        const path = (text.optional(wholeAddress(file), MAX_PATH) ?? '').trim();
         // An empty name is ~0, not a count (Wine's resource test_PrivateExtractIcons).
         if (path === '')
         {
@@ -2374,8 +2380,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * null instance) are not here, and a program is told there is none.
      *
      * @param {number} instance @param {number} name @param {Text} text
+     * @param {DibMaker} [make]  the kind of bitmap
      */
-    const loadBitmap = (instance, name, text)=>{
+    const loadBitmap = (instance, name, text, make = host.bitmapFromDib)=>{
         const RT_BITMAP = 2;
         const module = wholeAddress(instance);
         const raw = wholeAddress(name);
@@ -2387,12 +2394,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const found = /** @type {{ rva: number } | null | undefined} */ (
             host.findResource?.(module, RT_BITMAP, key));
         const base = host.moduleBase?.(module) ?? 0;
-        if (!found || base === 0 || !host.bitmapFromDib)
+        if (!found || base === 0 || !make)
         {
             return 0;
         }
         const info = base + found.rva;
-        return host.bitmapFromDib(info, packedBits(info));
+        return make(info, packedBits(info));
     };
 
     /**
@@ -3332,18 +3339,18 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 sayUnfollowed(number.get, number.value);
                 return settled(asked, ini);
             }
-            if ((value >>> 0) === 0)
+            if (wholeAddress(value) === 0)
             {
                 host.setLastError?.(ERROR_INVALID_PARAMETER);
                 return 0;
             }
-            guest.set32s(value >>> 0, [number.value]);
+            guest.set32s(wholeAddress(value), [number.value]);
             return 1;
         }
         const structure = structureSettings.get(asked);
         if (structure)
         {
-            return structureSetting(structure, asked, value >>> 0, ini);
+            return structureSetting(structure, asked, wholeAddress(value), ini);
         }
         const metricSetting = metricSettings.get(asked);
         if (metricSetting)
@@ -3381,7 +3388,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         }
         switch (asked){
             case SPI_GETMOUSE:
-                guest.set32s(value >>> 0, mouseThresholds);
+                guest.set32s(wholeAddress(value), mouseThresholds);
                 return 1;
             case SPI_SETMOUSE:
                 mouseThresholds = [0, 4, 8].map(at=>guest.u32(wholeAddress(value) + at));
@@ -3390,7 +3397,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 guest.setBytes(wholeAddress(value), logFontBytes(iconFont, text));
                 return 1;
             case SPI_SETICONTITLELOGFONT:
-                iconFont = readLogFont(guest, value >>> 0, text);
+                iconFont = readLogFont(guest, wholeAddress(value), text);
                 return settled(asked, ini);
             case SPI_GETICONMETRICS:
             case SPI_SETICONMETRICS: {
@@ -3410,10 +3417,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     iconSpacing.across = Math.max(across, LEAST_ICON_SPACING);
                     iconSpacing.down = Math.max(down, LEAST_ICON_SPACING);
                     wrap.value = titleWrap >>> 0;
-                    iconFont = readLogFont(guest, (value >>> 0) + 16, text);
+                    iconFont = readLogFont(guest, wholeAddress(value) + 16, text);
                     return settled(asked, ini);
                 }
-                guest.set32s((value >>> 0) + 4, [iconSpacing.across, iconSpacing.down,
+                guest.set32s(wholeAddress(value) + 4, [iconSpacing.across, iconSpacing.down,
                     wrap.value]);
                 guest.setBytes(wholeAddress(value) + 16, logFontBytes(iconFont, text));
                 return 1;
@@ -3441,10 +3448,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 text.write(wholeAddress(value), wallpaper, param >>> 0);
                 return 1;
             case SPI_SETDESKWALLPAPER:
-                wallpaper = text.optional(value >>> 0) ?? '';
+                wallpaper = text.optional(wholeAddress(value)) ?? '';
                 return settled(asked, ini);
             case SPI_GETNONCLIENTMETRICS:
-                return nonClientMetrics(value >>> 0, text);
+                return nonClientMetrics(wholeAddress(value), text);
             case SPI_GETWORKAREA:
                 writeRect(guest, value, workAreaRect());
                 return 1;
@@ -3452,7 +3459,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             // the screen, the work area being where a program asks to put
             // its windows.
             case SPI_SETWORKAREA: {
-                const area = readRect(guest, value >>> 0);
+                const area = readRect(guest, wholeAddress(value));
                 if (area.right <= area.left || area.bottom <= area.top)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
@@ -3474,7 +3481,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 }
                 if (asked === SPI_GETMINIMIZEDMETRICS)
                 {
-                    guest.set32s((value >>> 0) + 4, minimizedMetrics);
+                    guest.set32s(wholeAddress(value) + 4, minimizedMetrics);
                     return 1;
                 }
                 const [width, across, down, arrange] = [4, 8, 12, 16]
@@ -3829,11 +3836,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             host.setLastError?.(ERROR_INSUFFICIENT_BUFFER);
             return 0;
         }
-        if (!record || (out >>> 0) === 0 || room <= 0)
+        if (!record || wholeAddress(out) === 0 || room <= 0)
         {
             return 0;
         }
-        return text.write(out >>> 0,
+        return text.write(wholeAddress(out),
             real ? record.realClass ?? record.className : record.className, room);
     };
 
@@ -5387,7 +5394,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 }
                 const at = host.cursor?.() ?? { x: 0, y: 0 };
                 SHOWN.put(wholeAddress(info), { hCursor: currentCursor,
-                    flags: cursorShowCount >= 0 ? CURSOR_SHOWING : 0 });
+                    flags: userWords.showCount() >= 0 ? CURSOR_SHOWING : 0 });
                 guest.set32s(wholeAddress(info) + SHOWN.at.ptScreenPos, [at.x, at.y]);
                 return 1;
             },
@@ -5399,29 +5406,30 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * count is one of the two facts the page's cursor is derived from, so
          * every move of it re-derives the picture and reports it if it changed.
          */
-        ShowCursor: {
+        ShowCursor: userWords.inGuest('ShowCursor', {
             sig: 'int ShowCursor(BOOL bShow)',
             /** @param {number[]} args */
             handler: ([show])=>{
-                cursorShowCount += (show >>> 0) !== 0 ? 1 : -1;
+                const count = userWords.addToShowCount((show >>> 0) !== 0 ? 1 : -1);
                 reportCursor();
-                return cursorShowCount;
+                return count;
             },
-        },
+        }),
 
-        GetCursorPos: {
+        GetCursorPos: userWords.inGuest('GetCursorPos', {
             sig: 'BOOL GetCursorPos(LPPOINT lpPoint)',
             /** @param {number[]} args */
             handler: ([point])=>{
                 if (wholeAddress(point) === 0)
                 {
+                    host.setLastError?.(ERROR_NOACCESS);
                     return 0;
                 }
                 const at = host.cursor?.() ?? { x: 0, y: 0 };
                 guest.set32s(point, [at.x, at.y]);
                 return 1;
             },
-        },
+        }),
 
         /**
          * The cursor GetCursorPos then reports, and the point pointer motion
@@ -6306,13 +6314,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /** The run's: another program's window when another program has it. */
-        GetForegroundWindow: {
+        GetForegroundWindow: userWords.inGuest('GetForegroundWindow', {
             sig: 'HWND GetForegroundWindow(void)',
             handler: ()=>{
                 const run = host.runForeground?.() ?? 0;
                 return run !== 0 ? run : programs(host.active?.() ?? 0);
             },
-        },
+        }),
 
         /**
          * The window the keyboard goes to, which is a control more often

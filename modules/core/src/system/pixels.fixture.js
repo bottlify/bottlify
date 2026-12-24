@@ -23,7 +23,22 @@ export function pixelMemory(){
             memory.grow(Math.max(0, Math.ceil(next / PAGE) - memory.buffer.byteLength / PAGE));
             return BASE + at;
         },
-        /** @param {number} at @param {number} length */
-        bytesAt: (at, length)=>new Uint8Array(memory.buffer, at - BASE, length),
+        memory: {
+            /**
+             * @param {number} at @param {number} length
+             * @returns {Uint8Array | null}
+             */
+            contiguous: (at, length)=>new Uint8Array(memory.buffer, at - BASE, length),
+            /**
+             * @param {number} at @param {number} length
+             * @param {Uint8Array} into @param {number} [from]
+             */
+            readInto: (at, length, into, from = 0)=>
+                into.set(new Uint8Array(memory.buffer, at - BASE, length), from),
+            /** @type {import('./port.js').WriteFrom} */
+            writeFrom: (at, bytes, from, length)=>
+                new Uint8Array(memory.buffer, at - BASE, length).set(
+                    bytes.subarray(from, from + length)),
+        },
     };
 }

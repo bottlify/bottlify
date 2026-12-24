@@ -101,11 +101,20 @@ export const NONANTIALIASED_QUALITY = 3;
  */
 
 /**
+ * The glyphs of a string, each read in place as `GlyphReader` reads one: `read` is handed them
+ * in order. A page is looked up once for as many characters in a row as it has.
+ *
+ * @typedef {<A>(text: string, font: FontRequest | null,
+ *     read: (glyph: Glyph, arg: A) => void, arg: A) => void} StringReader
+ */
+
+/**
  * @typedef {Object} FontEngine
  * @property {boolean} available   False when there is no canvas to rasterise on.
  * @property {(font: FontRequest | null) => FontMetrics | null} metrics
  * @property {GlyphReader} glyph
  *           `code` is a byte of the program's text.
+ * @property {StringReader} string
  * @property {() => { drawn: number, pagesPut: number, pagesRefused: number }} [figures]
  *           Glyphs drawn, pages put into the cache, and pages it had no room for.
  * @property {(family: string, bytes: Uint8Array) => Promise<boolean>} addFace
@@ -271,7 +280,8 @@ export function createFontEngine(options){
         : null;
     if (!context)
     {
-        return { available: false, metrics: ()=>null, glyph: ()=>null, addFace: async()=>false };
+        return { available: false, metrics: ()=>null, glyph: ()=>null, string: ()=>{},
+            addFace: async()=>false };
     }
     const ctx = context;
     ctx.textBaseline = 'alphabetic';
@@ -474,14 +484,13 @@ export function createFontEngine(options){
     let depth = 0;
     const EMPTY = new Uint8Array(0);
 
-    /** @param {Uint8Array} page */
-    const readPage = page=>{
-        const at = (wantCode % PAGE_CODES) * RECORD;
-        if (page[at + 10] === 0)
-        {
-            return undefined;
-        }
-        found = true;
+    /**
+     * Hands a page's glyph to the reader.
+     *
+     * @param {Uint8Array} page @param {number} at  Its record.
+     * @param {(glyph: Glyph, arg: any) => any} read @param {any} arg
+     */
+    const handOver = (page, at, read, arg)=>{
         const view = views[depth] ??= { advance: 0, left: 0, top: 0, width: 0, height: 0,
             bytes: EMPTY, offset: 0 };
         view.advance = int16At(page, at);
@@ -493,12 +502,53 @@ export function createFontEngine(options){
         view.offset = uint32At(page, at + 12);
         try
         {
-            return wantRead(view, wantArg);
+            return read(view, arg);
         }
         finally
         {
             view.bytes = EMPTY;
         }
+    };
+    /** @param {Uint8Array} page */
+    const readPage = page=>{
+        const at = (wantCode % PAGE_CODES) * RECORD;
+        if (page[at + 10] === 0)
+        {
+            return undefined;
+        }
+        found = true;
+        return handOver(page, at, wantRead, wantArg);
+    };
+    // What the string in flight asks of a page: taken by `readRun` before it reads any, so that
+    // a string read inside it may ask in turn.
+    let runText = '';
+    let runFrom = 0;
+    /** @type {(glyph: Glyph, arg: any) => void} */
+    let runRead = ()=>undefined;
+    /** @type {any} */
+    let runArg;
+    /**
+     * Reads the string's glyphs the page has, up to the first it has not; answers which that is.
+     *
+     * @param {Uint8Array} page
+     */
+    const readRun = page=>{
+        const text = runText;
+        const read = runRead;
+        const arg = runArg;
+        let index = runFrom;
+        const own = Math.floor(text.charCodeAt(index) / PAGE_CODES);
+        for (; index < text.length; index++)
+        {
+            const code = text.charCodeAt(index);
+            const at = (code % PAGE_CODES) * RECORD;
+            if (Math.floor(code / PAGE_CODES) !== own || page[at + 10] === 0)
+            {
+                break;
+            }
+            handOver(page, at, read, arg);
+        }
+        return index;
     };
     /**
      * A page the cache holds, lacking the code asked: built anew from where
@@ -507,6 +557,12 @@ export function createFontEngine(options){
      * @param {Uint8Array} page
      */
     const growPage = page=>drawInto(wantCode, drawFont, /** @type {Face} */ (drawFace), page);
+
+    /** A page's name in the run's cache. @param {Face} face @param {number} code */
+    const nameOf = (face, code)=>{
+        const index = Math.floor(code / PAGE_CODES);
+        return face.pages[index] ??= `${face.name}|${index}`;
+    };
 
     const scope = /** @type {any} */ (globalThis);
     return {
@@ -534,8 +590,7 @@ export function createFontEngine(options){
         glyph(code, font, read, arg){
             const request = font ?? DEFAULT_FONT;
             const face = faceOf(request);
-            const index = Math.floor(code / PAGE_CODES);
-            const name = face.pages[index] ??= `${face.name}|${index}`;
+            const name = nameOf(face, code);
             // A read inside a read is a read of its own: what the outer one
             // asked for is put back once this one is done.
             const outerCode = wantCode;
@@ -566,8 +621,10 @@ export function createFontEngine(options){
                     return readPage(page);
                 }
                 counts.pagesPut++;
-                // Read where it is kept now, as every later read reads it.
-                return space.with(name, readPage);
+                // Read where it is kept now, as every later read reads it; let go of already,
+                // it is read from where it was built.
+                const kept = space.with(name, readPage);
+                return found ? kept : readPage(page);
             }
             finally
             {
@@ -576,6 +633,33 @@ export function createFontEngine(options){
                 wantRead = outerRead;
                 wantArg = outerArg;
                 found = outerFound;
+            }
+        },
+        string(text, font, read, arg){
+            const face = faceOf(font ?? DEFAULT_FONT);
+            for (let index = 0; index < text.length;)
+            {
+                runText = text;
+                runFrom = index;
+                runRead = read;
+                runArg = arg;
+                let next;
+                depth++;
+                try
+                {
+                    next = space.with(nameOf(face, text.charCodeAt(index)), readRun) ?? index;
+                }
+                finally
+                {
+                    depth--;
+                }
+                if (next === index)
+                {
+                    // Not drawn yet: drawn into its page, and read there.
+                    this.glyph(text.charCodeAt(index), font, read, arg);
+                    next++;
+                }
+                index = next;
             }
         },
         figures: ()=>({ ...counts }),

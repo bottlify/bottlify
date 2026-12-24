@@ -31,6 +31,7 @@ export const CHECKS = [
     'tools/checks/check-wide-addresses.mjs --high 0x140000000'
         + ' --known tools/checks/wide-addresses-high.json',
     'tools/checks/check-tools-types.mjs',
+    'tools/checks/check-view-lengths.mjs',
     'tools/bench/stand.mjs --work',
     'tools/checks/check-wide-addresses.mjs',
     'tools/checks/check-guest-pointers.mjs',

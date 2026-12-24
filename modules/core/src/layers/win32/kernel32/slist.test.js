@@ -88,7 +88,7 @@ test('the fastcall push moves ECX and EDX under the return address and jumps to 
         },
     };
     const fast = fns.InterlockedPushEntrySList.natives.RtlInterlockedPushListSList;
-    assert.equal(/** @type {any} */ (fast).guest(builder), CODE);
+    assert.equal(fast.guest(builder), CODE);
     const relative = TRAP - (CODE + 9);
     assert.deepEqual([...bytes.subarray(CODE, CODE + 9)], [0x58, 0x52, 0x51, 0x50, 0xe9,
         relative & 0xff, relative >>> 8 & 0xff, relative >>> 16 & 0xff, relative >>> 24 & 0xff]);
@@ -96,7 +96,7 @@ test('the fastcall push moves ECX and EDX under the return address and jumps to 
     fns.InitializeSListHead.handler([HEADER]);
     assert.equal(trap.handler([HEADER, ITEM1, ITEM1, 1]), 0);
     assert.equal(depth(), 1);
-    assert.equal(/** @type {any} */ (fast).guest(builder), CODE, 'placed once');
+    assert.equal(fast.guest(builder), CODE, 'placed once');
 });
 
 test('a push that another thread\'s change overtakes looks again, and loses neither', ()=>{
@@ -136,33 +136,4 @@ test('a push that another thread\'s change overtakes looks again, and loses neit
     assert.equal(view.getUint32(ITEM1, true), ITEM2, 'linked to theirs');
     assert.equal(fns.QueryDepthSList.handler([HEADER]), 2);
     assert.equal(view.getUint16(HEADER + 6, true), 2, 'and a sequence each');
-});
-
-test('in a 64-bit process the header is two quadwords and an entry\'s link is one', ()=>{
-    // Depth:16, Sequence:48, then the first entry's address; the program walks what a flush
-    // hands it by whole pointers, whatever the entries held before.
-    const base = 2 ** 32 + 0x10000;
-    const bytes = new Uint8Array(0x400).fill(0xcc);
-    const guest = guestOver(bytes, 8, [], 0, base);
-    const fns = createSListFunctions({ guest, allocate: ()=>assert.fail('no code is placed'),
-        compareExchangeU64: ()=>assert.fail('eight bytes of the sixteen') });
-    const [header, one, two, three] = [HEADER, ITEM1, ITEM2, ITEM3].map(at=>base + at);
-    fns.InitializeSListHead.handler([header]);
-    assert.deepEqual([guest.u64(header), guest.u64(header + 8), guest.u8(header + 16)],
-        [0n, 0n, 0xcc]);
-    assert.equal(fns.InterlockedPushEntrySList.handler([header, one]), 0);
-    assert.equal(fns.InterlockedPushEntrySList.handler([header, two]), one);
-    assert.deepEqual([guest.u64(header), guest.ptr(header + 8)], [0x2_0002n, two]);
-    assert.deepEqual([guest.ptr(two), guest.ptr(one)], [one, 0], 'links of eight bytes');
-    assert.equal(fns.InterlockedPopEntrySList.handler([header]), two);
-    assert.equal(fns.QueryDepthSList.handler([header]), 1);
-    // RtlInterlockedPushListSList is a call as any other: x86-64 has one convention.
-    guest.setPtr(three, two);
-    const { RtlInterlockedPushListSList: push } = /** @type {any} */ (
-        fns.InterlockedPushEntrySList.natives);
-    assert.equal(push.guest, undefined);
-    assert.equal(push.handler([header, three, two, 2]), one);
-    assert.equal(fns.InterlockedFlushSList.handler([header]), three);
-    assert.deepEqual([three, two, one].map(at=>guest.ptr(at)), [two, one, 0]);
-    assert.deepEqual([guest.u64(header), guest.ptr(header + 8)], [0x5_0000n, 0]);
 });

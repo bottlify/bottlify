@@ -221,7 +221,7 @@ test('a bottle\'s settings change in its manifest, and nothing its upload made d
             { path: 'C:\\Games\\Title\\game.exe', bytes: bytes('MZ program') },
         ]), { name: 'Setup.exe', bytes: bytes('the distribution') });
         await publish({ prefix, endpoint: host.endpoint, id: 'settled',
-            manifest: { title: 'Game', entry: 'game.exe' } });
+            manifest: { title: 'Game', entry: 'Games\\Title\\game.exe' } });
         const send = (/** @type {any} */ body, token = TOKEN)=>fetch(
             `${host.endpoint.url}/bottles/settled/manifest`, {
                 method: 'POST',
@@ -239,7 +239,7 @@ test('a bottle\'s settings change in its manifest, and nothing its upload made d
                 written.graphics, written.shaders],
             ['Renamed', ['demo', 'benchmark'], 'start-only', 'application', 'win7', 'directx9',
                 'sm2']);
-        assert.equal(written.entry, 'game.exe', 'the entry is the upload\'s');
+        assert.equal(written.entry, 'Games\\Title\\game.exe', 'the entry is the upload\'s');
         assert.ok(written.bundle.sha256, 'and so is the bundle record');
 
         assert.equal((await send({ entry: 'other.exe' })).status, 400, 'not a setting');
@@ -290,7 +290,7 @@ test('a cover and a wallpaper go beside the manifest, and a new one replaces the
             { path: 'C:\\Games\\Title\\game.exe', bytes: bytes('MZ program') },
         ]), { name: 'Setup.exe', bytes: bytes('the distribution') });
         await publish({ prefix, endpoint: host.endpoint, id: 'pictured',
-            manifest: { title: 'Game', entry: 'game.exe' } });
+            manifest: { title: 'Game', entry: 'Games\\Title\\game.exe' } });
         const send = (/** @type {string} */ slot, /** @type {string} */ type,
             /** @type {Uint8Array<ArrayBuffer>} */ body, id = 'pictured')=>fetch(
             `${host.endpoint.url}/bottles/${id}/art/${slot}`, {
@@ -312,7 +312,7 @@ test('a cover and a wallpaper go beside the manifest, and a new one replaces the
         assert.match(written.coverLarge, /^\.\/cover-[0-9a-f]{12}\.webp$/);
         assert.equal(written.coverSmall, written.coverLarge, 'the card shows the same cover');
         assert.match(written.wallpaper, /^\.\/wallpaper-[0-9a-f]{12}\.jpg$/);
-        assert.equal(written.entry, 'game.exe', 'nothing else in the manifest moves');
+        assert.equal(written.entry, 'Games\\Title\\game.exe', 'nothing else in the manifest moves');
         const pictures = (await readdir(directory)).filter(file=>/^(cover|wallpaper)-/.test(file));
         assert.deepEqual(pictures.sort(),
             [written.coverLarge.slice(2), written.wallpaper.slice(2)].sort(),
@@ -338,7 +338,7 @@ test('a JPEG cover is kept as a preview for the card and a larger picture for th
                 { path: 'C:\\Games\\Title\\game.exe', bytes: bytes('MZ program') },
             ]), { name: 'Setup.exe', bytes: bytes('the distribution') });
             await publish({ prefix, endpoint: host.endpoint, id: 'poster',
-                manifest: { title: 'Game', entry: 'game.exe' } });
+                manifest: { title: 'Game', entry: 'Games\\Title\\game.exe' } });
             const send = (/** @type {string} */ type, /** @type {Uint8Array} */ body)=>fetch(
                 `${host.endpoint.url}/bottles/poster/art/cover`, {
                     method: 'POST',
@@ -389,7 +389,7 @@ test('a bottle is removed whole, and only a bottle is', async()=>{
             { path: 'C:\\Games\\Title\\game.exe', bytes: bytes('MZ program') },
         ]), { name: 'Setup.exe', bytes: bytes('the distribution') });
         await publish({ prefix, endpoint: host.endpoint, id: 'unwanted',
-            manifest: { title: 'Old', entry: 'game.exe' } });
+            manifest: { title: 'Old', entry: 'Games\\Title\\game.exe' } });
         const remove = (/** @type {string} */ id, token = TOKEN)=>fetch(
             `${host.endpoint.url}/bottles/${id}`, {
                 method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });

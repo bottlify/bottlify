@@ -325,8 +325,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 declared.returns ?? ''}:${
                 declared.addresses ? declared.addresses.join('.') : ''}:${
                 declared.sizes ? declared.sizes.join('.') : ''}:${
-                declared.numbers ? Object.entries(declared.numbers).join('.') : ''}:${
-                declared.dwords ? declared.dwords.join('.') : ''}`;
+                declared.numbers ? Object.entries(declared.numbers).join('.') : ''}`;
         }).join(',')}`);
     /**
      * Which object an interface pointer belongs to, and that object's own
@@ -418,11 +417,18 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 const unsigned = Object.entries(declared.numbers ?? {})
                     .filter(([, kind])=>kind === 'uptr').map(([at])=>Number(at));
                 const fn = {
-                    ...declared,
                     convention: Convention.STDCALL,
+                    argBytes: declared.argBytes,
                     // An HRESULT is the whole answer; nothing here sets the
                     // thread's error, so the trace need not read it.
                     lastError: false,
+                    ...declared.floats ? { floats: declared.floats } : {},
+                    ...declared.quadwords ? { quadwords: declared.quadwords } : {},
+                    ...declared.structs ? { structs: declared.structs } : {},
+                    ...declared.returns ? { returns: declared.returns } : {},
+                    ...declared.addresses ? { addresses: declared.addresses } : {},
+                    ...declared.sizes ? { sizes: declared.sizes } : {},
+                    ...declared.numbers ? { numbers: declared.numbers } : {},
                     /** @param {number[]} args */
                     handler: args=>{
                         // The first argument is the interface pointer the guest

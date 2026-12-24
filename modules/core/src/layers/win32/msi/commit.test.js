@@ -19,6 +19,7 @@ import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { createHive } from '../advapi32/registry.js';
 import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from '../kernel32/vfs.js';
+import { openPaths } from './install.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { guestOver, heapOver } from '../common/guest.fixture.js';
 
@@ -273,4 +274,41 @@ test('a stream exported to a file is written in pieces, and is no file on a full
     };
     assert.equal(await exported(), 1627, 'ERROR_FUNCTION_FAILED');
     assert.equal(files.stat('C:\\out\\Binary\\big.ibd'), null, 'no part of it left');
+});
+
+test('a database\'s file is open while a handle reads from it, and closed with the last', async()=>{
+    // A setup deletes its package once it opens with no sharing, and asks every three seconds:
+    // left open here, the setup never ended.
+    const { files, call, put, view, run, fieldText } = await setup();
+    const standing = openPaths(files);
+    const path = put('C:\\work\\held.msi');
+    const handle = (/** @type {number} */ at)=>view.getUint32(at, true);
+    await call('MsiOpenDatabaseA', [path, MSIDBOPEN_CREATE, 0x40]);
+    const created = handle(0x40);
+    await run('CREATE TABLE `T` (`K` CHAR(8) NOT NULL PRIMARY KEY `K`)', created);
+    await run('INSERT INTO `T` (`K`) VALUES (\'one\')', created);
+    await call('MsiDatabaseCommit', [created]);
+    await call('MsiCloseAllHandles', []);
+    assert.deepEqual(standing(), [], 'after a commit');
+
+    await call('MsiOpenDatabaseA', [path, MSIDBOPEN_READONLY, 0x40]);
+    const database = handle(0x40);
+    const query = await run('SELECT `K` FROM `T`', database);
+    await call('MsiViewFetch', [query, 0x4c]);
+    const record = handle(0x4c);
+    await call('MsiGetSummaryInformationA', [database, 0, 0, 0x44]);
+    for (const each of [database, handle(0x44), query])
+    {
+        assert.equal(await call('MsiCloseHandle', [each]), 0);
+        assert.deepEqual(standing(), ['C:\\work\\held.msi'], 'the row still reads from it');
+    }
+    assert.equal(await fieldText(record, 1), 'one');
+    assert.equal(await call('MsiCloseHandle', [record]), 0);
+    assert.deepEqual(standing(), []);
+
+    await call('MsiGetSummaryInformationA', [0, path, 0, 0x44]);
+    await call('MsiCloseHandle', [handle(0x44)]);
+    assert.deepEqual(standing(), [], 'a summary by path');
+    assert.equal(await call('MsiVerifyPackageA', [path]), 0);
+    assert.deepEqual(standing(), [], 'a package looked at');
 });

@@ -209,6 +209,81 @@ for (const space of [2 ** 33, 2 ** 36])
         });
 }
 
+test('an access over a 4 GiB boundary faults at its first missing byte, and stores nothing', ()=>{
+    // The two sides lie in two blocks of the space, where the access goes a byte at a time.
+    const boundary = 2 ** 32;
+    const code = boundary - PAGE;
+    const ramSize = 4 * PAGE;
+    const layout = ownLayout({ ramSize, ramBase: 0, bits: 64, space: 2 ** 33, stateAt: ramSize });
+    const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+    closeFramesPastRam(memory, layout);
+    const table = new Uint32Array(memory.buffer, mmuAt(layout), mmuBytes(layout) / 4);
+    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), 2 ** 33 / 4096);
+    // The frame below the boundary at the RAM's first, the one above at its second.
+    table[code / PAGE] = -code >>> 0;
+    table[boundary / PAGE] = PAGE;
+    markSeams(table, code / PAGE - 1, boundary / PAGE);
+    flags.fill(0, code / 4096, boundary / 4096 + 16);
+    const bytes = new Uint8Array(memory.buffer);
+    const view = new DataView(memory.buffer);
+    const state = blockState64({ memory, layout, ports: { trapPort: TRAP_PORT,
+        read: ()=>0, write: ()=>{} } });
+    const held = Uint8Array.from({ length: 16 }, (_, i)=>0x10 + i);
+    /**
+     * What the access of [rcx] at `from` past the boundary does, by which side is closed.
+     *
+     * @param {number[]} access @param {number} from @param {boolean[]} closed
+     */
+    const run = (access, from, [below, above])=>{
+        bytes.set(access, 0);
+        bytes.set(held, PAGE - 8);
+        flags[boundary / 4096 - 1] = below ? 1 : 0;
+        flags[boundary / 4096] = above ? 1 : 0;
+        view.setBigUint64(layout.regs, 0x1122334455667788n, true);
+        view.setBigUint64(layout.regs + 8, BigInt(boundary + from), true);
+        view.setBigUint64(layout.eip, BigInt(code), true);
+        view.setUint32(layout.eflags, 0x202, true);
+        view.setUint32(layout.mxcsr, 0x1f80, true);
+        state.syncIn();
+        /** @type {number | null} */
+        let at = null;
+        try
+        {
+            interpret64(state, 1);
+        }
+        catch (e){
+            assert.ok(e instanceof Fault);
+            at = /** @type {any} */ (e).address - boundary;
+        }
+        state.syncOut();
+        return { at, held: [...bytes.subarray(PAGE - 8, PAGE + 8)],
+            rax: view.getBigUint64(layout.regs, true) };
+    };
+    for (const [name, access] of /** @type {[string, number[]][]} */ ([
+        ['mov rax, [rcx]', [0x48, 0x8b, 0x01]], ['mov [rcx], rax', [0x48, 0x89, 0x01]],
+        ['add [rcx], rax', [0x48, 0x01, 0x01]], ['lock add [rcx], rax', [0xf0, 0x48, 0x01, 0x01]],
+        ['movups xmm0, [rcx]', [0x0f, 0x10, 0x01]], ['movups [rcx], xmm0', [0x0f, 0x11, 0x01]]]))
+    {
+        for (const from of [-7, -4, -1])
+        {
+            for (const [closed, first] of /** @type {[boolean[], number][]} */ ([
+                [[true, false], from], [[false, true], 0], [[true, true], from]]))
+            {
+                const seen = run(access, from, closed);
+                assert.deepEqual(seen, { at: first, held: [...held], rax: 0x1122334455667788n },
+                    `${name} at ${from}, closed ${closed}`);
+            }
+        }
+    }
+    assert.deepEqual(run([0x48, 0x8b, 0x01], -4, [false, false]),
+        { at: null, held: [...held], rax: 0x1b1a191817161514n }, 'open, it reads over both');
+    assert.deepEqual(run([0x48, 0x89, 0x01], -4, [false, false]).held.slice(4, 12),
+        [0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
+    run([0x0f, 0x10, 0x01], -8, [false, false]);
+    assert.deepEqual([...new Uint8Array(memory.buffer, layout.xmm, 16)], [...held],
+        'a vector over both');
+});
+
 test('pcmpistri leaves its index in rcx, zero-extended, as a dword written in long mode', ()=>{
     const { layout, view, state } = machine();
     const set = 0x500000;

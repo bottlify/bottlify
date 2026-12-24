@@ -5,7 +5,7 @@
  */
 
 /**
- * A region is formed of code that ran (`unrunStops`, translated-once.js): a branch target
+ * A region is formed of code that ran (`first-form.js`): a branch target
  * and a callee the interpreters never jumped to are ways out, not translated, and no
  * callee nobody called is batched with its caller.
  */
@@ -14,7 +14,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMachine } from '../machine.js';
 import { formRegion, formedWith } from '../region.js';
-import { unrunStops } from './translated-once.js';
 
 const MAIN = 0x1000;
 const F = 0x3000;
@@ -50,7 +49,7 @@ async function run(config){
         m.setReg('eip', MAIN);
         const stop = await m.run({ maxInstructions: 100_000 });
         return { stop: stop.reason, ebx: m.reg('ebx'),
-            rare: m.runtime.entryOf(RARE, 0) >= 0, g: m.runtime.entryOf(G, 0) >= 0,
+            stops: /** @type {any} */ (m.runtime.diagnostics()).unrunStops, g: m.runtime.entryOf(G, 0) >= 0,
             f: m.runtime.entryOf(F, 0) >= 0 };
     }
     finally
@@ -66,7 +65,8 @@ test('a branch target and a callee that never ran are neither formed in nor batc
     assert.equal(formed.ebx, interpreted.ebx);
     assert.equal(formed.ebx, 300);
     assert.ok(formed.f, 'the hot function is translated');
-    assert.equal(formed.rare, false, 'its branch that never ran is a way out');
+    assert.equal(formed.stops, 2, 'its branch that never ran is a way out, and G where it is'
+        + ' formed into its caller');
     assert.equal(formed.g, false, 'the callee only that branch calls is not batched');
 });
 
@@ -79,9 +79,8 @@ test('the stops of code that never ran re-form the same region from its record',
     const whole = formRegion(read, F);
     assert.ok(whole.entries.includes(RARE) && whole.entries.includes(G));
     const ran = new Set([F, H, F + 9]);
-    const stops = unrunStops(whole, at=>ran.has(at));
-    assert.deepEqual(stops, [RARE]);
-    const region = formRegion(read, F, { stops });
+    const region = formRegion(read, F, { ran: at=>ran.has(at) });
+    assert.deepEqual(region.stops, [RARE]);
     assert.ok(!region.entries.includes(RARE) && !region.entries.includes(G));
     assert.ok(region.entries.includes(H), 'the callee that ran is formed in');
     assert.equal(formRegion(read, F, formedWith({ stops: region.stops })).hash, region.hash);

@@ -1037,7 +1037,8 @@ for (const bits of [32, 64])
 
     /** Two frames of a source: the wait for one puts the other out, `most` times in all. */
     const seesaw = async(/** @type {number} */ window, /** @type {number} */ most)=>{
-        const run = await createMemory({ memory: { hot: SPACE_RAM,
+        // The limit counts the page file, as a run's does: frames of it go there.
+        const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM,
             ...window ? { window } : {} } });
         const h = spaceHost({ pageFile: testPageFile(), run,
             ...bits === 64 ? { bits: 64, space: SPACE_64 } : {} });
@@ -2284,25 +2285,29 @@ test('a call into code left untranslated runs on the wasm tier in place, not thr
         /** @param {boolean} wasmInterpreter */
         const run = async wasmInterpreter=>{
             const h = host({
-                cork: { wasmInterpreter, wasmInterpreterAfter: 0, leafCalls: false },
+                cork: { wasmInterpreter, wasmInterpreterAfter: 0, leafCalls: false,
+                    volatileAfter: 1, volatileHoldMs: 1e9 },
             });
-            // mov al, 0xc3; mov ecx, CALLS; L: call F; dec ecx; jnz L; hlt -- where F is
-            // mov [F + 5], al; ret: a routine that writes its own page, which is left to
-            // the interpreter once its regions have been dropped often enough.
-            load(h, 0x11000, [0xb0, 0xc3, 0xb9, ...u32(CALLS), 0xe8, ...u32(0x14000 - 0x1100c),
+            // mov ecx, CALLS; L: call F; dec ecx; jnz L; hlt - where F is mov [F + 7], cl;
+            // mov dl, imm8; ret: a routine that writes another byte into its own code at every
+            // call, left to the interpreter once a write has dropped its region.
+            load(h, 0x11000, [0xb9, ...u32(CALLS), 0xe8, ...u32(0x14000 - 0x1100a),
                 0x49, 0x75, 0xf8, 0xf4]);
-            h.writePhysical(0x14000, Uint8Array.from([0xa2, ...u32(0x14005), 0xc3]));
+            h.writePhysical(0x14000, Uint8Array.from([0x88, 0x0d, ...u32(0x14007), 0xb2, 0,
+                0xc3]));
             while (!h.halted())
             {
                 h.runSlice(100_000);
                 await h.cork().translatePending();
             }
             return { ecx: h.readReg32('ecx'), count: h.instructionCount(),
-                exits: h.corkDiagnostics().exits };
+                exits: h.corkDiagnostics().exits,
+                left: h.corkDiagnostics().volatilePages };
         };
         const js = await run(false);
         const tier = await run(true);
         assert.deepEqual([tier.ecx, tier.count], [js.ecx, js.count], 'the same run');
+        assert.deepEqual([tier.left, js.left], [1, 1], 'F\'s page is left to the interpreter');
         assert.ok(js.exits.untranslated > CALLS * 0.8, `${js.exits.untranslated} calls left`);
         assert.ok(tier.exits.untranslated + tier.exits.interpreted < CALLS * 0.1,
             `${tier.exits.untranslated} + ${tier.exits.interpreted} calls left`);
@@ -2512,6 +2517,56 @@ test('hotness is a rate: a start met once in hundreds of instructions cools befo
     assert.ok(notedWith({ hotThreshold: 1024 }).has(0x11005),
         'a threshold no count reaches is held to the ceiling');
 });
+
+test('the interpreter forgets the runs it no longer meets as the program goes on', ()=>{
+    let forgot = 0;
+    const h = host({ engine: { ...engine, forgetRuns: (/** @type {object} */ state)=>{
+        forgot++;
+        engine.forgetRuns(state);
+    } }, cork: { translate: false, wasmInterpreter: false, hotDecay: 128 } });
+    load(h, 0x11000, [0xb9, 200, 0, 0, 0, 0x49, 0x75, 0xfd, 0xeb, 0xf6]);
+    h.writeReg32('eip', 0x11000);
+    /** @param {number} instructions */
+    const run = instructions=>{
+        for (let ran = 0; ran < instructions; ran += 1000)
+        {
+            h.runSlice(1000);
+        }
+    };
+    run(128 * 100);
+    assert.equal(forgot, 0, 'not before its time');
+    run(128 * 128 * 3);
+    assert.ok(forgot >= 2 && forgot <= 4, `${forgot} times in three times as long`);
+});
+
+test('a function translated at one x87 top is asked for at another it is called at later on',
+    async()=>{
+        await engine.loadInterpreter();
+        const h = host({ cork: { worker: false, wasmInterpreterAfter: 0, leafCalls: false } });
+        const [MAIN, F] = [0x11000, 0x14000];
+        const le = (/** @type {number} */ value)=>[...new Uint8Array(
+            Uint32Array.of(value).buffer)];
+        // F: mov edx, 3; fld1; K: fadd st0, st0; dec edx; jnz K; fstp dword [0x20000]; ret --
+        // counted to the most a count holds before the first translation comes, as anything a
+        // load runs hot is.
+        h.writePhysical(F, Uint8Array.from([0xba, ...le(3), 0xd9, 0xe8, 0xd8, 0xc0, 0x4a, 0x75,
+            0xfb, 0xd9, 0x1d, ...le(0x20000), 0xc3]));
+        // MAIN: xor ebx, ebx; mov ecx, 5000; L: call F; dec ecx; jnz L; test ebx, ebx; jnz END;
+        // inc ebx; fld1; mov ecx, 200000; jmp L; END: fstp st0; hlt
+        load(h, MAIN, [0x31, 0xdb, 0xb9, ...le(5000), 0xe8, ...le(F - (MAIN + 12)), 0x49,
+            0x75, 0xf8, 0x85, 0xdb, 0x75, 0x0a, 0x43, 0xd9, 0xe8, 0xb9, ...le(200_000),
+            0xeb, 0xea, 0xdd, 0xd8, 0xf4]);
+        // Slices as long as a game's: the host meets no start of its own but at their ends.
+        for (let slices = 0; !h.halted() && slices < 100; slices++)
+        {
+            h.runSlice(1 << 21);
+            await h.cork().translatePending();
+        }
+        assert.ok(h.halted());
+        const { retired } = /** @type {any} */ (h.corkDiagnostics());
+        assert.ok(retired > 0.9 * h.instructionCount(),
+            `${retired} of ${h.instructionCount()} translated`);
+    });
 
 test('hot counts halved keep a start that ran at 1 at least: a region is formed of what ran',
     ()=>{

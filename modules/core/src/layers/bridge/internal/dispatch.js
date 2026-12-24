@@ -61,8 +61,6 @@ import { isDriven } from './drive.js';
  * @property {Record<number, 'iptr' | 'uptr'>} [numbers]  The dwords that carry any other
  *     pointer-sized integer (a LONG_PTR, a WPARAM), by its sign: a 64-bit caller's comes
  *     whole, a bigint where a number would drop its low bits.
- * @property {number[]} [dwords]  The dwords declared as 32 bits or fewer: what a 64-bit caller
- *     leaves above one is no address (`watchCut`).
  * @property {string} [returns]  'pointer': the answer is an address or an
  *     unsigned size (a pointer, an HMODULE, a SIZE_T), and a 64-bit caller
  *     finds it in RAX zero-extended. 'u32': the function has guest code that
@@ -331,7 +329,7 @@ const chainCounts = chains=>[...chains].flatMap(([first, below])=>[...below].map
  * The dwords of a 64-bit call that are not an address in their own slot: every
  * dword of a slot declared as more than a dword - an address or a size read
  * as one, a quadword's, a float's or a structure's, which hold their high half
- * or their bits as their own - or as a dword, whose high half holds nothing.
+ * or their bits as their own. The slot after one is its own.
  *
  * @param {Entry} entry
  * @returns {Set<number>}
@@ -339,7 +337,7 @@ const chainCounts = chains=>[...chains].flatMap(([first, below])=>[...below].map
 const skippedWords = entry=>{
     const { kinds, word, words } = entry.plan;
     /** @type {Set<number>} */
-    const skipped = new Set(entry.fn.dwords);
+    const skipped = new Set();
     for (let slot = 0; slot < kinds.length; slot++)
     {
         for (let k = 0; kinds[slot] !== ArgumentKind.WORD && k < words[slot]; k++)

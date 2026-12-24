@@ -14,10 +14,11 @@ import { DATABLOCK_ORDINALS } from './datablocks.js';
  * (and on every system since) are the library's own function.
  *
  * Each is [ordinal, the name it is known by, the library and function it is, and
- * how many words of arguments it takes]. The count is the wrapper's -- how much
- * it takes off the stack -- and the target is handed what the caller passed.
+ * how many words of arguments it takes, or its signature, which hands a pointer
+ * over whole in a 64-bit process]. The count is the wrapper's -- how much it takes
+ * off the stack -- and the target is handed what the caller passed.
  *
- * @type {readonly (readonly [number, string, string, string, number])[]}
+ * @type {readonly (readonly [number, string, string, string, number | string])[]}
  */
 export const SHLWAPI_FORWARDS = Object.freeze([
     [25, 'IsCharAlphaWrapW', 'USER32.dll', 'IsCharAlphaW', 1],
@@ -158,7 +159,8 @@ export const SHLWAPI_FORWARDS = Object.freeze([
     [314, 'RegisterClassExWrapW', 'USER32.dll', 'RegisterClassExW', 1],
     [315, 'GetClassInfoExWrapW', 'USER32.dll', 'GetClassInfoExW', 3],
     [319, 'FindWindowExWrapW', 'USER32.dll', 'FindWindowExW', 4],
-    [289, 'PlaySoundWrapW', 'WINMM.dll', 'PlaySoundW', 3],
+    [289, 'PlaySoundWrapW', 'WINMM.dll', 'PlaySoundW',
+        'BOOL PlaySoundWrapW(LPCWSTR pszSound, HMODULE hmod, DWORD fdwSound)'],
     [313, 'SHGetFileInfoWrapW', 'SHELL32.dll', 'SHGetFileInfoW', 5],
     [318, 'DragQueryFileWrapW', 'SHELL32.dll', 'DragQueryFileW', 4],
     [332, 'CallMsgFilterWrapW', 'USER32.dll', 'CallMsgFilterW', 2],
@@ -240,7 +242,7 @@ export const SHLWAPI_ORDINALS = Object.freeze(Object.fromEntries([
  */
 export function createForwards(arrived, report){
     return Object.fromEntries(SHLWAPI_FORWARDS.map(([ordinal, name, home, target, words])=>[name, {
-        argBytes: words * 4,
+        ...typeof words === 'string' ? { sig: words } : { argBytes: words * 4 },
         /** @param {number[]} args */
         handler: args=>{
             return arrived(home, library=>{

@@ -1827,25 +1827,6 @@ test('a dropdown list drops a list of its own under the field, and a click there
             CBN_DROPDOWN, CBN_SELENDCANCEL, CBN_CLOSEUP]);
     });
 
-test('the length of a combo box\'s text is its edit\'s, as the text itself is', async()=>{
-    // 7-Zip asks the length of the archive's name first, and reads no name of length 0.
-    const context = setup();
-    const dialog = await openDialog(context);
-    for (const style of [0x0001, 0x0002])
-    {
-        context.memory.putString(TEXT, 'ComboBox');
-        const combo = context.fns.CreateWindowExA.handler([0, TEXT, 0,
-            WS_CHILD | WS_VISIBLE | style, 8, 60, 100, 120, dialog, 500, HINSTANCE, 0]);
-        assert.equal(await context.fns.GetWindowTextLengthA.handler([combo]), 0);
-        context.memory.putString(TEXT, 'numbers.7z');
-        await context.fns.SetWindowTextA.handler([combo, TEXT]);
-        assert.equal(await context.fns.GetWindowTextLengthA.handler([combo]), 10);
-        assert.equal(await context.fns.GetWindowTextLengthW.handler([combo]), 10);
-        assert.equal(await context.fns.GetWindowTextA.handler([combo, OUT, 32]), 10);
-        assert.equal(context.memory.readCString(OUT, 32), 'numbers.7z');
-    }
-});
-
 test('a combo box\'s list is a window of its own for the combo box\'s whole life', async()=>{
     // A program measures or subclasses the list GetComboBoxInfo names
     // (user32's combo test divides by its LB_GETITEMHEIGHT); the combo

@@ -28,6 +28,8 @@ import {
 import { withPointers } from '../memory/pointers.fixture.js';
 import { createMemory } from '@bottlify/cellar';
 import { testWin32 } from './win32.fixture.js';
+import { LAYER3_STATE_BYTES, decodeLayer3Frame } from './asi/layer3.js';
+import { makeStream } from './asi/layer3-frames.fixture.js';
 import { argBytesOf } from '../../system/signature.js';
 import { copyOf } from '../../system/seqlock-copy.js';
 
@@ -832,15 +834,18 @@ test('a program that writes the primary buffer itself is heard from it', async()
     }
 });
 
-test('the MP3 codec takes its guest memory from the process\'s heap', async()=>{
+test('the MP3 codec\'s region lies whole in one frame of the program\'s heap, so what it decodes'
+    + ' into the window of it is there after', async()=>{
     /** @type {any} */
     const win32 = testWin32();
     const heap = win32.heap();
-    const allocate = heap.allocate;
+    // The next block free would lie over a frame's edge.
+    let next = 0x4c000;
     /** @type {number[]} */
     const given = [];
-    heap.allocate = (/** @type {number} */ bytes)=>{
-        const at = allocate(bytes);
+    heap.allocate = (/** @type {number} */ bytes, { alignment = 16 } = {})=>{
+        const at = Math.ceil(next / alignment) * alignment;
+        next = at + bytes;
         given.push(at);
         return at;
     };
@@ -850,14 +855,41 @@ test('the MP3 codec takes its guest memory from the process\'s heap', async()=>{
         codec = made;
     };
     const f = fixture();
+    const bytes = new Uint8Array(0x100000);
+    const frameOf = (/** @type {number} */ at)=>Math.floor(at / 0x10000);
+    const memory = { ...f.memory,
+        // As a space's: frames apart are answered with a copy of them joined.
+        window: (/** @type {number} */ at, /** @type {number} */ length)=>
+            (length > 0 && frameOf(at) !== frameOf(at + length - 1) ? bytes.slice(at, at + length)
+                : bytes.subarray(at, at + length)),
+        writeBytes: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
+            bytes.set(data, at) };
     await audioModule.create({ ...f.config }, {
         requireApi: (/** @type {string} */ name)=>({
-            bridge: { callGuest: async()=>0 }, win32, memory: f.memory,
+            bridge: { callGuest: async()=>0 }, win32, memory,
         })[name],
         provide: ()=>{},
     });
-    codec.open({ tag: 0x55, rate: 44100, channels: 2, bits: 0, averageBytes: 16000 });
+    const stream = codec.open({ tag: 0x55, rate: 22050, channels: 2, bits: 0,
+        averageBytes: 16000 });
     assert.equal(given.length, 1, 'its state in the program\'s heap');
+    const frames = makeStream({ version: 2, rate: 0, mode: 0, extension: 0, kind: 'long' }, 7, 3);
+    const state = new Uint8Array(LAYER3_STATE_BYTES + 8);
+    const pcm = new Int16Array(1152 * 2);
+    let source = 0x80000;
+    for (const { frame } of frames)
+    {
+        bytes.set(frame, source);
+        source += frame.length;
+    }
+    const { produced } = stream.convert(0x80000, source - 0x80000, 0xa0000, 0x10000);
+    const samples = 576 * 2 * 2;
+    assert.equal(produced, frames.length * samples);
+    frames.forEach(({ frame }, k)=>{
+        assert.ok(decodeLayer3Frame(state.subarray(0, LAYER3_STATE_BYTES), frame, pcm));
+        assert.deepEqual(bytes.slice(0xa0000 + k * samples, 0xa0000 + (k + 1) * samples),
+            new Uint8Array(pcm.buffer).slice(0, samples), `frame ${k}`);
+    });
 });
 
 test('a win32 refusing its class registry or the MP3 codec is a failure', async()=>{

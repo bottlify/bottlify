@@ -46,6 +46,7 @@ const HELD_SPAN = 2 ** 25;
 const RUN_MISSES = 8;
 /** The pages of the low 4 GiB, all a stack lies on. */
 const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
+const LAST_LOW_PAGE = 0xfffff;
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
@@ -53,9 +54,8 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
  * @param {import('../../../core/src/layers/cpu/engine.js').CheckStackStores} [onStackChecks]
  * @param {() => void} [onFramesMapped]  told once flat addressing ends, on every
  *     executor, and whether for what some executor's code left to an interpreter
- * @param {() => void} [onRegionsDropped]  told once such a change took the regions made before it
  */
-export function createVariants(state, onStackChecks, onFramesMapped, onRegionsDropped){
+export function createVariants(state, onStackChecks, onFramesMapped){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { codeShared, entries, layout, memory, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
@@ -195,6 +195,29 @@ export function createVariants(state, onStackChecks, onFramesMapped, onRegionsDr
     const watchable = page=>!loose || page >= LOW_PAGES
         || !(codeShared ? codeShared.onStack(page) : stackPages.has(page));
     /**
+     * The first page from `page` to `last` whose stores go untested (`watchable`), or `last + 1`.
+     * @param {number} page @param {number} last @returns {number}
+     */
+    const untestedFrom = (page, last)=>{
+        const low = Math.min(last, LAST_LOW_PAGE);
+        if (!loose || page > low)
+        {
+            return last + 1;
+        }
+        if (codeShared)
+        {
+            const shared = codeShared.stackFrom(page, low);
+            return shared > low ? last + 1 : shared;
+        }
+        // Page by page: an iterator of the set was garbage at every look.
+        let first = stackPages.size === 0 ? low + 1 : page;
+        while (first <= low && !stackPages.has(first))
+        {
+            first++;
+        }
+        return first > low ? last + 1 : first;
+    };
+    /**
      * Whether code run at `entry` may bring in code at `address`: code on a stack only where
      * `entry` lies on one too. A block no one has run yet - a case of a table read wrong, a
      * branch never taken - would otherwise end the loose stores of the whole process
@@ -252,23 +275,14 @@ export function createVariants(state, onStackChecks, onFramesMapped, onRegionsDr
     };
     /** The regions that wrapped their reads into RAM go. */
     const dropWrapped = ()=>dropWhere(record=>record.wrapped === true);
-    /**
-     * The regions a change of how code is made leaves behind go. Their starts were counted hot
-     * long ago and a count tells of itself at powers of two alone, so the host counts anew
-     * (`onRegionsDropped`): else what ran was interpreted until the counts had cooled.
-     *
-     * @param {(record: import('./state.js').RegionRecord) => boolean} which
-     */
+    /** The regions a change of how code is made leaves behind go.
+     * @param {(record: import('./state.js').RegionRecord) => boolean} which */
     const dropWhere = which=>{
         const on = new Set([...regions].filter(which)
             .flatMap(record=>rt.facts.pages(record.facts)));
         for (const page of on)
         {
             rt.invalidatePage(page);
-        }
-        if (on.size > 0)
-        {
-            onRegionsDropped?.();
         }
     };
 
@@ -651,7 +665,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, onRegionsDr
         runHoled,
         get loose(){ return loose && (mapped || !holed); },
         stackPages,
-        watchable,
+        watchable, untestedFrom,
         bringsIn,
         get stacksTestedFor(){ return stacksTestedFor; },
         stackCodeSeen,
