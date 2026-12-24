@@ -548,7 +548,14 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
          * @returns {Promise<import('./messages.js').Started>}
          */
         async start(options, canvas){
-            viewport = canvas ?? viewport;
+            if (canvas)
+            {
+                // Another canvas: a worker that has the one before is of no use to it.
+                drawing?.terminate();
+                drawing = drawingRun = shownSize = null;
+                canvasGiven = false;
+                viewport = canvas;
+            }
             frameClock = null;
             presented.length = 0;
             const { graphicsWorker = true, ...deviceKnobs } = options.device ?? {};
