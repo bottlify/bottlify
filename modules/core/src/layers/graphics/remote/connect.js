@@ -21,10 +21,7 @@ import { linkSide } from '../../../system/run-link.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
 import { LOW_FRAMES, placeLending } from './lending.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
-import { recordedDirect3D } from './direct3d.js';
-import { recordedDirect3D7 } from './d3d7.js';
-import { recordedOpengl } from './opengl.js';
-import { recordedDirect3D10 } from './d3d10.js';
+import { apiCode } from '../api-code.js';
 import { framePresenter } from './pictures.js';
 
 /**
@@ -839,19 +836,19 @@ export function connectGraphicsWorker(options){
             switch (api)
             {
                 case 'opengl':
-                    return recordedOpengl(factory, services, sender,
+                    return apiCode.get('opengl').recordedOpengl(factory, services, sender,
                         lending ? holdPages : undefined);
                 case 'd3d7':
-                    return recordedDirect3D7(services.ddraw,
+                    return apiCode.get('direct3d').recordedDirect3D7(services.ddraw,
                         { ...services, gone: letGo,
                             holdPages: lending ? holdPages : undefined }, sender);
                 case 'd3d10':
-                    return recordedDirect3D10(factory,
+                    return apiCode.get('direct3d10').recordedDirect3D10(factory,
                         { ...services, holdPages: lending ? holdPages : undefined }, sender);
                 default:
                     // Where the worker shares the guest's memory it writes the
                     // occlusion counts into the query blocks itself.
-                    return recordedDirect3D(factory,
+                    return apiCode.get('direct3d').recordedDirect3D(factory,
                         { ...services,
                             gone: letGo,
                             countsInGuest: Boolean(lending) && countsInGuest,

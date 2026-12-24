@@ -5071,6 +5071,12 @@ async function startApp(options, onFailure){
         runCache: ()=>runCache?.figures()
             ?? `${NOT_MEASURED}: the run's cache is kept where the run is, not here`,
         /**
+         * What the run cache's memory is held for now, by space: kept, or last read how long
+         * ago. A walk of every body, so no part of `runCache`: for a look at a run in play.
+         */
+        runCacheHeldFor: ()=>runCache?.heldFor()
+            ?? `${NOT_MEASURED}: the run's cache is kept where the run is, not here`,
+        /**
          * The compiled modules this thread keeps alive for the run's processes
          * (`withHeldModules`), including how many it dropped on a runtime's
          * request after replacement or eviction. A run that keeps none says so.

@@ -1808,7 +1808,14 @@ class Dispatcher {
             // What is named by hand is refused where it is written.
             declare(fn);
         }
-        const { hook } = this.shape(fn);
+        const plain = fn.spec !== undefined && fn.hook !== true && fn.site !== true;
+        if (plain)
+        {
+            // Nothing is said yet of where its arguments lie, and thousands are placed at a start.
+            calleeCleanup(/** @type {string} */ (fn.convention),
+                /** @type {number} */ (fn.argBytes));
+        }
+        const hook = !plain && this.shape(fn).hook;
         this.pending[id] = fn;
         this.implemented++;
         if (hook)

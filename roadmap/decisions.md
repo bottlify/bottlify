@@ -3036,10 +3036,12 @@ bundle, so the call waits for the block where it stands, answering its link mean
 temporary is a process on the bundle's own thread (`concurrency` 1) with a bundle that has to be
 waited for (one on this device is read before `bringNow` returns): its fetch runs on the event
 loop a host call holds, so every block the image needs is fetched before its frames are mapped
-(`imageLies`), and a block let go of since that such a call meets is a loss and the access's
-fault. A file whose blocks do not all stay, or one the program wrote, is written where it is
+(`imageLies`), and they stay while it is mapped: on the run's disk, or in memory where there is
+none or it takes no more (Cellar's `need`), so memory that is not there is refused to the program
+as it asks for it. A view of a data file holds none of its blocks: one let go of that a host call
+meets is a loss and the access's fault. A file whose blocks do not all stay, or one the program wrote, is written where it is
 mapped. It goes once the bundle's fetch runs on a thread of its own in that configuration too.
-*2026-12-10, narrowed 2026-12-12 twice and 2026-12-21.*
+*2026-12-10, narrowed 2026-12-12 twice, 2026-12-21 and 2026-12-24.*
 
 **A298. A thread resumed in two turns and suspended again before each ended takes the processor at
 its next resume.** A turn is counted in retired instructions (`threads.js`), so a thread that

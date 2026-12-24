@@ -13,7 +13,7 @@ import { NOT_MEASURED } from '../memory-zones.js';
 import { journalPlaces } from '../host/journal-places.js';
 
 /** What the run keeps rather than a process, by the name the app has it under. */
-const RUN_FIGURES = ['runCache', 'storeModules', 'translationPool'];
+const RUN_FIGURES = ['runCache', 'runCacheHeldFor', 'storeModules', 'translationPool'];
 
 /** A list longer than this is a table or a log: a name is not looked for inside it. */
 const LONGEST_LIST = 64;

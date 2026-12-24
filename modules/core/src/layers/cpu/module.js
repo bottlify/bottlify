@@ -1225,7 +1225,7 @@ export function createCpuModule(){
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
                         cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
-                        bringBody });
+                        bringBody, needBodies: cache.need });
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)
                     {
                         // What a bare host is made as to play it (`playStretch`).

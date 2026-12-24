@@ -188,6 +188,17 @@
    "read": "Microseconds, each run's median over 400 batches, the runs in the order they ran: send is the sender's cost of handing one batch over, arrival the time until the reader had it on the clock both read. A transferred buffer costs the same at 2 and 64 KiB; the ring's notify costs half the post and arrives some 50 us sooner. The clock's resolution in a cross-origin-isolated page is 5 us, so the send figures are steps of it."
   },
   {
+   "path": "tools/run/safari-memory.mjs",
+   "category": "run",
+   "browser": true,
+   "question": "What does a tab of Safari hold: an empty page, the engine's page, a small program, a game's menu and its level?",
+   "command": "node tools/run/safari-memory.mjs [<bundle-id>] [--memory 512]",
+   "tests": [
+    "tools/run/safari-memory.test.js"
+   ],
+   "kind": "instrument"
+  },
+  {
    "path": "tools/run/play.mjs",
    "category": "run",
    "browser": true,
@@ -1115,17 +1126,17 @@
    "tests": []
   },
   {
-   "path": "tools/checks/check-engine-thread.mjs",
+   "path": "tools/checks/check-thread-loads.mjs",
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "The engine's own thread loads no module of a layer it did not",
-   "command": "node tools/checks/check-engine-thread.mjs",
+   "question": "No thread of a run loads a module it did not: the engine's, a process's, an executor's, a translator's, the graphics worker's",
+   "command": "node tools/checks/check-thread-loads.mjs",
    "tests": [
-    "tools/checks/check-engine-thread.test.js"
+    "tools/checks/check-thread-loads.test.js"
    ],
    "parts": [
-    "tools/checks/engine-thread-baseline.json"
+    "tools/checks/thread-loads-baseline.json"
    ]
   },
   {

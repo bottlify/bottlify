@@ -4,27 +4,23 @@
  * See LICENSE for details
  */
 
+import { loadGuestCode } from '../../system/guest-code.js';
+import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
 import { reportedBufferTotals } from './buffer-totals.js';
 import { createBackend } from './webgpu/backend.js';
 import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss } from './webgpu/loss.js';
 import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
-import { createDirectDraw } from './ddraw/objects.js';
-import { createDirect3D8 } from './d3d8/device.js';
 import { markWorkerFrame, publishFigures } from './figures.js';
-import { ringTrace } from './d3d8/commands.js';
+import { ringTrace } from './d3d8/ring-trace.js';
 import { noIndexReads } from './d3d8/drawn.js';
 import { ringPlay } from './seam/ring-tally.js';
-import { createDirect3D9 } from './d3d9/device.js';
-import { createDirect3D10 } from './d3d10/root.js';
 import { cardCaps } from './seam/adapter.js';
 import { videoCard } from '../win32/devices.js';
 import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
-import { commandPlacement } from './seam/shadow.js';
-import { createOpengl } from './opengl/exports.js';
+import { commandPlacement } from './seam/placement.js';
 import { createPresentedWindow } from './seam/present-window.js';
-import { createVulkan } from './vulkan/runtime.js';
 import { createPresenter, expandRow } from './webgpu/internal/presenter.js';
 import { createGdiDrawing } from './gdi/context.js';
 import { blitPaths } from './gdi/blit.js';
@@ -292,11 +288,6 @@ export function uncoveredRegion(windows, owner, exclusive, screen){
  * pay for a device, and on a machine with no WebGPU at all it must still come
  * up rather than fail at assembly time.
  */
-
-/** The API the graphics worker plays for each library a program draws through. */
-const API_OF = Object.freeze(/** @type {Record<string, string>} */ ({ 'DDRAW.dll': 'd3d7',
-    'D3D8.dll': 'd3d8', 'D3D9.dll': 'd3d9', 'D3D10.dll': 'd3d10', 'D3D10_1.dll': 'd3d10',
-    'D3D11.dll': 'd3d10', 'DXGI.dll': 'd3d10', 'OPENGL32.dll': 'opengl' }));
 
 /** What a pool says when nothing here can measure it. */
 const NOT_MEASURED = 'not measured';
@@ -674,21 +665,48 @@ export function createGraphicsModule(){
             /** The APIs the worker has, or is loading, what plays them. @type {Set<string>} */
             const inWorker = new Set();
             /**
-             * Has the graphics worker load what plays a library's devices, before the
-             * program calls it: one that waits on the worker for an answer may wait for
-             * nothing else. Null where there is nothing to wait for.
+             * The parts brought for this process: the thread may have one already for a
+             * process of the other width, without this one's guest code.
+             *
+             * @type {Set<string>}
+             */
+            const here = new Set();
+            /**
+             * Has a library's part of the drawing APIs here, and what plays its devices
+             * loaded in the graphics worker, before the program calls it: one that waits
+             * on the worker for an answer may wait for nothing else. Null where there is
+             * nothing to wait for, a library the bottle lacks among them.
              *
              * @param {string} library @returns {Promise<void> | null}
              */
             state.bring = library=>{
-                const api = API_OF[library];
-                if (!workerLink || !api || inWorker.has(api))
+                const drawn = DRAWING_LIBRARIES[library];
+                if (drawn === undefined || (stack && !stack.libraries.includes(library)))
                 {
                     return null;
                 }
-                return workerLink.call('graphics', 'bring', [api]).then(()=>{
-                    inWorker.add(api);
-                });
+                // Asked at every SwapBuffers, so nothing is made where all is here.
+                return here.has(drawn.code) && (workerLink === null || drawn.played === undefined
+                    || inWorker.has(drawn.played)) ? null : broughtNow(drawn);
+            };
+            /**
+             * What a library lacks here and in the graphics worker, on its way. Apart from the
+             * question, which would make these functions' scope each time it is asked.
+             *
+             * @param {import('./api-code.js').Drawn} drawn @returns {Promise<void>}
+             */
+            const broughtNow = async({ code, played })=>{
+                await Promise.all([
+                    here.has(code) ? null : apiCode.load(code)
+                        .then(()=>loadGuestCode(config?.pointerSize === 8 ? 64 : 32))
+                        .then(()=>{
+                            here.add(code);
+                        }),
+                    workerLink === null || played === undefined || inWorker.has(played) ? null
+                        : workerLink.call('graphics', 'bring', [played]).then(()=>{
+                            inWorker.add(played);
+                        }),
+                ]);
             };
             /**
              * What a root's DXT blocks become, for a factory's own ask or the
@@ -725,23 +743,29 @@ export function createGraphicsModule(){
             /**
              * A Direct3D 8 or 9 root, drawn here or in the graphics worker.
              *
-             * @param {'d3d8' | 'd3d9'} name @param {(services: any) => any} factory
+             * @param {'d3d8' | 'd3d9'} name @param {'createDirect3D8' | 'createDirect3D9'} make
              * @param {any} services
              */
-            const direct3d = (name, factory, services)=>(remote
-                ? remote.root(name, factory, services, cache)
-                // A root drawn on the processor has no renderer: it keeps no
-                // texels, so it holds no names for them.
-                : factory({ ...services, texelCache: device ? ownTexels() : null, scratches,
-                    holds }));
+            const direct3d = (name, make, services)=>{
+                const factory = /** @type {(services: any) => any} */ (
+                    apiCode.get('direct3d')[make]);
+                return remote
+                    ? remote.root(name, factory, services, cache)
+                    // A root drawn on the processor has no renderer: it keeps no
+                    // texels, so it holds no names for them.
+                    : factory({ ...services, texelCache: device ? ownTexels() : null, scratches,
+                        holds });
+            };
             /**
              * Direct3D 10's root, drawn here or in the graphics worker.
              *
              * @param {import('./d3d10/device.js').DeviceOptions} options
              */
-            const direct3d10 = options=>(remote
-                ? remote.root('d3d10', createDirect3D10, options, cache)
-                : createDirect3D10(options));
+            const direct3d10 = options=>{
+                const { createDirect3D10 } = apiCode.get('direct3d10');
+                return remote ? remote.root('d3d10', createDirect3D10, options, cache)
+                    : createDirect3D10(options);
+            };
 
             /**
              * The draw check's live switch (`checkDraws` below): how many times
@@ -864,7 +888,7 @@ export function createGraphicsModule(){
             /** @type {Record<string, any>} */
             const factories = {
                 /** @returns {any} */
-                ddraw: (/** @type {any} */ options)=>createDirectDraw({
+                ddraw: (/** @type {any} */ options)=>apiCode.get('direct3d').createDirectDraw({
                     ...services,
                     // A surface's pixels are an address the program writes through
                     // and the presenter reads back, so they come out of the guest's
@@ -881,7 +905,7 @@ export function createGraphicsModule(){
                 // the backend here is what builds it: a program reaching this call
                 // is about to draw.
                 /** @returns {any} */
-                d3d8: (/** @type {any} */ caps)=>direct3d('d3d8', createDirect3D8, {
+                d3d8: (/** @type {any} */ caps)=>direct3d('d3d8', 'createDirect3D8', {
                     ...caps,
                     // Asked by the configuration, granted by the device that
                     // draws: kept blocks are four to eight times less to upload
@@ -940,7 +964,7 @@ export function createGraphicsModule(){
                 // assembly still answers everything a program can ask about state,
                 // which is what "degraded, not broken" means for this layer.
                 /** @returns {any} */
-                d3d9: (/** @type {any} */ caps)=>direct3d('d3d9', createDirect3D9, {
+                d3d9: (/** @type {any} */ caps)=>direct3d('d3d9', 'createDirect3D9', {
                     ...caps,
                     ...cardCaps(card, { vertex: { major: 3, minor: 0 },
                         pixel: { major: 3, minor: 0 } }),
@@ -988,7 +1012,7 @@ export function createGraphicsModule(){
                 // OpenGL asks for a device only when there is one, so it is the
                 // one API here that a headless build can run to a finished frame.
                 /** @returns {any} */
-                opengl: (/** @type {any} */ options)=>createOpengl({
+                opengl: (/** @type {any} */ options)=>apiCode.get('opengl').createOpengl({
                     run: services.run,
                     presented: config?.presented,
                     // A swap waits for the blank its swap interval names, as a
@@ -1119,7 +1143,7 @@ export function createGraphicsModule(){
                     } : undefined,
                 }),
                 /** @returns {any} */
-                vulkan: (/** @type {any} */ options)=>createVulkan({
+                vulkan: (/** @type {any} */ options)=>apiCode.get('vulkan').createVulkan({
                     guest: services.guest,
                     backend: ()=>api.backend(),
                     openDevice,
