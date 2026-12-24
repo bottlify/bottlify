@@ -1227,6 +1227,7 @@ export function createScheduler(options){
      */
     const account = (next, instructions, from, at, asked = quantum, remote)=>{
         const began = remote ? remote.began : times[BEGAN];
+        next.ranHere = remote === undefined;
         const row = threadFields.numbers(next);
         // Resumed during the slice and suspended again by its end: passed over at a
         // choice it could have had (`resume`).
@@ -2509,14 +2510,16 @@ export function createScheduler(options){
     /** The thread that waits for this executor's visitor in the turn being chosen. @type {any} */
     let staying = null;
     /**
-     * Whether `thread`, at home here, waits for the one taken here rather than go to another
-     * executor: that one mostly waits again within `VISIT_MS`, and has not run as long this
-     * time. One thread at most: a second would find the first here after the visitor.
+     * Whether `thread`, at home here or run here last, waits for the one taken here rather than
+     * go to another executor, be it its home: that one mostly waits again within `VISIT_MS`,
+     * and has not run as long this time. One thread at most: a second would find the first here
+     * after the visitor.
      * @param {any} thread @param {any} visitor
      */
     const waitsHere = (thread, visitor)=>{
         const row = threadFields.numbers(visitor);
-        if (staying !== null || thread.home !== 0 || !allowedOn(thread, 0)
+        if (staying !== null || thread.home !== 0 && !thread.ranHere
+            || !allowedOn(thread, 0)
             || row[BETWEEN_WAITS] < 0 || row[BETWEEN_WAITS] >= VISIT_MS
             || row[SINCE_WAIT] >= VISIT_MS)
         {
@@ -2572,11 +2575,13 @@ export function createScheduler(options){
                     break;
                 }
             }
-            if (home === 0 && here === null)
+            // One that ran here last, whatever its home, goes on here where nobody was chosen
+            // before it; behind a visitor it waits for that one (`waitsHere`).
+            if (here === null && (home === 0 || next.ranHere && allowedOn(next, 0)))
             {
                 here = next;
             }
-            else if (remoteAt >= 0)
+            else if (remoteAt >= 0 && !next.ranHere)
             {
                 goingRemotes.push(free[remoteAt]);
                 goingThreads.push(next);
@@ -3091,6 +3096,8 @@ export function createScheduler(options){
                  * before the first (`waitsHere`). */
                 sinceWait: 0,
                 betweenWaits: -1,
+                /** Whether its last slice was on the process's own executor. */
+                ranHere: false,
                 /** Back from a wait and not run since (`rejoin`). */
                 rejoined: false,
                 /** In the place a wait's end gave it, till its quantum is used (`rejoin`). */
