@@ -82,8 +82,9 @@ export function createImageScans(run, codeBase, wanted, idle){
     /**
      * Takes back what a scan was lent whose translator went: once it is in no turn, for it
      * begins none after; or, of a worker of this runtime's own, once that is surely ended, as
-     * one ended in the middle of a turn never says it is out. A pool's worker lives on: one
-     * never out of its turn keeps it until this thread ends (the memory's repair).
+     * one ended in the middle of a turn never says it is out. That it writes no more by then is
+     * seen in Node alone, in no browser yet. A pool's worker lives on: one never out of its turn
+     * keeps it until this thread ends (the memory's repair).
      *
      * @param {Pick<Scan, 'lent' | 'guard' | 'bytes' | 'translator'>} gone
      * @param {number} [looks]
