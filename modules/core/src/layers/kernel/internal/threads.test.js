@@ -46,6 +46,29 @@ function scheduler(perSlice){
     return { cpu, sched: scheduled({ cpu, switcher, quantum: 5000 }) };
 }
 
+test('the processor time asked for during a slice has the slice\'s own part in it', ()=>{
+    // Wine's kernelbase process.c, test_QueryProcessCycleTime: two calls in a row, rising.
+    let wall = 100;
+    /** @type {[number, number, number][]} */
+    const seen = [];
+    const cpu = { ...fakeCpu(), runSlice: (/** @type {number} */ max)=>{
+        for (let call = 0; call < 2; call++)
+        {
+            wall += 2;
+            seen.push([sched.cpuMs(), sched.cpuMs(first), sched.cpuMs(second)]);
+        }
+        return Math.min(max, 1000);
+    } };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+        wall: ()=>wall });
+    const [first, second] = [1, 2].map(entry=>sched.create(
+        { entry, stackTop: 0x1000, tebAddress: 0xa000 }));
+    sched.runOnce();
+    sched.runOnce();
+    assert.deepEqual(seen, [[2, 2, 0], [4, 4, 0], [6, 4, 2], [8, 4, 4]]);
+    assert.deepEqual([sched.cpuMs(), sched.cpuMs(first), sched.cpuMs(second)], [8, 4, 4]);
+});
+
 test('a call into the host is timed only while the process has other executors', ()=>{
     // The time is what a processor trade weighs; with one executor there is
     // nothing to trade, and its three clock reads a call were a sixth of the

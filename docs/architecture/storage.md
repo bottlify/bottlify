@@ -20,6 +20,12 @@ the program says of its memory goes to those frames, whole frames only: `MEM_RES
 `OfferVirtualMemory` lets them go when room is wanted and `ReclaimVirtualMemory` takes them back
 (`ERROR_BUSY` where they went), `PrefetchVirtualMemory` reads them back now.
 
+A thread sees this memory through typed arrays, taken again as it grows. The end of its
+bytes is kept as a number, or where it is asked seldom is `byteLength`, never `length`: Node 24's V8 can compile a comparison with
+the `length` of a view that was short once so that from 2^31 elements on it is negative, and
+bytes that are there read as past the end (`tools/checks/check-view-lengths.mjs` by the source,
+`tools/lib/view-lengths.mjs` in a run).
+
 A [cache writer](../../modules/core/src/layers/cache/writes.js) owns a whole name on its reader
 from the start of a write until it commits or abandons the body. This includes time spent in a
 fill callback or waiting for an executor. A mutable hold keeps its name until release. A competing
@@ -106,8 +112,10 @@ flowchart TD
   `current` cut short names no generation, and nothing is removed for it.
 - **What the program writes is not held in memory whole:** an installer that unpacks a gigabyte
   holds the 8 MiB of pieces it is writing in memory of its own and the rest in the run's cache,
-  inside its budget and on its disk past it; its first write into a file the bundle carries copies
-  that file into the writable layer a mebibyte at a time.
+  inside its budget and on its disk past it; a file the bundle carries that it writes into, cuts,
+  renames or links is laid over the bundle's: the pieces (1 MiB) it changes are held, the rest read
+  where the bundle keeps them. One a session holds is brought in whole at its first change, as a
+  save puts another in its place.
 - **The run's cache is one kind of the machine's account** (`createRunAccount` in
   [`cache/account.js`](../../modules/core/src/layers/cache/account.js)): its segments and its
   keeper's records count against the machine's memory beside the guests' memories, and a take of

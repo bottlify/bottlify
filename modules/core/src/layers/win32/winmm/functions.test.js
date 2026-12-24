@@ -1036,12 +1036,11 @@ test('PlaySound plays a WAVE image from memory, loops it, and null stops it', as
     assert.equal(mixer.diagnostics().tracks, 0, 'null stops what is playing');
     assert.equal(live.has(kept[0]), false, 'and gives its samples back');
 
-    assert.equal(winmm.PlaySoundA.handler([0x800, 0, 0x00020000]), 0);
-    assert.equal(diverged.length, 1, 'a file is refused out loud, not silently');
+    assert.deepEqual(diverged, []);
     assert.equal(argBytesOf(winmm.PlaySoundA), 12);
     assert.equal(argBytesOf(winmm.sndPlaySoundA), 8);
 
-    // The wide forms read no name, so they are the same calls.
+    // The wide forms and an image in memory, which has no name to read.
     assert.equal(winmm.PlaySoundW.handler([0x800, 0, 0x0001 | 0x0004]), 1);
     assert.equal(mixer.diagnostics().tracks, 1);
     assert.equal(winmm.sndPlaySoundW.handler([0, 0]), 1);
@@ -1054,6 +1053,101 @@ test('PlaySound plays a WAVE image from memory, loops it, and null stops it', as
     assert.equal(winmm.PlaySound.handler([0, 0, 0]), 1);
     assert.equal(mixer.diagnostics().tracks, 0);
     assert.equal(argBytesOf(winmm.PlaySound), 12);
+});
+
+test('PlaySound plays a file by name, a bare one as its .wav, and a WAVE resource', async()=>{
+    // Wine's wave.c test_PlaySound.
+    const memory = new Uint8Array(0x40000);
+    const guest = guestOver(memory);
+    let clock = 0;
+    let next = 0x20000;
+    /** @type {Set<number>} */
+    const live = new Set();
+    const allocate = (/** @type {number} */ bytes)=>{
+        const at = next;
+        next += (bytes + 15) & ~15;
+        live.add(at);
+        return at;
+    };
+    // Half a second of PCM, mono, 8 kHz, 8 bits.
+    const image = new Uint8Array(new Uint32Array([0x46464952, 36 + 4000, 0x45564157, 0x20746d66,
+        16, 1 | 1 << 16, 8000, 8000, 1 | 8 << 16, 0x61746164, 4000,
+        ...new Array(1000).fill(0x90909090)]).buffer);
+    memory.set(image, 0x1000);
+    /** @type {any[]} */
+    const asked = [];
+    /** @type {string[]} */
+    const diverged = [];
+    const wave = /** @type {any} */ (createWinmmFunctions({ guest, now: ()=>clock, allocate,
+        free: at=>void live.delete(at),
+        readFile: async name=>{
+            asked.push(name);
+            if (!name.endsWith('mysound.wav'))
+            {
+                return null;
+            }
+            const at = allocate(image.length);
+            memory.set(image, at);
+            return { at, size: image.length };
+        },
+        resource: (module, name, type)=>{
+            asked.push([module, name, type]);
+            return name === 'TEST_WAV' ? { at: 0x1000, size: image.length } : null;
+        },
+        divergence: (api, detail)=>diverged.push(`${api}: ${detail}`) }));
+    const winmm = wave.table;
+    const [ASYNC, NODEFAULT, NOSTOP, FILENAME, ALIAS, RESOURCE] =
+        [1, 2, 0x10, 0x20000, 0x10000, 0x40004];
+    // A name is a pointer above 0xFFFF; below it is an integer resource id.
+    const play = (/** @type {string} */ name, /** @type {number} */ flags, module = 0, wide = false)=>{
+        guest.setText(0x10100, name, wide, 260);
+        return winmm[wide ? 'PlaySoundW' : 'PlaySoundA'].handler([0x10100, module, flags]);
+    };
+    assert.equal(await play('C:\\T\\mysound.wav', FILENAME | ASYNC), 1);
+    assert.equal(live.size, 1, 'the file\'s own block is the sound kept');
+    assert.equal(await play('mysound', FILENAME | ASYNC, 0, true), 1, 'a bare name is its .wav');
+    assert.deepEqual(asked.slice(-2), ['mysound', 'mysound.wav']);
+    assert.equal(live.size, 1, 'the one before is given back');
+    assert.equal(await play('C:\\T.d\\mysound.', FILENAME | ASYNC), 0,
+        'a name ending in a dot is given no extension');
+    assert.equal(asked.at(-1), 'C:\\T.d\\mysound.');
+    const noDefault = 'PlaySound: the default sound is not played for one not found';
+    assert.deepEqual(diverged.splice(0), [noDefault]);
+    assert.equal(await play('C:\\T\\none.wav', FILENAME | ASYNC | NODEFAULT), 0);
+    assert.deepEqual(diverged, [], 'SND_NODEFAULT asks for silence');
+    assert.equal(await play('mysound.wav', ALIAS | ASYNC | NODEFAULT), 1,
+        'an alias that names no system sound is a file');
+    assert.equal(diverged.length, 1, 'and the look-up skipped is said');
+
+    assert.equal(play('TEST_WAV', RESOURCE | ASYNC | NOSTOP), 0, 'one plays, and is not stopped');
+    clock += 500;
+    wave.tick();
+    assert.equal(live.size, 0, 'a sound that ended is given back');
+    assert.equal(play('TEST_WAV', RESOURCE | ASYNC | NOSTOP, 0x400000), 1);
+    assert.deepEqual(asked.at(-1), [0x400000, 'TEST_WAV', 'WAVE']);
+    assert.equal(winmm.PlaySoundA.handler([7, 0, RESOURCE | ASYNC]), 0, 'an id nothing has');
+    assert.equal(diverged.at(-1), noDefault);
+    const said = diverged.length;
+    assert.equal(winmm.PlaySoundA.handler([7, 0, RESOURCE | ASYNC | NODEFAULT]), 0);
+    assert.equal(diverged.length, said);
+    assert.deepEqual(asked.at(-1), [0, 7, 'WAVE']);
+
+    // Without SND_ASYNC the call lasts the sound, or until another call stops it.
+    /** @type {number[]} */
+    const answers = [];
+    const waited = play('TEST_WAV', RESOURCE);
+    waited.then((/** @type {number} */ answer)=>answers.push(answer));
+    clock += 499;
+    wave.tick();
+    await Promise.resolve();
+    assert.deepEqual(answers, []);
+    clock += 1;
+    wave.tick();
+    assert.equal(await waited, 1);
+    const stopped = play('TEST_WAV', RESOURCE);
+    assert.equal(winmm.PlaySoundA.handler([0, 0, 0]), 1);
+    assert.equal(await stopped, 1);
+    assert.equal(live.size, 0);
 });
 
 test('the timer reports the periods timeSetEvent accepts', ()=>{
@@ -1248,7 +1342,7 @@ test('an MCI string ending just short of the end of its memory is read without r
 
 test('MCI answers a command string as a machine with no MCI device does', ()=>{
     // mci.c test_mciParser for the parse errors; mcicda.c for what opening the
-    // CD player gives where it cannot load; and nothing ever opens here.
+    // CD player gives where it cannot load; a build that reads no file has no driver.
     const m = machine();
     const MCIERR_UNRECOGNIZED_COMMAND = 261;
     const MCIERR_INVALID_DEVICE_NAME = 263;

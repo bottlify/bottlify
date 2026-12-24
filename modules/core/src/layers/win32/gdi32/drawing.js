@@ -72,6 +72,7 @@ import {
     readPoints,
     isDashed,
 } from './structs.js';
+import { paired } from '../common/text.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 
@@ -1788,7 +1789,7 @@ export function createDrawingFunctions(
 
     let batchLimit = DEFAULT_BATCH_LIMIT;
 
-    const functions = {
+    const functions = paired(guest, {
         BitBlt: {
             sig: 'BOOL BitBlt(HDC hdc, int x, int y, int cx, int cy, HDC hdcSrc, int x1, int y1, '
                 + 'DWORD rop)',
@@ -2212,29 +2213,13 @@ export function createDrawingFunctions(
          * The count is authoritative and the string need not be terminated:
          * a program draws a piece of a longer buffer by passing the buffer
          * and the length of the piece, and reading to a terminator would
-         * read past the piece -- or off the end of what is mapped. The bytes
-         * are the characters they are in the ANSI page, as every ANSI string
-         * is read.
+         * read past the piece -- or off the end of what is mapped.
          */
-        TextOutA: {
-            sig: 'BOOL TextOutA(HDC hdc, int x, int y, LPCSTR lpString, int c)',
-            /** @param {number[]} args */
-            handler: ([handle, x, y, string, count])=>
-                extTextOut([handle, x, y, 0, 0, string, count, 0], false),
-        },
-
-        /**
-         * The count is characters, not bytes, and it is authoritative here for
-         * the same reason it is in the narrow twin: the string need not be
-         * terminated. Twice the bytes are read and the pair assembled into code
-         * units, which is the whole of the difference -- the glyphs come out of
-         * the same engine, so the two entry points cannot draw differently.
-         */
-        TextOutW: {
-            sig: 'BOOL TextOutW(HDC hdc, int x, int y, LPCWSTR lpString, int c)',
-            /** @param {number[]} args */
-            handler: ([handle, x, y, string, count])=>
-                extTextOut([handle, x, y, 0, 0, string, count, 0], true),
+        TextOut: {
+            text: true,
+            sig: 'BOOL TextOut(HDC hdc, int x, int y, LPCTSTR lpString, int c)',
+            handler: ([handle, x, y, string, count], text)=>
+                extTextOut([handle, x, y, 0, 0, string, count, 0], text),
         },
 
         /**
@@ -3035,19 +3020,11 @@ export function createDrawingFunctions(
          * positioned. Ignoring it draws the same glyphs in the wrong places,
          * which looks like a font problem and is not one.
          */
-        ExtTextOutA: {
-            sig: 'BOOL ExtTextOutA(HDC hdc, int x, int y, UINT options, const RECT *lprect, '
-                + 'LPCSTR lpString, UINT c, const INT *lpDx)',
-            /** @param {number[]} args */
-            handler: args=>extTextOut(args, false),
-        },
-
-        /** The same call over UTF-16 code units, drawn by the same engine. */
-        ExtTextOutW: {
-            sig: 'BOOL ExtTextOutW(HDC hdc, int x, int y, UINT options, const RECT *lprect, '
-                + 'LPCWSTR lpString, UINT c, const INT *lpDx)',
-            /** @param {number[]} args */
-            handler: args=>extTextOut(args, true),
+        ExtTextOut: {
+            text: true,
+            sig: 'BOOL ExtTextOut(HDC hdc, int x, int y, UINT options, const RECT *lprect, '
+                + 'LPCTSTR lpString, UINT c, const INT *lpDx)',
+            handler: (args, text)=>extTextOut(args, text),
         },
 
         /**
@@ -4114,16 +4091,10 @@ export function createDrawingFunctions(
          * program sizes its own before asking again. The two differ only in
          * a font's face name.
          */
-        GetObjectA: {
-            sig: 'int GetObjectA(HGDIOBJ h, int c, LPVOID pv)',
-            /** @param {number[]} args */
-            handler: args=>getObject(args, guest.A),
-        },
-
-        GetObjectW: {
-            sig: 'int GetObjectW(HGDIOBJ h, int c, LPVOID pv)',
-            /** @param {number[]} args */
-            handler: args=>getObject(args, guest.W),
+        GetObject: {
+            text: true,
+            sig: 'int GetObject(HGDIOBJ h, int c, LPVOID pv)',
+            handler: (args, text)=>getObject(args, text),
         },
 
         /**
@@ -4850,7 +4821,7 @@ export function createDrawingFunctions(
                 return services.swapBuffers?.(handle >>> 0) ?? 0;
             },
         },
-    };
+    });
 
     /**
      * @param {number[]} args  The object, the room the caller has, its buffer.
@@ -4888,9 +4859,9 @@ export function createDrawingFunctions(
      * UTF-16 code units, `c` of them either way and unterminated, and lpDx one
      * advance per character, which is how justified text is positioned.
      *
-     * @param {number[]} args @param {boolean} wide
+     * @param {number[]} args @param {Text} form
      */
-    const extTextOut = ([handle, x, y, options, rect, string, count, dx], wide)=>{
+    const extTextOut = ([handle, x, y, options, rect, string, count, dx], form)=>{
         // The count is a UINT, and one past INT_MAX -- the -1 a caller used
         // to "terminated" passes -- is refused rather than read as a length.
         if ((count | 0) < 0)
@@ -4903,8 +4874,7 @@ export function createDrawingFunctions(
             return 0;
         }
         const length = count >>> 0;
-        const text = (string >>> 0) === 0 || length === 0 ? ''
-            : guest.text(wholeAddress(string), wide, wide ? length * 2 : length, true);
+        const text = (string >>> 0) === 0 ? '' : form.counted(wholeAddress(string), length);
         // Advances the program gave are its own; without them the DC's
         // character spacing and justification decide.
         const advances = (dx >>> 0) === 0 || length === 0

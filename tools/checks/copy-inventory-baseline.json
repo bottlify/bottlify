@@ -133,7 +133,7 @@
    "block into block (.set)": 1
   },
   "src/layers/filesystem/internal/page-file.js": {
-   "block into block (.set)": 3
+   "block into block (.set)": 2
   },
   "src/layers/filesystem/internal/session-source.js": {
    "block into block (.set)": 1
@@ -407,6 +407,7 @@
    "block into block (.set)": 2
   },
   "src/layers/graphics/remote/connect.js": {
+   "block into block (.set)": 2,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/remote/draw-check.js": {
@@ -806,6 +807,9 @@
   "src/layers/win32/common/compound-writer.js": {
    "block into block (.set)": 7
   },
+  "src/layers/win32/common/find-data.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/win32/common/guest.js": {
    "guest -> supplied destination": 1,
    "host -> guest (writeMemory)": 1
@@ -904,7 +908,7 @@
   },
   "src/layers/win32/d3dx9/constants.js": {
    "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 5
+   "host -> guest (writeMemory)": 4
   },
   "src/layers/win32/d3dx9/effect-binary.js": {
    "block copied (.slice)": 3,
@@ -916,7 +920,7 @@
    "guest -> host (readMemory)": 1,
    "guest -> host, string": 2,
    "guest read use": 1,
-   "host -> guest (writeMemory)": 14
+   "host -> guest (writeMemory)": 13
   },
   "src/layers/win32/d3dx9/font.js": {
    "host -> guest (writeMemory)": 2
@@ -1026,7 +1030,6 @@
   "src/layers/win32/gdi32/drawing.js": {
    "block into block (.set)": 1,
    "guest -> host (readMemory)": 1,
-   "guest -> host, string": 1,
    "guest -> unverified destination": 1,
    "guest read use": 1,
    "host -> guest (writeMemory)": 6
@@ -1039,17 +1042,16 @@
    "block into a JS array (Array.from)": 1
   },
   "src/layers/win32/gdi32/functions.js": {
-   "block into block (.set)": 3,
+   "block into block (.set)": 6,
    "guest -> host (readMemory)": 5,
-   "guest -> host, string": 11,
-   "guest -> unverified destination": 5,
+   "guest -> host, string": 3,
+   "guest -> unverified destination": 4,
    "guest read use": 5,
-   "host -> guest (writeMemory)": 22
+   "host -> guest (writeMemory)": 19
   },
   "src/layers/win32/gdi32/metafiles.js": {
    "block into block (.set)": 6,
    "guest -> host (readMemory)": 3,
-   "guest -> host, string": 1,
    "guest -> unverified destination": 5,
    "guest read use": 3,
    "host -> guest (writeMemory)": 9
@@ -1223,7 +1225,7 @@
   },
   "src/layers/win32/kernel32/process.js": {
    "guest -> host, string": 5,
-   "host -> guest (writeMemory)": 4
+   "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/kernel32/profile.js": {
    "block into block (.set)": 3,
@@ -1288,8 +1290,7 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/kernel32/threading.js": {
-   "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 2
+   "guest -> host, string": 2
   },
   "src/layers/win32/kernel32/timezones.js": {
    "block copied (.slice)": 2
@@ -1872,34 +1873,29 @@
   "src/layers/win32/shell32/associations.js": {
    "host -> guest (writeMemory)": 3
   },
-  "src/layers/win32/shell32/desktop.js": {
-   "guest -> host, string": 2
-  },
   "src/layers/win32/shell32/drop.js": {
-   "guest -> host, string": 1,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/shell32/extras.js": {
    "block into block (.set)": 2,
-   "guest -> host, string": 13,
-   "host -> guest (writeMemory)": 5
+   "guest -> host, string": 5,
+   "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/shell32/functions.js": {
-   "block into block (.set)": 1,
-   "guest -> host, string": 4,
-   "host -> guest (writeMemory)": 8
+   "guest -> host, string": 1,
+   "host -> guest (writeMemory)": 7
   },
   "src/layers/win32/shell32/icons.js": {
    "block copied (.slice)": 1,
    "block into block (.set)": 2
   },
   "src/layers/win32/shell32/internet-shortcut.js": {
-   "guest -> host, string": 4,
+   "guest -> host, string": 3,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/shell32/namespace.js": {
    "block into block (.set)": 1,
-   "guest -> host, string": 2,
+   "guest -> host, string": 1,
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/shell32/shellitem.js": {
@@ -1910,10 +1906,9 @@
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/shell32/shelllink.js": {
-   "block into block (.set)": 1,
-   "guest -> host, string": 5,
+   "guest -> host, string": 3,
    "guest -> unverified destination": 1,
-   "host -> guest (writeMemory)": 5
+   "host -> guest (writeMemory)": 4
   },
   "src/layers/win32/shlwapi/characters.js": {
    "block into a JS array ([...])": 2,
@@ -2004,8 +1999,7 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/user32/dialogs.js": {
-   "guest -> host, string": 1,
-   "host -> guest (writeMemory)": 1
+   "guest -> host, string": 1
   },
   "src/layers/win32/user32/dlgdir.js": {
    "guest -> host, string": 1,
@@ -2075,7 +2069,6 @@
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/winmm/functions.js": {
-   "guest -> host, string": 6,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/winmm/mmio.js": {
@@ -2175,7 +2168,8 @@
    "block into block (.set)": 1
   },
   "src/system/guest-code.js": {
-   "block copied (new TypedArray)": 1
+   "block copied (new TypedArray)": 1,
+   "host -> guest (writeMemory)": 1
   },
   "src/system/guid.js": {
    "host -> guest (writeMemory)": 1

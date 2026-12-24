@@ -26,6 +26,7 @@ import { STARTF_USESTDHANDLES, startupInfoLayout, writeStartupInfo } from './sta
 import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_LEVEL, PROCESSOR_REVISION,
 } from './processor.js';
+import { COMPUTER_NAME } from './drives.js';
 import { wholeAddress } from '../common/pointers.js';
 import { foldName } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
@@ -76,7 +77,10 @@ const SYSTEM_DIRECTORY = 'C:\\WINDOWS\\system32';
  * processor, as every Windows defines it: how many, the architecture, and the
  * identifier, level and revision the registry and GetSystemInfo give, in the
  * forms Windows writes them -- the identifier with the vendor after it, the
- * revision four hex digits. In the order Windows keeps the block, sorted
+ * revision four hex digits. And what a logon adds: the machine's name and the
+ * user's, the system's drive and the home's (Wine's userenv test has a program
+ * find each of the machine's); ComSpec is where Windows keeps its interpreter,
+ * which this volume has none of. In the order Windows keeps the block, sorted
  * without regard to case.
  *
  * @param {import('./versions.js').WindowsVersion} windows
@@ -89,10 +93,24 @@ const SYSTEM_DIRECTORY = 'C:\\WINDOWS\\system32';
  */
 export function defaultEnvironment(windows, folders, processors = 1, process = {}){
     const { allUsers, public: shared } = windows.profiles;
+    // A profile's folder is its user's name.
+    const user = folders.Profile.slice(folders.Profile.lastIndexOf('\\') + 1);
     return sortedBlock({
         ALLUSERSPROFILE: allUsers,
         APPDATA: folders.AppData,
+        ComSpec: `${SYSTEM_DIRECTORY}\\cmd.exe`,
+        COMPUTERNAME: COMPUTER_NAME,
+        HOMEDRIVE: folders.Profile.slice(0, 2),
+        HOMEPATH: folders.Profile.slice(2),
         ...shared === null ? {} : { LOCALAPPDATA: folders['Local AppData'] },
+        LOGONSERVER: `\\\\${COMPUTER_NAME}`,
+        OS: 'Windows_NT',
+        PATHEXT: `.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH${
+            shared === null ? '' : ';.MSC'}`,
+        SESSIONNAME: 'Console',
+        SystemDrive: WINDOWS_DIRECTORY.slice(0, 2),
+        USERDOMAIN: COMPUTER_NAME,
+        USERNAME: user,
         NUMBER_OF_PROCESSORS: String(processors),
         // The system directories, the Windows directory and its Wbem, as a
         // fresh install sets it; a program puts its own in front.

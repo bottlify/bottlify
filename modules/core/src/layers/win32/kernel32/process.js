@@ -11,6 +11,10 @@ import { setCondition, verifyVersion, windowsVersion } from './versions.js';
 import { UPTIME_MS } from '../../../system/guest-time.js';
 import { imm32 } from '../../../system/x86.js';
 import { argBytesOf, signed } from '../../../system/signature.js';
+import { placeCompiled } from '../../../system/guest-code.js';
+import { guestExport } from '../msvcrt/guest-code.js';
+import { COMPILED } from './inguest.calls.js';
+import { COMPILED as SYNC_CODE } from './sync-guest.calls.js';
 
 /**
  * The kernel32 surface a program touches before it does anything interesting:
@@ -205,7 +209,7 @@ const ERROR_NOACCESS = 998;
  *           run, for Sleep(0); false, and nothing done, when there is none.
  * @property {(address: number) => void} [readyWord]  Has the kernel keep the word at
  *           `address` saying how many ready threads a Sleep(0) could give its turn
- *           to, which Sleep's guest code reads (`sleepCode`).
+ *           to, which Sleep's guest code reads (`sync-guest.js`).
  * @property {() => number} [tlsBlock]  The running thread's array of TLS slots,
  *           as the compiler reaches it through FS; zero when there is none.
  *           Records that the guest asked to wait. Actually waiting is the scheduler's.
@@ -795,49 +799,6 @@ export function queryPerformanceFrequencyCode(at, trap, frequency = Number(PERFO
 }
 
 /**
- * Sleep as guest code: Sleep(0) gives the rest of the turn to a thread ready to
- * run, and returns at once when none is -- which the guest reads in the
- * kernel's word (`readyWord`) and answers by itself, with no crossing. Every
- * other call, a time to sleep or a thread waiting to run, goes to the host.
- * Call of Duty 4's threads waited on each other with Sleep(0) round and round,
- * 16.8 million calls a run, four of every five crossings into the host; on
- * another executor each waited for the process's executor to answer.
- *
- * SleepEx(0, FALSE) is the same call (its page: not alertable, it is Sleep) and
- * answers zero, which eax then holds: a .NET runtime yields with it, thousands
- * of times a second in a game's frame. An alertable one is the host's, which
- * has the thread's queued routines to run.
- *
- *     mov eax, [esp+4]        ; dwMilliseconds
- *     test eax, eax           ; SleepEx: or eax, [esp+8], bAlertable
- *     jnz slow
- *     cmp dword [word], 0     ; threads ready with no executor
- *     jne slow
- *     ret 4                   ; SleepEx: ret 8
- *   slow:
- *     jmp trap
- *
- * @param {number} at    Where the code lands, for the jump to the trap.
- * @param {number} trap  The host's Sleep, or its SleepEx.
- * @param {number} word  The kernel's count of threads waiting to run.
- * @param {boolean} [ex]  SleepEx's two arguments rather than Sleep's one.
- */
-export function sleepCode(at, trap, word, ex = false){
-    const test = ex ? [0x0b, 0x44, 0x24, 0x08] : [0x85, 0xc0];
-    const slow = 18 + test.length;
-    return new Uint8Array([
-        0x8b, 0x44, 0x24, 0x04,                                      // mov eax, [esp+4]
-        ...test,
-        0x75, slow - 6 - test.length,                                // jnz slow
-        0x83, 0x3d, ...imm32(word), 0x00,                            // cmp dword [word], 0
-        0x75, 3,                                                     // jne slow
-        0xc2, ex ? 0x08 : 0x04, 0x00,                                // ret
-        // slow:
-        0xe9, ...imm32(trap - (at + slow + 5)),                      // jmp trap
-    ]);
-}
-
-/**
  * GetTickCount as guest code, and WINMM's timeGetTime (`win32/module.js`): no argument and
  * no failure, so no trap to leave for. Counted from the time-stamp counter, which goes on
  * inside a turn: the block's word is the turn's start, and a game that times its frames by
@@ -1205,13 +1166,16 @@ export function createProcessFunctions(host){
         return clocks;
     };
 
+    /** GetVersion's: mov eax, version; ret, the same bytes at both widths. */
+    const versionCode = ()=>Uint8Array.from([0xb8, ...imm32(table.GetVersion.handler()), 0xc3]);
+
     /** Where Sleep's guest code went, and SleepEx's, once placed. @type {Map<string, number>} */
     const sleepAt = new Map();
     /** The word of the kernel's both read, once asked for. @type {number | null} */
     let readyWord = null;
     /**
      * Sleep's guest code, or SleepEx's, and the word of the kernel's it reads,
-     * placed on the first bind (`sleepCode`).
+     * placed on the first bind (`sync-guest.js`).
      *
      * @param {import('./sync.js').GuestBuilder} builder
      * @param {{ argBytes?: number, sig?: string, handler: (args: number[]) => any } | null} [ex]
@@ -1219,20 +1183,20 @@ export function createProcessFunctions(host){
      *     entry, which is another module's (the alertable waits'); absent, Sleep
      */
     const placedSleep = (builder, ex = null)=>{
-        const name = ex ? 'KERNEL32.dll!SleepEx' : 'KERNEL32.dll!Sleep';
+        const name = ex ? 'SleepEx' : 'Sleep';
         const already = sleepAt.get(name);
         if (already !== undefined)
         {
             return already;
         }
         const entry = ex ?? table.Sleep;
-        const trap = builder.register(name, {
+        const trap = builder.register(`KERNEL32.dll!${name}`, {
             argBytes: argBytesOf(entry),
             /** @param {number[]} args */
             handler: args=>entry.handler(args),
         });
-        const allocate = host.allocateCode ?? host.allocate;
-        if (!host.allocate || !allocate || !host.readyWord)
+        const allocateCode = host.allocateCode ?? host.allocate;
+        if (!host.allocate || !allocateCode || !host.readyWord)
         {
             sleepAt.set(name, trap);
             return trap;
@@ -1242,8 +1206,8 @@ export function createProcessFunctions(host){
             readyWord = host.allocate(4);
             host.readyWord(readyWord);
         }
-        const at = allocate(sleepCode(0, trap, readyWord, ex !== null).length);
-        guest.setBytes(at, sleepCode(at, trap, readyWord, ex !== null));
+        const at = placeCompiled(SYNC_CODE[name].at(host.pointerSize === 8 ? 64 : 32), trap,
+            { allocateCode, guest }, { READY_WORD: readyWord });
         sleepAt.set(name, at);
         return at;
     };
@@ -1391,7 +1355,8 @@ export function createProcessFunctions(host){
     /**
      * @type {Record<string, { argBytes?: number, sig?: string, handler: Function,
      *     guest?: (builder: import('./sync.js').GuestBuilder) => number,
-     *     code?: () => Uint8Array, quadwords?: number[], sizes?: number[], returns?: string }>}
+     *     code?: () => Uint8Array, long?: () => Uint8Array, quadwords?: number[],
+     *     sizes?: number[], returns?: string }>}
      */
     const table = {
         SetLastError: {
@@ -1452,7 +1417,7 @@ export function createProcessFunctions(host){
         GetCurrentProcess: {
             sig: 'HANDLE GetCurrentProcess(VOID)',
             handler: ()=>CURRENT_PROCESS,
-            code: ()=>Uint8Array.from([0x83, 0xc8, 0xff, 0xc3]),        // or eax, -1; ret
+            ...guestExport(COMPILED.GetCurrentProcess),
         },
 
         /**
@@ -1534,8 +1499,8 @@ export function createProcessFunctions(host){
             handler: ()=>(told.major
                 | (told.minor << 8)
                 | ((told.build & 0x7fff) << 16)) >>> 0,
-            // mov eax, version; ret -- one process, one version
-            code: ()=>Uint8Array.from([0xb8, ...imm32(table.GetVersion.handler()), 0xc3]),
+            code: ()=>versionCode(),
+            long: ()=>versionCode(),
         },
 
         /**
@@ -1730,7 +1695,7 @@ export function createProcessFunctions(host){
 
         /**
          * Guest code first: Sleep(0) with no thread waiting to run returns
-         * there (`sleepCode`), and everything else comes here.
+         * there (`sync-guest.js`), and everything else comes here.
          */
         Sleep: {
             sig: 'VOID Sleep(DWORD dwMilliseconds)',
@@ -1754,6 +1719,7 @@ export function createProcessFunctions(host){
                 ? {
                     /** @param {import('./sync.js').GuestBuilder} builder */
                     guest: builder=>placedSleep(builder),
+                    guestLong: true,
                     /**
                      * SleepEx's, for the entry the alertable waits made.
                      *

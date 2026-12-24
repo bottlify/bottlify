@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testPageFile } from '../../../process/page-file.fixture.js';
 import { SHELL32_ORDINALS, createShellFunctions } from './functions.js';
+import { ITEMS_OF_PATHS } from './shellitem.js';
 import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from '../kernel32/vfs.js';
 import { decodeAnsi } from '../kernel32/locale.js';
@@ -1010,6 +1011,29 @@ test('SetCurrentProcessExplicitAppUserModelID takes an ID of up to 128 character
     assert.equal(m.shell.SetCurrentProcessExplicitAppUserModelID.handler([0]) | 0, 0x80070057 | 0);
 });
 
+test('DragAcceptFiles is over once the window has heard its style change', async()=>{
+    // SetWindowLong sends a program's window WM_STYLECHANGING and WM_STYLECHANGED on the
+    // caller's stack: the thread going on before them ran over its own (shell32:shellole).
+    /** @type {(answer: number) => void} */
+    let heard = ()=>{};
+    const shell = /** @type {any} */ (createShellFunctions({ guest: guestOver(new Uint8Array(0x100)),
+        library: name=>(name === 'USER32.dll' ? {
+            GetWindowLongA: { handler: ()=>0x100 },
+            SetWindowLongA: { handler: ()=>new Promise(resolve=>{
+                heard = resolve;
+            }) },
+        } : undefined) }));
+    let over = false;
+    const waited = Promise.resolve(shell.DragAcceptFiles.handler([0x40, 1])).then(answer=>{
+        over = true;
+        return answer;
+    });
+    await new Promise(resolve=>void setImmediate(resolve));
+    assert.equal(over, false);
+    heard(0x100);
+    assert.equal(await waited, 0);
+});
+
 test('DragAcceptFiles sets and clears the window\'s WS_EX_ACCEPTFILES', ()=>{
     let style = 0x100;
     /** @type {number[][]} */
@@ -1031,4 +1055,13 @@ test('DragAcceptFiles sets and clears the window\'s WS_EX_ACCEPTFILES', ()=>{
     shell.DragAcceptFiles.handler([0x40, 0]);
     assert.equal(style, 0x100);
     assert.deepEqual(set.at(-1), [0x40, -20, 0x100]);
+});
+
+test('the library has the items an item dialog hands a program\'s sink', ()=>{
+    // The dialogs reach them through the finished table (win32/module.js).
+    const shell = /** @type {any} */ (createShellFunctions({ volume: /** @type {any} */ ({}),
+        guest: guestOver(new Uint8Array(0x200)), allocate: ()=>0x100, free: ()=>{},
+        publish: ()=>0x100 }));
+    assert.equal(typeof shell[ITEMS_OF_PATHS]?.item, 'function');
+    assert.equal(typeof shell[ITEMS_OF_PATHS]?.array, 'function');
 });

@@ -37,3 +37,12 @@ every 15 s for 180 s.
 | Date | Idea | Gain | Cost | Status | Settled by / revisit when |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-24 | an OpenGL ring's lists of indices under 2 KB go with their draw's record each time, none looked for among those the worker keeps | Doom 3, NVIDIA L4, real Chrome, three runs a side by turns, f21755216 against a04cf5b36, a whole level: 26.28 26.42 26.10 -> 27.97 27.20 27.31 frames a second; the worker's own time the same | some 90 KiB a frame more to the graphics worker; `gl-ring-draws.mjs` at 100 indices sends 1010 bytes a draw where it sent 649 | taken | a program whose lists are mostly just under 2 KB |
+
+## Win32
+
+| Date | Idea | Gain | Cost | Status | Settled by / revisit when |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | user32's GetCursorPos, ShowCursor, GetForegroundWindow and an empty queue's PeekMessage answered in the guest from words the host keeps (`win32.userWords`) | GetCursorPos 1158 -> 14 ns, ShowCursor 346 -> 42 ns (`host-call-bench`, node 24); Call of Duty 4 on e00027e: calls into the host in 80 s 147,460 -> 124,574 | the same runs, words / none, two pairs, the second in the other order: 24.4 / 28.5 and 28.4 / 30.5 fps; waits blocked at a mutex 6,285 / 3,669 and 6,108 / 4,137 | open, off by default | why threads meet at that mutex more: the kernel's `contended` of a game run, then one word at a time (`userWords: ['ShowCursor']`) |
+
+Call of Duty 4: bog_a, 240 s, two executors, two runs an arm, by the session that runs the games;
+browser, GPU, driver and power plan: not recorded here.

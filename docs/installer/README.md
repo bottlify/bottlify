@@ -51,6 +51,9 @@ page; when it exits, the page packs what it installed and uploads it, and the bo
 library. The bottle server listens on 127.0.0.1:8788 by default (`--port`, `--host`). Without a
 token it refuses to start, because it writes gigabytes to disk for whoever holds one.
 
+A setup that failed or was cancelled makes no bottle: an MSI installation that does not end is
+rolled back, and `publish` and `saveBottle` refuse an install with no program of its own to start.
+
 ### From your own code
 
 ```js

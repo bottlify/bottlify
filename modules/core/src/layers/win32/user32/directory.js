@@ -198,6 +198,7 @@ export function createWindowDirectory({ cells = null, placed = null, onLoss } = 
          * @param {number} processId
          */
         detach(processId){
+            manager.unmirror(processId >>> 0);
             endpoints.delete(processId >>> 0);
             for (const [hwnd, owner] of owners)
             {
@@ -208,6 +209,17 @@ export function createWindowDirectory({ cells = null, placed = null, onLoss } = 
             }
             manager.removeProcess(processId >>> 0);
         },
+
+        /**
+         * Keeps the run's foreground window in a word of the process's memory,
+         * which its guest code reads (`user-words.js`), until `unmirror` or
+         * `detach`.
+         *
+         * @param {number} processId @param {Int32Array} words
+         */
+        mirror: (processId, words)=>manager.mirror(processId >>> 0, words),
+        /** @param {number} processId */
+        unmirror: processId=>manager.unmirror(processId >>> 0),
 
         /**
          * A handle for a new window of a process.

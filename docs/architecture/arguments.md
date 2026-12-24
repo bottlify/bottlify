@@ -79,9 +79,10 @@ return paired(guest, {
 - A structure with characters in it is one `struct` whose text is of the kind `tchar`, laid out
   with `at(pointerSize, text.unit)`.
 
-The pair is tested A against W over seeded texts
-(`win32/common/text.fixture.js`); a library's gate (`user32/pairs.test.js`) fails for a pair with
-text in its signature and no case. `tools/checks/check-text-pairs.mjs` counts what is still written
+The pair is tested A against W over seeded texts (`win32/common/text.fixture.js`), and again in a
+64-bit process whose memory lies past 4 GiB, where an address cut to its low dword faults. A
+library's gate (`user32/pairs.test.js`) fails for a pair with text in its signature and no case.
+`tools/checks/check-text-pairs.mjs` counts what is still written
 the older way, a pair in two entries or a width as a flag, and the count may only fall.
 
 ## The decode
