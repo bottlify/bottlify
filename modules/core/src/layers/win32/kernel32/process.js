@@ -10,7 +10,6 @@ import { lowDword, pointerWidth, wholeAddress } from '../common/pointers.js';
 import { setCondition, verifyVersion, windowsVersion } from './versions.js';
 import { UPTIME_MS } from '../../../system/guest-time.js';
 import { imm32 } from '../../../system/x86.js';
-import { argBytesOf } from '../../../system/signature.js';
 import { placeCompiled } from '../../../system/guest-code.js';
 import { guestExport } from '../msvcrt/guest-code.js';
 import { COMPILED } from './inguest.calls.js';
@@ -975,12 +974,12 @@ export function createProcessFunctions(host){
         }
         const allocate = host.allocateCode ?? host.allocate;
         const getTrap = builder.register('<tls-get>', {
-            argBytes: 4,
+            ...table.TlsGetValue,
             /** @param {number[]} args */
             handler: args=>table.TlsGetValue.handler(args),
         });
         const setTrap = builder.register('<tls-set>', {
-            argBytes: 8,
+            ...table.TlsSetValue,
             /** @param {number[]} args */
             handler: args=>table.TlsSetValue.handler(args),
         });
@@ -1139,7 +1138,7 @@ export function createProcessFunctions(host){
          */
         const place = (label, name, code)=>{
             const trap = builder.register(label, {
-                argBytes: argBytesOf(table[name]),
+                ...table[name],
                 /** @param {number[]} args */
                 handler: args=>table[name].handler(args),
             });
@@ -1194,7 +1193,7 @@ export function createProcessFunctions(host){
         }
         const entry = ex ?? table.Sleep;
         const trap = builder.register(`KERNEL32.dll!${name}`, {
-            argBytes: argBytesOf(entry),
+            ...entry,
             /** @param {number[]} args */
             handler: args=>entry.handler(args),
         });

@@ -38,7 +38,7 @@ import {
 import { createPageRuns, firstEndingAfter } from './page-runs.js';
 import { PageRun, createPageRun } from './process-memory.js';
 import { copyOnWrite, imageWriteCopy, protectionWithin, writtenCopy } from './view-rights.js';
-import { argBytesOf, shapeOf } from '../../../system/signature.js';
+import { shapeOf } from '../../../system/signature.js';
 
 /** Flags the guest passes; the rest of HeapAlloc's flags do not change behaviour here. */
 const HEAP_ZERO_MEMORY = 0x00000008;
@@ -1661,18 +1661,6 @@ export function createHeapFunctions(host){
     };
 
     /**
-     * The sizes an export declares (`sizes`), for a trap of a guest routine to
-     * declare as the export does.
-     *
-     * @param {string} name
-     * @returns {{ sizes?: number[] }}
-     */
-    const sizesOf = name=>{
-        const { sizes } = shapeOf(/** @type {Record<string, any>} */ (table)[name]);
-        return sizes && sizes.length > 0 ? { sizes } : {};
-    };
-
-    /**
      * A SIZE_T argument whole: in a 64-bit process its high dword comes beside
      * the low one (`pointerArg`), and a heap's block is below 4 GiB, where the
      * host reads it by a dword - refused, not its low half taken.
@@ -2639,8 +2627,7 @@ export function createHeapFunctions(host){
          */
         const place = (label, name, code)=>{
             const trap = builder.register(label, {
-                argBytes: argBytesOf(table[name]),
-                ...sizesOf(name),
+                ...table[name],
                 /** @param {number[]} args */
                 handler: args=>table[name].handler(args),
             });

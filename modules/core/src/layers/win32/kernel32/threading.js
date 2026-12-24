@@ -23,7 +23,6 @@ import { EVENT_SLOTS, EVENT_WORD_SLOTS, LOOKS_BESIDE, MUTEX_SLOTS, SEMAPHORE_SLO
 import { placeCompiled } from '../../../system/guest-code.js';
 import { COMPILED as SYNC_CODE } from './sync-guest.calls.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
-import { argBytesOf } from '../../../system/signature.js';
 
 
 /**
@@ -968,8 +967,9 @@ export function createThreadingFunctions(host){
             {
                 return done;
             }
+            // Its declaration with it: what a dword is taken as is decided by that alone.
             const trap = builder.register(`KERNEL32.dll!${name}`, {
-                argBytes: argBytesOf(table[name]),
+                ...table[name],
                 /** @param {number[]} args */
                 handler: args=>table[name].handler(args),
             });

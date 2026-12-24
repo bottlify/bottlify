@@ -45,7 +45,6 @@ import { createPresentedWindow } from './present-window.js';
 import { createFocusWindows } from './focus.js';
 import { DEVICE_STATE } from '../d3d9/device.js';
 import { wholeAddress } from '../../../system/address.js';
-import { argBytesOf } from '../../../system/signature.js';
 import { LIBRARIES_32 } from '../../../system/libraries-32.js';
 
 const DD_OK = 0;
@@ -596,9 +595,8 @@ export function createGraphicsLibraries(
                 unbroken: true,
                 /** @param {import('../../win32/msvcrt/guest-code.js').CodeBuilder} builder */
                 code: builder=>{
-                    const trap = builder.register({ convention: 'stdcall',
-                        argBytes: argBytesOf(entry),
-                        lastError: false, handler: entry.handler });
+                    const trap = builder.register({ ...entry, convention: 'stdcall',
+                        lastError: false });
                     const code = commandCode(0, 0,
                         { ...shape, slot: GL_COMMANDS.commandSlot(name), thread: true });
                     builder.jump(code.length - 4, trap);
