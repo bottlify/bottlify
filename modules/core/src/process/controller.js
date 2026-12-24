@@ -126,6 +126,7 @@ export function processController(deps){
             // the host, which are the same shape from here and want opposite
             // waits.
             let spun = 0;
+            let parked = false;
             const sharedViews = options.system?.sharedViews ?? null;
             const turnProcess = options.processId ?? FIRST_PROCESS_ID;
             /**
@@ -227,7 +228,12 @@ export function processController(deps){
                     pending.fetching = fetching();
                     pending.idlers = queued;
                     pending.spun = spun;
-                    const turnYield = pacing.yield(pending);
+                    // A worker can finish a callback and park in the same slice.
+                    // Let the completion queue its next call before an idle
+                    // scheduler advances the clock to another thread's deadline.
+                    const turnYield = pacing.yield(pending) ?? (parked && !kernel.threadReady()
+                        && kernel.nextDeadline() !== null ? options.turn() : null);
+                    parked = false;
                     // Top up before a yield can drain the ring. A machine waiting
                     // for a deadline can turn tens of thousands of times a second.
                     // Pumping a full ring each turn took 8 % of a game's thread.
@@ -527,6 +533,8 @@ export function processController(deps){
                     // with a thread in GetMessage, slept on a timer while the
                     // others waited for their traps to be answered.
                     spun = step.instructions === 0 && !step.elsewhere ? spun + 1 : 0;
+                    parked = !step.elsewhere && step.ran?.state === 'blocked'
+                        && step.ran.deadline === null;
                     othersRung = step.elsewhere && step.rung !== undefined ? step.rung : null;
 
                     // The guest ran for real, so its clock moves. Nothing else in

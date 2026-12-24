@@ -90,6 +90,10 @@ it mounts the bundle, lays the session and the page's files on the volume, makes
 opens the journal (`buildSystemHost` in [`core/src/app.js`](../../modules/core/src/app.js)). The steps from
 the layers to the program's first instruction run in the program's process thread.
 
+After startup, the process controller runs the guest one scheduling turn at a time.
+When a worker parks after a callback, the controller lets the next call wake it
+before the guest clock [advances to a deadline](../core/configuration.md#kernel).
+
 Where to look in the code: `ui/src/engine/session.js` (what the launcher passes),
 [`core/src/host/create.js`](../../modules/core/src/host/create.js) and `remote.js` (the page side), `serve.js` (the engine side),
 [`core/src/app.js`](../../modules/core/src/app.js) (`createApp`, `buildApp`), the process's modules in

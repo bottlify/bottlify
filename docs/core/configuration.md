@@ -126,6 +126,11 @@ from a wait goes first. A thread with no other ready beside it and no timed wait
 takes 1 000 000 instructions at a time. `quantum` (Debugging) fixes every turn at the number given,
 and each then puts the thread behind its equals.
 
+When the last runnable thread parks without a timeout, the process gives pending
+callbacks a turn before advancing the guest clock to another thread's deadline.
+For example, the completion of a streaming call can wake the worker with its
+next sample while the program waits for the end of the stream.
+
 ## win32
 
 | Option | Default | What it does |

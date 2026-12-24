@@ -11,6 +11,9 @@ import { allocationPerAwait, heapPerCall } from '../../../tools/fixtures/allocat
 import { createSharedCode, sharedCodeBytes }
     from '../../cork/src/runtime/shared-code.js';
 import { openTsc, placeTsc } from './layers/cpu/internal/tsc.js';
+import { oneExecutorCpu, scheduled } from './layers/kernel/internal/cpu.fixture.js';
+import { createSwitcher } from './layers/kernel/internal/switch.js';
+import { createClock } from './layers/kernel/internal/time.js';
 import { createApp } from './app.js';
 import { processController } from './process/controller.js';
 import { pointersOf, shapeOf } from './system/signature.js';
@@ -90,13 +93,14 @@ test('engine allocation of an executor\'s own stores into code, none of which it
     });
 
 /** A run loop over layers that answer nothing, for so many turns a run. @param {any} parts */
-function idleController({ runOnce, suspended = ()=>0 }){
+function idleController({ runOnce, suspended = ()=>0, kernel = { runOnce } }){
     const zero = ()=>0;
     const none = ()=>null;
     const loop = { left: 0, retired: 0 };
     const controller = processController({
-        core: { modules: [] }, options: {}, wasDisposed: zero, paused: none,
-        kernel: { runOnce }, cpu: { compiledModules: zero, fault: none },
+        core: { modules: [] }, options: { turn: openDoorbell(createDoorbell()).turn },
+        wasDisposed: zero, paused: none,
+        kernel, cpu: { compiledModules: zero, fault: none },
         win32: { exitCode: ()=>loop.left-- ? null : 0 }, events: { emit: nothing },
         journal: { begin: nothing, PhaseKind: {}, compiled: nothing,
             end(/** @type {string} */ name, /** @type {any} */ data){
@@ -136,6 +140,38 @@ test('a suspended host call goes on between two turns', async()=>{
     } });
     await drive(2);
     assert.deepEqual(order.slice(0, 3), ['turn', 'call', 'turn']);
+});
+
+test('a worker that just parked can be woken before another thread times out', async()=>{
+    let wall = 0;
+    const clock = createClock({ now: ()=>wall });
+    const cpu = {
+        ...oneExecutorCpu,
+        captureContext: ()=>({}), restoreContext: nothing, newContext: ()=>({}),
+        runSlice: ()=>1,
+    };
+    const scheduler = scheduled({ cpu, switcher: createSwitcher({ cpu }),
+        now: clock.virtualTime, skipTo: clock.skipTo });
+    const worker = scheduler.create({ entry: 1, stackTop: 2, tebAddress: 0, name: 'producer' });
+    const waiter = scheduler.create({ entry: 3, stackTop: 4, tebAddress: 0, name: 'consumer' });
+    scheduler.block(waiter, 'end of stream', { deadline: 1000 });
+    wall = 1500;
+    let first = true;
+    cpu.runSlice = ()=>{
+        if (first)
+        {
+            first = false;
+            // A callback resolves the producer's promise. The worker asks
+            // for more work before that producer can queue its next call.
+            Promise.resolve().then(()=>0).then(()=>scheduler.wake(worker));
+            scheduler.block(worker, 'next call');
+        }
+        return 1;
+    };
+    await idleController({ kernel: scheduler }).drive(2);
+    assert.equal(scheduler.current()?.name, 'producer');
+    assert.equal(clock.virtualTime(), 0);
+    assert.equal(waiter.state, 'blocked');
 });
 
 test('engine allocation parsing the pointer arguments of an export', async t=>{
