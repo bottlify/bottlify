@@ -260,7 +260,6 @@ function hex(text){
     return (text.match(/../g) ?? []).map(byte=>parseInt(byte, 16));
 }
 
-/** A 64-bit space of 8 GiB over a run's memory of 64 MiB (Cellar's `createMemory`). */
 test('long mode: an instruction the wasm interpreter leaves takes none after it along', ()=>{
     const h = createCorkHost({ memoryBudget: testAccount(), engine, memorySize: 16 << 20,
         trapPort: 0x1234, entryVector: ENTRY_VECTOR, initialStack: 0x300000, bits: 64,
@@ -278,6 +277,7 @@ test('long mode: an instruction the wasm interpreter leaves takes none after it 
     assert.ok(script >= 1000 && script < 1100, `${script} by the JavaScript interpreter`);
 });
 
+/** A 64-bit space of 8 GiB over a run's memory of 64 MiB (Cellar's `createMemory`). */
 const space64 = async(/** @type {Record<string, any>} */ more = {})=>createCorkHost({
     memoryBudget: testAccount(), engine, memorySize: 64 << 20, space: 2 ** 33,
     run: await createMemory({ memory: { hot: 64 << 20 } }), trapPort: 0x1234,
