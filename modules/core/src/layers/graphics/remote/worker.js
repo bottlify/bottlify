@@ -967,6 +967,9 @@ export function serveGraphics(scope, deps){
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
                 writeBack: wrote,
                 borrower,
+                divergence: (/** @type {string} */ name, /** @type {string} */ detail,
+                    /** @type {'loss' | undefined} */ severity)=>
+                    post({ type: 'divergence', api: name, detail, severity }),
                 frameQueued,
             });
         }
