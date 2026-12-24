@@ -122,7 +122,7 @@ export function createUnknownFunctions(host){
         {
             return E_INVALIDARG;
         }
-        guest.set32(out, held);
+        guest.setPtr(out, held);
         if (held === 0)
         {
             return absent;
@@ -613,7 +613,7 @@ export function createUnknownFunctions(host){
                 }
                 const thread = host.callerThread();
                 const name = [...'Skip Binding CLSID\0'].flatMap(unit=>[unit.charCodeAt(0), 0]);
-                const block = host.allocate(name.length + 8 + 16 + 16);
+                const block = host.allocate(name.length + guest.pointerSize + 16 + 16);
                 if (block === 0)
                 {
                     return 0;
@@ -621,21 +621,21 @@ export function createUnknownFunctions(host){
                 try
                 {
                     const out = block + name.length;
-                    const iid = out + 8;
+                    const iid = out + guest.pointerSize;
                     const got = iid + 16;
                     guest.setBytes(block, Uint8Array.from(name));
-                    guest.set32(out, 0);
+                    guest.setPtr(out, 0);
                     if (await callMethod(context, SLOT_GET_OBJECT_PARAM, [block,
                         out], thread)
-                        < 0 || guest.u32(out) === 0)
+                        < 0 || guest.ptr(out) === 0)
                     {
                         return 0;
                     }
-                    const object = guest.u32(out);
+                    const object = guest.ptr(out);
                     guest.setBytes(iid, IID_IPERSIST);
-                    guest.set32(out + 4, 0);
-                    const persist = await callMethod(object, SLOT_QUERY_INTERFACE, [iid, out + 4],
-                        thread) >= 0 ? guest.u32(out + 4) : 0;
+                    guest.setPtr(out, 0);
+                    const persist = await callMethod(object, SLOT_QUERY_INTERFACE, [iid, out],
+                        thread) >= 0 ? guest.ptr(out) : 0;
                     let same = false;
                     if (persist !== 0)
                     {

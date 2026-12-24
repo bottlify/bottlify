@@ -1212,17 +1212,17 @@ export function createThreadingFunctions(host){
                 // The size is the stack's commit unless the caller says it is
                 // the reserve; the kernel turns either into the reserve by the
                 // rules CreateThread documents.
-                const reservation = ((flags >>> 0) & STACK_SIZE_PARAM_IS_A_RESERVATION) !== 0;
+                const reservation = (flags & STACK_SIZE_PARAM_IS_A_RESERVATION) !== 0;
                 // Every library is told of the thread on the thread, before
                 // its start routine runs.
                 const begin = host.threadStart?.() ?? 0;
                 const thread = kernel.createThread({
-                    entry: begin || wholeAddress(start),
-                    ...begin === 0 ? {} : { start: wholeAddress(start) },
+                    entry: begin || start,
+                    ...begin === 0 ? {} : { start },
                     ...reservation
-                        ? { stackReserve: stackSize >>> 0 }
-                        : { stackSize: stackSize >>> 0 },
-                    parameter: wholeAddress(parameter),
+                        ? { stackReserve: stackSize }
+                        : { stackSize: stackSize },
+                    parameter,
                     // Returning from the start routine is how most threads end,
                     // and it means exactly what calling ExitThread with the
                     // same value means. Somewhere has to notice; this is where
@@ -1235,7 +1235,7 @@ export function createThreadingFunctions(host){
                     return 0;
                 }
                 host.threadBlock?.(thread);
-                if (((flags >>> 0) & CREATE_SUSPENDED) !== 0)
+                if ((flags & CREATE_SUSPENDED) !== 0)
                 {
                     kernel.suspendThread(thread);
                 }

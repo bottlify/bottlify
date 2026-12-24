@@ -208,7 +208,7 @@ export function createNtdllCrt(host){
         convention: 'cdecl',
         sig,
         /** @param {number[]} args */
-        handler: ([value])=>type(value | 0) & mask,
+        handler: ([value])=>type(value) & mask,
     });
 
     /**
@@ -222,7 +222,7 @@ export function createNtdllCrt(host){
         sig,
         /** @param {number[]} args */
         handler: ([first, second, count])=>{
-            const limit = counted ? count >>> 0 : Infinity;
+            const limit = counted ? count : Infinity;
             for (let at = 0; at < limit; at++)
             {
                 const left = asciiLower(guest.u16(first + at * 2));

@@ -43,6 +43,7 @@ import { readRect } from '../user32/structs.js';
 import { floatBits } from '../../../system/floats.js';
 import { writeRecords } from '../../../system/records.js';
 import { paired } from '../common/text.js';
+import { struct } from '../../../system/layout.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 
@@ -317,6 +318,9 @@ const ERROR_NOACCESS = 998;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const STATUS_INVALID_PARAMETER = 0xc000000d;
 const STATUS_NOT_SUPPORTED = 0xc00000bb;
+const D3DKMT_CREATEDCFROMMEMORY = struct([['pMemory', 'ptr'], ['Format', 'u32'],
+    ['Width', 'u32'], ['Height', 'u32'], ['Pitch', 'u32'], ['hDeviceDc', 'handle'],
+    ['pColorTable', 'ptr'], ['hDc', 'handle'], ['hBitmap', 'handle']]);
 /** The one display adapter's kernel-mode handle and LUID (D3DKMTOpenAdapterFromDeviceName). */
 const KMT_ADAPTER = 0x40000001;
 const KMT_ADAPTER_LUID = 0x00001001;
@@ -2876,8 +2880,11 @@ export function createGdiFunctions(host){
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                const [memory, format, width, height, pitch, device, colors] =
-                    [0, 4, 8, 12, 16, 20, 24].map(at=>guest.u32(desc + at));
+                const at = D3DKMT_CREATEDCFROMMEMORY.at(guest.pointerSize);
+                const [memory, colors] = [at.pMemory, at.pColorTable]
+                    .map(field=>guest.ptr(desc + field));
+                const [format, width, height, pitch, device] = [at.Format, at.Width, at.Height,
+                    at.Pitch, at.hDeviceDc].map(field=>guest.u32(desc + field));
                 const layout = KMT_FORMATS.get(format);
                 // The device DC the memory is to be compatible with is required.
                 if (!layout || !dcOf(device) || memory === 0 || width === 0 || height === 0
@@ -2889,7 +2896,7 @@ export function createGdiFunctions(host){
                 const palette = layout.bitCount <= 8
                     ? Array.from({ length: 1 << layout.bitCount },
                         (_, index)=>paletteEntryToPixel(
-                            guest.u32(wholeAddress(colors) + index * 4)))
+                            guest.u32(colors + index * 4)))
                     : undefined;
                 const bitmap = objects.create('bitmap', {
                     width, height, planes: 1, bitCount: layout.bitCount, topDown: true,
@@ -2900,7 +2907,8 @@ export function createGdiFunctions(host){
                 });
                 const dc = createContext(0, 'memory');
                 select(dc, bitmap);
-                guest.set32s(desc + 28, [dc.hdc, bitmap]);
+                guest.setPtr(desc + at.hDc, dc.hdc);
+                guest.setPtr(desc + at.hBitmap, bitmap);
                 return 0;
             },
         },
@@ -2935,11 +2943,11 @@ export function createGdiFunctions(host){
             sig: 'NTSTATUS D3DKMTOpenAdapterFromDeviceName(D3DKMT_OPENADAPTERFROMDEVICENAME *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
-                if (desc === 0 || guest.u32(desc) === 0)
+                if (desc === 0 || guest.ptr(desc) === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                guest.set32s(desc + 4, [KMT_ADAPTER, KMT_ADAPTER_LUID, 0]);
+                guest.set32s(desc + guest.pointerSize, [KMT_ADAPTER, KMT_ADAPTER_LUID, 0]);
                 return 0;
             },
         },
@@ -2980,7 +2988,7 @@ export function createGdiFunctions(host){
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                guest.set32s(desc + 4, [KMT_ADAPTER, KMT_ADAPTER_LUID, 0, 0]);
+                guest.set32s(desc + guest.pointerSize, [KMT_ADAPTER, KMT_ADAPTER_LUID, 0, 0]);
                 return 0;
             },
         },
@@ -3024,7 +3032,7 @@ export function createGdiFunctions(host){
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                const [hdc, bitmap] = [0, 4].map(at=>guest.u32(desc + at));
+                const [hdc, bitmap] = [0, guest.pointerSize].map(at=>guest.u32(desc + at));
                 const dc = dcOf(hdc);
                 if (dc)
                 {

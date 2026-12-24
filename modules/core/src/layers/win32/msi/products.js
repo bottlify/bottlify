@@ -1695,7 +1695,7 @@ export function createProductFunctions(context){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([reserved])=>{
-                if ((reserved >>> 0) !== 0)
+                if (reserved !== 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }

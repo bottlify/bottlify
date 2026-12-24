@@ -167,7 +167,9 @@ a handler ([`msvcrt/guest-code.js`](../../modules/core/src/layers/win32/msvcrt/g
 they lay out in guest memory, `__pioinfo`'s entries among them, is declared once with
 [`system/layout.js`](../../modules/core/src/system/layout.js)'s `struct` and laid out at the
 process's width, its fields read and written through the port (or `bufferPort`'s, the same calls
-over a host buffer, for a structure put together before it is written whole).
+over a host buffer, for a structure put together before it is written whole). A structure read
+at an offset written by hand is right at one width only: `tools/checks/check-struct-tables.mjs`
+counts those left, by file, and lets the count only fall.
 
 The port is the border of what is called memory access, and no more: how a value is read or
 written where a pointer says, at what width and sign, with what check and fault, and what a write

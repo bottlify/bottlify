@@ -9457,30 +9457,28 @@ export function createWindowFunctions(host){
             sig: 'HHOOK SetWindowsHookEx(int idHook, HOOKPROC lpfn, HINSTANCE hmod, '
                 + 'DWORD dwThreadId)',
             handler: ([type, proc, module, thread])=>{
-                const kind = type | 0;
-                if (kind < WH_MIN || kind > WH_MAX)
+                if (type < WH_MIN || type > WH_MAX)
                 {
                     host.setLastError?.(ERROR_INVALID_HOOK_FILTER);
                     return 0;
                 }
-                if (wholeAddress(proc) === 0)
+                if (proc === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_FILTER_PROC);
                     return 0;
                 }
-                if ((thread >>> 0) === 0 && wholeAddress(module) === 0 && kind !== WH_KEYBOARD_LL
-                    && kind !== WH_MOUSE_LL)
+                if (thread === 0 && module === 0 && type !== WH_KEYBOARD_LL
+                    && type !== WH_MOUSE_LL)
                 {
                     host.setLastError?.(ERROR_HOOK_NEEDS_HMOD);
                     return 0;
                 }
-                if ((thread >>> 0) !== 0 && GLOBAL_ONLY_HOOKS.includes(kind))
+                if (thread !== 0 && GLOBAL_ONLY_HOOKS.includes(type))
                 {
                     host.setLastError?.(ERROR_GLOBAL_ONLY_HOOK);
                     return 0;
                 }
-                const hook = { handle: 0, type: type | 0, proc: wholeAddress(proc),
-                    thread: thread >>> 0,
+                const hook = { handle: 0, type, proc, thread,
                     owner: threadIdOf(host.callerThread?.()) };
                 hook.handle = host.handles.open('hook', hook);
                 hooks.push(hook);

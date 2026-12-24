@@ -42,6 +42,7 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { guestPut, writeAt } from '../kernel32/vfs.js';
 import { bufferPort, verifyGuestRange, writeRange } from '../../../system/port.js';
 import { signed } from '../../../system/signature.js';
+import { struct } from '../../../system/layout.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -111,23 +112,12 @@ const MMIOERR_CHUNKNOTFOUND = 265;
 const MMIOERR_UNBUFFERED = 266;
 const MMIOERR_ACCESSDENIED = 268;
 
-/** MMIOINFO, eighteen dwords. */
-const MMIOINFO = Object.freeze({
-    dwFlags: 0,
-    fccIOProc: 4,
-    pIOProc: 8,
-    wErrorRet: 12,
-    cchBuffer: 20,
-    pchBuffer: 24,
-    pchNext: 28,
-    pchEndRead: 32,
-    pchEndWrite: 36,
-    lBufOffset: 40,
-    lDiskOffset: 44,
-    adwInfo: 48,
-    hmmio: 68,
-    size: 72,
-});
+/** mmsystem.h packs it to a byte, which at 64 bits shows. */
+const MMIOINFO_LAYOUT = struct([['dwFlags', 'u32'], ['fccIOProc', 'u32'], ['pIOProc', 'ptr'],
+    ['wErrorRet', 'u32'], ['htask', 'handle'], ['cchBuffer', 'i32'], ['pchBuffer', 'ptr'],
+    ['pchNext', 'ptr'], ['pchEndRead', 'ptr'], ['pchEndWrite', 'ptr'], ['lBufOffset', 'i32'],
+    ['lDiskOffset', 'i32'], ['adwInfo', 'u32', 3], ['dwReserved1', 'u32'],
+    ['dwReserved2', 'u32'], ['hmmio', 'handle']], { pack: 1 });
 
 const FOURCC_DOS = 0x20534f44; // 'DOS '
 const FOURCC_MEM = 0x204d454d; // 'MEM '
@@ -316,6 +306,7 @@ const drive = steps=>{
  */
 export function createMmioFunctions(host){
     const { guest } = host;
+    const MMIOINFO = MMIOINFO_LAYOUT.at(guest.pointerSize);
     /** @type {Map<number, MmioFile>} */
     const open = new Map();
     const locate = host.locate ?? ((/** @type {string} */ name)=>name);
@@ -665,23 +656,23 @@ export function createMmioFunctions(host){
      * @param {MmioFile} file
      */
     const describe = file=>{
-        const bytes = new Uint8Array(MMIOINFO.size);
-        const { set32: set } = bufferPort(bytes);
+        const bytes = new Uint8Array(MMIOINFO.SIZE);
+        const { set32: set, setPtr } = bufferPort(bytes, guest.pointerSize);
         const kept = file.procedure !== null;
         set(MMIOINFO.dwFlags, file.flags | (file.dirty ? MMIO_DIRTY : 0));
         set(MMIOINFO.fccIOProc, file.fcc);
-        set(MMIOINFO.pIOProc, file.procedure?.entry ?? 0);
+        setPtr(MMIOINFO.pIOProc, file.procedure?.entry ?? 0);
         set(MMIOINFO.cchBuffer, file.size);
-        set(MMIOINFO.pchBuffer, file.buffer);
-        set(MMIOINFO.pchNext, file.buffer + file.next);
-        set(MMIOINFO.pchEndRead, file.buffer + file.end);
-        set(MMIOINFO.pchEndWrite, file.buffer + file.size);
+        setPtr(MMIOINFO.pchBuffer, file.buffer);
+        setPtr(MMIOINFO.pchNext, file.buffer + file.next);
+        setPtr(MMIOINFO.pchEndRead, file.buffer + file.end);
+        setPtr(MMIOINFO.pchEndWrite, file.buffer + file.size);
         set(MMIOINFO.lBufOffset, file.origin);
         set(MMIOINFO.lDiskOffset, file.memory ? 0
             : kept ? guest.u32(file.record + MMIOINFO.lDiskOffset) : file.disk);
         file.info.forEach((value, index)=>set(MMIOINFO.adwInfo + index * 4,
             kept ? guest.u32(file.record + MMIOINFO.adwInfo + index * 4) : value));
-        set(MMIOINFO.hmmio, file.handle);
+        setPtr(MMIOINFO.hmmio, file.handle);
         return bytes;
     };
 
@@ -692,7 +683,7 @@ export function createMmioFunctions(host){
      * @param {MmioFile} file @param {number} record
      */
     const adopt = (file, record)=>{
-        const next = guest.u32(record + MMIOINFO.pchNext) - file.buffer;
+        const next = guest.ptr(record + MMIOINFO.pchNext) - file.buffer;
         file.next = Math.max(0, Math.min(file.size, next));
         if ((guest.u32(record + MMIOINFO.dwFlags) & MMIO_DIRTY) !== 0)
         {
@@ -861,7 +852,7 @@ export function createMmioFunctions(host){
      */
     const procedureFor = (path, record, wide)=>{
         const fcc = record === 0 ? 0 : guest.u32(record + MMIOINFO.fccIOProc);
-        const proc = record === 0 ? 0 : guest.u32(record + MMIOINFO.pIOProc);
+        const proc = record === 0 ? 0 : guest.ptr(record + MMIOINFO.pIOProc);
         const memory = fcc === FOURCC_MEM;
         const compound = path?.includes('+')
             ? /\.([^.\\/+]{1,4})$/.exec(path.slice(0, path.lastIndexOf('+')))?.[1] ?? null
@@ -959,10 +950,10 @@ export function createMmioFunctions(host){
         let name = 0;
         if (procedure !== null)
         {
-            own = (host.allocate?.(MMIOINFO.size) ?? 0) >>> 0;
+            own = host.allocate?.(MMIOINFO.SIZE) ?? 0;
             const text = path === null ? null
                 : (procedure.wide ? guest.W : guest.A).encode(path, true);
-            name = own === 0 || text === null ? 0 : (host.allocate?.(text.length) ?? 0) >>> 0;
+            name = own === 0 || text === null ? 0 : host.allocate?.(text.length) ?? 0;
             if (own === 0 || (text !== null && name === 0))
             {
                 if (own !== 0)
@@ -971,7 +962,7 @@ export function createMmioFunctions(host){
                 }
                 return refuse(MMIOERR_OUTOFMEMORY);
             }
-            guest.fill(own, 0, MMIOINFO.size);
+            guest.fill(own, 0, MMIOINFO.SIZE);
             if (text !== null)
             {
                 guest.setBytes(name, text);
@@ -995,7 +986,7 @@ export function createMmioFunctions(host){
         // The buffer: the caller's when it gave one with a size, or asked for one
         // while giving one (of the default size); one mmio makes when it gave
         // none and a size or asked; none otherwise, the pointer still reported.
-        let buffer = record === 0 ? 0 : guest.u32(record + MMIOINFO.pchBuffer);
+        let buffer = record === 0 ? 0 : guest.ptr(record + MMIOINFO.pchBuffer);
         let size = record === 0 ? 0 : guest.u32(record + MMIOINFO.cchBuffer);
         let owned = false;
         if (size === 0 && (flags & MMIO_ALLOCBUF) !== 0)
@@ -1168,11 +1159,11 @@ export function createMmioFunctions(host){
                 + 'which this build cannot call');
             return MMIOERR_CANNOTOPEN;
         }
-        const blocks = [MMIOINFO.size, ...[from, to].map(name=>
+        const blocks = [MMIOINFO.SIZE, ...[from, to].map(name=>
             (procedure.wide ? guest.W : guest.A).encode(name, true))]
             .map(what=>{
                 const bytes = typeof what === 'number' ? new Uint8Array(what) : what;
-                const block = (host.allocate?.(bytes.length) ?? 0) >>> 0;
+                const block = host.allocate?.(bytes.length) ?? 0;
                 if (block !== 0)
                 {
                     guest.setBytes(block, bytes);
@@ -1192,7 +1183,7 @@ export function createMmioFunctions(host){
         }
         const [own, oldName, newName] = blocks;
         guest.set32(own + MMIOINFO.fccIOProc, named);
-        guest.set32(own + MMIOINFO.pIOProc, procedure.entry);
+        guest.setPtr(own + MMIOINFO.pIOProc, procedure.entry);
         if (record !== 0)
         {
             guest.copy(own + MMIOINFO.adwInfo, record + MMIOINFO.adwInfo, 12);

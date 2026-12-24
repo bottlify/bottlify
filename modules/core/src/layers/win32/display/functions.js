@@ -345,7 +345,7 @@ export function createSessionInformationFunctions(host){
             }
             /** @type {Uint8Array} */
             let bytes;
-            switch (kind >>> 0)
+            switch (kind)
             {
                 case WTS_SESSION_ID: bytes = dwordBytes(1); break;
                 case WTS_CONNECT_STATE: bytes = dwordBytes(WTS_ACTIVE); break;

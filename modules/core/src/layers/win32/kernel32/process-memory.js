@@ -393,14 +393,14 @@ export function createProcessMemory(host){
             served: {
                 [VIRTUAL_READ]: {
                     /** @param {number[]} args */
-                    handler: ([base, buffer, count, read])=>readHere(wholeAddress(base),
-                        wholeAddress(buffer), sizeOf(count), wholeAddress(read)),
+                    handler: ([base, buffer, count, read])=>readHere(base,
+                        buffer, sizeOf(count), read),
                 },
                 [VIRTUAL_WRITE]: {
                     /** @param {number[]} args */
                     handler: ([base, buffer, have, count, lift, written])=>writeHere(
-                        wholeAddress(base), wholeAddress(buffer), have >>> 0, sizeOf(count), lift,
-                        wholeAddress(written)),
+                        base, buffer, have, sizeOf(count), lift,
+                        written),
                 },
             },
         },
