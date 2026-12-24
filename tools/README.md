@@ -222,6 +222,23 @@ threads: 21431 calls a second; JS heap: 55 MB live, 113 MB held (most of 19 read
 
 From `node tools/run/jsc-heap.mjs --bun <bun 1.5.0 from npm> --program input,threads --runs 2, with --root a checkout of 6a8810e, then on e34a3ba, a 4-core Linux VM with the test suites running beside, 2026-12-22 (the checkouts' paths shortened)`. A line a run, of the main thread's heap. Live is the heap's size and held its capacity, both less extraMemorySize, each at its most over the readings: held far above live is garbage JavaScriptCore keeps blocks for. extraMemorySize is what it counts outside its heap; it reads several times the rss, so what it means here is not understood and it is no figure of memory. The input program reads its devices in a loop with no frame between, hundreds of thousands of calls a second, far past any game: it shows that garbage alone makes the heap hold several times its live size, not what a game holds. Workers' heaps are not read. Bun is no dependency of this repository; without --bun, or with one that does not run, the tool says not measured and fails.
 
+### Whose memory does a game hold on JavaScriptCore, Safari's engine: the bottle, translated code, the engine's own, garbage?
+
+[`run/jsc-owners.mjs`](run/jsc-owners.mjs): `node tools/run/jsc-owners.mjs --bun PATH --bundle ID --calls N [--args '...'] [--memory MB] [--cork JSON] [--executors 1] [--graphics worker] [--root DIR] [--minutes 6]`
+
+```
+Bun 1.5.0, WebKit 98ba5155977261a0fdb17431816ab17b7fff031b, doom3 stopped after 340921 calls, 74 s, the engine of <22530b96b>
+as it stopped: resident 1751 MB: the bottle 462, malloc and the heaps 1124, machine code 125, the rest 40; JS heap 49 live of 482, extra 258107; wasm 36.7 held in 48 modules, 93.2 alive
+    1231 MB by size class in 3475619 allocations: 16384 x 31187, 65536 x 4098, 262144 x 545, 32 x 1567222, 48 x 610321, 524288 x 36, 96 x 191192, 8192 x 1666, 12288 x 1089, 64 x 201302
+collected: resident 1554 MB: the bottle 462, malloc and the heaps 932, machine code 119, the rest 40; JS heap 55 live of 409, extra 86851; wasm 36.7 held in 48 modules, 37.1 alive
+    998 MB by size class in 1987656 allocations: 16384 x 26953, 65536 x 3402, 262144 x 413, 32 x 580521, 96 x 177295, 12288 x 1006, 48 x 244641, 14336 x 791, 2560 x 4104, 1280 x 8157
+its modules let go of: resident 1487 MB: the bottle 462, malloc and the heaps 866, machine code 118, the rest 40; JS heap 52 live of 360, extra 86851; wasm 0.0 held in 0 modules, 2.0 alive
+    935 MB by size class in 1613389 allocations: 16384 x 24162, 65536 x 3390, 262144 x 410, 96 x 168050, 12288 x 992, 14336 x 789, 32 x 329090, 2560 x 4009, 1280 x 8006, 112 x 85321
+the price of 35.1 MB of wasm let go of: 66 MB of malloc (1.9 a byte), 1 MB of machine code (0.0 a byte)
+```
+
+From `node tools/run/jsc-owners.mjs --bun <bun 1.5.0 from npm> --bundle doom3 --calls 340000 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground', Doom 3's demo as its level begins, on 22530b96b with Cellar e1c50ba5, a 4-core Linux VM, 2026-12-24 (the checkout's path shortened)`. Three readings at one place of the program. From `as it stopped` to `collected` is garbage; from there to `its modules let go of` is what the translated code cost, which the last line gives a byte of wasm. The parts of a reading add up to what is resident. `alive` far over `held` is modules a relink replaced and nothing collected. Extra is what JavaScriptCore counts as alive outside its heap and puts its collections off by: twice the bottle at rest, and once more for every older length of it something still holds. Two arms are compared at the same --calls, never at the same second; one run differs from the next by some 50 MB. No page, no network and no GPU are in it, and Linux is not macOS.
+
 ### How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside smoothed glyphs laid on whole pixels and a plain cut; and does any letter lose its ink unsmoothed?
 
 [`run/text-look.mjs`](run/text-look.mjs): `node tools/run/text-look.mjs [--out DIR]`
