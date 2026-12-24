@@ -328,7 +328,7 @@ export async function runTriangleAndExit(){
         return result.ok ? 0 : 1;
     }
     catch (e){
-        console.error(`triangle scenario failed: ${e.stack ?? e.message}`);
+        console.error(`triangle scenario failed: ${/** @type {Error} */ (e).stack}`);
         return 1;
     }
 }
