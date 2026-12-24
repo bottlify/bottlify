@@ -1279,17 +1279,26 @@ export function processesBeside(deps){
             {
                 return false;
             }
-            await classTable.ended(names.get(line.current));
-            endServices();
-            while (servers.size > 0)
-            {
-                await Promise.allSettled([...servers]);
-            }
-            const left = besides.size > 0;
-            while (besides.size > 0)
-            {
-                await Promise.allSettled([...besides]);
-            }
+            let left = false;
+            // A step that fails keeps neither the next from its turn nor the program's own
+            // fault from whoever ran it.
+            await teardown([
+                ()=>classTable.ended(names.get(line.current)),
+                endServices,
+                async()=>{
+                    while (servers.size > 0)
+                    {
+                        await Promise.allSettled([...servers]);
+                    }
+                },
+                async()=>{
+                    left = besides.size > 0;
+                    while (besides.size > 0)
+                    {
+                        await Promise.allSettled([...besides]);
+                    }
+                },
+            ], e=>events.emit('error', { reason: 'teardown', error: e }));
             return left;
         };
         /** @type {number} */
