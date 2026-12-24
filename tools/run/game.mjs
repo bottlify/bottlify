@@ -1858,6 +1858,19 @@ function describe(result, context, calls, symbols){
                 : 'not measured'}; pipelines built: fixed-function`
                 + ` ${device.fixedPipelines?.built ?? 'not measured'}, shader programs`
                 + ` ${device.programs?.built ?? 'not measured'}`);
+            // Whether a shader's text could be compiled as the program makes the shader.
+            for (const [kind, use] of Object.entries(device.shaderUse ?? {}))
+            {
+                say(`      ${kind} shaders: ${device.shadersMade?.[kind] ?? 'not measured'} made,`
+                    + ` ${use.drawn} drawn with, in ${use.texts} texts, at most ${use.most} of one;`
+                    + ` first drawn ${use.leadMs === null ? 'not measured'
+                        : `${Math.round(use.leadMs)} ms`} after its making in the middle,`
+                    + ` ${use.within100} within 100 ms; ${use.firstKinds} kinds of first text`);
+                for (const [tag, count] of use.first)
+                {
+                    say(`        ${count} first as ${tag}`);
+                }
+            }
             const verified = device.verifyDynamic;
             if (verified)
             {

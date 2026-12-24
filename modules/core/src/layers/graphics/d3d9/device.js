@@ -2886,7 +2886,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         figures: ()=>renderer?.figures() ?? null,
 
         diagnostics(){
-            return renderer ? renderer.diagnostics() : null;
+            return renderer ? Object.assign(renderer.diagnostics(), { shadersMade }) : null;
         },
 
         /**
@@ -5357,6 +5357,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             + ' either convert it itself or go without');
     };
 
+    const shadersMade = { vertex: 0, pixel: 0 };
     /**
      * @param {string} kind
      * @param {{ major: number, minor: number }} supported
@@ -5399,6 +5400,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                         : `a ${kind} shader was refused: its bytecode could not be read`);
             return hr;
         }
+        shadersMade[kind === SHADER_KIND.PIXEL ? 'pixel' : 'vertex']++;
         out.shader = createShader({ kind, tokens, count: explicitCount() });
         return D3D_OK;
     };
