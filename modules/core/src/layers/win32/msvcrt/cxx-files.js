@@ -54,6 +54,29 @@ const IN_GUEST = /** @type {const} */ ([
 ]);
 
 /**
+ * Memory of the program's for the length of a call: `use`'s answer, or `noRoom` where the C
+ * runtime has none to give.
+ *
+ * @param {Record<string, any>} crt
+ * @returns {<R>(bytes: number, use: (at: number) => R, noRoom: R) => R}
+ */
+export const borrowingFrom = crt=>(bytes, use, noRoom)=>{
+    const at = wholeAddress(crt.calloc.handler([1, bytes]));
+    if (at === 0)
+    {
+        return noRoom;
+    }
+    try
+    {
+        return use(at);
+    }
+    finally
+    {
+        crt.free.handler([at]);
+    }
+};
+
+/**
  * @param {Record<string, any>} crt  The C runtime under the library.
  * @param {import('./cxx-threads.js').CxxThreadHost} host
  * @param {(name: string) => string} named  A 32-bit decorated name as the process's
@@ -64,28 +87,7 @@ export function createCxxFileFunctions(crt, host, named){
     const { guest, kernel32 } = host;
     const quad = answeringQuad(host);
 
-    /**
-     * Memory of the program's for the length of a call.
-     *
-     * @template R
-     * @param {number} bytes @param {(at: number) => R} use @param {R} noRoom
-     * @returns {R}
-     */
-    const borrowing = (bytes, use, noRoom)=>{
-        const at = wholeAddress(crt.calloc.handler([1, bytes]));
-        if (at === 0)
-        {
-            return noRoom;
-        }
-        try
-        {
-            return use(at);
-        }
-        finally
-        {
-            crt.free.handler([at]);
-        }
-    };
+    const borrowing = borrowingFrom(crt);
     const lastError = ()=>kernel32().GetLastError.handler([]) >>> 0;
     const typeOf = (/** @type {number} */ attributes)=>(attributes & FILE_ATTRIBUTE_DIRECTORY
         ? DIRECTORY_FILE : REGULAR_FILE);
@@ -137,7 +139,11 @@ export function createCxxFileFunctions(crt, host, named){
         table[path('_Last_write_time', 'YA_JPB#@Z')] = { ...cdecl(
             `__int64 _Last_write_time(${text}name)`, ([name])=>quad(attributes(name, at=>
                 (guest.u64(at + 20) - UNIX_EPOCH) / 10000000n))), noRoom: 0 };
-        /** The library's own does not change the time either: a file keeps the one it had. */
+        /**
+         * The library's own does not change the time either. It opens the file, then asks and
+         * sets through its runtime, which looks for both in kernel32 under names no Windows
+         * exports (`SetFileInformationByHandleW`).
+         */
         table[path('_Last_write_time', 'YAXPB#_J@Z')] = { ...cdecl(
             `void _Last_write_time(${text}name, __int64 time)`, ()=>0), noRoom: 0 };
 
