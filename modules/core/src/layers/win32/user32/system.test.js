@@ -188,7 +188,6 @@ function fakeContexts(){
  * @param {(key: number) => number} [options.keyState]
  * @param {(key: number) => number} [options.asyncKeyState]
  * @param {() => Uint8Array | null} [options.keyboardState]
- * @param {(bytes: Uint8Array) => void} [options.setKeyboardState]
  * @param {(instance: number, type: number, name: number | string) => unknown}
  *        [options.findResource]
  *        Which resources the program's own image carries.
@@ -220,7 +219,7 @@ function fakeContexts(){
  * @param {number} [options.memorySize]  Bytes of guest memory.
  */
 function setup(
-    { cursor, keyState, asyncKeyState, keyboardState, setKeyboardState,
+    { cursor, keyState, asyncKeyState, keyboardState,
         findResource, loadString, dispatch = ()=>0, screen, regionBox,
         moduleBase, bitmapFromDib, files, allocate, release, call, draw, callerThread,
         processExists, registry, memorySize, pointerSize, bitmapFromBits, gdi } = {})
@@ -261,7 +260,6 @@ function setup(
         keyState,
         asyncKeyState,
         keyboardState,
-        setKeyboardState,
         findResource,
         moduleBase,
         bitmapFromDib,
@@ -3230,7 +3228,6 @@ test('SetKeyboardState becomes the state GetKeyboardState reads back', ()=>{
     const router = createInputRouter({ post: ()=>{}, device: ()=>{} });
     const { memory, fns } = setup({
         keyboardState: ()=>router.keyboardState(),
-        setKeyboardState: bytes=>router.setKeyboardState(bytes),
     });
 
     const table = new Uint8Array(256);
@@ -3243,6 +3240,8 @@ test('SetKeyboardState becomes the state GetKeyboardState reads back', ()=>{
     assert.equal(fns.GetKeyboardState.handler([OUT_BUFFER]), 1);
     assert.equal(memory.bytes[OUT_BUFFER + 0x41], 0x80);
     assert.equal(memory.bytes[OUT_BUFFER + 0x14], 0x01, 'the CapsLock toggle');
+    assert.deepEqual([router.keyState(0x41), router.keyState(0x14)], [0, 0],
+        'the thread\'s own table: the keyboard has not moved');
 });
 
 test('GetKeyboardState writes the queue directly and keeps its table independent', ()=>{
@@ -3260,8 +3259,7 @@ test('GetKeyboardState writes the queue directly and keeps its table independent
 });
 
 test('the keyboard-state calls refuse a null pointer', ()=>{
-    const { fns } = setup({ keyboardState: ()=>new Uint8Array(256),
-        setKeyboardState: ()=>{} });
+    const { fns } = setup({ keyboardState: ()=>new Uint8Array(256) });
 
     assert.equal(fns.GetKeyboardState.handler([0]), 0);
     assert.equal(fns.SetKeyboardState.handler([0]), 0);

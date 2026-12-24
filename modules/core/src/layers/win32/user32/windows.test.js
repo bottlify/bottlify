@@ -301,7 +301,6 @@ function setup({
         } };
     }
     const handles = fakeHandles();
-    const queue = createMessageQueue(queueNow ? { now: queueNow } : {});
     /** @type {any[]} */
     const dispatched = [];
     /** @type {any[]} */
@@ -333,6 +332,8 @@ function setup({
     const clips = [];
     /** What GetKeyState answers for a key, as a test holds it. @type {Map<number, number>} */
     const keys = new Map();
+    const queue = createMessageQueue({ ...queueNow ? { now: queueNow } : {},
+        currentThread: ()=>caller.current, keyState: key=>keys.get(key) ?? 0 });
     /** Every event SendInput and its spellings handed the input layer. @type {any[]} */
     const inputs = [];
 
@@ -7427,6 +7428,112 @@ test('Alt+F4 and the close box are the window menu\'s Close, where there is one'
         assert.deepEqual(await told(hwnd, SYSKEYDOWN, F4, ALT_HELD), closed, `not ${what} again`);
     }
 });
+
+test('Ctrl+F6 moves to the next MDI child though Ctrl is up by the time it is taken', async()=>{
+    const [CLIENT_CLASS, CLIENT_CREATE] = [0x10400, 0x10500];
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        const { fns, memory, queue } = setup({ heap: true, pointerSize,
+            reply: ({ message })=>(message === WM_NCCREATE ? 1 : 0) });
+        memory.putString(CLASS_NAME, 'MainWnd');
+        memory.putU32s(CLASS_STRUCT, pointerSize === 4 ? [0x0003, WNDPROC, 0, 0, HINSTANCE, 0, 0,
+            0, 0, CLASS_NAME] : [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            CLASS_NAME, 0]);
+        assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
+        const frame = await createWindow(fns, memory);
+        memory.putString(CLIENT_CLASS, 'mdiclient');
+        memory.putU32s(CLIENT_CREATE, [0, pointerSize === 4 ? 0x100 : 0, 0x100, 0]);
+        const client = await fns.CreateWindowExA.handler([0, CLIENT_CLASS, 0,
+            WS_CHILD | WS_VISIBLE, 0, 0, 200, 160, frame, 1, HINSTANCE, CLIENT_CREATE]);
+        assert.notEqual(await fns.CreateMDIWindowA.handler([CLASS_NAME, TITLE, WS_VISIBLE, 0, 0,
+            50, 40, client, HINSTANCE, 0]), 0);
+        /** The chord's messages, and what each was to the client. @param {number[][]} keys */
+        const told = async keys=>{
+            keys.forEach(([message, wParam])=>queue.post({ hwnd: 0, message, wParam, lParam: 0,
+                x: 0, y: 0 }));
+            const answers = [];
+            while (fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, PM_REMOVE]) !== 0)
+            {
+                answers.push(await fns.TranslateMDISysAccel.handler([client, MSG_BUFFER]));
+            }
+            return answers.slice(0, keys.length);
+        };
+        const [down, up, control, F6] = [WM_KEYDOWN, 0x0101, 0x11, 0x75];
+        assert.deepEqual(await told([[down, control], [down, F6], [up, F6], [up, control]]),
+            [0, 1, 0, 0], `${pointerSize}`);
+        assert.deepEqual(await told([[down, F6], [up, F6]]), [0, 0], 'and F6 alone is none');
+    }
+});
+
+test('a Shift let go in another thread\'s window is up for the first when the person comes back',
+    async()=>{
+        const [SHIFT, LEFT_SHIFT, A] = [0x10, 0xa0, 0x41];
+        for (const pointerSize of /** @type {const} */ ([4, 8]))
+        {
+            for (const destroyed of [false, true])
+            {
+                const [first, second] = [{ id: 0x104 }, { id: 0x108 }];
+                const caller = { current: /** @type {any} */ (first) };
+                const { fns, memory, queue, keys } = setup({ heap: true, pointerSize, caller,
+                    reply: ({ message })=>(message === WM_NCCREATE ? 1 : 0) });
+                memory.putString(CLASS_NAME, 'MainWnd');
+                memory.putU32s(CLASS_STRUCT, pointerSize === 4 ? [0x0003, WNDPROC, 0, 0, HINSTANCE,
+                    0, 0, 0, 0, CLASS_NAME] : [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, CLASS_NAME, 0]);
+                assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
+                const own = await createWindow(fns, memory, { style: WS_VISIBLE });
+                caller.current = second;
+                const other = await createWindow(fns, memory, { style: WS_VISIBLE });
+                /**
+                 * A key of the keyboard's: it has moved before the message is posted.
+                 *
+                 * @param {number} vk @param {boolean} down
+                 */
+                const key = (vk, down)=>{
+                    for (const each of vk === SHIFT ? [SHIFT, LEFT_SHIFT] : [vk])
+                    {
+                        keys.set(each, down ? 0x8000 : 0);
+                    }
+                    queue.post({ hwnd: 0, message: down ? WM_KEYDOWN : 0x0101, wParam: vk,
+                        lParam: 0x00010001, x: 0, y: 0 });
+                };
+                /** The characters the thread's loop takes. */
+                const typed = ()=>{
+                    let text = '';
+                    while (fns.PeekMessageA.handler([MSG_BUFFER, 0, 0x100, 0x108, PM_REMOVE]) !== 0)
+                    {
+                        const [message, wParam] = [pointerSize, pointerSize * 2].map(at=>
+                            memory.guest.u32(MSG_BUFFER + at));
+                        text += message === 0x0102 ? String.fromCharCode(wParam) : '';
+                        fns.TranslateMessage.handler([MSG_BUFFER]);
+                    }
+                    return text;
+                };
+                const told = `${pointerSize}, ${destroyed ? 'its window gone' : 'untaken'}`;
+                /** @param {{ id: number }} thread @param {number} hwnd */
+                const focus = async(thread, hwnd)=>{
+                    caller.current = thread;
+                    await fns.SetForegroundWindow.handler([hwnd]);
+                    await fns.SetFocus.handler([hwnd]);
+                    assert.equal(fns.GetFocus.handler(), hwnd);
+                };
+                await focus(first, own);
+                key(SHIFT, true);
+                key(A, true);
+                assert.equal(typed(), 'A', told);
+                await focus(second, other);
+                key(SHIFT, false);
+                if (destroyed)
+                {
+                    await fns.DestroyWindow.handler([other]);
+                }
+                await focus(first, own);
+                key(A, true);
+                assert.equal(typed(), 'a', told);
+                assert.equal(fns.GetKeyState.handler([SHIFT]) & 0x8000, 0);
+            }
+        }
+    });
 
 test('a window draws around a sibling over a child that clips its siblings, and its children'
     + ' under WS_CLIPCHILDREN, and under a top-level window over it', ()=>{
