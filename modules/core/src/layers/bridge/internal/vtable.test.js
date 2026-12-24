@@ -844,6 +844,17 @@ test('a 64-bit process\'s interfaces have eight-byte slots, traps for the i386 c
     assert.deepEqual(slots.map(([low])=>low), [0x1010, 0x6000, 0x6000, 0x1040, 0x1050],
         'AddRef and Release the x86-64 counts, every other slot a trap: the i386 guest method too');
     assert.equal(words.get(vtable + 7 * 8), 0x7100, 'a guest method built for the width is code');
+    // Of the same interface, one whose counts are the host's shares no table with it.
+    const hosted = METHODS.slice(0, 3).map(method=>(method.builtin === 'queryInterface' ? method
+        : { ...method, atTrap: true }));
+    const plain = METHODS.slice(0, 3);
+    const [counts, traps] = [plain, hosted].map(own=>{
+        const at = /** @type {number} */ (words.get(table.publish({ ...longObject,
+            interfaceFor: (/** @type {string} */ id)=>({ id, methods: own }) }, IID)));
+        return [1, 2].map(slot=>words.get(at + slot * 8));
+    });
+    assert.deepEqual(counts, [0x6000, 0x6000]);
+    assert.ok(traps.every(at=>at !== undefined && at !== 0x6000), 'the traps themselves');
     assert.deepEqual(registered.get(`${IID}::Scale`).floats, { 1: 'f32' },
         'a float argument is declared to the bridge');
     assert.deepEqual(registered.get(`${IID}::Seek`).quadwords, [1],
