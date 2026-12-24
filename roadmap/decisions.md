@@ -1863,8 +1863,9 @@ title's threads make the pinned reserves a measurable share of the bottle. *2026
 day): the stack's last frame has SEAM in the frame table and is dear to reach through it, but a
 process lies in one run at both widths now (A288), whose code looks at no SEAM, and a program can
 see how far its stack pointer is from its thread block's StackBase, where a packed one's loader may
-look. A process with no run pays: 15.0 machine instructions for 8.1 where a decompressor's window
-lies in that frame.
+look. What reads the table still pays, a process with no run or a region gone from it: 15.0 machine
+instructions for 8.1 where a decompressor's window lies in that frame
+([`long-space-runs.md`](long-space-runs.md)).
 
 ## C. Process model and porting
 

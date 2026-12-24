@@ -1,7 +1,9 @@
 # A 64-bit program's memory without a table look-up
 
-Status: 2026-12-23. Steps 1 and 2 are built (B14 and A288 in [`decisions.md`](decisions.md)), step 3
-is a plan, no code. For whoever decides how translated code reaches a 64-bit process's memory. *Measured*, *calculated* and *guessed* are marked; the conditions are at the end.
+Status: 2026-12-24. Step 1 was built and taken out again, step 2 is built (B14 and A288 in
+[`decisions.md`](decisions.md)), step 3 is a plan, no code. For whoever decides how translated code
+reaches a 64-bit process's memory. *Measured*, *calculated* and *guessed* are marked; the conditions
+are at the end.
 
 ## The answer
 
@@ -49,21 +51,32 @@ the eight workloads, over November's.
 
 As built, counted the same way, `code` a guest instruction at 64 bits:
 
-| | November | before | step 1: the first thread a frame lower | step 2: one run |
-| --- | ---: | ---: | ---: | ---: |
-| vm | 4.62 | 8.76 | 8.76 | 7.47 |
-| entities | 7.09 | 12.29 | 11.99 | 9.01 |
-| math | 2.73 | 3.60 | 3.55 | 2.87 |
-| path | 2.96 | 6.59 | 6.59 | 4.41 |
-| lz | 2.88 | 14.98 | 8.11 | 4.20 |
-| containers | 2.73 | 4.78 | 4.77 | 3.20 |
-| spread | 4.73 | 7.95 | 7.57 | 5.72 |
-| api | 4.73 | 8.74 | 7.20 | 5.57 |
-| geomean | 3.83 | 7.73 | 6.91 | **4.96** |
+| | November | the table | step 1: the first thread a frame lower | step 2: one run | both |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| vm | 4.62 | 8.76 | 8.76 | 7.47 | 7.47 |
+| entities | 7.09 | 12.29 | 11.99 | 9.01 | 9.01 |
+| math | 2.73 | 3.60 | 3.55 | 2.90 | 2.87 |
+| path | 2.96 | 6.59 | 6.59 | 4.41 | 4.41 |
+| lz | 2.88 | 14.98 | 8.11 | 4.21 | 4.20 |
+| containers | 2.73 | 4.78 | 4.77 | 3.20 | 3.20 |
+| spread | 4.73 | 7.95 | 7.57 | 5.72 | 5.72 |
+| api | 4.73 | 8.74 | 7.20 | 6.06 | 5.57 |
+| geomean | 3.83 | 7.73 | 6.91 | **5.02** | 4.96 |
 
-`start` goes 10.69, 22.83, 21.63, 17.85. At 32 bits, SSE and x87, vm, lz, containers and api count the
-same with step 2 as without. What is left over November is mostly the rules of forming and the tests
-of reads and stores, by the arms below.
+`start` goes 10.69, 22.83, 21.63, 17.91 with step 2. At 32 bits, SSE and x87, step 2 changes no row by
+more than 0.1 % where the first thread begins at the same place. What is left over November is mostly
+the rules of forming and the tests of reads and stores, by the arms below.
+
+Step 1 is out because one run needs it no more and a program can see it (B14). What it still gave:
+
+- `api`, 5.57 for 6.06, and 4.75 for 5.33 at 32 bits: `qsort`'s loop that swaps bytes, on an array in
+  the stack's last page. A hoisted loop (`emitStreamWindow`) proves some 4 KiB of its turns ahead,
+  whatever it has left; within a page or two of a closed page the proof fails, and the copy with a
+  test at each access runs to the loop's end. Any loop near the end of mapped memory pays so, on a
+  stack or not. Open: a shorter proof where the long one fails.
+- `copy` of `pieces.c`, 5.74 for 7.74 (7.91 before either step): its regions read the table, where the
+  stack's last frame has SEAM. Open: SEAM looked at for less, as only an access across the frame's
+  end needs it.
 
 ## November against now (measured)
 
@@ -159,7 +172,8 @@ piece of 250 MB in 15 to 17.
 
 ## The form I would build
 
-**1. No seam under a stack.** Built as the first thread beginning a frame below its stack's top (B14).
+**1. No seam under a stack.** Built as the first thread beginning a frame below its stack's top, and
+taken out once step 2 stood (B14).
 
 **2. One run at 64 bits** (built). `flatSpace` for a long process: what lies below 2 GiB has its home in
 the run's window, each access adds the run's constant, and a read makes one unsigned compare of the
@@ -241,19 +255,19 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    pieces does not pay it for them. How often games stand in it is not known: `readSwitches` and
    `runHomes` in the diagnostics say it of a run.
 4. **The wasm.** A module goes as its last region leaves it, so a flat function is let go when the
-   table's is published; a cache beside it (`shared-modules.js`) keeps idle modules only for
-   processes sharing a store, which one in a worker of its own does not. Measured in the running
-   regions' modules, KB, the table before against one run: nothing strays in the bench's rows, and
-   they hold 11 to 38 % less (`containers` 360 and 255, `api` 187 and 138). `pieces.c`, whose
-   every loop strays: own 98 and 156, shared 42 and 75, mixed 46 and 78, alloc 44 and 76, copy 39
-   and 70, so 1.6 to 1.8 times. Its `code` is the table's: own 2.007 and 2.008, shared 4.326 and
-   4.325, mixed 4.570 and 4.589, alloc 6.548 and 6.548, copy 5.868 and 5.736. The cause of
-   the wasm, seen region by region in `mixed`: a loop's inner blocks have no entry, so after a miss the interpreter goes on round the loop until it is hot and a
-   region is formed from inside it, over the same code. Forming the region again as it was and
-   replacing it when ready was tried and taken out: it held more (`mixed` 90) and missed 380 000
-   times meanwhile. Open, for after this step: the table's form of a region given one more entry,
-   at the head of the outermost of its loops the missing block lies in, so the interpreter is back
-   within a turn; or, where a region cannot be published so without a new record form, no heat
+   table's is published; a cache beside it (`shared-modules.js`) keeps idle modules only for processes
+   sharing a store, which one in a worker of its own does not. Measured in the running regions'
+   modules, KB, the table before against one run: nothing strays in the bench's rows, and they hold 11
+   to 38 % less (`containers` 360 and 255, `api` 187 and 138). `pieces.c`, whose every loop strays:
+   own 98 and 156, shared 42 and 75, mixed 46 and 78, alloc 44 and 76, copy 39 and 70, so 1.6 to 1.8
+   times. Its `code` is the table's: own 2.007 and 2.008, shared 4.326 and 4.325, mixed 4.571 and
+   4.589, alloc 6.548 and 6.548, copy 7.906 and 7.738. The cause of the wasm, seen region by region in
+   `mixed`: a loop's inner blocks have no entry, so after a miss the interpreter goes on round the
+   loop until it is hot and a region is formed from inside it, over the same code. Forming the region
+   again as it was and replacing it when ready was tried and taken out: it held more (`mixed` 90) and
+   missed 380 000 times meanwhile. Open, for after this step: the table's form of a region given one
+   more entry, at the head of the outermost of its loops the missing block lies in, so the interpreter
+   is back within a turn; or, where a region cannot be published so without a new record form, no heat
    counted for starts inside a region whose table's form is due.
 5. **The gate.** `corpus-flat.itest.js` and `flat-space.itest.js` run flat beside the interpreter. New:
    seeded programs at both widths with pointers into the run, past it and past 4 GiB, and between
