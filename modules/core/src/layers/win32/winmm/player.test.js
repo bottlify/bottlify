@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { createPlayer } from './player.js';
 
 const LENGTH = 16000;
@@ -87,4 +88,19 @@ test('one that wakes in the middle is waited for again, and the position never g
     assert.deepEqual(told, []);
     pass(700, 700);
     assert.deepEqual(told, ['close', 'over']);
+});
+
+test('sound given as it is makes nothing for the expanding it does not need', async()=>{
+    const player = createPlayer({ guest: guestOver(new Uint8Array(0x10000)), now: ()=>0,
+        gain: ()=>1 });
+    const track = { writeMade: ()=>{} };
+    const piece = { at: 0x100, length: 64, fed: 0 };
+    const made = await bytesMadeIn('winmm/player.js', ()=>{
+        for (let i = 0; i < 10_000; i++)
+        {
+            piece.fed = 0;
+            player.feed(track, piece, 4);
+        }
+    }, { windows: 4 }) / 10_000;
+    assert.ok(made < 8, `${made} bytes a piece`);
 });
