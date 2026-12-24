@@ -70,7 +70,7 @@ import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { DEVICE_RING_BYTES, GL_BLOCK, GL_PROOFS } from '../seam/block.js';
+import { DEVICE_RING_BYTES, GL_BLOCK, GL_DOUBT, GL_PROOFS } from '../seam/block.js';
 import { createDoubts } from './doubts.js';
 import { ASKS, PROOF_BYTES } from './proofs.js';
 import { labelAt } from '../internal/guest-text.js';
@@ -846,7 +846,9 @@ export function createOpengl(services){
             },
             refuse: detail=>services.divergence?.('OpenGL', detail),
         });
-        const entry = { span, block, reader, since: 0, proved: false, unsure: false };
+        const entry = { span, block, reader, since: 0, epoch: 1, proved: false,
+            unsure: false };
+        guest.set32(block + GL_DOUBT.EPOCH, entry.epoch);
         rings.set(context, entry);
         return entry;
     };

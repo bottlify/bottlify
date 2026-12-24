@@ -1306,6 +1306,7 @@ export function installArrayCalls(context, kernel){
         letGoOfStore(buffer);
     };
     kernel.side.giveBackBuffer = giveBackBuffer;
+    kernel.side.takesMode = takesMode;
 
     /** The map ended: its memory given back and its state the unmapped one. */
     /** @param {import('./objects.js').BufferObject} buffer */
