@@ -24,6 +24,8 @@ export const KEYEDEVENT_WAKE = 0x0002;
 
 /** DELETE, READ_CONTROL, WRITE_DAC, WRITE_OWNER and SYNCHRONIZE. */
 const STANDARD_RIGHTS_ALL = 0x001f0000;
+/** The same without SYNCHRONIZE, for a kind nothing waits on. */
+const STANDARD_RIGHTS_REQUIRED = 0x000f0000;
 /** READ_CONTROL, which each of STANDARD_RIGHTS_READ, _WRITE and _EXECUTE is. */
 const READ_CONTROL = 0x00020000;
 const ACCESS_SYSTEM_SECURITY = 0x01000000;
@@ -79,10 +81,10 @@ const KINDS = {
     keyedevent: { own: KEYEDEVENT_WAIT | KEYEDEVENT_WAKE, read: READ_CONTROL | KEYEDEVENT_WAIT,
         write: READ_CONTROL | KEYEDEVENT_WAKE, execute: READ_CONTROL },
     // THREAD_TERMINATE and on, the low word. Read is GET_CONTEXT and
-    // QUERY_INFORMATION; write TERMINATE, SUSPEND_RESUME, SET_CONTEXT and
+    // QUERY_INFORMATION; write TERMINATE, SUSPEND_RESUME, 0x4, SET_CONTEXT and
     // SET_INFORMATION; QUERY_INFORMATION and SET_INFORMATION carry their
     // limited forms with them.
-    thread: { own: THREAD_RIGHTS, read: READ_CONTROL | 0x0048, write: READ_CONTROL | 0x0033,
+    thread: { own: THREAD_RIGHTS, read: READ_CONTROL | 0x0048, write: READ_CONTROL | 0x0037,
         execute: READ_CONTROL | SYNCHRONIZE,
         implied: [[THREAD_QUERY_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION],
             [THREAD_SET_INFORMATION, THREAD_SET_LIMITED_INFORMATION]] },
@@ -107,6 +109,30 @@ const KINDS = {
     // A pipe end is a file object of the pipe file system, with a file's rights.
     pipe: FILE_RIGHTS,
 };
+
+/** The *_ALL_ACCESS of a kind not in `KINDS`, or without a right to be waited on (winnt.h). */
+const WHOLE = Object.freeze({
+    keyedevent: STANDARD_RIGHTS_REQUIRED | KEYEDEVENT_WAIT | KEYEDEVENT_WAKE,
+    mapping: STANDARD_RIGHTS_REQUIRED | 0x001f,
+    token: STANDARD_RIGHTS_REQUIRED | 0x01ff,
+    iocp: STANDARD_RIGHTS_ALL | 0x0003,
+    job: STANDARD_RIGHTS_ALL | 0x001f,
+});
+/** The kinds of handle that are a file object, and one that is a thread, by another name. */
+const ALIASES = Object.freeze({ 'pipe-read': 'file', 'pipe-write': 'file', mailslot: 'file',
+    'mailslot-client': 'file', device: 'file', directory: 'file', socket: 'file',
+    'process-thread': 'thread' });
+
+/**
+ * Every right a kind has, as a handle granted all of them (null) says it: its *_ALL_ACCESS.
+ *
+ * @param {string} kind
+ */
+export function everyRight(kind){
+    const whole = /** @type {Record<string, number>} */ (WHOLE)[kind];
+    const own = KINDS[/** @type {Record<string, string>} */ (ALIASES)[kind] ?? kind]?.own;
+    return whole ?? (STANDARD_RIGHTS_ALL | (own ?? 0xffff));
+}
 
 /**
  * The rights `desired` stands for once its generic rights are mapped to the

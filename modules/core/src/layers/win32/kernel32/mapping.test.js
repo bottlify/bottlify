@@ -51,7 +51,7 @@ const hereAlready = {
 
 /** @param {Record<number, string>} [names] @param {Record<string, any>} [extra] */
 function setup(names = {}, extra = {}){
-    const { files: given, ...others } = extra;
+    const { files: given, granted, ...others } = extra;
     const bytes = new Uint8Array(0x100000);
     /** Where a view was placed by address, so a second one there is refused. */
     const placed = new Set();
@@ -99,10 +99,11 @@ function setup(names = {}, extra = {}){
         release: address=>void placed.delete(address),
         zero: (address, length)=>void bytes.fill(0, address, address + length),
         handles: {
-            open: (type, object)=>{
+            open: (type, object, access = null)=>{
                 const handle = nextHandle;
                 nextHandle += 4;
                 table.set(handle, { type, object });
+                granted?.(handle, access);
                 return handle;
             },
             resolve: (handle, type)=>{
@@ -280,6 +281,48 @@ test('an image section asks its file for the page\'s rights; PAGE_EXECUTE is ref
             [0x300, 0xf001f, 0, 0, page, SEC_IMAGE, fileHandle])) >>> 0;
     assert.equal(create(0x10), 0xc0000045, 'STATUS_INVALID_PAGE_PROTECTION');
     assert.equal(create(0x20), 0xc0000022, 'to be read as well');
+});
+
+test('a section\'s handle is granted what it was made or opened for, and no view asks more', ()=>{
+    // Wine's security.c test_filemap_security, and virtual.c test_CreateFileMapping.
+    /** @type {Map<number, number | null>} */
+    const rights = new Map();
+    const { fns, errors, fileHandle } = setup({ 0x500: 'shared' }, {
+        handleAccess: (/** @type {number} */ handle)=>rights.get(handle) ?? null,
+        granted: (/** @type {number} */ handle, /** @type {number | null} */ access)=>
+            rights.set(handle, access) });
+    const NOBODY = 0xffffffff;
+    for (const [page, granted] of [[0x02, 0xf0005], [0x04, 0xf0007], [0x08, 0xf0005],
+        [0x20, 0xf000d], [0x40, 0xf000f]])
+    {
+        const made = Number(fns.CreateFileMappingA.handler([fileHandle, 0, page, 0, 8, 0]));
+        assert.notEqual(made, 0);
+        assert.equal(rights.get(made), granted, `page ${page}`);
+    }
+    fns.CreateFileMappingA.handler([NOBODY, 0, PAGE_READWRITE, 0, 0x1000, 0x500]);
+    const open = (/** @type {number} */ access)=>
+        fns.OpenFileMappingA.handler([access, 0, 0x500]);
+    for (const [asked, granted] of [[0x80000000, 0x20005], [0x40000000, 0x20002],
+        [0x20000000, 0x20008], [0x10000000, null], [6, 6], [2, 2], [5, 5], [1, 4]])
+    {
+        assert.equal(rights.get(open(Number(asked))), granted, `asked ${asked}`);
+    }
+    assert.equal(open(0), 0, 'for nothing');
+    assert.equal(errors.at(-1), 5);
+
+    const query = (/** @type {number} */ handle)=>
+        Number(fns.CreateFileMappingW.natives.NtQuerySection.handler(
+            [handle, 0, 0x300, 0x40, 0])) >>> 0;
+    const [reads, writes] = [open(FILE_MAP_READ), open(FILE_MAP_WRITE)];
+    for (const [handle, may, not] of [[reads, FILE_MAP_READ, FILE_MAP_WRITE],
+        [writes, FILE_MAP_WRITE, FILE_MAP_READ]])
+    {
+        assert.notEqual(fns.MapViewOfFile.handler([handle, may, 0, 0, 0]), 0);
+        assert.equal(fns.MapViewOfFile.handler([handle, not, 0, 0, 0]), 0);
+        assert.equal(errors.at(-1), 5, 'ERROR_ACCESS_DENIED');
+        assert.equal(query(handle), 0xc0000022, 'opened without SECTION_QUERY');
+    }
+    assert.equal(query(open(FILE_MAP_READ | 1)), 0);
 });
 
 // Microsoft's MapViewOfFile page: the offset is a multiple of the allocation granularity, and
