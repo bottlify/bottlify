@@ -255,8 +255,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
 
 /**
  * A module some running region's function is in (`cacheBytes`): its wasm
- * bytes, those regions, the translated instructions (`corkRetired`) and the
- * time (`ranAt`) when one of its functions was last seen entered (its
+ * bytes, those regions, the translated instructions (`corkRetired`) when one
+ * of its functions was last seen entered (its
  * `entered`, read by `readMarks`), and until when one brought back after an
  * eviction is kept whatever that says; `charged`, its bytes taken from the
  * host's bound (`charge`); `functions`, the region functions it exports; `taken`, whether
@@ -264,7 +264,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * held was moved out of it (`cold-regions.js`).
  *
  * @typedef {{ instance: WebAssembly.Instance, bytes: number, functions: number,
- *     records: Set<RegionRecord>, ran: number, ranAt: number,
+ *     records: Set<RegionRecord>, ran: number,
  *     keepUntil: number, charged: number, sharedKey?: string, taken: boolean, emptied?: boolean,
  *     entered: WebAssembly.Global }} Held
  */

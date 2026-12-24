@@ -7,7 +7,7 @@
 /**
  * Letting go of the regions this executor no longer runs. A relinked module holds what a
  * load ran beside what a level's frames run, so nearly every module has a region that runs
- * and is held whole (`evictCold`): Doom 3 held 78 MB of modules and entered regions of 34 in
+ * and would be held whole for it: Doom 3 held 78 MB of modules and entered regions of 34 in
  * ten seconds. A region not entered for `quietWindows` windows of the entered marks is let go
  * to the store, and what is left of the modules it lay in moves to a new one, built on a
  * translator, where that halves them.
@@ -28,7 +28,7 @@ export function createColdRegions(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { settings } = /** @type {import('./state.js').Base} */ (state);
     const { counts, evict, evictedKeys, heldModules, noteEvicted, relinkChunk, relinking,
-        translatorReady, unpublish } = rt;
+        sharedModules, sweepHeat, translatorReady, unpublish } = rt;
     /** Whether a window ended since every module was last found with too little to give. */
     let due = false;
     /** What the modules half cold would give back, counted once a window; -1 until it is. */
@@ -46,6 +46,11 @@ export function createColdRegions(state){
         {
             return;
         }
+        if (settings.relinkAfter > 0)
+        {
+            sweepHeat();
+        }
+        sharedModules?.sweep(rt.nowMs(), settings.quietWindows * settings.enteredMs);
         for (const held of [...heldModules.values()])
         {
             let cold = true;

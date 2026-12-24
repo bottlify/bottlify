@@ -37,7 +37,7 @@ const le = v=>[v & 0xff, v >>> 8 & 0xff, v >>> 16 & 0xff, v >>> 24 & 0xff];
 async function programs(config, calls = ()=>-1){
     let clock = 0;
     const m = machine({ worker: true, translators: 1, batchRegions: COUNT, maxBatchRegions: COUNT,
-        relinkAfter: 0, leafCalls: false, coldMs: 0, leastGiven: 1, enteredMs: WINDOW,
+        relinkAfter: 0, leafCalls: false, leastGiven: 1, enteredMs: WINDOW,
         store: memoryTranslationStore(), bundleId: 'test', ...config }, { now: ()=>clock });
     /** A pool's translator, lent as the host's pool lends it (`translators` 0). @type {any} */
     let lent = null;

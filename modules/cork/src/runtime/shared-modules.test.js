@@ -68,18 +68,18 @@ test('the keeping never holds the room another holder needs: the oldest go for i
 });
 
 test('a keeping no runtime sweeps (the run\'s, its processes in workers) lets go what no one took'
-    + ' for cork\'s coldMs as modules come', ()=>{
+    + ' for as long as a quiet region stays, as modules come', ()=>{
     // Doom 3's demo under 2 GiB, its process in a worker: the run's keeping stood at its cap,
     // 66 MB of wasm and 0.9 GB of the account, swept by nothing.
     let paid = 0;
     const charge = { take: (/** @type {number} */ n)=>{ paid += n; return true; },
         give: (/** @type {number} */ n)=>{ paid -= n; } };
     const shared = createSharedModules(1 << 20, charge);
-    const cold = SETTINGS.coldMs.value;
+    const cold = SETTINGS.quietWindows.value * SETTINGS.enteredMs.value;
     shared.set('a', module(), 100, 0);
     shared.set('b', module(), 100, cold / 2);
     shared.set('c', module(), 100, cold + 1);
-    assert.equal(shared.get('a', cold + 1), undefined, 'untaken for coldMs: gone');
+    assert.equal(shared.get('a', cold + 1), undefined, 'untaken that long: gone');
     assert.ok(shared.get('b', cold + 1), 'younger: kept');
     assert.equal(paid, 200);
 });

@@ -262,7 +262,7 @@ export function createDiagnostics(state){
         relinkWaits: { chunks: 0, away: 0, notBack: 0, ms: 0, longestMs: 0 },
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
-        evictions: 0, evictedCold: 0, evictedColdBytes: 0,
+        evictions: 0,
         evictedRegions: 0, broughtBack: 0, crossingsGone: 0,
         // The regions let go for being quiet (`cold-regions.js`), the relinks that moved the
         // rest of their modules, and the wasm bytes given back.
@@ -657,7 +657,7 @@ export function createDiagnostics(state){
             // in, and how many: what the translated code holds now, against
             // `moduleBytes`, all made in the run. Modules let go (`evictions`):
             // past `cacheBytes` those gone longest without running, and those
-            // not entered for `coldMs`; their regions are brought back from the
+            // quiet whole (`cold-regions.js`); their regions are brought back from the
             // store when asked for again.
             heldBytes: rt.heldBytes,
             // Of `heldBytes`, the modules read from the store (another executor's, an earlier
@@ -674,11 +674,6 @@ export function createDiagnostics(state){
             entered: rt.entered.report(),
             cacheBytes: settings.cacheBytes,
             evictions: counts.evictions,
-            // Of them, those not entered for `coldMs` (0: none let go so), with their
-            // wasm bytes.
-            coldMs: settings.coldMs,
-            evictedCold: counts.evictedCold,
-            evictedColdBytes: counts.evictedColdBytes,
             evictedRegions: counts.evictedRegions,
             // And the regions let go for not being entered for `quietWindows` windows.
             coldRegions: counts.coldRegions,

@@ -5454,7 +5454,7 @@ test('an empty feed shares its answer but still checks for hot starts', async()=
 
 test('a hot window across separated frames runs up to the change of frame', async()=>{
     const { memoryTranslationStore } = await import('./cache.js');
-    const m = machine({ store: memoryTranslationStore(), bundleId: 'frames', coldMs: 0 });
+    const m = machine({ store: memoryTranslationStore(), bundleId: 'frames', quietWindows: 0 });
     const translate = async()=>{
         await m.runtime.translatePending();
         await new Promise(resolve=>setTimeout(resolve, 0));

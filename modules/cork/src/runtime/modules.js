@@ -22,13 +22,6 @@ import { sharedModulesOf } from './shared-modules.js';
 /** @typedef {import('./state.js').Placed} Placed */
 /** @typedef {import('./state.js').Held} Held */
 
-/**
- * How a module's age is counted: by the translated instructions its runtime ran, at
- * the virtual clock's million a millisecond, not by the wall clock - an executor left
- * idle, or whose thread ran elsewhere a while, finds its code where it left it.
- */
-const WORK_INSTRUCTIONS_PER_MS = 1e6;
-
 /** A batch's or a relink's export of each region's function (`emit-built.js`). */
 const REGION_EXPORT = /^r\d+$/;
 
@@ -81,8 +74,6 @@ export function createModules(state){
         settings, sharedMemory, sharesStore, table
     } = /** @type {import('./state.js').Base} */ (state);
     const { MISSES_CAP, counts, refused } = rt;
-    /** The runtime's own work as a clock, in milliseconds (`WORK_INSTRUCTIONS_PER_MS`). */
-    const workMs = ()=>rt.corkRetired / WORK_INSTRUCTIONS_PER_MS;
     // The five helper functions every region imports, defined once here and
     // instantiated over this memory when the first region is published.
     /** @type {any} */
@@ -350,7 +341,7 @@ export function createModules(state){
                 const charged = sharedKey === undefined ? chargeFor(bytes) : 0;
                 const functions = regionFunctions(instance);
                 held = { instance, bytes, functions, records: new Set(), ran: rt.corkRetired,
-                    ranAt: workMs(), keepUntil: 0, charged, sharedKey,
+                    keepUntil: 0, charged, sharedKey,
                     taken: taken.has(instance),
                     entered: /** @type {WebAssembly.Global} */ (instance.exports.entered) };
                 heldModules.set(instance, held);
@@ -369,14 +360,12 @@ export function createModules(state){
      */
     const readMarks = ()=>{
         const retired = rt.corkRetired;
-        const now = workMs();
         for (const held of heldModules.values())
         {
             if (held.entered.value !== 0)
             {
                 held.entered.value = 0;
                 held.ran = retired;
-                held.ranAt = now;
             }
         }
     };
@@ -533,40 +522,6 @@ export function createModules(state){
         counts.evictedRegions += records.length;
     };
 
-    /** When the held modules were last swept (`evictCold`), on the runtime's work clock. */
-    let sweptAt = -Infinity;
-    /**
-     * Lets go the modules none of whose functions has been entered for `coldMs` of
-     * the runtime's own work (`workMs`): a program's load and menu code, which a
-     * level's frames never reach again, left to the store rather than held for the
-     * rest of the run. Swept a quarter of `coldMs` apart, so one goes up to a quarter
-     * of `coldMs` past that age; only between slices.
-     */
-    const evictCold = ()=>{
-        const after = settings.coldMs;
-        const now = workMs();
-        if (!(after > 0) || now - sweptAt < after / 4)
-        {
-            return;
-        }
-        sweptAt = now;
-        if (settings.relinkAfter > 0)
-        {
-            rt.sweepHeat();
-        }
-        sharedModules?.sweep(rt.nowMs(), after);
-        readMarks();
-        for (const held of [...heldModules.values()])
-        {
-            if (now - held.ranAt >= after)
-            {
-                evict(held);
-                counts.evictedCold++;
-                counts.evictedColdBytes += held.bytes;
-            }
-        }
-    };
-
     /** @param {Uint8Array | WebAssembly.Module} module @returns {number} its wasm bytes */
     const bytesOf = module=>(module instanceof WebAssembly.Module
         ? compiledBytes.get(module) ?? 0 : module?.length ?? 0);
@@ -698,7 +653,6 @@ export function createModules(state){
         joinHeld,
         leaveHeld,
         releaseModules,
-        evictCold,
         instantiate,
         batchInstances,
         keepBatch,

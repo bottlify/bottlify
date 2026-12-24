@@ -124,18 +124,17 @@ for the access keeps testing one window for several (`closedReached`).
   table, moved a bit up every `enteredMs` the executor ran in
   ([`entered.js`](../../modules/cork/src/runtime/entered.js)).
   Visits include host entries, sampled transfers between modules and returns after eviction.
-  They count over the last completed sweep interval and the current one. With sweeps off
-  (`coldMs = 0`), they accumulate until relink.
-- **When code leaves.** The [runtime](../../modules/cork/src/runtime/modules.js) sweeps
-  between slices every quarter of `coldMs`, counting a million translated instructions per
-  millisecond. It releases a whole module after `coldMs` without an observed entry.
-  Every function sets the same Wasm mark, even on a tail call the host never sees. One
-  active function therefore keeps its neighbours, including any that went idle after relink.
-  Those go by [region](../../modules/cork/src/runtime/cold-regions.js): one its executor has not
-  entered for `quietWindows` windows of `enteredMs` is let go to the store once at least half of
-  its module is so, and a translator builds one new module of what is left of such modules, one
-  relink at a time. The regions kept run where they are until they move between slices. One asked
-  for again stays twice as long the next time, and time an executor slept counts for nothing.
+  They count over the last completed sweep interval and the current one. With nothing let go
+  (`quietWindows = 0`), they accumulate until relink.
+- **When code leaves.** A region its executor has not entered for `quietWindows` windows of
+  `enteredMs` is [quiet](../../modules/cork/src/runtime/cold-regions.js); every region marks its
+  entry, even by a tail call the host never sees. A module all of whose regions are quiet is let go
+  to the store as a window ends. One that also holds regions that run gives up its quiet ones once
+  they are at least half of it, and a translator builds one new module of what is left of such
+  modules, one relink at a time; the regions kept run where they are until they move between
+  slices. A region asked for again stays twice as long the next time, and time an executor slept
+  counts for nothing. Where the pool has no translator out, one is asked for once a megabyte would
+  come back (`worthTranslator`).
   When the last region leaves a batch, the runtime removes the instance from its
   lookup table immediately. Eviction and replacement by a different stored module
   also retire the compiled code here and at the store. A paid shared module stays
@@ -238,7 +237,7 @@ for the access keeps testing one window for several (`closedReached`).
   alive where V8 runs). That code is one whatever processes run it, so the tab's account is
   charged for it once, by the run as it keeps it (`sharedCharge`), not by each process running
   it. The keeping is a cache inside that account: a module it has no room for lets the oldest go
-  (`shrink`), and one no runtime took for `coldMs` goes as modules come. A process or an executor in a worker of its own is
+  (`shrink`), and one no runtime took for as long as a quiet region stays goes as modules come. A process or an executor in a worker of its own is
   handed a store made for it (`alone`), and keeps none beside it: no other runtime of its
   thread would take them, unless the run, with no room for another worker, starts a child beside
   the process, from which runtime on they are kept. A bundle may bring

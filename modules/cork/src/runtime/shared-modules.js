@@ -99,10 +99,10 @@ export function createSharedModules(cap, charge = null){
     let dropped = 0;
     /**
      * How long a module no runtime took is kept: the age the runtimes sweep by,
-     * cork's `coldMs` until one does. A keeping on a thread no runtime runs on
+     * cork's own until one does. A keeping on a thread no runtime runs on
      * (the run's, its processes each in a worker) is swept as modules come.
      */
-    let age = SETTINGS.coldMs.value;
+    let age = SETTINGS.quietWindows.value * SETTINGS.enteredMs.value;
     /** @param {string} key @param {{ bytes: number }} one */
     const letGo = (key, one)=>{
         held.delete(key);
@@ -112,7 +112,7 @@ export function createSharedModules(cap, charge = null){
     };
     /**
      * The ones no runtime has taken for `after` go, as a runtime lets go its
-     * own modules untouched that long (`coldMs`): kept here, they held the
+     * own regions quiet that long (`cold-regions.js`): kept here, they held the
      * code a runtime let go alive. In the order used, so the oldest come first.
      *
      * @param {number} now @param {number} after

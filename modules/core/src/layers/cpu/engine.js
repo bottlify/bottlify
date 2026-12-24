@@ -403,11 +403,6 @@ export function engineContractProblem(engineModule, url){
  *     when asked for (0: no ceiling). Default 256 MiB; the cpu layer gives each executor's
  *     runtime its part of what the translation zone (`TRANSLATION_ZONE_BYTES`) leaves after
  *     the engine's tables (`cacheShare`). Its diagnostics say what it holds (`heldBytes`).
- * @property {number} [coldMs]  Milliseconds of the runtime's own work (its translated
- *     instructions, a million a millisecond) with none of a module's functions entered, by
- *     the host's loop or a tail call from another module, before it is let go and brought
- *     back from the store when asked for (0: never); an idle runtime ages nothing. Default
- *     10000.
  * @property {{ take(bytes: number): boolean, overdraw(bytes: number): void,
  *     give(bytes: number): void } | null} [charge]
  *     Where the host bounds what its runtimes hold together (the tab's memory): each
@@ -841,10 +836,8 @@ export function engineContractProblem(engineModule, url){
  * @property {Record<'batch' | 'relinked' | 'adopted', { modules: number, regions: number }>}
  *     [heldKinds]  The held modules by what made them, and the regions running in each kind:
  *     a batch's, a relink of its own, another executor's relink taken from the store.
- * @property {number} [evictions]  Modules let go: past `cacheBytes`, or not entered for `coldMs`.
- * @property {number} [coldMs]  The age a module not entered is let go at (0: never).
- * @property {number} [evictedCold]  Modules let go for not being entered for `coldMs`.
- * @property {number} [evictedColdBytes]  Their wasm bytes.
+ * @property {number} [evictions]  Modules let go: past `cacheBytes`, or quiet whole
+ *     (`quietWindows`).
  * @property {number} [evictedRegions]  Their regions.
  * @property {number} [coldRegions]  Regions let go for not being entered for `quietWindows`.
  * @property {number} [coldRelinks]  The relinks that moved the rest of their modules.
