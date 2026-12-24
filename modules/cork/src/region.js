@@ -3492,6 +3492,16 @@ export function mixBytes(read, start, end){
     }
 }
 
+/** `mixBytes` of bytes at hand, `[from, to)` of them: an address past 2^30 handed to a read for
+ * each byte is a number made for each, in a browser.
+ * @param {Uint8Array} bytes @param {number} from @param {number} to */
+export function mixSpan(bytes, from, to){
+    for (let at = from; at < to; at++)
+    {
+        mixLanes(bytes[at]);
+    }
+}
+
 /** @param {number} word */
 export function mixWord(word){
     for (let shift = 0; shift < 32; shift += 8)

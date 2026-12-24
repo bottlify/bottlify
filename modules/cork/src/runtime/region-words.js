@@ -112,11 +112,28 @@ export function pagesBy(words, at, first, bit){
  * @param {number} first @returns {string}
  */
 export function hashOfWords(read, words, at, first){
+    reading = read;
+    return hashBySpans(mixRead, words, at, first);
+}
+
+/** What `mixRead` reads by: a function made for each hash would be garbage.
+ * @type {(address: number) => number} */
+let reading = ()=>0;
+/** @param {number} start @param {number} end */
+const mixRead = (start, end)=>mixBytes(reading, start, end);
+
+/**
+ * `hashOfWords` for a caller that mixes a span `[start, end)` itself (`mixSpan`).
+ *
+ * @param {(start: number, end: number) => void} mix @param {Uint32Array} words
+ * @param {number} at @param {number} first @returns {string}
+ */
+export function hashBySpans(mix, words, at, first){
     startLanes();
     let place = first;
     for (let i = 0; i < words[at + BLOCKS]; i++, place += WIDTHS[BLOCKS])
     {
-        mixBytes(read, words[place], endAt(words, place));
+        mix(words[place], endAt(words, place));
     }
     place += words[at + PAGES] * WIDTHS[PAGES];
     for (let i = 0; i < words[at + NAMED]; i++, place += WIDTHS[NAMED])
@@ -126,13 +143,13 @@ export function hashOfWords(read, words, at, first){
     for (let i = 0; i < words[at + TABLES]; i++, place += WIDTHS[TABLES])
     {
         const start = words[place] + (words[place + 1] | 0) * 2 ** 32;
-        mixBytes(read, start, start + words[place + 2]);
+        mix(start, start + words[place + 2]);
     }
     for (let i = 0; i < words[at + HELPERS]; i++, place += WIDTHS[HELPERS])
     {
         // Tagged, as `hashRegion` tags the bytes formed in as a leaf callee.
         mixLanes(0x48);
-        mixBytes(read, words[place], words[place] + words[place + 1]);
+        mix(words[place], words[place] + words[place + 1]);
     }
     return laneText(2) + laneText(0);
 }
