@@ -1036,10 +1036,11 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
                 {
                     return 0;
                 }
-                held.pressed = index;
-                host.setCapture(record.hwnd);
-                setState(record, index, TBSTATE_PRESSED, true);
-                return 0;
+                return after(host.setCapture(record.hwnd, thread), ()=>{
+                    held.pressed = index;
+                    setState(record, index, TBSTATE_PRESSED, true);
+                    return 0;
+                });
             }
             case WM_MOUSEMOVE: {
                 const rect = held.pressed < 0 ? null : layout(record)[held.pressed];
@@ -1059,24 +1060,22 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
                 const index = held.pressed;
                 const button = held.buttons[index];
                 held.pressed = -1;
-                if (host.capture() === record.hwnd)
-                {
-                    host.releaseCapture();
-                }
-                if (!button || (button.state & TBSTATE_PRESSED) === 0)
-                {
-                    return 0;
-                }
-                setState(record, index, TBSTATE_PRESSED, false);
-                if ((button.style & TBSTYLE_CHECK) !== 0)
-                {
-                    // A check group's button stays checked when clicked again.
-                    const checked = (button.state & TBSTATE_CHECKED) !== 0;
-                    setState(record, index, TBSTATE_CHECKED,
-                        !checked || (button.style & TBSTYLE_GROUP) !== 0);
-                }
-                return host.send(ownerOf(record), WM_COMMAND, button.command & 0xffff,
-                    record.hwnd, thread);
+                return after(host.capture() === record.hwnd ? host.releaseCapture(thread) : 0, ()=>{
+                    if (!button || (button.state & TBSTATE_PRESSED) === 0)
+                    {
+                        return 0;
+                    }
+                    setState(record, index, TBSTATE_PRESSED, false);
+                    if ((button.style & TBSTYLE_CHECK) !== 0)
+                    {
+                        // A check group's button stays checked when clicked again.
+                        const checked = (button.state & TBSTATE_CHECKED) !== 0;
+                        setState(record, index, TBSTATE_CHECKED,
+                            !checked || (button.style & TBSTYLE_GROUP) !== 0);
+                    }
+                    return host.send(ownerOf(record), WM_COMMAND, button.command & 0xffff,
+                        record.hwnd, thread);
+                });
             }
             case WM_CAPTURECHANGED:
                 if (held.pressed >= 0 && held.buttons[held.pressed])

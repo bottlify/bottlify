@@ -154,7 +154,7 @@ export function createTestMachine(given = {}){
         layout,
         memory,
         pages,
-        /** @param {number} address @param {number[] | Uint8Array} data */
+        /** @param {number} address @param {ArrayLike<number>} data */
         write(address, data){
             writePlaced(bytes(), layout.ramBase, place, address, data);
         },
@@ -259,7 +259,8 @@ export function createTestMachine(given = {}){
                 env: {
                     memory, ...mathImports(), ...helperImports(), ...(table ? { table } : {}),
                     trap: trap ?? (()=>0),
-                    rdtsc: rdtsc ?? (()=>0), ...bases,
+                    rdtsc: ()=>new DataView(memory.buffer).setFloat64(layout.tsc,
+                        rdtsc?.() ?? 0, true), ...bases,
                 },
             });
             const run = /** @type {import('../runtime/entries.js').Entry['fn']} */ (

@@ -188,14 +188,15 @@ for (const [pointer, judged] of WIDTHS)
     });
 }
 
-for (const [pointer, judged] of WIDTHS)
+for (const [pointer, judged, seed] of WIDTHS.flatMap(([bytes, judge])=>
+    /** @type {const} */ ([[bytes, judge, 12], [bytes, judge, 13]])))
 {
     test(`a buffer's map, unmap and update in the guest answer and write as their JavaScript (${
-        pointer * 8} bits)`, ()=>{
-        const next = random(12);
+        pointer * 8} bits, seed ${seed})`, ()=>{
+        const next = random(seed);
         // A buffer's block past the arrays, its device's block the one above.
         const BUFFER = ARRAYS + 0x200;
-        for (let round = 0; round < 2000; round++)
+        for (let round = 0; round < 1000; round++)
         {
             const bytes = new Uint8Array(BUFFER + BUFFER10.SIZE + 0x40 - DATA);
             const view = new DataView(bytes.buffer);

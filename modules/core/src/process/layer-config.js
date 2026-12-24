@@ -1184,7 +1184,7 @@ export async function layerConfig(deps){
                 }
                 giveBackBlocks();
                 holdBlock(thread, threadBlocks().createThreadBlock({
-                    id: thread.id, stackBase: thread.stackBase ?? thread.stackTop,
+                    id: thread.id, stackBase: thread.stackBase,
                     stackLimit: thread.stackLimit,
                     locals: threadLocals(),
                 }));

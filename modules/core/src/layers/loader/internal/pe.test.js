@@ -27,7 +27,7 @@ const file = new Uint8Array(readFileSync(FIXTURE));
 test('allocation for locating a section', async()=>{
     const image = parsePe(file);
     const rva = image.directories[DIR_IMPORT].address;
-    const { heap } = await allocationPerCall(()=>rvaToFileOffset(image, rva), { calls: 100 });
+    const { heap } = await allocationPerCall(()=>rvaToFileOffset(image, rva));
     assert.ok(heap < 32, `${heap} B/RVA`);
 });
 

@@ -396,7 +396,7 @@ export function createScratches(hold){
         /** @returns {ScratchFigures & { spare: SpareFigures }} */
         figures: ()=>({ ...counts, byName: Object.fromEntries([...byName]
             .filter(([, one])=>one.held > 0).map(([name, one])=>[name, { ...one }])),
-        spare: structuredClone(spare) }),
+        spare: { ...spare, asked: { ...spare.asked }, taken: { ...spare.taken } } }),
         /** Every room still held let go: the holder goes. */
         releaseAll(){
             going = true;

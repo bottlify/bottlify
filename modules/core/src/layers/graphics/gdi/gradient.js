@@ -16,9 +16,11 @@
  * AlphaBlend reads it.
  *
  * Both shapes follow the filling convention of every other figure here: a
- * rectangle covers `[left, right)` by `[top, bottom)`, and a triangle the
- * pixels whose centres are inside it, as a polygon does. The pixels are
- * written as they are; no binary raster operation applies.
+ * rectangle covers `[left, right)` by `[top, bottom)`, and a triangle, whose
+ * corners are points of the grid, the grid points from its left and upper edges
+ * up to its right and lower ones. The pixels are written as they are; no binary
+ * raster operation applies. Sixteen bits are dithered. All of it is Windows' own
+ * picture's (Wine's dib.c "GdiGradientFill").
  */
 
 import { intersectRect, isEmptyRect } from './surface.js';
@@ -44,19 +46,32 @@ export const GRADIENT_FILL_TRIANGLE = 2;
 /** The channels, in the order of the bytes they become, lowest first. */
 const CHANNELS = /** @type {const} */ (['blue', 'green', 'red', 'alpha']);
 
+/** The order a sixteen-bit surface's four by four pixels round up in. */
+const DITHER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
 /**
- * A pixel from four sixteen-bit channels: the high byte of each.
+ * How a surface shows a colour of sixteen-bit channels at a point: the high byte of each, or
+ * at sixteen bits a pixel five dithered bits of each, however many its channels keep. The
+ * alpha is written where the surface has a place for one.
  *
- * @param {(channel: 'blue' | 'green' | 'red' | 'alpha') => number} valueOf
- * @returns {number}
+ * @param {import("./contract.js").Surface} surface
+ * @returns {(valueOf: (channel: 'blue' | 'green' | 'red' | 'alpha') => number, x: number,
+ *     y: number) => number}
  */
-function pixelOf(valueOf){
-    let pixel = 0;
-    for (let index = 0; index < CHANNELS.length; index++)
-    {
-        pixel |= ((valueOf(CHANNELS[index]) >>> 8) & 0xff) << (index * 8);
-    }
-    return pixel >>> 0;
+function shadeOf(surface){
+    const dithered = surface.bitCount === 16;
+    const count = dithered || surface.alpha === false ? 3 : CHANNELS.length;
+    return (valueOf, x, y)=>{
+        const lift = dithered ? DITHER[(y & 3) * 4 + (x & 3)] * 0x80 : 0;
+        let pixel = 0;
+        for (let index = 0; index < count; index++)
+        {
+            const value = valueOf(CHANNELS[index]);
+            const five = Math.min(31, (value + lift) >>> 11);
+            pixel |= (dithered ? five << 3 | five >>> 2 : (value >>> 8) & 0xff) << (index * 8);
+        }
+        return pixel >>> 0;
+    };
 }
 
 /**
@@ -86,17 +101,28 @@ export function gradientRect(painter, first, second, vertical){
         : [second, first];
     const start = vertical ? box.top : box.left;
     const span = vertical ? box.bottom - box.top : box.right - box.left;
-    /** @param {number} at @returns {number} */
-    const colorAt = at=>pixelOf(channel=>near[channel]
-        + Math.trunc((far[channel] - near[channel]) * (at - start) / span));
-    const along = vertical
-        ? Array.from({ length: area.bottom - area.top }, (_, row)=>colorAt(area.top + row))
-        : Array.from({ length: area.right - area.left }, (_, column)=>colorAt(area.left + column));
+    const shade = shadeOf(painter.surface);
+    // Along the shading the colour changes, across it only the dither, every four pixels.
+    const across = painter.surface.bitCount === 16 ? 4 : 1;
+    const [from, to] = vertical ? [area.top, area.bottom] : [area.left, area.right];
+    const pixels = new Uint32Array((to - from) * across);
+    for (let at = from; at < to; at++)
+    {
+        /** @param {'blue' | 'green' | 'red' | 'alpha'} channel */
+        const valueOf = channel=>near[channel]
+            + Math.floor((far[channel] - near[channel]) * (at - start) / span);
+        for (let step = 0; step < across; step++)
+        {
+            pixels[(at - from) * across + step] = vertical ? shade(valueOf, step, at)
+                : shade(valueOf, at, step);
+        }
+    }
     for (let y = area.top; y < area.bottom; y++)
     {
         for (let x = area.left; x < area.right; x++)
         {
-            painter.plot(x, y, vertical ? along[y - area.top] : along[x - area.left]);
+            painter.plot(x, y, vertical ? pixels[(y - from) * across + x % across]
+                : pixels[(x - from) * across + y % across]);
         }
     }
 }
@@ -104,8 +130,7 @@ export function gradientRect(painter, first, second, vertical){
 /**
  * A triangle shaded between its corners: each pixel's colour is the corners'
  * weighted by how near the pixel is to each, so a pixel on a corner is that
- * corner's colour, kept within the corners' own range where a pixel on an
- * edge lies a fraction outside. A triangle with no area covers no pixel.
+ * corner's colour. A triangle with no area covers no pixel.
  *
  * @param {import("./shapes.js").Painter} painter
  * @param {Vertex} a @param {Vertex} b @param {Vertex} c
@@ -118,44 +143,45 @@ export function gradientTriangle(painter, a, b, c){
     }
     const clip = painter.clip;
     const top = Math.max(clip.top, Math.min(a.y, b.y, c.y));
-    const bottom = Math.min(clip.bottom, Math.max(a.y, b.y, c.y) + 1);
+    const bottom = Math.min(clip.bottom, Math.max(a.y, b.y, c.y));
     const edges = [[a, b], [b, c], [c, a]];
-    /** @param {'blue' | 'green' | 'red' | 'alpha'} channel */
-    const range = channel=>[Math.min(a[channel], b[channel], c[channel]),
-        Math.max(a[channel], b[channel], c[channel])];
-    const limits = Object.fromEntries(CHANNELS.map(channel=>[channel, range(channel)]));
+    const shade = shadeOf(painter.surface);
     for (let y = top; y < bottom; y++)
     {
-        const sample = y + 0.5;
-        /** @type {number[]} */
-        const crossings = [];
+        let [left, right] = [Infinity, -Infinity];
         for (const [from, to] of edges)
         {
-            if ((from.y <= sample) !== (to.y <= sample))
+            if ((from.y <= y) !== (to.y <= y))
             {
-                crossings.push(from.x + (sample - from.y) * (to.x - from.x) / (to.y - from.y));
+                const x = from.x + (y - from.y) * (to.x - from.x) / (to.y - from.y);
+                left = Math.min(left, x);
+                right = Math.max(right, x);
             }
         }
-        if (crossings.length < 2)
+        for (let x = Math.max(clip.left, Math.ceil(left)); x < Math.min(clip.right,
+            Math.ceil(right)); x++)
         {
-            continue;
-        }
-        const left = Math.max(clip.left, Math.ceil(Math.min(...crossings) - 0.5));
-        const right = Math.min(clip.right, Math.ceil(Math.max(...crossings) - 0.5));
-        for (let x = left; x < right; x++)
-        {
-            const weightA = ((b.y - c.y) * (x - c.x) + (c.x - b.x) * (y - c.y)) / determinant;
-            const weightB = ((c.y - a.y) * (x - c.x) + (a.x - c.x) * (y - c.y)) / determinant;
-            const weightC = 1 - weightA - weightB;
-            painter.plot(x, y, pixelOf(channel=>{
-                const [low, high] = limits[channel];
-                const value = Math.trunc(weightA * a[channel] + weightB * b[channel]
-                    + weightC * c[channel]);
-                return Math.min(high, Math.max(low, value));
-            }));
+            const ofA = (b.y - c.y) * (x - c.x) + (c.x - b.x) * (y - c.y);
+            const ofB = (c.y - a.y) * (x - c.x) + (a.x - c.x) * (y - c.y);
+            const ofC = determinant - ofA - ofB;
+            // Divided once, whole: weights rounded first lose the last step of a colour.
+            painter.plot(x, y, shade(channel=>Math.floor((ofA * a[channel] + ofB * b[channel]
+                + ofC * c[channel]) / determinant), x, y));
         }
     }
 }
+
+/**
+ * The rectangle each entry of a mesh spans, which is what it counts in a DC's bounds.
+ *
+ * @param {Vertex[]} vertices @param {number[][]} mesh
+ * @returns {import("./contract.js").Rect[]}
+ */
+export const meshBounds = (vertices, mesh)=>mesh.map(entry=>{
+    const [xs, ys] = [entry.map(at=>vertices[at].x), entry.map(at=>vertices[at].y)];
+    return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs),
+        bottom: Math.max(...ys) };
+});
 
 /**
  * GradientFill over a mesh: each entry two vertex indices for a rectangle,

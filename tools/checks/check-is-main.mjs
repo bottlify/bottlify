@@ -20,8 +20,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT } from '../lib/common.mjs';
 
-const files = execFileSync('git', ['ls-files', 'tools', 'modules/*/bench', 'modules/*/scripts'],
-    { cwd: REPO_ROOT, encoding: 'utf8' }).split('\n')
+// A wildcard pathspec names files alone: `modules/*/scripts` matched none, and read as none found.
+const files = execFileSync('git', ['ls-files', 'tools', 'modules/*/bench/**',
+    'modules/*/scripts/**'], { cwd: REPO_ROOT, encoding: 'utf8' }).split('\n')
     .filter(file=>/\.m?js$/.test(file) && file !== 'tools/lib/common.mjs');
 const found = [];
 for (const file of files)

@@ -59,8 +59,8 @@ export function processController(deps){
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
-        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun, saver,
-        showVideoFrame, soundOutput, stopSavingRegistry, systemLibraries, translationStore,
+        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
+        showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries, machine,
     } = deps;
     // Asked for: set after this controller is made.
@@ -664,7 +664,7 @@ export function processController(deps){
                 threads: kernel.threads()
                     .filter((/** @type {any} */ one)=>named.has(one.name))
                     .map((/** @type {any} */ one)=>({
-                        name: one.name, stackTop: one.stackTop, stackLimit: one.stackLimit,
+                        name: one.name, stackBase: one.stackBase, stackLimit: one.stackLimit,
                     })),
                 events: recorded,
             };
@@ -1511,14 +1511,14 @@ export function processController(deps){
             disposed.value = true;
             // What the program wrote last is saved now rather than after it
             // settles: the machine it was written on is about to go.
-            saver?.flush();
-            stopSavingRegistry();
+            const saved = stopSaving();
             // Before the graph goes: the background filler would otherwise go
             // on asking for blocks nobody can put anywhere. A run's bundle is
-            // the run's to stop, after its last process.
+            // the run's to stop, after its last process. After the last save, which
+            // may read what a file of the bundle's still has there.
             if (!options.system)
             {
-                blocks()?.stop();
+                saved.finally(()=>blocks()?.stop());
             }
             jsSampler?.stop();
             filmAudio?.close();

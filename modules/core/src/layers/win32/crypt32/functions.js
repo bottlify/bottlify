@@ -19,6 +19,7 @@
 import { createCertificateFunctions } from './certificates.js';
 import { createEncodingFunctions } from './encoding.js';
 import { blobBytes } from './certificates.js';
+import { createSipFunctions } from './sip.js';
 
 const ERROR_INVALID_PARAMETER = 87;
 /** What Windows sets when the blob is damaged or the entropy is not the one it was sealed with. */
@@ -35,7 +36,7 @@ const HEADER = 16;
  * @property {(bytes: number) => number} localAlloc An LPTR block, which the caller
  *           LocalFrees; 0 when it cannot be had.
  * @typedef {Crypt32Host & Omit<import('./certificates.js').CertificatesHost,
- *     keyof Crypt32Host>} Crypt32FullHost
+ *     keyof Crypt32Host> & Omit<import('./sip.js').SipHost, keyof Crypt32Host>} Crypt32FullHost
  */
 
 /**
@@ -46,7 +47,8 @@ const HEADER = 16;
  */
 export function createCrypt32Functions(host){
     const certificates = 'localFree' in host
-        ? { ...createCertificateFunctions(host), ...createEncodingFunctions(host) } : {};
+        ? { ...createCertificateFunctions(host), ...createEncodingFunctions(host),
+            ...createSipFunctions(host) } : {};
     const { guest } = host;
     /**
      * Fills a DATA_BLOB with a fresh LocalAlloc copy of `bytes`: its count,
