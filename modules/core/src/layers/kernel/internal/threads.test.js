@@ -1824,6 +1824,35 @@ test('a long thread that runs here is not sent to its home for a visitor known t
     }
 });
 
+test('it is the visitor that goes when a long thread that runs here waits for it no longer', ()=>{
+    for (const home of [0, 1])
+    {
+        // At home elsewhere, it is to have run here before the visitor comes.
+        for (const first of /** @type {('long' | 'others')[]} */ (home === 0 ? ['long', 'others']
+            : ['long']))
+        {
+            // Short visits, ones that fill the executor, long ones, and ones of every length.
+            for (const work of [0.05, 0.3, 0.5, 3, 8,
+                (/** @type {number} */ visit)=>[0.3, 0.3, 2.5, 0.3, 12][visit % 5]])
+            {
+                for (const wait of [0.25, 5, 10])
+                {
+                    const { placements, fromSleep, long, other } = besideLong({ home, first,
+                        others: [{ work, wait }] });
+                    const which = `home ${home}, ${first} first, ${work} ms of work, ${
+                        wait} of wait`;
+                    assert.ok(other > 4, `${which}: the visitor ran ${other} ms`);
+                    assert.ok(long > (first === 'long' ? 780 : 700),
+                        `${which}: the long one ran ${long} ms`);
+                    assert.ok(placements <= 2 && fromSleep <= 50, `${which}: ${
+                        placements} runs of the long one elsewhere, ${
+                        fromSleep} of its calls answered from sleep`);
+                }
+            }
+        }
+    }
+});
+
 test('a visitor of short visits that fill the executor is not waited for', ()=>{
     for (const home of [0, 1])
     {
@@ -1919,14 +1948,14 @@ test('visitors that take a real share of this executor leave the long thread the
     }
 });
 
-test('a thread at home on the process\'s executor waits for a short visitor there, and goes to'
-    + ' another executor for a long one', ()=>{
+test('a thread at home on the process\'s executor waits for a short visitor there, and has'
+    + ' an executor apart from a long one', ()=>{
     /**
      * Main computes, a thread above it runs `ms` every ten and waits, or only gives its turn
-     * away (`yields`): where main is after.
+     * away (`yields`): whether one of the two went to the other executor.
      * @param {number} ms @param {boolean} [yields]
      */
-    const mainAfter = (ms, yields = false)=>{
+    const theTwo = (ms, yields = false)=>{
         let wall = 0;
         const { cpu } = twoExecutors();
         /** @type {any} */
@@ -1937,7 +1966,7 @@ test('a thread at home on the process\'s executor waits for a short visitor ther
         visitor.priority = 2;
         // Made before the other executor opened, so this one is its home too.
         visitor.home = 0;
-        /** Where main ran, a turn. */
+        /** Where the two were, a turn. */
         const at = [];
         cpu.runSlice = max=>{
             wall += sched.current() === visitor ? ms : 1;
@@ -1954,15 +1983,15 @@ test('a thread at home on the process\'s executor waits for a short visitor ther
         for (let turn = 0; turn < 40; turn++)
         {
             sched.runOnce();
-            at.push(sched.processorOf(main));
+            at.push(sched.processorOf(main), sched.processorOf(visitor));
         }
-        return at.includes(1) ? 'away' : 'home';
+        return at.includes(1) ? 'apart' : 'together';
     };
-    assert.equal(mainAfter(0.005), 'home', 'nothing but a look');
-    assert.equal(mainAfter(0.05), 'home', 'a tenth of a million instructions');
-    assert.equal(mainAfter(0.5), 'home', 'a million');
-    assert.equal(mainAfter(5), 'away', 'one that computes');
-    assert.equal(mainAfter(0.05, true), 'away', 'one that spins on Sleep(0) never waits');
+    assert.equal(theTwo(0.005), 'together', 'nothing but a look');
+    assert.equal(theTwo(0.05), 'together', 'a tenth of a million instructions');
+    assert.equal(theTwo(0.5), 'together', 'a million');
+    assert.equal(theTwo(5), 'apart', 'one that computes');
+    assert.equal(theTwo(0.05, true), 'apart', 'one that spins on Sleep(0) never waits');
 });
 
 test('a memory request runs as its thread and restores the interrupted crossing', ()=>{
