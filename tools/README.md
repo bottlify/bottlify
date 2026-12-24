@@ -222,6 +222,50 @@ threads: 21431 calls a second; JS heap: 55 MB live, 113 MB held (most of 19 read
 
 From `node tools/run/jsc-heap.mjs --bun <bun 1.5.0 from npm> --program input,threads --runs 2, with --root a checkout of 6a8810e, then on e34a3ba, a 4-core Linux VM with the test suites running beside, 2026-12-22 (the checkouts' paths shortened)`. A line a run, of the main thread's heap. Live is the heap's size and held its capacity, both less extraMemorySize, each at its most over the readings: held far above live is garbage JavaScriptCore keeps blocks for. extraMemorySize is what it counts outside its heap; it reads several times the rss, so what it means here is not understood and it is no figure of memory. The input program reads its devices in a loop with no frame between, hundreds of thousands of calls a second, far past any game: it shows that garbage alone makes the heap hold several times its live size, not what a game holds. Workers' heaps are not read. Bun is no dependency of this repository; without --bun, or with one that does not run, the tool says not measured and fails.
 
+### Whose memory does a game hold on JavaScriptCore, Safari's engine: the bottle, translated code, the engine's own, garbage?
+
+[`run/jsc-owners.mjs`](run/jsc-owners.mjs): `node tools/run/jsc-owners.mjs --bun PATH --bundle ID --calls N [--args '...'] [--memory MB] [--cork JSON] [--executors 1] [--graphics worker] [--root DIR] [--minutes 6]`
+
+```
+Bun 1.5.0, WebKit 98ba5155977261a0fdb17431816ab17b7fff031b, doom3 stopped after 340921 calls, 74 s, the engine of <22530b96b>
+as it stopped: resident 1751 MB: the bottle 462, malloc and the heaps 1124, machine code 125, the rest 40; JS heap 49 live of 482, extra 258107; wasm 36.7 held in 48 modules, 93.2 alive
+    1231 MB by size class in 3475619 allocations: 16384 x 31187, 65536 x 4098, 262144 x 545, 32 x 1567222, 48 x 610321, 524288 x 36, 96 x 191192, 8192 x 1666, 12288 x 1089, 64 x 201302
+collected: resident 1554 MB: the bottle 462, malloc and the heaps 932, machine code 119, the rest 40; JS heap 55 live of 409, extra 86851; wasm 36.7 held in 48 modules, 37.1 alive
+    998 MB by size class in 1987656 allocations: 16384 x 26953, 65536 x 3402, 262144 x 413, 32 x 580521, 96 x 177295, 12288 x 1006, 48 x 244641, 14336 x 791, 2560 x 4104, 1280 x 8157
+its modules let go of: resident 1487 MB: the bottle 462, malloc and the heaps 866, machine code 118, the rest 40; JS heap 52 live of 360, extra 86851; wasm 0.0 held in 0 modules, 2.0 alive
+    935 MB by size class in 1613389 allocations: 16384 x 24162, 65536 x 3390, 262144 x 410, 96 x 168050, 12288 x 992, 14336 x 789, 32 x 329090, 2560 x 4009, 1280 x 8006, 112 x 85321
+the price of 35.1 MB of wasm let go of: 66 MB of malloc (1.9 a byte), 1 MB of machine code (0.0 a byte)
+```
+
+From `node tools/run/jsc-owners.mjs --bun <bun 1.5.0 from npm> --bundle doom3 --calls 340000 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground', Doom 3's demo as its level begins, on 22530b96b with Cellar e1c50ba5, a 4-core Linux VM, 2026-12-24 (the checkout's path shortened)`. Three readings at one place of the program. From `as it stopped` to `collected` is garbage; from there to `its modules let go of` is what the translated code cost, which the last line gives a byte of wasm. The parts of a reading add up to what is resident. `alive` far over `held` is modules a relink replaced and nothing collected. Extra is what JavaScriptCore counts as alive outside its heap and puts its collections off by: twice the bottle at rest, and once more for every older length of it something still holds. Two arms are compared at the same --calls, never at the same second; one run differs from the next by some 50 MB. No page, no network and no GPU are in it, and Linux is not macOS.
+
+### How much memory does a program's tab take in WebKit, Safari's engine, without a Mac: over time, of what, and whose JavaScript heap grows?
+
+[`run/webkit.mjs`](run/webkit.mjs): `node tools/run/webkit.mjs <program.exe | bundle-id> [--dist DIR] [--seconds 180] [--every 5] [--args '...'] [--memory MB] [--executors 1] [--cork JSON] [--gc] [--json]`
+
+```
+Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15
+   20 s   1000 MB, frame 148
+   40 s   1116 MB, frame 296
+   60 s   1489 MB, frame 303
+   80 s   1547 MB, frame 325
+  100 s   1483 MB, frame 354
+  121 s   1615 MB, frame 359
+  141 s   1635 MB, frame 359
+  161 s   1831 MB, frame 359
+  181 s   1875 MB, frame 379
+at the end, MB: machine code 225, files 149; unnamed, by the size of the mapping: over 256 MB (the bottle) 518, 16 to 256 156, 1 to 16 310, under 1 512
+wasm held: 52.7 MB in 69 modules, 2183 regions; with what is let go of and not yet collected 86.7
+heap 0x7fc7cd68c0f8: 59 collections, 20 full; 67.3 MB of cells alive at the last full one, 64.1 made between two at the most; pauses 1152 ms in all, 72 the longest
+heap 0x7fc74abaa0f8: 23 collections, 12 full; 9.6 MB of cells alive at the last full one, 7.9 made between two at the most; pauses 410 ms in all, 49 the longest
+heap 0x7fc73494c0f8: 139 collections, 59 full; 5.2 MB of cells alive at the last full one, 58.2 made between two at the most; pauses 2701 ms in all, 213 the longest
+heap 0x7fc7cd4000f8: 3 collections, 2 full; 1.2 MB of cells alive at the last full one, 1.6 made between two at the most; pauses 7 ms in all, 2 the longest
+heap 0x7fc7cd6e00f8: 2 collections, 1 full; 0.5 MB of cells alive at the last full one, 0.5 made between two at the most; pauses 2 ms in all, 1 the longest
+no losses
+```
+
+From `node tools/run/webkit.mjs doom3 --seconds 180 --every 20 --memory 512 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' --gc, Doom 3's demo in its first level, WebKitGTK 2.52.6, dist of 549f04d74 with Cellar e1c50ba5, a 4-core Linux VM with a browser's test beside it, 2026-12-24`. The rows are the page's process, resident, with the frames the program has shown. The last reading is taken apart by what its mappings are: WebKit's allocator names none, so what is not a file, machine code or the bottle goes by the mapping's size; the JavaScript heaps, wasm's own tables and the engine's notes on our code are all in it. Real modules cost 2.6 bytes of the tab a byte of wasm compiled and 7.5 once all of it had run. With --gc a heap is a thread: `alive` small and `made` small mean garbage is not what fills the tab, and pauses are the engine's own. The run asks our engine for nothing until its last reading is taken. Switches of the engine go by the environment (JSC_useDFGJIT=0, JSC_useOMGJIT=0; without JSC_useBBQJIT the modules do not compile). Not in it: WebGPU, the GPU's process, OPFS, and how macOS compresses pages. Two runs differ by some 150 MB, and by how far the program came: set the frames beside.
+
 ### How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside smoothed glyphs laid on whole pixels and a plain cut; and does any letter lose its ink unsmoothed?
 
 [`run/text-look.mjs`](run/text-look.mjs): `node tools/run/text-look.mjs [--out DIR]`
