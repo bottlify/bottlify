@@ -103,7 +103,10 @@ test('what a guarded routine raises ends it, and an unwind past it takes its gua
         log.length = 0;
         await seh.run(seh.unwindEx(/** @type {any} */ ({ ...at, gpr: at.gpr.slice() }), 0,
             0x402000, 0, { code: 0xc0000027, flags: 2, address: 0 }, thread));
-        assert.equal(await raise(), 0, 'nothing guards it after');
+        log.length = 0;
+        void raise();
+        await new Promise(resolve=>setTimeout(resolve, 0));
+        assert.deepEqual(log, [fault], 'nothing guards it after: the process ends of it');
     });
 
 test('_setjmp\'s x86-64 writes the buffer its handler writes, from the same registers', async()=>{
