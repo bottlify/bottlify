@@ -3413,6 +3413,12 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
             eachLend(call, takeLend);
         }
         lastMade = target.hr;
+        if (call.m === 'diagnostics' || call.m === 'reachable')
+        {
+            // Asked of an object that is gone too, and answered the same.
+            const none = call.m === 'reachable' ? false : null;
+            return call.wait === WAIT.ANSWER ? { answer: none, outs: call.a?.slice() ?? [] } : none;
+        }
         return call.wait === WAIT.ANSWER ? { answer: target.hr, outs: call.a?.slice() ?? [] }
             : undefined;
     };

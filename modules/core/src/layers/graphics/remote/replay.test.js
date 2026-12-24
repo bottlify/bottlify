@@ -1086,7 +1086,17 @@ test('an object only one side made is a loss said with both answers, and the obj
                             touched.push(`${side} ${name}`);
                             return D3D_OK;
                         },
+                        /** @param {any} other @param {{ thing?: any }} child */
+                        CreateFrom(other, child){
+                            touched.push(`${side} ${name} from ${other === null ? 'none' : 'one'}`);
+                            child.thing = { Touch(){
+                                touched.push(`${side} ${name}'s`);
+                                return D3D_OK;
+                            } };
+                            return D3D_OK;
+                        },
                         GetData: ()=>D3D_OK,
+                        diagnostics: ()=>({}),
                     };
                     return D3D_OK;
                 },
@@ -1115,6 +1125,20 @@ test('an object only one side made is a loss said with both answers, and the obj
         if (refusing === 'played')
         {
             assert.equal(await things[1].GetData({}), 0x8007000e, 'waited for, it is refused');
+            touched.length = 0;
+            // What is made of the lost one is lost too; made with it, it is made with none.
+            const children = [things[1], things[2]].map(thing=>{
+                /** @type {{ thing?: any }} */
+                const out = {};
+                assert.equal(thing.CreateFrom(things[1], out), D3D_OK);
+                return out.thing;
+            });
+            children.forEach(child=>child.Touch());
+            assert.equal(await d3d.GetData({}), D3D_OK);
+            assert.deepEqual(touched.filter(one=>one.startsWith('played')),
+                ['played 3 from none', 'played 3\'s']);
+            assert.match(said[1][1], /CreateFrom gave the program 1 object/);
+            assert.equal(said.length, 2);
         }
     }
 });
