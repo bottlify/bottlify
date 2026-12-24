@@ -3475,6 +3475,7 @@ export function createWin32Module(){
                 currentThread: ()=>kernel.currentThread(),
                 guest,
                 setLastError: setError,
+                divergence: config?.divergence,
                 call: name=>{
                     const entry = libraries['KERNEL32.dll']?.[name]
                         ?? libraries['USER32.dll']?.[name];

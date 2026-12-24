@@ -33,6 +33,8 @@ function machine(/** @type {4 | 8} */ width = 4){
     const alerted = [];
     /** @type {number[]} */
     const errors = [];
+    /** @type {string[]} */
+    const said = [];
     let current = /** @type {any} */ (main);
     let registered = 0;
     let entering = false;
@@ -100,13 +102,14 @@ function machine(/** @type {4 | 8} */ width = 4){
         currentThread: ()=>current,
         guest: memory,
         setLastError: code=>errors.push(code),
+        divergence: (_api, detail)=>said.push(detail),
         call: name=>(/** @type {number[]} */ args)=>{
             calls.push({ name, args, alertable: entering });
             return name === 'WaitForSingleObject' || name === 'Sleep' ? 'parked' : 1;
         },
     });
     return {
-        apcs, main, worker, memory, guest, calls, alerted, errors,
+        apcs, main, worker, memory, guest, calls, alerted, errors, said,
         registered: ()=>registered,
         /** @param {any} thread */
         run: thread=>{
@@ -204,6 +207,27 @@ test('QueueUserAPC2 with no flags is QueueUserAPC; a special user APC is a 64-bi
     assert.equal(m.apcs.table.QueueUserAPC2.handler([0x00405000, 0x99, 7, 0]), 0);
     assert.equal(m.errors.at(-1), 6);
     assert.equal(m.apcs.pending(m.worker), 1, 'nothing more queued');
+});
+
+test('a special user APC runs at once on its caller\'s thread, the queued left queued', async()=>{
+    // Wine's kernel32 sync test_QueueUserAPC, for a 64-bit process.
+    const m = machine(8);
+    m.apcs.table.QueueUserAPC.handler([0x00406000, 0xfffffffe, 0]);
+    assert.equal(await m.apcs.table.QueueUserAPC2.handler([0x00405000, 0xfffffffe, 7, 1]), 1);
+    assert.deepEqual(m.guest.map(call=>[call.entry, call.thread]), [[0x00405000, 'main']]);
+    assert.equal(m.apcs.pending(m.main), 1);
+    assert.deepEqual([m.errors, m.said], [[], []]);
+});
+
+test('a special user APC for another thread ends its alertable wait; one in no such wait has it at'
+    + ' its next, and that is said', ()=>{
+    const m = machine(8);
+    assert.equal(m.apcs.table.QueueUserAPC2.handler([0x00405000, 0x44, 7, 1]), 1);
+    assert.deepEqual(m.alerted, [['worker', WAIT_IO_COMPLETION]]);
+    assert.deepEqual(m.said, []);
+    assert.equal(m.apcs.table.QueueUserAPC2.handler([0x00405000, 0x44, 7, 1]), 1);
+    assert.equal(m.apcs.pending(m.worker), 2);
+    assert.equal(m.said.length, 1);
 });
 
 test('SignalObjectAndWait signals by the object\'s kind, then waits', ()=>{
