@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
-    describeNeed, describeShare,
+    describeNeed, describeShare, describeWakes,
     describeLinks,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
@@ -53,6 +53,18 @@ test('when executors came by need and went is said with the share, and who spun'
     assert.match(describeNeed({ soonAgain: 0, spun: {}, changes: [] },
         { bytes: 12 * MIB, refused: 3 })[0], /; their pages 12 MiB, none free for one 3 times$/);
     assert.match(describeNeed(null)[0], /not measured/);
+});
+
+test('how long woken threads stood is told by where they ran, what is not measured said', ()=>{
+    const none = { count: 0, ms: 0, under: [0, 0, 0] };
+    const wakes = { boundsUs: [10, 100], here: none,
+        elsewhere: { count: 4, ms: 0.6, under: [1, 2, 1] } };
+    assert.deepEqual(describeWakes(wakes, [{ slices: 10, takenAfterMs: 0.2 }, null]), [
+        'woken threads run here: 0, none',
+        '  given to another executor: 4, 150 us each (<10 us 1, <100 us 2, longer 1);'
+            + ' a slice given is taken there after 20 us each']);
+    assert.match(describeWakes(wakes)[1], /taken there after not measured$/);
+    assert.match(describeWakes(null)[0], /not measured/);
 });
 
 test('what opening an executor cost a frame is read beside the frames before it', ()=>{

@@ -74,7 +74,7 @@ import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
     from '../lib/memory-dump.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
-import { describeNeed,
+import { describeNeed, describeWakes,
     describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces,
@@ -1369,6 +1369,11 @@ function describe(result, context, calls, symbols){
         say(`  ${line}`);
     }
     for (const line of describeNeed(result.executorNeed, result.executorRoom))
+    {
+        say(`  ${line}`);
+    }
+    for (const line of describeWakes(result.wakes,
+        (result.executors?.remotes ?? []).map((/** @type {any} */ one)=>one.spent)))
     {
         say(`  ${line}`);
     }

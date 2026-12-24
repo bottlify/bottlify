@@ -31,6 +31,8 @@ const u32 = value=>[
  * @param {number} cores */
 const atOnce = cores=>({ cores, eager: false, executorNeed: { openAfter: 0 } });
 const WORKER_OFFSET = 0x200;
+/** Cork's translators, in workers of their own. */
+const TRANSLATOR = new URL('../../cork/src/runtime/translator.worker.js', import.meta.url).href;
 /** CreateThread's flag: the thread made stopped, until ResumeThread. */
 const CREATE_SUSPENDED = 4;
 
@@ -543,6 +545,64 @@ test('a worker its main thread waits on each round, both computing as much betwe
     {
         assert.ok(elsewhere > total * 0.1, `never coupled past a half, yet ${elsewhere} of`
             + ` ${total} instructions on the other executor`);
+    }
+});
+
+test('a stream of small jobs handed to a worker that sleeps between them: how long it stood woken'
+    + ' is told', async t=>{
+    // A game's main thread, 236 times a frame: ReleaseSemaphore, work of its own, and again; the
+    // worker waits for the semaphore, does a tenth of a millisecond of work, and waits.
+    const JOBS = 600;
+    const WORK = 50_000;
+    const executable = buildProgram(['CreateSemaphoreA', 'CreateThread', 'ReleaseSemaphore',
+        'WaitForSingleObject', 'ExitProcess'],
+    { jobs: [0, 0, 0, 0], first: [0, 0, 0, 0], did: [0, 0, 0, 0] }, ({ call, at, start })=>{
+        /** L: dec ecx; jnz L, `turns` times. @param {number} turns */
+        const work = turns=>[0xb9, ...u32(turns), 0x49, 0x75, 0xfd];
+        // R: ReleaseSemaphore([jobs], 1, NULL); work; dec edi; jnz R
+        const round = [0x6a, 0x00, 0x6a, 0x01, 0xff, 0x35, ...u32(at('jobs')),
+            ...call('ReleaseSemaphore'), ...work(8 * WORK), 0x4f];
+        // R: WaitForSingleObject([jobs], INFINITE); work; inc [did]; dec edi; jnz R
+        const job = [0x6a, 0xff, 0xff, 0x35, ...u32(at('jobs')), ...call('WaitForSingleObject'),
+            ...work(WORK), 0xff, 0x05, ...u32(at('did')), 0x4f];
+        return {
+            main: [
+                // CreateSemaphoreA(NULL, 0, JOBS, NULL)
+                0x6a, 0x00, 0x68, ...u32(JOBS), 0x6a, 0x00, 0x6a, 0x00,
+                ...call('CreateSemaphoreA'), 0xa3, ...u32(at('jobs')),
+                ...start('first'),
+                0xbf, ...u32(JOBS), ...round, 0x0f, 0x85, ...u32(-(round.length + 6)),
+                0x6a, 0xff, 0xff, 0x35, ...u32(at('first')), ...call('WaitForSingleObject'),
+                0xff, 0x35, ...u32(at('did')), ...call('ExitProcess'),
+            ],
+            worker: [
+                0xbf, ...u32(JOBS), ...job, 0x0f, 0x85, ...u32(-(job.length + 6)),
+                0x31, 0xc0, 0xc2, 0x04, 0x00, //       xor eax, eax; ret 4
+            ],
+        };
+    });
+    const app = await createApp({ executable, cpu: { cores: 2, eager: true },
+        cork: { config: { workerUrl: TRANSLATOR } } });
+    try
+    {
+        assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, JOBS, 'every job done');
+        const { scheduler } = await figuresOf(app);
+        const { here, elsewhere, boundsUs } = scheduler.wakes;
+        t.diagnostic(`given elsewhere ${elsewhere.count}, ${(elsewhere.ms * 1000 / elsewhere.count)
+            .toFixed(0)} us each, ${JSON.stringify(elsewhere.under)} by ${boundsUs}; here ${
+            here.count}`);
+        assert.ok(elsewhere.count > 0, 'it slept between some of them');
+        const [ran, , , , , , , , away] = JSON.parse(scheduler.threadTimes)['thread-2'] ?? [];
+        assert.ok(away > 0 && away <= ran, `${away} of ${ran} instructions on the other executor`);
+        for (const one of [here, elsewhere])
+        {
+            assert.equal(one.under.reduce((/** @type {number} */ a, /** @type {number} */ b)=>
+                a + b, 0), one.count);
+        }
+    }
+    finally
+    {
+        await app.dispose();
     }
 });
 
