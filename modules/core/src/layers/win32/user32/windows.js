@@ -72,7 +72,7 @@ import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
 import { halvesOf, pointerWidth, wholeAddress } from '../common/pointers.js';
 import { messageParams, numberOf, wholeWParam, withParams } from '../common/message.js';
-import { afterWait } from './after-wait.js';
+import { afterWait } from '../after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
 import { foldName } from '../../../system/text.js';
 import { paired } from '../common/text.js';

@@ -32,6 +32,9 @@ import { withPointers } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { stagingRun } from './staging.fixture.js';
 import { glRun } from '../opengl/run.fixture.js';
+import { bringDrawingApis } from '../api-code.fixture.js';
+
+await bringDrawingApis();
 
 const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 

@@ -2294,6 +2294,7 @@ export function createWin32Module(){
                 // A font enumeration's callback is the program's own code.
                 call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                 callerThread: ()=>bridge.callerThread(),
+                answering: (thread, fn)=>bridge.answering(thread, fn),
                 setLastError: setError,
                 // A font file the program adds: read where its path leads.
                 withHeldFile: (path, use)=>withHeldFile(volume, { heap, guest }, path, use),

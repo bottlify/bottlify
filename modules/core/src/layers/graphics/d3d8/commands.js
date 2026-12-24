@@ -21,6 +21,7 @@
  * most is here: the ring keeps their order, which a draw that waits needs.
  */
 
+import { traced } from './ring-trace.js';
 import { intsOf, wordsOf } from '../internal/buffer-words.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
@@ -173,31 +174,6 @@ export function commandRefusals(report){
  *     place, a call made of the record's words as they lie, its arguments from `at` and what
  *     was copied after them: read before the call is made, which may drain another ring
  */
-
-/**
- * The calls command rings carried, kept while asked for: a debugging switch
- * on a running program, since the guest makes these calls without crossing
- * to the host one by one, and no call log shows them otherwise.
- */
-/** @type {{ limit: number, lines: string[] }} */
-const traced = { limit: 0, lines: [] };
-
-/**
- * Starts keeping the last `count` ring calls (a fresh list), or with 0 stops;
- * answers what was kept either way, oldest first.
- *
- * @param {number} [count]  absent, only answers
- * @returns {string[]}
- */
-export function ringTrace(count){
-    const kept = traced.lines;
-    if (count !== undefined)
-    {
-        traced.limit = Math.max(0, count | 0);
-        traced.lines = [];
-    }
-    return kept;
-}
 
 /**
  * Keeps a call made in `traced`: its arguments, then the first words of what its record

@@ -29,7 +29,7 @@
  */
 
 import { threadIdOf } from './messages.js';
-import { afterWait } from './after-wait.js';
+import { afterWait } from '../after-wait.js';
 
 export const WINEVENT_OUTOFCONTEXT = 0x0000;
 export const WINEVENT_SKIPOWNTHREAD = 0x0001;

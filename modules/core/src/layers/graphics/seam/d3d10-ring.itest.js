@@ -57,6 +57,9 @@ import {
 } from '../d3d10/shader-fixtures.js';
 import { createMemory } from '@bottlify/cellar';
 import { spaceLending } from '../remote/lending.fixture.js';
+import { bringDrawingApis } from '../api-code.fixture.js';
+
+await bringDrawingApis();
 
 /** D3D11_SDK_VERSION. */
 const D3D11_SDK_VERSION = 7;

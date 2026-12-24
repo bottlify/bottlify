@@ -259,7 +259,10 @@ export async function layerAt(base, { bits = 64, root = ROOT } = {}){
             const made = await module.create({ pointerSize: bits / 8, bits }, { ...host,
                 /** @param {string} wanted */
                 requireApi: wanted=>(wanted === 'win32' ? api : host.requireApi(wanted)) });
-            return made.libraries();
+            const libraries = made.libraries();
+            // A library whose code comes with the program that loads it is read once it is here.
+            await Promise.all(Object.keys(libraries).map(library=>made.bring?.(library)));
+            return libraries;
         },
         dispose: async()=>{
             await win32Module.dispose();
