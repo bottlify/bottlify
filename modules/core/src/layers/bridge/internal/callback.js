@@ -453,7 +453,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             started.shift();
         }
         frames.push({ frameBase, extent, settle, epoch: late ? -1 : epoch, now, entry, by,
-            since: Date.now() });
+            since: Date.now(), host: late ? hostCalls(thread).at(-1) : undefined });
         // Off to run guest code, whatever it was doing before.
         outside.delete(innermost(thread));
         thread.awaitingHost = false;
@@ -534,6 +534,10 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             abandonBelow(thread, call.restingStack >>> 0);
             const frames = callbackFrames(thread);
             const callingBack = frames.length > 0 && frames[frames.length - 1].epoch === epoch;
+            if (callingBack)
+            {
+                frames[frames.length - 1].host = call;
+            }
             epoch++;
             pending++;
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
@@ -737,6 +741,18 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             frame.settle(cpu.readReg32('ecx') | 0, cpu.bits() === 64 && cpu.readReg64
                 ? Number(BigInt.asUintN(32, cpu.readReg64('rcx') >> 32n)) : undefined);
             return true;
+        },
+
+        /**
+         * What a call that has its answer began and did not wait for: the routine's
+         * address, null where nothing is open. The thread would go on in the program with
+         * that routine still to run on its stack.
+         *
+         * @param {any} thread @returns {number | null}
+         */
+        leftOpen(thread){
+            const frame = callbackFrames(thread).at(-1);
+            return frame && frame.host === hostCalls(thread).at(-1) ? frame.entry : null;
         },
 
         /**

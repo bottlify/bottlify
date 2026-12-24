@@ -219,6 +219,42 @@ test('a wait inside a callback begun after an await is a wait, and not the call 
         assert.equal(/** @type {any} */ (main).awaitingHost, true);
     });
 
+test('a handler that answers over a callback of its own still open is named', async()=>{
+    // DragAcceptFiles dropped SetWindowLong's promise: the thread went on in the program with
+    // the window's procedure still to run on its stack.
+    const drops = { argBytes: 4 };
+    const machine = await bridge();
+    const { api, main, worker } = machine;
+    const begin = (/** @type {any} */ thread)=>void api.callGuest({ entry: 0x00402000, thread });
+    api.register('TEST.dll!Drops', { ...drops, handler: ()=>{
+        begin(undefined);
+        return 0;
+    } });
+    assert.throws(()=>machine.trap(machine.lastTrap(), main, MAIN.top - 0x100),
+        /TEST\.dll!Drops: answered with a guest callback of its own still open \(0x402000\)/);
+
+    // One begun on another thread, which waits, is not on this one's stack.
+    api.register('TEST.dll!Waits', { ...drops, handler: ()=>new Promise(()=>{}) });
+    machine.trap(machine.lastTrap(), worker, WORKER.top - 0x100);
+    api.register('TEST.dll!Elsewhere', { ...drops, handler: ()=>{
+        begin(worker);
+        return 0;
+    } });
+    machine.trap(machine.lastTrap(), main, MAIN.top - 0x100);
+    assert.equal(api.failure(), null);
+
+    // And after a wait, where the answer comes by the call's promise.
+    const late = await bridge();
+    late.api.register('TEST.dll!DropsLate', { ...drops, handler: async()=>{
+        await null;
+        void late.api.callGuest({ entry: 0x00402000, thread: late.main });
+        return 0;
+    } });
+    late.trap(late.lastTrap(), late.main, MAIN.top - 0x100);
+    await settle();
+    assert.match(String(late.api.failure()), /TEST\.dll!DropsLate: answered .* still open/);
+});
+
 test('a function the bridge cannot register is named in the journal, and thrown', async()=>{
     // It ends the program that imports it; from a worker nothing else says which one it was.
     const { api, log } = await bridge();

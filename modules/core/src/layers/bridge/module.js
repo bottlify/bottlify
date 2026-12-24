@@ -93,6 +93,10 @@ const named = (thrown, call)=>{
     return error;
 };
 
+/** What `leftOpen` found, told: the cause is a promise the handler dropped. @param {number} entry */
+const answeredOver = entry=>new Error('answered with a guest callback of its own still open'
+    + ` (0x${entry.toString(16)}): its thread would run on over it`);
+
 /** The bridge layer's module for one graph; see `bringLayers`. */
 export function createBridgeModule(){
     /**
@@ -144,6 +148,7 @@ export function createBridgeModule(){
              *
              * @type {{ dispatcher: any, parking: any, callbacks: any, vtables: any,
              *          failure: Error | null, disposed: boolean,
+             *          begun: { entry: number, name: string } | null,
              *          drive: { steps: number, ms: number, worstMs: number, worst: string,
              *              call: string, calls: number, callMs: number, worstCallMs: number,
              *              worstCall: string, inPlace: number } }}
@@ -154,6 +159,8 @@ export function createBridgeModule(){
                 callbacks: null,
                 vtables: null,
                 failure: null,
+                /** What the call on the processor began and has not suspended for. */
+                begun: null,
                 disposed: false,
                 // The steps run from the sentinel (`drive`): outside every
                 // crossing's phase, and so, unmeasured, taken for the guest's.
@@ -235,9 +242,17 @@ export function createBridgeModule(){
                 // the stack, so reading it now would find an argument.
                 kernel.holdThread();
                 state.callbacks.suspended(thread, frame);
+                state.begun = null;
                 answer.then(
                     value=>{
                         record?.({ t: 'finish', name, thread: thread?.name });
+                        const open = import.meta.BOTTLIFY_DIAGNOSTICS !== false
+                            && !isContinuation(value) ? state.callbacks.leftOpen(thread) : null;
+                        if (open !== null)
+                        {
+                            state.failure ??= named(answeredOver(open), name);
+                            return;
+                        }
                         if (isContinuation(value))
                         {
                             state.callbacks.transfer(thread, value.registers, value.below);
@@ -280,6 +295,7 @@ export function createBridgeModule(){
                 // own time (`ms`) and the guest's between them.
                 const driveBegan = performance.now();
                 state.callbacks.suspended(thread, frame);
+                state.begun = null;
                 /**
                  * @param {import('./internal/drive.js').GuestCall} call
                  * @param {number} [stackAtRest]
@@ -546,6 +562,12 @@ export function createBridgeModule(){
                     return;
                 }
                 state.dispatcher.dispatch(id);
+                if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && state.begun !== null)
+                {
+                    const { entry, name } = state.begun;
+                    state.begun = null;
+                    throw named(answeredOver(entry), name);
+                }
             });
 
             current = state;
@@ -883,6 +905,11 @@ export function createBridgeModule(){
                         t: 'guest', entry: entry >>> 0, thread: runOn?.name,
                         by: state.parking.chain().at(-1) ?? null, named: thread !== undefined,
                     });
+                    // On the stack of the call that has the processor, which has to wait for it.
+                    if (frame !== null && frame.thread === runOn)
+                    {
+                        state.begun = { entry, name: frame.name };
+                    }
                     return state.callbacks.call({
                         thread: runOn,
                         entry,
@@ -997,6 +1024,7 @@ export function createBridgeModule(){
                     cpu.writeReg32('eip', cpu.parkAddress());
                     record?.({ t: 'park', name: where.name, thread: thread?.name });
                     state.callbacks.suspended(thread, where);
+                    state.begun = null;
                     answer.then(
                         value=>{
                             record?.({ t: 'finish', name: where.name, thread: thread?.name });
