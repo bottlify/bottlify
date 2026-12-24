@@ -122,7 +122,7 @@ if (args.includes('--ways'))
     {
         throw new Error('not measured: this tree does not say why code is held twice');
     }
-    const { bytes, distinct, copies: by } = copies;
+    const { bytes, distinct, again: second = {}, copies: by } = copies;
     console.log(`guest code its regions hold: ${bytes} bytes, ${distinct} distinct (${
         (bytes / distinct).toFixed(2)}x), in ${(heldBytes / 1024).toFixed(0)} KB of wasm. Held`
         + ' once, by why it is held again: the wasm it would save, by its share of the bytes, and'
@@ -133,5 +133,8 @@ if (args.includes('--ways'))
             (again / bytes * heldBytes / 1024).toFixed(0).padStart(7)} KB ${crossed === undefined
             ? 'not counted' : (crossed / ran * 1000).toFixed(2).padStart(8)}`);
     }
+    console.log(`  again, by what the second region of an entry has other than the first: ${
+        Object.entries(second).map(([what, one])=>`${what} ${one.regions} regions ${
+            (one.bytes / bytes * heldBytes / 1024).toFixed(0)} KB`).join(', ') || 'none'}`);
 }
 process.exit(0);
