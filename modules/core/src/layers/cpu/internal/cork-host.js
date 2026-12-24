@@ -2806,9 +2806,9 @@ export function createCorkHost(config){
         }
         // A call that changed how the run is read ends the turn: the code that made it, and
         // its callers waiting in wasm, read as it was. So does one that comes back on a stack
-        // past the run.
+        // past the run, and one whose thread is to be stepped from here (TF).
         const off = stackPastRun() !== 0;
-        return followRun() || off || halted || stopped ? 2 : eip() !== at ? 1 : 0;
+        return followRun() || off || halted || stopped || trapFlag() ? 2 : eip() !== at ? 1 : 0;
     };
 
     /**

@@ -97,7 +97,7 @@ export function forgetRuns(state){
 const endsRun = ({ op, faults })=>faults === 'halt' || faults === 'trap' || faults === 'invalid'
     || op === 'jmp' || op === 'call' || op === 'ret'
     // The host looks at TF before the next one.
-    || op === 'popf';
+    || op === 'popf' || op === 'iret';
 
 /**
  * Decodes the instruction at the run's end onto it, with its bytes. The first

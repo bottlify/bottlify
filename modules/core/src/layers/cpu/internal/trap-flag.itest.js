@@ -61,10 +61,11 @@ const CLEAR = [0x81, 0x24, 0x24, ...le(~TF)];
  *
  * @param {32 | 64} bits @param {Record<string, unknown>} cork @param {number[][]} listing
  * @param {{ slice?: number, again?: (step: number) => boolean, begin?: (h: any) => void,
- *     fault?: (h: any, fault: any) => boolean, registers?: Record<string, number> }} [run]
+ *     fault?: (h: any, fault: any) => boolean, trap?: (h: any, count: number) => void,
+ *     registers?: Record<string, number> }} [run]
  */
 async function follow(bits, { spaced = false, ...cork }, listing, run = {}){
-    const { slice = 100, again = ()=>true, begin, fault, registers = {} } = run;
+    const { slice = 100, again = ()=>true, begin, fault, trap, registers = {} } = run;
     const { code, at } = layOut(listing);
     const memory = spaced ? await createMemory({ memory: { hot: 2 ** 28 } }) : null;
     const h = createCorkHost({ engine, memorySize: MEMORY, trapPort: TRAP_PORT,
@@ -83,7 +84,10 @@ async function follow(bits, { spaced = false, ...cork }, listing, run = {}){
     const faults = [];
     /** @type {number[]} */
     const traps = [];
-    h.onTrap((/** @type {number} */ value)=>void traps.push(value));
+    h.onTrap((/** @type {number} */ value)=>{
+        traps.push(value);
+        trap?.(h, traps.length);
+    });
     h.onFault((/** @type {any} */ one)=>{
         const eip = h.readReg32('eip') >>> 0;
         const flags = h.readReg32('eflags');
@@ -273,6 +277,30 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
                 POPF, NOP, HLT]);
             assert.deepEqual(back.steps, [2, 3, 4, 5, 6].map(k=>count + k));
             assert.equal(back.left.esp, STACK);
+
+            // To the instruction after it, where it moves EIP nowhere.
+            const next = layOut(iret(0)).at[count];
+            const on = await follow(bits, cork, [...iret(next), NOP, NOP, PUSHF, CLEAR, POPF, NOP,
+                HLT]);
+            assert.deepEqual(on.steps, [1, 2, 3, 4, 5].map(k=>count + k));
+
+            // Set by the host inside a call from a loop long translated: the rest of the turn is
+            // stepped, the call itself is not.
+            // mov ecx, 3000; out dx, eax; add eax, 1; dec ecx; jne the out; hlt
+            const TURNS = 3000;
+            const inside = await follow(bits, cork, [[0xb9, ...le(TURNS)], [0xef],
+                [0x83, 0xc0, 0x01], [0xff, 0xc9], [0x75, 0xf8], HLT], { slice: 500,
+                registers: { edx: TRAP_PORT, eax: 0 }, again: step=>step < 6,
+                trap: (h, call)=>{
+                    if (call === TURNS - 10)
+                    {
+                        h.writeReg32('eflags', h.readReg32('eflags') | TF);
+                    }
+                } });
+            assert.deepEqual(inside.steps, [3, 4, 1, 3, 4, 1]);
+            assert.deepEqual([inside.traps.length, inside.left.eax, inside.left.flags & TF],
+                [TURNS, TURNS, 0]);
+            assert.ok('translate' in cork || inside.translatedShare > 0.5);
 
             // Set from outside between two slices, as another thread's SetThreadContext does.
             const outside = await follow(bits, cork, [NOP, NOP, NOP, HLT], { slice: 1,
