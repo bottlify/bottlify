@@ -436,6 +436,8 @@ export function createOverlay({
     }
     settleKeys(root);
 
+    /** Junctions followed for the path being looked up (`follow`). */
+    let nested = 0;
     /**
      * @param {string[]} components
      * @returns {Node | null}
@@ -469,14 +471,13 @@ export function createOverlay({
      */
     const follow = node=>{
         let at = /** @type {Node | null} */ (node);
-        for (let depth = 0; at?.junction; depth++)
+        const outer = nested;
+        while (at?.junction)
         {
-            if (depth === MAX_JUNCTIONS)
-            {
-                return null;
-            }
-            at = find(at.junction);
+            // Counted through the paths they stand for too: one may lead into itself.
+            at = nested++ < MAX_JUNCTIONS ? find(at.junction) : null;
         }
+        nested = outer;
         return at;
     };
 

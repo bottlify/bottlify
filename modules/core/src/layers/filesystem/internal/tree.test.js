@@ -11,6 +11,7 @@ import { createMemoryStore } from './memory-store.fixture.js';
 import { createPageFile, createPageFileStore } from './page-file.js';
 import { pieceSpace } from './page-space.fixture.js';
 import { createOverlay } from './tree.js';
+import { ErrorCode } from './errors.js';
 import { cacheSpace } from '../../cache/module.js';
 
 /** @param {string} text */
@@ -757,4 +758,22 @@ test('a number given out and attributes set are changes the session hears', ()=>
     tree.setAttributes(['Readme.TXT'], 0x01);
     tree.setAttributes(['Readme.TXT'], 0x01);
     assert.deepEqual(heard, [{ path: 'Readme.TXT', kind: 'named' }], 'once, when they change');
+});
+
+test('a junction that leads into itself stands for nothing, by itself or by another', ()=>{
+    const tree = createOverlay({ writable: createMemoryStore() });
+    const point = (/** @type {string[]} */ target)=>({ tag: MOUNT_POINT, data: null, target });
+    for (const name of ['a', 'b', 'c'])
+    {
+        tree.createDirectory([name]);
+    }
+    tree.setReparse(['a'], point(['a', 'inside']));
+    tree.setReparse(['b'], point(['c', 'x']));
+    tree.setReparse(['c'], point(['b', 'y']));
+    for (const name of ['a', 'b', 'c'])
+    {
+        assert.equal(tree.stat([name, 'file']), null, name);
+        assert.throws(()=>tree.createFile([name, 'file']), { code: ErrorCode.PATH_NOT_FOUND });
+        assert.ok(tree.stat([name]), 'the junction itself is there');
+    }
 });
