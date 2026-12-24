@@ -26,7 +26,7 @@ import { linkable, openEngineEnd, placePageLink } from './page-link.js';
 import { journalPlaces } from './journal-places.js';
 import { createFrameClock } from './frame-clock.js';
 import { giveCanvas } from '../layers/graphics/remote/screen-there.js';
-import { leaveRun, openGraphicsWorker } from './graphics-worker.js';
+import { leaveRun, losesReadback, openGraphicsWorker } from './graphics-worker.js';
 import { exitVolume } from './exit-volume.js';
 import { gpuFacts, gpuFeaturesOf, gpuLimitsOf } from '../layers/graphics/webgpu/features.js';
 
@@ -619,11 +619,9 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 {
                     return answer;
                 }
-                // SwiftShader loses `mapAsync` where a canvas has a context, but for a page
-                // that says otherwise.
-                const { vendor = '', architecture = '', description = '' } = answer.adapter ?? {};
+                // Unless a page says otherwise.
                 if (!answer.worker || !canvasGiven && graphicsWorker !== 'canvas'
-                    && /swiftshader/i.test(`${vendor} ${architecture} ${description}`))
+                    && losesReadback(answer.adapter))
                 {
                     return withOwn(answer);
                 }

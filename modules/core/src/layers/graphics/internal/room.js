@@ -11,6 +11,8 @@
  * through by the program all the same.
  */
 
+import { createHeldBy } from './held-by.js';
+
 /** E_OUTOFMEMORY, and DDERR_OUTOFMEMORY. */
 export const E_OUTOFMEMORY = 0x8007000e;
 
@@ -47,8 +49,18 @@ export function createRoom({ allocate: take, free: giveBack, lost }){
     let taken = null;
     /** The kinds a refusal was told of. @type {Set<string>} */
     const told = new Set();
+    /** What the bytes given out are for, for the report. */
+    const by = createHeldBy();
+    /** @type {Map<number, { kind: string, bytes: number }>} */
+    const kinds = new Map();
     /** @param {number} address */
     const free = address=>{
+        const one = kinds.get(address);
+        if (one)
+        {
+            kinds.delete(address);
+            by.gave(one.kind, one.bytes);
+        }
         const at = taken === null ? -1 : taken.lastIndexOf(address);
         if (at >= 0)
         {
@@ -59,15 +71,21 @@ export function createRoom({ allocate: take, free: giveBack, lost }){
             giveBack?.(address);
         }
     };
-    /** @param {number} bytes @param {boolean} [cleared] */
-    const allocate = (bytes, cleared = true)=>{
+    /** @param {number} address @param {string} kind @param {number} bytes */
+    const counted = (address, kind, bytes)=>{
+        kinds.set(address, { kind, bytes });
+        by.took(kind, bytes);
+        return address;
+    };
+    /** @param {number} bytes @param {boolean} [cleared] @param {string} [kind] */
+    const allocate = (bytes, cleared = true, kind = 'surface')=>{
         const length = Math.max(bytes, 1);
         if (!take)
         {
             const address = nowhere;
             // Not in 32 bits: a length may be past them.
             nowhere += Math.ceil(length / 0x1000) * 0x1000 + 0x1000;
-            return address;
+            return counted(address, kind, length);
         }
         const address = length <= MOST ? take(length, cleared) : 0;
         if (address === 0)
@@ -75,11 +93,13 @@ export function createRoom({ allocate: take, free: giveBack, lost }){
             throw new NoRoom(length);
         }
         taken?.push(address);
-        return address;
+        return counted(address, kind, length);
     };
     return {
         allocate,
         free,
+        /** What is given out now, by kind, and the most of each: one line. */
+        held: by.line,
         /** Has `letGo` called if the call being made is refused after this. @param {() => void} letGo */
         ifRefused(letGo){
             taken?.push(letGo);

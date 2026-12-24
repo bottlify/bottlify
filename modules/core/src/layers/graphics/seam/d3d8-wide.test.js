@@ -35,7 +35,7 @@ const SCREEN = { width: 800, height: 600, bitsPerPixel: 32, displayWidth: 800,
 /** An IDirect3D8. @param {WideProcess} process */
 function root({ memory, publisher, allocate }){
     const seam = createDirect3D8Seam({ publisher, memory, screen: ()=>SCREEN, cursor: ()=>{},
-        identity: ()=>null, windowClientSize: ()=>({ width: 64, height: 64 }) });
+        windowClientSize: ()=>({ width: 64, height: 64 }) });
     return seam.publishRoot(createDirect3D8({ ...deviceRooms(), allocate }));
 }
 
