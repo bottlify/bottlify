@@ -100,9 +100,9 @@ import { userLayouts, writeWindowClass } from './user32/structs.js';
 import { createCryptoFunctions } from './advapi32/crypto.js';
 import {
     HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-    MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ, shellFolderDirectories,
-    shellFolders,
+    MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ,
 } from './advapi32/registry.js';
+import { shellFolderDirectories, shellFolders } from './common/known-folders.js';
 import { createGdiFunctions } from './gdi32/functions.js';
 import { createSteamStart } from './steamclient/steam-start.js';
 import { STEAM_PATH, announceSteamClient, steamClientDll, steamLaunchEnvironment }
