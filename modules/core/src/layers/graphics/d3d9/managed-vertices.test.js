@@ -1083,3 +1083,112 @@ for (const { managed, verifyDynamic } of [{ managed: true, verifyDynamic: false 
         }
     });
 }
+
+/** Ring draws whose buffers the processor reads where they are played. */
+const READ_BY_PROCESSOR = /** @type {const} */ ([
+    ['points', D3DPT.POINTLIST, D3DFILL.SOLID, 1], ['a fan', D3DPT.TRIANGLEFAN, D3DFILL.SOLID, 1],
+    ['a strip', D3DPT.TRIANGLESTRIP, D3DFILL.SOLID, 1],
+    ['a flat strip', D3DPT.TRIANGLESTRIP, D3DFILL.SOLID, 0],
+    ['triangles as wires', D3DPT.TRIANGLELIST, D3DFILL.WIREFRAME, 1],
+    ['triangles as points', D3DPT.TRIANGLELIST, D3DFILL.POINT, 1],
+    ['triangles', D3DPT.TRIANGLELIST, D3DFILL.SOLID, 1],
+]);
+for (const [name, type, fill, smooth] of READ_BY_PROCESSOR)
+{
+    test(`${name} of a command ring draw what their static buffers held, though both are written`
+        + ' again before a device played later comes to them', async()=>{
+        /** @param {boolean} before  whether they are written again before it is played */
+        const drawnWith = async before=>{
+            const { device, buffers: [buffer], ok, lock, store, ram, take, finish } =
+                await program(random(9), D3DPOOL.DEFAULT, true);
+            /** @type {any} */
+            const made = {};
+            ok(device.CreateIndexBuffer(400, 0, D3DFMT_INDEX.INDEX16, D3DPOOL.DEFAULT, made));
+            const indices = made.buffer;
+            /** @param {number} step */
+            const order = step=>{
+                const at = lock(indices, 0, 0);
+                store(at, 400);
+                ram.set(new Uint8Array(Uint16Array.from({ length: 200 },
+                    (_, k)=>k * step % 211).buffer), at);
+                ok(indices.Unlock());
+            };
+            order(7);
+            take();
+            /** @type {number[]} */
+            const records = [];
+            const record = (/** @type {string} */ call, /** @type {number[]} */ ...args)=>
+                void records.push(commandSlot(call), (2 + args.length) * 4, ...args);
+            record('SetRenderState', D3DRS.FILLMODE, fill);
+            record('SetRenderState', D3DRS.SHADEMODE, 1 + smooth);
+            record('SetStreamSource', 0, buffer.base, 0, STRIDE);
+            record('SetIndices', indices.base);
+            record('DrawIndexedPrimitive', type, 0, 0, 211, 3, 30);
+            ok(device.commands(new Uint8Array(new Uint32Array(records).buffer),
+                [buffer, indices]) - 5);
+            before || take();
+            order(3);
+            store(lock(buffer, 0, 0), SIZES[0] * STRIDE);
+            ok(buffer.Unlock());
+            return (await finish()).drawn;
+        };
+        const drawn = await drawnWith(true);
+        assert.ok(drawn.length > 0);
+        assert.deepEqual(drawn, await drawnWith(false));
+    });
+}
+
+test('a target drawn into by a command ring is read back at the next lock, and only then',
+    async()=>{
+        const { device, buffers: [buffer], ok, drawRun, take, finish } =
+            await program(random(9), D3DPOOL.DEFAULT, true);
+        /** @type {any} */
+        const made = {};
+        ok(device.CreateRenderTarget(64, 64, D3DFMT.X8R8G8B8, true, made));
+        const { surface } = made;
+        ok(device.SetRenderTarget(0, surface));
+        /** Whether a lock waits for the target's pixels. */
+        const waits = async()=>{
+            const answered = surface.LockRect({}, null, 0);
+            take();
+            ok(await answered);
+            ok(surface.UnlockRect());
+            return answered instanceof Promise;
+        };
+        for (let turn = 0; turn < 2; turn++)
+        {
+            drawRun([[buffer, 0, 30]]);
+            assert.equal(await waits(), true, 'drawn into');
+            assert.equal(await waits(), false, 'as it was read');
+        }
+        await finish();
+    });
+
+test('a strip of a command ring that names WebGPU\'s restart value has the next lock wait until'
+    + ' it is played, and one that does not has none', async()=>{
+    for (const restart of [true, false])
+    {
+        const { device, buffers: [buffer], ok, lock, store, ram, take, fences, finish } =
+            await program(random(9), D3DPOOL.DEFAULT, true);
+        /** @type {any} */
+        const made = {};
+        ok(device.CreateIndexBuffer(400, 0, D3DFMT_INDEX.INDEX16, D3DPOOL.DEFAULT, made));
+        const indices = made.buffer;
+        const at = lock(indices, 0, 0);
+        store(at, 400);
+        ram.set(new Uint8Array(Uint16Array.from({ length: 200 },
+            (_, k)=>(k === 9 && restart ? 0xffff : k)).buffer), at);
+        ok(indices.Unlock());
+        take();
+        const before = fences();
+        ok(device.commands(new Uint8Array(Uint32Array.of(
+            commandSlot('SetStreamSource'), 24, 0, buffer.base, 0, STRIDE,
+            commandSlot('SetIndices'), 12, indices.base,
+            commandSlot('DrawIndexedPrimitive'), 32, D3DPT.TRIANGLESTRIP, 0, 0, 200, 0, 30)
+            .buffer), [buffer, indices]) - 3);
+        lock(indices, 0, 0);
+        ok(indices.Unlock());
+        assert.equal(fences() - before, restart ? 1 : 0);
+        await finish();
+    }
+});
