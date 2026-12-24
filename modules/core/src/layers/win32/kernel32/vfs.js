@@ -115,6 +115,40 @@ export const ERROR_DISK_FULL = 112;
 /** @param {unknown} error */
 export const diskFull = error=>/** @type {{code?: string}} */ (error)?.code === 'DISK_FULL';
 
+/** A device that failed: here, blocks of a bundle that could not be fetched. */
+export const ERROR_IO_DEVICE = 1117;
+
+/**
+ * A file's length set, as every call that sets one answers it: 0, ERROR_DISK_FULL, or a promise
+ * of either while the blocks a copy up needs are fetched. One that fails is a loss, which `lost`
+ * says, and ERROR_IO_DEVICE.
+ *
+ * @param {() => unknown} set @param {(why: string) => void} lost
+ * @returns {number | Promise<number>}
+ */
+export const lengthSet = (set, lost)=>{
+    try
+    {
+        const done = /** @type {any} */ (set());
+        return typeof done?.then !== 'function' ? 0
+            : done.then(()=>0, (/** @type {any} */ e)=>{
+                if (diskFull(e))
+                {
+                    return ERROR_DISK_FULL;
+                }
+                lost(String(e?.message ?? e));
+                return ERROR_IO_DEVICE;
+            });
+    }
+    catch (e){
+        if (diskFull(e))
+        {
+            return ERROR_DISK_FULL;
+        }
+        throw e;
+    }
+};
+
 /**
  * A synchronous volume write keeps its short count. Refusal by the page
  * file commits no bytes. Other failures belong to the caller, including a
