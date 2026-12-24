@@ -47,7 +47,7 @@ const LABELS = [
         'd3d10:ordered-write', 'd3d10:ordered-texels', 'd3d10:uav-clear-texels',
         'probe-copy']],
     ['staging', MAPPED, ['copy-out', 'snapshot', 'depth-readback', 'occlusion', 'pass-times',
-        'probe-host', 'graphics-worker-readback']],
+        'probe-host', 'graphics-worker-readback', 'screen read']],
     ['buffer', BUFFER, ['vertices', 'indices', 'scratch-vertices', 'scratch-indices',
         'gl-scratch-vertices', 'gl-scratch-indices', 'gl-scratch-uniforms', 'gl-buffer:N',
         'gl-kept-client-range', 'gl:geometry:N', 'gl:feedback:counters', 'gl:tessellation:N',
