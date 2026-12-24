@@ -3387,6 +3387,25 @@ for (const callReturn of [true, false])
     });
 }
 
+test('a slice whose budget is spent at a ret ends at the return address, none waiting', async()=>{
+    // L: call F; jmp L. F: inc eax; ret. F is entered by itself, its return address L + 5.
+    const m = machine({ leafCalls: false });
+    m.write(CODE, [0xe8, 0xfb, 0, 0, 0, 0xeb, 0xf9]);
+    m.write(0x1100, [0x40, 0xc3]);
+    m.write(0x80000, le32(CODE + 5));
+    for (const at of [CODE, 0x1100])
+    {
+        m.runtime.noteHot(at);
+        await m.runtime.translatePending();
+    }
+    for (const budget of [1, 2])
+    {
+        m.setReg(4, 0x80000);
+        assert.equal(m.runtime.run(m.runtime.entryOf(0x1100), budget).retired, 2);
+        assert.equal(new DataView(m.memory.buffer).getUint32(m.layout.eip, true), CODE + 5);
+    }
+});
+
 test('code run in a trap that goes where no code is, a call waiting, says all it ran', async()=>{
     // call F; hlt. F: mov dx, PORT; out dx, eax; ret. In the trap: inc esi; inc esi; jmp to the
     // address nothing lies at, where no call waits.
