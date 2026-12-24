@@ -323,13 +323,15 @@ flowchart TB
   `d3d10/commands.js`). What a resource maps lives in the program's memory: a map is the
   address, and an unmap reads the pages written since (`d3d10/render.js`, `GuestStorage`).
   The host's copy of every resource's bytes, which a copy, an update and a read-back work in,
-  is held in the run's cache for the resource's life (`backingOf`, `cache/scratch.js` `hold`):
-  zero when made, of its length rounded to a page (the cache places it in a block of a power of
+  is held in the run's cache (`backingOf`, `cache/scratch.js` `hold`): from the start for one the
+  program may map or gives its first bytes, and for a DEFAULT one from the first call that writes or
+  reads them, so a target only the GPU draws into holds none. It is zero when made, of its length rounded to a page (the cache places it in a block of a power of
   two, or past a quarter of a segment in a segment of its own), under the process's `scratch/<n>/`
   names on the program's thread (in a worker of its own too) and under the root's `resources/<n>/` names in the graphics
-  worker; refused (`NoRoom`, the call fails) where the cache has no room. It is let go of when the backing is collected - a
-  view, a share's other device or a read-back in flight outlives the program's last
-  reference - and the root or the process going takes back what is still held. A
+  worker; refused (`NoRoom`: the maker fails, a later call is a loss) where the cache has no room. It is let go of with the
+  resource's GPU objects, once its last holder went (a view or a share's other device outlives the
+  program's last reference) and the frames it lies in are done, read-backs with them; the root or
+  the process going takes back what is still held. A
   dynamic buffer's map and unmap run in the guest too: NO_OVERWRITE hands out the storage the
   buffer is on, DISCARD moves it onto another storage the host has let go of (a buffer is given
   more, up to 32, when a DISCARD finds none), and the unmap is a record in the ring naming the
