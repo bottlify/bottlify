@@ -42,7 +42,7 @@ import { stepsThroughPromises } from '../../../system/steps.js';
 import { EXCEPTION_NONCONTINUABLE, STATUS, eflagsOf } from './seh.js';
 import { createRoutineFaults } from './routine-faults.js';
 import { createStackGuard } from './stack-guard.js';
-import { UNW_FLAG, copyContext, setXmm, stackOf } from './unwind.js';
+import { UNW_FLAG, copyContext, ownXmm, stackOf } from './unwind.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
 
 /** EXCEPTION_RECORD at 64 bits: the code and flags, then quadword fields. */
@@ -548,7 +548,7 @@ export function createSeh64(host){
         context.rip = Number(view.getBigUint64(CONTEXT64.RIP, true));
         context.eflags = view.getUint32(CONTEXT64.EFLAGS, true);
         context.mxcsr = view.getUint32(CONTEXT64.MXCSR, true);
-        setXmm(context, 0, guest.snapshot(at + CONTEXT64.XMM0, 256));
+        guest.snapshot(at + CONTEXT64.XMM0, 256, context.xmm);
         return context;
     };
 
@@ -1386,7 +1386,7 @@ export function createSeh64(host){
         resume.rip = rip;
         resume.gpr[0] = BigInt(((value | 0) === 0 ? 1 : value) >>> 0);
         resume.mxcsr = view.getUint32(JUMP_BUFFER64.MXCSR, true);
-        setXmm(resume, 6 * 16, bytes.subarray(JUMP_BUFFER64.XMM6, JUMP_BUFFER64.SIZE));
+        ownXmm(resume).set(bytes.subarray(JUMP_BUFFER64.XMM6, JUMP_BUFFER64.SIZE), 6 * 16);
         host.setControlWord?.(view.getUint16(JUMP_BUFFER64.FPCSR, true));
         return pass.continueAt(resume);
     };
