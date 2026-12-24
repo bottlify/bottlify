@@ -47,7 +47,7 @@
     "tools/run/launcher.mjs": 2,
     "tools/run/thread-heaps.mjs": 1,
     "tools/run/wake-latency/reader.js": 1,
-    "tools/run/webkit-probe/tail-calls.js": 3,
+    "tools/run/webkit-probe/tail-calls.js": 2,
     "tools/run/wine-tests.mjs": 4,
     "tools/translator/cork-asm.mjs": 2,
     "tools/translator/host-call-bench.mjs": 2,
