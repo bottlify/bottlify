@@ -89,7 +89,10 @@ export async function runInGraphicsThread(executable, look, draws = 0, options =
             adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
         /** @type {string[]} */
         const divergences = [];
-        app.on('divergence', (/** @type {any} */ seen)=>divergences.push(seen.detail));
+        for (const name of ['divergence', 'loss'])
+        {
+            app.on(name, (/** @type {any} */ seen)=>divergences.push(seen.detail));
+        }
         /** @type {string[]} */
         const output = [];
         app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
