@@ -620,6 +620,36 @@ test('a call refused memory after it waited, or between its steps, is answered t
     assert.equal(machine.resumed[1].returnValue >>> 0, 0x8007000e);
 });
 
+test('steps refused memory once they have waited are answered as any late call is', async()=>{
+    const machine = await bridge();
+    const sig = 'HRESULT Waits(void)';
+    const refused = ()=>new RoomRefused('no page', 'none');
+    /** @type {[string, () => import('./internal/drive.js').Steps][]} */
+    const ways = [
+        ['after a wait', function*(){
+            yield Promise.resolve(1);
+            throw refused();
+        }],
+        ['by what they wait for', function*(){
+            yield Promise.reject(refused());
+        }],
+        // eslint-disable-next-line require-yield
+        ['by their answer', function*(){
+            return Promise.reject(refused());
+        }],
+    ];
+    for (const [n, [way, steps]] of ways.entries())
+    {
+        machine.api.register(`TEST.dll!Waits${n}`, { sig, handler: ()=>
+            machine.api.drive(steps()) });
+        machine.trap(machine.lastTrap(), machine.main, MAIN.top - 0x100);
+        await settle();
+        assert.equal(machine.resumed.length, n + 1, `the thread goes on, refused ${way}`);
+        assert.equal(machine.resumed[n].returnValue >>> 0, 0x8007000e, way);
+        assert.equal(machine.api.suspended(), 0, way);
+    }
+});
+
 test('steps that call the guest for nothing answer as a plain handler does', async()=>{
     const machine = await bridge();
     machine.api.register('TEST.dll!NoSteps', {

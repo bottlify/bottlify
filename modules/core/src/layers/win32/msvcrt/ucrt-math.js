@@ -25,6 +25,7 @@ import * as inGuestMath from './inguest-math.js';
 import { COMPILED as MATH_CODE } from './inguest-math.calls.js';
 import { COMPILED as FLOAT_CODE } from './inguest-float.calls.js';
 import { doubleArg, readSingle, returningDouble, returningSingle } from './float.js';
+import { scanStandardDecimal } from './convert.js';
 import { EDOM, ERANGE } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
 import { cdecl } from './cdecl.js';
@@ -247,6 +248,49 @@ export function createUcrtMathFunctions(host){
     };
     table.lround = cdecl('long lround(double x)', args=>roundToLong(doubleArg(args, 0)));
     table.lroundf = cdecl('long lroundf(float x)', args=>roundToLong(readSingle(args, 0)));
+
+    /**
+     * rint and nearbyint: to an integer as the control word rounds - SSE's in a
+     * 64-bit process - and to the even one of two as near when it says nothing.
+     *
+     * @param {number} x
+     */
+    const roundAsSet = x=>{
+        const mode = host.guest.pointerSize === 8 ? (fpu.mxcsr?.() ?? 0) >>> 13 & 3
+            : (fpu.controlWord?.() ?? 0) >>> 10 & 3;
+        const down = Math.floor(x);
+        const near = x - down === 0.5 ? 2 * Math.round(x / 2) : Math.round(x);
+        const whole = [near, down, Math.ceil(x), Math.trunc(x)][mode];
+        return Number.isFinite(x) ? copySign(whole, x) : x;
+    };
+    for (const name of ['rint', 'nearbyint'])
+    {
+        table[name] = returningDouble(fpu, `double ${name}(double x)`,
+            args=>roundAsSet(doubleArg(args, 0)));
+        table[`${name}f`] = returningSingle(fpu, `float ${name}f(float x)`,
+            args=>roundAsSet(readSingle(args, 0)));
+    }
+
+    /** strtod's reading, rounded to a float, ERANGE for one past a float's range. */
+    table.strtof = returningSingle(fpu, 'float strtof(const char *str, char **end)',
+        ([text, end])=>{
+            const scanned = wholeAddress(text) === 0 ? null
+                : scanStandardDecimal(host.guest.cstr(text, 1024));
+            if (wholeAddress(end) !== 0)
+            {
+                host.guest.setPtr(end, scanned ? text + scanned.end : text);
+            }
+            const value = Math.fround(scanned?.value ?? 0);
+            // Past a float's range from a finite double; an infinity or a NaN
+            // read as such is none.
+            if (scanned && (scanned.range
+                || Number.isFinite(scanned.value) && !Number.isFinite(value)
+                || value === 0 && scanned.value !== 0))
+            {
+                host.errno(ERANGE);
+            }
+            return value;
+        });
 
     /** One rounding, of the float's precision for the float form. */
     table.fma = returningDouble(fpu, 'double fma(double x, double y, double z)', args=>

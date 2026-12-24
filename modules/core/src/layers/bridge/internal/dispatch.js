@@ -874,6 +874,24 @@ class Dispatcher {
     }
 
     /**
+     * The same for a 64-bit call: memory whose words between the end of the
+     * stack `rsp` is in and the call's last slot read as zero.
+     *
+     * @param {number} rsp @param {number} slots @param {unknown} failure
+     */
+    withinStack(rsp, slots, failure){
+        const region = this.memory.find(rsp);
+        if (!region)
+        {
+            throw failure;
+        }
+        const end = region.base + region.size;
+        const last = rsp + 8 + slots * 8;
+        return { readU32: (/** @type {number} */ address)=>(address >= end && address < last
+            ? 0 : this.memory.readU32(address)) };
+    }
+
+    /**
      * The most-called names in the ring, with their counts, commonest first.
      *
      * @param {number} count
@@ -1138,7 +1156,14 @@ class Dispatcher {
         }
         const args = entry.args;
         const high = args.high ??= argumentArray(entry.plan.count);
-        readLongArguments(entry.plan, this.cpu, this.memory, rsp, args, high);
+        try
+        {
+            readLongArguments(entry.plan, this.cpu, this.memory, rsp, args, high);
+        }
+        catch (e){
+            const within = this.withinStack(rsp, entry.plan.kinds.length, e);
+            readLongArguments(entry.plan, this.cpu, within, rsp, args, high);
+        }
         return this.longReturn(rsp);
     }
 

@@ -14,6 +14,7 @@ import { createChangeNotifications } from './changes.js';
 import { SELECTORS } from './seh.js';
 import { maximumProcessors } from './processor.js';
 import { createThreadInfoFunctions } from './thread-info.js';
+import { createUmsFunctions } from './ums.js';
 import { createProcessPolicyFunctions } from './process-policy.js';
 import { askChild, threadArg, threadEnd } from './cross-process.js';
 import { mergeContextGroups } from './debug-events.js';
@@ -843,6 +844,7 @@ export function createSyncFunctions(host){
             listen: host.listenJobs,
             cancelSynchronous: host.cancelSynchronous,
         }),
+        ...createUmsFunctions(host),
         ...createThreadInfoFunctions({
             guest,
             kernel,
