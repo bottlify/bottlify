@@ -149,7 +149,10 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
             'asked, ended, begun anew, then the frame: its length in its call alone');
         assert.deepEqual([sink.actual, sink.received], [222, 2]);
         assert.deepEqual([guest.u8(0x2000 + 221), guest.u8(0x2000 + 222)], [0x6f, 0]);
-        assert.deepEqual(to.type.format, given.format, 'the connection\'s type from now on');
+        const current = base.createMediaType(to.type);
+        assert.deepEqual(base.readMediaType(current).format, given.format,
+            'the connection\'s type from now on');
+        base.deleteMediaType(current);
         sink.given = null;
         assert.equal(await deliver(), 0);
         assert.deepEqual([sink.actual, told], [222, [[13, 200, 222]]], 'and kept');

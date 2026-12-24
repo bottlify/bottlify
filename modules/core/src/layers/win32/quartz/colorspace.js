@@ -56,8 +56,12 @@ export const MASKS_565 = [0xf800, 0x07e0, 0x001f];
 const SAMPLE = { GetPointer: 3, GetTime: 5, IsSyncPoint: 7, GetActualDataLength: 11,
     IsDiscontinuity: 15, GetMediaTime: 17 };
 
-/** @param {Uint8Array} bytes */
-const viewOf = bytes=>new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+/** @param {import('./filter.js').MediaType} type */
+const viewOf = type=>type.generate?.view
+    ?? new DataView(type.format.buffer, type.format.byteOffset, type.format.length);
+
+/** @param {import('./filter.js').MediaType} type */
+const sizeOf = type=>type.generate?.bytes ?? type.format.length;
 
 /**
  * The layout of one RGB frame, read off its media type; null for a type the
@@ -69,7 +73,7 @@ const viewOf = bytes=>new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
  * @property {boolean} topDown
  * @property {'8' | '555' | '565' | '24' | '32'} kind
  * @property {number} stride
- * @property {DataView | null} palette  The negotiated header containing the RGBQUADs.
+ * @property {Pick<DataView, 'getUint32'> | null} palette  The header containing the RGBQUADs.
  * @property {number} entries
  *
  * @param {import('./filter.js').MediaType} type
@@ -77,11 +81,11 @@ const viewOf = bytes=>new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
  */
 export function layoutOf(type){
     if (type.major !== MEDIATYPE_VIDEO || type.formatType !== FORMAT_VIDEO_INFO
-        || type.format.length < BITMAP_AT + BITMAP_BYTES)
+        || sizeOf(type) < BITMAP_AT + BITMAP_BYTES)
     {
         return null;
     }
-    const view = viewOf(type.format);
+    const view = viewOf(type);
     const width = view.getInt32(BITMAP_AT + B.biWidth, true);
     const signed = view.getInt32(BITMAP_AT + B.biHeight, true);
     const depth = view.getUint16(BITMAP_AT + B.biBitCount, true);
@@ -100,7 +104,7 @@ export function layoutOf(type){
     }
     const bits = BITS_OF_KIND[kind];
     const used = view.getUint32(BITMAP_AT + B.biClrUsed, true) || 256;
-    const room = Math.floor((type.format.length - BITMAP_AT - BITMAP_BYTES) / 4);
+    const room = Math.floor((sizeOf(type) - BITMAP_AT - BITMAP_BYTES) / 4);
     return { width, height: Math.abs(signed), topDown: signed < 0, kind,
         stride: (width * bits + 31 >>> 5) * 4, palette: kind === '8' ? view : null,
         entries: kind === '8' ? Math.min(used, 256, room) : 0 };
@@ -426,7 +430,7 @@ export function writeConverted(host, data, length, buffer, from, to){
  * A proposal keeps the input rectangles, orientation and frame time.
  * The caller owns the format block and its masks or palette.
  * @param {import('../common/guest.js').Guest} guest @param {Layout} size
- * @param {string} sub @param {Uint8Array} like
+ * @param {string} sub @param {import('./filter.js').MediaType} like
  */
 export function rgbType(guest, size, sub, like){
     const kind = KIND_OF_SUBTYPE[sub];
@@ -435,7 +439,7 @@ export function rgbType(guest, size, sub, like){
     const stride = (size.width * bits + 31 >>> 5) * 4;
     const sampleSize = stride * size.height;
     const extra = masks ? 12 : bits === 8 ? 1024 : 0;
-    const bytes = Math.max(like.length, VIDEOINFOHEADER.SIZE + extra);
+    const bytes = Math.max(sizeOf(like), VIDEOINFOHEADER.SIZE + extra);
     const source = viewOf(like);
     return mediaType({
         major: MEDIATYPE_VIDEO, sub, sampleSize, formatType: FORMAT_VIDEO_INFO,
@@ -476,7 +480,7 @@ export function rgbType(guest, size, sub, like){
  * @returns {Layout | null}
  */
 function outputLayout(type, from){
-    if (!type.generate || !from)
+    if (!type.generate || type.generate.view || !from)
     {
         const layout = layoutOf(type);
         return layout?.kind === '8' && !layout.entries ? null : layout;
@@ -515,7 +519,28 @@ export function createColorSpaceConverter(base, host, passThru, objectAt){
     /** @param {import('./filter.js').Filter} filter */
     const offers = filter=>{
         const { source, from } = stateOf(filter);
-        return source && from ? OUTPUTS.map(sub=>rgbType(guest, from, sub, source.format)) : [];
+        return source && from ? OUTPUTS.map(sub=>rgbType(guest, from, sub, source)) : [];
+    };
+
+    /** @param {import('./filter.js').Filter} filter @param {import('./filter.js').MediaType} type */
+    const setInput = (filter, type)=>{
+        const layout = layoutOf(type);
+        if (!layout)
+        {
+            return VFW_E_TYPE_NOT_ACCEPTED;
+        }
+        const view = viewOf(type);
+        const colors = view.getUint32(BITMAP_AT + B.biClrUsed, true);
+        const compression = view.getUint32(BITMAP_AT + B.biCompression, true);
+        const masked = compression === BI_BITFIELDS;
+        const bits = view.getUint16(BITMAP_AT + B.biBitCount, true);
+        const needed = VIDEOINFOHEADER.SIZE + (masked ? 12 : 0) + colors * 4;
+        if (sizeOf(type) < needed || (masked && !bits))
+        {
+            return VFW_E_INVALIDMEDIATYPE;
+        }
+        Object.assign(stateOf(filter), { source: type, from: layout });
+        return S_OK;
     };
 
     /** @param {import('./filter.js').Filter} filter */
@@ -575,6 +600,8 @@ export function createColorSpaceConverter(base, host, passThru, objectAt){
     const receiver = filter=>{
         const state = stateOf(filter);
         const retype = outputType(filter);
+        /** @param {import('./filter.js').MediaType} type */
+        const changeInput = type=>setInput(filter, type);
         const pointer = [0];
         const times = [0, 0];
         const media = { start: 0, stop: 0 };
@@ -608,11 +635,17 @@ export function createColorSpaceConverter(base, host, passThru, objectAt){
             }
             try
             {
+                pointer[0] = scratch;
+                const changed = await base.checkType(input, sample, pointer, base.call,
+                    changeInput);
+                if (changed !== S_OK)
+                {
+                    return changed;
+                }
                 const borrowed = objectAt?.(sample)?.state;
                 outgoing.inputBuffer = borrowed?.pool
                     && borrowed.pool === objectAt?.(input.allocator)?.state
                     ? borrowed.buffer : undefined;
-                pointer[0] = scratch;
                 const got = await base.call(sample, SAMPLE.GetPointer, pointer);
                 if (got !== S_OK)
                 {
@@ -657,25 +690,7 @@ export function createColorSpaceConverter(base, host, passThru, objectAt){
                 direction: 'input',
                 partner,
                 accepts: (_pin, type)=>layoutOf(type) !== null,
-                connected: (pin, type)=>{
-                    const layout = layoutOf(type);
-                    if (!layout)
-                    {
-                        return VFW_E_TYPE_NOT_ACCEPTED;
-                    }
-                    const view = viewOf(type.format);
-                    const colors = view.getUint32(BITMAP_AT + B.biClrUsed, true);
-                    const compression = view.getUint32(BITMAP_AT + B.biCompression, true);
-                    const masked = compression === BI_BITFIELDS;
-                    const bits = view.getUint16(BITMAP_AT + B.biBitCount, true);
-                    const needed = VIDEOINFOHEADER.SIZE + (masked ? 12 : 0) + colors * 4;
-                    if (type.format.length < needed || (masked && !bits))
-                    {
-                        return VFW_E_INVALIDMEDIATYPE;
-                    }
-                    Object.assign(stateOf(pin.filter), { source: type, from: layout });
-                    return S_OK;
-                },
+                connected: (pin, type)=>setInput(filter, type),
                 disconnected: pin=>{
                     Object.assign(stateOf(pin.filter), { source: null, from: null });
                 },
