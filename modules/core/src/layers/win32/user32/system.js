@@ -5785,7 +5785,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * Makes the caller's table the synchronous state: the down bits and
+         * Makes the caller's table the calling thread's synchronous state, and
+         * no other's nor the keyboard's (GetAsyncKeyState): the down bits and
          * the toggle bits in those 256 bytes become what GetKeyState and
          * GetKeyboardState answer from then on.
          */
@@ -5801,7 +5802,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 // A copy: the queue keeps it as the thread's keyboard state.
                 const bytes = guest.snapshot(wholeAddress(state), 256);
                 host.queue?.setSyncedKeyboard?.(bytes);
-                host.setKeyboardState?.(bytes);
                 return 1;
             },
         },
