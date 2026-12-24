@@ -125,9 +125,9 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
  * @property {number[]} [stops]          the addresses forming was told not to take in
  *                                       (`stops`), and the code it left out for never having
  *                                       run (`ran`): what a region formed again is told
- * @property {true} [moved]  formed with a cap met, and code taken after it was left out
- *                                       (`ran`) or left out where the cap had cut a block
- *                                       before it: what these stops form may be another
+ * @property {true} [moved]  what its stops form may be another: code was taken after it was
+ *                                       left out (`ran`), and in the order they take it a cap
+ *                                       may be met; or left out where a cap had cut a block
  * @property {{ bits: 32 | 64 }} [mode]  formed without records: the decoder's, to decode a
  *                                       block's again (`recorded`)
  */
@@ -2009,7 +2009,7 @@ export function withRecords(region, form, targets){
     }
     const formable = region.formable ?? region.pages;
     const again = formRegion(readOf(region.sources ?? []), region.entry, { ...form,
-        bytesOf: undefined, records: true, translatable: address=>formable.has(address >>> 12),
+        records: true, translatable: address=>formable.has(address >>> 12),
         ...formedWith(formationOf(region, targets)) });
     return again.hash === region.hash ? again : null;
 }
@@ -2023,7 +2023,6 @@ export function withRecords(region, form, targets){
  *     translatable?: (eip: number) => boolean, leafCalls?: boolean,
  *     callTargets?: Map<number, number[]>, shared?: FormShared,
  *     helpers?: boolean | readonly import('./helpers.js').RuntimeHelper[],
- *     bytesOf?: (start: number, end: number) => Uint8Array,
  *     mode?: { bits: 32 | 64 }, slotHelpers?: boolean, coldReach?: number,
  *     translates?: (instruction: import('./decode/decoder.js').Instruction) => boolean,
  *     baseOf?: (reg: number) => number | null, stops?: number[],
@@ -2054,8 +2053,6 @@ export function withRecords(region, form, targets){
  *     a call needs in the region to be a wasm call rather than two ways out;
  *     shared: what forming found, for other regions formed over the same bytes with the
  *     same `translatable` (`formShared`);
- *     bytesOf: `[start, end)` of what `read` answers, copied at once -- the region's
- *     `sources` are read so where given, a byte at a time through `read` otherwise;
  *     coldReach: how far a conditional branch of a callee formed in may reach and still
  *     be followed, a farther one a way out to cold code (`coldBranch`; 0: every one followed);
  *     slotHelpers: whether a long-mode call through an import slot to a function the
@@ -2407,6 +2404,12 @@ function newForming(){
     /** Whether one that waited was taken after all, and whether a cap left something out. */
     let late = false;
     let capped = false;
+    /** The blocks and bytes a callee's are judged by, the least of the caps. */
+    const leastRoom = { blocks: 0, bytes: 0 };
+    /** Whether a cap was met, or may be with the same code taken in another order: not where
+     * every start met has room at once. */
+    const pastCaps = ()=>capped || starts.end / STRIDE - 1 > leastRoom.blocks
+        || bytes >= leastRoom.bytes;
     /** Whether a callee is left out for never having run. @param {number} target */
     const unran = target=>{
         if (ran === undefined || open || target === first || ran(target)
@@ -2756,8 +2759,8 @@ function newForming(){
         return true;
     };
 
-    /** The bytes read. @param {((start: number, end: number) => Uint8Array) | undefined} bytesOf */
-    const sourcesOf = bytesOf=>{
+    /** The bytes read. */
+    const sourcesOf = ()=>{
         spanCount = mergeSpans(scratch.spans, spanCount);
         /** @type {{ start: number, bytes: Uint8Array }[]} */
         const sources = new Array(spanCount / 2);
@@ -2765,14 +2768,10 @@ function newForming(){
         {
             const start = scratch.spans[2 * k];
             const end = scratch.spans[2 * k + 1];
-            let copy = bytesOf?.(start, end);
-            if (copy === undefined)
+            const copy = new Uint8Array(end - start);
+            for (let i = 0; i < copy.length; i++)
             {
-                copy = new Uint8Array(end - start);
-                for (let i = 0; i < copy.length; i++)
-                {
-                    copy[i] = source(start + i);
-                }
+                copy[i] = source(start + i);
             }
             sources[k] = { start, bytes: copy };
         }
@@ -2827,7 +2826,7 @@ function newForming(){
         helpers = true, leafBlocks = LEAF_BLOCKS, leafBytes = LEAF_BYTES,
         formDepth = FORM_DEPTH, predictedRoom = PREDICTED_ROOM,
         ownRoom,
-        switchEntries: entriesFollowed = SWITCH_ENTRIES, bytesOf, mode: decoding,
+        switchEntries: entriesFollowed = SWITCH_ENTRIES, mode: decoding,
         translates: emitted, baseOf: base, slotHelpers = true, coldReach: reach = COLD_REACH,
         stops, ran: hasRun, records: recording = true, workspace: borrowed } = {})=>
     {
@@ -2870,6 +2869,8 @@ function newForming(){
         waiting.length = shut.length = 0;
         judged = open = false;
         late = capped = false;
+        leastRoom.blocks = Math.min(maxBlocks, BLOCK_LIMIT);
+        leastRoom.bytes = maxBytes;
         first = entry;
         falls = false;
         touched = borrowed ? NO_PAGES : new Set();
@@ -3272,11 +3273,12 @@ function newForming(){
             formable: granted,
             tables,
             hash,
-            sources: sourcesOf(bytesOf),
+            sources: sourcesOf(),
             refused: refused ?? NO_REFUSED,
             ...stopsKept ? { stops: stopsKept } : {},
-            ...(capped || blocks.length >= BLOCK_LIMIT) && (late || blocks.some(({ exit, end })=>
-                exit.kind === 'cut' && stopsKept?.includes(end))) ? { moved: true } : {},
+            ...late && pastCaps() || (capped || blocks.length >= BLOCK_LIMIT)
+                && blocks.some(({ exit, end })=>exit.kind === 'cut' && stopsKept?.includes(end))
+                ? { moved: true } : {},
             ...based === undefined ? {} : { bases: [...based].sort((a, b)=>a[0] - b[0]) },
             ...records || mode === undefined ? {} : { mode },
         };

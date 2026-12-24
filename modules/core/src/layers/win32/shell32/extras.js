@@ -17,6 +17,7 @@ import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { describe } from '../common/com-interface.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
+import { folderByGuid } from '../common/known-folders.js';
 import { paired } from '../common/text.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
@@ -29,6 +30,7 @@ const E_OUTOFMEMORY = 0x8007000e | 0;
 const E_NOINTERFACE = 0x80004002 | 0;
 
 const MAX_PATH = 260;
+const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
 const ERROR_FILENAME_EXCED_RANGE = 206;
 const ERROR_ALREADY_EXISTS = 183;
@@ -36,6 +38,9 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
 const CSIDL_FLAG_DONT_VERIFY = 0x4000;
 const CSIDL_FLAG_CREATE = 0x8000;
 const KF_FLAG_CREATE = 0x8000;
+const KF_FLAG_DONT_VERIFY = 0x4000;
+const KF_FLAG_DEFAULT_PATH = 0x400;
+const KF_FLAG_NOT_PARENT_RELATIVE = 0x200;
 
 /** SHGetNewLinkInfo's flags. */
 const SHGNLI_PIDL = 0x1;
@@ -55,38 +60,6 @@ const CABINETSTATE_VERSION = 2;
  * the system's small, jumbo -- and the icon size of each.
  */
 const IMAGE_SIZES = Object.freeze([32, 16, 48, 16, 256]);
-
-/** The known folders this build has, as the CSIDL each is. */
-const KNOWN_FOLDERS = Object.freeze({
-    '{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}': 0x0000, // FOLDERID_Desktop
-    '{FDD39AD0-238F-46AF-ADB4-6C85480369C7}': 0x0005, // FOLDERID_Documents
-    '{3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}': 0x001a, // FOLDERID_RoamingAppData
-    '{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}': 0x001c, // FOLDERID_LocalAppData
-    '{905E63B6-C1BF-494E-B29C-65B732D3D21A}': 0x0026, // FOLDERID_ProgramFiles
-    '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}': 0x0025, // FOLDERID_System
-    '{F38BF404-1D43-42F2-9305-67DE0B28FC23}': 0x0024, // FOLDERID_Windows
-    '{0AC0837C-BBF8-452A-850D-79D08E667CA7}': 0x0011, // FOLDERID_ComputerFolder
-    '{625B53C3-AB48-4EC1-BA1F-A1EF4146FC19}': 0x000b, // FOLDERID_StartMenu
-    '{A77F5D77-2E2B-44C3-A6A2-ABA601054A51}': 0x0002, // FOLDERID_Programs
-    '{B97D20BB-F46A-4C97-BA10-5E3608430854}': 0x0007, // FOLDERID_Startup
-    '{1777F761-68AD-4D8A-87BD-30B759FA33DD}': 0x0006, // FOLDERID_Favorites
-    '{4BD8D571-6D19-48D3-BE97-422220080E43}': 0x000d, // FOLDERID_Music
-    '{33E28130-4E1E-4676-835A-98395C3BC3BB}': 0x0027, // FOLDERID_Pictures
-    '{18989B1D-99B5-455B-841C-AB7C74E4DDFC}': 0x000e, // FOLDERID_Videos
-    '{FD228CB7-AE11-4AE3-864C-16F3910AB8FE}': 0x0014, // FOLDERID_Fonts
-    '{352481E8-33BE-4251-BA85-6007CAEDCF9D}': 0x0020, // FOLDERID_InternetCache
-    '{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}': 0x0029, // FOLDERID_SystemX86
-    '{62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}': 0x0023, // FOLDERID_ProgramData
-    '{5E6C858F-0E22-4760-9AFE-EA3317B67173}': 0x0028, // FOLDERID_Profile
-    '{F7F1ED05-9F6D-47A2-AAAE-29D317C6F066}': 0x002b, // FOLDERID_ProgramFilesCommon
-    '{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}': 0x002a, // FOLDERID_ProgramFilesX86
-    '{DE974D24-D9C6-4D3E-BF91-F4455120B917}': 0x002c, // FOLDERID_ProgramFilesCommonX86
-    '{A4115719-D62E-491D-AA7C-E74B8BE3B067}': 0x0016, // FOLDERID_CommonStartMenu
-    '{0139D44E-6AFE-49F2-8690-3DAFCAE6FFB8}': 0x0017, // FOLDERID_CommonPrograms
-    '{82A5EA35-D9CD-47C5-9629-E15D2F714E6E}': 0x0018, // FOLDERID_CommonStartup
-    '{C4AA340D-F20F-4863-AFEF-F87EF2E6BA25}': 0x0019, // FOLDERID_PublicDesktop
-    '{ED4824AF-DCE4-45A8-81E2-FC7965083634}': 0x002e, // FOLDERID_PublicDocuments
-});
 
 const IID_IIMAGELIST = '{46EB5926-582E-4017-9FDF-E8998DAA0950}';
 /** IImageList's methods after IUnknown's three. */
@@ -153,6 +126,8 @@ const IID_IIMAGELIST2 = '{192B9D83-50FC-457B-90A0-2B82A8B5DAE1}';
  *           when a call is made, the table being built when these are.
  * @property {(path: string) => number} listFor  An item id list for a path; 0 for no memory.
  * @property {(path: string) => boolean} exists  Whether the volume has the path.
+ * @property {boolean} volume  whether there is one to look in
+ * @property {(name: string) => string | null} folderPath  a known folder's, by its name
  * @property {(name: string) => { text: string, attributes: number } | null} parse
  *           What the desktop folder's ParseDisplayName finds for a name.
  */
@@ -250,6 +225,25 @@ export function createShellExtras(host, parts){
         }, room & 0xffff);
     };
 
+    /** A directory with those it lies in: 0, or the error. @param {string} path */
+    const makeDirectory = async path=>{
+        const made = await scratch((path.length + 1) * 2, async at=>{
+            guest.W.write(at, path);
+            return /** @type {number} */ (
+                await parts.table.SHCreateDirectoryExW.handler([0, at, 0])) >>> 0;
+        }, ERROR_NOT_ENOUGH_MEMORY);
+        return made === ERROR_ALREADY_EXISTS ? 0 : made;
+    };
+
+    /**
+     * Where a known folder is, or null: this Windows may not have it, and a 32-bit process is
+     * told of no 64-bit program folder.
+     *
+     * @param {import('../common/known-folders.js').KnownFolder} row
+     */
+    const pathOf = row=>(row.id.endsWith('X64') && guest.pointerSize !== 8 ? null
+        : parts.folderPath(row.name));
+
     /**
      * SHGetFolderPathAndSubDir for either width: the folder's path, the
      * subdirectory under it, verified or made as the CSIDL's flags say.
@@ -277,12 +271,8 @@ export function createShellExtras(host, parts){
         }
         if ((csidl & CSIDL_FLAG_CREATE) !== 0 && !exists(full))
         {
-            const made = await scratch((full.length + 1) * 2, async at=>{
-                guest.W.write(at, full);
-                return /** @type {number} */ (
-                    await parts.table.SHCreateDirectoryExW.handler([0, at, 0])) >>> 0;
-            }, ERROR_NOT_ENOUGH_MEMORY);
-            if (made !== 0 && made !== ERROR_ALREADY_EXISTS)
+            const made = await makeDirectory(full);
+            if (made !== 0)
             {
                 return fromWin32(made);
             }
@@ -593,63 +583,79 @@ export function createShellExtras(host, parts){
             },
         },
 
-        /**
-         * The CSIDL's list for a known folder this build has; E_INVALIDARG
-         * for one it has not.
-         */
+        /** A list for a folder with a path or without one, and none for a GUID nobody knows. */
         SHGetKnownFolderIDList: {
             sig: 'HRESULT SHGetKnownFolderIDList(REFKNOWNFOLDERID rfid, DWORD dwFlags, '
                 + 'HANDLE hToken, PIDLIST_ABSOLUTE *ppidl)',
             /** @param {number[]} args */
             handler: ([id, , token, out])=>{
-                if (wholeAddress(out) === 0 || (id >>> 0) === 0)
-                {
-                    return E_INVALIDARG;
-                }
-                const csidl = KNOWN_FOLDERS[/** @type {keyof typeof KNOWN_FOLDERS} */ (
-                    guest.guid(id))];
-                if (csidl === undefined)
-                {
-                    answerPtr(out, 0);
-                    return E_INVALIDARG;
-                }
-                return parts.table.SHGetFolderLocation.handler([0, csidl, token, 0, out]);
-            },
-        },
-
-        /**
-         * The folder's path in task memory, the caller's to CoTaskMemFree;
-         * KF_FLAG_CREATE makes it. A null where it would go on any failure.
-         */
-        SHGetKnownFolderPath: {
-            sig: 'HRESULT SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags, '
-                + 'HANDLE hToken, PWSTR *ppszPath)',
-            /** @param {number[]} args */
-            handler: async([id, flags, token, out])=>{
                 if (wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
                 answerPtr(out, 0);
-                const csidl = (id >>> 0) === 0 ? undefined
-                    : KNOWN_FOLDERS[/** @type {keyof typeof KNOWN_FOLDERS} */ (
-                        guest.guid(id))];
-                if (csidl === undefined)
+                if (wholeAddress(id) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const create = ((flags >>> 0) & KF_FLAG_CREATE) !== 0 ? CSIDL_FLAG_CREATE : 0;
-                const found = await scratch(MAX_PATH * 2, async at=>{
-                    const hr = /** @type {number} */ (await parts.table.SHGetFolderPathW.handler(
-                        [0, csidl | create, token, 0, at])) | 0;
-                    return hr < 0 ? { hr, path: null } : { hr: S_OK, path: guest.optionalText(at,
-                        true, 0x8000) };
-                }, { hr: E_OUTOFMEMORY, path: null });
-                if (found.path === null)
+                const row = folderByGuid(guest.guid(id));
+                if (row?.csidl)
                 {
-                    return found.hr;
+                    return parts.table.SHGetFolderLocation.handler(
+                        [0, row.csidl[0], token, 0, out]);
                 }
-                const at = await taskString(found.path);
+                const name = row && (row.parsing ?? pathOf(row));
+                if (!name)
+                {
+                    return fromWin32(ERROR_FILE_NOT_FOUND);
+                }
+                const list = listFor(name);
+                answerPtr(out, list);
+                return list === 0 ? E_OUTOFMEMORY : S_OK;
+            },
+        },
+
+        /**
+         * The folder's path in task memory, the caller's to CoTaskMemFree, and a null there on
+         * any failure. One that is not on the volume is refused, unless the caller asks for it
+         * to be made or not looked for; one with no path at all is another error.
+         */
+        SHGetKnownFolderPath: {
+            sig: 'HRESULT SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags, '
+                + 'HANDLE hToken, PWSTR *ppszPath)',
+            /** @param {number[]} args */
+            handler: async([id, flags, , out])=>{
+                if (wholeAddress(out) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                answerPtr(out, 0);
+                if (wholeAddress(id) === 0
+                    || (flags & (KF_FLAG_NOT_PARENT_RELATIVE | KF_FLAG_DEFAULT_PATH))
+                        === KF_FLAG_NOT_PARENT_RELATIVE)
+                {
+                    return E_INVALIDARG;
+                }
+                const row = folderByGuid(guest.guid(id));
+                if (row?.parsing)
+                {
+                    return E_FAIL;
+                }
+                const path = row && pathOf(row);
+                if (!path)
+                {
+                    return fromWin32(ERROR_FILE_NOT_FOUND);
+                }
+                if (parts.volume && !exists(path))
+                {
+                    const made = (flags & KF_FLAG_CREATE) !== 0 ? await makeDirectory(path)
+                        : (flags & KF_FLAG_DONT_VERIFY) !== 0 ? 0 : ERROR_FILE_NOT_FOUND;
+                    if (made !== 0)
+                    {
+                        return fromWin32(made);
+                    }
+                }
+                const at = await taskString(path);
                 answerPtr(out, at);
                 return at ? S_OK : E_OUTOFMEMORY;
             },

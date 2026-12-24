@@ -75,9 +75,10 @@ const BYTE_KIND = ARRAYS.indexOf(Uint8Array);
  * What a call record holds after its arguments, one bit each. LENT: the
  * program's memory the call reads, as where it lies -- address, length and
  * the fence sequence the played side publishes once the call has read it
- * (`fence.js`) -- rather than its bytes.
+ * (`fence.js`) -- rather than its bytes. REFUSED holds nothing: the program was
+ * refused what the call makes.
  */
-export const SECTION = { ALLOCS: 1, REPLIES: 2, LENT: 16 };
+export const SECTION = { ALLOCS: 1, REPLIES: 2, REFUSED: 4, LENT: 16 };
 
 /** How the caller waits for a call: not at all, for its answer, or when the played side holds it. */
 export const WAIT = { NONE: 0, ANSWER: 1, PACED: 2 };
@@ -694,6 +695,7 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
  * @property {DataView} [batch]  borrowed only inside the reader's callback
  * @property {number} allocAt  byte of the first allocation address, zero without a section
  * @property {number} allocCount  number of recorded allocation answers
+ * @property {boolean} refused  whether the program was refused what it makes
  * @property {number} lentAt  byte of the first lend in that batch
  * @property {number} lentCount  how many successive lends to read
  * @property {number} [wait]       one of `WAIT`
@@ -1099,7 +1101,7 @@ export function createReader({ ref, service, owned = false, run }){
     };
     /** @returns {ReadCall} */
     const freshCall = ()=>({ op: 0, t: 0, m: undefined, a: undefined, v: undefined,
-        replies: undefined, batch: undefined, allocAt: 0, allocCount: 0,
+        replies: undefined, batch: undefined, allocAt: 0, allocCount: 0, refused: false,
         lentAt: 0, lentCount: 0, wait: undefined, serial: undefined });
     /**
      * The call each depth of reading reads into, and its argument lists by count: a reading
@@ -1139,6 +1141,7 @@ export function createReader({ ref, service, owned = false, run }){
         call.batch = view;
         call.allocAt = 0;
         call.allocCount = 0;
+        call.refused = false;
         call.lentAt = 0;
         call.lentCount = 0;
         call.wait = undefined;
@@ -1202,6 +1205,7 @@ export function createReader({ ref, service, owned = false, run }){
         }
         need(1);
         const sections = bytes[at++];
+        call.refused = (sections & SECTION.REFUSED) !== 0;
         if (sections & SECTION.ALLOCS)
         {
             call.allocCount = emit32();

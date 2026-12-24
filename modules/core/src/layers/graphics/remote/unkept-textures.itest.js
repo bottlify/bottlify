@@ -21,7 +21,7 @@ import {
 import { createDirect3D10 } from '../d3d10/root.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { guestMemory, random } from './played-fixtures.js';

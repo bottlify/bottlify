@@ -19,7 +19,7 @@
  * **Recorded commands.** What a GPU would do is checked by what it was asked
  * to do -- which pass, which pipeline with which descriptor, which bind group
  * entries, which draw -- through the recording device in
- * `webgpu/internal/fake-device.js`. Nothing here judges a frame by looking.
+ * `webgpu/internal/fake-device.fixture.js`. Nothing here judges a frame by looking.
  */
 
 import { test } from 'node:test';
@@ -44,7 +44,7 @@ import {
     quadHullShader, r, ret, s, sample, solidPixelShader, t, triangleGeometryShader, utof, v,
 } from './shader-fixtures.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { generationOf } from '../webgpu/internal/object-cache.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
 import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';

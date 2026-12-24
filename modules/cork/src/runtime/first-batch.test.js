@@ -143,6 +143,59 @@ for (const seed of [31, 32, 33])
         });
 }
 
+for (const seed of [41, 42, 43])
+{
+    test(`regions translators form again with copies are those formed here (seed ${seed})`,
+        async()=>{
+            const next = random(seed);
+            const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+            // mov ecx, n; L: call F; dec ecx; jnz L; hlt; F: some of add, xor, inc of edx; ret -
+            // F a block of the loop, with no entry until translated code keeps leaving for it.
+            const loops = Array.from({ length: 5 }, (_, k)=>({ at: 0x2000 + k * 0x1000,
+                code: [0xb9, 50 + pick(200), 0, 0, 0, 0xe8, 0x04, 0, 0, 0, 0x49, 0x75, 0xf8, 0xf4,
+                    ...Array.from({ length: 1 + pick(5) }, ()=>[[0x83, 0xc2, pick(128)],
+                        [0x83, 0xf2, pick(128)], [0x42]][pick(3)]).flat(), 0xc3] }));
+            const inner = loops.map(({ at })=>at + 14);
+            const run = async(/** @type {Record<string, unknown>} */ config, /** @type {boolean} */ shared)=>{
+                const m = machine(config, { shared });
+                try
+                {
+                    await untilTranslatorsLoaded(m, shared ? 1 : 0);
+                    for (const { at, code } of loops)
+                    {
+                        m.write(at, code);
+                        m.runtime.noteHot(at, 0, 64);
+                    }
+                    await translateUntil(m, ()=>loops.every(({ at })=>m.runtime.entryOf(at) >= 0));
+                    assert.ok(inner.every(at=>m.runtime.entryOf(at) < 0), 'none enters a loop');
+                    inner.forEach(at=>Array.from({ length: 64 }, ()=>m.runtime.missAt?.(at)));
+                    await translateUntil(m, ()=>inner.every(at=>m.runtime.entryOf(at) >= 0));
+                    const ends = [...loops.map(({ at })=>at), ...inner].map(at=>{
+                        m.setReg(2, 0);
+                        m.setReg(4, 0xf0000);
+                        m.write(0xf0000, [0x0d, at >>> 8 & 0xf0, 0, 0]);
+                        const { kind } = m.runtime.run(m.runtime.entryOf(at), 1e6);
+                        const { hash, blocks } = /** @type {any} */ (m.runtime)
+                            .recordOf(m.runtime.entryOf(at));
+                        return { at, kind, edx: m.reg(2), hash, blocks };
+                    });
+                    const { copied, reforms, reformsApart } = /** @type {any} */ (
+                        m.runtime.diagnostics());
+                    return { ends, copied, reforms, reformsApart };
+                }
+                finally
+                {
+                    await m.runtime.flush();
+                }
+            };
+            const here = await run({}, false);
+            const apart = await run({ worker: true, translators: 1, run: await runOf() }, true);
+            assert.deepEqual(apart.ends, here.ends);
+            assert.deepEqual([here.copied, here.reformsApart, here.reforms], [5, 0, 0]);
+            assert.deepEqual([apart.copied, apart.reformsApart, apart.reforms], [5, 5, 0]);
+        });
+}
+
 test('a loop met while the region it is in is with a translator is not made twice', async()=>{
     for (let round = 0; round < 6; round++)
     {

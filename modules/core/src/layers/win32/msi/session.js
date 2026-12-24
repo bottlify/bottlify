@@ -23,7 +23,7 @@
 
 import { MSICONDITION, evaluateCondition } from './condition.js';
 import { formatRecord } from './format.js';
-import { shellFolders } from '../advapi32/registry.js';
+import { shellFolders } from '../common/known-folders.js';
 import { readSummary, PID } from './summary.js';
 import { createRecord } from './record.js';
 import { installerVersion } from './version.js';
@@ -159,9 +159,9 @@ export function machineProperties(machine){
         ['System16Folder', `${windowsFolder}system\\`],
         ['TempFolder', slashed(machine.tempFolder)],
         ['ProgramFilesFolder', slashed(folders.ProgramFiles)],
-        ['CommonFilesFolder', slashed(folders.CommonFiles)],
-        ['ProgramFiles64Folder', amd64 ? slashed(folders.ProgramFiles64) : ''],
-        ['CommonFiles64Folder', amd64 ? slashed(folders.CommonFiles64) : ''],
+        ['CommonFilesFolder', slashed(folders.ProgramFilesCommon)],
+        ['ProgramFiles64Folder', amd64 ? slashed(folders.ProgramFilesX64) : ''],
+        ['CommonFiles64Folder', amd64 ? slashed(folders.ProgramFilesCommonX64) : ''],
         ['FontsFolder', slashed(folders.Fonts)],
         ['AppDataFolder', slashed(folders.AppData)],
         ['LocalAppDataFolder', slashed(folders['Local AppData'])],
@@ -171,14 +171,14 @@ export function machineProperties(machine){
         ['ProgramMenuFolder', slashed(folders['Common Programs'])],
         ['StartMenuFolder', slashed(folders['Common Start Menu'])],
         ['StartupFolder', slashed(folders['Common Startup'])],
-        ['SendToFolder', `${slashed(folders.Profile)}SendTo\\`],
-        ['FavoritesFolder', `${slashed(folders.Profile)}Favorites\\`],
-        ['TemplateFolder', `${slashed(folders.Profile)}Templates\\`],
-        ['NetHoodFolder', `${slashed(folders.Profile)}NetHood\\`],
-        ['PrintHoodFolder', `${slashed(folders.Profile)}PrintHood\\`],
-        ['RecentFolder', `${slashed(folders.Profile)}Recent\\`],
-        ['MyPicturesFolder', `${slashed(folders.Personal)}My Pictures\\`],
-        ['AdminToolsFolder', `${slashed(folders['Common Programs'])}Administrative Tools\\`],
+        ['SendToFolder', slashed(folders.SendTo)],
+        ['FavoritesFolder', slashed(folders.Favorites)],
+        ['TemplateFolder', slashed(folders.Templates)],
+        ['NetHoodFolder', slashed(folders.NetHood)],
+        ['PrintHoodFolder', slashed(folders.PrintHood)],
+        ['RecentFolder', slashed(folders.Recent)],
+        ['MyPicturesFolder', slashed(folders['My Pictures'])],
+        ['AdminToolsFolder', slashed(folders['Common Administrative Tools'])],
         ['ROOTDRIVE', windowsFolder.slice(0, 3)],
         ['Privileged', 1],
         ['AdminUser', 1],

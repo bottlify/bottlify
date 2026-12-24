@@ -34,7 +34,7 @@ import {
 } from '../d3d8/constants.js';
 import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from './device.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { UNIFORM_AT } from '../d3d8/render.js';
 import { commandSlot } from './commands.js';

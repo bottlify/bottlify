@@ -22,7 +22,7 @@ import { createLevelSpill } from './level-spill.js';
 import { Level } from './objects.js';
 import { createTexelStore } from '../internal/texel-store.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { channelSpace, ownedSpace } from '../../cache/module.js';
 import { NoRoom } from '../../cache/scratch.js';

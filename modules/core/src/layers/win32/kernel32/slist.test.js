@@ -87,7 +87,8 @@ test('the fastcall push moves ECX and EDX under the return address and jumps to 
             return TRAP;
         },
     };
-    const fast = fns.InterlockedPushEntrySList.natives.RtlInterlockedPushListSList;
+    const fast = /** @type {any} */ (fns.InterlockedPushEntrySList.natives
+        .RtlInterlockedPushListSList);
     assert.equal(fast.guest(builder), CODE);
     const relative = TRAP - (CODE + 9);
     assert.deepEqual([...bytes.subarray(CODE, CODE + 9)], [0x58, 0x52, 0x51, 0x50, 0xe9,

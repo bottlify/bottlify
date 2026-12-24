@@ -27,7 +27,7 @@ import { commandSlot } from '../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createReferenceCount } from '../d3d9/resources.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import v8 from 'node:v8';
 import vm from 'node:vm';
@@ -45,6 +45,7 @@ const RAM_BASE = 0x40000000;
  * @param {boolean} [options.held]  Hold the calls until pump.
  * @param {object} [options.services]  what the recorded root is given besides
  * @param {(played: any) => any} [options.wrap]  the played root as the rings see it
+ * @param {(...said: any[]) => void} [options.divergence]  what the played side says
  */
 async function carried(factory, options = {}){
     const shared = await sharedGuest({ ramBytes: 4 << 20, base: RAM_BASE });
@@ -55,7 +56,8 @@ async function carried(factory, options = {}){
         return at;
     } };
     const played = playedDirect3D(options.played ?? factory, { ...deviceRooms(), ...memory,
-        writeBack: nothingWrittenBack, borrower: shared.borrower });
+        writeBack: nothingWrittenBack, borrower: shared.borrower,
+        divergence: options.divergence });
     const { sender, pump } = carriedTo(options.wrap ? options.wrap(played) : played,
         { lending: shared.lent, held: options.held });
     const d3d = recordedDirect3D(factory, { ...deviceRooms(), ...memory, watchWrites: null,
@@ -1058,6 +1060,86 @@ test('seeded objects made, let go of and made again on two devices, services han
         sender.flush();
         pump();
         assert.deepEqual(wrong.slice(0, 3), [], `seed ${seed}`);
+    }
+});
+
+test('an object only one side made is a loss said with both answers, and the objects after it are'
+    + ' the ones they were', async()=>{
+    for (const refusing of ['played', 'recorded'])
+    {
+        /** @type {string[]} */
+        const touched = [];
+        const factory = (/** @type {string} */ side)=>(/** @type {any} */ services)=>{
+            let asked = 0;
+            return {
+                /** @param {{ thing?: any }} out */
+                CreateThing(out){
+                    out.thing = null;
+                    if (++asked === 2 && side === refusing)
+                    {
+                        return 0x8007000e;
+                    }
+                    services.allocate(16);
+                    const name = asked;
+                    out.thing = {
+                        Touch(){
+                            touched.push(`${side} ${name}`);
+                            return D3D_OK;
+                        },
+                        /** @param {any} other @param {{ thing?: any }} child */
+                        CreateFrom(other, child){
+                            touched.push(`${side} ${name} from ${other === null ? 'none' : 'one'}`);
+                            child.thing = { Touch(){
+                                touched.push(`${side} ${name}'s`);
+                                return D3D_OK;
+                            } };
+                            return D3D_OK;
+                        },
+                        GetData: ()=>D3D_OK,
+                        diagnostics: ()=>({}),
+                    };
+                    return D3D_OK;
+                },
+                GetData: ()=>D3D_OK,
+            };
+        };
+        /** @type {any[][]} */
+        const said = [];
+        const { d3d } = await carried(factory('recorded'), { played: factory('played'),
+            divergence: (...one)=>said.push(one) });
+        const things = [1, 2, 3].map(()=>{
+            /** @type {{ thing?: any }} */
+            const out = {};
+            d3d.CreateThing(out);
+            return out.thing;
+        });
+        things.forEach(thing=>thing?.Touch());
+        assert.equal(await d3d.GetData({}), D3D_OK);
+        assert.deepEqual(touched.filter(one=>one.startsWith('played')), ['played 1', 'played 3'],
+            refusing);
+        assert.equal(said.length, 1, refusing);
+        assert.equal(said[0][2], 'loss');
+        assert.match(said[0][1], refusing === 'played'
+            ? /CreateThing gave the program 1 object\(s\) and answered 0x8007000e where it is drawn/
+            : /CreateThing refused the program and answered 0x0 where it is drawn: 1 object/);
+        if (refusing === 'played')
+        {
+            assert.equal(await things[1].GetData({}), 0x8007000e, 'waited for, it is refused');
+            touched.length = 0;
+            // What is made of the lost one is lost too; made with it, it is made with none.
+            const children = [things[1], things[2]].map(thing=>{
+                /** @type {{ thing?: any }} */
+                const out = {};
+                assert.equal(thing.CreateFrom(things[1], out), D3D_OK);
+                return out.thing;
+            });
+            children.forEach(child=>child.Touch());
+            assert.equal(await d3d.GetData({}), D3D_OK);
+            assert.deepEqual(touched.filter(one=>one.startsWith('played')),
+                ['played 3 from none', 'played 3\'s']);
+            assert.match(said[1][1], /CreateFrom gave the program 1 object/);
+            assert.equal(said.length, 2);
+        }
     }
 });
 

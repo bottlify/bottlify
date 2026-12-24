@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { STILL } from '../../../tools/fixtures/still-programs.mjs';
 import { createApp } from './app.js';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 test('the last thing GDI drew on a window over a device\'s picture is seen', async()=>{
     const gpu = createFakeDevice();

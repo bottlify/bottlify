@@ -161,5 +161,12 @@ export function playedDirect3D10(factory, options){
             watchWrites: memory.watch,
         },
     }), { write: options.writeBack, pointerSize: options.pointerSize,
-        borrower: options.borrower, counting: D3D10_COUNTS });
+        borrower: options.borrower, counting: D3D10_COUNTS,
+        lose: detail=>{
+            if (!options.divergence)
+            {
+                throw new Error(`remote: ${detail}`);
+            }
+            options.divergence('Direct3D 10', detail, 'loss');
+        } });
 }

@@ -25,7 +25,7 @@ function setup({ room = true } = {}){
     let heap = 0x00900000;
     let stacks = 0x00500000;
     /** @type {Record<string, number>} */
-    let registers = { ebx: 1, esi: 2, edi: 3, ebp: 4, esp: 0x00120000, eip: 0x00401000 };
+    const registers = { ebx: 1, esi: 2, edi: 3, ebp: 4, esp: 0x00120000, eip: 0x00401000 };
     /** @type {Record<string, number>[]} */
     const set = [];
     /** @type {number[]} */
@@ -35,13 +35,21 @@ function setup({ room = true } = {}){
     /** @type {number[]} */
     const exits = [];
     const thread = { stackBase: 0x00130000, stackLimit: 0x00030000 };
+    const guest = /** @type {any} */ ({ pointerSize: 4,
+        u32: (/** @type {number} */ at)=>words.get(at >>> 0) ?? 0,
+        set32: (/** @type {number} */ at, /** @type {number} */ value)=>
+            words.set(at >>> 0, value >>> 0) });
+    Object.assign(guest, { ptr: guest.u32, setPtr: guest.set32 });
     const fns = createFiberFunctions({
-        readU32: address=>words.get(address >>> 0) ?? 0,
-        writeU32: (address, value)=>words.set(address >>> 0, value >>> 0),
-        registers: ()=>registers,
-        setRegisters: values=>{
-            set.push(values);
-            registers = { ...registers, ...values };
+        guest,
+        register: name=>registers[name],
+        setRegister: (name, value)=>{
+            registers[name] = Number(value);
+            // The instruction pointer goes last.
+            if (name === 'eip')
+            {
+                set.push({ ...registers });
+            }
         },
         currentThread: ()=>thread,
         teb: ()=>TEB_AT,

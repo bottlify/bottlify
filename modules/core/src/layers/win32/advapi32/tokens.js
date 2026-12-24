@@ -25,6 +25,7 @@
  * call that hands one out.
  */
 
+import { everyRight } from '../kernel32/access.js';
 import { guestFields } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
 import { COMPUTER_NAME } from '../kernel32/drives.js';
@@ -60,6 +61,7 @@ const STATUS_BUFFER_TOO_SMALL = 0xc0000023;
 const STATUS_ACCESS_DENIED = 0xc0000022;
 /** A success that says some of the privileges asked for are not the token's. */
 const STATUS_NOT_ALL_ASSIGNED = 0x106;
+const STATUS_GENERIC_NOT_MAPPED = 0xc00000e6;
 const STATUS_INVALID_PARAMETER = 0xc000000d;
 
 /** Codes this surface reports. */
@@ -82,6 +84,7 @@ const ERROR_NO_SUCH_PRIVILEGE = 1313;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_UNKNOWN_REVISION = 1305;
 const ERROR_INVALID_ACL = 1336;
+const ERROR_GENERIC_NOT_MAPPED = 1360;
 const ERROR_INVALID_SID = 1337;
 const ERROR_INVALID_SECURITY_DESCR = 1338;
 const ERROR_ALLOTTED_SPACE_EXCEEDED = 1344;
@@ -212,7 +215,8 @@ const TokenIsAppContainer = 29;
 const STATUS_OF_ERROR = new Map([[ERROR_INVALID_HANDLE, STATUS_INVALID_HANDLE],
     [ERROR_NO_TOKEN, STATUS_NO_TOKEN],
     [ERROR_INSUFFICIENT_BUFFER, STATUS_BUFFER_TOO_SMALL],
-    [ERROR_NOT_ALL_ASSIGNED, STATUS_NOT_ALL_ASSIGNED]]);
+    [ERROR_NOT_ALL_ASSIGNED, STATUS_NOT_ALL_ASSIGNED],
+    [ERROR_GENERIC_NOT_MAPPED, STATUS_GENERIC_NOT_MAPPED]]);
 
 /** CreateRestrictedToken's flag that leaves a token SeChangeNotifyPrivilege alone. */
 const DISABLE_MAX_PRIVILEGE = 0x1;
@@ -358,8 +362,6 @@ const SE_REGISTRY_WOW64_32KEY = 12;
 /** @param {number} type */
 const isKeyType = type=>(type >>> 0) === SE_REGISTRY_KEY
     || (type >>> 0) === SE_REGISTRY_WOW64_32KEY;
-/** Every standard and specific right: what GENERIC_ALL comes to on any object. */
-const ALL_RIGHTS = 0x001fffff;
 
 /** @param {Sid} sid @returns {Uint8Array} the SID, laid out */
 export const sidBytes = sid=>{
@@ -865,6 +867,7 @@ export const accountNamed = written=>{
  * @property {(code: number) => void} setLastError
  * @property {(bytes: number) => number} allocate  LocalFree-compatible.
  * @property {{ open: (type: string, object: any) => number,
+ *              typeOf?: (handle: number) => string | null,
  *              resolve: (handle: number, type?: string) => any,
  *              close?: (handle: number) => any }} handles
  *           The one handle table: a token is closed with CloseHandle like
@@ -1952,6 +1955,10 @@ export function createTokenFunctions(host){
     const PSEUDO_OBJECTS = new Map([[0xffffffff, { pseudo: 'process' }],
         [0xfffffffe, { pseudo: 'thread' }], [0xfffffffd, { pseudo: 'token' }]]);
 
+    /** What kind of object a handle names, '' for none. @param {number} handle */
+    const kindOf = handle=>PSEUDO_OBJECTS.get(handle >>> 0)?.pseudo
+        ?? host.handles.typeOf?.(handle >>> 0) ?? '';
+
     /** @param {number} handle @returns {object | null} the kernel object a handle names */
     const kernelObject = handle=>{
         const pseudo = PSEUDO_OBJECTS.get(handle >>> 0);
@@ -1978,13 +1985,18 @@ export function createTokenFunctions(host){
      */
     const objectSecurity = new WeakMap();
 
-    /** @returns {import('./descriptors.js').DescriptorParts} what an object starts with */
-    const defaultParts = ()=>({
+    /**
+     * What an object starts with: the administrators and the system have every right of its
+     * kind.
+     *
+     * @param {string} [kind] @returns {import('./descriptors.js').DescriptorParts}
+     */
+    const defaultParts = (kind = '')=>({
         control: SE_DACL_PRESENT,
         owner: sidBytes(DEFAULT_OWNER),
         group: sidBytes(PRIMARY_GROUP),
         dacl: aclBytes([GROUP_SIDS[2], SYSTEM_SID].map(sid=>
-            aceBytes(ACCESS_ALLOWED_ACE_TYPE, 0, ALL_RIGHTS, sidBytes(sid)))),
+            aceBytes(ACCESS_ALLOWED_ACE_TYPE, 0, everyRight(kind), sidBytes(sid)))),
     });
 
     /**
@@ -1997,7 +2009,7 @@ export function createTokenFunctions(host){
      * @returns {import('./descriptors.js').DescriptorParts}
      */
     const tokenDefaultParts = ()=>({
-        ...defaultParts(),
+        ...defaultParts('token'),
         control: SE_DACL_PRESENT | SE_SACL_PRESENT,
         sacl: aclBytes([aceBytes(SYSTEM_MANDATORY_LABEL_ACE_TYPE, 0,
             MANDATORY_LABEL_NO_WRITE_UP, sidBytes(HIGH_INTEGRITY))]),
@@ -2007,10 +2019,10 @@ export function createTokenFunctions(host){
      * The parts a SECURITY_INFORMATION names, put over the object's.
      *
      * @param {object} object @param {import('./descriptors.js').DescriptorParts} parts
-     * @param {number} wanted
+     * @param {number} wanted @param {string} [kind]  the object's, where a handle says it
      */
-    const storeParts = (object, parts, wanted)=>{
-        const held = { ...objectSecurity.get(object) ?? defaultParts() };
+    const storeParts = (object, parts, wanted, kind)=>{
+        const held = { ...objectSecurity.get(object) ?? defaultParts(kind) };
         if ((wanted & OWNER_SECURITY_INFORMATION) !== 0 && parts.owner)
         {
             held.owner = parts.owner;
@@ -2058,7 +2070,7 @@ export function createTokenFunctions(host){
             return null;
         }
         const parts = objectSecurity.get(object)
-            ?? (isToken(handle) ? tokenDefaultParts() : defaultParts());
+            ?? (isToken(handle) ? tokenDefaultParts() : defaultParts(kindOf(handle)));
         const asked = codec.partsAskedFor(parts, wanted);
         return codec.selfRelative(asked);
     };
@@ -2166,6 +2178,11 @@ export function createTokenFunctions(host){
         {
             return { code: ERROR_INVALID_PARAMETER };
         }
+        // "The mask must have been mapped by MapGenericMask to contain no generic rights."
+        if ((desired & (GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL)) !== 0)
+        {
+            return { code: ERROR_GENERIC_NOT_MAPPED };
+        }
         if (guest.u32(privilegesLength) < PRIVILEGE_SET_EMPTY)
         {
             guest.set32(privilegesLength, PRIVILEGE_SET_EMPTY);
@@ -2187,7 +2204,9 @@ export function createTokenFunctions(host){
         const allowed = rights === EVERY_RIGHT ? (map[3] | wanted & ~MAXIMUM_ALLOWED) >>> 0
             : rights;
         const asked = (wanted & MAXIMUM_ALLOWED) !== 0 ? (wanted & ~MAXIMUM_ALLOWED) : wanted;
-        const ok = (asked & ~allowed) === 0 && (wanted === MAXIMUM_ALLOWED ? allowed !== 0 : true);
+        // Asking for nothing is granted nothing, and refused.
+        const ok = wanted !== 0 && (asked & ~allowed) === 0
+            && (wanted === MAXIMUM_ALLOWED ? allowed !== 0 : true);
         const answer = (wanted & MAXIMUM_ALLOWED) !== 0 ? allowed >>> 0 : asked;
         return { code: ERROR_SUCCESS, ok, granted: ok ? answer : 0 };
     };
@@ -2365,7 +2384,7 @@ export function createTokenFunctions(host){
                     {
                         return STATUS_ACCESS_VIOLATION;
                     }
-                    storeParts(object, parts, wanted >>> 0);
+                    storeParts(object, parts, wanted >>> 0, kindOf(handle));
                     return STATUS_SUCCESS;
                 },
             },
@@ -2870,7 +2889,7 @@ export function createTokenFunctions(host){
                     return host.keySecurity?.().keep(handle, wanted >>> 0, parts)
                         ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
                 }
-                storeParts(object, parts, wanted >>> 0);
+                storeParts(object, parts, wanted >>> 0, kindOf(handle));
                 return ERROR_SUCCESS;
             },
         },
@@ -2927,7 +2946,7 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_SECURITY_DESCR);
                 }
-                storeParts(object, parts, wanted >>> 0);
+                storeParts(object, parts, wanted >>> 0, kindOf(handle));
                 return 1;
             },
         },

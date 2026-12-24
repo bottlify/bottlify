@@ -1148,7 +1148,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          * diagnostics listed them (`system/buffers.js`), or null where it
          * lists none.
          */
-        buffers: ()=>(Array.isArray(diagnostics?.buffers) ? diagnostics.buffers : null),
+        buffers: ()=>diagnostics?.buffers ?? null,
 
         /** The calls waited on, by name, with the milliseconds they took. */
         waits: ()=>Object.fromEntries([...waits].map(([name, sum])=>[name, {
