@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { lastingI32Table, workspaceTranslation } from '../emit/workspace.js';
+import { atWorkspaceEnd, lastingI32Table, workspaceTranslation } from '../emit/workspace.js';
 
 /** Words a chunk of rows holds: a region's sets take a few each. */
 const CHUNK_WORDS = 2048;
@@ -16,6 +16,10 @@ let chunks = 0;
 let chunkUsed = 0;
 /** The translation the chunks and the sets handed out are of. */
 let translation = -1;
+atWorkspaceEnd(()=>{
+    CHUNKS.fill(undefined);
+    translation = -1;
+});
 
 /** Sets handed out again in the next translation (`localSet`), and how many are out. */
 const KEPT = 2048;

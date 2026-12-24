@@ -25,8 +25,11 @@
  *   its blocks into the same groups.
  */
 
+import { KeptBlock } from './kept-block.js';
 import { createBuildLog, pipelineDescriptor, pipelineKey, vertexBuffersOf } from './pipeline.js';
 import { VERTEX_SAMPLER_BINDING } from '../../d3d9/wgsl.js';
+
+/** @typedef {import('./kept-block.js').UniformBlock} UniformBlock */
 
 /**
  * D3DDECLTYPE -> the WebGPU vertex format, and the shape the shader reads.
@@ -168,157 +171,119 @@ export function shapeKey(layout){
 }
 
 /**
- * The three uniform blocks a stage's constant file becomes: the floats the
- * shader reaches, all sixteen integer registers, and the sixteen booleans
- * packed four to a vector. Each is taken from the frame's arena, so a draw's
- * constants stay what they were when it was recorded.
+ * The float registers a draw's shader reaches, formed for `layConstants`: the program's (the
+ * whole file, where one is read by an address), then zero in the renderer's own, to fill.
  *
- * The float block is as long as the shader declares, which may run past the
- * file -- the register a vertex shader's viewport scale rides in does -- and
- * reads as zero there until the caller fills it: a block shorter than the
- * declaration fails the binding.
- *
- * The integer and boolean blocks are kept (`kept`) while the registers hold
- * the same values in one arena: the same block for the next draw, which a
- * program that sets them once a frame, or never, draws every draw with, and
- * which the uniform ring then lays once (`createUniformPool`). The registers
- * are compared with a copy of what the kept block was made of, eighty words,
- * rather than trusted to a count of writes every writer would have to raise.
- *
- * @param {{ floats: Float32Array, ints: Int32Array, bools: Uint32Array,
- *     intBits?: Float32Array, boolBits?: Float32Array }} file
- * @param {number} reach   Float registers the shader declares.
- * @param {(floats: number, written?: boolean) => Float32Array} take
- * @param {KeptBlocks} [kept]  the stage's
- * @param {number} [serial]  the arena's (`createUniformArena`): a block
- *     outlives none of its resets, and is never another arena's
- * @returns {Float32Array[]}  with `kept`, its one list, filled again by the stage's next draw
+ * @param {{ floats: Float32Array }} file
+ * @param {{ constants: number, ownConstants: number }} shader  registers its block declares,
+ *     and of them the program's, the first
+ * @param {KeptConstants} kept  the stage's
+ * @returns {Float32Array}
  */
-export function constantBlocks(file, reach, take, kept, serial = -1){
-    const count = Math.max(1, reach);
-    // A block the file covers is written whole by the copy, so the arena
-    // need not clear it first; one reaching past the file is cleared for
-    // the registers past it.
-    const covered = count * 4 <= file.floats.length;
-    const floats = take(count * 4, covered);
-    // A draw sets two stages' blocks: the file whole where it fits, rather
-    // than a view of it made to say so.
-    floats.set(count * 4 >= file.floats.length
-        ? file.floats
-        : leadingFloats(file.floats, count, kept));
-    if (kept === undefined || serial < 0 || file.ints.length !== 64 || file.bools.length !== 16)
+export function formConstants(file, shader, kept){
+    const floats = kept.floats.form(Math.max(1, shader.constants) * 4, true);
+    const own = Math.min(shader.ownConstants * 4, file.floats.length);
+    // The same type, which copies bits; a view of the file is kept for each reach.
+    floats.set(leadingFloats(file.floats, own, kept));
+    floats.fill(0, own);
+    return floats;
+}
+
+/**
+ * Whether a stage's draw reads just what its last draw of the frame did, so that the blocks
+ * laid then (`kept.blocks`) stand with nothing formed: the same shader, no constant set since,
+ * and the state behind the renderer's own registers as it was.
+ *
+ * @param {{ sets: number }} file @param {object} shader @param {KeptConstants} kept
+ * @param {{ serial: number }} arena @param {number | undefined} state  the state's version
+ */
+export const constantsStand = (file, shader, kept, arena, state)=>kept.laid.shader === shader
+    && state !== undefined && kept.laid.state === state && kept.laid.sets === file.sets
+    && kept.laid.file === file && kept.laid.serial === arena.serial;
+
+/**
+ * A stage's uniform blocks as its module binds them (`moduleHeader`): the floats formed, then
+ * the integers and the booleans, each only where the shader reads one.
+ * @param {{ intBits: Float32Array, boolBits: Float32Array, sets: number }} file
+ * @param {{ readsInts?: boolean, readsBools?: boolean }} shader
+ * @param {KeptConstants} kept
+ * @param {Parameters<import('./kept-block.js').KeptBlock['lay']>[0]} arena
+ * @param {number} [state]  for `constantsStand`: without it the next draw forms them again
+ * @returns {UniformBlock[]}  the stage's one list, filled again by its next draw
+ */
+export function layConstants(file, shader, kept, arena, state){
+    const { blocks, laid } = kept;
+    laid.shader = kept.floats.keep ? shader : null;
+    laid.file = file;
+    laid.sets = file.sets;
+    laid.state = state;
+    laid.serial = arena.serial;
+    let count = 0;
+    blocks[count++] = kept.floats.lay(arena);
+    if (shader.readsInts)
     {
-        return [floats, intsBlock(file, take), boolsBlock(file, take)];
+        kept.ints.form(INT_WORDS, true).set(file.intBits);
+        blocks[count++] = kept.ints.lay(arena);
     }
-    const fresh = kept.serial !== serial;
-    if (fresh || kept.ints === null || !sameWords(kept.intsMade, file.ints))
+    if (shader.readsBools)
     {
-        kept.ints = intsBlock(file, take);
-        kept.intsMade.set(file.ints);
+        kept.bools.form(BOOL_WORDS, true).set(file.boolBits);
+        blocks[count++] = kept.bools.lay(arena);
     }
-    if (fresh || kept.bools === null || !sameWords(kept.boolsMade, file.bools))
+    if (blocks.length !== count)
     {
-        kept.bools = boolsBlock(file, take);
-        kept.boolsMade.set(file.bools);
+        blocks.length = count;
     }
-    kept.serial = serial;
-    const blocks = kept.blocks;
-    blocks[0] = floats;
-    blocks[1] = kept.ints;
-    blocks[2] = kept.bools;
     return blocks;
 }
 
+/** Sixteen integer registers of four words, and sixteen booleans of one. */
+const INT_WORDS = 64;
+const BOOL_WORDS = 16;
+
+/** How many blocks `layConstants` lays for a shader. @param {any} shader */
+const blocksOf = shader=>1 + (shader.readsInts ? 1 : 0) + (shader.readsBools ? 1 : 0);
+
 /**
- * The first `count` registers of a float file, as a view kept from draw to
- * draw (`kept`): every shader draw copies two of them, and a view made each
- * time was most of what a draw left behind.
+ * A stage's constant blocks as its draws lay them, one after another.
+ * @typedef {Object} KeptConstants
+ * @property {KeptBlock} floats
+ * @property {KeptBlock} ints
+ * @property {KeptBlock} bools
+ * @property {UniformBlock[]} blocks  what `layConstants` answers
+ * @property {{ shader: object | null, file: object | null, sets: number,
+ *     state: number | undefined, serial: number }} laid  what the last draw's were laid for:
+ *     its shader, the file and its `sets`, the state's version, the arena's frame
+ * @property {Float32Array | null} leadingOf  the float file the views below are of
+ * @property {Map<number, Float32Array>} leading  views of its first floats, by count
+ */
+
+/** @param {boolean} [keep] @returns {KeptConstants} */
+export const keptConstants = keep=>({ floats: new KeptBlock(keep), ints: new KeptBlock(keep),
+    bools: new KeptBlock(keep), blocks: [],
+    laid: { shader: null, file: null, sets: -1, state: undefined, serial: -1 },
+    leadingOf: null, leading: new Map() });
+
+/**
+ * The first `count` floats of a file, as a view kept from draw to draw: a view made each time
+ * was most of what a draw left behind.
  *
- * @param {Float32Array} floats @param {number} count
- * @param {KeptBlocks} [kept]
+ * @param {Float32Array} floats @param {number} count @param {KeptConstants} kept
  */
 const leadingFloats = (floats, count, kept)=>{
-    if (kept === undefined)
-    {
-        return floats.subarray(0, count * 4);
-    }
     if (kept.leadingOf !== floats)
     {
         kept.leadingOf = floats;
-        kept.leading = [];
+        kept.leading.clear();
     }
-    return kept.leading[count] ??= floats.subarray(0, count * 4);
+    let view = kept.leading.get(count);
+    if (view === undefined)
+    {
+        view = floats.subarray(0, count);
+        kept.leading.set(count, view);
+    }
+    return view;
 };
-
-/**
- * @param {Int32Array | Uint32Array} made @param {Int32Array | Uint32Array} now
- */
-const sameWords = (made, now)=>{
-    for (let index = 0; index < made.length; index++)
-    {
-        if (made[index] !== now[index])
-        {
-            return false;
-        }
-    }
-    return true;
-};
-
-/**
- * A stage's integer and boolean blocks, kept by `constantBlocks` while the
- * registers hold the values they were made of, and the views of its float
- * file the draws copy from (`leadingFloats`).
- *
- * @typedef {Object} KeptBlocks
- * @property {number} serial
- * @property {Float32Array[]} blocks  what `constantBlocks` answers
- * @property {Float32Array | null} ints
- * @property {Int32Array} intsMade
- * @property {Float32Array | null} bools
- * @property {Uint32Array} boolsMade
- * @property {Float32Array | null} leadingOf  the float file the views below are of
- * @property {Float32Array[]} leading  views of its first registers, by count
- */
-
-/** @returns {KeptBlocks} */
-export const keptBlocks = ()=>({ serial: -1, blocks: [], ints: null, intsMade: new Int32Array(64),
-    bools: null, boolsMade: new Uint32Array(16), leadingOf: null, leading: [] });
-
-/**
- * All sixteen integer registers as a block of floats, the same bits.
- *
- * @param {{ ints: Int32Array, intBits?: Float32Array }} file
- * @param {(floats: number) => Float32Array} take
- */
-function intsBlock(file, take){
-    const ints = take(16 * 4);
-    if (file.intBits !== undefined && file.intBits.length === 64)
-    {
-        ints.set(file.intBits);
-        return ints;
-    }
-    new Int32Array(ints.buffer, ints.byteOffset, ints.length)
-        .set(file.ints.length === 64 ? file.ints : file.ints.subarray(0, 64));
-    return ints;
-}
-
-/**
- * The sixteen booleans, one to a float, the same bits.
- *
- * @param {{ bools: Uint32Array, boolBits?: Float32Array }} file
- * @param {(floats: number) => Float32Array} take
- */
-function boolsBlock(file, take){
-    const bools = take(16);
-    if (file.boolBits !== undefined && file.boolBits.length === 16)
-    {
-        bools.set(file.boolBits);
-        return bools;
-    }
-    new Uint32Array(bools.buffer, bools.byteOffset, bools.length)
-        .set(file.bools.length === 16 ? file.bools : file.bools.subarray(0, 16));
-    return bools;
-}
 
 /**
  * The view a sampler declared as `type` binds: a WGSL texture type, or the
@@ -381,7 +346,8 @@ export function createProgramCache({ backend }){
     /** @type {import('./object-cache.js').ObjectCache<string, Promise<any>>} */
     const pipelines = backend.createCache('pipeline');
     /**
-     * The samplers' dimensions -> the three group layouts and the pipeline layout.
+     * The samplers' dimensions and how many constant blocks each stage binds -> the three
+     * group layouts and the pipeline layout.
      *
      * @type {import('./object-cache.js').ObjectCache<string, any>}
      */
@@ -393,20 +359,21 @@ export function createProgramCache({ backend }){
      *     'shadow' (`samplerBindingOf`).
      * @param {readonly string[]} [vertexDimensions]  Each vertex sampler's, bound
      *     from VERTEX_SAMPLER_BINDING on.
+     * @param {number} [vertexBlocks] @param {number} [pixelBlocks]  constant blocks (`blocksOf`)
      */
-    const layoutsFor = (dimensions, vertexDimensions = [])=>{
-        const key = vertexDimensions.length > 0
-            ? `${dimensions.join(',')}|v${vertexDimensions.join(',')}` : dimensions.join(',');
+    const layoutsFor = (dimensions, vertexDimensions = [], vertexBlocks = 1, pixelBlocks = 1)=>{
+        const key = `${vertexBlocks}${pixelBlocks}|${dimensions.join(',')}`
+            + (vertexDimensions.length > 0 ? `|v${vertexDimensions.join(',')}` : '');
         const samplerCount = dimensions.length;
         const existing = layouts.get(key);
         if (existing)
         {
             return existing;
         }
-        /** @param {number} visibility */
-        const constants = visibility=>backend.createBindGroupLayout({
+        /** @param {number} visibility @param {number} count */
+        const constants = (visibility, count)=>backend.createBindGroupLayout({
             label: `constants:${visibility}`,
-            entries: [0, 1, 2].map(binding=>({
+            entries: Array.from({ length: count }, (_, binding)=>({
                 binding, visibility, buffer: { type: 'uniform', hasDynamicOffset: true },
             })),
         });
@@ -430,8 +397,8 @@ export function createProgramCache({ backend }){
                 visibility: VERTEX_STAGE, sampler: kind.sampler });
         });
         const groups = [
-            constants(VERTEX_STAGE),
-            constants(FRAGMENT_STAGE),
+            constants(VERTEX_STAGE, vertexBlocks),
+            constants(FRAGMENT_STAGE, pixelBlocks),
             backend.createBindGroupLayout(
                 { label: `samplers:${key}`, entries: samplerEntries }),
         ];
@@ -467,7 +434,8 @@ export function createProgramCache({ backend }){
                 ]);
                 const descriptor = pipelineDescriptor(state, null);
                 const bound = layoutsFor(program.pixel.samplers.map(samplerBindingOf),
-                    (program.vertex.samplers ?? []).map(samplerBindingOf));
+                    (program.vertex.samplers ?? []).map(samplerBindingOf),
+                    blocksOf(program.vertex), blocksOf(program.pixel));
                 return {
                     bindGroupLayouts: bound.groups,
                     gpu: await backend.createRenderPipelineAsync({

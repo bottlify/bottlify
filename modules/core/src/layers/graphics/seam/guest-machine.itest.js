@@ -17,14 +17,13 @@ import '../../../../scripts/guest-code/loaded.mjs';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createHash } from 'node:crypto';
-import { createCorkHost } from '../../cpu/internal/cork-host.js';
-import * as cork from '../../../../../cork/src/index.js';
-import { createVtables } from '../../bridge/internal/vtable.js';
+import { createWriteClock } from '../../cpu/internal/write-clock.js';
 import { IID_IUNKNOWN } from '../../win32/ole32/objects.js';
 import { createGraphicsLibraries } from './exports.js';
+import { callMachine } from './call-machine.itest.js';
 import { createBackend } from '../webgpu/backend.js';
 import { playedAtOnce, playedDirect3D, recordedDirect3D } from '../remote/direct3d.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { COMMAND_RING_BYTES, SHADOW } from './block.js';
 import { guidBytes } from '../../../system/guid.js';
 import {
@@ -53,25 +52,12 @@ import { createDirect3D9 } from '../d3d9/device.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { commandObjects as commandObjects9 } from '../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
-import { withPointers } from '../../memory/pointers.fixture.js';
 import { createMemory } from '@bottlify/cellar';
 import { spaceLending } from '../remote/lending.fixture.js';
-import { testAccount } from '../../cpu/testing.fixture.js';
-import { argBytesOf } from '../../../system/signature.js';
-import { stagingRun } from './staging.fixture.js';
 
-export const PROGRAM = 0x8000;
-export const STACK = 0x300000;
 /** The out-parameters and the GUIDs a call is handed. */
 export const OUT = 0x10000;
 export const GUID = 0x10100;
-/** One `hlt` per method the bridge registers: where a call reaches the host. */
-export const TRAPS = 0x100000;
-/** Where the routines the seam and the bridge place go. */
-export const CODE = 0x200000;
-/** The arena interface blocks, device blocks, rings and count words come out of. */
-export const HEAP = 0x400000;
-export const HEAP_END = 0x3f00000;
 /** What an out-parameter holds before the call, to tell one left alone. */
 export const UNTOUCHED = 0xdeadbeef;
 export const HWND = 0x00010044;
@@ -84,27 +70,6 @@ export const D3DPOOL_MANAGED = 1;
 export const D3DSBT_ALL = 1;
 export const FVF_XYZ_DIFFUSE = 0x042;
 export const SOFTWARE_VERTEXPROCESSING = 0x20;
-
-/** The long-mode registers by number, as an instruction names them. */
-const LONG_REGISTERS = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
-    'r8', 'r9', 'r10', 'r11', 'r12', 'r13', 'r14', 'r15'];
-/** Where an x64 call's first four arguments are. */
-const LONG_ARGUMENTS = ['rcx', 'rdx', 'r8', 'r9'];
-/** What each register a 64-bit callee keeps for its caller holds at a call, checked after it. */
-const KEPT_LONG = Object.freeze({
-    rbx: 0x1111111111111111n, rbp: 0x4444444444444444n, rsi: 0x2222222222222222n,
-    rdi: 0x3333333333333333n, r12: 0xc2c2c2c2c2c2c2c2n, r13: 0xd3d3d3d3d3d3d3d3n,
-    r14: 0xe4e4e4e4e4e4e4e4n, r15: 0xf5f5f5f5f5f5f5f5n,
-});
-
-/** A quadword's eight bytes, low first. @param {bigint} value @returns {number[]} */
-const quad = value=>Array.from({ length: 8 },
-    (unused, i)=>Number((BigInt.asUintN(64, value) >> BigInt(8 * i)) & 0xffn));
-
-/** @param {number} value @returns {number[]} */
-export const u32 = value=>[
-    value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff,
-];
 
 /** @param {readonly [string, number, string?][]} slots @param {string} name */
 export const slotIn = (slots, name)=>{
@@ -333,72 +298,9 @@ export function machine(version, guestCode, options = {}){
     /** @type {(device: any) => void} */
     const onDevice = options.onDevice ?? (()=>{});
     const gpu = options.gpu ? createFakeDevice() : null;
-    const long = options.bits === 64;
-    /** A pointer's bytes: out-parameters and an interface's block word are that far apart. */
-    const word = long ? 8 : 4;
     const space = options.worker ?? null;
-    const host = createCorkHost({ memoryBudget: testAccount(),
-        memorySize: 64 * 1024 * 1024, trapPort: 0xb077, entryVector: 0x7000,
-        initialStack: STACK, engine: cork,
-        ...space ? { space: 2 ** 31, run: space, cork: { sliceMs: Infinity, hashSlots: 1 << 16 } }
-            : { cork: { sliceMs: Infinity } },
-        ...long ? { bits: /** @type {64} */ (64) } : {},
-    });
-    if (space)
-    {
-        assert.equal(host.back(0, 0x4000000), true, 'the RAM the program uses, backed');
-    }
-    host.writePhysical(0x7000, new Uint8Array(u32(PROGRAM)));
-    /** @param {number} at @param {number} length */
-    const readBytes = (at, length)=>host.readPhysical(at >>> 0, length).slice();
-    /** @param {number} at @param {Uint8Array} bytes */
-    const writeBytes = (at, bytes)=>host.writePhysical(at >>> 0, bytes);
-    /** @param {number} at */
-    const readU32 = at=>{
-        const b = host.readPhysical(at >>> 0, 4);
-        return (b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) >>> 0;
-    };
-    /** @param {number} at @param {number} value */
-    const writeU32 = (at, value)=>writeBytes(at, new Uint8Array(u32(value >>> 0)));
-    const memory = withPointers({ run: stagingRun, readBytes, writeBytes, readMemory: readBytes,
-        writeMemory: writeBytes,
-        readU32, writeU32 }, word);
-
-    let heap = HEAP;
-    let code = CODE;
-    /** @param {number} bytes */
-    const allocate = bytes=>{
-        const align = bytes >= 4096 ? 4096 : 16;
-        const at = (heap + align - 1) & -align;
-        if (at + bytes > HEAP_END)
-        {
-            return 0;
-        }
-        heap = at + bytes;
-        return at;
-    };
-    /** @param {number} bytes */
-    const allocateCode = bytes=>{
-        const at = (code + 15) & -16;
-        code = at + bytes;
-        assert.ok(code < HEAP, 'the routines fit below the arena');
-        return at;
-    };
-
-    /** @type {Map<number, { name: string, fn: any }>} */
-    const handlers = new Map();
-    let nextTrap = TRAPS;
-    const vtables = createVtables({
-        memory,
-        heap: { allocate, allocateCode },
-        long: ()=>long,
-        register: (name, fn)=>{
-            const at = nextTrap++;
-            host.writePhysical(at, new Uint8Array([0xf4]));
-            handlers.set(at, { name, fn });
-            return at;
-        },
-    });
+    const { host, memory, vtables, word, writeBytes, readU32, writeU32, allocate, allocateCode,
+        call: callThrough, isTrap } = callMachine({ bits: options.bits, space });
 
     /**
      * What a played run of the ring named that the host had let go of.
@@ -453,10 +355,13 @@ export function machine(version, guestCode, options = {}){
                 // twin plays what it recorded and draws.
                 const lent = space && spaceLending(space, host.framesAt(), writeBytes);
                 const root = lent
-                    ? recordedDirect3D(version.root, { ...services, holdPages: lent.holdPages },
-                        playedAtOnce(playedDirect3D(version.root, { ...deviceRooms(),
-                            ...options.caps, ...drawing, writeBack: writeBytes,
-                            borrower: lent.borrower }), lent))
+                    ? recordedDirect3D(version.root, { ...services, holdPages: lent.holdPages,
+                        // The engine's watch, which every process's recording lends by.
+                        watchWrites: createWriteClock({ take: host.takeWrites,
+                            epochs: ()=>[] }, space).watch },
+                    playedAtOnce(playedDirect3D(version.root, { ...deviceRooms(),
+                        ...options.caps, ...drawing, writeBack: writeBytes,
+                        borrower: lent.borrower }), lent))
                     : version.root({ ...services, ...drawing });
                 const make = root.CreateDevice;
                 root.CreateDevice = (/** @type {any[]} */ ...args)=>{
@@ -524,107 +429,6 @@ export function machine(version, guestCode, options = {}){
     };
 
     /**
-     * One call as an x86-64 caller makes it, run until it returns: `this` and
-     * the first three arguments in RCX, RDX, R8 and R9, the rest in the slots
-     * past 32 bytes of home space, RSP 8 past a multiple of 16 at the entry.
-     * A number argument's upper half is a pattern, as the convention leaves a
-     * dword's (a zero stays zero: the program's null pointer); a pointer's is
-     * zero. Every register the callee keeps is given a value of its own and
-     * checked after the return, and each trap is read as the bridge's 64-bit
-     * trap reads one (`readLongCall`): the arguments' low halves, the answer
-     * sign-extended into RAX.
-     *
-     * @param {Call} call @param {number} self @param {number[]} values @param {number} slot
-     * @returns {Answer}
-     */
-    const runLong = (call, self, values, slot)=>{
-        const quads = [BigInt(self), ...values.map((value, i)=>(typeof call.args[i] === 'number'
-            && value !== 0 ? BigInt(value) | BigInt(Math.imul(0x9e3779b9, i + 1) >>> 0) << 32n
-            : BigInt(value)))];
-        const stacked = quads.slice(4);
-        const frame = (32 + 8 * stacked.length + 15) & -16;
-        /** @type {number[]} */
-        const bytes = [0x48, 0x81, 0xec, ...u32(frame)]; //              sub rsp, frame
-        stacked.forEach((value, k)=>{
-            bytes.push(0x48, 0xb8, ...quad(value)); //                     mov rax, imm64
-            bytes.push(0x48, 0x89, 0x84, 0x24, ...u32(32 + 8 * k)); //     mov [rsp+d], rax
-        });
-        // mov rcx, rdx, r8, r9: imm64
-        [[0x48, 0xb9], [0x48, 0xba], [0x49, 0xb8], [0x49, 0xb9]].forEach(([rex, op], i)=>{
-            bytes.push(rex, op, ...quad(quads[i] ?? 0xc5c5c5c5c5c5c5c5n));
-        });
-        for (const [register, value] of Object.entries(KEPT_LONG))
-        {
-            const index = LONG_REGISTERS.indexOf(register);
-            bytes.push(0x48 | index >> 3, 0xb8 + (index & 7), ...quad(value));
-        }
-        bytes.push(0x48, 0xb8, ...quad(BigInt(self))); //                  mov rax, this
-        bytes.push(0x48, 0x8b, 0x00); //                                   mov rax, [rax]
-        bytes.push(0xff, 0x90, ...u32(slot * 8)); //                       call [rax + slot*8]
-        bytes.push(0x48, 0x81, 0xc4, ...u32(frame)); //                    add rsp, frame
-        bytes.push(0xf4);
-        const end = PROGRAM + bytes.length;
-        host.writePhysical(PROGRAM, new Uint8Array(bytes));
-        host.writeReg64('rip', BigInt(PROGRAM));
-        host.writeReg64('rsp', BigInt(STACK));
-        /** @type {string[]} */
-        const traps = [];
-        for (let slices = 0; ; slices++)
-        {
-            assert.ok(slices < 1000, `${call.method} returns`);
-            host.runSlice(1 << 16);
-            const rip = Number(host.readReg64('rip'));
-            if (!host.halted())
-            {
-                continue;
-            }
-            if (rip === end)
-            {
-                break;
-            }
-            const entry = handlers.get(rip - 1);
-            assert.ok(entry, `${call.method} stopped at 0x${rip.toString(16)}, no trap`);
-            const fn = entry.fn;
-            assert.deepEqual([Object.keys(fn.floats ?? {}), fn.quadwords ?? [],
-                Object.keys(fn.structs ?? {})], [[], [], []],
-            `${entry.name}: a slot this machine does not read as the bridge does`);
-            const rsp = Number(host.readReg64('rsp'));
-            assert.equal(rsp % 16, 8, `${entry.name} is reached with RSP as at a call`);
-            const args = Array.from({ length: argBytesOf(fn) >>> 2 }, (unused, i)=>(i < 4
-                ? Number(BigInt.asUintN(32, host.readReg64(LONG_ARGUMENTS[i])))
-                : readU32(rsp + 8 + 32 + 8 * (i - 4))));
-            /** @type {any} */
-            let answer;
-            try
-            {
-                answer = fn.handler(args);
-            }
-            catch (e){
-                return { eax: 0xffffffff, out: `${entry.name} threw: ${/** @type {Error} */ (e)
-                    .message}`, out2: 0, out3: 0, traps: [...traps, entry.name] };
-            }
-            assert.ok(typeof answer?.then !== 'function', `${entry.name} answers at once`);
-            traps.push(entry.name.replace(/^.*::/, ''));
-            host.writeReg64('rax', BigInt.asUintN(64, BigInt((answer ?? 0) | 0)));
-            host.writeReg64('rsp', BigInt(rsp + 8));
-            host.writeReg64('rip', BigInt(readU32(rsp)));
-        }
-        assert.equal(Number(host.readReg64('rsp')), STACK, `${call.method} kept RSP`);
-        for (const [register, value] of Object.entries(KEPT_LONG))
-        {
-            assert.equal(host.readReg64(register), value, `${call.method} kept ${register}`);
-        }
-        const out = readU32(OUT);
-        return {
-            eax: Number(host.readReg64('rax') & 0xffffffffn),
-            out: out === UNTOUCHED ? 'untouched' : name(out),
-            out2: readU32(OUT + 8),
-            out3: readU32(OUT + 16),
-            traps,
-        };
-    };
-
-    /**
      * Runs one call from a fresh stack until it returns, answering each trap
      * it reaches with the handler the bridge registered for it.
      *
@@ -670,70 +474,19 @@ export function machine(version, guestCode, options = {}){
             : call.method === 'Release' ? 2
                 : slotIn(call.kind === 'root' ? version.rootSlots : version.slots[call.kind],
                     call.method);
-        if (long)
+        const { eax, traps, threw } = callThrough(call.method, self, slot, values.map((value,
+            i)=>({ value, kind: typeof call.args[i] === 'number' ? 'dword' : 'pointer' })));
+        if (threw !== null)
         {
-            return runLong(call, self, values, slot);
+            // An answer of its own here, so the other machine's is compared with it.
+            return { eax, out: threw, out2: 0, out3: 0, traps };
         }
-        /** @type {number[]} */
-        const bytes = [];
-        for (const value of [...values].reverse())
-        {
-            bytes.push(0x68, ...u32(value));
-        }
-        bytes.push(0x68, ...u32(self)); //               push this
-        bytes.push(0xb8, ...u32(self)); //               mov eax, this
-        bytes.push(0x8b, 0x00); //                       mov eax, [eax]
-        bytes.push(0xff, 0x90, ...u32(slot * 4)); //     call [eax + slot*4]
-        bytes.push(0xf4);
-        const end = PROGRAM + bytes.length;
-        host.writePhysical(PROGRAM, new Uint8Array(bytes));
-        host.writeReg32('eip', PROGRAM);
-        host.writeReg32('esp', STACK);
-        /** @type {string[]} */
-        const traps = [];
-        for (let slices = 0; ; slices++)
-        {
-            assert.ok(slices < 1000, `${call.method} returns`);
-            host.runSlice(1 << 16);
-            const eip = host.readReg32('eip');
-            if (!host.halted())
-            {
-                continue;
-            }
-            if (eip === end)
-            {
-                break;
-            }
-            const entry = handlers.get(eip - 1);
-            assert.ok(entry, `${call.method} stopped at 0x${eip.toString(16)}, no trap`);
-            const esp = host.readReg32('esp');
-            const words = argBytesOf(entry.fn) >>> 2;
-            const args = Array.from({ length: words }, (unused, i)=>readU32(esp + 4 + 4 * i));
-            /** @type {any} */
-            let answer;
-            try
-            {
-                answer = entry.fn.handler(args);
-            }
-            catch (e){
-                // What the bridge would end the process on: an answer of its own
-                // here, so the other machine's is compared with it.
-                return { eax: 0xffffffff, out: `${entry.name} threw: ${/** @type {Error} */ (e)
-                    .message}`, out2: 0, out3: 0, traps: [...traps, entry.name] };
-            }
-            assert.ok(typeof answer?.then !== 'function', `${entry.name} answers at once`);
-            traps.push(entry.name.replace(/^.*::/, ''));
-            host.writeReg32('eax', (answer ?? 0) >>> 0);
-            host.writeReg32('esp', esp + 4 + argBytesOf(entry.fn));
-            host.writeReg32('eip', readU32(esp));
-        }
-        assert.equal(host.readReg32('esp'), STACK, `${call.method} popped what it was handed`);
         const out = readU32(OUT);
         return {
-            eax: host.readReg32('eax'),
+            eax,
             out: out === UNTOUCHED ? 'untouched' : name(out),
-            out2: readU32(OUT + 4),
-            out3: readU32(OUT + 8),
+            out2: readU32(OUT + word),
+            out3: readU32(OUT + 2 * word),
             traps,
         };
     };
@@ -787,7 +540,7 @@ export function machine(version, guestCode, options = {}){
                 ['QueryInterface', 'AddRef', 'Release',
                     ...(kind === 'root' ? version.rootSlots : version.slots[kind]).map(([n])=>n)]
                     .forEach((method, i)=>{
-                        if (!handlers.has(readU32(table + word * i)))
+                        if (!isTrap(readU32(table + word * i)))
                         {
                             found.add(method);
                         }

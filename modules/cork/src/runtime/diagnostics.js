@@ -146,13 +146,16 @@ function nanFirst(view, layout){
     return out;
 }
 
+/** The most a turn of the engine's thread is to spend on translation: a fifth of a frame. */
+const HELD_MS = 3;
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
  */
 export function createDiagnostics(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codePages, counterWord, emitLayout, entries, formHere, found, layout, memory, pages,
+    const { codePages, emitLayout, entries, formHere, found, layout, memory, pages,
         profiling, read, settings, table, transfersCounted, view
     } = /** @type {import('./state.js').Base} */ (state);
     const transferChecks = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.checkTransfers
@@ -208,10 +211,10 @@ export function createDiagnostics(state){
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
-        formedApart: 0, askedAgain: 0,
+        formedApart: 0, formedOther: 0,
         // Regions a translator formed first (`first-asked.js`), and those of them not taken:
         // written since, or their address answered for by another by then.
-        firstsApart: 0, firstsGone: 0,
+        firstsApart: 0, firstsGone: 0, reformsApart: 0,
         onceStops: 0,
         unrunStops: 0,
         formedBlocks: 0,
@@ -230,6 +233,7 @@ export function createDiagnostics(state){
         stackCode: 0,
         // Stacks tested from a stack found past 4 GiB in far chunks (`stackCodeSeen`).
         stackFar: 0,
+        stackLeft: 0,
         // Inner entries that left held at their start, nothing run (`heldOnEntry`).
         heldEntries: 0,
         // Batches the store answered in the call that formed them, and a turn later.
@@ -288,6 +292,9 @@ export function createDiagnostics(state){
      * @type {{ at: number, ms: number, what: string }[]}
      */
     const stalls = [];
+    /** Of translation alone, and from `HELD_MS` on: by what it was, how often and the longest.
+     * @type {Record<string, { times: number, longestMs: number }>} */
+    const heldBy = {};
     /** Where an address asked for and not translated stands (`hotWaits`): the first that fits.
      * @param {number} address */
     const standingOf = address=>{
@@ -320,6 +327,18 @@ export function createDiagnostics(state){
         }
         stalls.push({ at: Math.round(since), ms: Math.round(ms), what });
     };
+    /** The translator had the engine's thread since then. @param {string} what
+     * @param {number} since */
+    const noteHeld = (what, since)=>{
+        noteStall(what, since);
+        const ms = settings.timings === true ? performance.now() - since : 0;
+        if (ms >= HELD_MS)
+        {
+            const of = heldBy[what] ??= { times: 0, longestMs: 0 };
+            of.times++;
+            of.longestMs = Math.max(of.longestMs, ms);
+        }
+    };
     /** @type {Record<ExitKind, number>} */
     const exits = { untranslated: 0, budget: 0, trap: 0, halt: 0, fault: 0, stale: 0,
         interpreted: 0, watch: 0 };
@@ -344,17 +363,11 @@ export function createDiagnostics(state){
     /** Forced steps by address, for the first `FORCED_KEPT` addresses met.
      * @type {Map<number, { count: number, top: number, why: string, registers: string }>} */
     const forcedAt = new Map();
-    // The counter word folded the way the layer folds it: exact as long as
-    // reads come less than 2^32 instructions apart.
-    // In an array: a variable a closure moves is a number boxed at every slice.
-    const folded = new Float64Array(2);
-    const [COUNTED, LAST_WORD] = [0, 1];
-    const fold = ()=>{
-        const word = counterWord();
-        folded[COUNTED] += (word - folded[LAST_WORD]) >>> 0;
-        folded[LAST_WORD] = word;
+    /** Of all instructions retired here, the part translated code did; 0 before any. */
+    const translatedShare = ()=>{
+        const all = rt.allRetired();
+        return all > 0 ? rt.corkRetired / all : 0;
     };
-    folded[LAST_WORD] = counterWord();
 
     /**
      * Why the translator has no entry at an untranslated exit's target, the
@@ -571,9 +584,7 @@ export function createDiagnostics(state){
         get regions(){ return rt.regions.size; },
         get modules(){ return counts.modules; },
         get invalidations(){ return counts.invalidations; },
-        get translatedShare(){
-            return folded[COUNTED] > 0 ? rt.corkRetired / folded[COUNTED] : 0;
-        },
+        get translatedShare(){ return translatedShare(); },
         get retired(){ return rt.corkRetired; },
         // Whether the milliseconds below were measured (`timings`): 0 otherwise.
         get timed(){
@@ -586,16 +597,12 @@ export function createDiagnostics(state){
         exits,
         ...transferChecks ? { transferChecks: transferChecks.counts } : {} };
     /** @type {Runtime['counters']} */
-    const counters = ()=>{
-        fold();
-        return sliceCounters;
-    };
+    const counters = ()=>sliceCounters;
     /**
      * What the runtime counts, as it stands: no region, module or entry is looked at, so a reader
      * may ask while the program plays (`diagnostics` has the rest).
      */
     const figures = ()=>{
-        fold();
         return {
             regions: rt.regions.size,
             crtFormed: { ...rt.crtFormed },
@@ -685,8 +692,10 @@ export function createDiagnostics(state){
             // still reachable.
             moduleBytes: counts.moduleBytes,
             modules: counts.modules,
-            translatedShare: folded[COUNTED] > 0 ? rt.corkRetired / folded[COUNTED] : 0,
+            translatedShare: translatedShare(),
             retired: rt.corkRetired,
+            // All there were here, the interpreter's too.
+            allRetired: rt.allRetired(),
             cacheHits: counts.cacheHits,
             cacheMisses: counts.cacheMisses,
             missNoRecord: counts.missNoRecord,
@@ -743,6 +752,7 @@ export function createDiagnostics(state){
             stacksTestedFor: rt.stacksTestedFor,
             stackCode: counts.stackCode,
             stackFar: counts.stackFar,
+            stackLeft: counts.stackLeft,
             heldEntries: counts.heldEntries,
             // The x87 entries by the precision control they are compiled for.
             precision: rt.precisionCounts(),
@@ -767,6 +777,9 @@ export function createDiagnostics(state){
             x87RelaxedReads: counts.x87RelaxedReads,
             ...nanFirst(view(), layout),
             stalls: [...stalls],
+            ...settings.timings === true
+                ? { heldOver: HELD_MS, held: Object.fromEntries(
+                    Object.entries(heldBy).map(([what, one])=>[what, { ...one }])) } : {},
             invalidations: counts.invalidations,
             dropped: counts.dropped,
             queued: rt.queue.size,
@@ -778,9 +791,11 @@ export function createDiagnostics(state){
             queueDrops: counts.queueDrops,
             emitFailures: counts.emitFailures,
             formedApart: counts.formedApart,
-            askedAgain: counts.askedAgain,
+            formedOther: counts.formedOther,
             firstsApart: counts.firstsApart,
             firstsGone: counts.firstsGone,
+            // Of the regions formed again for their calls, by a translator.
+            reformsApart: counts.reformsApart,
             // Code new regions did not take in because another region held it
             // (`translated-once.js`), and how much of the live regions' code is held twice.
             onceStops: counts.onceStops,
@@ -956,6 +971,7 @@ export function createDiagnostics(state){
         CALL_SITES_CAP,
         counts,
         noteStall,
+        noteHeld,
         exits,
         untranslatedBy,
         refused,

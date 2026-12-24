@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { createLinkMemory, linkBytes, linkMemoryAt } from '@bottlify/cellar';
+import { bufferReaching, createLinkMemory, linkBytes, linkMemoryAt } from '@bottlify/cellar';
 import { linkSide } from '../../../system/run-link.js';
 
 /**
@@ -80,7 +80,8 @@ async function readRange(run, fill, offset, length, use){
     {
         for (let done = 0; done < length;)
         {
-            const into = new Uint8Array(run.memory.buffer, at, Math.min(size, length - done));
+            const into = new Uint8Array(bufferReaching(run.memory, at + size), at,
+                Math.min(size, length - done));
             const count = await fill(offset + done, into);
             if (!Number.isInteger(count) || count < 0 || count > into.length)
             {

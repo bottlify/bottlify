@@ -17,7 +17,7 @@
  */
 
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createVulkan } from './runtime.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -59,7 +59,7 @@ export function createFixture(options = {}){
                 scratches: testScratch,
                 device: gpu.device,
                 queue: gpu.queue,
-                presentTo: frame=>presented.push(frame),
+                presentTo: frame=>presented.push({ ...frame }),
                 now: ()=>0,
             });
             return backend;

@@ -492,7 +492,13 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
 /** @param {(handler: (data: any) => void) => void} listen */
 function bind(listen){
     // Before its own listener: the process's attach is the first message (Cellar's `joined`).
-    joined({ handlers: side.handlers,
+    const served = joined({ handlers: side.handlers,
+        // Asked to leave once the loop has ended (`Word.STOPPED`): no slice is run after.
+        left: async()=>{
+            await served;
+            running?.leaveSpace();
+            running = null;
+        },
         calls: { methods: FRAME_CALLS, spinMs: ()=>calls.look(),
             afterSend: ()=>calls.interrupt() } }).then(
         here=>serve(here.extra, here).catch(e=>{

@@ -12,7 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -73,8 +73,7 @@ test('the guard names the function that asked, and nothing of a short view or of
     inDirectory(dir=>{
         const out = join(dir, 'sites.txt');
         const source = join(dir, 'modules', 'core', 'src');
-        spawnSync(process.execPath, ['-e', `require('fs').mkdirSync(${
-            JSON.stringify(source)}, { recursive: true })`]);
+        mkdirSync(source, { recursive: true });
         const script = join(source, 'sample.mjs');
         writeFileSync(script, `const long = new Uint8Array(0x4000000), short = new Uint8Array(9);
             function asks(){ return long.length; }
@@ -91,20 +90,37 @@ test('the guard names the function that asked, and nothing of a short view or of
 const RUNS = ['src/executors-functions.itest.js', 'src/process-worker.itest.js'];
 const NAMED = 'on one executor is taken|draws on the run\'s graphics worker';
 
+/**
+ * A module loaded beside the guard into each process of a run and each worker, under core's
+ * name, which asks a long view for its length: found, it shows that the guard sees there.
+ */
+const PLANTED = `import { isMainThread } from 'node:worker_threads';
+    const long = new Uint8Array(0x4000000);
+    function inTheTests(){ return long.length; }
+    function inAWorker(){ return long.length; }
+    if (!isMainThread) inAWorker(); else if (process.env.NODE_TEST_CONTEXT) inTheTests();`;
+
 test('no place of core or cork asks a view of a whole memory for its length', ()=>{
     inDirectory(dir=>{
         const out = join(dir, 'sites.txt');
+        const source = join(dir, 'modules/core/src');
+        mkdirSync(source, { recursive: true });
+        const planted = join(source, 'planted.mjs');
+        writeFileSync(planted, PLANTED);
         const run = spawnSync(process.execPath, ['--import', GUARD,
+            '--import', pathToFileURL(planted).href,
             '--import', '../cork/src/testing/workspace.preload.js', '--test',
             `--test-name-pattern=${NAMED}`, ...RUNS],
         { encoding: 'utf8', cwd: join(ROOT, 'modules/core'),
             // A runner started by a runner answers in its parent's format unless it is not told.
             env: { ...process.env, NODE_TEST_CONTEXT: undefined, BOTTLIFY_VIEW_LENGTHS: out } });
         assert.equal(run.status, 0, run.stdout.slice(-4000));
-        assert.ok(existsSync(out), 'the guard sees into the engine: Cellar\'s own are found');
         assert.match(run.stdout, /^. pass 2$/m, 'both ran');
-        const sites = [...new Set(readFileSync(out, 'utf8').trim().split('\n'))];
-        assert.deepEqual(sites.filter(site=>!CELLAR.test(site)), [],
+        const sites = [...new Set(existsSync(out) ? readFileSync(out, 'utf8').trim().split('\n')
+            : [])];
+        // Cellar's own are mended there. The two planted are the guard's proof of sight.
+        assert.deepEqual(sites.filter(site=>!CELLAR.test(site)).sort(),
+            ['modules/core/planted.mjs:inAWorker', 'modules/core/planted.mjs:inTheTests'],
             'ask byteLength, or hold a number of your own');
     });
 });

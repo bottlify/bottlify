@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import { Worker } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import {
-    createLinkMemory, createReader, deadlineOf, grainsOf, linkCarrier, openAccount,
+    createLinkMemory, createMemory, createReader, frameAt, framesBytes, mapFrame, openFrames,
+    openQuiet, quietBytes, deadlineOf, grainsOf, linkCarrier, openAccount,
     openKeeper, openKeeperClient, openLink, reserveFlags,
 } from '@bottlify/cellar';
 import { PLACE_WORDS, waitFor } from '@bottlify/cellar/advanced';
@@ -484,7 +485,7 @@ test('a process joined to the run\'s cache is handed real scratches: '
         const { joinedScratches } = await import('./run-cache.js');
         const { createPresenter } = await import('../layers/graphics/webgpu/internal/presenter.js');
         const { createFakeDevice } = await import(
-            '../layers/graphics/webgpu/internal/fake-device.js');
+            '../layers/graphics/webgpu/internal/fake-device.fixture.js');
         const { createGlContext } = await import('../layers/graphics/opengl/context.js');
         const joined = joinedScratches({ reader: run.reader, own: run.own });
         const gpu = createFakeDevice();
@@ -740,4 +741,119 @@ test('the run\'s cache makes no report at a tick of its timer', async t=>{
     const bytes = await bytesPerCall(()=>tick(), { calls: 2000 });
     assert.ok(bytes < 1000, `${bytes.toFixed(1)} bytes a tick`);
     run.close();
+});
+
+test('frames put out and brought back for as long as a run lasts take the disk only for those out'
+    + ' at once, and the cache keeps to what they leave', async()=>{
+    const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
+    const MIB = 1 << 20;
+    const FRAME = 65536;
+    const memory = await createMemory({ memory: { hot: 32 * MIB, limit: 64 * MIB }, threads: 8 });
+    const disk = fakeOpfs({ quota: 24 * MIB });
+    const run = await openRunCache({ memory: memory.arena, pages: memory.pages,
+        store: disk.root, sweepMs: Infinity });
+    try
+    {
+        const file = run.pageFile;
+        assert.ok(file);
+        const view = new Uint8Array(memory.memory.buffer, memory.place(FRAME), FRAME);
+        const out = new Int32Array(128).fill(-1);
+        let seed = 7;
+        for (let round = 0; round < 1500; round++)
+        {
+            seed = (seed * 1103515245 + 12345) >>> 0;
+            const frame = (seed >>> 8) % out.length;
+            if (out[frame] >= 0)
+            {
+                assert.equal(file.restore(`frames/1/${frame}.${out[frame]}`, view), true);
+                assert.equal(view[9], out[frame] & 0xff, 'as it was put out');
+                file.drop(`frames/1/${frame}.${out[frame]}`);
+            }
+            view.fill(round);
+            assert.equal(file.evict(`frames/1/${frame}.${round}`, view), true, `round ${round}`);
+            out[frame] = round;
+        }
+        assert.ok(disk.used() <= 9 * MIB, `${disk.used()} bytes of the disk for 8 MiB of frames`);
+    }
+    finally
+    {
+        run.close();
+        memory.close();
+    }
+});
+
+test('a frame put out on the run\'s thread is read back by a process in a worker, and the other'
+    + ' way: two processes short of memory put out each other\'s and both read what they wrote',
+async()=>{
+    const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
+    const MIB = 1 << 20;
+    const FRAME = 65536;
+    const memory = await createMemory({ memory: { hot: 32 * MIB, limit: 96 * MIB }, threads: 8 });
+    const disk = fakeOpfs();
+    const run = await openRunCache({ memory: memory.arena, pages: memory.pages,
+        store: disk.root, sweepMs: Infinity });
+    const across = run.across();
+    try
+    {
+        const far = acrossOf(run, across).pageFile;
+        const here = run.pageFile;
+        assert.ok(here);
+        const at = memory.place(FRAME);
+        const view = new Uint8Array(memory.memory.buffer, at, FRAME);
+        view.fill(1);
+        assert.equal(here.evict('frames/1/0.1', view), true);
+        view.fill(0);
+        assert.equal(far.restore('frames/1/0.1', view), true);
+        assert.equal(view[9], 1);
+        assert.equal(far.byFrame.evict('frames/2/', 0, 1, at, FRAME), true);
+        assert.equal(here.restore('frames/2/0.1', view), true);
+        far.drop('frames/1/0.1');
+        here.drop('frames/2/0.1');
+
+        memory.place(FRAME);
+        const count = 600;
+        const spaces = [here, far].map((pageFile, n)=>{
+            const table = new Uint32Array(memory.memory.buffer, memory.place(count * 4), count);
+            for (let frame = 0; frame < count; frame++)
+            {
+                mapFrame(table, at, frame, -1);
+            }
+            const quiet = openQuiet({ memory: memory.memory, slots: 8, identity: memory.identity,
+                at: memory.place(quietBytes({ slots: 8 })) });
+            const frames = openFrames({ memory: memory.memory, table, nullFrame: at, quiet,
+                pages: memory.pages, pageFile, prefix: `frames/${n + 1}/`,
+                at: memory.place(framesBytes({ count, pageCount: memory.pages.count })) });
+            return { table, frames };
+        });
+        /** @param {typeof spaces[number]} space @param {number} frame */
+        const wordOf = ({ table, frames }, frame)=>{
+            let answer = frames.fault(frame);
+            for (let tries = 0; tries < 50 && answer === 'later'; tries++)
+            {
+                spaces.forEach(one=>one.frames.settle());
+                answer = frames.fault(frame);
+            }
+            assert.equal(answer, 'ok', `frame ${frame}`);
+            return new Uint32Array(memory.memory.buffer, frameAt(table, frame), 1);
+        };
+        // One fills the RAM; the other, with nothing of its own to put out, puts out the first's.
+        spaces.forEach((space, n)=>{
+            assert.equal(space.frames.map(0, count * FRAME, { deferred: true }), 'ok');
+            for (let frame = 0; frame < count; frame++)
+            {
+                wordOf(space, frame)[0] = n * 1000 + frame;
+            }
+        });
+        const wrong = spaces.flatMap((space, n)=>Array.from({ length: count },
+            (_, frame)=>wordOf(space, frame)[0] - n * 1000 - frame)).filter(Boolean);
+        assert.deepEqual(wrong, []);
+        assert.ok(spaces.some(({ frames })=>frames.figures().othersPutOut > 0), 'each other\'s');
+        assert.ok(disk.used() <= 2 * count * FRAME, `${disk.used()} bytes, a slot a frame at most`);
+    }
+    finally
+    {
+        across.end();
+        run.close();
+        memory.close();
+    }
 });

@@ -1422,6 +1422,36 @@ test('GetSystemTimes: the processors\' time since boot, user what this process r
     assert.equal(fns.GetSystemTimes.handler([0, 0, 0]), 1, 'every pointer may be null');
 });
 
+test('GetSystemTimes: neither share of the processors\' time ever goes back, and they add up to the'
+    + ' clock\'s', ()=>{
+    const host = fakeHost();
+    let [now, busy] = [1000, 0];
+    /** @type {any} */ (host.kernel).processCpuMs = ()=>busy;
+    /** @type {any} */ (host.kernel).clock.virtualTime = ()=>now;
+    const fns = createSyncFunctions(host);
+    const view = new DataView(host.bytes.buffer);
+    const read = ()=>{
+        fns.GetSystemTimes.handler([0x300, 0x308, 0x310]);
+        return [0x300, 0x308, 0x310].map(at=>Number(view.getBigUint64(at, true)) / 10000);
+    };
+    const [idle, , user] = read();
+    const processors = (idle + user) / now;
+    let last = [idle, idle, user];
+    // The clock's milliseconds and the threads', which run ahead of it: inside a slice, as
+    // another executor's is booked, over a stall the clock is not credited with whole.
+    for (const [clock, run] of [[0, 3], [0, 5], [10, 0], [2, 400], [0, 1], [500, 0], [1, 1]])
+    {
+        now += clock;
+        busy += run;
+        const times = read();
+        times.forEach((ms, at)=>assert.ok(ms >= last[at], `${last} then ${times}`));
+        assert.equal(times[0] + times[2], now * processors);
+        assert.equal(times[1], times[0], 'kernel time has the idle time in it');
+        last = times;
+    }
+    assert.equal(last[2], busy, 'the clock come up to them, every one of theirs is in it');
+});
+
 
 test('64-bit local contexts read in place and keep only the state needed on resume', ()=>{
     const host = /** @type {any} */ (fakeHost(0, 8));

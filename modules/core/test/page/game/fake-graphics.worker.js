@@ -10,7 +10,7 @@
 // software rasteriser sharing the machine with it.
 
 import { joinGraphics } from '../../../src/host/graphics-service.js';
-import { createFakeDevice } from '../../../src/layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../../../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 // Quiet: nothing reads a log of the calls here, and keeping one cost the
 // played side a third of its time -- what a run measures is the engine.

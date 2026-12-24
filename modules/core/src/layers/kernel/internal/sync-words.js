@@ -135,8 +135,10 @@ const kinds = (memory, threadById)=>({
             {
                 return 0;
             }
-            return owner.id >= MAX_OWNER || owner.id <= 0 || recursion < 1
-                || recursion > MUTEX_WORD.RECURSION
+            // One in its holder's chain (`acquire`) is the host's: the word names this process's
+            // threads alone, and a release in the guest would leave it in the chain.
+            return mutex.heldBefore !== undefined || owner.id >= MAX_OWNER || owner.id <= 0
+                || recursion < 1 || recursion > MUTEX_WORD.RECURSION
                 ? null : ((owner.id << MUTEX_WORD.OWNER_SHIFT) | recursion) >>> 0;
         },
     },
@@ -169,8 +171,12 @@ export function createSyncWords(memory, threadById, run){
         kept: new Set(),
         /** Whose word the guest has now. @type {Set<any>} */
         given: new Set(),
-        /** Words handed back to the guest, and taken by the host again. */
-        counts: { givenBack: 0, taken: 0 },
+        /**
+         * Words handed back to the guest, and taken by the host again; and the
+         * calls on objects made with no slot left, each a crossing the guest
+         * would have answered.
+         */
+        counts: { givenBack: 0, taken: 0, pastRoom: 0 },
     }]));
     /** Set while the host keeps every word (`detach`). */
     let detached = false;
@@ -336,8 +342,6 @@ export function createSyncWords(memory, threadById, run){
         const initial = kind.initial(object);
         store(object, kind.host | initial);
         Object.defineProperties(object, fields[object.kind]);
-        // An event made before placement may have a legacy mirror.
-        delete object.held;
         giveBack(object);
     };
 
@@ -417,6 +421,15 @@ export function createSyncWords(memory, threadById, run){
             wire(object);
         },
 
+        /** A call on an object of this process came to the host. @param {any} object */
+        called(object){
+            const table = tables.get(object.kind);
+            if (table && table.slots > 0 && object.word === undefined)
+            {
+                table.counts.pastRoom++;
+            }
+        },
+
         /** The last handle and waiter left. @param {any} object */
         forget(object){
             const table = tableOf(object);
@@ -484,7 +497,7 @@ export function createSyncWords(memory, threadById, run){
          * often each way.
          *
          * @returns {Record<string, { words: number, slots: number, hostKeeps: number,
-         *     detached: boolean, givenBack: number, taken: number }>}
+         *     detached: boolean, givenBack: number, taken: number, pastRoom: number }>}
          */
         diagnostics: ()=>Object.fromEntries([...tables].map(([kind, table])=>[kind, {
             words: table.used, slots: table.slots,

@@ -61,13 +61,14 @@ import {
     EFFECT_VARIABLE_INTERFACES, ID3D10EFFECTPASS_SLOTS, ID3D10EFFECTTECHNIQUE_SLOTS,
     ID3D10EFFECTTYPE_SLOTS, ID3D10EFFECTVARIABLE_SLOTS, ID3D10EFFECT_SLOTS,
 } from './d3d10-effect.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createGraphicsLibraries } from './exports.js';
 import { PCI_VENDOR_IDS } from './adapter.js';
 import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
 import { REFRESH_HZ, displayModes } from '../../win32/user32/display.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { callPastSlots } from './slot-runs.fixture.js';
 import { stagingRun } from './staging.fixture.js';
 
 const E_NOTIMPL = 0x80004001;
@@ -211,7 +212,7 @@ function seamed(assembly = {}){
         scratches: testScratch,
         device: gpu.device,
         queue: gpu.queue,
-        presentTo: frame=>presented.push(frame),
+        presentTo: frame=>presented.push({ ...frame }),
         now: ()=>0,
     });
     const publisher = createPublisher({
@@ -2925,4 +2926,13 @@ test('UpdateSubresource hands the device the program\'s bytes where they lie, co
         [0, D3D10_MAP.READ, 0, mapped]), S_OK);
     assert.deepEqual([...readMemory(h.box.memory.readU32(mapped), 64)], [...texels]);
     assert.deepEqual(h.divergences, []);
+});
+
+test('a Direct3D 10 run past the slots is held to them before a list is made of it', async()=>{
+    const h = seamed();
+    const { device } = h.createDeviceAndSwapChain();
+    const met = await callPastSlots({ names: ID3D10DEVICE_SLOTS.map(([name])=>name),
+        place: h.box.place, readU32: h.box.memory.readU32, divergences: h.divergences,
+        call: (name, args)=>h.device(device, name, args) });
+    assert.equal(met.length, 3 * 3 * 2 + 8);
 });

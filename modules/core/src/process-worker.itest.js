@@ -12,6 +12,8 @@
  * it wrote, the registry value it set, a wait for any of a set.
  */
 
+import { createLogReader } from './layers/log/reader.js';
+import { journalPlaces } from './host/journal-places.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
@@ -27,7 +29,7 @@ import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { texturedFrames } from '../../../tools/fixtures/d3d9-program.mjs';
 import { waitingParent } from '../../../tools/fixtures/spawn-program.mjs';
 import { directSoundTone } from '../../../tools/fixtures/tone-program.mjs';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { fromRead } from './bundle-fetch.fixture.js';
 
 /** @param {number} value */
@@ -369,12 +371,11 @@ test('a child in a worker of its own draws on the run\'s graphics worker, and th
         assert.deepEqual(losses, []);
         // Read back, its frames come on the run's link to the worker, not by message.
         assert.deepEqual(fromWorker.filter(message=>message.type === 'frame'), []);
-        const frames = app.presenter().presented().history
-            .filter((/** @type {any} */ record)=>!record.failed);
-        assert.ok(frames.length >= 1, 'the child\'s device presented on the graphics worker,'
-            + ' and the run showed what came back');
-        assert.deepEqual([frames[0].w, frames[0].h], [64, 32],
-            'at the size of the child\'s back buffer');
+        // Slow to its first frame, the child has its window shown before it, the desktop's size.
+        const frames = app.presenter().presented().history.filter((/** @type {any} */ record)=>
+            !record.failed && record.w === 64 && record.h === 32);
+        assert.ok(frames.length >= 1, 'the child\'s device presented on the graphics worker, at'
+            + ' its back buffer\'s size, and the run showed what came back');
     });
 
 test('a tool reads the frames and the memory of a program in a worker of its own from that worker',
@@ -400,22 +401,19 @@ test('a tool reads the frames and the memory of a program in a worker of its own
         t.after(()=>app.dispose());
         let most = 0;
         let header = '';
-        // The run's own readers of frames ask the process that presents: here the
-        // one in its worker, never the system's none.
-        let presented = 0;
+        // Its figures lie in the run's memory, where its worker said they do.
+        /** @type {ReturnType<typeof createLogReader> | null} */
+        let reader = null;
+        app.on('process-tables', (/** @type {any} */ { places })=>{
+            const { memory } = app.log.memory().journal.dictionary;
+            reader = places && createLogReader({ memory: journalPlaces(places, memory) });
+        });
         let profiled = 0;
         const looking = setInterval(async()=>{
-            const read = await Promise.resolve(app.debug.presentingLog('frames', 50))
-                .catch(()=>null);
-            presented = Math.max(presented, Array.isArray(read) ? read.length : 0);
-            const profile = await Promise.resolve(app.debug.presentingLog('profile', 3))
-                .catch(()=>null);
-            profiled = Math.max(profiled, profile?.frames ?? 0);
+            most = Math.max(most, reader?.frames(50).length ?? 0);
+            profiled = Math.max(profiled, reader?.profile(3).frames ?? 0);
             for (const one of await app.debug.processes())
             {
-                const frames = await Promise.resolve(app.debug.framesOf(one.id, 50))
-                    .catch(()=>null);
-                most = Math.max(most, Array.isArray(frames) ? frames.length : 0);
                 const bytes = await Promise.resolve(app.debug.readOf(one.id, 0x400000, 2))
                     .catch(()=>null);
                 // A read at the moment the process ends finds nothing: what
@@ -430,8 +428,8 @@ test('a tool reads the frames and the memory of a program in a worker of its own
         assert.equal(await app.run({ timeoutMs: 90_000 }), 0);
         clearInterval(looking);
         assert.ok(most > 0, 'its frames were read while it ran');
-        assert.ok(presented > 0 && profiled > 0,
-            `the presenting process's frames (${presented}) and profile (${profiled}) were read`);
+        assert.ok(profiled > 0, 'and its profile');
+        assert.equal(reader, null, 'and they were taken back as it went');
         assert.equal(header, 'MZ', 'its image was read while it ran');
     });
 
@@ -846,3 +844,70 @@ test('a program in a worker of its own whose tables run past what its link gathe
     assert.ok(wide > 0, 'its tables came whole while it ran');
     assert.equal(await running, 7, 'and it ran to its end');
 });
+
+/**
+ * A parent that waits for its child in a worker of its own, which is killed as it stands or told
+ * to end: the pages free once both are gone, and what was lost.
+ *
+ * @param {any} t @param {number} cores @param {boolean} kills
+ */
+const childGone = async(t, cores, kills)=>{
+    /** @type {any} */
+    let run;
+    /** @type {any} */
+    let child = null;
+    /** @type {string[]} */
+    const losses = [];
+    const app = await createApp({
+        executable: waitingParent(),
+        imagePath: 'C:\\parent.exe',
+        concurrency: 2,
+        memorySize: 256 << 20,
+        cpu: { cores },
+        onRunMemory: (/** @type {any} */ memory)=>{
+            run = memory;
+            const { attach } = memory;
+            memory.attach = (/** @type {any} */ worker, /** @type {any} */ how)=>{
+                child = how.extra?.imagePlace === undefined && !how.extra?.imageRange ? child
+                    : worker;
+                return attach(worker, how);
+            };
+        },
+        storage: { load: async()=>({
+            files: [{ path: 'C:\\a.exe', bytes: paintsThenWaits() }],
+        }) },
+    });
+    t.after(()=>app.dispose());
+    app.on('loss', (/** @type {any} */ event)=>losses.push(event.detail));
+    let stood = false;
+    const asking = setInterval(async()=>{
+        const now = await app.standing();
+        if (stood)
+        {
+            kills || app.input.send({ kind: 'key', code: 'KeyA', down: true });
+        }
+        else if (now.length === 2 && now[1].diagnostics)
+        {
+            stood = true;
+            assert.equal(run.pages.figures().spaces, 2);
+            kills && child.terminate();
+        }
+    }, 100);
+    t.after(()=>clearInterval(asking));
+    await app.run({ timeoutMs: 60_000 }).catch(()=>{});
+    assert.ok(stood, 'the child stood');
+    const { spaces, held, committed } = run.pages.figures();
+    return { figures: [spaces, held, committed], free: run.pages.free(), losses };
+};
+
+for (const cores of [1, 3])
+{
+    test(`a child in a worker of its own that is killed leaves the run as much memory as one that`
+        + ` ends, on ${cores} executor(s)`, { timeout: 120000 }, async t=>{
+        const ended = await childGone(t, cores, false);
+        const killed = await childGone(t, cores, true);
+        assert.deepEqual([ended.figures, killed.figures], [[0, 0, 0], [0, 0, 0]]);
+        assert.ok(killed.free >= ended.free - 8, `${killed.free} pages free, ${ended.free}`);
+        assert.deepEqual(killed.losses.filter(one=>/memory stays/.test(one)), []);
+    });
+}

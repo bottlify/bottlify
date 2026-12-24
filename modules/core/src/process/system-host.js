@@ -20,7 +20,6 @@ import { SETTINGS, processorName } from '../settings.js';
 import { engineContractProblem } from '../layers/cpu/engine.js';
 import { CORK_TSC_MHZ, processorsFor } from '../layers/cpu/machine.js';
 import { createWindowDirectory } from '../layers/win32/user32/directory.js';
-import { windowCells } from '../layers/win32/user32/manager.js';
 import { placeWindows } from '../system/placed-windows.js';
 import { tellOpen } from '../system/link-tell.js';
 import { furnishVolume, openSession } from './session.js';
@@ -336,8 +335,8 @@ export async function buildSystemHost(deps){
         // processors as its cpu layer will say it has.
         processors: processorsFor({ executors: options.cpu?.cores }),
     });
-    system.windows = createWindowDirectory({ cells: windowCells(options.run),
-        placed: options.run ? placeWindows(options.run) : null,
+    const run = /** @type {NonNullable<typeof options.run>} */ (options.run);
+    system.windows = createWindowDirectory({ run, placed: placeWindows(run),
         onLoss: detail=>events.emit('loss', { api: 'user32', detail }) });
     const { seeded, stopSaving } = await openSession({ options, events,
         filesystem, registry: system.registry, inherited: false, system });
@@ -583,6 +582,8 @@ export async function buildSystemHost(deps){
             start: commandLine=>ask('debug.start', [commandLine]),
             /** @param {number} [count] */
             ringTrace: count=>ask('debug.ringTrace', count === undefined ? [] : [count]),
+            /** @param {boolean} [on] */
+            ringPlay: on=>ask('debug.ringPlay', on === undefined ? [] : [on]),
             /** @param {{ instructions: number, from?: number, proof?: number, post?: string }} asked */
             stretch: asked=>ask('debug.stretch', [asked]),
             /** @param {boolean} on */

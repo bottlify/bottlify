@@ -56,7 +56,7 @@ import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { commandCode } from '../seam/routines/command.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { playedAtOnce } from '../remote/direct3d.js';
 import { playedOpengl, recordedOpengl } from '../remote/opengl.js';
 import { GL_COMMANDS } from './commands.js';
@@ -1343,8 +1343,10 @@ function generate(seed, length, shared, indices = false){
  * calls the routines took in the guest.
  *
  * @param {Step[]} steps @param {boolean} shared @param {Mode} mode
+ * @param {((at: number) => number) | null} [turn]  the bytes a ring must hold to be played by
+ *     the engine before a step, zero for no turn there
  */
-async function play(steps, shared, mode){
+async function play(steps, shared, mode, turn = null){
     const processor = machine(mode === 'worker'
         ? await createMemory({ memory: { hot: 128 << 20 } }) : null);
     const { direct, ring, calling } = pair(processor, mode);
@@ -1355,6 +1357,7 @@ async function play(steps, shared, mode){
     const wrong = [];
     let taken = 0;
     let trapped = 0;
+    let turned = 0;
 
     /** @param {number} thread @param {number} side @param {string} name @param {number[]} args */
     const make = (thread, side, name, args)=>{
@@ -1421,6 +1424,11 @@ async function play(steps, shared, mode){
     };
 
     steps.forEach((step, at)=>{
+        const least = turn?.(at) ?? 0;
+        if (least > 0)
+        {
+            turned += ring.opengl.drainRings(least);
+        }
         const { on, ring: routine, host, args = [], data, out = 0, keep, budget = WHOLE } = step;
         const where = `step ${at}, ${routine ?? host ?? 'resume'} on thread ${on}`;
         if (step.resume)
@@ -1517,7 +1525,7 @@ async function play(steps, shared, mode){
             make(thread, side, 'wglDeleteContext', [named[side].get('AB'[thread]) ?? 0]);
         }
     }
-    return { wrong, taken, trapped, stops: processor.stops, draws: ring.reads.length,
+    return { wrong, taken, trapped, turned, stops: processor.stops, draws: ring.reads.length,
         reads: ring.reads,
         named: /** @type {Record<string, number>} */ (ring.opengl.diagnostics().ringIndices),
         presented: ring.presented.length };
@@ -1563,6 +1571,58 @@ for (const mode of /** @type {Mode[]} */ (['processor', 'device', 'worker']))
         }
     });
 }
+
+/**
+ * The engine plays a ring between its turns too (`drainRings`), at no call of the program's
+ * and with a thread stopped anywhere: the same programs, a turn before one step in three.
+ */
+for (const mode of /** @type {Mode[]} */ (['processor', 'device', 'worker']))
+{
+    test(`rings played between the engine's turns leave what calls made at once would, ${mode}`,
+        { timeout: 600000 }, async()=>{
+            /** @type {string[]} */
+            const wrong = [];
+            let turned = 0;
+            let inside = 0;
+            for (let seed = 0; seed < SEEDS[mode] / 2; seed++)
+            {
+                const shared = seed % 2 === 1;
+                const turns = random(3000 + seed);
+                const outcome = await play(generate(2000 + seed, STEPS, shared, seed % 4 > 1),
+                    shared, mode, ()=>(turns.below(3) === 0 ? 1 + turns.below(400) : 0));
+                wrong.push(...outcome.wrong.slice(0, 3).map(line=>`seed ${2000 + seed}`
+                    + `${shared ? ' (shared)' : ''}: ${line}`));
+                turned += outcome.turned;
+                inside += outcome.stops.inside;
+            }
+            assert.deepEqual(wrong, []);
+            assert.ok(turned > 5 * SEEDS[mode] && inside > 0,
+                `${turned} rings played between turns, ${inside} stops inside a routine`);
+        });
+}
+
+test('a ring played between turns comes after those of the contexts sharing its objects', async()=>{
+    /** @param {number} on @param {string} name @param {number[]} args @param {Uint8Array} [data]
+     * @returns {Step} */
+    const ring = (on, name, args, data)=>({ on, ring: name, args, data });
+    const bytes = (/** @type {number} */ from)=>Uint8Array.from({ length: 16 }, (_, i)=>from + i);
+    const steps = [
+        ring(0, 'glBindBufferARB', [GL.ARRAY_BUFFER, 1]),
+        ring(0, 'glBufferDataARB', [GL.ARRAY_BUFFER, 16, DATA[0], GL.STATIC_DRAW], bytes(1)),
+        ring(1, 'glBindBufferARB', [GL.ARRAY_BUFFER, 1]),
+        // Written into the store thread 0 made: with none there it is an error.
+        ...Array.from({ length: 8 }, ()=>ring(1, 'glBufferSubDataARB',
+            [GL.ARRAY_BUFFER, 0, 16, DATA[1]], bytes(50))),
+        /** @type {Step} */ ({ on: 1, host: 'glGetError' }),
+        /** @type {Step} */ ({ on: 1, host: 'glGetBufferSubDataARB',
+            args: [GL.ARRAY_BUFFER, 0, 16, 'out'], out: 16 }),
+    ];
+    // Only thread 1's ring holds as many bytes as the turn asks for.
+    const { wrong, turned } = await play(steps, true, 'processor',
+        at=>(at === steps.length - 2 ? 160 : 0));
+    assert.deepEqual(wrong, []);
+    assert.equal(turned, 1);
+});
 
 /**
  * A ring's draw from client indices names them by their address where they lie

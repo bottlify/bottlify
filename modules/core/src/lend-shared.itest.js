@@ -17,7 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { graphicsThread } from './host/graphics-thread.fixture.js';
 import { createApp } from './app.js';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { TEXTURE, texturedFrames } from '../../../tools/fixtures/d3d9-program.mjs';
 
 const FRAMES = 3;

@@ -28,6 +28,18 @@ test('a draw is stale where guest memory holds bytes the played side was not sen
     assert.equal(check.figures().unknownBytes, 8, 'never sent: not compared');
 });
 
+test('the check counts the bytes sent that the played side had as they are', ()=>{
+    const memory = new Uint8Array(0x4000);
+    const check = createDrawCheck(portOver(memory));
+    check.sent(0x0f00, 0x200);
+    assert.deepEqual([check.figures().sentBytes, check.figures().sentAgain], [0x200, 0],
+        'the first time none was there, zeros too');
+    memory.fill(5, 0x1000, 0x1010);
+    check.sent(0x0f00, 0x300);
+    assert.deepEqual([check.figures().sentBytes, check.figures().sentAgain],
+        [0x500, 0x200 - 0x10], 'all but what was written and what is new');
+});
+
 test('a 64-bit process\'s pages past 4 GiB are their own, not those of their low dword', ()=>{
     const base = 2 ** 32;
     const memory = new Uint8Array(0x2000);

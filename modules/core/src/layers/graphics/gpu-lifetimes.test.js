@@ -6,7 +6,7 @@
 
 /**
  * The gate for what is given back to a GPU more than one owner draws on, neither too
- * early - a submit that names a destroyed object is refused (`checked-device.js`), and
+ * early - a submit that names a destroyed object is refused (`checked-device.fixture.js`), and
  * the frame lost is another's - nor left behind: a process that ends while its frames
  * wait for their pipelines, and a texture two devices share.
  */
@@ -17,7 +17,7 @@ import {
     PLACES, RESOURCES, modernDrawing, modernTarget, runOn, seeded,
 } from './gpu-programs.fixture.js';
 import { S_OK } from './d3d10/constants.js';
-import { takeRefusals } from './webgpu/internal/checked-device.js';
+import { takeRefusals } from './webgpu/internal/checked-device.fixture.js';
 
 /** @param {number} ms */
 const waited = ms=>new Promise(resolve=>setTimeout(resolve, ms));

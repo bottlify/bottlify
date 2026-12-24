@@ -150,6 +150,58 @@ export function createTestMachine(given = {}){
         }
         return helperInstance;
     };
+    /**
+     * What `runProgram` translated, by its entry and options, with every byte it was formed of:
+     * a program run again over other data is most of a suite's time otherwise.
+     *
+     * @type {Map<string, { unit: any, from: Map<number, number> }>}
+     */
+    const kept = new Map();
+    /** The bytes the translation under way is formed of. @type {Map<number, number> | null} */
+    let formedOf = null;
+    /** @param {number} address */
+    const codeByte = address=>bytes()[layout.ramBase + place(address)];
+    /** A number for each object an option holds, a helper: as text they would all read alike.
+     * @type {WeakMap<object, number>} */
+    const numbers = new WeakMap();
+    let numbered = 0;
+    /** @param {unknown} value */
+    const named = value=>{
+        if (typeof value !== 'object' || value === null)
+        {
+            return String(value);
+        }
+        const known = numbers.get(value) ?? ++numbered;
+        numbers.set(value, known);
+        return `#${known}`;
+    };
+    /**
+     * The region `make` translates, or the one it made before where its bytes are the same.
+     *
+     * @template {{ enter: () => void }} T
+     * @param {number} entry @param {Record<string, any>} options @param {() => T} make
+     * @returns {T}
+     */
+    const translatedOnce = (entry, options, make)=>{
+        const { callTargets, ...plain } = options;
+        const noStackRun = layout.stackHi !== undefined
+            && view().getUint32(layout.stackHi, true) === 0;
+        const how = Object.entries(plain).map(([name, value])=>
+            `${name}=${Array.isArray(value) ? value.map(named) : named(value)}`);
+        const key = String([entry, noStackRun, how.join(';'),
+            [...callTargets ?? []].map(([at, to])=>`${at}>${to}`)]);
+        const before = kept.get(key);
+        if (before && [...before.from].every(([address, byte])=>codeByte(address) === byte))
+        {
+            before.unit.enter();
+            return before.unit;
+        }
+        formedOf = new Map();
+        const unit = make();
+        kept.set(key, { unit, from: formedOf });
+        formedOf = null;
+        return unit;
+    };
     return {
         layout,
         memory,
@@ -241,7 +293,11 @@ export function createTestMachine(given = {}){
             const noStackRun = layout.stackHi !== undefined
                 && view().getUint32(layout.stackHi, true) === 0;
             const fallback = (frameFallback ?? 0) | (noStackRun ? 1 : 0);
-            const read = (/** @type {number} */ address)=>bytes()[layout.ramBase + place(address)];
+            const read = (/** @type {number} */ address)=>{
+                const byte = codeByte(address);
+                formedOf?.set(address, byte);
+                return byte;
+            };
             const region = formRegion(read, entry, regionOptions);
             const m = new ModuleBuilder();
             const context = prepareModule(m, emitLayout, found, {}, {
@@ -267,9 +323,19 @@ export function createTestMachine(given = {}){
                 /** @type {any} */ (instance.exports).region);
             /** @type {number[]} the hash entries this region made */
             const slots = [];
-            if (table && hash)
-            {
-                const index = table.grow(1);
+            const index = table && hash ? table.grow(1) : -1;
+            const drop = ()=>{
+                for (const slot of slots.splice(0))
+                {
+                    entries.remove(slot);
+                }
+            };
+            const enter = ()=>{
+                if (!table || index < 0)
+                {
+                    return;
+                }
+                drop();
                 table.set(index, run);
                 const top = translation.cut.size > 0
                     || region.blocks.some(block=>block.instructions.some(isX87))
@@ -285,18 +351,16 @@ export function createTestMachine(given = {}){
                         }
                     }
                 }
-            }
+            };
+            enter();
             return {
                 region,
                 translation,
                 bytes: built,
+                /** Puts the region's entries into the hash, as its making did. */
+                enter,
                 /** Takes the region's entries out of the hash. */
-                drop(){
-                    for (const slot of slots.splice(0))
-                    {
-                        entries.remove(slot);
-                    }
-                },
+                drop,
                 /**
                  * Runs from a block start with a budget; answers the exit.
                  *
@@ -367,11 +431,13 @@ export function createTestMachine(given = {}){
                             retired: budget - left,
                         };
                     }
-                    unit = this.translate(eip, { undoLog, entryTop: top, hash: true, leafCalls,
+                    const how = { undoLog, entryTop: top, hash: true, leafCalls,
                         wide: precision === 'wide', narrow: precision === 'narrow', speculate,
                         frameFallback,
                         ...(callTargets ? { callTargets } : {}),
-                        ...(helpers === undefined ? {} : { helpers }) });
+                        ...(helpers === undefined ? {} : { helpers }) };
+                    const at = eip;
+                    unit = translatedOnce(at, how, ()=>this.translate(at, how));
                     made.push(unit);
                     regions++;
                     for (const [opcode, count] of unit.translation.unsupported)

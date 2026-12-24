@@ -53,6 +53,7 @@ import { STOPPED_CODE } from '../process/process-layout.js';
 import { listedFrom, watchBuffers } from '../system/buffers.js';
 import { errorText, toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
+import { journalPlaces } from './journal-places.js';
 
 haveMachine(machine);
 
@@ -161,6 +162,9 @@ export async function serveProcess(start, here, handlers, link, built, loans){
         throw new Error('a process in a worker of its own is started without the run\'s cache');
     }
     const cacheOwners = remoteCache(cache, link);
+    // Its tables are placed before it has a space: room for them is made by this thread, as
+    // those that hold the RAM may all sleep, its parent among them.
+    await here.givesRoom(cacheOwners.pageFile);
     const cacheReader = cacheOwners.reader;
     // The names its pictures are held under while the run's thread shows them.
     const shownAt = display ?? null;
@@ -188,17 +192,18 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     const volumeKept = volume ? { revisions: volume.revisions, sharing: volume.sharing,
         identity: here.identity, chunks: cacheSpace(cacheReader, 'volume') } : null;
     const system = { ...remoteSystem(ask, handlers, link, volumeKept, windowCells,
-        start.objectNames),
+        start.objectNames, here),
     // Views of one section or file agree among the processes on this thread.
     sharedViews: createSharedViews(here) };
     // A wait on another process's object ended there: its word comes in
     // with whatever else the link carries, at a turn's end or while idle.
-    handlers.kernel = { wake: (/** @type {number} */ token, /** @type {number} */ result)=>
-        system.objects.deliver(token, result) };
+    handlers.kernel = { wake: (/** @type {number} */ threadId, /** @type {number} */ token)=>
+        system.objects.deliver(threadId, token) };
     /** What the translator raises with each batch it posts. */
     const postedAt = here.place(4);
     const posted = { index: postedAt / 4,
-        buffer: /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (here.memory.buffer)) };
+        buffer: /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
+            bufferReaching(here.memory, postedAt + 4))) };
     // The page's input, while this process stands, measured on the canvas
     // the run shows it on when the run says how large that is.
     const viewport = { width: 0, height: 0 };
@@ -232,13 +237,6 @@ export async function serveProcess(start, here, handlers, link, built, loans){
         // Its counts, or `whole` with what takes a walk (`debug.tables`).
         diagnostics: (/** @type {boolean} */ whole)=>(app ? plainTables(false, whole === true)
             : null),
-        // The last frames its process presented, each with its phases: what a
-        // tool reads of a slow frame, from the worker that made it.
-        frames: (/** @type {number} */ count)=>(app ? plainOf(()=>app.log.frames(count),
-            ()=>null) : null),
-        // Its phase profile over those frames, read the same way.
-        profile: (/** @type {number} */ worst)=>(app ? plainOf(()=>app.log.profile(worst),
-            ()=>null) : null),
         // Bytes of its memory: what a tool reads of a loop a profile named.
         read: (/** @type {number} */ address, /** @type {number} */ length)=>
             (app ? app.debug.read(address, length) : null),
@@ -287,6 +285,8 @@ export async function serveProcess(start, here, handlers, link, built, loans){
         watchBuffers(`process worker of process ${options.processId}`,
             listedFrom(options.watchBuffers));
     }
+    // Where its figures lie, for the page to read them there with nothing asked of it.
+    const publish = ()=>tell('process', 'tables', [journalPlaces(app.log.memory())]);
     const client = graphics === null || graphics === undefined ? null
         : joinGraphicsClient(here, graphics,
             detail=>tell('events', 'emit', ['loss', { api: 'graphics', detail }]));
@@ -338,6 +338,9 @@ export async function serveProcess(start, here, handlers, link, built, loans){
             // The translator rings the link's bell after each batch it posts, so
             // the batch is taken at the next turn rather than at the next timed
             // yield, as the engine's thread takes its own.
+            cpu: { ...options.cpu, outlived: {
+                space: (/** @type {number[]} */ ...range)=>tell('process', 'space', range),
+                thread: (/** @type {number} */ id)=>tell('process', 'thread', [id]) } },
             cache: { reader: cacheReader, join: ()=>cache, own: cacheOwners.own,
                 serve: cacheOwners.serve, room: cacheOwners.room, pageFile: cacheOwners.pageFile },
             cork: { ...options.cork, config: { ...options.cork?.config,
@@ -361,6 +364,9 @@ export async function serveProcess(start, here, handlers, link, built, loans){
         // Its machine stands: what only a process answers (a report) can now be asked.
         built?.();
         tell('process', 'built', []);
+        publish();
+        // Another machine in its place, or beside it here: its tables are the ones to read.
+        app.on('process-started', publish);
     }
     catch (e){
         madeNow();
@@ -406,6 +412,8 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     }
     finally
     {
+        // Before their places are the run's again.
+        tell('process', 'tables', [null]);
         await app.dispose();
         await closeFrames();
         await client?.close();

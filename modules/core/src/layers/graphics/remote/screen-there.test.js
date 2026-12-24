@@ -17,7 +17,7 @@ import { createMemory } from '@bottlify/cellar';
 import { placeWindows, windowsReader, windowsWriter } from '../../../system/placed-windows.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { createPresenter } from '../webgpu/internal/presenter.js';
 import { sharedNow } from './channel.js';
 import { screenHere } from './screen-here.js';

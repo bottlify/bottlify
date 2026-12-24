@@ -18,7 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
 import { baseOf, compositionPlan, visibleProcess } from './compose.js';
-import { createFakeDevice } from './checked-device.js';
+import { createFakeDevice } from './checked-device.fixture.js';
 import { createPresenter } from './presenter.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
 
@@ -226,20 +226,32 @@ test('one visible process needs no per-frame window list', async t=>{
     const windows = [{ processId: 1, visible: true, rect }, { processId: 2, visible: false, rect }];
     let copies = 0;
     let shown = 0;
+    let reads = 0;
     const encoder = { copyTextureToTexture: ()=>copies++, finish: ()=>null };
+    const device = { createTexture: ()=>({}), createCommandEncoder: ()=>encoder };
     const presenter = createPresenter({
-        scratches: testScratch,
-        device: { createTexture: ()=>({}), createCommandEncoder: ()=>encoder },
-        queue: { submit: ()=>{} }, windows: ()=>windows, presentTo: ()=>shown++,
+        scratches: testScratch, device, queue: { submit: ()=>{} },
+        windows: ()=>{
+            reads++;
+            return windows;
+        },
+        presentTo: ()=>shown++,
     });
     t.after(()=>presenter.dispose());
     const surface = { width: 4, height: 4, format: 'bgra8unorm', texture: {} };
     const frame = { source: 1, frameIndex: 0, surface };
+    presenter.show(frame);
+    assert.equal(copies, 1);
+    // Measure window selection on a worker picture already in its layer. On
+    // a local picture the WebGPU copy descriptor and submission array count
+    // towards the reading whenever V8 does not inline the fake device.
+    assert.equal(presenter.uploadLayer(device, frame.source, frame, ()=>surface), surface);
     const made = await bytesPerCall(()=>{
         frame.frameIndex++;
         presenter.show(frame);
     });
-    assert.equal(copies, frame.frameIndex);
-    assert.equal(shown, copies);
+    assert.equal(copies, 1);
+    assert.equal(reads, frame.frameIndex + 1);
+    assert.equal(shown, reads);
     assert.ok(made < 32, `${made} bytes a single-process frame`);
 });

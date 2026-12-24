@@ -18,7 +18,7 @@ import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
 import { UNIFORM } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
@@ -196,7 +196,7 @@ test('a GLSL program draws into a texture, upside down, and the window samples i
 
     // The fixed block's row order, and the vertex block's matrices.
     const fixed = blocksAt(gpu, 0).filter((/** @type {Float32Array} */ b)=>
-        b.length >= UNIFORM.floats);
+        b.length >= UNIFORM.modelView);
     assert.deepEqual(fixed.map((/** @type {Float32Array} */ b)=>[b[UNIFORM.misc + 2],
         b[UNIFORM.misc + 3], b[UNIFORM.clipControl]]),
     [[-1, 16, -1], [1, 32, 1]], 'a framebuffer object\'s rows run up, the window\'s down');

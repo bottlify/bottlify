@@ -36,7 +36,7 @@ const { requireGraphicsWorker } = await import(
     `${root}modules/core/src/host/graphics-worker.js`);
 const { createApp } = await import(`${root}modules/core/src/app.js`);
 const { createFakeDevice } = await import(
-    `${root}modules/core/src/layers/graphics/webgpu/internal/fake-device.js`);
+    `${root}modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js`);
 
 const gpu = createFakeDevice();
 Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),

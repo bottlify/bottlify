@@ -23,12 +23,15 @@ import { utf8 } from '../../../system/text.js';
 const directoryNode = ()=>({ kind: 'directory', children: new Map() });
 
 /**
- * @param {{ quota?: number }} [options]  `quota`: the bytes every file of the
- *     origin may hold together
+ * @param {{ quota?: number, takes?: number }} [options]  `quota`: the bytes every file of the
+ *     origin may hold together; `takes`: the bytes written in all, over old ones too, past
+ *     which every write is refused
  */
-export function fakeOpfs({ quota = Infinity } = {}){
+export function fakeOpfs({ quota = Infinity, takes = Infinity } = {}){
     const top = directoryNode();
     let clock = 0;
+    /** The bytes asked to be written, all in all. */
+    let taken = 0;
 
     /** Every file's bytes added up. @param {DirectoryNode} node @returns {number} */
     const used = (node = top)=>{
@@ -64,6 +67,10 @@ export function fakeOpfs({ quota = Infinity } = {}){
                 live();
                 const at = where?.at ?? 0;
                 const end = at + from.length;
+                if ((taken += from.length) > takes)
+                {
+                    throw new DOMException('the origin is out of room', 'QuotaExceededError');
+                }
                 if (end > node.data.length)
                 {
                     if (used() + end - node.data.length > quota)

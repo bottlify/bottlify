@@ -47,6 +47,7 @@ export const CHECKS = [
     'tools/checks/check-budget-writes.mjs',
     'tools/checks/check-cache-fallbacks.mjs',
     'tools/checks/check-catalog.mjs',
+    'tools/checks/check-cellar-commit.mjs',
     'tools/checks/check-comment-length.mjs',
     'tools/checks/check-control-structs.mjs',
     'tools/checks/check-cork-settings.mjs',
@@ -73,6 +74,8 @@ export const CHECKS = [
     'tools/checks/check-run-links.mjs',
     'tools/checks/check-scan-windows.mjs',
     'tools/checks/check-source-characters.mjs',
+    'tools/checks/check-stack-pointer.mjs',
+    'tools/checks/check-stale-views.mjs',
     'tools/checks/check-store-protocol.mjs',
     'tools/checks/check-struct-tables.mjs',
     'tools/checks/check-text-codecs.mjs',
@@ -89,6 +92,7 @@ export const CHECKS = [
 export const ELSEWHERE = {
     'tools/checks/check-bundle-characters.mjs': 'reads the built bundles, after npm run build',
     'tools/checks/check-garbage.mjs': 'timed alone, by zero-garbage.itest.js (test:realtime)',
+    'tools/checks/check-live-heap.mjs': 'by live-heap.itest.js (test:integration)',
     'modules/core/scripts/check-package.mjs': 'packs the built package, at its publishing',
 };
 

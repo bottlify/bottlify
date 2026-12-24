@@ -14,15 +14,17 @@ import { D3DCLEAR, D3DPT, D3DTA, D3DTOP, D3DTSS } from '../d3d8/constants.js';
 import { createDirectDraw } from '../ddraw/objects.js';
 import {
     DDCKEY_SRCBLT, DDPF_ALPHAPIXELS, DDPF_RGB, DDSCAPS_3DDEVICE, DDSCAPS_COMPLEX, DDSCAPS_MIPMAP,
-    DDSCAPS_OFFSCREENPLAIN, DDSCAPS_TEXTURE, DDSCAPS_ZBUFFER, DDSCL_NORMAL, DDSD_CAPS,
-    DDSD_HEIGHT, DDSD_MIPMAPCOUNT, DDSD_PIXELFORMAT, DDSD_WIDTH, DDSD_ZBUFFERBITDEPTH,
+    DDSCAPS_OFFSCREENPLAIN, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, DDSCAPS_ZBUFFER, DDSCL_NORMAL,
+    DDSD_CAPS, DDSD_HEIGHT, DDSD_LPSURFACE, DDSD_MIPMAPCOUNT, DDSD_PITCH, DDSD_PIXELFORMAT,
+    DDSD_WIDTH, DDSD_ZBUFFERBITDEPTH,
 } from '../ddraw/constants.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D7, recordedDirect3D7 } from './d3d7.js';
 import { sharedGuest } from './lending.fixture.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 
 /**
  * The program's memory as a test writes and reads it: a store waits on the holds
@@ -164,6 +166,12 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
             return null;
         } : undefined,
     }, shared);
+    /** The textures the GPU was asked for and let go of. */
+    const textures = { made: 0, gone: 0 };
+    const countTextures = ()=>{
+        textures.made += gpu.of('createTexture').length;
+        textures.gone += gpu.of('destroyTexture').length;
+    };
     /** @param {any} request */
     const made = request=>{
         const result = root.createSurface(request);
@@ -339,6 +347,21 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
         {
             depth.depthFilled(null, 0x8000);
         }
+        // A texture of this frame alone, let go of within it, and another let go of as the
+        // target it is, by the call that sets the next.
+        const passing = ['texture', 'target'].map(use=>made({
+            flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT,
+            caps: DDSCAPS_TEXTURE | (use === 'target' ? DDSCAPS_3DDEVICE : 0),
+            width: 2, height: 2, pixelFormat: ARGB32 }));
+        ok(device.SetTexture(0, passing[0]));
+        ok(device.DrawPrimitive(D3DPT.TRIANGLESTRIP, FVF_TL_TEX, strip, 4));
+        ok(device.SetTexture(0, null));
+        assert.equal(passing[0].release(), 0);
+        ok(device.SetRenderTarget(passing[1]));
+        ok(device.Clear(0, null, D3DCLEAR.TARGET, 0xff008000 + frame, 0, 0));
+        assert.equal(passing[1].release(), 1, 'the device holds its target');
+        ok(device.SetRenderTarget(target));
+        assert.ok(passing[1].destroyed);
         if (ring)
         {
             ringed('EndScene', []);
@@ -356,6 +379,7 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
         }
         await device.idle();
         frames.push(JSON.stringify(plain(gpu.calls)));
+        countTextures();
         gpu.reset();
 
         if (frame === 1)
@@ -387,10 +411,15 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
         }
     }
     ok(device.SetTexture(0, null));
+    // What was let go of goes with a present after it.
+    await /** @type {() => unknown} */ (claims.get(target.buffer))();
+    await device.idle();
+    countTextures();
     assert.equal(vb.buffer.release(), 0);
     assert.equal(device.release(), 0);
     assert.deepEqual(refused, [], 'the device took every call');
-    return { frames, ram: ram.slice(target.buffer, target.buffer + 8), claims, depthRead };
+    return { frames, ram: ram.slice(target.buffer, target.buffer + 8), claims, depthRead,
+        textures };
 }
 
 /**
@@ -512,6 +541,122 @@ async function lateDraws(make){
     return frames;
 }
 
+const RGB16 = Object.freeze({ size: 0x20, flags: DDPF_RGB, fourCC: 0, bitCount: 16,
+    redMask: 0xf800, greenMask: 0x7e0, blueMask: 0x1f, alphaMask: 0 });
+
+/**
+ * A draw from each of three textures whose rows are longer than their pixels: 16-bit levels down
+ * to one pixel, an odd width of 32 bits, and memory of the program's own. What the GPU was
+ * asked, and the ranges the device said it took (`tookIn`).
+ *
+ * @param {(ddraw: any, services: any, shared: any) => any} make
+ * @param {number} padding  what the program left past the pixels of each row
+ * @param {number} [last]  added to the last row's pixels
+ */
+async function paddedRows(make, padding, last = 0){
+    const gpu = createFakeDevice();
+    const shared = await sharedGuest({ ramBytes: 1 << 20 });
+    const ram = programRam(shared);
+    let next = 0x10000;
+    const root = createDirectDraw({ version: 7, screenWidth: 16, screenHeight: 16,
+        allocate: bytes=>{
+            const at = next;
+            next += bytes + 0xfff & ~0xfff;
+            return at;
+        } });
+    root.setCooperativeLevel(0x00010044, DDSCL_NORMAL);
+    /** @type {Map<number, () => unknown>} */
+    const claims = new Map();
+    /** @type {[number, number][]} */
+    const taken = [];
+    const d3d = make(root, { ...deviceRooms(),
+        backend: createBackend({ scratches: testScratch,
+            device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
+            now: ()=>0 }),
+        guest: shared.guest,
+        tookIn: (/** @type {number} */ base, /** @type {number} */ length)=>
+            taken.push([base, length]),
+        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
+            id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
+        presenter: {
+            claim: (/** @type {number} */ buffer, /** @type {() => unknown} */ show)=>
+                claims.set(buffer, show),
+            release: (/** @type {number} */ buffer)=>claims.delete(buffer),
+        },
+    }, shared);
+    /** @param {any} request */
+    const made = request=>{
+        const result = root.createSurface(request);
+        assert.equal(result.hr, D3D_OK);
+        return /** @type {any} */ (result.surface);
+    };
+    const target = made({ flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT,
+        caps: DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN, width: 8, height: 8 });
+    const SIZED = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
+    const textures = [
+        made({ flags: SIZED | DDSD_MIPMAPCOUNT,
+            caps: DDSCAPS_TEXTURE | DDSCAPS_COMPLEX | DDSCAPS_MIPMAP, width: 4, height: 4,
+            mipMapCount: 3, pixelFormat: RGB16 }),
+        made({ flags: SIZED, caps: DDSCAPS_TEXTURE, width: 3, height: 3, pixelFormat: ARGB32 }),
+        made({ flags: SIZED | DDSD_LPSURFACE | DDSD_PITCH,
+            caps: DDSCAPS_TEXTURE | DDSCAPS_SYSTEMMEMORY, width: 4, height: 4,
+            pixelFormat: ARGB32, surfacePointer: 0x80000, pitch: 64 }),
+    ];
+    /** @type {any[]} */
+    const levels = [];
+    for (const texture of textures)
+    {
+        for (let level = texture; level; level = level.mipNext)
+        {
+            levels.push(level);
+        }
+    }
+    let value = 1;
+    for (const { buffer, pitch, width, height, bytesPerPixel } of levels)
+    {
+        ram.fill(padding, buffer, buffer + pitch * height);
+        for (let row = 0; row < height; row++)
+        {
+            ram.fill(value++ + (row === height - 1 ? last : 0), buffer + row * pitch,
+                buffer + row * pitch + width * bytesPerPixel);
+        }
+    }
+    const { hr, device } = d3d.createDevice(DEVICE_IDS.TNLHAL, target);
+    assert.equal(hr, D3D_OK);
+    const ok = (/** @type {number} */ answer)=>assert.equal(answer, D3D_OK);
+    ok(device.SetTextureStageState(0, D3DTSS.COLOROP, D3DTOP.MODULATE));
+    ok(device.SetTextureStageState(0, D3DTSS.COLORARG1, D3DTA.TEXTURE));
+    ok(device.SetTextureStageState(0, D3DTSS.MIPFILTER, 3));
+    const strip = corners([[0, 0, 0, 0], [8, 0, 1, 0], [0, 8, 0, 1], [8, 8, 1, 1]], true);
+    ok(device.BeginScene());
+    for (const texture of textures)
+    {
+        ok(device.SetTexture(0, texture));
+        ok(device.DrawPrimitive(D3DPT.TRIANGLESTRIP, FVF_TL_TEX, strip, 4));
+    }
+    ok(device.EndScene());
+    await /** @type {() => unknown} */ (claims.get(target.buffer))();
+    await device.idle();
+    return { asked: JSON.stringify(plain(gpu.calls)), taken,
+        levels: levels.map(({ buffer, pitch, height })=>[buffer, pitch * height]) };
+}
+
+test('a Direct3D 7 texture is read by its surface\'s rows, which may be longer than its pixels',
+    async()=>{
+        for (const make of [createDirect3D7, loopback])
+        {
+            const one = await paddedRows(make, 0x11);
+            assert.ok(one.asked.includes('draw'));
+            assert.ok(one.asked === (await paddedRows(make, 0xee)).asked,
+                'what lies past the pixels of a row never reaches the GPU');
+            assert.ok(one.asked !== (await paddedRows(make, 0x11, 0x40)).asked,
+                'and the last row does');
+        }
+        const { taken, levels } = await paddedRows(createDirect3D7, 0);
+        assert.deepEqual(taken.filter(([base])=>levels.some(([at])=>at === base)), levels,
+            'each level said to be taken whole');
+    });
+
 test('Direct3D 7 draws played from a record read what was sent batches before them as the'
     + ' device itself reads it', async()=>{
     const direct = await lateDraws(createDirect3D7);
@@ -544,7 +689,64 @@ test('a Direct3D 7 device drawn elsewhere counts every frame it puts on the queu
     /** @type {unknown[]} */
     const direct = [];
     await framesThrough(createDirect3D7, false, direct);
-    assert.equal(queued.length, 4, 'every present: three frames, the second showing two surfaces');
+    assert.equal(queued.length, 5,
+        'every present: three frames, the second showing two surfaces, and one after');
     assert.equal(direct.length, queued.length, 'as many as the device drawn here counts');
     assert.ok(queued.every(submitted=>submitted instanceof Promise), 'each with its submission');
+});
+
+test('a texture let go of leaves the GPU, the device drawn here or in a worker', async()=>{
+    for (const make of [createDirect3D7, loopback])
+    {
+        const { textures } = await framesThrough(make);
+        assert.ok(textures.gone >= 6, `${textures.gone} gone of ${textures.made}, two a frame`);
+    }
+});
+
+test('a draw that reads surfaces described before compares them and makes nothing', async()=>{
+    // Each was written out as a string at every draw, a texture's with its levels.
+    const gpu = createFakeDevice({ quiet: true });
+    const backend = createBackend({ scratches: testScratch, device: gpu.device,
+        queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
+    const shared = await sharedGuest({ ramBytes: 1 << 20 });
+    let next = 0x10000;
+    const root = createDirectDraw({ version: 7, screenWidth: 16, screenHeight: 16,
+        allocate: bytes=>{
+            const at = next;
+            next += bytes + 0xfff & ~0xfff;
+            return at;
+        } });
+    root.setCooperativeLevel(0x00010044, DDSCL_NORMAL);
+    const d3d = loopback(root, { ...deviceRooms(), backend, guest: shared.guest,
+        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
+        presenter: { claim(){}, release(){} } }, shared);
+    /** @param {any} request */
+    const made = request=>/** @type {any} */ (root.createSurface(request).surface);
+    const target = made({ flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT,
+        caps: DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN, width: 8, height: 8 });
+    const texture = made({
+        flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT | DDSD_MIPMAPCOUNT,
+        caps: DDSCAPS_TEXTURE | DDSCAPS_COMPLEX | DDSCAPS_MIPMAP,
+        width: 4, height: 4, mipMapCount: 3, pixelFormat: ARGB32 });
+    const { device } = d3d.createDevice(DEVICE_IDS.TNLHAL, target, {});
+    assert.equal(device.SetTexture(0, texture), D3D_OK);
+    const strip = corners([[0, 0, 0, 0], [8, 0, 1, 0], [0, 8, 0, 1], [8, 8, 1, 1]], true);
+    // Enough of them that one object the sampler meets, told as its whole step of some 4 KB,
+    // is a byte or two a draw: over 200 it was past the limit.
+    const draws = 2000;
+    const frame = async()=>{
+        device.BeginScene();
+        for (let draw = 0; draw < draws; draw++)
+        {
+            device.DrawPrimitive(D3DPT.TRIANGLESTRIP, FVF_TL_TEX, strip, 4);
+        }
+        device.EndScene();
+        await device.idle?.();
+    };
+    for (let warm = 0; warm < 3; warm++)
+    {
+        await frame();
+    }
+    const bytes = await bytesMadeIn('remote/d3d7.js', frame, { windows: 5 });
+    assert.ok(bytes / draws < 16, `${bytes / draws} bytes a draw`);
 });

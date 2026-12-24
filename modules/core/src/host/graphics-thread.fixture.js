@@ -15,7 +15,7 @@ import { requireGraphicsWorker } from './graphics-worker.js';
 import { setTimeout } from 'node:timers/promises';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import { createApp } from '../app.js';
-import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 /**
  * @param {Record<string, unknown>} open  the `open` message's options

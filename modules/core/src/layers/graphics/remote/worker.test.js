@@ -29,7 +29,7 @@ import { recordedDirect3D } from './direct3d.js';
 import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { COUNT_STATE, QUERY } from '../seam/block.js';
 import { D3DCLEAR, D3DFMT, D3DPOOL, D3DPT, D3DSWAPEFFECT, D3D_OK } from '../d3d8/constants.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { lendingOver } from './lending.fixture.js';
 import { createBorrower, placeLending } from './lending.js';
 import { SHOWN_BYTES } from './shown.js';
@@ -1798,7 +1798,7 @@ test('debug calls and deferred events use the run link without message listeners
     assert.equal(debug.dumpFrames(2), 2);
     assert.deepEqual((await debug.devices()).devices, []);
     assert.deepEqual(await Promise.all([debug.shader('vs1'), debug.shader('ps2')]), [null, null]);
-    assert.deepEqual(await debug.captured(), { bytes: null, counts: null });
+    assert.deepEqual(await debug.captured(), { counts: null });
     await assert.rejects(debug.pick(), /no frame has been shown/);
     assert.deepEqual(changes, ['pause', 'resume']);
     assert.equal(debug.snapshot('t7'), 't7');

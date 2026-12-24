@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCallbacks } from './callback.js';
 import { lookingForAnswer } from '../../../process/run-waits.js';
+import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 
 /**
  * Enough of the machine for the bookkeeping a suspended call does. Nothing
@@ -22,7 +23,7 @@ function callbacks(threads){
     /** @type {Map<number, number>} */
     const written = new Map();
     const made = createCallbacks({
-        cpu: { readReg32: ()=>0, bits: ()=>32 },
+        cpu: { ...stackByEsp, readReg32: ()=>0, bits: ()=>32 },
         kernel: {
             threads: ()=>threads,
             /** @param {any} thread @param {any} where */
@@ -356,7 +357,7 @@ test('a callback whose handler jumped to its catch is passed over by the one tha
         const registers = { esp: 0, ecx: 0 };
         const main = thread('main');
         const made = createCallbacks({
-            cpu: { readReg32: (/** @type {'esp' | 'ecx'} */ name)=>registers[name], bits: ()=>32 },
+            cpu: { ...stackByEsp, readReg32: (/** @type {'esp' | 'ecx'} */ name)=>registers[name], bits: ()=>32 },
             kernel: { threads: ()=>[main], scheduleResume: ()=>{} },
             memory: { writeU32: ()=>{} },
             reserveTrap: ()=>({ id: 1, address: SENTINEL }),
@@ -633,7 +634,7 @@ test('a 64-bit routine is handed a negative argument sign-extended, any other ze
         /** @type {any[]} */
         const resumed = [];
         const made = createCallbacks({
-            cpu: { readReg32: ()=>0, bits: ()=>64 },
+            cpu: { ...stackByEsp, readReg32: ()=>0, bits: ()=>64 },
             kernel: {
                 threads: ()=>[],
                 /** @param {any} who @param {any} where */
@@ -671,7 +672,7 @@ test('a 64-bit routine is handed a quadword whole: an argument that came into th
     /** @type {any[]} */
     const resumed = [];
     const made = createCallbacks({
-        cpu: { readReg32: ()=>0, bits: ()=>64 },
+        cpu: { ...stackByEsp, readReg32: ()=>0, bits: ()=>64 },
         kernel: {
             threads: ()=>[],
             /** @param {any} who @param {any} where */
@@ -708,7 +709,7 @@ test('a callback checks live thread records without a snapshot', ()=>{
     const threads = [main, gone];
     let writes = 0;
     const made = createCallbacks({
-        cpu: { readReg32: ()=>0, bits: ()=>32 },
+        cpu: { ...stackByEsp, readReg32: ()=>0, bits: ()=>32 },
         kernel: {
             /** @param {string} mode */
             threads(mode){
@@ -737,7 +738,7 @@ test('a routine where the process has nothing is refused by the name of who call
     /** @type {any[]} */
     const resumed = [];
     const made = createCallbacks({
-        cpu: { readReg32: ()=>0, writeReg32: (/** @type {string} */ name,
+        cpu: { ...stackByEsp, readReg32: ()=>0, writeReg32: (/** @type {string} */ name,
             /** @type {number} */ value)=>resumed.push([name, value]), bits: ()=>32 },
         kernel: { threads: ()=>[] },
         memory: { writeU32: ()=>{} },

@@ -11,10 +11,10 @@
  * directly. Nothing here knows about a container format by name, and nothing
  * here knows what the pixels are for.
  *
- * Ownership: the caller allocates with media_alloc(), copies the whole file
- * in, and hands the pointer to media_open(), which takes it over. media_close()
- * frees it. Pixel and PCM buffers belong to the clip and stay valid until the
- * next media_decode() / media_audio_read() on that clip.
+ * A container is read a piece at a time through media_read(), which the caller
+ * imports: nothing of the file is kept here but what FFmpeg is reading now.
+ * Pixel and PCM buffers belong to the clip and stay valid until the next
+ * media_decode() / media_audio_read() on that clip.
  *
  * A second way in needs no container: media_open_audio() names a codec by its
  * WAVE format tag and media_feed_audio() hands it one packet at a time, for a
@@ -91,17 +91,25 @@ enum {
     INFO_HAS_AUDIO
 };
 
+/**
+ * The caller's: fills `into` with up to `count` bytes of file `source` from
+ * `offset` and answers how many, zero at its end, or a negative number where it
+ * cannot, which it then says itself: FFmpeg hands on less than it was told. An
+ * offset is a double, as JavaScript has no other number past 2 GiB.
+ */
+__attribute__((import_module("env"), import_name("media_read")))
+int32_t media_read(int32_t source, double offset, uint8_t *into, int32_t count);
+
 typedef struct {
-    const uint8_t *data;
-    int size;
-    int pos;
-} MemorySource;
+    int32_t id;
+    int64_t size;
+    int64_t pos;
+} Source;
 
 typedef struct {
     int used;
 
-    uint8_t *input;
-    MemorySource source;
+    Source source;
     AVIOContext *io;
     AVFormatContext *format;
 
@@ -138,23 +146,22 @@ static Clip *clipOf(int32_t id){
 }
 
 static int readSource(void *opaque, uint8_t *buffer, int wanted){
-    MemorySource *source = (MemorySource *)opaque;
-    int available = source->size - source->pos;
-    if (available <= 0)
+    Source *source = (Source *)opaque;
+    if (source->pos >= source->size)
     {
         return AVERROR_EOF;
     }
-    if (wanted > available)
+    int32_t got = media_read(source->id, (double)source->pos, buffer, wanted);
+    if (got <= 0)
     {
-        wanted = available;
+        return got < 0 ? AVERROR(EIO) : AVERROR_EOF;
     }
-    memcpy(buffer, source->data + source->pos, (size_t)wanted);
-    source->pos += wanted;
-    return wanted;
+    source->pos += got;
+    return got;
 }
 
 static int64_t seekSource(void *opaque, int64_t offset, int whence){
-    MemorySource *source = (MemorySource *)opaque;
+    Source *source = (Source *)opaque;
     int64_t target;
     if (whence == AVSEEK_SIZE)
     {
@@ -180,7 +187,7 @@ static int64_t seekSource(void *opaque, int64_t offset, int whence){
     {
         return AVERROR(EINVAL);
     }
-    source->pos = (int)target;
+    source->pos = target;
     return target;
 }
 
@@ -304,7 +311,7 @@ static int convertFrame(Clip *clip){
     return ok;
 }
 
-/** Reserves `bytes` of linear memory for the caller to copy a file into. */
+/** Reserves `bytes` of linear memory for the caller. */
 void *media_alloc(int32_t bytes){
     if (bytes <= 0)
     {
@@ -317,14 +324,6 @@ void media_free(void *block){
     free(block);
 }
 
-/**
- * Opens a container held in linear memory. Returns a clip id, or one of the
- * MEDIA_ERR_* codes.
- *
- * `data` becomes this module's, always -- on every failure as much as on
- * success. A caller that had to know which failures gave it back would leak on
- * the ones it got wrong.
- */
 static void initialize(void){
     if (!initialized)
     {
@@ -353,39 +352,37 @@ static int32_t allocateClip(void){
     return MEDIA_ERR_LIMIT;
 }
 
-/* Which of a container's streams a clip keeps (media_open_streams). */
-#define MEDIA_KEEP_ALL   0
+/* Which of a container's streams a clip keeps (media_open). */
 #define MEDIA_KEEP_VIDEO 1
 #define MEDIA_KEEP_AUDIO 2
 
 /**
- * Opens a container keeping only some of its streams: the rest are discarded
- * by the demuxer (AVDISCARD_ALL), never handed out or decoded. A player reads
- * a file twice over, once for its picture and once for its sound, so that the
- * sound can be read ahead of the picture by however far the muxer laid it out
- * behind it -- seconds, in some films -- at the cost of skipping packets, not
- * of decoding frames nobody is showing yet. A clip that keeps a kind the file
- * does not have is MEDIA_ERR_STREAM.
+ * Opens the container the caller calls `source` (media_read), `size` bytes of
+ * it. Returns a clip id, or one of the MEDIA_ERR_* codes.
+ *
+ * The clip keeps its picture or its sound (`keep`): the demuxer discards the
+ * rest (AVDISCARD_ALL). A player reads a file twice over, once for each, so
+ * that the sound can be read ahead of the picture by however far the muxer laid
+ * it out behind it - seconds, in some films - at the cost of skipping packets,
+ * not of decoding frames nobody is showing yet. A clip that keeps a kind the
+ * file does not have is MEDIA_ERR_STREAM.
  */
-int32_t media_open_streams(uint8_t *data, int32_t size, int32_t keep){
+int32_t media_open(int32_t source, double size, int32_t keep){
     initialize();
-    if (!data || size <= 0)
+    if (!(size > 0))
     {
-        free(data);
         return MEDIA_ERR_FORMAT;
     }
 
     int32_t id = allocateClip();
     if (id < 0)
     {
-        free(data);
         return id;
     }
 
     Clip *clip = &clips[id];
-    clip->input = data;
-    clip->source.data = data;
-    clip->source.size = size;
+    clip->source.id = source;
+    clip->source.size = (int64_t)size;
 
     uint8_t *ioBuffer = (uint8_t *)av_malloc(MEDIA_IO_BUFFER);
     if (!ioBuffer)
@@ -536,11 +533,6 @@ int32_t media_open_streams(uint8_t *data, int32_t size, int32_t keep){
     }
 
     return id;
-}
-
-/** Opens a container with every stream it has (media_open_streams). */
-int32_t media_open(uint8_t *data, int32_t size){
-    return media_open_streams(data, size, MEDIA_KEEP_ALL);
 }
 
 /**
@@ -867,7 +859,6 @@ void media_close(int32_t id){
     }
     av_free(clip->pixels);
     free(clip->fifo);
-    free(clip->input);
 
     memset(clip, 0, sizeof(Clip));
 }

@@ -9,7 +9,7 @@ import { SETTINGS, processorName } from '../settings.js';
 import { knownRoutines } from '../layers/win32/msvcrt/known-routines.js';
 import { TEB, TEB64 } from '../layers/win32/kernel32/teb.js';
 import {
-    moduleKeyOf, walkFile, WHOLE_READ_BYTES, withLibraryExtension,
+    moduleKeyOf, openFilm, withLibraryExtension,
 } from './libraries.js';
 import { GRAPHICS_CHOICES } from '../layers/graphics/choice.js';
 import { CORK_TSC_MHZ } from '../layers/cpu/machine.js';
@@ -191,6 +191,7 @@ export async function layerConfig(deps){
             learnExecutors: options.startedBeside !== true,
             executorIdleMs: options.cpu?.executorIdleMs,
             executorsAfterMs: options.cpu?.executorsAfterMs,
+            ...options.cpu?.outlived ? { outlived: options.cpu.outlived } : {},
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,
             engineUrl: corkArtifacts(options.cork).moduleUrl,
@@ -250,12 +251,11 @@ export async function layerConfig(deps){
         media: {
             // The starter chooses a decoder. A URL travels to every worker
             // while only a process that plays a clip needs to fetch it.
-            run: options.run,
             wasmUrl: options.media?.wasmUrl,
             wasmBytes: options.media?.wasmBytes,
             // The decoder a machine that replaced this one already made, so
             // this process opens its cinematics over the same compiled module
-            // and linear memory instead of compiling the binary again. Absent
+            // instead of compiling the binary again. Absent
             // on the first process, which makes its own.
             instance: options.media?.instance,
             // The hosted JPEG library reads a program's buffers and writes its
@@ -828,9 +828,10 @@ export async function layerConfig(deps){
                     }
                     try
                     {
-                        return await media.openFrom(
-                            /** @param {Parameters<typeof walkFile>[4]} put */
-                            put=>walkFile(filesystem(), blocks(), path, WHOLE_READ_BYTES, put));
+                        const file = openFilm(filesystem(), blocks(), path, error=>
+                            reportDivergence('DirectShow', `the film ${path} ends early: ${
+                                error instanceof Error ? error.message : String(error)}`, 'loss'));
+                        return file && await media.open(file);
                     }
                     catch (e){
                         // A film that cannot be read or cannot be decoded is an
@@ -861,12 +862,9 @@ export async function layerConfig(deps){
             keyState: key=>core().api('input')?.keyState?.(key) ?? 0,
             /** @param {number} key */
             asyncKeyState: key=>core().api('input')?.asyncKeyState?.(key) ?? 0,
-            // The whole keyboard, as GetKeyboardState fills its caller's array
-            // and SetKeyboardState writes back: the same state GetKeyState
-            // reads one key at a time, so the two can never disagree.
+            // The whole keyboard, as GetKeyboardState fills its caller's array:
+            // the same state GetKeyState reads one key at a time.
             keyboardState: ()=>core().api('input')?.keyboardState?.() ?? null,
-            /** @param {Uint8Array} bytes */
-            setKeyboardState: bytes=>core().api('input')?.setKeyboardState?.(bytes),
             // The same reporter the graphics layer gets: a Win32 function that
             // accepts a flag it does not act on owes the reader the same
             // warning as a Direct3D state that is stored and unused.
@@ -917,6 +915,15 @@ export async function layerConfig(deps){
                 read: name=>core().api('cpu').readReg32(name),
                 /** @param {string} name @param {number} value */
                 write: (name, value)=>core().api('cpu').writeReg32(name, value),
+                /** An instruction of the process's, read a byte at a time. */
+                instructionAt: (/** @type {(at: number) => number} */ read,
+                    /** @type {number} */ address)=>core().api('cpu').instructionAt(read, address),
+                /** One of a 64-bit thread's, whole. @param {string} name */
+                read64: name=>core().api('cpu').readReg64(name),
+                /** @param {string} name @param {bigint} value */
+                write64: (name, value)=>core().api('cpu').writeReg64(name, value),
+                /** Where the running thread's stack is, whole at either width. */
+                stack: ()=>core().api('cpu').stackPointer(),
                 /** A long-mode thread's registers whole (`longState`). */
                 long: ()=>core().api('cpu').longState(),
                 /**
@@ -998,7 +1005,7 @@ export async function layerConfig(deps){
                  * exception directory, for the x64 unwinder (`imageOf`): the
                  * `.pdata` table is an RVA and a size in the fourth data
                  * directory, read off the image a module carries. One of ours
-                 * carries none, and is one where its code is a leaf.
+                 * carries none: `routineOf` has its code.
                  *
                  * @param {number} address
                  */
@@ -1008,23 +1015,36 @@ export async function layerConfig(deps){
                     const at = wholeAddress(address);
                     for (const module of modules.all())
                     {
-                        if (module.loaded === false
+                        if (module.loaded === false || !module.image
                             || at < module.base || at >= module.base + (module.size ?? 0))
                         {
                             continue;
                         }
-                        if (!module.image && !module.leaves?.some(
-                            (/** @type {[number, number]} */ [from, to])=>at >= from && at < to))
-                        {
-                            return null;
-                        }
-                        const directory = module.image?.directories?.[DIR_EXCEPTION];
+                        const directory = module.image.directories?.[DIR_EXCEPTION];
                         return {
                             base: module.base,
                             size: module.size ?? 0,
                             table: directory && directory.size > 0
                                 ? { address: directory.address, size: directory.size } : null,
                         };
+                    }
+                    return null;
+                },
+                /**
+                 * The routine of ours an address in one of our modules lies in, of those a
+                 * module keeps (`routinesOf`); null elsewhere.
+                 *
+                 * @param {number} address
+                 */
+                routineOf: address=>{
+                    const at = wholeAddress(address);
+                    for (const { base, size = 0, routines } of modules.all())
+                    {
+                        if (routines && at >= base && at < base + size)
+                        {
+                            return routines.find((/** @type {{ from: number, to: number }} */ one)=>
+                                at >= one.from && at < one.to) ?? null;
+                        }
                     }
                     return null;
                 },
@@ -1084,7 +1104,7 @@ export async function layerConfig(deps){
                 /** @param {any} asked */
                 resolved: asked=>events.emit('resolved', asked),
                 ...resourceLookup(()=>mainModule(),
-                    { get: modules.atWholeBase, values: modules.all }, dataFiles,
+                    { get: modules.atBase, values: modules.all }, dataFiles,
                     (address, length)=>guestFields(core().api('memory').port(), address, length)),
                 /**
                  * The version resource of a file on the volume, by path: what

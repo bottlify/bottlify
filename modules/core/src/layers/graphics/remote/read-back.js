@@ -11,7 +11,7 @@
  * If the program is busy, the worker sends the bytes through the ring.
  */
 
-import { openWords, wordsBytes } from '@bottlify/cellar';
+import { bufferReaching, openWords, wordsBytes } from '@bottlify/cellar';
 
 const STATE = 0;
 const LOW = 1;
@@ -165,7 +165,9 @@ export function requestWrites({ memory, at }, ask, finished, timeoutMs = 50){
         try
         {
             const to = (words.load(LOW) >>> 0) + words.load(HIGH) * WORD;
-            const ram = memory instanceof WebAssembly.Memory ? memory.buffer : memory;
+            // A place the other thread names, in a memory it may have grown for it.
+            const ram = memory instanceof WebAssembly.Memory
+                ? bufferReaching(memory, to + bytes.length) : memory;
             new Uint8Array(ram, to, bytes.length).set(bytes);
             status = DONE;
         }

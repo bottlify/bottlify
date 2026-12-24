@@ -86,7 +86,7 @@
   "src/layers/cpu/internal/cork-host.js": {
    "block copied (.slice)": 1,
    "block into a JS array (Array.from)": 1,
-   "block into block (.set)": 11,
+   "block into block (.set)": 10,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/cpu/internal/executor.js": {
@@ -232,17 +232,16 @@
    "block copied (TypedArray.from)": 5
   },
   "src/layers/graphics/d3d8/render.js": {
-   "block copied (.slice)": 3,
+   "block copied (.slice)": 2,
    "block into a JS array (Array.from)": 1,
    "block into a JS array ([...])": 1,
-   "block into block (.set)": 19,
+   "block into block (.set)": 26,
    "guest -> host (readMemory)": 10,
    "guest -> unverified destination": 5,
    "guest read use": 10
   },
   "src/layers/graphics/d3d8/stateblock.js": {
-   "block copied (TypedArray.from)": 2,
-   "block into block (.set)": 1
+   "block copied (TypedArray.from)": 2
   },
   "src/layers/graphics/d3d8/verify-dynamic.js": {
    "block into a JS array (Array.from)": 1,
@@ -271,8 +270,7 @@
    "block into block (.set)": 3
   },
   "src/layers/graphics/d3d9/stateblock.js": {
-   "block copied (TypedArray.from)": 2,
-   "block into block (.set)": 2
+   "block copied (TypedArray.from)": 2
   },
   "src/layers/graphics/d3d9/wgsl.js": {
    "block into a JS array ([...])": 2
@@ -399,6 +397,10 @@
    "block copied (.slice)": 2,
    "block into block (.set)": 1
   },
+  "src/layers/graphics/remote/capture-memory.js": {
+   "block into block (.set)": 1,
+   "guest window (may join frames)": 1
+  },
   "src/layers/graphics/remote/capture.js": {
    "block copied (.slice)": 1,
    "block into block (.set)": 2
@@ -406,9 +408,6 @@
   "src/layers/graphics/remote/connect.js": {
    "block into block (.set)": 2,
    "host -> guest (writeMemory)": 1
-  },
-  "src/layers/graphics/remote/draw-check.js": {
-   "guest -> unverified destination": 1
   },
   "src/layers/graphics/remote/in-place.js": {
    "block into block (.set)": 1,
@@ -494,9 +493,6 @@
   "src/layers/graphics/seam/shader-validator.js": {
    "host -> guest (writeMemory)": 1
   },
-  "src/layers/graphics/seam/shadow.js": {
-   "block into block (.set)": 1
-  },
   "src/layers/graphics/seam/structs.js": {
    "block copied (.slice)": 2,
    "block into block (.set)": 3,
@@ -527,9 +523,8 @@
   "src/layers/graphics/webgpu/internal/depth.js": {
    "block into block (.set)": 1
   },
-  "src/layers/graphics/webgpu/internal/fake-device.js": {
-   "block copied (.slice)": 2,
-   "block copied (new TypedArray)": 2
+  "src/layers/graphics/webgpu/internal/kept-block.js": {
+   "block into block (.set)": 1
   },
   "src/layers/graphics/webgpu/internal/presenter.js": {
    "block copied (.slice)": 3,
@@ -538,7 +533,7 @@
    "guest read use": 1
   },
   "src/layers/graphics/webgpu/internal/programmable.js": {
-   "block into block (.set)": 7
+   "block into block (.set)": 3
   },
   "src/layers/graphics/webgpu/internal/reference.js": {
    "block copied (TypedArray.from)": 1
@@ -546,8 +541,8 @@
   "src/layers/graphics/webgpu/internal/textures.js": {
    "block into block (.set)": 2
   },
-  "src/layers/graphics/webgpu/internal/uploadable.js": {
-   "block into block (.set)": 1
+  "src/layers/graphics/webgpu/internal/word-table.js": {
+   "block copied (.slice)": 1
   },
   "src/layers/input/dinput/devices.js": {
    "block into block (.set)": 2
@@ -586,8 +581,7 @@
    "guest read use": 2
   },
   "src/layers/media/internal/decoder.js": {
-   "block copied (.slice)": 1,
-   "block into block (.set)": 2
+   "block copied (.slice)": 1
   },
   "src/layers/media/internal/encoded-image.js": {
    "block into block (.set)": 1
@@ -675,7 +669,6 @@
   },
   "src/layers/win32/advapi32/registry.js": {
    "block copied (.slice)": 2,
-   "block into a JS array ([...])": 1,
    "block into block (.set)": 1
   },
   "src/layers/win32/advapi32/security.js": {
@@ -1002,6 +995,13 @@
    "block into a JS array ([...])": 1,
    "block into block (.set)": 1,
    "host -> guest (writeMemory)": 2
+  },
+  "src/layers/win32/dnsapi/functions.js": {
+   "block into a JS array ([...])": 1,
+   "block into block (.set)": 2,
+   "guest -> host, string": 1,
+   "guest window (may join frames)": 1,
+   "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/dplayx/session.js": {
    "block into a JS array ([...])": 1,
@@ -1884,7 +1884,7 @@
   },
   "src/layers/win32/shell32/extras.js": {
    "block into block (.set)": 2,
-   "guest -> host, string": 5,
+   "guest -> host, string": 4,
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/shell32/functions.js": {
@@ -2080,7 +2080,6 @@
   "src/layers/win32/winmm/mmio.js": {
    "block into a JS array ([...])": 1,
    "block into block (.set)": 1,
-   "guest -> host, string": 7,
    "host -> guest (writeMemory)": 7
   },
   "src/layers/win32/winmm/player.js": {

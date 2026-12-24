@@ -39,6 +39,20 @@ export function describeRelinked(cork){
 }
 
 /**
+ * How much of what an executor retired its translated code did. A part of more than there was,
+ * or of nothing, is no share: it says what was counted instead.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeShare(cork){
+    const { translatedShare: share, retired = 0, allRetired = 'not measured' } = cork;
+    return share >= 0 && share <= 1 && allRetired > 0
+        ? `share ${(share * 100).toFixed(1)}% (retired ${retired})`
+        : `share not measured (retired ${retired} of ${allRetired})`;
+}
+
+/**
  * Where the translator's batches were made, in one line (cork's `batchRooms`): in ranges of
  * the run's free pages, or in arrays of their own.
  *
@@ -188,6 +202,36 @@ export function describeStoreModules(figures){
 }
 
 /**
+ * What the programs wrote to their files, in one line (the filesystem layer's `pageFile`):
+ * the memory held for pieces being written, which no disk relieves, and the pieces put in
+ * the run's cache, which may go to the disk.
+ *
+ * @param {any} layers  a run's layer diagnostics
+ * @returns {string}
+ */
+export function describePageFile(layers){
+    const metrics = (layers ?? []).find((/** @type {any} */ layer)=>
+        layer.name === 'filesystem')?.metrics;
+    const file = metrics?.pageFile;
+    if (!file)
+    {
+        return metrics ? 'page file: none, the files the program wrote are not in the run\'s cache'
+            : 'page file: not measured';
+    }
+    const mb = (/** @type {number | undefined} */ bytes)=>(bytes === undefined ? 'not measured'
+        : `${(bytes / 2 ** 20).toFixed(1)} MiB`);
+    const refused = ['refused', 'full', 'unread'].filter(what=>file[what] !== undefined)
+        .map(what=>`; ${what}: ${file[what]}`).join('');
+    return `page file: ${mb(file.workingBytes)} held for ${file.workingPieces} pieces being`
+        + ` written (at most ${mb(file.workingPeak)}, put past ${mb(file.workingLimit)}),`
+        + ` ${file.holds} holds taken;`
+        + ` ${mb(file.keptBytes)} in ${file.keptPieces} pieces in the cache, ${file.put} put`
+        + ` (${mb(file.putBytes)}), ${file.loaded} brought into memory to be written,`
+        + ` ${file.copied} copied as another held them; ${file.diskFull} writes refused,`
+        + ` ${file.outstanding} contents handed out${refused}`;
+}
+
+/**
  * Which instruments of a run changed what its memory dump measured, or null where none did
  * (`tools/run/README.md` has the figures).
  *
@@ -304,6 +348,29 @@ export function describeTogether(together){
     ...threads.map(([name, [instructions, ran, ready]])=>`  ${name}: stood ready ${
         (ready / 1000).toFixed(1)} s, ran ${(ran / 1000).toFixed(1)} s, retired ${
         (instructions / 1e6).toFixed(0)} M`)];
+}
+
+/**
+ * What mapping files (images, views) held the program's thread for, and what its waits for
+ * pages of memory did, in one line.
+ *
+ * @param {{ mappings: { count: number, ms: number, most: number, missed: number,
+ *     left: number },
+ *     roomWaits: { count: number, ms: number, most: number, refused: number } } | null
+ *     | undefined} told  the cpu layer's `frames`
+ * @returns {string}
+ */
+export function describeMappings(told){
+    if (!told)
+    {
+        return 'files mapped: not measured';
+    }
+    const { mappings, roomWaits } = told;
+    return `files mapped: ${mappings.count}, ${mappings.ms.toFixed(0)} ms in all, the longest`
+        + ` ${mappings.most.toFixed(0)} ms; ${mappings.missed} met bytes not here yet,`
+        + ` ${mappings.left} of them left to their first access; the thread waited for pages`
+        + ` ${roomWaits.count} times, ${roomWaits.ms.toFixed(0)} ms in all,`
+        + ` the longest ${roomWaits.most.toFixed(0)} ms, ${roomWaits.refused} refused`;
 }
 
 /**
@@ -461,7 +528,7 @@ export function describeBuffers(buffers){
     {
         return [`buffers: ${buffers.status} (${buffers.metrics?.reason ?? 'no reason given'})`];
     }
-    const { listed, bytes, unnamedBytes } = buffers.metrics;
+    const { listed, bytes, unnamedBytes, platform = [] } = buffers.metrics;
     // One line an owner and site, its buffers counted: a watch of small buffers lists
     // thousands, made by a few lines.
     /** @type {Map<string, { bytes: number, count: number, line: string }>} */
@@ -476,6 +543,9 @@ export function describeBuffers(buffers){
         bySite.set(line, kept);
     }
     return [`buffers listed: ${listed.length}, ${mib(bytes)} MiB, unnamed ${mib(unnamedBytes)} MiB`,
+        ...platform.map((/** @type {any} */ one)=>`  the platform made ${one.realm} ${one.made},`
+            + ` ${mib(one.bytes)} MiB in all; the most not collected at once ${mib(one.peak)} MiB,`
+            + ` now ${mib(one.held)} MiB`),
         ...[...bySite.values()].sort((a, b)=>b.bytes - a.bytes).slice(0, 60)
             .map(one=>`  ${mib(one.bytes).padStart(8)} MiB ${String(one.count).padStart(6)} x`
                 + `  ${one.line}`)];
