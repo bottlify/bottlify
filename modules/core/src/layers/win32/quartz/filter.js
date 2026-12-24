@@ -203,6 +203,7 @@ const EMPTY_FORMAT = new Uint8Array(0);
  * @property {() => import('../oleaut32/objects.js').Dispatch
  *     | Promise<import('../oleaut32/objects.js').Dispatch>} [automation]
  * @property {(at: number) => number | Promise<number>} [clearVariant]
+ * @property {(api: string, reason: string, severity: 'loss') => void} [divergence]
  * @property {() => Output | null} [openOutput]
  * @property {() => Output | null} [output]  The device with a reader, even while suspended.
  * @property {IcmHost} [icm]  The installable compressors, for the AVI Decompressor.

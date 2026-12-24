@@ -2053,6 +2053,7 @@ export function createWin32Module(){
                         guest,
                         openOutput: config?.openOutput,
                         output: config?.output,
+                        divergence: config?.divergence,
                         automation: ()=>arrived('OLEAUT32.dll', ole=>ole[TYPE_LIBRARIES]),
                         clearVariant: (/** @type {number} */ at)=>arrived('OLEAUT32.dll',
                             ole=>ole.VariantClear.handler([at])),

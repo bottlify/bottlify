@@ -30,6 +30,8 @@ const CLSID_AVI_DECOMPRESSOR = '{CF49D4E0-1115-11CE-B03A-0020AF0BA770}';
 const ICTYPE_VIDEO = 0x63646976;
 const ICMODE_DECOMPRESS = 2;
 const ICERR_OK = 0;
+const ICERR_DONTDRAW = 1;
+const ICERR_MEMORY = -3;
 /** ICM_USER's messages a decompression is made of. */
 const ICM = { GET_FORMAT: 0x400a, QUERY: 0x400b, BEGIN: 0x400c, FRAME: 0x400d, END: 0x400e };
 const EXTENDED = { [ICM.QUERY]: 0x403d, [ICM.BEGIN]: 0x403c, [ICM.FRAME]: 0x403e,
@@ -319,6 +321,7 @@ export function createTransforms(base, host, icm, passThru){
     const receiver = filter=>{
         const state = stateOf(filter);
         let flags = 0;
+        let skipped = false;
         let length = 0;
         let data = 0;
         const pointer = [0];
@@ -333,9 +336,23 @@ export function createTransforms(base, host, icm, passThru){
                 guest.set32(state.input + B.biSizeImage, length >>> 0);
                 try
                 {
-                    if (await codec(state, ICM.FRAME, state.output, flags, data, bits) !== ICERR_OK)
+                    const result = await codec(state, ICM.FRAME, state.output, flags, data, bits);
+                    if (result === ICERR_DONTDRAW)
                     {
-                        return E_FAIL;
+                        skipped = true;
+                        return S_FALSE;
+                    }
+                    if ((result | 0) === ICERR_MEMORY)
+                    {
+                        return E_OUTOFMEMORY;
+                    }
+                    if (result !== ICERR_OK)
+                    {
+                        // A damaged reference cannot predict the pictures that follow it.
+                        state.gap = true;
+                        skipped = true;
+                        host.divergence?.('AVI Decompressor', 'the codec lost a frame', 'loss');
+                        return S_FALSE;
                     }
                 }
                 finally
@@ -343,7 +360,8 @@ export function createTransforms(base, host, icm, passThru){
                     guest.set32(state.input + B.biSizeImage, own);
                 }
                 state.gap = false;
-                return flags & ICDECOMPRESS_PREROLL ? S_FALSE : S_OK;
+                skipped = !!(flags & ICDECOMPRESS_PREROLL);
+                return skipped ? S_FALSE : S_OK;
             },
             retype: async type=>{
                 if (!isVideo(type) || !await query(state, type))
@@ -375,6 +393,10 @@ export function createTransforms(base, host, icm, passThru){
                     {
                         state.output = previous;
                         freeHeader(replacement);
+                        if (!state.begun)
+                        {
+                            await beginInto(state);
+                        }
                     }
                 }
             },
@@ -385,6 +407,11 @@ export function createTransforms(base, host, icm, passThru){
             if (!out?.peer || !state.output || !state.input || !out.type)
             {
                 return VFW_E_NOT_CONNECTED;
+            }
+            // The codec may have refused even the old format after a failed change.
+            if (!state.begun && await beginInto(state) !== S_OK)
+            {
+                return E_FAIL;
             }
             const sync = await base.call(sample, SAMPLE.IsSyncPoint) === S_OK;
             const gap = await base.call(sample, SAMPLE.IsDiscontinuity) === S_OK;
@@ -417,8 +444,9 @@ export function createTransforms(base, host, icm, passThru){
                 outgoing.stop = timed === S_OK ? Number(guest.i64(scratch + 8)) : undefined;
                 outgoing.discontinuity = gap;
                 outgoing.length = frameBytes(state.output);
+                skipped = false;
                 const result = await base.deliver(out, outgoing, true);
-                return preroll && result === S_FALSE ? S_OK : result;
+                return skipped && result === S_FALSE ? S_OK : result;
             }
             finally
             {

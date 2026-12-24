@@ -48,6 +48,10 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
             }
         }
         let sync = true;
+        let frameResult = 0;
+        let losses = 0;
+        let refuseBegin = 0;
+        let delivery = 0;
         let preroll = false;
         let discontinuity = false;
         let flags = 0;
@@ -57,6 +61,11 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
         const sink = { given: null, actual: -1, received: 0 };
         const host = /** @type {any} */ ({ guest, allocate, free: ()=>{},
             currentThread: ()=>null, publish: ()=>1, createInstance: ()=>0,
+            /** @param {string} _api @param {string} _why @param {string} severity */
+            divergence: (_api, _why, severity)=>{
+                assert.equal(severity, 'loss');
+                losses++;
+            },
             callGuest: async(/** @type {number} */ entry, /** @type {any[]} */ args)=>{
                 const name = `${((entry - 0x10000) >> 8).toString(16)}.${entry & 0xff}`;
                 switch (name)
@@ -66,7 +75,7 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
                         return 0;
                     case '400.6':
                         sink.received++;
-                        return 0;
+                        return delivery;
                     case '100.3':
                     case '200.3':
                         guest.setPtr(args[1], name === '100.3' ? 0x1000 : 0x2000);
@@ -111,6 +120,11 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
              */
             send: async(_hic, message, source, out)=>{
                 told.push([message - 0x4000, image(source), image(out)]);
+                if (message === 0x400c && refuseBegin)
+                {
+                    refuseBegin--;
+                    return -2;
+                }
                 // ICM_DECOMPRESS_QUERY, of anything but an 8-bit image.
                 return message === 0x400b && guest.u16(out + 14) === 8 ? -2 : 0;
             },
@@ -119,6 +133,10 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
                 flags = args[1];
                 const [source, , header, bits] = args.slice(2);
                 told.push([13, image(source), image(header)]);
+                if (frameResult)
+                {
+                    return frameResult;
+                }
                 guest.fill(bits, 0x6f, image(header));
                 return 0;
             } });
@@ -183,6 +201,43 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
         discontinuity = false;
         assert.equal(await deliver(), 0);
         assert.equal(signalled, 0);
+
+        const received = sink.received;
+        frameResult = -100;
+        assert.equal(await deliver(), 0, 'a damaged frame does not stop the source');
+        assert.equal(losses, 1);
+        assert.equal(sink.received, received);
+        frameResult = 0;
+        sync = false;
+        assert.equal(await deliver(), 0);
+        assert.deepEqual(told, [], 'the lost reference cannot decode a delta');
+        sync = true;
+        assert.equal(await deliver(), 0);
+        assert.equal(sink.received, received + 1);
+        frameResult = -3;
+        assert.equal(await deliver(), 0x8007000e, 'out of memory');
+        frameResult = 1;
+        assert.equal(await deliver(), 0, 'ICERR_DONTDRAW');
+        assert.equal(losses, 1);
+        frameResult = 0;
+        delivery = 1;
+        assert.equal(await deliver(), 1, 'a refusal downstream still stops delivery');
+        delivery = 0;
+
+        sink.given = first;
+        refuseBegin = 1;
+        assert.equal(await deliver(), 0x80004005);
+        assert.deepEqual(told, [[11, 128, 256], [14, 0, 0], [12, 128, 256], [12, 128, 222]]);
+        sink.given = null;
+        assert.equal(await deliver(), 0);
+        assert.deepEqual(told, [[13, 200, 222]]);
+        sink.given = first;
+        refuseBegin = 2;
+        assert.equal(await deliver(), 0x80004005);
+        sink.given = null;
+        assert.equal(await deliver(), 0);
+        assert.deepEqual(told, [[12, 128, 222], [13, 200, 222]],
+            'a failed recovery must retry BEGIN before decoding');
     });
 
 testAtWidths('AVI proposes standard formats before the codec choice and queries on acceptance',
