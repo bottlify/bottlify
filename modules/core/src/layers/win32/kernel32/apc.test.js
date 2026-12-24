@@ -39,7 +39,13 @@ function machine(/** @type {4 | 8} */ width = 4){
     let registered = 0;
     let entering = false;
 
+    /** @type {(thread: any) => void} */
+    let ends = ()=>{};
     const kernel = {
+        /** @param {(thread: any) => void} listener */
+        onThreadEnd: listener=>{
+            ends = listener;
+        },
         /** @param {any} thread @param {() => any} wait */
         alertably: (thread, wait)=>{
             entering = true;
@@ -112,6 +118,8 @@ function machine(/** @type {4 | 8} */ width = 4){
         apcs, main, worker, memory, guest, calls, alerted, errors, said,
         registered: ()=>registered,
         /** @param {any} thread */
+        ends: thread=>ends(thread),
+        /** @param {any} thread */
         run: thread=>{
             current = thread;
         },
@@ -150,6 +158,23 @@ test('a routine queued to a thread that is not waiting alertably only waits in i
     assert.equal(m.apcs.pending(m.worker), 1);
     assert.equal(m.registered(), 0, 'no stub is taken for nothing');
 });
+
+test('the word a wait in the guest reads counts what is queued, less what ran or never will',
+    async()=>{
+        const m = machine(4);
+        const count = ()=>m.memory.u32(0x20);
+        m.worker.alertable = false;
+        m.apcs.queue(m.worker, 0x00405000, [1]);
+        m.apcs.mirror(0x20);
+        assert.equal(count(), 1, 'one queued before there was a word');
+        m.apcs.queue(m.worker, 0x00405000, [2]);
+        m.apcs.queue(m.main, 0x00405000, [3]);
+        assert.equal(count(), 3);
+        await m.apcs.table.WaitForSingleObjectEx.handler([0x50, 100, 1]);
+        assert.equal(count(), 2, 'the caller\'s own ran');
+        m.ends(m.worker);
+        assert.equal(count(), 0, 'a thread that ended runs none of its');
+    });
 
 test('an alertable wait with something queued runs it and does not wait at all', async()=>{
     const m = machine();
