@@ -18,21 +18,24 @@ import { oneExecutorCpu, scheduled } from './cpu.fixture.js';
 import { createSwitcher } from './switch.js';
 import { ThreadState } from './threads.js';
 
+/** How a thread goes away otherwise than by a wait of its own. */
+const LEAVES = ['suspended between slices', 'suspended in its slice', 'in a host call'];
+
 /**
  * Threads that work and wait by turns beside `equals` that only compute, in slices of a quarter
  * of a virtual ms, on as many executors as asked: how late the waits ended, the longest a ready
  * thread stood, and the share of the processors' time the computing ones had.
  *
  * @param {{ waiters: [work: number, wait: number][], equals: number, idle?: number,
- *     executors?: number, ms?: number, away?: number, gone?: number,
+ *     executors?: number, ms?: number, away?: number, gone?: number, leaves?: string,
  *     critical?: boolean }} how  Each one's work and its wait, in ms. `idle` more threads
  *     compute at THREAD_PRIORITY_IDLE. `gone` of the computing ones are suspended for the first
- *     `away` ms, and what is said is of the time after. `critical`: one more, of 0.25 ms every
- *     10 at THREAD_PRIORITY_TIME_CRITICAL, as a sound's.
+ *     `away` ms, and what is said is of the time after; `leaves` says how (`LEAVES`).
+ *     `critical`: one more, of 0.25 ms every 10 at THREAD_PRIORITY_TIME_CRITICAL, as a sound's.
  */
 function besideComputing(how){
     const { waiters, equals, idle = 0, executors = 1, ms: length = 2000, away = 0,
-        gone = equals, critical = false } = how;
+        gone = equals, critical = false, leaves = LEAVES[0] } = how;
     let wall = 0;
     let waits = 0;
     let late = 0;
@@ -64,11 +67,28 @@ function besideComputing(how){
             worst = Math.max(worst, stood);
         }
     };
+    /** Those that go away for the first `away` ms, and how one does in its slice. @type {any[]} */
+    const computes = [];
+    /** @param {any} thread */
+    const goes = thread=>{
+        if (leaves === 'in a host call')
+        {
+            thread.awaitingHost = true;
+        }
+        else if (thread.suspendCount === 0)
+        {
+            sched.suspend(thread);
+        }
+    };
     /** @param {any} thread */
     const ends = thread=>{
         const its = doing.get(thread);
         its.ready = wall;
         its.left -= 0.25;
+        if (wall < away && computes.includes(thread))
+        {
+            goes(thread);
+        }
         computed += its.work === Infinity ? 0.25 : 0;
         if (its.left === 0)
         {
@@ -137,17 +157,20 @@ function besideComputing(how){
         return max;
     };
     const goesOn = ()=>wall < length;
-    const computes = [...doing].filter(([, its])=>its.work === Infinity).slice(0, gone);
-    for (const [thread] of away > 0 ? computes : [])
+    computes.push(...[...doing.keys()].filter(thread=>doing.get(thread).work === Infinity)
+        .slice(0, away > 0 ? gone : 0));
+    for (const thread of leaves === 'suspended between slices' ? computes : [])
     {
         sched.suspend(thread);
     }
     while (goesOn())
     {
         sched.runOnce();
-        for (const [thread, its] of wall >= away ? computes : [])
+        for (const thread of wall >= away ? computes.splice(0) : [])
         {
-            its.ready = thread.suspendCount > 0 ? wall : its.ready;
+            assert.ok(thread.suspendCount > 0 || thread.awaitingHost, 'it was away');
+            doing.get(thread).ready = wall;
+            thread.awaitingHost = false;
             sched.resume(thread);
         }
     }
@@ -171,12 +194,13 @@ const LONGEST = [40, 20, 10];
 /**
  * @param {[number, number][]} waiters @param {number} equals @param {number} executors
  * @param {number} ms @param {number} [atMost]  A closer bound than the rule's own.
+ * @param {{ away?: number, gone?: number, leaves?: string }} [away]
  */
-function standsNoLonger(waiters, equals, executors, ms, atMost = Infinity){
-    const { longest } = besideComputing({ waiters, equals, executors, ms });
+function standsNoLonger(waiters, equals, executors, ms, atMost = Infinity, away = {}){
+    const { longest } = besideComputing({ waiters, equals, executors, ms, ...away });
     const most = Math.min(bound(waiters.length, equals), atMost);
     assert.ok(longest <= most, `${longest} ms of ${most} on ${executors} executors: ${
-        equals} computing beside ${JSON.stringify(waiters)}`);
+        equals} computing beside ${JSON.stringify(waiters)}, away ${JSON.stringify(away)}`);
 }
 
 for (const executors of [1, 2])
@@ -210,20 +234,25 @@ test('threads below its priority are none of its equals: they make no wait late'
     assert.equal(share, alone.share);
 });
 
-test('a thread that was suspended has saved no time up: the waits beside it are not late', ()=>{
-    const { waits, late, worst } = besideComputing({ waiters: [[1, 10]], equals: 1, away: 1000 });
-    assert.ok(waits > 50);
-    assert.equal(late, 0, `late of ${waits}, the worst ${worst} ms`);
-});
+for (const leaves of LEAVES)
+{
+    test(`a thread that was away, ${leaves}, saved no time up: no wait beside it is late`, ()=>{
+        const { waits, late, worst } = besideComputing({ waiters: [[1, 10]], equals: 2, gone: 1,
+            away: 1000, leaves });
+        assert.ok(waits > 50);
+        assert.equal(late, 0, `late of ${waits}, the worst ${worst} ms`);
+    });
+}
 
 test('nor where one of the lowest priority is always ready and others left it nothing', ()=>{
     for (const executors of [1, 2])
     {
-        for (const [equals, gone] of [[1, 1], [2, 1], [3, 1], [3, 3]])
+        for (const [equals, gone, leaves] of /** @type {[number, number, string][]} */ (
+            [[1, 1], [2, 1], [3, 1], [3, 3]].flatMap(row=>LEAVES.map(way=>[...row, way]))))
         {
             const { waits, late, worst } = besideComputing({ waiters: [[1, 10]], equals, gone,
-                idle: 1, away: 1000, executors });
-            const which = `${gone} of ${equals} back on ${executors}`;
+                idle: 1, away: 1000, executors, leaves });
+            const which = `${gone} of ${equals} back on ${executors}, ${leaves}`;
             assert.ok(waits > 50, `${which}: ${waits} waits`);
             assert.equal(late, 0, `${which}: late of ${waits}, the worst ${worst} ms`);
         }
@@ -276,7 +305,8 @@ for (const executors of [1, 2, 3])
             const waiters = Array.from({ length: one([1, 2, 3, 4]) }, ()=>
                 /** @type {[number, number]} */ ([one([0.25, 0.5, 1, 2.5, 4.75, 12]),
                     one([0, 0.25, 0.5, 1, 2, 10])]));
-            standsNoLonger(waiters, equals, executors, 400, LONGEST[executors - 1]);
+            standsNoLonger(waiters, equals, executors, 400, LONGEST[executors - 1],
+                mix % 4 === 0 ? {} : { away: 100, gone: 1, leaves: LEAVES[mix % 4 - 1] });
         }
         // Threads that fill the processors between them, each one's wait another's work.
         for (const work of [0.25, 1, 2.5])
