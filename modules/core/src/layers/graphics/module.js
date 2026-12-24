@@ -300,6 +300,8 @@ const API_OF = Object.freeze(/** @type {Record<string, string>} */ ({ 'DDRAW.dll
 
 /** What a pool says when nothing here can measure it. */
 const NOT_MEASURED = 'not measured';
+/** What stands for the graphics worker's device until it says with its first frame. */
+const NOT_SAID_YET = 'not measured: the graphics worker has presented no frame yet';
 const SCRATCH = Symbol('graphics scratch');
 
 /**
@@ -329,26 +331,25 @@ const ringLine = direct3d10=>{
 };
 
 /**
- * What this layer holds of the tab's memory, by zone (`memory-zones.js`): of
- * the heaps, what is not measured yet -- the engine thread's recorded batches
- * and shadows, the worker's caches (a played device reads the program's memory
- * where it lies, keeping none of it); and the devices'
- * buffers and textures as their ledgers count them, a zone of their own: a GPU
- * process holds them, not the tab, unless the device is one in JavaScript.
+ * What this layer holds of the tab's memory, by zone (`memory-zones.js`): of the heaps, what is
+ * not measured yet; and the devices' buffers and textures as their ledgers count them, a zone of
+ * their own: a GPU process holds them, not the tab, unless the device is one in JavaScript.
  *
- * @param {any[]} ledgers  what each device's ledger said, null for one with none
+ * @param {{ held: Float64Array } | null} own  this thread's device's ledger, null with none
+ * @param {any} worker  the graphics worker's diagnostics, null with none: its device's bytes come
+ *     with each frame it presents, and until the first the sum would lack them unseen
  */
-const bytesHeldOf = ledgers=>{
-    const said = ledgers.filter(Boolean);
-    /** @param {'buffers' | 'textures'} kind */
-    const bytesOf = kind=>(said.length === 0 ? NOT_MEASURED
-        : said.reduce((sum, ledger)=>sum + ledger[kind].bytes, 0));
+export const bytesHeldOf = (own, worker)=>{
+    const there = worker?.deviceBytes ?? null;
+    /** @param {0 | 1} at  in a ledger's `held` @param {'buffers' | 'textures'} kind */
+    const bytesOf = (at, kind)=>(worker && !there ? NOT_SAID_YET
+        : !own && !there ? NOT_MEASURED : (own?.held[at] ?? 0) + (there?.[kind].bytes ?? 0));
     return {
         heaps: {
             engine: NOT_MEASURED,
             worker: NOT_MEASURED,
         },
-        device: { buffers: bytesOf('buffers'), textures: bytesOf('textures') },
+        device: { buffers: bytesOf(0, 'buffers'), textures: bytesOf(1, 'textures') },
     };
 };
 
@@ -2030,7 +2031,6 @@ export function createGraphicsModule(){
                 };
             }
             const worker = instance.remote ? instance.remote.diagnostics() : null;
-            const gpuMemory = instance.ledger?.diagnostics() ?? null;
             return {
                 name: 'graphics',
                 version: '0.1.0',
@@ -2058,10 +2058,7 @@ export function createGraphicsModule(){
                     // The device's draws and its last frame, as it counts them.
                     seam: { device: instance.seam.figures() },
                     // What this layer holds of the tab's memory (`memory-zones.js`).
-                    bytesHeld: bytesHeldOf([gpuMemory, worker?.gpuMemory]),
-                    // What this thread's own device holds (`webgpu/ledger.js`);
-                    // the graphics worker's says its own.
-                    gpuMemory,
+                    bytesHeld: bytesHeldOf(instance.ledger, worker),
                     // The desktop shown at a paint, and kept back under a
                     // windowed swap chain's window that fills the screen.
                     desktops: { ...desktops },
@@ -2084,6 +2081,9 @@ export function createGraphicsModule(){
                     const backend = instance.backend?.diagnostics() ?? null;
                     return {
                         seam,
+                        // What this thread's own device holds, by label (`webgpu/ledger.js`);
+                        // the graphics worker's says its own.
+                        gpuMemory: instance.ledger?.diagnostics() ?? null,
                         // Direct3D 10's and 11's rings, flat, where a report drops the
                         // structure above.
                         d3d10Rings: ringLine(seam?.direct3d10),

@@ -3231,6 +3231,12 @@ Windows that is not a rule we could follow:
   test_depth_readback reads. Another look with a card of the time that has packed 24-bit depth.
 *2026-12-22.*
 
+**A307. A Direct3D 7 Execute refused memory half way leaves the instructions before it done.**
+Elsewhere a call takes its memory before it changes anything, so that a refusal leaves things as they
+were. An execute buffer is played as it is read, and what its next instruction needs is not known
+before: the program is answered E_OUTOFMEMORY with the draws before it on the target, as after any
+instruction that fails. *2026-12-22.*
+
 ## Graphics replies under pressure (2026-12-15)
 
 The graphics worker serves several roots. A full reply ring must leave it

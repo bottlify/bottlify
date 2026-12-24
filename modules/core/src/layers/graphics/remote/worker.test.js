@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { bytesHeldOf } from '../module.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
@@ -858,8 +859,23 @@ test('asked for its diagnostics, the played device answers, and the asker can wa
                 out.device.EndScene();
                 await out.device.Present();
             }
+            // Its device's bytes came with the frames, nobody having asked for a thing.
+            sender.flush();
+            for (let turn = 0; turn < 50 && sender.behind() > 0; turn++)
+            {
+                await settle();
+            }
+            const held = sender.deviceBytes();
+            assert.ok(Number(held?.buffers.bytes) > 0 && Number(held?.textures.bytes) > 0,
+                JSON.stringify(held));
+            assert.deepEqual(bytesHeldOf(null, { deviceBytes: held }).device,
+                { buffers: held?.buffers.bytes, textures: held?.textures.bytes });
+            const { buffers, textures } = bytesHeldOf(null, { deviceBytes: null }).device;
+            assert.match(`${buffers} ${textures}`, /(not measured: .* no frame yet ?){2}/);
             assert.equal(out.device.diagnostics(), null, 'the first ask has nothing to say yet');
             await sender.answered();
+            assert.equal(sender.gpuMemory()?.textures.bytes, held?.textures.bytes,
+                'as the ledger\'s own sum has it');
             assert.equal(out.device.diagnostics()?.frames, 2, 'once answered, the frames played');
             // What its device's buffers uploaded, which this side's backend has none of.
             const uploads = sender.gpuMemory()?.uploads;

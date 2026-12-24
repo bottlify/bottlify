@@ -1077,6 +1077,7 @@ export function serveGraphics(scope, deps){
                 copies: copyFigures(), scratch: backendRooms.figures(),
                 roomsHeld: heldLine([backendRooms, ...roomsOpen].map(one=>one.figures().byName)),
                 screen: screenOn.figures() } : null),
+            holding: ()=>ledger?.held ?? null,
             times: latency.times,
             // A batch sent after the guest's memory grew may use what it gained:
             // it waits for the longer view, which comes by message.

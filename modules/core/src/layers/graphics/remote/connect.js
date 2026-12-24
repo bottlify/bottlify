@@ -899,6 +899,10 @@ export function connectGraphicsWorker(options){
                 latency: latencyOf(senders),
                 // One device serves the worker's roots: the first that said.
                 gpuMemory: senders.map(sender=>sender.gpuMemory()).find(held=>held) ?? null,
+                // The same device's bytes as the root that presented last heard them: read, not
+                // asked for.
+                deviceBytes: senders.map(sender=>sender.deviceBytes()).reduce((last, one)=>
+                    (one !== null && (last === null || one.at > last.at) ? one : last), null),
                 // What it took of DXT blocks, as the first root that said.
                 blockCompression: senders.map(sender=>sender.blockCompression())
                     .find(took=>took) ?? null,
