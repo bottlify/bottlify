@@ -53,7 +53,8 @@ export function threadWindow(before, row, frames = row.frames){
         lines.push(`executors a frame: e0 own slices ${d('hereMs').toFixed(1)} ms`
             + ` (retired ${retired} M), answering ${d('answerMs').toFixed(1)} ms,`
             + ` waiting ${d('waitMs').toFixed(1)} ms,`
-            + ` between turns ${d('betweenMs').toFixed(1)} ms,`
+            + ` between turns ${own.betweenMs === null ? 'not measured'
+                : `${d('betweenMs').toFixed(1)} ms`},`
             + ` crossings ${d('crossings').toFixed(0)}`);
     }
     for (const one of row.executors?.remotes ?? [])

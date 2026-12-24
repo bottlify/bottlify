@@ -96,11 +96,11 @@ const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
  * the rate (`perMs`) of the last thread measured here, given to one not measured yet; when
  * the last shared turn returned;
  * since when this executor has had nothing of its own while another ran a thread it could
- * run (`RECALL_MS`), below zero for not; when the slice running here began; and the processor
- * time left of the boost a starved thread has (`raised`).
+ * run (`RECALL_MS`), below zero for not; when the slice running here began, and when the last
+ * one ended; and the processor time left of the boost a starved thread has (`raised`).
  */
-const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, BEGAN, BOOST_LEFT, TIMES] =
-    [0, 1, 2, 3, 4, 5, 6, 7];
+const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, BEGAN, ENDED, BOOST_LEFT, TIMES] =
+    [0, 1, 2, 3, 4, 5, 6, 7, 8];
 
 /** @param {number} sum @param {number} one */
 const sumOf = (sum, one)=>sum + one;
@@ -1282,7 +1282,7 @@ export function createScheduler(options){
         {
             passedOver[i].passedSuspended = (passedOver[i].passedSuspended ?? 0) + 1;
         }
-        const held = wall() - began;
+        const held = (remote ? wall() : times[ENDED]) - began;
         const crossed = next.crossings - next.crossingsAt;
         if (instructions > 0 || crossed > 0)
         {
@@ -1497,7 +1497,8 @@ export function createScheduler(options){
      */
     const sharedTime = { hereMs: 0, answerMs: 0, waitMs: 0, answers: 0, crossings: 0,
         crossingsInTurn: 0, turns: 0,
-        betweenMs: 0, heldMs: 0, gapMs: 0, gaps: 0, hereRetired: 0, elsewhereRetired: 0,
+        betweenMs: /** @type {number | null} */ (import.meta.BOTTLIFY_DIAGNOSTICS !== false
+            ? 0 : null), heldMs: 0, gapMs: 0, gaps: 0, hereRetired: 0, elsewhereRetired: 0,
         // Counts by bound in ms: the gaps before another executor's next slice,
         // and this executor's own turns.
         gapsUnder: { '0.05': 0, '0.2': 0, '1': 0, '5': 0, '20': 0, more: 0 },
@@ -1768,12 +1769,13 @@ export function createScheduler(options){
         }
         let best = 0;
         let named = Infinity;
-        for (const remote of remotes)
+        for (let each = 0; each < remotes.length; each++)
         {
-            const count = queue.naming(remote.index);
+            const { index } = remotes[each];
+            const count = queue.naming(index);
             if (count < named)
             {
-                best = remote.index;
+                best = index;
                 named = count;
             }
         }
@@ -2452,7 +2454,7 @@ export function createScheduler(options){
             }
         }
         inSlice = true;
-        mostAtOnce = Math.max(mostAtOnce, placed.length + 1);
+        mostAtOnce = mostAtOnce > placed.length ? mostAtOnce : placed.length + 1;
         // A thread nobody else is ready beside has nobody to be fair to: its
         // turn is longer, as the turn itself -- the host's account, the next
         // choice, the event loop's look -- was a quarter of the time of a
@@ -2489,12 +2491,18 @@ export function createScheduler(options){
         // thread, time-critical, woke behind a game thread's 100 000
         // instructions, a tick 2 to 5 ms late one time in three, and the
         // sound thread it wakes ran dry.
-        const untilDeadline = clear === Infinity || perMs === 0 ? Infinity
-            : Math.max(DEADLINE_SLICE, Math.floor(perMs * Math.max(0, clear)));
-        const asked = Math.min(untilDeadline, solo ? soloQuantum
-            : turnMs > 0 && others && clear > turnMs * TURN_CLEAR
-                ? Math.min(soloQuantum, Math.max(quantum, Math.floor(perMs * turnMs)))
-                : quantum);
+        // Compared, not `Math.min` of fractions (`times`).
+        let asked = solo ? soloQuantum : quantum;
+        if (!solo && turnMs > 0 && others && clear > turnMs * TURN_CLEAR
+            && perMs * turnMs > quantum)
+        {
+            asked = perMs * turnMs < soloQuantum ? Math.floor(perMs * turnMs) : soloQuantum;
+        }
+        if (clear !== Infinity && perMs !== 0 && perMs * clear < asked)
+        {
+            asked = perMs * clear > DEADLINE_SLICE ? Math.floor(perMs * clear)
+                : DEADLINE_SLICE < asked ? DEADLINE_SLICE : asked;
+        }
         soloShared = shared && solo;
         longTurn = !solo && asked > quantum;
         publishReady();
@@ -2512,7 +2520,8 @@ export function createScheduler(options){
         {
             instructions += cpu.runSlice(ATOMIC_STEP);
         }
-        const held = wall() - began;
+        times[ENDED] = wall();
+        const held = times[ENDED] - began;
         if (held > 0 && (instructions >= asked || turnMs > 0 && held >= turnMs))
         {
             row[RATE] = row[RATE] === 0 ? instructions / held
@@ -2880,10 +2889,11 @@ export function createScheduler(options){
      * @returns {Turn}
      */
     const runShared = remotes=>{
-        const turnFrom = wall();
-        if (times[SHARED_END] >= 0)
+        // In a build with its diagnostics alone, two readings a turn: null in another.
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && sharedTime.betweenMs !== null
+            && times[SHARED_END] >= 0)
         {
-            sharedTime.betweenMs += turnFrom - times[SHARED_END];
+            sharedTime.betweenMs += wall() - times[SHARED_END];
         }
         sharedTime.turns++;
         playPinned(remotes);
@@ -2893,7 +2903,10 @@ export function createScheduler(options){
         }
         finally
         {
-            times[SHARED_END] = wall();
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+            {
+                times[SHARED_END] = wall();
+            }
         }
     };
 
@@ -2924,6 +2937,10 @@ export function createScheduler(options){
      * @param {Turn} turn
      */
     const takeEnding = turn=>{
+        if (!anyEnding())
+        {
+            return turn;
+        }
         const bell = cpu.executorBell();
         const from = wall();
         while (anyEnding() && wall() - from < ENDING_WAIT_MS)
@@ -2955,9 +2972,8 @@ export function createScheduler(options){
             publishReady();
             if (here !== null)
             {
-                const hereFrom = wall();
                 const turn = runHere(here, true);
-                const elapsed = wall() - hereFrom;
+                const elapsed = times[ENDED] - times[BEGAN];
                 sharedTime.hereMs += elapsed;
                 sharedTime.hereRetired += turn.instructions;
                 bucket(sharedTime.hereUnder, elapsed);
