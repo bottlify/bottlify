@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { createApp } from './app.js';
 import { writeBundle } from './bundle-node.js';
 import { fromBytes } from './bundle-fetch.fixture.js';
+import { placesLength } from './bundle-fetch.js';
 import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
 
 const MiB = 1 << 20;
@@ -56,6 +57,13 @@ async function bundled(wide){
  */
 async function run(wide, bundle, { fill, quota }){
     const disk = quota === null ? null : fakeOpfs({ quota });
+    const plain = fromBytes(bundle);
+    let fetched = 0;
+    /** @type {typeof plain} */
+    const fetch = (offset, places, watch)=>{
+        fetched += placesLength(places);
+        return plain(offset, places, watch);
+    };
     const storage = Object.getOwnPropertyDescriptor(navigator, 'storage');
     if (disk)
     {
@@ -68,7 +76,7 @@ async function run(wide, bundle, { fill, quota }){
             executable: new Uint8Array(await fixture(`crowded${wide}.exe`)),
             imagePath: 'C:\\App\\crowded.exe', commandLine: `crowded.exe ${fill}`,
             memorySize: RAM, machineMemory: 2 * RAM, cpu: { cores: 1 }, exitNotice: false,
-            bundle: { fetch: fromBytes(bundle), prefix: 'App', store: null, prefetch: false },
+            bundle: { fetch, prefix: 'App', store: null, prefetch: false },
             ...disk ? { pageFile: { root: disk.root } } : {} });
         try
         {
@@ -77,7 +85,7 @@ async function run(wide, bundle, { fill, quota }){
                 said += text;
             });
             const code = await app.run({ timeoutMs: 60_000 });
-            return { code, said: said.trim().split(/\r?\n/) };
+            return { code, fetched, said: said.trim().split(/\r?\n/) };
         }
         finally
         {
@@ -106,7 +114,7 @@ for (const [bits, wide] of /** @type {const} */ ([[32, ''], [64, '64']]))
             { fill: 90, quota: 8 * MiB }, { fill: 110, quota: 32 * MiB },
             { fill: 110, quota: 1024 * MiB }])
         {
-            const { code, said } = await run(wide, bundle, how);
+            const { code, said, fetched } = await run(wide, bundle, how);
             // With a disk of 2 MiB the bottle has nothing left: the program's own reading may be
             // refused, said as a loss, never what is read of the image.
             const read = how.quota === 2 * MiB && code === 1
@@ -114,6 +122,9 @@ for (const [bits, wide] of /** @type {const} */ ([[32, ''], [64, '64']]))
             assert.deepEqual(said, ['ok   the library is there', read,
                 'ok   the exception is handled', 'ok   a call reads the library\'s table'],
             `${JSON.stringify(how)}, code ${code}`);
+            // Read ahead past what memory holds, blocks put one another out: 1.1 GB for these 48.
+            assert.ok(fetched < 3 * bundle.length,
+                `${JSON.stringify(how)}: ${fetched} bytes fetched of ${bundle.length}`);
         }
     });
 }
