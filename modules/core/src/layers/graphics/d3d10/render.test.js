@@ -45,6 +45,7 @@ import {
 } from './shader-fixtures.js';
 import { createBackend } from '../webgpu/backend.js';
 import { QUIET_FRAMES } from '../webgpu/internal/shader-text.js';
+import { boundAtDraws } from '../webgpu/internal/bound-at-draws.fixture.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { generationOf } from '../webgpu/internal/object-cache.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -802,6 +803,35 @@ test('a vertex slot the layout reads with nothing bound reads zeros: WebGPU refu
     assert.equal(h.gpu.of('draw').length, 1);
     assert.ok(h.gpu.of('setVertexBuffer').some((/** @type {any} */ call)=>call.slot === 1),
         'the empty slot was given zeros');
+});
+
+test('a constant buffer the GPU filled keeps those bytes where a shader declares more than it'
+    + ' holds', async()=>{
+    const h = harness();
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    /** @type {any} */
+    const out = {};
+    assert.equal(device.CreatePixelShader(assemble({
+        kind: SHADER_KIND.PIXEL,
+        outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+        instructions: [dclConstantBuffer(0, 2), dclOutput(o(0)), mov(o(0), cb(0, 1)), ret()],
+    }), out), S_OK);
+    device.PSSetShader(out.shader);
+    const [constants, filled] = [[D3D10_BIND.CONSTANT_BUFFER, 1],
+        [D3D10_BIND.STREAM_OUTPUT, 2]].map(([BindFlags, value])=>{
+        assert.equal(device.CreateBuffer({ ByteWidth: 16, Usage: D3D10_USAGE.DEFAULT, BindFlags,
+            CPUAccessFlags: 0, MiscFlags: 0 },
+        { pSysMem: new Uint8Array(16).fill(value) }, out), S_OK);
+        return out.resource;
+    });
+    device.CopyResource(constants, filled);
+    device.PSSetConstantBuffers(0, [constants]);
+    device.Draw(3, 0);
+    await h.present();
+    assert.deepEqual(h.gpu.errors, []);
+    assert.deepEqual([...boundAtDraws(h.gpu.calls)[0][1][0].range],
+        [...new Array(16).fill(2), ...new Array(16).fill(0)]);
 });
 
 test('a constant buffer smaller than the shader declares is bound whole, padded with zeros to'

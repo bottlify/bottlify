@@ -4252,6 +4252,12 @@ export function createRenderer(services){
         const lock = backing.gpu.lock(0, backing.size, LockFlags.NONE);
         putBytes(lock.data, 0, bytes);
         backing.gpu.unlock(lock);
+        if (gpuWritten(buffer))
+        {
+            // The bytes here are older than those the GPU put in the copy outgrown.
+            record({ kind: 'copyBuffer', ids: [backing.id], source: was.gpu, sourceOffset: 0,
+                destination: backing.gpu.gpu, destinationOffset: 0, size: backing.size });
+        }
         leave({ buffer: was, maker: backing.maker });
     };
 
