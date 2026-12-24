@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { gpuFacts } from './layers/graphics/webgpu/features.js';
 import { ByteRange, roomDenied } from './system/byte-range.js';
 import { createRunCursor, visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
@@ -3942,7 +3943,8 @@ async function startApp(options, onFailure){
             // `shows`: the worker has the canvas; else its context, where the starter kept it.
             const { screen = local.screen, shows = false } = /** @type {any} */ (drawing ?? {});
             options = { ...options, device: { ...local, screen, ...drawing?.worker
-                ? { worker: drawing.worker, link: drawing.link, shows } : {} } };
+                ? { worker: drawing.worker, link: drawing.link, shows } : {} },
+            gpu: drawing?.worker ? drawing.adapter : options.gpu };
         }
         catch (e){
             if (!runGiven)
@@ -3951,6 +3953,10 @@ async function startApp(options, onFailure){
             }
             throw e;
         }
+    }
+    if (!options.gpu && options.device?.device)
+    {
+        options = { ...options, gpu: gpuFacts(options.device.adapter, options.device.device) };
     }
     if (options.memoryBudget === undefined)
     {

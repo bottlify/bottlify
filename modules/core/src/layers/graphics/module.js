@@ -8,7 +8,7 @@ import { reportedBufferTotals } from './buffer-totals.js';
 import { createBackend } from './webgpu/backend.js';
 import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss } from './webgpu/loss.js';
-import { blockTexturesOn } from './webgpu/features.js';
+import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
 import { createDirectDraw } from './ddraw/objects.js';
 import { createDirect3D8 } from './d3d8/device.js';
 import { markWorkerFrame, publishFigures } from './figures.js';
@@ -556,6 +556,12 @@ export function createGraphicsModule(){
             // by the device that draws (`blockTexturesOn`).
             const askedBlocks = config?.compressedTextures === true;
             const ownFeatures = device?.device ? device.device.features ?? new Set() : null;
+            // The GPU that draws, wherever that is, as every process is told of it; null
+            // where nothing draws.
+            /** @type {import('./webgpu/features.js').GpuFacts & { profile?: string } | null} */
+            const gpu = config?.gpu ?? (device?.device
+                ? { ...device.adapter, ...gpuFacts(device.adapter, device.device) } : null);
+            const gpuHas = (/** @type {string} */ feature)=>gpu?.features.includes(feature);
 
             /**
              * The GPU going away. WebGPU settles `device.lost` once, for good; the
@@ -897,7 +903,7 @@ export function createGraphicsModule(){
                     mips: knobs?.mips,
                     nanProbe: knobs?.nanProbe,
                     driverRules: config?.driverRules,
-                    ...profileBehaviour(device?.adapter),
+                    ...profileBehaviour(gpu),
                     verifyDynamic: config?.verifyDynamic,
                     onDeviceLost,
                     // Where a full-screen device's gamma ramp is shown.
@@ -912,7 +918,7 @@ export function createGraphicsModule(){
                 d3d9: (/** @type {any} */ caps)=>direct3d('d3d9', createDirect3D9, {
                     ...caps,
                     // The adapter shown with a profile has that profile's shaders.
-                    ...profileCaps(device?.adapter),
+                    ...profileCaps(gpu),
                     // The answer Direct3D 8 gets. DXT is legal whatever it is
                     // (CheckDeviceFormat): a device told no decodes the blocks.
                     compressedTextures: blocksFor(caps).on,
@@ -949,7 +955,7 @@ export function createGraphicsModule(){
                     mips: knobs?.mips,
                     nanProbe: knobs?.nanProbe,
                     driverRules: config?.driverRules,
-                    ...profileBehaviour(device?.adapter),
+                    ...profileBehaviour(gpu),
                     verifyDynamic: config?.verifyDynamic,
                     onDeviceLost,
                     gamma: displayGamma,
@@ -1070,15 +1076,12 @@ export function createGraphicsModule(){
                     now: config?.guestNow,
                     // Only a device made with the feature can leave depth
                     // unclipped, which is what DepthClipEnable = FALSE asks.
-                    depthClipControl: device?.device?.features?.has('depth-clip-control') === true,
+                    depthClipControl: gpuHas('depth-clip-control') === true,
                     // What CheckFormatSupport may claim of the formats a GPU
                     // has or draws into only with a feature; with no GPU, all
                     // Direct3D has, as nothing is drawn.
-                    formatsTier1: device?.device
-                        ? device.device.features?.has('texture-formats-tier1') === true : undefined,
-                    rg11b10Renderable: device?.device
-                        ? device.device.features?.has('rg11b10ufloat-renderable') === true
-                        : undefined,
+                    formatsTier1: gpuHas('texture-formats-tier1'),
+                    rg11b10Renderable: gpuHas('rg11b10ufloat-renderable'),
                     frameQueued,
                     // What a program maps lives in its own memory, so a map
                     // hands out an address and an unmap reads what it wrote
@@ -1176,7 +1179,7 @@ export function createGraphicsModule(){
                  * @returns {{ vendor?: string, architecture?: string, description?: string }
                  *     | null}
                  */
-                adapter: ()=>device?.adapter ?? null,
+                adapter: ()=>gpu,
 
                 /** The card's memory in bytes, as every API reports it. */
                 videoMemory: ()=>videoMemory,
