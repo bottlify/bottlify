@@ -60,7 +60,7 @@ import {
     D3DERR_NOTAVAILABLE,
     D3DERR_NOTFOUND, D3DFMT, D3DLIGHTTYPE, D3DOK_NOAUTOGEN, D3DPOOL, D3DRS, D3DRTYPE, D3DUSAGE,
     D3D_OK, FORMAT_INFO, SIMULTANEOUS_TARGETS, blockAligned, isCompressed, storageBytes,
-    surfaceBytes, surfacePitch, videoPoolAllowed,
+    surfaceBytes, surfacePitch, videoPoolAllowed, holdsStencil,
 } from './constants.js';
 import { D3DCLEAR, D3DLOCK, D3DTS } from '../d3d8/constants.js';
 import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
@@ -356,6 +356,7 @@ export function createPalettes(holds){
  * @property {number} maxSimultaneousTextures
  * @property {number} maxVertexBlendMatrices
  * @property {number} maxVertexW
+ * @property {readonly string[]} driverFormats  The drivers' own formats it has (`FORMAT_INFO`).
  * @property {boolean} [fullscreenGamma]
  *     Whether a full-screen device's gamma ramp reaches the picture, which
  *     D3DCAPS2_FULLSCREENGAMMA claims. Decided by the display, not asked for.
@@ -364,6 +365,7 @@ export function createPalettes(holds){
 /** @type {DeviceCaps} */
 export const DEFAULT_CAPS = Object.freeze({
     maxPointSize: 64.0,
+    driverFormats: Object.freeze(['INTZ', 'NULL']),
     // A shadow map: a depth texture drawn into as the depth buffer and
     // sampled as the comparison of a reference with what it holds (Wine's
     // d3d9 visual.c shadow_test), in the depth formats the table knows: D16,
@@ -756,6 +758,15 @@ export function createDirect3D9(options = {}){
             if (!info || info.video)
             {
                 return D3DERR_NOTAVAILABLE;
+            }
+            // A driver's own format is one kind of resource, on a card that has it: INTZ a
+            // depth texture, which no sampler filters, NULL a target.
+            if (info.driver)
+            {
+                const kind = info.depth ? D3DRTYPE.TEXTURE : D3DRTYPE.SURFACE;
+                const as = info.depth ? D3DUSAGE.DEPTHSTENCIL : D3DUSAGE.RENDERTARGET;
+                return resolved.driverFormats.includes(info.driver) && resourceType === kind
+                    && usage === as ? D3D_OK : D3DERR_NOTAVAILABLE;
             }
             // D3DUSAGE_QUERY_SRGBREAD and _SRGBWRITE: the eight-bit and DXT
             // formats, whose GPU surface has an sRGB twin a stage reads
@@ -2952,7 +2963,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const drawable = (inScene ? 1 : 0) | (declared ? 2 : 0)
                 | ((streamBias(false) ?? DRAWS_NOTHING) >= 0 ? 4 : 0) | (indices ? 8 : 0)
                 | (depthStencil ? 16 : 0)
-                | (depthStencil && describe(depthStencil).Format === D3DFMT.D24S8 ? 32 : 0);
+                | (depthStencil && holdsStencil(describe(depthStencil).Format) ? 32 : 0);
             write.draw(drawable, size?.Width ?? 0, size?.Height ?? 0, caps.maxUserClipPlanes,
                 device.TestCooperativeLevel() === D3D_OK ? 0 : 1,
                 services.renderedElsewhere === true || services.drawsNothing === true ? 1 : 0);
@@ -3911,7 +3922,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     return D3DERR_INVALIDCALL;
                 }
                 if ((flags & D3DCLEAR.STENCIL) !== 0
-                    && describe(depthStencil).Format !== D3DFMT.D24S8)
+                    && !holdsStencil(describe(depthStencil).Format))
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -4555,7 +4566,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          */
         CreateRenderTarget(width, height, format, lockable, out, usage = 0){
             const info = FORMAT_INFO[format];
+            // A target of the NULL format holds nothing: neither memory nor pixels to lock.
+            const none = info?.driver === 'NULL';
             if (!info || info.depth || info.signed || isCompressed(format)
+                || (none && (lockable || !caps.driverFormats.includes('NULL')))
                 || !(width > 0) || !(height > 0))
             {
                 return D3DERR_INVALIDCALL;
@@ -4569,9 +4583,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 usage: D3DUSAGE.RENDERTARGET | usage,
                 lockable,
                 base: storageFor(D3DUSAGE.RENDERTARGET, lockable)(
-                    surfaceBytes(format, width, height)),
+                    none ? 4 : surfaceBytes(format, width, height)),
                 count: explicitCount(D3DPOOL.DEFAULT, ()=>retireSurface(surface),
-                    surfaceBytes(format, width, height)),
+                    none ? 0 : surfaceBytes(format, width, height)),
                 rejectsMalformedRects: true,
                 divergence: services.divergence ?? null,
                 pixels: targetPixels(),
@@ -4589,7 +4603,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          */
         CreateDepthStencilSurface(width, height, format, out, usage = 0){
             const info = FORMAT_INFO[format];
-            if (!info || !info.depth || !(width > 0) || !(height > 0))
+            if (!info || !info.depth || info.driver || !(width > 0) || !(height > 0))
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -4621,7 +4635,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          */
         CreateOffscreenPlainSurface(width, height, format, pool, out, usage = 0, userMemory = 0){
             const info = FORMAT_INFO[format];
-            if (!info || pool === D3DPOOL.MANAGED || (info.depth && !caps.depthPlain)
+            if (!info || info.driver || pool === D3DPOOL.MANAGED
+                || (info.depth && !caps.depthPlain)
                 // A packed video surface needs the driver's support in system
                 // memory as in video memory; only scratch holds one without it
                 // (test_surface_blocks).
@@ -5080,6 +5095,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return refuse('kind', `a ${fromKind} surface into a ${toKind} one`);
             }
+            if (from.Format === D3DFMT.NULL || to.Format === D3DFMT.NULL)
+            {
+                return refuse('none', 'a NULL target holds no pixels');
+            }
             const depth = FORMAT_INFO[from.Format].depth;
             if (depth !== FORMAT_INFO[to.Format].depth || (depth && from.Format !== to.Format))
             {
@@ -5198,7 +5217,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const desc = describe(surface);
             const info = FORMAT_INFO[desc.Format];
             const plain = surface.kind === SURFACE_TYPE.PLAIN;
-            if (desc.Pool !== D3DPOOL.DEFAULT || !info || info.depth
+            if (desc.Pool !== D3DPOOL.DEFAULT || !info || info.depth || info.driver
                 || (!plain && (desc.Usage & D3DUSAGE.RENDERTARGET) === 0))
             {
                 return D3DERR_INVALIDCALL;
@@ -5787,6 +5806,12 @@ function checkTextureArguments(usage, format, pool, caps, cube){
     if (info.video)
     {
         return usage === 0 && videoPoolAllowed(pool, false) ? D3D_OK : D3DERR_INVALIDCALL;
+    }
+    // INTZ is a depth texture alone, on a card whose driver has it.
+    if (info.driver && (cube || !caps.driverFormats.includes(info.driver)
+        || (usage & D3DUSAGE.DEPTHSTENCIL) === 0))
+    {
+        return D3DERR_INVALIDCALL;
     }
     // A write-only texture is a contradiction the API rejects outright.
     if ((usage & D3DUSAGE.WRITEONLY) !== 0)

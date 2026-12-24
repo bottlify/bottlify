@@ -28,7 +28,7 @@
  *                                  [--placement spread|concentrate]
  *                                  [--graphics-worker] [--fake-gpu] [--journal-calls]
  *                                  [--command-line STRING] [--args STRING] [--windows NAME]
- *                                  [--gpu sm1|sm2|sm3|sm4|host]
+ *                                  [--gpu sm1|sm2|sm3|sm4|sm5|host]
  *                                  [--file HOST=GUEST] [--save-files] [--session opfs]
  *                                  [--user-data-dir DIR] [--port N] [--store local] [--quota MB]
  *                                  [--prefetch]
@@ -83,7 +83,7 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
-import { GPU_PROFILES } from '../../modules/core/src/layers/graphics/seam/adapter.js';
+import { VIDEO_CARDS } from '../../modules/core/src/layers/win32/devices.js';
 import { disassemble } from '../../modules/core/src/layers/win32/d3dx9/d3d9-machine.fixture.js';
 import { disassembleShader } from '../../modules/core/src/layers/win32/d3dx9/shader-asm.js';
 import { modeOf } from './play/modes.js';
@@ -2370,9 +2370,9 @@ export async function game(options){
     // A profile the adapter does not know would be shown as the browser's
     // card without a word: refused here instead.
     const gpuProfile = options.gpu ?? manifest.gpuProfile ?? undefined;
-    if (gpuProfile !== undefined && gpuProfile !== 'host' && !(gpuProfile in GPU_PROFILES))
+    if (gpuProfile !== undefined && gpuProfile !== 'host' && !(gpuProfile in VIDEO_CARDS))
     {
-        throw new Error(`--gpu ${gpuProfile}: not one of ${Object.keys(GPU_PROFILES).join(', ')}`
+        throw new Error(`--gpu ${gpuProfile}: not one of ${Object.keys(VIDEO_CARDS).join(', ')}`
             + ', host');
     }
 

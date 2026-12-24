@@ -675,7 +675,8 @@ export function createBackend(options){
         for (let index = 0; index < count; index++)
         {
             const target = many ? descriptor.targets[index] : descriptor.target;
-            if (!target)
+            // None there, or one that holds nothing (Direct3D 9's NULL format).
+            if (!target || target.view === null)
             {
                 attachments[index] = null;
                 continue;
