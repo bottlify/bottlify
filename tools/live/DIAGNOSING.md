@@ -64,6 +64,7 @@ start: take two and subtract. The ones that answered most:
 | `sharedTime` | with several executors, where the process's own thread went: its slices (`hereMs`), answering the others (`answerMs`), waiting with nothing to run (`waitMs`), between turns (`betweenMs`); and of the others' slices the time held (`heldMs`) and the gaps to their next (`gapMs`) |
 | `spent` | the same from each executor's side: its slices, its traps and faults, and what waiting for their answers took |
 | `runCache` | the run's cache: `holdMsPeak` is the longest it held the engine's thread, by what for; `roomAsked`, `roomRefused`, `cooled` and `raised` say it is short of room |
+| `runCacheHeldFor` | what the run cache's memory is held for, by space, in bytes: `kept` by a reader, `held` or being written, and the rest by how long ago it was last read (`byAge`: within 10, 30, 60 s, longer); of that, `onDisk` leaves with nothing written, `onlyCopy` is written first, `stay` goes only for room. A walk of every body: ask it now and then |
 | `pageHolds` | stores of the program that waited on a page the graphics worker was lent: `waitedMs`, `maxWaitMs`, and by what was lent (`waitedBy`) |
 | `readSwitches` | 1 once translated reads test their pages after a fault, which every read then pays for |
 | `runHomes`, `runLeft` | how the frames of a flat process lie: `strays` are out of their place; `runLeft` is null until its code left flat addressing, then says why and when |

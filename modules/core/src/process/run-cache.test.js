@@ -83,6 +83,9 @@ test('the figures weigh each space on its own: its bodies, those in memory, the 
             const figures = run.figures();
             assert.deepEqual(figures.spaces, standing);
             assert.deepEqual(figures.spacesPeak, standing, 'the most placed is now');
+            const { reads } = run.heldFor();
+            assert.deepEqual([reads.bodies, reads.kept, reads.byAge[0]],
+                [2, 0, standing.reads.placedBytes], 'read just now, all of it');
             assert.equal(figures.roundingBytesPeak,
                 grainsOf(256) + grainsOf(4096) + grainsOf(5000) - 4352 - 5000);
             // Let go of: the spaces are empty now, the peak keeps them as they stood.
