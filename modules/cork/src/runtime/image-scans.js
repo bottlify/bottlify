@@ -26,8 +26,9 @@ const LENT_LEAST = 1 << 20;
 /** How long a scan that failed waits for its next try, and how many tries it has. */
 const AGAIN_MS = 5000, TRIES = 4;
 /** How often, and how many times, a scan whose translator went is looked at for the end of the
- * turn it is in: a turn is a few milliseconds. */
-const LOOK_MS = 20, LOOKS = 100;
+ * turn it is in: a turn is a few milliseconds, and a worker ended is over within two seconds
+ * (Chromium lets it end its task for so long). */
+const LOOK_MS = 20, LOOKS = 150;
 
 /**
  * An image a process mapped from its file, as the host tells of it: its addresses; its word of
@@ -80,21 +81,22 @@ export function createImageScans(run, codeBase, wanted, idle){
     };
     /**
      * Takes back what a scan was lent whose translator went: once it is in no turn, for it
-     * begins none after. One ended in the middle of a turn says so never, and keeps it until
-     * this thread ends (the memory's repair).
+     * begins none after; or, of a worker of this runtime's own, once that is surely ended, as
+     * one ended in the middle of a turn never says it is out. A pool's worker lives on: one
+     * never out of its turn keeps it until this thread ends (the memory's repair).
      *
-     * @param {Pick<Scan, 'lent' | 'guard' | 'bytes'>} gone
+     * @param {Pick<Scan, 'lent' | 'guard' | 'bytes' | 'translator'>} gone
      * @param {number} [looks]
      */
-    const takeBack = ({ lent, guard, bytes }, looks = LOOKS)=>{
-        if (guard === null
+    const takeBack = ({ lent, guard, bytes, translator }, looks = LOOKS)=>{
+        if (guard === null || looks === 0 && translator.own === true
             || Atomics.compareExchange(guard, 0, SCAN_IDLE, SCAN_GONE) === SCAN_IDLE)
         {
             giveBack(lent);
         }
         else if (looks > 0)
         {
-            setTimeout(takeBack, LOOK_MS, { lent, guard, bytes }, looks - 1);
+            setTimeout(takeBack, LOOK_MS, { lent, guard, bytes, translator }, looks - 1);
         }
         else
         {

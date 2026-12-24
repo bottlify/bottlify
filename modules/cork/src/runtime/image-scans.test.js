@@ -368,3 +368,40 @@ test('what a scan was lent comes back where its translator is lost, in no turn o
             await p.close();
         }
     });
+
+test('a process that ends in the middle of a scan leaves none of its pages taken, its thread alive',
+    async t=>{
+        // As it waits for a block, and at a moment of its work, whatever that is.
+        for (const working of [false, true])
+        {
+            const p = await process();
+            try
+            {
+                const { pages } = p.memory;
+                if (working)
+                {
+                    p.m.runtime.imageMapped?.(p.image);
+                    Atomics.or(p.words, 0, SCAN_HOT);
+                    await p.run(STARTS.slice(0, 4));
+                    await until(()=>p.scans().lentMost > 0);
+                }
+                else
+                {
+                    await waiting(p);
+                }
+                const { underWay, lentMost } = p.scans();
+                assert.ok(underWay && lentMost > 0, 'it ends in a scan');
+                const before = pages.free();
+                await p.m.runtime.flush();
+                p.m.runtime.releaseModules?.();
+                await until(()=>pages.free() - before >= lentMost / 65536);
+                t.diagnostic(`${working ? 'at work' : 'waiting'}: ${before} pages free before its`
+                    + ` end, ${pages.free()} after, ${lentMost / 65536} lent`);
+                assert.equal(/** @type {any} */ (pages.figures()).unplaced, 0);
+            }
+            finally
+            {
+                await p.close();
+            }
+        }
+    });

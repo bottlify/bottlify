@@ -493,7 +493,7 @@ export function createTranslators(state){
             return;
         }
         /** @type {Translator} */
-        const translator = { adapter, ready: false, pending: null, leaving: false,
+        const translator = { adapter, own, ready: false, pending: null, leaving: false,
             workspace: workerWorkspace(own), asked: new Map(),
             stored: rt.storeHere()?.recordIndex };
         awaitingLend = false;
