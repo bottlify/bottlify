@@ -9,7 +9,7 @@ run. Nothing here was measured on a real GPU, or in Safari or Firefox.
 The graphics worker draws a frame, makes a picture of it and hands it to the engine's thread, which
 copies it onto its own device and then onto the canvas. On a machine with a real GPU that one copy
 (`copyExternalImageToTexture`, `remote/connect.js` `framePresenter`) took 8.35 ms of a Doom 3 frame
-in play and 6.5 ms in its film (the owner's measuring stand; its conditions are with its card), on
+in play and 6.5 ms in its film (a machine with an NVIDIA L4; its conditions are with its card), on
 the thread that runs the program.
 
 ## The shape
@@ -82,7 +82,7 @@ composes its windows in the program's own memory, so what a program may read bac
   at all the worker went on, 2,549 presents in 1.5 s against 2,900 displayed (tried). To be tried in
   a real window before step 3 lands.
 - The browser does not make the worker wait at `getCurrentTexture`: 0.069 ms a frame on an NVIDIA L4
-  (the owner's stand, Doom 3).
+  (Doom 3).
 
 ## Who reads the shown picture (read, but where marked)
 

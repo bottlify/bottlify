@@ -637,7 +637,8 @@ export async function createRemoteApp(wiring){
                 ? (/** @type {any[]} */ ...args)=>request(`debug.${name}`, args)
                 : undefined),
         }),
-        /** @returns {Promise<{ count: number, history: import('./messages.js').Presented[] }>} */
+        /** @returns {Promise<{ count: number, history: import('./messages.js').Presented[] | null,
+         *     notRecorded?: string }>}  no history where the graphics worker shows the frames */
         presented: ()=>request('presented'),
         frameClock: ()=>request('frameClock'),
 

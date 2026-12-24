@@ -620,9 +620,10 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 {
                     return { ...answer, screen: contextOf(viewport) };
                 }
-                canvasGiven = await giveCanvas(answer.worker,
-                    /** @type {any} */ (answer.link), canvasGiven ? null : viewport, frameClock && { at: frameClock.memory.byteOffset,
-                        length: frameClock.memory.byteLength }, {
+                const ticked = frameClock && { at: frameClock.memory.byteOffset,
+                    length: frameClock.memory.byteLength };
+                canvasGiven = await giveCanvas(answer.worker, /** @type {any} */ (answer.link),
+                    canvasGiven ? null : viewport, ticked, {
                         shown(width, height, count){
                             picture.width = width;
                             picture.height = height;
