@@ -376,6 +376,16 @@ test('sysinfo is refused where it does not fit, the buffer left alone', ()=>{
     assert.equal(m.guest.cstr(0x800, 16), 'waveaudio');
 });
 
+test('sysinfo tells the window that asked, where it had an answer', async()=>{
+    // Wine's mci.c:471, :1184 and :1220.
+    const m = machine();
+    await m.send('open C:\\sound.wav alias s');
+    assert.equal(await m.send('sysinfo waveaudio name 1 open notify'), 's');
+    assert.deepEqual(m.posted.splice(0), [[HWND, MM_MCINOTIFY, SUCCESSFUL, 0]]);
+    assert.equal(await m.send('sysinfo waveaudio notify name 2 open'), MCIERR.OUTOFRANGE);
+    assert.deepEqual(m.posted, []);
+});
+
 test('an MCI integer is decimal or bytes with colons between, never hexadecimal', ()=>{
     for (const [word, value] of /** @type {[string | undefined, number | null][]} */ ([
         ['250', 250], ['-1', -1], [':1', 256], ['250::', 250], ['220:5:0', 1500], ['0xfa', null],

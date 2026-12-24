@@ -396,7 +396,12 @@ export function createMci(host){
         }
         if (verb === 'sysinfo')
         {
-            return { ...sysinfo(name, words), mustFit: true };
+            const answer = sysinfo(name, words);
+            if (answer.error === 0)
+            {
+                notify(how.hwnd, MCI_NOTIFY_SUCCESSFUL, 0);
+            }
+            return { ...answer, mustFit: true };
         }
         if (verb === 'sound')
         {
