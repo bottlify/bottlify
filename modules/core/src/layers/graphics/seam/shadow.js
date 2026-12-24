@@ -57,8 +57,8 @@ import {
     BUFFER, COMMAND, COMMAND_RING_BYTES, COMMAND_SLACK, D3DFMT_D24S8, D3DLOCK_DISCARD,
     D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY, D3DUSAGE_DYNAMIC, D3DUSAGE_RENDERTARGET,
     DEVICE_RING_BYTES, DRAW, FLAG_DRAW_STALE, FLAG_SLOW_PATH, FLAG_STALE, HELD_HOST, HELD_WAIT_MS,
-    LEVEL, LOCK_IN_PLACE, PAGE, PAGES, QUERY, SHADOW, SURFACE, TEXTURE, VERTEX_BUFFER7, WORLD_SLOT,
-    WORLD_TYPE, replayedFlags, transformSlot, transformType,
+    LEVEL, LOCK_IN_PLACE, PAGE, PAGES, QUERY, SHADOW, SURFACE, TEXTURE, TRAIL, VERTEX_BUFFER7,
+    WORLD_SLOT, WORLD_TYPE, replayedFlags, transformSlot, transformType,
 } from './block.js';
 import { RECT_BYTES, usagesOf } from './routines/command.js';
 import { indexedBytes } from '../d3d8/commands.js';
@@ -68,6 +68,7 @@ import { transformInto } from './structs.js';
 
 /** @typedef {import('../../../system/port.js').Port} GuestPort */
 /** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
+/** @typedef {import('./block.js').Listed} Listed */
 
 /** @param {GuestPort} guest @param {number} block @param {number} value */
 function spareIndex(guest, block, value){
@@ -264,7 +265,10 @@ const CLEARED_AT_ONCE = 64 * 1024;
  * @param {Object} deps
  * @param {number} deps.block @param {number} deps.ring
  * @param {GuestPort} deps.guest
- * @param {(records: ByteSource) => number} deps.take  makes the calls, says how many
+ * @param {(records: ByteSource, listed: Listed | null) => number} deps.take  makes the calls,
+ *     says how many; `listed`, of a ring with a trail: the records to look at, null where they
+ *     are to be found by a walk
+ * @param {boolean} [deps.trailed]  the ring's routines keep a `TRAIL` behind it
  * @param {(detail: string) => void} deps.refuse
  * @param {number} [deps.bytes]  the ring's size, `COMMAND_RING_BYTES` unless given
  * @param {() => Uint8Array | null} [deps.shared]  the RAM over shared memory, byte 0 at
@@ -275,7 +279,7 @@ const CLEARED_AT_ONCE = 64 * 1024;
  */
 export function createCommandReader(deps){
     const { block, ring, guest, take, refuse,
-        bytes = COMMAND_RING_BYTES } = deps;
+        bytes = COMMAND_RING_BYTES, trailed = false } = deps;
     /**
      * The RAM's words and bytes where the block and the ring lie in shared
      * memory, made once: a window of the memory per word read and per take,
@@ -288,9 +292,10 @@ export function createCommandReader(deps){
     // Told nothing of where they lie, they are read through it: a guest address is no
     // place in the RAM where the frame table puts frames elsewhere.
     const blockAt = ram ? deps.placedRun?.(block, SHADOW.SIZE) ?? -1 : -1;
-    const ringAt = ram ? deps.placedRun?.(ring, bytes) ?? -1 : -1;
+    const held = trailed ? bytes + TRAIL.SIZE : bytes;
+    const ringAt = ram ? deps.placedRun?.(ring, held) ?? -1 : -1;
     const inPlace = ram !== null && (ram.byteOffset & 3) === 0 && blockAt >= 0 && ringAt >= 0
-        && ram.byteLength >= Math.max(blockAt + SHADOW.SIZE, ringAt + bytes);
+        && ram.byteLength >= Math.max(blockAt + SHADOW.SIZE, ringAt + held);
     const ramWords = inPlace
         ? new Int32Array(ram.buffer, ram.byteOffset, Math.floor(ram.byteLength / 4)) : null;
     /**
@@ -299,12 +304,15 @@ export function createCommandReader(deps){
      *
      * @param {number} address
      */
-    const placeOf = address=>(address >= ring && address < ring + bytes ? ringAt + (address - ring)
+    const placeOf = address=>(address >= ring && address < ring + held ? ringAt + (address - ring)
         : blockAt + (address - block));
     /** @param {number} address */
     const wordAt = address=>(ramWords !== null
         ? Atomics.load(ramWords, placeOf(address) / 4) >>> 0 : guest.u32(address));
     const readWord = ramWords !== null ? wordAt : guest.u32;
+    /** One a routine publishes with `xchg`. */
+    const loadWord = ramWords !== null ? wordAt
+        : (/** @type {number} */ address)=>guest.load32(address) >>> 0;
     let tail = 0;
     /**
      * How far the ring is zero again. A record not written yet has no length, so what was read
@@ -342,19 +350,60 @@ export function createCommandReader(deps){
      */
     const lengthAt = at=>(together ? Atomics.load(unread.words, unread.at + at + LENGTH_WORD)
         : guest.load32(ring + tail + (at + LENGTH_WORD) * 4)) >>> 2;
+    const trail = ring + bytes;
+    /** How many of the list's entries were read, and the run's own, filled again by each. */
+    let listedTail = 0;
+    /** @type {Listed} */
+    const listed = { count: 0, next: 0, calls: 0,
+        at: new Int32Array(trailed ? TRAIL.ENTRIES : 0) };
+    let calls = 0;
+    /**
+     * The records to look at of the `length` bytes about to be taken, copied out of the list,
+     * which the guest goes on writing; null where it wrote over one of them.
+     *
+     * @param {number} length @returns {Listed | null}
+     */
+    const listedOf = length=>{
+        const head = readWord(trail + TRAIL.LISTED);
+        const from = listedTail;
+        const lost = (head - from) >>> 0 > TRAIL.ENTRIES;
+        let at = lost ? (head - TRAIL.ENTRIES) >>> 0 : from;
+        let count = 0;
+        for (; at !== head; at = (at + 1) >>> 0)
+        {
+            const place = readWord(trail + TRAIL.AT + (at & (TRAIL.ENTRIES - 1)) * 4);
+            if (place >= tail + length)
+            {
+                break;
+            }
+            if (place >= tail)
+            {
+                listed.at[count++] = (place - tail) >>> 2;
+            }
+        }
+        listedTail = at;
+        listed.count = count;
+        listed.next = 0;
+        const made = readWord(trail + TRAIL.CALLS);
+        listed.calls = (made - calls) >>> 0;
+        calls = made;
+        // Counted again: what was read above may have been written over meanwhile.
+        return lost || (readWord(trail + TRAIL.LISTED) - from) >>> 0 > TRAIL.ENTRIES
+            ? null : listed;
+    };
     let reading = false;
-    /** @param {number} length */
-    const takeSpan = length=>{
+    /** @param {number} length @param {Listed | null} found */
+    const takeSpan = (length, found)=>{
         if (reading)
         {
-            return take(new GuestSpan(guest, ring + tail, length));
+            return take(new GuestSpan(guest, ring + tail, length), found);
         }
         reading = true;
         try
         {
             span.address = ring + tail;
             span.length = length;
-            return take(span);
+            return take(span, found);
         }
         finally
         {
@@ -395,34 +444,48 @@ export function createCommandReader(deps){
             // vertices the program wrote before the call, were not there yet.
             const available = (head - tail) >>> 2;
             let whole = 0;
-            findUnread(available);
-            while (whole < available)
+            if (trailed)
             {
-                const length = lengthAt(whole);
-                if (length === 0)
+                // Its routines say how far it is whole, by the same `xchg`.
+                const done = loadWord(trail + TRAIL.DONE);
+                if (done > head && done > readWord(block + SHADOW.COMMAND_HEAD))
                 {
-                    break;
+                    refuse('a command ring whole past its head');
                 }
-                if (length < (COMMAND.ARGS >>> 2) || whole + length > available)
+                whole = done > tail ? Math.min(done - tail, head - tail) >>> 2 : 0;
+            }
+            else
+            {
+                findUnread(available);
+                while (whole < available)
                 {
-                    refuse('a command record the routines could not have written');
-                    whole = available;
-                    break;
+                    const length = lengthAt(whole);
+                    if (length === 0)
+                    {
+                        break;
+                    }
+                    if (length < (COMMAND.ARGS >>> 2) || whole + length > available)
+                    {
+                        refuse('a command record the routines could not have written');
+                        whole = available;
+                        break;
+                    }
+                    whole += length;
                 }
-                whole += length;
             }
             if (whole > 0)
             {
                 before?.();
+                const found = trailed ? listedOf(whole * 4) : null;
                 if (ram !== null && ramWords !== null)
                 {
-                    taken += take(ram.subarray(ringAt + tail, ringAt + tail + whole * 4));
+                    taken += take(ram.subarray(ringAt + tail, ringAt + tail + whole * 4), found);
                 }
                 else
                 {
                     // Keep the whole batch for state reconciliation. Calls may
                     // re-enter memory, so pass addresses, never borrowed pages.
-                    taken += takeSpan(whole * 4);
+                    taken += takeSpan(whole * 4, found);
                 }
             }
             tail += whole * 4;
@@ -439,7 +502,10 @@ export function createCommandReader(deps){
                 // another executor may have taken space since the head was read
                 // here: the head goes back only from where it was read, as one
                 // compare-and-swap, and otherwise the next take starts it over.
-                if (guest.compareExchange32(block + SHADOW.COMMAND_HEAD, head, 0) === head)
+                // `DONE` goes back first, and only from here: written after the head, it
+                // would take back what a routine published at the start meanwhile.
+                if ((!trailed || guest.compareExchange32(trail + TRAIL.DONE, tail, 0) === tail)
+                    && guest.compareExchange32(block + SHADOW.COMMAND_HEAD, head, 0) === head)
                 {
                     tail = 0;
                     cleared = 0;

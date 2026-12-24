@@ -2451,8 +2451,8 @@ export function installArrayCalls(context, kernel){
          * @param {number} since  a count of looks (`keptLooks`) taken before the routines
          *     made the copies
          */
-        ringMarks(records, since){
-            return markRing(records, since, kernel.keep);
+        ringMarks(records, since, listed = null){
+            return markRing(records, since, kernel.keep, listed);
         },
 
         /**

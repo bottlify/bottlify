@@ -848,6 +848,8 @@ export function createGlContext(options = {}){
     const boundAt = at=>(at - GL_BOUND.ACTIVE_UNIT) / 4;
     /** The calls of a run this context leaves to its twin (`PASSED`), null for none. */
     let passed = /** @type {Uint8Array | null} */ (null);
+    /** And the records of it to look at, null for a walk. */
+    let passedList = /** @type {import('../seam/block.js').Listed | null} */ (null);
     const boundWords = ()=>{
         const { matrices, side } = kernel;
         bound[boundAt(GL_BOUND.ACTIVE_UNIT)] = side.activeUnit();
@@ -881,9 +883,11 @@ export function createGlContext(options = {}){
          * Which calls the next runs leave to the twin that draws: none here without one.
          *
          * @param {Uint8Array | null} slots
+         * @param {import('../seam/block.js').Listed | null} [listed]  its records to look at
          */
-        leaves(slots){
+        leaves(slots, listed = null){
             passed = drawsElsewhere ? slots : null;
+            passedList = drawsElsewhere ? listed : null;
         },
         /**
          * Takes over what the block says is bound and where the arrays are: a run was played
@@ -1051,7 +1055,7 @@ export function createGlContext(options = {}){
          * @returns {number} how many calls were made
          */
         commands(pieces, copies){
-            return playPieces(context, pieces, copies, refusedRun, passed);
+            return playPieces(context, pieces, copies, refusedRun, passed, passedList);
         },
 
         // --- the error flag ---

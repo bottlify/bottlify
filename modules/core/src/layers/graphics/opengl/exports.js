@@ -71,8 +71,8 @@ import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
-    GL_PROOFS } from '../seam/block.js';
-import { verifyWords } from './block-words.js';
+    GL_PROOFS, TRAIL } from '../seam/block.js';
+import { verifyListed, verifyWords } from './block-words.js';
 import { keepStore } from '../seam/routines/proof.js';
 import { createDoubts } from './doubts.js';
 import { ASKS, PROOF_BYTES } from './proofs.js';
@@ -829,7 +829,7 @@ export function createOpengl(services){
             return made ?? null;
         }
         const span = services.scratch.allocate(
-            GL_PROOFS + PROOF_BYTES + DEVICE_RING_BYTES + 2 * RING_PAGE);
+            GL_PROOFS + PROOF_BYTES + DEVICE_RING_BYTES + TRAIL.SIZE + 2 * RING_PAGE);
         if (span === 0)
         {
             return null;
@@ -839,15 +839,23 @@ export function createOpengl(services){
         const ring = block + GL_PROOFS + PROOF_BYTES;
         services.guest.fill(block, 0, GL_PROOFS + PROOF_BYTES);
         placeCommandRing(block, ring, services.guest, DEVICE_RING_BYTES);
+        services.guest.fill(ring + DEVICE_RING_BYTES, 0, TRAIL.SIZE);
         const reader = createCommandReader({
             block, ring, guest: services.guest, bytes: DEVICE_RING_BYTES,
             shared: services.sharedMemory, placedRun: services.placedRun,
-            take: records=>{
+            trailed: true,
+            take: (records, listed)=>{
+                if (services.verifyBlock && listed)
+                {
+                    verifyListed(records, listed,
+                        detail=>services.divergence?.('OpenGL', detail, 'loss'));
+                }
                 // With no doubt no call of the run is an error: those whose effect is known
                 // here by other means are the drawing side's alone.
                 const left = !services.remote || entry.reader.doubted() || context.listOpen ? null
                     : settling === context || stands(context) ? PASSED.bound : PASSED.unread;
-                const calls = playRing(context, records, entry.since, ringIndices, left);
+                const played = playRing(context, records, entry.since, ringIndices, left, listed);
+                const calls = listed?.calls ?? played;
                 if (left === PASSED.bound)
                 {
                     ringUnbound += calls;

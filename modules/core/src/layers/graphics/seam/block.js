@@ -567,6 +567,26 @@ export const DEVICE_RING_BYTES = 1024 * 1024;
 export const HELD_WAIT_MS = 200;
 export const COMMAND_SLACK = 20 * 1024;
 
+/**
+ * What a ring's routines keep right behind it where their shape is `trailed`, one writer at a
+ * time: how far the ring is whole, so that nobody walks it for that; and the records the host
+ * has to look at (`listed`), by where each begins in the ring, a circle of `ENTRIES` of them.
+ * The routines count `LISTED` and `CALLS` up and never look; the host sees by the count that
+ * an entry was written over, and walks the ring then.
+ */
+export const TRAIL = Object.freeze({
+    LISTED: 4, CALLS: 8, DONE: 60, AT: 64, ENTRIES: 8192, SIZE: 64 + 8192 * 4,
+});
+
+/**
+ * The records of a run the host has to look at, as the routines listed them (`TRAIL`): the
+ * first `count` of `at`, each where one begins, in words from the run's start, `next` the one a
+ * play has come to; and the calls the ring has carried since the run before. Filled again by
+ * the next take.
+ *
+ * @typedef {{ count: number, at: Int32Array, next: number, calls: number }} Listed
+ */
+
 /** What the host clears a word of the block with; never written to. */
 export const ZERO_WORD = new Uint8Array(4);
 

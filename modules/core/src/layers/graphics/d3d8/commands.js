@@ -167,6 +167,8 @@ export function commandRefusals(report){
  * @property {readonly import('../seam/routines/assemble.js').Part[]} [mirror]  what the
  *     routine keeps of the state in the block (`commandCode`)
  * @property {import('../seam/routines/proof.js').Proof} [proof]  what an OpenGL call's error hangs on
+ * @property {boolean} [trailed]  its ring has a trail behind it (`TRAIL`), and @property
+ *     {boolean | number} [listed]  the record is in its list, or one of so many bytes
  * @property {'twin' | 'block' | 'next'} [knownFrom]  where the side that records knows the
  *     call's effect from when it does not make it (`leftOut`); none: it makes the call
  * @property {string} [binds]  the kind of object it binds @property {string} [writes]  or the
@@ -270,6 +272,19 @@ export const placedRecords = (records, length, into)=>{
     into.words = intsOf(records.buffer);
     into.at = records.byteOffset / 4;
     return true;
+};
+
+/**
+ * The next record of a list at or past a word, or `last` where none is before it.
+ *
+ * @param {import('../seam/block.js').Listed} listed @param {number} at @param {number} last
+ */
+const listedFrom = (listed, at, last)=>{
+    while (listed.next < listed.count && listed.at[listed.next] < at)
+    {
+        listed.next++;
+    }
+    return listed.next < listed.count ? Math.min(listed.at[listed.next], last) : last;
 };
 
 /** Where a run's first word lies in its `recordWords`. @param {ByteSource} records */
@@ -451,10 +466,12 @@ export function commandSet(slots, table){
      * @param {number} [to]  and where it ends
      * @param {Uint8Array | null} [passed]  the calls not made here (`leftOut`), 2 for one the
      *     next with a 2 undoes, made only before a call that is made; null makes all
+     * @param {import('../seam/block.js').Listed | null} [listed]  the run's records but some of
+     *     those `passed`, from `listed.next` on: the others are not looked at, nor counted
      * @returns {number} how many calls were made
      */
     const runCommands = (device, records, objects, refused, from = 0, to = records.byteLength,
-        passed = null)=>
+        passed = null, listed = null)=>
     {
         // The run's reader is the set's own, made once: a frame drains its
         // rings many times. A run made from inside another (a call that
@@ -466,7 +483,7 @@ export function commandSet(slots, table){
         running++;
         try
         {
-            return playRun(run, device, records, objects, refused, from, to, passed);
+            return playRun(run, device, records, objects, refused, from, to, passed, listed);
         }
         finally
         {
@@ -540,8 +557,9 @@ export function commandSet(slots, table){
      * @param {any} device @param {ByteSource} records @param {readonly any[]} objects
      * @param {(name: string, hr: number) => void} refused @param {number} from @param {number} to
      * @param {Uint8Array | null} passed
+     * @param {import('../seam/block.js').Listed | null} listed
      */
-    const playRun = (run, device, records, objects, refused, from, to, passed)=>{
+    const playRun = (run, device, records, objects, refused, from, to, passed, listed)=>{
         const end = Math.min(to, records.byteLength);
         // Where the records lie together they are read there; else a record at a time, copied.
         const whole = placedRecords(records, end, run.lie);
@@ -559,7 +577,8 @@ export function commandSet(slots, table){
         /** The last call marked 2 and not made, and where the walk goes on once it is. */
         let waiting = -1;
         let resume = -1;
-        for (let at = Math.floor(from / 4); at < last;)
+        for (let at = listed === null ? Math.floor(from / 4)
+            : listedFrom(listed, Math.floor(from / 4), last); at < last;)
         {
             const slot = near === null ? placed[base + at] : near.at(at);
             const entry = bySlot[slot];
@@ -575,7 +594,7 @@ export function commandSet(slots, table){
                 {
                     waiting = passed[slot] === 2 ? at : waiting;
                     made++;
-                    at += length;
+                    at = listed === null ? at + length : listedFrom(listed, at + length, last);
                     continue;
                 }
                 if (waiting >= 0)
@@ -635,7 +654,8 @@ export function commandSet(slots, table){
             {
                 refused(/** @type {string} */ (names.get(entry)), /** @type {number} */ (hr) >>> 0);
             }
-            at = resume < 0 ? at + length : resume;
+            at = resume >= 0 ? resume : listed === null ? at + length
+                : listedFrom(listed, at + length, last);
             resume = -1;
         }
         return made;

@@ -25,7 +25,7 @@ import { putBytes } from '../internal/guest-span.js';
 import assert from 'node:assert/strict';
 import { createCommandReader } from './shadow.js';
 import { portOver } from '../../memory/pointers.fixture.js';
-import { COMMAND, SHADOW } from './block.js';
+import { COMMAND, SHADOW, TRAIL } from './block.js';
 import { I386, X64 } from './routines/assemble.js';
 import { ROUTINE_AT, routinesFor } from './routines/catalog.fixture.js';
 import { lockCode } from './routines/locks.js';
@@ -34,6 +34,7 @@ import { MODE_64, decode } from '../../../../../cork/src/decode/decoder.js';
 const AT = ROUTINE_AT;
 const TRAP = 0x105000;
 const EAX = 0;
+const EDX = 2;
 const EDI = 7;
 /** The operations that only read their memory operand. */
 const READS = new Set(['cmp', 'test', 'bt', 'push', 'lea', 'jmp', 'call']);
@@ -132,6 +133,20 @@ for (const [label, width, mode] of WIDTHS)
         }
     });
 }
+
+test('a routine publishes how far its ring is whole once, last and with xchg, or not at all', ()=>{
+    let trailed = 0;
+    for (const { name, code, command } of routinesFor(I386))
+    {
+        // `DONE` lies at the trail's own address, which EDX holds.
+        const done = stores(code).filter(store=>store.op === 'xchg' && store.mem.base === EDX
+            && store.mem.index < 0 && store.mem.disp === TRAIL.DONE);
+        const expected = command && name.startsWith('OpenGL') ? 1 : 0;
+        assert.equal(done.length, expected, name);
+        trailed += expected;
+    }
+    assert.ok(trailed > 100, `${trailed} routines of a ring with a trail`);
+});
 
 test('the record of a buffer\'s move is published with xchg', ()=>{
     const moved = stores(lockCode(AT, TRAP, 0x7f, AT + 0x1000))

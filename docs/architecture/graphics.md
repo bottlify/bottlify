@@ -401,8 +401,10 @@ flowchart TB
   draw whose copied indices the engine's write watch finds unwritten since before the ring was
   last read names them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the
   renderer keeps that range, so a graphics worker is sent the copy once and the address after,
-  until the program writes the indices again.
-  A run of the ring goes to the worker as one `commands`
+  until the program writes the indices again. The routines also keep a trail behind the ring
+  (`TRAIL`): how far the ring is whole, and where each record begins that the engine has to look
+  at (the table's `listed`), so that a run with calls left out is not walked; where more were
+  listed than the trail holds, it is. A run of the ring goes to the worker as one `commands`
   call: its records in pieces, each draw by address a piece of its own, marked kept (its
   header and arguments only) or handed (the whole record). The pieces travel as one run of
   bytes with the cuts between them and their marks (`BytePieces`), which the worker reads

@@ -38,6 +38,7 @@ every 15 s for 180 s.
 
 | Date | Idea | Gain | Cost | Status | Settled by / revisit when |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | OpenGL's routines say how far their ring is whole and list the records the engine looks at (`TRAIL`), so it walks the ring for neither | node 24, x64, 4 cores, ratios of medians against the walks: the engine's play of a run with calls left out 0.90 (`gl-ring-draws.mjs --lights 43 --indices 100` with and without `--walked`, 7 runs an arm), the ring's reader 0.59 a record (synthetic records, a third listed, 5 runs); JavaScriptCore (Bun 1.4.4, the same machine) 0.69 (7 runs an arm, every pair) and 0.42 (5 runs) | the routines of a draw's 21 calls 1.08 (node, a loop of them on cork, 7 runs an arm, spread to 1.9; not measured on JavaScriptCore); 32 KB of guest memory a context | taken | Doom 3 on one executor, whose game and ring share a thread, in Safari first |
 | 2026-12-24 | an OpenGL ring's lists of indices under 2 KB go with their draw's record each time, none looked for among those the worker keeps | Doom 3, NVIDIA L4, real Chrome, three runs a side by turns, f21755216 against a04cf5b36, a whole level: 26.28 26.42 26.10 -> 27.97 27.20 27.31 frames a second; the worker's own time the same | some 90 KiB a frame more to the graphics worker; `gl-ring-draws.mjs` at 100 indices sends 1010 bytes a draw where it sent 649 | taken | a program whose lists are mostly just under 2 KB |
 
 ## Win32

@@ -53,6 +53,9 @@ import { indicesAsTheyLie } from './gpu-layout.js';
 import { indexKind } from './kept-ranges.js';
 import { PROOFS } from './proofs.js';
 
+/** @typedef {import('../seam/block.js').Listed} Listed */
+/** @typedef {import('./kept-ranges.js').Keep} Keep */
+
 /** @param {number} word */
 const asBoolean = word=>((word & 0xff) !== 0 ? 1 : 0);
 /** A signed integer a colour parameter is given as, onto 0..1. @param {number} word */
@@ -249,6 +252,15 @@ const BUFFER_BYTES = 16 * 1024;
 
 /** And the most of a draw's indices: no more than the ring's slack (`COMMAND_SLACK`). */
 const ELEMENT_BYTES = 16 * 1024;
+
+/**
+ * The words of the shortest record whose indices are kept and named by address: of bytes, so
+ * lists of 16-bit indices reach it at twice the count that 32-bit ones do. A shorter list goes
+ * with its record already, and to look for it, watch its pages and cut the run around it costs
+ * the engine's thread more than the bytes do: Doom 3's play is 4 to 6 % faster without
+ * (roadmap/trade-offs.md). A list of 16 KB is dearer for the worker to take than to bind.
+ */
+const KEPT_RECORD_WORDS = 512;
 
 /** What a ring's records name of objects: nothing, OpenGL's names being numbers. */
 const NO_OBJECTS = /** @type {readonly any[]} */ (Object.freeze([]));
@@ -660,8 +672,13 @@ function addProofs(){
     for (const [name, entry] of Object.entries(TABLE))
     {
         // A name of its own though the entry is another's: the proofs are by name.
-        TABLE[name] = Object.assign({ ...entry, proof: PROOFS[name] },
+        const made = Object.assign({ ...entry, proof: PROOFS[name], trailed: true },
             ...KNOWN.filter(([names])=>names.test(name)).map(([, known])=>known));
+        // What the engine has to look at in a run it leaves calls out of: those it makes, and
+        // the draws whose indices may be named by their address (`markRing`).
+        made.listed = made.knownFrom === undefined || made.knownFrom === 'next' ? true
+            : made.elements ? KEPT_RECORD_WORDS * 4 : false;
+        TABLE[name] = made;
     }
 }
 addProofs();
@@ -712,15 +729,6 @@ export const PASSED = {
 export const RING_KEPT = 1;
 export const RING_HANDED = 2;
 
-/**
- * The words of the shortest record whose indices are kept and named by address: of bytes, so
- * lists of 16-bit indices reach it at twice the count that 32-bit ones do. A shorter list goes
- * with its record already, and to look for it, watch its pages and cut the run around it costs
- * the engine's thread more than the bytes do: Doom 3's play is 4 to 6 % faster without
- * (roadmap/trade-offs.md). A list of 16 KB is dearer for the worker to take than to bind.
- */
-const KEPT_RECORD_WORDS = 512;
-
 /** Where `markRing`'s run lies. */
 const PLACED = { words: new Int32Array(0), at: 0 };
 const NO_INTS = new Int32Array(0);
@@ -731,11 +739,11 @@ const NO_INTS = new Int32Array(0);
  * offset, then `RING_KEPT` (both sides keep the range) or `RING_HANDED` (the copy goes with
  * the address). Only draws that may go as they lie are asked; the play decides by state.
  * @param {import('../internal/guest-span.js').ByteSource} records  whole records
- * @param {number} since @param {import('./kept-ranges.js').Keep | null | undefined} keep
+ * @param {number} since @param {Keep | null | undefined} keep @param {Listed | null} [looked]
  * @returns {{ draws: number[], count: number, written: number, writes: number }} the first
  *     `count` of `draws`; `written`: those written since; `writes`: `WRITES`; filled again
  */
-export function markRing(records, since, keep){
+export function markRing(records, since, keep, looked = null){
     const draws = MARKED.draws;
     MARKED.count = 0;
     MARKED.written = 0;
@@ -751,7 +759,9 @@ export function markRing(records, since, keep){
     const all = near ?? placed;
     const base = near ? 0 : PLACED.at;
     const words = Math.floor(records.byteLength / 4);
-    for (let at = 0; at < words;)
+    const most = looked === null ? 0 : looked.count;
+    let next = 0;
+    for (let at = looked === null ? 0 : most > 0 ? looked.at[next++] : words; at < words;)
     {
         // In their order: the words are copied from the one asked for on (`SpanWords`).
         const slot = near ? near.at(at) : placed[base + at];
@@ -785,7 +795,7 @@ export function markRing(records, since, keep){
                 draws[MARKED.count++] = how === 'kept' ? RING_KEPT : RING_HANDED;
             }
         }
-        at += length;
+        at = looked === null ? at + length : next < most ? looked.at[next++] : words;
     }
     PLACED.words = NO_INTS;
     return MARKED;
@@ -827,13 +837,13 @@ const RUN = {
  * @param {number} since  `keptLooks` before the ring was last read: every record is newer
  * @param {{ kept: number, handed: number, written: number }} named  draws counted by mark
  * @param {Uint8Array | Uint8Array[] | null} [passed]  one of `PASSED`, for the twin alone
- * @returns {number}  the calls made
+ * @param {Listed | null} [looked]  @returns {number}  the calls made, of a list its records'
  */
-export function playRing(context, records, since, named, passed = null){
+export function playRing(context, records, since, named, passed = null, looked = null){
     RUN.playing++;
     try
     {
-        return ringRun(context, records, since, named, passed);
+        return ringRun(context, records, since, named, passed, looked);
     }
     finally
     {
@@ -865,10 +875,15 @@ const copiesOf = (records, whole)=>({
  * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records
  * @param {number} since @param {{ kept: number, handed: number, written: number }} named
  * @param {Uint8Array | Uint8Array[] | null} passed
+ * @param {Listed | null} looked
  */
-function ringRun(context, records, since, named, passed){
-    const marked = context.ringMarks(records, since);
-    context.leaves(Array.isArray(passed) ? passed[marked.writes] : passed);
+function ringRun(context, records, since, named, passed, looked){
+    // The list is of a run whose binds are left out: one played whole, or with the binds of
+    // what it writes into, is walked.
+    const known = Array.isArray(passed);
+    const marked = context.ringMarks(records, since, known ? looked : null);
+    context.leaves(known ? passed[marked.writes] : passed,
+        known && marked.writes === 0 ? looked : null);
     named.written += marked.written;
     const draws = marked.draws;
     const marks = marked.count;
@@ -957,9 +972,9 @@ function ringRun(context, records, since, named, passed){
  *     copies  a kept draw's whole record
  * @param {(name: string, hr: number) => void} refused
  * @param {Uint8Array | null} [passed]  by slot, the calls this side leaves to its twin
- * @returns {number} how many calls were made
+ * @param {Listed | null} [looked]  @returns {number} how many calls were made
  */
-export function playPieces(context, pieces, copies, refused, passed = null){
+export function playPieces(context, pieces, copies, refused, passed = null, looked = null){
     let made = 0;
     const { records, cuts, marks, base, cutsAt, marksAt } = pieces;
     // Its own where a run is made inside another, which walks its words on after it.
@@ -973,7 +988,7 @@ export function playPieces(context, pieces, copies, refused, passed = null){
         if (how !== RING_KEPT && how !== RING_HANDED)
         {
             made += GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused, from, to,
-                passed);
+                passed, looked);
             continue;
         }
         const all = near ?? recordWords(records);
