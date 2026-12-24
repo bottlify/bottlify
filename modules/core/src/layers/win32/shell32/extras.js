@@ -243,7 +243,7 @@ export function createShellExtras(host, parts){
                 : 'ExpandEnvironmentStringsA', [buffer, at, 0x8000]);
             if (needed === 0 || needed + spare > room)
             {
-                return room & 0xffff;
+                return size & 0xffff;
             }
             guest.copy(buffer, at, needed * text.unit);
             return ((1 << 16) | (needed & 0xffff)) >>> 0;
@@ -386,7 +386,7 @@ export function createShellExtras(host, parts){
             } },
         { sig: 'HRESULT GetAt(DWORD iProp, PROPERTYKEY *pkey)',
             name: 'GetAt', invoke: (object, [index, key])=>{
-                const found = [...object.state.values.values()][index >>> 0];
+                const found = [...object.state.values.values()][index];
                 if (!found || key === 0)
                 {
                     return E_INVALIDARG;
@@ -541,7 +541,7 @@ export function createShellExtras(host, parts){
                 + 'DWORD *rgfInOut)',
             /** @param {number[]} args */
             handler: ([path, out, attributes])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -553,7 +553,7 @@ export function createShellExtras(host, parts){
                 }
                 const list = listFor(found.text);
                 answerPtr(out, list);
-                if (wholeAddress(attributes) !== 0)
+                if (attributes !== 0)
                 {
                     answerOut(attributes, guest.u32(attributes) & found.attributes);
                 }
@@ -570,7 +570,7 @@ export function createShellExtras(host, parts){
                 + 'PIDLIST_ABSOLUTE *ppidl, SFGAOF sfgaoIn, SFGAOF *psfgaoOut)',
             /** @param {number[]} args */
             handler: ([name, , out, wanted, attributesOut])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -602,7 +602,7 @@ export function createShellExtras(host, parts){
                 + 'HANDLE hToken, PIDLIST_ABSOLUTE *ppidl)',
             /** @param {number[]} args */
             handler: ([id, , token, out])=>{
-                if (wholeAddress(out) === 0 || (id >>> 0) === 0)
+                if (out === 0 || id === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -626,19 +626,19 @@ export function createShellExtras(host, parts){
                 + 'HANDLE hToken, PWSTR *ppszPath)',
             /** @param {number[]} args */
             handler: async([id, flags, token, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 answerPtr(out, 0);
-                const csidl = (id >>> 0) === 0 ? undefined
+                const csidl = id === 0 ? undefined
                     : KNOWN_FOLDERS[/** @type {keyof typeof KNOWN_FOLDERS} */ (
                         guest.guid(id))];
                 if (csidl === undefined)
                 {
                     return E_INVALIDARG;
                 }
-                const create = ((flags >>> 0) & KF_FLAG_CREATE) !== 0 ? CSIDL_FLAG_CREATE : 0;
+                const create = (flags & KF_FLAG_CREATE) !== 0 ? CSIDL_FLAG_CREATE : 0;
                 const found = await scratch(MAX_PATH * 2, async at=>{
                     const hr = /** @type {number} */ (await parts.table.SHGetFolderPathW.handler(
                         [0, csidl | create, token, 0, at])) | 0;
@@ -663,7 +663,7 @@ export function createShellExtras(host, parts){
             sig: 'BOOL ReadCabinetState(CABINETSTATE *pcs, int cLength)',
             /** @param {number[]} args */
             handler: ([state, length])=>{
-                if (wholeAddress(state) === 0 || (length | 0) < CABINETSTATE_SIZE)
+                if (state === 0 || length < CABINETSTATE_SIZE)
                 {
                     return 0;
                 }
@@ -735,12 +735,12 @@ export function createShellExtras(host, parts){
             sig: 'HRESULT SHGetPropertyStoreForWindow(HWND hwnd, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([, riid, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 answerPtr(out, 0);
-                const iid = (riid >>> 0) === 0 ? null : guest.guid(riid);
+                const iid = riid === 0 ? null : guest.guid(riid);
                 if (iid !== IID_IUNKNOWN && iid !== IID_IPROPERTYSTORE)
                 {
                     return E_NOINTERFACE;
@@ -778,7 +778,7 @@ export function createShellExtras(host, parts){
                 + 'SHSTOCKICONINFO *psii)',
             /** @param {number[]} args */
             handler: async([id, flags, info])=>{
-                if (wholeAddress(info) === 0 || guest.u32(info) !== SHSTOCKICONINFO_SIZE)
+                if (info === 0 || guest.u32(info) !== SHSTOCKICONINFO_SIZE)
                 {
                     return E_INVALIDARG;
                 }
@@ -789,11 +789,11 @@ export function createShellExtras(host, parts){
                 }
                 answerOut(info + STOCK.image, -1);
                 answerOut(info + STOCK.index, -1);
-                if ((id | 0) < 0 || (id | 0) >= SIID_MAX_ICONS)
+                if (id < 0 || id >= SIID_MAX_ICONS)
                 {
                     return E_INVALIDARG;
                 }
-                if (((flags >>> 0) & SHGSI_ICON) !== 0)
+                if ((flags & SHGSI_ICON) !== 0)
                 {
                     host.divergence?.('SHGetStockIconInfo',
                         'the shell\'s library holds no icons: no handle');
@@ -805,7 +805,7 @@ export function createShellExtras(host, parts){
                 }, null);
                 const path = system === null ? 'shell32.dll' : `${system}\\shell32.dll`;
                 guest.writeWide(info + STOCK.path, path.slice(0, MAX_PATH - 1));
-                answerOut(info + STOCK.index, id | 0);
+                answerOut(info + STOCK.index, id);
                 return S_OK;
             },
         },
@@ -814,12 +814,12 @@ export function createShellExtras(host, parts){
             sig: 'HRESULT SHGetImageList(int iImageList, REFIID riid, void **ppvObj)',
             /** @param {number[]} args */
             handler: ([index, riid, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 answerPtr(out, 0);
-                const iid = (riid >>> 0) === 0 ? null : guest.guid(riid);
+                const iid = riid === 0 ? null : guest.guid(riid);
                 if ((index >>> 0) >= IMAGE_SIZES.length)
                 {
                     return E_INVALIDARG;
@@ -862,7 +862,7 @@ export function createShellExtras(host, parts){
                 + 'int cEntries, const SHChangeNotifyEntry *pshcne)',
             /** @param {number[]} args */
             handler: ([window, , , , count, entries])=>{
-                if ((count | 0) <= 0 || wholeAddress(entries) === 0 || (window >>> 0) === 0)
+                if (count <= 0 || entries === 0 || window === 0)
                 {
                     return 0;
                 }
@@ -875,7 +875,7 @@ export function createShellExtras(host, parts){
         SHChangeNotifyDeregister: {
             sig: 'BOOL SHChangeNotifyDeregister(ULONG ulID)',
             /** @param {number[]} args */
-            handler: ([id])=>(notifications.delete(id >>> 0) ? 1 : 0),
+            handler: ([id])=>(notifications.delete(id) ? 1 : 0),
         },
 
         /** There being no notification, there is nothing to lock: NULL. */
@@ -893,7 +893,7 @@ export function createShellExtras(host, parts){
         SHChangeNotification_Unlock: {
             sig: 'BOOL SHChangeNotification_Unlock(HANDLE hLock)',
             /** @param {number[]} args */
-            handler: ([lock])=>((lock >>> 0) === 0 ? 0 : 1),
+            handler: ([lock])=>(lock === 0 ? 0 : 1),
         },
 
         /**
@@ -904,7 +904,7 @@ export function createShellExtras(host, parts){
             sig: 'HRESULT SHOpenFolderAndSelectItems(PCIDLIST_ABSOLUTE pidlFolder, UINT cidl, '
                 + 'PCUITEMID_CHILD_ARRAY apidl, DWORD dwFlags)',
             /** @param {number[]} args */
-            handler: ([folder])=>(wholeAddress(folder) === 0 ? E_INVALIDARG : S_OK),
+            handler: ([folder])=>(folder === 0 ? E_INVALIDARG : S_OK),
         },
 
         /**
@@ -922,7 +922,7 @@ export function createShellExtras(host, parts){
             /** @param {number[]} args */
             handler: ([create, out])=>{
                 answerPtr(out, 0);
-                return wholeAddress(create) === 0 || wholeAddress(out) === 0
+                return create === 0 || out === 0
                     ? E_INVALIDARG : E_NOTIMPL;
             },
         },
@@ -942,7 +942,7 @@ export function createShellExtras(host, parts){
             sig: 'UINT Shell_MergeMenus(HMENU hmDst, HMENU hmSrc, UINT uInsert, UINT uIDAdjust, '
                 + 'UINT uIDAdjustMax, ULONG uFlags)',
             /** @param {number[]} args */
-            handler: ([, , , adjust])=>adjust >>> 0,
+            handler: ([, , , adjust])=>adjust,
         },
     });
     return functions;

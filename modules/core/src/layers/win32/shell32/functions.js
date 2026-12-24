@@ -571,7 +571,7 @@ export function createShellFunctions(host){
             const { hWnd, uID } = NOTIFYICONDATA.at(guest.pointerSize);
             const icon = `${guest.u32(at + hWnd)}:${guest.u32(at + uID)}`;
             const known = trayIcons.has(icon);
-            switch (message >>> 0)
+            switch (message)
             {
                 case NIM_ADD:
                     if (known)
@@ -1473,7 +1473,7 @@ export function createShellFunctions(host){
                 {
                     return 0;
                 }
-                const wanted = (accept | 0) !== 0 ? style | WS_EX_ACCEPTFILES
+                const wanted = accept !== 0 ? style | WS_EX_ACCEPTFILES
                     : style & ~WS_EX_ACCEPTFILES;
                 return wanted === style ? 0
                     : after(user32?.SetWindowLongA?.handler([window, GWL_EXSTYLE, wanted]), ()=>0);
@@ -1516,7 +1516,7 @@ export function createShellFunctions(host){
             sig: 'HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)',
             /** @param {number[]} args */
             handler: ([info])=>{
-                if (wholeAddress(info) === 0)
+                if (info === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1580,7 +1580,7 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHGetMalloc(IMalloc **ppMalloc)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1724,9 +1724,9 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHGetSpecialFolderLocation(HWND hwnd, int csidl, LPITEMIDLIST *ppidl)',
             /** @param {number[]} args */
             handler: ([, csidl, out])=>{
-                const virtual = ((csidl | 0) & ~CSIDL_FLAG_MASK);
+                const virtual = (csidl & ~CSIDL_FLAG_MASK);
                 const folder = virtual === CSIDL_DRIVES ? MY_COMPUTER
-                    : virtual === CSIDL_CONTROLS ? CONTROL_PANEL : folderOf(csidl | 0);
+                    : virtual === CSIDL_CONTROLS ? CONTROL_PANEL : folderOf(csidl);
                 if (folder === null)
                 {
                     guest.setPtr(out, 0);
@@ -1750,13 +1750,13 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHGetDesktopFolder(IShellFolder **ppshf)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 if (namespace)
                 {
-                    return namespace.desktop(wholeAddress(out));
+                    return namespace.desktop(out);
                 }
                 guest.setPtr(out, 0);
                 host.divergence?.('SHGetDesktopFolder',
@@ -1815,11 +1815,11 @@ export function createShellFunctions(host){
                 + 'IBindCtx *pbc, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([folder, list, , riid, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (wholeAddress(folder) === 0)
+                if (folder === 0)
                 {
                     return namespace ? namespace.bind(list, riid, out) : E_FAIL;
                 }
@@ -1832,8 +1832,8 @@ export function createShellFunctions(host){
                 const entry = guest.method(folder, 5);
                 return host.drive((function* (){
                     return yield { entry,
-                        args: [wholeAddress(folder), wholeAddress(list), 0, wholeAddress(riid),
-                            wholeAddress(out)] };
+                        args: [folder, list, 0, riid,
+                            out] };
                 })());
             },
         },
@@ -1851,16 +1851,16 @@ export function createShellFunctions(host){
                 + 'PCUITEMID_CHILD *ppidlLast)',
             /** @param {number[]} args */
             handler: ([list, riid, out, last])=>{
-                if (wholeAddress(last) !== 0)
+                if (last !== 0)
                 {
                     guest.setPtr(last, 0);
                 }
-                if (wholeAddress(out) === 0 || (riid >>> 0) === 0)
+                if (out === 0 || riid === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if (wholeAddress(list) === 0)
+                if (list === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1869,9 +1869,9 @@ export function createShellFunctions(host){
                     host.divergence?.('SHBindToParent', 'no shell namespace: E_FAIL');
                     return E_FAIL;
                 }
-                const bound = namespace.parent(wholeAddress(list), wholeAddress(riid),
-                    wholeAddress(out));
-                if (bound.hr === S_OK && wholeAddress(last) !== 0)
+                const bound = namespace.parent(list, riid,
+                    out);
+                if (bound.hr === S_OK && last !== 0)
                 {
                     guest.setPtr(last, bound.last);
                 }
@@ -1900,11 +1900,11 @@ export function createShellFunctions(host){
                 + 'DWORD dwReserved, PIDLIST_ABSOLUTE *ppidl)',
             /** @param {number[]} args */
             handler: ([window, csidl, , reserved, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if ((reserved >>> 0) !== 0)
+                if (reserved !== 0)
                 {
                     guest.setPtr(out, 0);
                     return E_INVALIDARG;

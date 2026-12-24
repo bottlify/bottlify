@@ -17,7 +17,6 @@
  */
 
 import { createRefusals } from '../common/refusal.js';
-import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 import { paired } from '../common/text.js';
 import { APPBARDATA } from './structs.js';
@@ -136,8 +135,8 @@ export function createDesktopFunctions(host){
         }
         const packed = (kernel32?.GetVersion?.handler([]) ?? 0) >>> 0;
         const box = aboutBox(
-            text.optional(wholeAddress(app), ABOUT_TEXT_LIMIT) ?? '',
-            text.optional(wholeAddress(other), ABOUT_TEXT_LIMIT) ?? '',
+            text.optional(app, ABOUT_TEXT_LIMIT) ?? '',
+            text.optional(other, ABOUT_TEXT_LIMIT) ?? '',
             { major: packed & 0xff, minor: packed >>> 8 & 0xff, build: packed >>> 16 });
         const allocate = /** @type {(bytes: number) => number} */ (host.allocate);
         const free = /** @type {(address: number) => void} */ (host.free);
@@ -281,7 +280,7 @@ export function createDesktopFunctions(host){
             sig: 'UINT_PTR SHAppBarMessage(DWORD dwMessage, PAPPBARDATA pData)',
             returns: 'pointer',
             /** @param {number[]} args */
-            handler: ([message, data])=>appBarMessage(message >>> 0, wholeAddress(data)),
+            handler: ([message, data])=>appBarMessage(message, data),
         },
 
         /**
@@ -292,14 +291,14 @@ export function createDesktopFunctions(host){
             sig: 'void SHGetSettings(LPSHELLFLAGSTATE lpsfs, DWORD dwMask)',
             /** @param {number[]} args */
             handler: ([state, mask])=>{
-                if (wholeAddress(state) === 0)
+                if (state === 0)
                 {
                     return 0;
                 }
                 let bits = guest.u32(state);
                 for (const [flag, bit, on] of SETTINGS)
                 {
-                    if (((mask >>> 0) & flag) !== 0)
+                    if ((mask & flag) !== 0)
                     {
                         bits = on ? (bits | 1 << bit) >>> 0 : (bits & ~(1 << bit)) >>> 0;
                     }
