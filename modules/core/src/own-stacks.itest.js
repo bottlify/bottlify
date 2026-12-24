@@ -23,7 +23,7 @@ const u32 = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value
 
 const BLOCK = 0x100000;
 /** How often each does its own, for its code to be translated on the way. */
-const TURNS = { frames: 2_000_000, switches: 2_000_000, number: 5_000 };
+const TURNS = { frames: 2_000_000, switches: 2_000_000, number: 600 };
 /** What the program exits with where it was given no block. */
 const NO_BLOCK = 99;
 const [RESERVE, COMMIT, TOP_DOWN] = [0x2000, 0x1000, 0x100000];
