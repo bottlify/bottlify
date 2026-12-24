@@ -646,6 +646,9 @@ export function createMemoryModule(){
                 /** @type {import('../../system/port.js').FoldBytes} */
                 foldBytes: (address, length, take, seed)=>
                     live() ? state.accessors.foldBytes(address, length, take, seed) : seed,
+                /** @type {import('../../system/port.js').FoldRuns} */
+                foldRuns: (address, length, take, seed)=>
+                    live() ? state.accessors.foldRuns(address, length, take, seed) : seed,
                 /** @type {import('../../system/port.js').WriteFrom} */
                 writeFrom: (address, bytes, from, length)=>{
                     if (live())
