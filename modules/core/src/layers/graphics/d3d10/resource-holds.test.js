@@ -610,6 +610,7 @@ test('a resource nobody maps holds its bytes from the first call that looks at t
         context.UpdateSubresource(sampled, 0, null, texels, 256, 0);
         context.UpdateSubresource(sampled, 0, null, texels, 256, 0);
         assert.deepEqual(held, [64 * 64 * 4], `${api}: held once, when written`);
+        assert.equal(device.diagnostics().held, 'texture-later 1: 0.02 MiB (most 0.02)');
         // With no room left it is that call's loss, and the program goes on.
         refuse = true;
         const late = texture(D3D10_BIND.SHADER_RESOURCE);

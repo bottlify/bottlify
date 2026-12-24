@@ -138,6 +138,8 @@ test('the cache layer hands out scratches and reports them; without a reader it 
         const figures = /** @type {any} */ (module.diagnostics().metrics.scratch);
         assert.equal(figures.held, 1);
         assert.equal(figures.heldBytes, grainsOf(SCREEN));
+        assert.equal(module.diagnostics().metrics.heldByName,
+            `blit 1: ${(grainsOf(SCREEN) / (1 << 20)).toFixed(2)} MiB`);
         assert.equal(cache.keeper.under('scratch/').hotBytes, grainsOf(SCREEN));
         // A process that goes lets go of what its layers still held.
         await module.dispose();

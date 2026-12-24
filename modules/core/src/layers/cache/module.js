@@ -70,6 +70,15 @@ import { createScratches } from './scratch.js';
  * @typedef {{ shared: import('@bottlify/cellar').SharedIndex }} Joined
  */
 
+/**
+ * What is held by name, the most bytes first.
+ *
+ * @param {import('./scratch.js').ScratchFigures['byName']} byName
+ */
+const heldLine = byName=>Object.entries(byName).sort(([, one], [, two])=>two.bytes - one.bytes)
+    .map(([name, { held, bytes }])=>`${name} ${held}: ${(bytes / (1 << 20)).toFixed(2)} MiB`)
+    .join('; ') || 'nothing';
+
 /** Joins a thread to the run's cache: what it makes its reader over. @typedef {() => Joined | null} Join */
 
 /**
@@ -641,6 +650,9 @@ export function createCacheModule(){
                     // What the layers keep between calls and for an object's life,
                     // held in the run's cache; the rooms it refused counted.
                     scratch: scratches?.figures() ?? 'not built',
+                    // The same by name on one line, which a report keeps where it drops
+                    // a deeper structure.
+                    heldByName: heldLine(scratches?.figures().byName ?? {}),
                 },
                 issues: [],
             };
