@@ -17,6 +17,9 @@
  * `posted` is what a `postMessage` hands the browser to clone, by the message's `type` and
  * its sender: the bytes of its values, not of what it transfers or shares, estimated by a
  * walk of the message.
+ * With `same` (`--copies-same`) a copy into shared memory is compared first with what lies
+ * there: `same` of a site's copies, and their bytes, changed nothing.
+ *
  * `restart` forgets what was counted, so that a window of play is counted without its load
  * (`--copies-from`); divided by the frames presented in it, it is a frame's.
  *
@@ -31,13 +34,22 @@
  * Installed in a worker's realm before its script, by `Runtime.evaluate`.
  *
  * @param {boolean} allocations  whether every buffer made is counted too
+ * @param {boolean} same  whether a copy is compared with what it writes over
  */
-const probe = allocations=>`(()=>{
+const probe = (allocations, same)=>`(()=>{
     if (globalThis.__bottlifyCopies) return;
     // A worker held at its start may not have SharedArrayBuffer yet: the probe
     // goes in all the same and names it at each use.
     const Shared = ()=>globalThis.SharedArrayBuffer ?? function NoShared(){};
     const made = ${allocations ? 'true' : 'false'};
+    const comparing = ${same ? 'true' : 'false'};
+    const bytesOf = view=>new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+    // Whether the \`length\` bytes from \`at\` in \`to\` are those from \`start\` in \`from\`.
+    const alike = (to, at, from, start, length)=>{
+        for (let index = 0; index < length; index++)
+            if (to[at + index] !== from[start + index]) return false;
+        return true;
+    };
     Error.stackTraceLimit = Math.max(Error.stackTraceLimit, 16);
     const sites = new Map();
     const origins = new WeakMap();
@@ -66,7 +78,7 @@ const probe = allocations=>`(()=>{
         return lines.length === 0 ? 'unknown' : lines.filter((line, index)=>index === 0
             || !HANDS.test(line)).slice(0, 6).join(' <- ');
     };
-    const note = (kind, bytes, buffer, at)=>{
+    const note = (kind, bytes, buffer, at, unchanged = false)=>{
         if (made && buffer && origins.has(buffer) && kind.startsWith('made ')) return;
         // A small buffer made is counted by its kind alone: a stack taken for
         // each of them slowed a run tenfold.
@@ -78,7 +90,13 @@ const probe = allocations=>`(()=>{
             one.count++;
             one.bytes += bytes;
             one.largest = Math.max(one.largest, bytes);
-        } else sites.set(key, { count: 1, bytes, largest: bytes });
+            if (unchanged)
+            {
+                one.same++;
+                one.sameBytes += bytes;
+            }
+        } else sites.set(key, { count: 1, bytes, largest: bytes, same: unchanged ? 1 : 0,
+            sameBytes: unchanged ? bytes : 0 });
     };
     const typed = Object.getPrototypeOf(Uint8Array);
     const slice = typed.prototype.slice;
@@ -91,11 +109,17 @@ const probe = allocations=>`(()=>{
     const set = typed.prototype.set;
     typed.prototype.set = function copyProbeSet(source, offset){
         const from = source?.buffer;
+        // Of one type only: another's values are converted on the way.
+        const unchanged = comparing && from !== undefined && shared(this.buffer)
+            && source.constructor === this.constructor && alike(bytesOf(this),
+                (offset ?? 0) * this.BYTES_PER_ELEMENT, bytesOf(source), 0, source.byteLength);
         if (from !== undefined && shared(from) !== shared(this.buffer))
         {
-            note(shared(from) ? 'set-out' : 'set-in', source.byteLength ?? 0);
+            note(shared(from) ? 'set-out' : 'set-in', source.byteLength ?? 0, undefined,
+                undefined, unchanged);
         }
-        else if (from !== undefined && shared(from)) note('set-within', source.byteLength ?? 0);
+        else if (from !== undefined && shared(from)) note('set-within',
+            source.byteLength ?? 0, undefined, undefined, unchanged);
         return set.call(this, source, offset);
     };
     const copyWithin = typed.prototype.copyWithin;
@@ -105,7 +129,10 @@ const probe = allocations=>`(()=>{
             const at = value=>value < 0 ? Math.max(this.length + value, 0)
                 : Math.min(value, this.length);
             const length = Math.min(at(end) - at(start), this.length - at(target));
-            if (length > 0) note('within', length * this.BYTES_PER_ELEMENT);
+            const size = this.BYTES_PER_ELEMENT;
+            if (length > 0) note('within', length * size, undefined, undefined, comparing
+                && alike(bytesOf(this), at(target) * size, bytesOf(this), at(start) * size,
+                    length * size));
         }
         return copyWithin.call(this, target, start, end);
     };
@@ -247,7 +274,7 @@ const probe = allocations=>`(()=>{
  * @typedef {{ worker: string, seconds: number,
  *     platform?: { count: number, bytes: number, largest: number, sampledPeak: number },
  *     sites: { kind: string, at: string, count: number, bytes: number,
- *     largest?: number }[] }} WorkerCopies
+ *     largest?: number, same?: number, sameBytes?: number }[] }} WorkerCopies
  */
 
 /**
@@ -255,12 +282,13 @@ const probe = allocations=>`(()=>{
  * its script runs.
  *
  * @param {import('./cdp.mjs').CdpEndpoint} cdp @param {string} pageSessionId
- * @param {{ allocations?: boolean }} [options]  `allocations`: every buffer made, too
+ * @param {{ allocations?: boolean, same?: boolean }} [options]  `allocations`: every buffer
+ *     made, too; `same`: each copy compared with what it writes over
  * @returns {Promise<{ collect: () => Promise<WorkerCopies[]>, walk: () => Promise<any[]>,
  *     restart: () => Promise<void> }>}
  */
-export async function watchCopies(cdp, pageSessionId, { allocations = false } = {}){
-    const PROBE = probe(allocations);
+export async function watchCopies(cdp, pageSessionId, { allocations = false, same = false } = {}){
+    const PROBE = probe(allocations, same);
     /** @type {Map<string, string>} */
     const workers = new Map();
     /** The last count each worker answered, kept when it goes away. @type {Map<string, WorkerCopies>} */
@@ -408,8 +436,9 @@ export async function watchCopies(cdp, pageSessionId, { allocations = false } = 
  *
  * @param {WorkerCopies[]} copies @param {number} [top]
  * @param {number} [frames]  presented while they were counted: each site's bytes a frame, too
+ * @param {boolean} [same]  the copies were compared with what they wrote over
  */
-export function copyLines(copies, top = 25, frames = 0){
+export function copyLines(copies, top = 25, frames = 0, same = false){
     const each = (/** @type {number} */ bytes)=>frames > 0
         ? ` ${(bytes / frames / 1024).toFixed(1).padStart(8)} KiB a frame` : '';
     const lines = [];
@@ -435,7 +464,9 @@ export function copyLines(copies, top = 25, frames = 0){
         {
             lines.push(`  ${(site.bytes / 1048576).toFixed(2).padStart(9)} MB${each(site.bytes)}`
                 + ` ${String(site.count).padStart(8)} x  ${site.kind.padEnd(24)} ${site.at}`
-                + (site.largest === undefined ? '' : ` (largest ${site.largest})`));
+                + (site.largest === undefined ? '' : ` (largest ${site.largest})`)
+                + (same && /^(?:set-in|set-within|within)$/.test(site.kind)
+                    ? ` (${site.same} changed nothing, ${site.sameBytes} bytes)` : ''));
         }
     }
     return lines;

@@ -32,7 +32,7 @@
  *                                  [--user-data-dir DIR] [--port N] [--store local] [--quota MB]
  *                                  [--prefetch]
  *                                  [--cpu-profile SECONDS] [--heap-profile [old]]
- *                                  [--copies] [--copies-from SECONDS]
+ *                                  [--copies] [--copies-from SECONDS] [--copies-same]
  *                                  [--heap-walk [SECONDS]]
  *                                  [--allocations]
  *                                  [--memory-dump S[,S...]] [--memory-pressure]
@@ -379,6 +379,8 @@ function parse(argv){
             || argv.includes('--heap-walk'),
         // Counted anew from these seconds into the run on, past the load, and by the frame.
         copiesFrom: number('--copies-from', 0),
+        // Each compared with what it writes over: how many changed nothing. Slower still.
+        copiesSame: argv.includes('--copies-same'),
         // Walk once while the workers live, or at the end if no time was given.
         heapWalk: argv.includes('--heap-walk') ? number('--heap-walk', 0) || 0 : null,
         // And every buffer the workers make, whatever its bytes are (`copy-probe.mjs`).
@@ -2244,7 +2246,7 @@ function describe(result, context, calls, symbols){
                 : `  from ${result.copiesFrom} s on, ${result.copiesFrames} frames presented`);
         }
         for (const line of copyLines(result.copies, result.allocationsCounted ? 40 : 25,
-            result.copiesFrames))
+            result.copiesFrames, options.copiesSame))
         {
             say(`  ${line}`);
         }
@@ -2611,7 +2613,8 @@ export async function game(options){
         const profiler = options.cpuProfile > 0 && options.worker
             ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile }) : null;
         const copies = options.copies
-            ? await watchCopies(cdp, sessionId, { allocations: options.allocations }) : null;
+            ? await watchCopies(cdp, sessionId, { allocations: options.allocations,
+                same: options.copiesSame }) : null;
         /** When the copies are counted from, by the clock the presents are told in. */
         let copiesSince = 0;
         const copiesTimer = copies && options.copiesFrom > 0 ? setTimeout(async()=>{
