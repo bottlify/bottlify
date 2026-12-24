@@ -66,7 +66,7 @@ const ROWS_SHIFT = PAGE_SHIFT - ROW_SHIFT;
 /** An index is a row and the generation it was made in, so one kept past its entry is told
  * from the next entry of that row; a small integer of every engine. */
 const INDEX_ROWS = 22;
-const ROW_OF = (1 << INDEX_ROWS) - 1;
+export const ROW_OF = (1 << INDEX_ROWS) - 1;
 const GENERATIONS = 0xff;
 /** Over the generation in LIFE, one more than where the region's facts lie. */
 const FACTS_SHIFT = 8;
