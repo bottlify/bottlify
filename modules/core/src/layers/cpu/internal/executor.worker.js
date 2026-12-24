@@ -178,7 +178,9 @@ async function takeAhead(keys){
     taking.end();
     took = { entered: taking.entered, from: performance.now(), looks: [] };
     return { ms: performance.now() - began, settled: taking.settled(),
-        regions: runtime.counters().regions, held: runtime.counters().heldBytes };
+        regions: runtime.counters().regions,
+        // All that runs here, another executor's to pay for or not.
+        held: runtime.counters().heldBytes + runtime.counters().heldElsewhereBytes };
 }
 
 /** What its translator did and where its time went, for the process's account.
@@ -552,6 +554,9 @@ function bind(listen){
         // Asked to leave once the loop has ended (`Word.STOPPED`): no slice is run after.
         left: async()=>{
             await served;
+            // Its translator ended first: a browser stops this thread some time after it is asked
+            // to, and by then these pages are the next executor's.
+            running?.release();
             running?.leaveSpace();
             running = null;
         },

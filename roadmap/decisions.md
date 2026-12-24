@@ -3385,12 +3385,6 @@ Duty 4's 879 against 605 and 621, Crysis 665 against 505; frames level or better
 the picture the same by eye. Eleven minutes of Call of Duty 4, 23 908 frames, met no device error.
 Other hardware is not tried: `graphics.compressedTextures: false` is the way back. *2026-12-24.*
 
-**A328. With a graphics worker an OpenGL buffer's store that finds no room is a loss in the report
-and not `GL_OUT_OF_MEMORY`.** The worker alone keeps a buffer object's bytes and takes their room
-when it plays `glBufferData`, after the program has gone on; `glGetError` would have to wait for
-it at each call. The program is not told, the report is. Without a worker, and for a buffer the
-program has asked the bytes of, the error is raised as the specification has it. *2026-12-24.*
-
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
 have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
 so each answers zero with ERROR_NOT_SUPPORTED, the documented answer of a machine without it and
@@ -3414,3 +3408,9 @@ frame's draw of the same range was proven against, and drops the draws of that b
 (`tools/run/webkit-probe/index-order.html`). What a program writes goes to the GPU before a frame's
 first draw is encoded; what a Direct3D 11 view writes into an index buffer keeps its place among the
 frame's calls, and is not covered. No program that does so has been looked for. *2026-12-24.*
+
+**A332. With a graphics worker an OpenGL buffer's store that finds no room is a loss in the report
+and not `GL_OUT_OF_MEMORY`.** The worker alone keeps a buffer object's bytes and takes their room
+when it plays `glBufferData`, after the program has gone on; `glGetError` would have to wait for
+it at each call. The program is not told, the report is. Without a worker, and for a buffer the
+program has asked the bytes of, the error is raised as the specification has it. *2026-12-24.*

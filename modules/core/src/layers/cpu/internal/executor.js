@@ -31,8 +31,15 @@ import { toldFailure } from '../../../system/error-text.js';
 import { placeWords } from '../../../system/placed-words.js';
 
 /**
+ * How long a page's worker ended by force may still write: a turn it is in, or a wait it wakes
+ * from, goes on past `terminate()` for 2.0 s (Chrome 159, ten of ten), and a second is to spare.
+ */
+export const LAST_TURN_MS = 3000;
+
+/**
  * A worker, as a page's `Worker` or Node's `worker_threads` makes one, named
  * (`executor e2`) so a profiler attached to the page tells the executors apart.
+ * `lastTurn` is over once it writes nothing more, `terminate` having been asked.
  *
  * @param {URL} url @param {string} name
  */
@@ -51,9 +58,9 @@ export async function openWorker(url, name){
                     event?.preventDefault?.();
                     handler(event?.message || 'the worker failed');
                 }),
-            // The page's worker runs nothing more once terminated: there is no
-            // exit to wait for.
             terminate: async()=>worker.terminate(),
+            // No event tells its exit.
+            lastTurn: ()=>new Promise(resolve=>setTimeout(resolve, LAST_TURN_MS)),
         };
     }
     const { Worker } = await import('node:worker_threads');
@@ -67,6 +74,9 @@ export async function openWorker(url, name){
             worker.on('exit', code=>handler(`the worker exited (${code})`));
         },
         terminate: async()=>{
+            await worker.terminate();
+        },
+        lastTurn: async()=>{
             await worker.terminate();
         },
     };
@@ -347,14 +357,20 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     };
     /** @type {Promise<void> | null} */
     let workerEnded = null;
+    /** A worker ended by force: its place is nobody else's until its last turn is over.
+     * @param {Promise<void>} ended */
+    const byForce = ended=>ended.then(()=>{
+        storeAsks.end();
+        return worker.lastTurn();
+    });
     /**
      * A failed worker may still be writing. Keep its rooms until termination,
      * even if nobody closes the lost executor. An exit or a failed attach
      * already ends the attachment.
      * @param {boolean} detached
      */
-    const endWorker = detached=>workerEnded ??= (detached
-        ? worker.terminate() : run.end(worker.raw)).then(()=>storeAsks.end());
+    const endWorker = detached=>workerEnded ??= byForce(detached
+        ? worker.terminate() : run.end(worker.raw));
     /**
      * A worker closed on purpose lets go of the run itself, on its own thread, and is ended
      * with nothing to repair here. One that does not is ended by the run, which repairs, and
@@ -367,8 +383,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         {
             account.lost(`executor ${index} did not leave the run, and is ended: ${left}`);
         }
-        workerEnded ??= (left === null ? worker.terminate()
-            : run.end(worker.raw).catch(()=>worker.terminate())).then(()=>storeAsks.end());
+        workerEnded ??= left === null ? worker.terminate().then(()=>storeAsks.end())
+            : byForce(run.end(worker.raw).catch(()=>worker.terminate()));
         await workerEnded;
     };
     /**

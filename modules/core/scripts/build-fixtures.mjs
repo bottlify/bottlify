@@ -84,7 +84,6 @@ const IMPORTS = {
             'AddVectoredExceptionHandler@8',
         ],
     },
-    // Visual C++ 2013's two, each C++ name as either width decorates it.
     'SHELL32.dll': {
         undecorated: ['CommandLineToArgvW@8'],
     },
@@ -201,11 +200,13 @@ const IMPORTS = {
     'VCRUNTIME140_1.dll': {
         undecorated: ['__CxxFrameHandler4'],
     },
-    // Last: the linker takes a name from the first library that has it, and a fixture
-    // that does not ask for this runtime is not to be given it.
+    // Visual C++ 2013's two, each C++ name as either width decorates it. Last: the linker takes a
+    // name from the first library that has it, and a fixture that does not ask for this runtime
+    // is not to be given it.
     'MSVCR120.dll': {
         decorated: ['_CxxThrowException', '__CxxFrameHandler3', '_snprintf_s', 'swprintf_s',
-            '_calloc_crt', 'free', 'rint', '__crtCapturePreviousContext'],
+            '_calloc_crt', 'free', 'rint', '__crtCapturePreviousContext', '_dpcomp',
+            '_fdpcomp', '_ldpcomp', '_ldclass', '_ldsign', '_ldtest'],
     },
     'MSVCP120.dll': {
         decorated: ['?_Xbad_alloc@std@@YAXXZ', '?_Xlength_error@std@@YAXPBD@Z',

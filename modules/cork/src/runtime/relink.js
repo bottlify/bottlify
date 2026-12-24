@@ -394,10 +394,10 @@ export function createRelink(state){
     const waveBegins = (hot, cold)=>{
         const hotIn = new Set(hot.map(record=>record.held));
         const coldIn = new Set(cold.map(record=>record.held));
-        rt.heldMost = rt.heldBytes;
+        rt.heldMost = rt.heldBytes + rt.elsewhereBytes;
         aliveFrom = aliveNow();
-        rt.aliveMost = { bytes: aliveFrom, held: rt.heldBytes };
-        wave = { from: rt.heldBytes, regions: hot.length + cold.length,
+        rt.aliveMost = { bytes: aliveFrom, held: rt.heldMost };
+        wave = { from: rt.heldMost, regions: hot.length + cold.length,
             modules: new Set([...hotIn, ...coldIn]).size,
             mixed: [...hotIn].filter(module=>coldIn.has(module)).length };
         const took = counts.relinkTook;
@@ -424,7 +424,8 @@ export function createRelink(state){
         const { from, most } = counts.relinkWave;
         if (rt.heldMost - wave.from >= most - from)
         {
-            Object.assign(counts.relinkWave, wave, { most: rt.heldMost, after: rt.heldBytes });
+            Object.assign(counts.relinkWave, wave, { most: rt.heldMost,
+                after: rt.heldBytes + rt.elsewhereBytes });
         }
         const { from: was, most: top } = counts.relinkAlive;
         const { bytes, held } = rt.aliveMost;

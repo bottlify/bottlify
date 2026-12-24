@@ -209,7 +209,7 @@ async function bytecodes(config, turns){
                 await translateUntil(m, ()=>m.runtime.entryOf(at) >= 0);
                 asked.add(at);
                 ({ kind } = m.runtime.run(m.runtime.entryOf(at), 1e6));
-                at = new DataView(m.memory.buffer).getUint32(m.runtimeLayout.eip, true);
+                at = new DataView(m.memory.buffer).getUint32(m.layout.eip, true);
             }
         }
         const { overlap, firstsApart, cacheHits } = /** @type {any} */ (m.runtime.diagnostics());

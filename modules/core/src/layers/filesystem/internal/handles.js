@@ -263,6 +263,7 @@ export function createFileTable({ sharing = createSharing() } = {}){
             {
                 handle.key = move.to;
                 handle.components = move.components;
+                handle.tree.remember?.(move.components);
                 handle.path = move.path;
             }
         }
@@ -394,6 +395,7 @@ export function createFileTable({ sharing = createSharing() } = {}){
                 token,
                 ...request.section ? { section: request.section } : {},
             };
+            tree.remember?.(components);
             open.add(handle);
             opened++;
             track(entry.path).opens++;

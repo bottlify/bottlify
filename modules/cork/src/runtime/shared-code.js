@@ -28,7 +28,9 @@
  * for good (`SharedSwitch`) -- the process's translations are one, and an
  * executor that went on compiling the other way would keep the hazard the
  * switch was flipped for. And which executor relinks now: one at a time, so the
- * others take its modules as it made them.
+ * others take its modules as it made them. And which stored modules executors run whole, so
+ * that one wanting a few regions of such a module takes it whole too: V8 keeps one compiled code
+ * for the same bytes in every worker of a process, and regions cut out of them are other bytes.
  */
 
 import { Tables } from './layout.js';
@@ -54,11 +56,33 @@ const FORMING_AT = STACKS_AT + STACK_WORDS * 4;
 const WRITTEN = 0, WORDS = PAGES / 32, GROUPS = WORDS + PAGES / 1024,
     TOP = GROUPS + PAGES / 32768;
 const MARKS_BYTES = Math.ceil((TOP + 1) * 4 / 64) * 64;
-const MARKS_AT = FORMING_AT + FORMING_SLOTS * 16;
+/**
+ * The stored modules run whole (`holdModule`): places of four words - a key's hash, low and
+ * high, the executors that run it as bits, and the one that pays for its code, plus one - in
+ * groups a key's hash picks; a module whose group is full is not kept here. Before them a word
+ * that says which executor writes there, plus one.
+ */
+const MODULE_PLACES = 2048, MODULE_WAYS = 8;
+const MODULES_AT = FORMING_AT + FORMING_SLOTS * 16;
+const MARKS_AT = MODULES_AT + 64 + MODULE_PLACES * 16;
+/** Tries at that word before a change is given up: it is held for a few loads and stores, by a
+ * thread the host may have put off, or one that ended there. */
+const MODULE_TRIES = 1 << 16;
 
 /** Bytes the record takes, from where the host places it, for a process of so many executors.
  * @param {number} executors */
 export const sharedCodeBytes = executors=>MARKS_AT + executors * MARKS_BYTES;
+
+/** A store key's hash, as two words. @param {string} key @returns {[number, number]} */
+function hashOf(key){
+    let low = 0x811c9dc5, high = 0x9e3779b9;
+    for (let i = 0; i < key.length; i++)
+    {
+        low = Math.imul(low ^ key.charCodeAt(i), 0x01000193);
+        high = Math.imul(high ^ key.charCodeAt(i), 0x85ebca6b) ^ high >>> 13;
+    }
+    return [low, high];
+}
 
 /** The lowest bit of a word that has one. @param {number} word */
 const lowest = word=>31 - Math.clz32(word & -word);
@@ -105,6 +129,62 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         throw new Error(`shared code: a record of block ${opened - 1}, opened for ${block - 1}:`
             + ' a process of several executors has one block of code');
     }
+    const writer = new Int32Array(memory.buffer, at + MODULES_AT, 1);
+    const modules = new Int32Array(memory.buffer, at + MODULES_AT + 64, MODULE_PLACES * 4);
+    /** The change made with no other executor writing there; `otherwise` where none could be.
+     * @template T @param {() => T} change @param {T} otherwise */
+    const alone = (change, otherwise)=>{
+        for (let tries = 0; Atomics.compareExchange(writer, 0, 0, index + 1) !== 0; tries++)
+        {
+            if (tries === MODULE_TRIES)
+            {
+                return otherwise;
+            }
+        }
+        try
+        {
+            return change();
+        }
+        finally
+        {
+            Atomics.store(writer, 0, 0);
+        }
+    };
+    /** Where a key's place is, or a free one with `free`; -1 for none.
+     * @param {string} key @param {boolean} [free] */
+    const placeOf = (key, free = false)=>{
+        const [low, high] = hashOf(key);
+        const group = (low >>> 0) % (MODULE_PLACES / MODULE_WAYS) * MODULE_WAYS * 4;
+        let empty = -1;
+        for (let place = group; place < group + MODULE_WAYS * 4; place += 4)
+        {
+            const by = Atomics.load(modules, place + 2);
+            if (by !== 0 && Atomics.load(modules, place) === low
+                && Atomics.load(modules, place + 1) === high)
+            {
+                return place;
+            }
+            empty = by === 0 && empty < 0 ? place : empty;
+        }
+        if (free && empty >= 0)
+        {
+            modules[empty] = low;
+            modules[empty + 1] = high;
+            Atomics.store(modules, empty + 3, 0);
+        }
+        return free ? empty : -1;
+    };
+    /** An executor runs none of its modules any more, and pays for none. @param {number} gone */
+    const forgetModules = gone=>{
+        Atomics.compareExchange(writer, 0, gone + 1, 0);
+        for (let place = 0; place < modules.length; place += 4)
+        {
+            Atomics.compareExchange(modules, place + 3, gone + 1, 0);
+            Atomics.and(modules, place + 2, ~(1 << gone));
+        }
+    };
+    // One opened in the place of an executor that ended.
+    forgetModules(index);
     // What was written before this executor existed reaches no code of its own.
     Atomics.or(head, READERS, bit);
     /** Of a diagnostics build: the stores told the others, the marks that were new to a reader,
@@ -219,6 +299,46 @@ export function createSharedCode(memory, at, index, codeBase = 0){
             const began = Atomics.load(head, WINDOW);
             return (began === 0 || (now - began + 2 ** 31) % 2 ** 31 >= ms)
                 && Atomics.compareExchange(head, WINDOW, began, now) === began && began !== 0;
+        },
+        /**
+         * This executor runs the stored module of this key whole, from now to `dropModule`:
+         * `paid` where another pays for its code already, `pays` where this one does now, null
+         * where there is no room to say so.
+         * @param {string} key @returns {'paid' | 'pays' | null}
+         */
+        holdModule: key=>alone(()=>{
+            const place = placeOf(key, true);
+            if (place < 0)
+            {
+                return null;
+            }
+            Atomics.or(modules, place + 2, bit);
+            const payer = Atomics.compareExchange(modules, place + 3, 0, index + 1);
+            return payer === 0 || payer === index + 1 ? 'pays' : 'paid';
+        }, null),
+        /** Whether this executor pays for a module it holds from now on, the one that did having
+         * dropped it. @param {string} key */
+        payForModule(key){
+            const place = placeOf(key);
+            return place >= 0
+                && Atomics.compareExchange(modules, place + 3, 0, index + 1) === 0;
+        },
+        /** This executor runs it no more. @param {string} key */
+        dropModule(key){
+            const place = placeOf(key);
+            if (place >= 0)
+            {
+                Atomics.compareExchange(modules, place + 3, index + 1, 0);
+                Atomics.and(modules, place + 2, ~bit);
+            }
+        },
+        /** What an executor whose worker ended held (`dropModule`). */
+        forgetModules,
+        /** Whether another executor runs the stored module of this key whole.
+         * @param {string} key */
+        moduleElsewhere(key){
+            const place = placeOf(key);
+            return place >= 0 && (Atomics.load(modules, place + 2) & ~bit) !== 0;
         },
         /** Relinks whose records are in the store, of every executor: a count that moves. */
         relinksStored: ()=>Atomics.load(head, RELINKS),

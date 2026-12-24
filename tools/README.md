@@ -28,6 +28,31 @@ runners are in [`run/README.md`](run/README.md), the live switches in
 
 ## Questions
 
+### What garbage does a program that loads make, by function and thread: at the start, and for each megabyte read, unpacked, translated and uploaded?
+
+[`run/load-garbage.mjs`](run/load-garbage.mjs): `node tools/run/load-garbage.mjs [--megabytes 48] [--top 15] [--interval 8192] [--json]`
+
+```
+loads of 12 and 48 steps, a MB read and a MB viewed each: 3.8 and 6.9 s, 772 and 3066 regions, 48 MB of the bund
+
+engine: 1963.1 KB a step, 138.13 MB to start
+  KB a step
+    168.8  (no JS caller)  by (V8 API)
+    136.0  handler modules/core/src/layers/win32/kernel32/files.js:5974  by next
+     82.2  applyBuilt modules/cork/src/runtime/publish.js:140  by next
+     69.4  copied modules/cork/src/runtime/summary.js:528
+     64.6  fileNameOf modules/core/src/layers/cpu/internal/translation-store.js:871  by toString
+     63.4  regionOfSummary modules/cork/src/runtime/summary.js:503  by slice
+...
+  MB to start
+    8.02   paramsOf modules/core/src/system/signature.js:81  by exec
+    7.26   pointerWords modules/core/src/system/signature.js:349  by next
+    6.17   returnsPointer modules/core/src/system/signature.js:291
+    4.81   shape modules/core/src/layers/bridge/internal/dispatch.js:1858  by values
+```
+
+From `The default run on dev e5d3f1aa5 with Cellar 782db88, Node 24.22.3 x64, 4 cores with tests running beside it, 2026-12-24; cut to its first lines`. A step is a MB read from a bundle (half by 64 KB, half by 4 KB) and a MB of a mapped file looked at, unpacked by the program, 64 routines met for the first time, a 1 MB texture and a frame. Two loads, one four times the other, each in a process of its own: a step is the slope between them, the start what is left. So a start's figure takes in the first compiling of the code, and a site of a few KB a step is within the noise: three runs gave the engine 2012 to 2066 KB a step, its sites within a tenth or two. `(no JS caller)` is the VM's own work: scripts read at the start, wasm modules made after. The GPU and the graphics worker's port are stand-ins and left out, and so are node's own web streams, zlib and files, which are JS there and not in a browser.
+
 ### Does a title run in a browser, and what did the run do?
 
 [`run/game.mjs`](run/game.mjs): `npm run cdp:game -- <bundle-id> [flags]  (flags: tools/run/README.md)`
@@ -1336,7 +1361,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 ### `run/`
 
 - [`run/test-stages.mjs`](run/test-stages.mjs) - Do the tests pass - each package's, by stage, as `npm test` and CI run them - how far is the run, which file is running now, and which tests are longer than 30 s? One silent past the limit is ended and said as failed. (`node tools/run/test-stages.mjs [lint] [unit] [integration] [core] [cork] [networking] [installer] [tools] [<folder or test file> ...] [--limit 180]  (state: tools/run/reports/test-progress.txt)`)
-- [`run/copy-guard.mjs`](run/copy-guard.mjs) - Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default. (`node tools/run/copy-guard.mjs [--out FILE] [test files or globs ...]  (list: tools/run/reports/copy-guard.txt)`)
+- [`run/copy-guard.mjs`](run/copy-guard.mjs) - Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default. Figures for sites of few large copies from before 2a74fe980 are not to be cited: one copy could be counted as 256. (`node tools/run/copy-guard.mjs [--out FILE] [test files or globs ...]  (list: tools/run/reports/copy-guard.txt)`)
 
 ### `translator/`
 
@@ -1488,7 +1513,8 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/server.mjs`](lib/server.mjs) - A static server for the pages, the sources and a bundle
 - [`lib/connect.mjs`](lib/connect.mjs) - Attach to the shared browser and the launcher tab, for live.mjs
 - [`lib/profile.mjs`](lib/profile.mjs) - Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs
-- [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, which make buffers at all, and which send a message by structured clone, by bytes and count, for game.mjs --copies and --allocations
+- [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, which make buffers at all, and which send a message by structured clone, by bytes and count, and by the frame in a window of play, for game.mjs --copies, --copies-from and --allocations
+- [`lib/indices-past.mjs`](lib/indices-past.mjs) - How many draws by index of a capture reach past their vertices, and how many good ones Safari drops after them (`graphics-replay.mjs --indices`)
 - [`lib/gpu-trace.mjs`](lib/gpu-trace.mjs) - What the browser's GPU process did over some seconds, by thread and by Dawn's names, and its main thread's longest tasks (`game.mjs --gpu-trace FROM,TO`)
 - [`lib/tab-account.mjs`](lib/tab-account.mjs) - Put a tab's whole memory in one table that adds up to its footprint: the bottle by who has room in it, both threads' heaps by section, the unnamed rest last
 - [`lib/take-tab.mjs`](lib/take-tab.mjs) - Take that table from a run going on (`game.mjs --tab S`)
@@ -1532,6 +1558,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/file-rounds-program.mjs`](fixtures/file-rounds-program.mjs) - A program that reads a file by 4 KB into its heap and writes each piece to another, for ever
 - [`fixtures/many-functions-program.mjs`](fixtures/many-functions-program.mjs) - A program whose frames call hundreds of functions, from one frame on by a second thread too, its frames' times left in a file
 - [`fixtures/input-program.mjs`](fixtures/input-program.mjs) - A program that reads a buffered DirectInput keyboard and mouse and the clocks for ever, as a game does each frame
+- [`fixtures/load-program.mjs`](fixtures/load-program.mjs) - A program that loads as a game does, a megabyte a step, and ends: files read by pieces and by views, unpacked, new code run hot, textures uploaded
 - [`fixtures/gl-glsl-program.mjs`](fixtures/gl-glsl-program.mjs) - An OpenGL 2.0 GLSL test program (also triangle.mjs --glsl)
 - [`fixtures/spawn-program.mjs`](fixtures/spawn-program.mjs) - A parent-process test program
 - [`fixtures/fake-graphics-worker.mjs`](fixtures/fake-graphics-worker.mjs) - A graphics worker over the fake GPU, for tests

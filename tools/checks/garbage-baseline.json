@@ -14,6 +14,7 @@
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 1.97,
      "enterRegion modules/cork/src/emit/region.js": 0.0663,
      "foldHeat modules/cork/src/runtime/relink.js": 0.0655,
+     "freeTranslator modules/cork/src/runtime/translators.js": 0.294,
      "handler modules/core/src/layers/win32/kernel32/threading.js": 1.1,
      "look modules/core/src/process/run-waits.js": 0.449,
      "lookAsync cellar/src/bell.js": 0.649,
@@ -409,6 +410,7 @@
      "readDib modules/core/src/layers/win32/gdi32/drawing.js": 286,
      "readMessage modules/core/src/layers/win32/user32/structs.js": 22.2,
      "readPhysical modules/core/src/layers/cpu/internal/cork-host.js": 76.7,
+     "readRow modules/core/src/layers/graphics/gdi/dib.js": 11.3,
      "rectsOf modules/core/src/layers/win32/gdi32/regions.js": 223,
      "release modules/core/src/layers/win32/gdi32/functions.js": 22.5,
      "relinkStep modules/cork/src/runtime/relink.js": 76.8,
@@ -614,10 +616,12 @@
      "fault modules/cork/src/interp.js": 2.76,
      "finish modules/core/src/layers/bridge/internal/callback.js": 43.3,
      "goOn modules/core/src/layers/graphics/remote/ring.js": 105,
+     "hold modules/core/src/layers/memory/internal/page-holds.js": 13,
      "lookAsync cellar/src/bell.js": 120,
      "lookAt modules/core/src/layers/memory/internal/page-holds.js": 26.5,
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 5.02,
      "over cellar/src/link.js": 5.37,
+     "readBy modules/core/src/layers/memory/internal/page-holds.js": 7.98,
      "record modules/core/src/layers/graphics/opengl/context.js": 2.71,
      "run modules/core/src/process/controller.js": 1390,
      "serveLoop cellar/src/link.js": 13.9,
@@ -641,13 +645,14 @@
      "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 29.2,
      "lookAsync cellar/src/bell.js": 14.8,
      "note modules/core/src/layers/graphics/webgpu/ledger.js": 2.65,
+     "present modules/core/src/layers/graphics/remote/channel.js": 44.2,
      "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 5.13,
      "sleepOver cellar/src/bell.js": 5.09,
      "sleptAsync cellar/src/bell.js": 8.79,
      "turn cellar/src/bell.js": 819,
      "weigh modules/core/src/layers/graphics/webgpu/ledger.js": 3.45
     },
-    "numbers": 376
+    "numbers": 530
    }
   },
   "gl-lists": {
@@ -664,6 +669,7 @@
      "forcedStep modules/cork/src/runtime/diagnostics.js": 210,
      "goOn modules/core/src/layers/graphics/remote/ring.js": 88.3,
      "handler modules/core/src/layers/win32/gdi32/drawing.js": 58.4,
+     "heldWindow modules/cork/src/runtime/variants.js": 343,
      "hold modules/core/src/layers/memory/internal/page-holds.js": 577,
      "lookAsync cellar/src/bell.js": 276,
      "moveFrom cellar/src/lending.js": 211,
@@ -702,6 +708,7 @@
      "release modules/core/src/layers/graphics/webgpu/internal/buffers.js": 119,
      "releaseDynamicBuffer modules/core/src/layers/graphics/webgpu/backend.js": 107,
      "sweep modules/core/src/layers/graphics/webgpu/backend.js": 25.5,
+     "touch modules/core/src/layers/graphics/webgpu/internal/buffers.js": 50.7,
      "turn cellar/src/bell.js": 6390
     },
     "numbers": 585
@@ -736,6 +743,7 @@
      "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 154,
      "blocksOf modules/core/src/layers/graphics/d3d10/render.js": 4470,
      "called modules/core/src/layers/graphics/remote/channel.js": 226,
+     "clearRenderTargetView modules/core/src/layers/graphics/d3d10/render.js": 44.5,
      "commands modules/core/src/layers/graphics/d3d10/device.js": 129,
      "copySwapChainDesc modules/core/src/layers/graphics/d3d10/dxgi.js": 491,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 213,

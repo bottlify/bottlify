@@ -35,7 +35,8 @@ const doubles = new Array(VIEWS / 4);
  *     place: (bytes: number, options?: { wait?: boolean }) => number,
  *     give: (at: number) => void,
  *     pages: Pick<import('@bottlify/cellar').Pages,
- *         'free' | 'takeRun' | 'give' | 'demand' | 'run'> }} WorkspaceRun
+ *         'free' | 'takeRun' | 'give' | 'demand' | 'run'>,
+ *     identity?: { fenced: ()=>boolean } }} WorkspaceRun
  */
 
 /** @type {ArrayBufferLike | null} */

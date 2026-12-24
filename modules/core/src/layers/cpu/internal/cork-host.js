@@ -37,7 +37,7 @@ import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
 import { exceptionName, hostFault } from './faults.js';
-import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
+import { releasedCode, runsJavaScriptCore, runsV8 } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
@@ -3230,6 +3230,7 @@ export function createCorkHost(config){
             ...(cacheBytes === undefined ? {} : { cacheBytes }),
             charge: translationCharge,
             sharedCharge,
+            codeByBytes: runsV8(),
             ...(sharedAt < 0 ? {} : { sharedCode: { at: sharedAt, index: executor } }) },
         ...virtualClock ? { now } : {},
         // The code the translator forms, where its frames put it (`placed`): past the
@@ -4770,6 +4771,8 @@ export function createCorkHost(config){
             const address = placed(hostAt(at));
             return holds(address, 1) ? ram[address] : 0;
         },
+        /** Executor `index`'s worker ended: what it ran is nobody's. @param {number} index */
+        executorGone: index=>runtime.executorGone?.(index),
         /** Cork's own memory. */
         wasmMemory: ()=>memory,
         /**
@@ -6162,6 +6165,11 @@ function twoBlockRuntime(image, low){
         interpretWith: (entry, entered)=>{
             low.interpretWith?.(entry, entered);
             return image.interpretWith?.(entry, entered);
+        },
+        /** @param {number} index */
+        executorGone: index=>{
+            image.executorGone?.(index);
+            low.executorGone?.(index);
         },
         releaseModules(){
             image.releaseModules?.();
