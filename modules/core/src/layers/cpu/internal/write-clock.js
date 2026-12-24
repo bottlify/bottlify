@@ -38,7 +38,8 @@ const BLOCK_PAGES = 256;
 
 /**
  * What the clock keeps of a run of pages, made once one of them is found written: a page not
- * written since the clock began has none, and costs a look nothing.
+ * written since the clock began has none, and costs a look nothing. 2.3 KB for each MiB ever
+ * found written, kept for the clock's life: at most 4.7 MB for a guest of 2 GiB.
  */
 class Block {
     /** The tick each page was last found written at. */

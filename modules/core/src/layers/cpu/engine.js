@@ -26,7 +26,7 @@
  * rather than running a translator built for a different core and failing
  * somewhere inside it. Raised whenever a name here changes its meaning.
  */
-export const ENGINE_CONTRACT = 1;
+export const ENGINE_CONTRACT = 2;
 
 /**
  * Why an engine module cannot run here, or null when it can.
@@ -930,7 +930,7 @@ export function engineContractProblem(engineModule, url){
  * @property {(page: number) => boolean} [storesTested]  Whether stores test the flags of
  *     this absolute guest page (address divided by 4096, rounded down). The low stack
  *     is shared by code blocks. A high rsp ends unchecked stack stores.
- * @property {(page: number, last: number) => number} [untestedFrom]  The first page of a range
+ * @property {(page: number, last: number) => number} untestedFrom  The first page of a range
  *     that `storesTested` answers false for, `last + 1` where none is.
  * @property {(address: number, length: number, written: number[],
  *     untested?: (page: number, last: number) => number) => number} [takeWrites]  Fill
