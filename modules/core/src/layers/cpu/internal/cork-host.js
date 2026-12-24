@@ -5636,6 +5636,21 @@ export function createCorkHost(config){
          */
         outsideFrames: wait=>(section === null ? wait() : section.outside(wait)),
         /**
+         * The bytes the run may still commit to programs: its limit less what they hold and what
+         * the run has taken for itself by now - tables, rings, the cache's bodies that stay. Null
+         * where the memory is no space of frames.
+         */
+        commitRoom(){
+            if (frames === null || spacePages === null)
+            {
+                return null;
+            }
+            const { free, frames: framed } = spacePages.holders();
+            const taken = spacePages.count - free - framed - spacePages.spare();
+            return Math.max(0, spacePages.limit - Math.max(0, taken) - spacePages.committedNow())
+                * 0x10000;
+        },
+        /**
          * Leaves free `count` runs of pages, or as many as can be, each for a hold of
          * `length` bytes in the run's cache, made of the space's frames: for another
          * thread, which cannot have them put out while this one waits for it. Whether
