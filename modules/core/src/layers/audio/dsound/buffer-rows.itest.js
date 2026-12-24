@@ -42,16 +42,18 @@ async function run(executable, { audio = {}, ...options } = {}){
     }
 }
 
-test('a program streaming to a buffer crosses for one call in ten', { timeout: 120_000 },
+test('a program streaming to a buffer crosses for a few calls and for a late pump', { timeout: 120_000 },
     async()=>{
         const inHost = await run(directSoundTone(), { audio: { soundRows: false } });
         const inGuest = await run(directSoundTone());
         assert.deepEqual([inHost.code, inGuest.code], [0, 0]);
-        assert.ok(inGuest.crossed * 10 < inHost.crossed,
-            `${inGuest.crossed} calls crossed, ${inHost.crossed} with every call the host's`);
         // The report counts each call once, by the guest or by why it reached the host.
         const { cursors, unlocks, ...why } = inGuest.answers;
         assert.equal(Object.values(why).reduce((sum, count)=>sum + count, 0), inGuest.crossed);
+        // A cursor no pump looked at for 10 ms is asked of the host: how often is the machine's.
+        const others = inGuest.crossed - why.stale;
+        assert.ok(others <= 10 && inHost.crossed > 100,
+            `${others} calls crossed, ${inHost.crossed} with every call the host's`);
         assert.ok(cursors > 100 && unlocks > 20, `${cursors} cursors, ${unlocks} unlocks`);
     });
 
