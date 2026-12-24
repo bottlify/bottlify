@@ -12,7 +12,7 @@
  */
 
 import { bufferNow } from '../../../system/buffer-now.js';
-import { FRAME_CHECK, createMemory, frameBits, openMemory } from '@bottlify/cellar';
+import { FRAME_CHECK, FRAME_SEAM, createMemory, frameBits, openMemory } from '@bottlify/cellar';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createHook } from 'node:async_hooks';
 import { test } from 'node:test';
@@ -2427,6 +2427,44 @@ test('an executor reads frames another one was given past the end its stale buff
     const at = second.placed(last);
     assert.equal(second.ramView(at + 1)?.[at], 0x5a);
     assert.deepEqual([...second.readPhysical(last, 1)], [0x5a]);
+});
+
+test('a frame 4 GiB above the null frame, its low half the same, is backed, its place changing'
+    + ' too', async()=>{
+    const run = await createMemory({ memory: { hot: 4.5 * 2 ** 30 } });
+    const h = spaceHost({ run });
+    assert.equal(h.back(0x20000, 0x30000), true);
+    const nullPage = engine.nullFrameOf(h.stateLayout()) / 0x10000;
+    // Every page taken but the one there.
+    const { pages } = /** @type {any} */ (run);
+    for (let length = 2 ** 15; length >= 1; length /= 2)
+    {
+        while ((length === 1 ? pages.take() : pages.takeRun(length)) !== null)
+        {
+            // None left of that length.
+        }
+    }
+    pages.give(nullPage + 0x10000);
+    const at = 0x400000;
+    assert.equal(h.back(at, at + 0x10000), true);
+    assert.equal(h.placed(at), (nullPage + 0x10000) * 0x10000);
+    // A page of it closed: the entry has CHECK, and why.
+    h.pageAccess(at + 0x8000, 4096, false);
+    const held = ()=>h.holdPages(at, 4096, true) && h.holdPages(at, 4096, false);
+    assert.equal(held(), true);
+    // As it stands between the two writes of a change: CHECK, and no reason beside it.
+    const words = new Int32Array(run.memory.buffer, h.framesAt() + at / 0x10000 * 8, 1);
+    const entry = words[0];
+    words[0] = entry & ~0xffff | FRAME_CHECK | FRAME_SEAM;
+    assert.equal(held(), true);
+    words[0] = entry;
+    // mov dword [at], 0x5a; hlt
+    h.writePhysical(0x20000, Uint8Array.of(0xc7, 0x05, 0, 0, 0x40, 0, 0x5a, 0, 0, 0, 0xf4));
+    h.writeReg32('eip', 0x20000);
+    h.runSlice(100);
+    assert.equal(h.fault(), null);
+    assert.equal(h.readPhysical(at, 1)[0], 0x5a);
+    run.close();
 });
 
 // Translated code keeps a frame's delta in a local while its region runs (Cellar's quiet): a

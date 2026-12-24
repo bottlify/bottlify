@@ -318,9 +318,18 @@ flowchart TD
   runtimes the engine stands in for whoever's copy it is (`DSETUP.dll`, `MSVCR80.dll`,
   `Mp3dec.asi` for sound and `ijl15.dll` for media), and the C runtime's API sets
   (`api-ms-win-crt-*`), which are `ucrtbase.dll` under the names they are imported by.
-- **Ours when the bottle has no copy:** the other runtimes the engine has a table for - Visual
-  C++ 2008's `MSVCR90.dll` and `MSVCP90.dll`, 2003's `MSVCR71.dll` and `MSVCP71.dll` - and the
-  libraries Windows ships that a setup never installs, among them `OLEDLG.dll`, which every MFC
+- **The bottle's Visual C++ runtime before ours:** 2003's `MSVCR71.dll` and `MSVCP71.dll`, 2008's
+  `MSVCR90.dll` and `MSVCP90.dll`, 2013's `MSVCR120.dll` and `MSVCP120.dll`. Asked once as a
+  process starts (`runtimesOf`, decision A330): where the bottle has the C runtime's file (the
+  `.exe` folder, `system32` - `SysWOW64` for a 32-bit program on a 64-bit Windows - the current
+  folder, PATH), both names are files, for the program's imports and a library loaded later
+  alike, and one that is not there is missing; where it has none, ours answer. A C++ library's
+  file alone stands over our C runtime, `MSVCP80.dll`'s too, but for `MSVCP120.dll`'s, which asks
+  for more than ours has and is passed over. An assembly the program's manifest names is looked
+  in first.
+- **Ours when the bottle has no copy:** the runtimes above (the registry names no
+  redistributable, so a setup still puts its own) and
+  the libraries Windows ships that a setup never installs, among them `OLEDLG.dll`, which every MFC
   program imports: its dialogs are not shown and answer Cancel, each said as a loss; and Visual
   C++ 6's `MSVCP60.dll`, whose `std::string` and `std::wstring` keep that compiler's layout and
   share their text by count, as its headers inline; a position past the end or a string too long
@@ -334,6 +343,9 @@ flowchart TD
   64-bit process finds it with no exports, its imports of it missing; MSVCP71, 80 and 90 give
   a 64-bit process their members under its compiler's names, in its layout. The old iostream
   library, `MSVCIRT.dll`, is the same: 32-bit names and layouts, nothing for a 64-bit process.
+- **2013's two are not whole:** `MSVCP120.dll` throws the headers' exceptions, names error codes
+  and makes a locale's id, at both widths; its streams, locales and threads, and the Concurrency
+  classes of `MSVCR120.dll`, are missing exports.
 - **The C runtimes share msvcrt's functions** and differ where Windows' do: an argument a function
   of `MSVCR80.dll` or `ucrtbase.dll` refuses calls that runtime's invalid-parameter handler, or
   with none set ends the process with 0xC0000417 and an error naming the call; msvcrt.dll answers
