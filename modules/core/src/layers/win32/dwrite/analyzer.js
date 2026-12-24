@@ -795,7 +795,7 @@ export function createAnalysis(a){
     const analysisDescriptor = { id: IID_GLYPH_RUN_ANALYSIS, methods: [
         { sig: 'HRESULT GetAlphaTextureBounds(DWRITE_TEXTURE_TYPE, RECT*)',
             name: 'GetAlphaTextureBounds', invoke: (o, [type, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -811,8 +811,8 @@ export function createAnalysis(a){
             } },
         { sig: 'HRESULT CreateAlphaTexture(DWRITE_TEXTURE_TYPE, RECT const*, BYTE*, UINT32 size)',
             name: 'CreateAlphaTexture', invoke: (o, [type, rectAt, buffer, size])=>{
-                if ((type >>> 0) > TEXTURE.CLEARTYPE_3x1 || (rectAt >>> 0) === 0
-                || (buffer >>> 0) === 0)
+                if ((type >>> 0) > TEXTURE.CLEARTYPE_3x1 || rectAt === 0
+                || buffer === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -820,7 +820,7 @@ export function createAnalysis(a){
                 const width = Math.max(0, rect.right - rect.left);
                 const height = Math.max(0, rect.bottom - rect.top);
                 const bytesPerPixel = (type >>> 0) === TEXTURE.CLEARTYPE_3x1 ? 3 : 1;
-                if ((size >>> 0) < width * height * bytesPerPixel)
+                if (size < width * height * bytesPerPixel)
                 {
                     return E_NOT_SUFFICIENT_BUFFER;
                 }
