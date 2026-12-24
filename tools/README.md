@@ -1305,6 +1305,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`gates/high-address-gate.mjs`](gates/high-address-gate.mjs) - Does a frame leave the same garbage in Chromium wherever the program's memory lies, below 1 GB or above it? (`npm run cdp:high`)
 - [`gates/gl-lighting-gate.mjs`](gates/gl-lighting-gate.mjs) - Does the GPU light a fixed-function OpenGL vertex as the CPU does? (`npm run cdp:lighting`)
 - [`gates/gl-stages-gate.mjs`](gates/gl-stages-gate.mjs) - Do the fixed stages act beside an OpenGL program as the specification has them? (`npm run cdp:stages`)
+- [`gates/gl-texel-gate.mjs`](gates/gl-texel-gate.mjs) - Does a program read out of an OpenGL texture what its format holds, by BC, by ASTC and decoded? (`npm run cdp:texels`)
 - [`gates/spirv-gate.mjs`](gates/spirv-gate.mjs) - Does OpenGL's SPIR-V path compute what its GLSL source does? (`npm run cdp:spirv`)
 
 ### `checks/`

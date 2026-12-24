@@ -1084,6 +1084,18 @@
    ]
   },
   {
+   "path": "tools/gates/gl-texel-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does a program read out of an OpenGL texture what its format holds, by BC, by ASTC and decoded?",
+   "command": "npm run cdp:texels",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-texel-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/spirv-gate.mjs",
    "category": "gates",
    "kind": "gate",

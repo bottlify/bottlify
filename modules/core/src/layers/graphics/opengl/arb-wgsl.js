@@ -62,6 +62,7 @@
 /** @typedef {import('./arb-program.js').FragmentBinding} FragmentBinding */
 
 import { canonicalAttribName } from './arb-program.js';
+import { swizzledTexel } from './objects.js';
 
 /**
  * Every stage's position, from GL's clip space into WebGPU's: one
@@ -525,6 +526,8 @@ function floatLiteral(value){
  * @property {StageInput[]} inputs
  * @property {StageVaryings} varyings
  * @property {number} viewportHeight  the render target's rows, for fragment.position
+ * @property {ReadonlyMap<number, string>} [swizzles]  by unit, the swizzle (3.3) of the texture
+ *     it reads, where that is not the identity
  * @property {() => number} next
  * @property {(operand: Operand) => string} source
  */
@@ -960,7 +963,7 @@ function emitInstruction(ctx, instruction, lines){
     /** @type {string[]} */
     const pre = [];
     const value = instruction.texture
-        ? sampleCall(instruction, src[0])
+        ? sampled(ctx, instruction, src[0], id, pre)
         : valueOf(instruction, src, id, pre);
     statement.push(...pre);
     const saturated = instruction.saturate ? `clamp(${value}, vec4f(0.0), vec4f(1.0))` : value;
@@ -971,6 +974,25 @@ function emitInstruction(ctx, instruction, lines){
         writeDestination(dst, destination, name, statement);
     }
     lines.push(...statement);
+}
+
+/**
+ * What a sample instruction reads, its components as the texture's swizzle has them.
+ *
+ * @param {StageContext} ctx @param {Instruction} instruction @param {string} source
+ * @param {number} id @param {string[]} pre  lines that go before the value
+ * @returns {string}
+ */
+function sampled(ctx, instruction, source, id, pre){
+    const call = sampleCall(instruction, source);
+    const code = ctx.swizzles?.get(/** @type {NonNullable<Instruction['texture']>} */ (
+        instruction.texture).unit);
+    if (!code)
+    {
+        return call;
+    }
+    pre.push(`    let texel${id} = ${call};`);
+    return swizzledTexel(`texel${id}`, code, 'f32');
 }
 
 /**
@@ -1251,10 +1273,11 @@ ${body.join('\n')}
  * @param {number} [group]  the bind group the block sits in
  * @param {number} [viewportHeight]  the render target's rows, for fragment.position
  * @param {readonly string[]} [after]  what follows the program: tests of its `finalColor`
+ * @param {ReadonlyMap<number, string>} [swizzles]  as `StageContext`'s
  * @returns {EmitResult}
  */
 export function emitFragment(ir, group = FRAGMENT_PROGRAM_GROUP, viewportHeight = 0,
-    after = [])
+    after = [], swizzles = undefined)
 {
     const analysed = analyse(ir);
     const resolve = aliasResolver(ir);
@@ -1292,6 +1315,7 @@ export function emitFragment(ir, group = FRAGMENT_PROGRAM_GROUP, viewportHeight 
         texcoords: Array.from({ length: VARYING_TEXCOORDS }, (unused, set)=>set),
         fogCoord: true,
     }, analysed, 'fragmentProgram', viewportHeight);
+    ctx.swizzles = swizzles;
     /** @type {string[]} */
     const lines = [];
     for (const instruction of ir.instructions)

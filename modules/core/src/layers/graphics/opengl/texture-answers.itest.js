@@ -306,7 +306,7 @@ for (const compressed of [true, false])
 {
     test('what is kept of a texture between draws is what asking it afresh would answer, '
         + `${compressed ? 'with' : 'without'} compressed textures`, { timeout: 600000 }, async()=>{
-        const totals = { draws: 0, uploads: 0 };
+        const totals = { draws: 0, uploads: 0, swizzled: 0 };
         /** @type {Set<string>} */
         const heard = new Set();
         for (let seed = 1; seed <= 60; seed++)
@@ -322,12 +322,16 @@ for (const compressed of [true, false])
             assert.deepEqual(kept.answers, afresh.answers, `seed ${seed}`);
             totals.draws += kept.stats.draws;
             totals.uploads += kept.stats.uploads;
+            // An assembly program's texel, remapped by its texture's swizzle.
+            totals.swizzled += kept.told.filter(told=>/let texel\d+ = textureSample/.test(told))
+                .length;
             kept.said.forEach(text=>heard.add(text));
         }
-        assert.ok(totals.draws > 3000 && totals.uploads > 1000, JSON.stringify(totals));
+        assert.ok(totals.draws > 3000 && totals.uploads > 1000 && totals.swizzled > 20,
+            JSON.stringify(totals));
         // The cases a kept answer could get wrong were met.
         for (const met of ['through a depth (shadow) sampler', 'its framebuffer draws into',
-            'sampled a swizzled texture', 'with its comparison on'])
+            'with its comparison on'])
         {
             assert.ok([...heard].some(text=>text.includes(met)), met);
         }
