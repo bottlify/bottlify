@@ -5,6 +5,7 @@
  */
 
 import { struct } from '../../../system/layout.js';
+import { dispatch } from './automation.js';
 import { waitForFilter } from './filter.js';
 import { describe } from '../common/com-interface.js';
 import { lowDword } from '../common/pointers.js';
@@ -30,8 +31,9 @@ export function audioControls(){
  * @template T
  * @param {import('../common/guest.js').Guest} guest
  * @param {(state: T) => AudioControls} controls
+ * @param {import('./filter.js').FilterHost | undefined} host
  */
-export function basicAudio(guest, controls){
+export function basicAudio(guest, controls, host){
     /** @param {T} state @param {'volume' | 'balance'} name @param {number} word */
     const put = (state, name, word)=>{
         const value = lowDword(word) | 0;
@@ -59,6 +61,7 @@ export function basicAudio(guest, controls){
         return S_OK;
     };
     return describe(IID_IBASIC_AUDIO, IBASIC_AUDIO_SLOTS, {
+        ...dispatch(host, IID_IBASIC_AUDIO),
         put_Volume: (state, [word])=>put(state, 'volume', word),
         get_Volume: (state, [out])=>get(out, controls(state).volume),
         put_Balance: (state, [word])=>put(state, 'balance', word),

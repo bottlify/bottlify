@@ -222,7 +222,7 @@ export function createRenderers(base, host, passThru){
             get_AvgSyncOffset: (_f, [out])=>answerLong(out, 0),
             get_DevSyncOffset: (_f, [out])=>answerLong(out, 0),
         })] : [],
-        ...spec.audio ? [basicAudio(guest, ()=>stateOf(filter).audio)] : [],
+        ...spec.audio ? [basicAudio(guest, ()=>stateOf(filter).audio, host)] : [],
         ...spec.audio ? [describe(IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS,
             Object.fromEntries(IREFERENCE_CLOCK_SLOTS.map((sig, index)=>[partsOf(sig).name,
                 async(/** @type {any} */ _f, /** @type {number[]} */ args)=>{

@@ -192,6 +192,8 @@ const EMPTY_FORMAT = new Uint8Array(0);
  *           The graph's streaming thread: a sample pushed downstream, an end of
  *           stream, is a call made from it, in order, never from the thread
  *           of the call that started the streaming.
+ * @property {() => import('../oleaut32/objects.js').Dispatch
+ *     | Promise<import('../oleaut32/objects.js').Dispatch>} [automation]
  * @property {() => Output | null} [openOutput]
  * @property {IcmHost} [icm]  The installable compressors, for the AVI Decompressor.
  * @property {AcmHost} [acm]  The audio compression manager, for the ACM Wrapper.
