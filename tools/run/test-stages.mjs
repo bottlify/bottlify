@@ -166,16 +166,12 @@ function main(){
                 + ` ${skipped} skipped`, ...failures.map(line=>`  ${line}`));
         }
     }
-<<<<<<< HEAD
-    const summary = summaryOf(cellar, report);
-=======
     if (report.length === 0)
     {
         failed = true;
         report.push(`FAILED: no test file of ${stages.join(' or ')} under ${paths.join(', ')}`);
     }
-    const summary = report.join('\n');
->>>>>>> f1bd39bf3 (Run the tests of a folder or a file by the run's own runner)
+    const summary = summaryOf(cellar, report);
     writeFileSync(statusFile, `${summary}\n`);
     console.error(`\n${summary}`);
     process.exitCode = failed ? 1 : 0;
