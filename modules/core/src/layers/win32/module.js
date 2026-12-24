@@ -1215,7 +1215,10 @@ export function createWin32Module(){
                 visit: kernel.handles.visit,
             };
 
-            const threadState = createThreadState(()=>kernel.currentThread(), guest, blocks.teb);
+            // The thread a call is answered for (`answering`), who is seldom on the processor
+            // after a wait: its last error is written to no other's block.
+            const threadState = createThreadState(
+                ()=>bridge.callerThread() ?? kernel.currentThread(), guest, blocks.teb);
             const { setError, lastErrorOf, setErrorOn: setErrorOnBlock } = threadState;
             /**
              * A call made in a child (`kernel32/cross-process.js`). The thread
