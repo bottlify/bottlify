@@ -146,6 +146,23 @@ async function run(seed, steps, recorded, bits){
         BindFlags: D3D10_BIND.CONSTANT_BUFFER, CPUAccessFlags: D3D10_CPU_ACCESS.WRITE });
     const staging = buffer({ ByteWidth: BUFFER_BYTES, Usage: D3D10_USAGE.STAGING, BindFlags: 0,
         CPUAccessFlags: D3D10_CPU_ACCESS.READ });
+    /** @param {any} fields @param {any} data */
+    const texture = (fields, data)=>{
+        /** @type {{ resource?: any }} */
+        const made = {};
+        assert.equal(device.CreateTexture2D({ Width: 4, Height: 4, MipLevels: 1, ArraySize: 1,
+            Format: DXGI_FORMAT.R8G8B8A8_UNORM, SampleDesc: { Count: 1, Quality: 0 }, MiscFlags: 0,
+            ...fields }, data, made), S_OK);
+        return made.resource;
+    };
+    const target = texture({ Usage: D3D10_USAGE.DEFAULT, BindFlags: D3D10_BIND.RENDER_TARGET,
+        CPUAccessFlags: 0 }, [{ pSysMem: Uint8Array.from({ length: 64 }, (_, at)=>at + 1),
+        SysMemPitch: 16 }]);
+    /** @type {{ view?: any }} */
+    const targetView = {};
+    assert.equal(device.CreateRenderTargetView(target, null, targetView), S_OK);
+    const late = texture({ Usage: D3D10_USAGE.STAGING, BindFlags: 0,
+        CPUAccessFlags: D3D10_CPU_ACCESS.READ }, null);
     /** @param {(bytecode: Uint8Array, out: any) => number} make @param {Uint8Array} code */
     const shader = (make, code)=>{
         /** @type {{ shader?: any }} */
@@ -235,6 +252,23 @@ async function run(seed, steps, recorded, bits){
             const out = await map(staging, D3D10_MAP.READ);
             answered('read', [...guest.load(/** @type {number} */ (out.pData), 64)]);
             staging.Unmap(0);
+        },
+        // Copied in one frame and mapped after it, as a program that will not wait reads back.
+        copyOut: async()=>{
+            device.UpdateSubresource(fixed, 0, { left: 0, right: 16, top: 0, bottom: 1, front: 0,
+                back: 1 }, floatBytes([pick.float(), pick.float(), 0, 1]), 0, 0);
+            device.ClearRenderTargetView(targetView.view, [pick.below(2), pick.below(2), 1, 1]);
+            device.CopyResource(late, target);
+            device.CopyResource(staging, fixed);
+            device.Flush();
+            await idle(gpu);
+            for (const [resource, length] of [[late, 64], [staging, 64]])
+            {
+                const out = await map(resource, D3D10_MAP.READ);
+                answered('read later', [...guest.load(
+                    /** @type {number} */ (out.pData), length)]);
+                resource.Unmap(0);
+            }
         },
         occlusion: async()=>{
             query.query.Begin();

@@ -144,6 +144,8 @@ const PREDICATE_QUERIES = new Set([
  * @property {boolean} [formatsTier1]  Whether the GPU has texture-formats-tier1: the
  *     16-bit normalised formats, and the snorm ones as targets. Absent, taken as so.
  * @property {boolean} [rg11b10Renderable]  Whether it draws into R11G11B10_FLOAT.
+ * @property {'recorded' | 'played'} [side]  Which half this is of a device drawn elsewhere
+ *     (`remote/d3d10.js`).
  * @property {{ dumpFrames: number, written?: (lines: string[], frame: number) => void }} [liveDump]
  *     Frames the renderer writes down on asking (`app.debug.dumpFrames`).
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
@@ -786,6 +788,7 @@ function createDevice(options = {}){
         holds: options.holds,
         featureLevel: options.featureLevel,
         liveDump: options.liveDump,
+        side: options.side,
     });
     const statistics = createDrawStatistics();
     /** @type {import('./resources.js').ResourceStorage} */
@@ -793,7 +796,7 @@ function createDevice(options = {}){
         map: (resource, subresource)=>renderer.map(resource, subresource),
         unmap: (resource, subresource, discard, noOverwrite)=>
             renderer.unmap(resource, subresource, discard, noOverwrite),
-        pending: resource=>renderer.pendingReadback(resource),
+        pending: (resource, mapType)=>renderer.pendingReadback(resource, mapType),
         readBack: resource=>renderer.readBack(resource),
         guest: resource=>renderer.guestOf(resource),
         retain: (resource, holder)=>renderer.retain(resource, holder),

@@ -31,7 +31,8 @@
 import { putRows } from '../internal/guest-span.js';
 import { createHeldBy, heldKind } from './held-bytes.js';
 import {
-    D3D10_BIND, D3D10_BLEND, D3D10_BLEND_OP, D3D10_CLEAR, D3D10_COMPARISON, D3D10_CULL_MODE,
+    D3D10_BIND, D3D10_MAP,
+    D3D10_BLEND, D3D10_BLEND_OP, D3D10_CLEAR, D3D10_COMPARISON, D3D10_CULL_MODE,
     D3D10_DEPTH_WRITE_MASK, D3D10_FILL_MODE, D3D10_FILTER, D3D10_FILTER_ANISOTROPIC_BIT,
     D3D10_FILTER_COMPARISON_BIT, D3D10_INPUT_CLASSIFICATION, D3D10_PRIMITIVE_TOPOLOGY,
     D3D10_RESOURCE_DIMENSION, D3D10_RESOURCE_MISC, D3D10_STENCIL_OP, D3D10_TEXTURE_ADDRESS,
@@ -106,6 +107,8 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
  *     Where each resource's bytes are held for its life (`backingOf`): the run's cache
  *     (`cache/scratch.js` `hold`). Required.
+ * @property {'recorded' | 'played'} [side]  Of a device drawn elsewhere (`remote/d3d10.js`), which
+ *     of the two this one is: the program's, or the one that draws. Absent, it is both.
  * @property {number} [featureLevel]  The device's D3D_FEATURE_LEVEL (10_0 without one).
  * @property {{ dumpFrames: number, written?: (lines: string[], frame: number) => void }} [liveDump]
  *     Frames to write down from now on, on asking (`app.debug.dumpFrames`): each draw,
@@ -3571,6 +3574,31 @@ export function createRenderer(services){
         upload(buffer, 0);
     };
 
+    /** Whether the program can map a resource. @param {any} resource */
+    const mappable = ({ desc })=>desc.CPUAccessFlags !== 0;
+
+    /**
+     * Whether a copy is the played device's alone, on the recorded one: a staging resource that is
+     * copied into out of one the GPU may have written. What it holds from then on is the played
+     * device's to say (`playedHolds`, which both sides mark, and a map of it asks there).
+     *
+     * @param {any} destination @param {any} source
+     */
+    const playedCopy = (destination, source)=>{
+        if (!services.side || destination.desc.Usage !== D3D10_USAGE.STAGING
+            || (mappable(source) && !source.playedHolds && !destination.playedHolds))
+        {
+            return false;
+        }
+        destination.playedHolds = true;
+        if (services.side === 'recorded')
+        {
+            backingOf(destination).hostNewer = false;
+            return true;
+        }
+        return false;
+    };
+
     /**
      * A copy made by the GPU, recorded in its turn: see copySubresourceRegion.
      *
@@ -4999,6 +5027,10 @@ export function createRenderer(services){
         copySubresourceRegion(destination, destinationSubresource, at, source, sourceSubresource,
             box)
         {
+            if (playedCopy(destination, source))
+            {
+                return;
+            }
             if (backend && gpuWritten(source))
             {
                 if (gpuCopy(destination, destinationSubresource, at, source, sourceSubresource,
@@ -5055,6 +5087,10 @@ export function createRenderer(services){
          * @param {any} source
          */
         copyResource(destination, source){
+            if (playedCopy(destination, source))
+            {
+                return;
+            }
             const count = (source.desc.MipLevels ?? 1) * backingOf(source).layout.slices;
             if (backend && gpuWritten(source))
             {
@@ -6114,14 +6150,20 @@ export function createRenderer(services){
          * The read back a map of this resource has to wait for, sent to the
          * GPU if it has not been: null when there is none.
          *
-         * @param {any} resource
+         * @param {any} resource @param {number} [mapType]  the map that asks
          * @returns {Promise<void> | null}
          */
-        pendingReadback(resource){
-            const waiting = backings.get(resource)?.readback ?? null;
+        pendingReadback(resource, mapType){
+            const backing = backings.get(resource);
+            const waiting = backing?.readback ?? null;
             if (!waiting)
             {
-                return null;
+                // Bytes that came before this map: a played device's writes during a call go
+                // nowhere, so these are written after it, and the program waits for them.
+                return services.side === 'played' && backing?.hostNewer && backing.guest
+                    && (mapType === D3D10_MAP.READ || mapType === D3D10_MAP.READ_WRITE
+                        || resource.playedHolds)
+                    ? Promise.resolve().then(()=>void guestMapped(backing, 0)) : null;
             }
             if (waiting.sequence > handedOver)
             {
