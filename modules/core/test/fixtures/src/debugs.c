@@ -45,7 +45,7 @@ __declspec(dllimport) void *__stdcall CreateThread(void *, word, unsigned(__stdc
 __declspec(dllimport) unsigned __stdcall WaitForSingleObject(void *, unsigned);
 
 enum { CONTINUE = 0x00010002, NOT_HANDLED = 0x80010001, TAKEN = 0xe0001234, UNTAKEN = 0xe0001235 };
-static const word PARAMETERS[2] = { 5, (word)0x123456789abcull };
+static const word PARAMETERS[2] = { 5, (word)0xfedcba9876543210ull };
 
 static unsigned __stdcall five(void *unused) { (void)unused; return 5; }
 

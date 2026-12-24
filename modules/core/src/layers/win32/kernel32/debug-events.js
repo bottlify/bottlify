@@ -531,9 +531,17 @@ export function createDebuggerFunctions(host){
         /** @param {(number | bigint)[]} parameters */
         const putParameters = parameters=>{
             put('numberParameters', parameters.length);
-            parameters.forEach((value, index)=>
-                port.setPtr(STATE_CHANGE.parameters + index * guest.pointerSize,
-                    /** @type {any} */ (value)));
+            parameters.forEach((value, index)=>{
+                const at = STATE_CHANGE.parameters + index * guest.pointerSize;
+                if (typeof value === 'bigint')
+                {
+                    port.set64(at, value);
+                }
+                else
+                {
+                    port.setPtr(at, value);
+                }
+            });
         };
         put('processId', child.id >>> 0);
         put('threadId', report.threadId >>> 0);

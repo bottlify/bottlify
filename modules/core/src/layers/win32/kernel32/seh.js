@@ -38,7 +38,7 @@
  */
 
 import { guestFields } from '../../../system/port.js';
-import { createDebugStop } from './debug-stop.js';
+import { DEBUG_SERVICE, createDebugStop, debugService } from './debug-stop.js';
 import { privilegedAt, storeMachineStatus } from './machine-status.js';
 import { createRoutineFaults } from './routine-faults.js';
 import { callerFrameAt, registersAtEntry } from './routine-frames.js';
@@ -201,11 +201,6 @@ const VECTOR_TO_STATUS = Object.freeze({
     19: STATUS.FLOAT_MULTIPLE_TRAPS,
     0x2d: STATUS.BREAKPOINT,
 });
-
-/** `int 0x2d`, the kernel debugger's service call: eax the service, ecx and edx its arguments. */
-const DEBUG_SERVICE = 0x2d;
-/** BREAKPOINT_PRINT, BREAKPOINT_LOAD_SYMBOLS, BREAKPOINT_UNLOAD_SYMBOLS: nothing to raise without a debugger. */
-const SILENT_SERVICES = new Set([1, 3, 4]);
 
 /**
  * How much stack a dispatch reserves below the fault.
@@ -1177,14 +1172,9 @@ export function createSeh(host){
             const privileged = (fault.vector === 6 || fault.vector === 13)
                 && host.isMapped(registers.eip >>> 0)
                 && privilegedAt(guest.snapshot, registers.eip >>> 0);
-            // The debug service with no debugger to serve it: the services
-            // that only tell a debugger something (a string, a module's
-            // symbols) go on one byte past the instruction - the system's
-            // return from the service skips it, which is why compilers put a
-            // breakpoint byte after `int 0x2d`; the rest are a breakpoint
-            // reported just after it, the service and its two arguments as
-            // parameters.
-            if (fault.vector === DEBUG_SERVICE && SILENT_SERVICES.has(registers.eax >>> 0))
+            const service = fault.vector === DEBUG_SERVICE ? debugService(registers.eax >>> 0,
+                registers.ecx >>> 0, registers.edx >>> 0) : [];
+            if (service === null)
             {
                 return { handled: true, registers: { ...registers, eip: registers.eip + 1 >>> 0 } };
             }
@@ -1218,8 +1208,7 @@ export function createSeh(host){
                 ? [(fault.errorCode ?? 0) & 2 ? 1 : 0,
                     fault.vector === 13 ? 0xffffffff : (fault.address ?? 0) >>> 0,
                     ...code === STATUS.IN_PAGE_ERROR ? [fault.inPage ?? 0] : []]
-                : fault.vector === DEBUG_SERVICE
-                    ? [registers.eax >>> 0, registers.ecx >>> 0, registers.edx >>> 0] : [];
+                : service;
             // An int3 the debugger continues goes on past it (`debug-stop.js`).
             const trap = fault.vector === 3 ? 1 : 0;
             const result = await dispatch({ code, address: registers.eip, parameters,

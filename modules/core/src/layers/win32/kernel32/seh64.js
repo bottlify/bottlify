@@ -37,7 +37,7 @@
  * was entered, as the system's consolidation frame makes it.
  */
 
-import { createDebugStop } from './debug-stop.js';
+import { DEBUG_SERVICE, createDebugStop, debugService } from './debug-stop.js';
 import { guestFields } from '../../../system/port.js';
 import { EXCEPTION_NONCONTINUABLE, STATUS, eflagsOf } from './seh.js';
 import { createRoutineFaults } from './routine-faults.js';
@@ -208,6 +208,7 @@ const VECTOR_TO_STATUS = Object.freeze({
     16: STATUS.FLOAT_DIVIDE_BY_ZERO,
     17: STATUS.DATATYPE_MISALIGNMENT,
     19: STATUS.FLOAT_MULTIPLE_TRAPS,
+    [DEBUG_SERVICE]: STATUS.BREAKPOINT,
 });
 
 /** @param {number | bigint} value */
@@ -1451,6 +1452,14 @@ export function createSeh64(host){
          * @returns {Promise<{ handled: boolean, continuation?: any }>}
          */
         async onFault(fault, faultContext){
+            const [rax, rcx, rdx] = faultContext.gpr;
+            const service = fault.vector === DEBUG_SERVICE
+                ? debugService(valueOf(rax), valueOf(rcx), valueOf(rdx)) : [];
+            if (service === null)
+            {
+                return { handled: true, continuation: resumeOwned(Object.assign(
+                    copyContext(faultContext), { rip: wholeAddress(faultContext.rip) + 1 })) };
+            }
             const touch = fault.vector === 14 && fault.address !== undefined
                 ? stackGuard.touched(wholeAddress(fault.address)) : null;
             if (touch === 'grown')
@@ -1476,7 +1485,7 @@ export function createSeh64(host){
                 ? [(fault.errorCode ?? 0) & 2 ? 1 : 0,
                     fault.vector === 13 ? 0xffffffff : wholeAddress(fault.address ?? 0)]
                 : code === STATUS.IN_PAGE_ERROR ? [(fault.errorCode ?? 0) & 2 ? 1 : 0,
-                    wholeAddress(fault.address ?? 0), fault.inPage ?? 0] : [];
+                    wholeAddress(fault.address ?? 0), fault.inPage ?? 0] : service;
             const what = { code, address: faultContext.rip, parameters };
             const result = await dispatch(fault.vector === 3 ? { ...what, trap: 1 } : what,
                 faultContext);

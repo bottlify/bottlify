@@ -6,13 +6,27 @@
 
 /**
  * The debuggee's side of an exception: told to its debugger, the thread
- * stopped until the debugger answers. One for the 32-bit dispatcher
- * (`seh.js`) and the 64-bit one (`seh64.js`), which differ in how a context's
- * instruction pointer moves.
+ * stopped until it answers. One for both dispatchers (`seh.js`, `seh64.js`).
  */
 
 import { DBG_CONTINUE, DEBUG_EVENT } from './debug-events.js';
 import { wholeAddress } from '../common/pointers.js';
+
+/** `int 0x2d`, the kernel debugger's service call: eax the service, ecx and edx its arguments. */
+export const DEBUG_SERVICE = 0x2d;
+/** BREAKPOINT_PRINT, BREAKPOINT_LOAD_SYMBOLS, BREAKPOINT_UNLOAD_SYMBOLS: nothing to raise without a debugger. */
+const SILENT_SERVICES = new Set([1, 3, 4]);
+
+/**
+ * What an `int 0x2d` with no kernel debugger to serve it is: null for a service that only tells
+ * a debugger something, which goes on one byte past the instruction as the system returns there;
+ * else a breakpoint's parameters, the service and its two arguments.
+ *
+ * @template T @param {T} service @param {T} first @param {T} second
+ * @returns {T[] | null}
+ */
+export const debugService = (service, first, second)=>(SILENT_SERVICES.has(Number(service))
+    ? null : [service, first, second]);
 
 /**
  * @typedef {Object} DebugStopHost
@@ -40,7 +54,6 @@ export function createDebugStop(host, moveOn){
          * answers and `context` its own meanwhile (`debugStop`). Whether the debugger
          * took it. An int3 (`trap` its length) shows the thread past it, as Windows
          * does; declined, the handlers see it at the int3.
-         *
          * @param {{ code: number, flags?: number, address: number,
          *     parameters?: (number | bigint)[], trap?: number }} what
          * @param {any} thread @param {number} context @param {boolean} firstChance

@@ -650,21 +650,19 @@ export function createWin32Module(){
                 // waiting for the answer (`debug-events.js`).
                 debuggerNow()?.report({ code: DEBUG_EVENT.CREATE_THREAD,
                     threadId: thread?.id >>> 0,
-                    start: (thread?.start ?? thread?.entry ?? 0) >>> 0 });
+                    start: wholeAddress(thread?.start ?? thread?.entry ?? 0) });
             };
             /**
              * A debugger's break into this process: a thread of its own that
              * runs DbgUiRemoteBreakin, whose DbgBreakPoint the debugger hears
              * from it and whose frame ends the thread when the debugger
-             * declines it (DebugBreakProcess, and the last of an attach). A
-             * 64-bit process's thread runs DbgBreakPoint itself.
+             * declines it (DebugBreakProcess, and the last of an attach).
              *
              * @returns {number}
              */
             const breakIn = ()=>{
                 const kernel32 = libraries['KERNEL32.dll'];
-                const at = modules.find('ntdll.dll')?.addressOf?.(pointerSize === 8
-                    ? 'DbgBreakPoint' : 'DbgUiRemoteBreakin') ?? 0;
+                const at = modules.find('ntdll.dll')?.addressOf?.('DbgUiRemoteBreakin') ?? 0;
                 const made = at === 0 ? 0
                     : kernel32.CreateThread.handler([0, 0, at, 0, 0, 0]) >>> 0;
                 if (made === 0)
@@ -7195,6 +7193,7 @@ export function createWin32Module(){
                 dllNotifications: modules.dllNotifications,
                 processShutdown,
                 crt: libraries['msvcrt.dll'],
+                guardedCall: callGuarded,
                 exportAddress: (/** @type {string} */ library, /** @type {string} */ name)=>
                     /** @type {any} */ (modules.find(library))?.addressOf?.(name) ?? 0,
                 teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
