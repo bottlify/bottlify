@@ -65,7 +65,6 @@ export function createDrawCheck(guest){
         }
         return entry;
     };
-    const before = new Uint8Array(PAGE);
     let stale = 0;
     let first = -1;
     /** @param {number} address @param {number} done @param {Uint8Array} now */
@@ -101,24 +100,34 @@ export function createDrawCheck(guest){
         }
         return address;
     };
+    /**
+     * Bytes sent taken over what was there, and those already the same counted: one pass, a
+     * byte at a time.
+     *
+     * @param {number} address @param {number} done @param {Uint8Array} now
+     */
+    const take = (address, done, now)=>{
+        for (let at = 0; at < now.length;)
+        {
+            const where = address + done + at;
+            const { bytes, known } = pageOf(Math.floor(where / PAGE));
+            const offset = where % PAGE;
+            const count = Math.min(PAGE - offset, now.length - at);
+            for (let k = 0; k < count; k++)
+            {
+                const same = bytes[offset + k] === now[at + k];
+                figures.sentAgain += same ? known[offset + k] : 0;
+                bytes[offset + k] = now[at + k];
+                known[offset + k] = 1;
+            }
+            at += count;
+        }
+        return address;
+    };
     return {
         sent(address, length){
-            for (let at = 0; at < length;)
-            {
-                const where = address + at;
-                const entry = pageOf(Math.floor(where / PAGE));
-                const offset = where % PAGE;
-                const count = Math.min(PAGE - offset, length - at);
-                before.set(entry.bytes);
-                guest.snapshot(where, count, entry.bytes.subarray(offset, offset + count));
-                figures.sentBytes += count;
-                for (let k = offset; k < offset + count; k++)
-                {
-                    figures.sentAgain += entry.known[k] & (entry.bytes[k] === before[k] ? 1 : 0);
-                }
-                entry.known.fill(1, offset, offset + count);
-                at += count;
-            }
+            figures.sentBytes += length;
+            guest.foldBytes(address, length, take, address);
         },
         drew(address, length, what){
             if (length <= 0)
