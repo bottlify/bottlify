@@ -5,24 +5,15 @@
  */
 
 /**
- * quartz's renderers and qedit's Null Renderer on the filter base: the Video
- * Renderer, the DirectSound Renderer, and the renderer that takes anything and
- * keeps nothing. The Video Mixing Renderers are not here: a program configures
- * one through IVMRFilterConfig before it connects, and a class without it is
- * one the program cannot use.
- *
- * A renderer is a filter with one input pin and no output: what makes each one
- * itself is the media type its pin takes, the name Windows gives that pin, and
- * the end of the stream, which a renderer passes on to the graph as EC_COMPLETE
- * through IMediaEventSink, the graph counting one per renderer. What a
- * renderer draws or plays belongs to the graph's own playback path; a sample a
- * program's source pushes into one of these is taken and let go.
+ * A renderer holds its paused sample until run, stop or flush. The graph
+ * counts EC_COMPLETE once per renderer, including one with no samples.
  */
 
 import {
     FORMAT_VIDEO_INFO, FORMAT_WAVE_FORMAT_EX, GUID_NULL, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO,
-    waitForFilter, wakeFilter,
+    serialReceiver, waitForFilter, wakeFilter,
 } from './filter.js';
+import { audioControls, basicAudio, playSample } from './controls.js';
 import { describe, passedOn } from '../common/com-interface.js';
 import { partsOf } from '../../../system/signature.js';
 import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS } from './interfaces.js';
@@ -64,7 +55,7 @@ const MEDIASUBTYPE_IEEE_FLOAT = '{00000003-0000-0010-8000-00AA00389B71}';
  * @property {string} [id]      Its id, where it is not the name.
  * @property {(type: import('./filter.js').MediaType) => boolean} accepts
  * @property {boolean} [video]  Counts its frames (IQualProp), as a video renderer.
- * @property {boolean} [clock]  Exposes a reference clock, as the audio renderer does.
+ * @property {boolean} [audio]  Provides volume, balance and a reference clock.
  * @property {boolean} [quality]  Answers IQualityControl, as quartz's renderers do.
  */
 
@@ -74,19 +65,12 @@ const RENDERERS = [
         clsid: CLSID_VIDEO_RENDERER, pin: 'Input', id: 'In', video: true, quality: true,
         accepts: type=>type.major === MEDIATYPE_VIDEO && type.formatType === FORMAT_VIDEO_INFO,
     },
-    {
-        clsid: CLSID_DSOUND_RENDER, pin: 'Audio Input pin (rendered)', clock: true,
-        quality: true,
-        accepts: type=>type.major === MEDIATYPE_AUDIO && type.formatType === FORMAT_WAVE_FORMAT_EX
+    ...[CLSID_DSOUND_RENDER, CLSID_AUDIO_RENDER].map(clsid=>({
+        clsid, pin: 'Audio Input pin (rendered)', audio: true, quality: true,
+        accepts: (/** @type {import('./filter.js').MediaType} */ type)=>
+            type.major === MEDIATYPE_AUDIO && type.formatType === FORMAT_WAVE_FORMAT_EX
             && (type.sub === MEDIASUBTYPE_PCM || type.sub === MEDIASUBTYPE_IEEE_FLOAT),
-    },
-    // The waveOut one takes what the DirectSound one takes, as Windows' does.
-    {
-        clsid: CLSID_AUDIO_RENDER, pin: 'Audio Input pin (rendered)', clock: true,
-        quality: true,
-        accepts: type=>type.major === MEDIATYPE_AUDIO && type.formatType === FORMAT_WAVE_FORMAT_EX
-            && (type.sub === MEDIASUBTYPE_PCM || type.sub === MEDIASUBTYPE_IEEE_FLOAT),
-    },
+    })),
     // qedit's: anything at all, nothing kept.
     { clsid: CLSID_NULL_RENDERER, pin: 'In', accepts: ()=>true },
 ];
@@ -123,23 +107,10 @@ export function createRenderers(base, host, passThru){
     };
 
     /**
-     * What every renderer here does with time, as the SDK's base renderer
-     * documents it: paused, it holds the first sample it is given - the
-     * picture a paused film shows - and its Receive does not return until the
-     * filter runs, stops or is flushed; until that sample (or the end of the
-     * stream) has come, Pause answers S_FALSE and GetState
-     * VFW_S_STATE_INTERMEDIATE. The end of the stream reaches the graph as
-     * EC_COMPLETE once the filter runs, at once if it is running.
-     *
-     * @typedef {Object} RendererState
-     * @property {boolean} sample   The sample of this pause has come.
-     * @property {boolean} ended    The end of the stream has come.
-     * @property {boolean} told     EC_COMPLETE is sent for this run.
-     * @property {(() => void)[]} held     Receives waiting to return.
-     * @property {(() => void)[]} waiting  GetStates waiting for a sample.
-     * @property {number} drawn    Samples rendered since the filter was made.
-     * @property {number} clock    The reference clock it exposes, one reference
-     *     held; 0 not made yet.
+     * @typedef {import('./controls.js').Playback & {
+     *     sample: boolean, ended: boolean, told: boolean, waiting: (() => void)[],
+     *     drawn: number, clock: number
+     * }} RendererState
      */
 
     /** @param {import('./filter.js').Filter} filter @returns {RendererState} */
@@ -171,8 +142,14 @@ export function createRenderers(base, host, passThru){
      */
     const changed = async(filter, from, to)=>{
         const state = stateOf(filter);
+        if (state.audio.track)
+        {
+            state.audio.track.paused = to === base.STATE_PAUSED;
+        }
         if (to === base.STATE_STOPPED)
         {
+            state.generation++;
+            state.audio.track?.reset();
             filter.state = to;
             state.sample = false;
             state.ended = false;
@@ -229,12 +206,7 @@ export function createRenderers(base, host, passThru){
     };
 
     /**
-     * The renderer's own faces: seeking is passed to the pin feeding it, the
-     * video and audio renderers take quality messages, a video renderer counts
-     * its frames, the audio renderer has a clock - the system clock, which it
-     * is driven by. None of them answers IAMFilterMiscFlags, as Windows'
-     * renderers do not: the graph knows a renderer by its pins.
-     *
+     * The graph recognizes a renderer by its pins. Seeking goes to the source.
      * @param {RendererSpec} spec @param {import('./filter.js').Filter} filter
      */
     const faces = (spec, filter)=>[
@@ -250,7 +222,8 @@ export function createRenderers(base, host, passThru){
             get_AvgSyncOffset: (_f, [out])=>answerLong(out, 0),
             get_DevSyncOffset: (_f, [out])=>answerLong(out, 0),
         })] : [],
-        ...spec.clock ? [describe(IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS,
+        ...spec.audio ? [basicAudio(guest, ()=>stateOf(filter).audio)] : [],
+        ...spec.audio ? [describe(IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS,
             Object.fromEntries(IREFERENCE_CLOCK_SLOTS.map((sig, index)=>[partsOf(sig).name,
                 async(/** @type {any} */ _f, /** @type {number[]} */ args)=>{
                     const state = stateOf(filter);
@@ -268,7 +241,8 @@ export function createRenderers(base, host, passThru){
     return new Map(RENDERERS.map(spec=>[spec.clsid, base.defineFilter({
         clsid: spec.clsid,
         state: ()=>/** @type {RendererState} */ ({ sample: false, ended: false, told: false,
-            held: [], waiting: [], drawn: 0, clock: 0 }),
+            held: [], waiting: [], drawn: 0, clock: 0, audio: audioControls(),
+            generation: 0, pointer: [0, 0], length: [0] }),
         interfaces: filter=>faces(spec, filter),
         destroy: filter=>{
             const state = stateOf(filter);
@@ -281,25 +255,42 @@ export function createRenderers(base, host, passThru){
         },
         changed,
         stateAnswer,
-        pins: ()=>[{
+        pins: owner=>[{
             name: spec.pin,
             id: spec.id,
             direction: 'input',
             types: ()=>[],
             accepts: (_pin, type)=>type.major !== GUID_NULL && spec.accepts(type),
-            receive: pin=>{
-                const filter = pin.filter;
-                const state = stateOf(filter);
+            disconnected: pin=>{
+                const state = stateOf(pin.filter);
+                state.generation++;
+                state.audio.track?.close();
+                state.audio.track = null;
+                releaseHeld(state);
+            },
+            receive: serialReceiver(async sample=>{
+                const state = stateOf(owner);
+                const generation = state.generation;
                 state.sample = true;
                 state.drawn++;
                 wake(state);
-                if (filter.state !== base.STATE_PAUSED)
+                if (owner.state === base.STATE_PAUSED)
+                {
+                    await waitForFilter(state.held, 0xffffffff);
+                }
+                if (!spec.audio || generation !== state.generation)
                 {
                     return S_OK;
                 }
-                // Held until the filter runs, stops or is flushed.
-                return new Promise(done=>state.held.push(()=>done(S_OK)));
-            },
+                try
+                {
+                    return await playSample(host, owner.pins[0], sample, state);
+                }
+                finally
+                {
+                    state.pointer[0] = state.pointer[1] = state.length[0] = 0;
+                }
+            }),
             endOfStream: async pin=>{
                 const filter = pin.filter;
                 const state = stateOf(filter);
@@ -315,6 +306,8 @@ export function createRenderers(base, host, passThru){
                 const state = stateOf(pin.filter);
                 if (begin)
                 {
+                    state.generation++;
+                    state.audio.track?.reset();
                     releaseHeld(state);
                 }
                 else

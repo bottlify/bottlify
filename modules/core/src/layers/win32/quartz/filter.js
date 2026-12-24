@@ -192,8 +192,26 @@ const EMPTY_FORMAT = new Uint8Array(0);
  *           The graph's streaming thread: a sample pushed downstream, an end of
  *           stream, is a call made from it, in order, never from the thread
  *           of the call that started the streaming.
+ * @property {() => Output | null} [openOutput]
  * @property {IcmHost} [icm]  The installable compressors, for the AVI Decompressor.
  * @property {AcmHost} [acm]  The audio compression manager, for the ACM Wrapper.
+ */
+
+/** @typedef {import('../common/guest.js').Guest['snapshot']} CopyInto */
+
+/**
+ * @typedef {Object} AudioTrack
+ * @property {number[]} balance
+ * @property {boolean} paused
+ * @property {number} slot
+ * @property {() => number} room
+ * @property {(bytes: number, copy: CopyInto, at: number) => void} writeMade
+ * @property {() => void} reset
+ * @property {() => void} close
+ */
+
+/** @typedef {{ open: (format: { sampleRate: number, channels: number,
+ *     bitsPerSample: number, float: boolean }) => AudioTrack }} Output
  */
 
 /**
