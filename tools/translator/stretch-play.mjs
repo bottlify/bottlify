@@ -103,9 +103,10 @@ console.log(`not in it: the engine's work at the crossings and between turns, ${
     (all - guest).toFixed(0)} of the recorded run's ${all.toFixed(0)} ms, and the graphics`);
 if (args.includes('--ways'))
 {
-    const counted = await stretchHost(root, file, { ...cork, blockProfile: true });
+    const counted = await stretchHost(root, file,
+        { ...cork, blockProfile: true, copyCauses: true });
     const ran = counted.play({ proof: false }).instructions;
-    const { mechanisms } = counted.host.cork().diagnostics();
+    const { mechanisms, copies, heldBytes = 0 } = counted.host.cork().diagnostics();
     if (!mechanisms || Object.values(mechanisms).every(count=>count === 0))
     {
         throw new Error('not measured: this tree counted no way between blocks');
@@ -116,6 +117,21 @@ if (args.includes('--ways'))
         console.log(`  ${title}: ${names.map(name=>`${name} ${
             name in mechanisms ? (mechanisms[name] / ran * 1000).toFixed(2) : 'not counted'}`)
             .join(', ')}`);
+    }
+    if (copies === undefined)
+    {
+        throw new Error('not measured: this tree does not say why code is held twice');
+    }
+    const { bytes, distinct, copies: by } = copies;
+    console.log(`guest code its regions hold: ${bytes} bytes, ${distinct} distinct (${
+        (bytes / distinct).toFixed(2)}x), in ${(heldBytes / 1024).toFixed(0)} KB of wasm. Held`
+        + ' once, by why it is held again: the wasm it would save, by its share of the bytes, and'
+        + ' the ways between regions it would add by the thousand instructions:');
+    for (const [why, { bytes: again, blocks, crossed }] of Object.entries(by))
+    {
+        console.log(`  ${why.padEnd(8)} ${String(blocks).padStart(6)} blocks ${
+            (again / bytes * heldBytes / 1024).toFixed(0).padStart(7)} KB ${crossed === undefined
+            ? 'not counted' : (crossed / ran * 1000).toFixed(2).padStart(8)}`);
     }
 }
 process.exit(0);

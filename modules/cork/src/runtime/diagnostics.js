@@ -875,7 +875,8 @@ export function createDiagnostics(state){
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
             ...spanned ? { overlap: overlapOf(spanned) } : {},
             ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
-                ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases }))) }
+                ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases })),
+            new Map((blocks || []).map(([start, count])=>[start, count]))) }
                 : {},
             queueEvictions: counts.queueEvictions,
             // Times a page was left to the other executor, and the pages left now.

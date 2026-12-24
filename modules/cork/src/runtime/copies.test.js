@@ -42,3 +42,19 @@ test('a copy of code is told by what brought it into the region that holds it', 
     assert.deepEqual(told(0x1100, 0x1300), { bytes: { middle: 2 }, within: ['middle'] });
     assert.deepEqual(told(0x1100, 0x1100), { bytes: { again: 8 }, within: [] });
 });
+
+test('code held once is come to by as many ways between regions as led to its copy', ()=>{
+    // How often each block ran, and no other did.
+    const ran = new Map([[0x1000, 3], [0x1005, 90], [0x1100, 5], [0x1200, 3], [0x1300, 8]]);
+    /** @param {...number} entries */
+    const crossed = (...entries)=>Object.fromEntries(Object.entries(
+        copiesOf(entries.map(at), ran).copies).filter(([, one])=>one.crossed > 0)
+        .map(([why, one])=>[why, one.crossed]));
+    // F lives by itself: the three calls go there and come back.
+    assert.deepEqual(crossed(0x1000, 0x1200), { callee: 6 });
+    // T lives in A, and B's five jumps lead there.
+    assert.deepEqual(crossed(0x1000, 0x1100), { joined: 5 });
+    // The region at T is B's own code once more: nothing leads out of B for it.
+    assert.deepEqual(crossed(0x1100, 0x1300), {});
+    assert.deepEqual(crossed(0x1000, 0x1005), {});
+});
