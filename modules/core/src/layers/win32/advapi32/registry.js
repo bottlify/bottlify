@@ -31,7 +31,7 @@ import { foldName } from '../../../system/text.js';
 import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_NAME, processorCount,
 } from '../kernel32/processor.js';
-import { windowsVersion } from '../kernel32/versions.js';
+import { windowsNumber, windowsVersion } from '../kernel32/versions.js';
 import { DOCUMENT_CLASSES } from '../msxml/dom.js';
 import { USER_SID_TEXT } from './tokens.js';
 import { HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS } from './hkeys.js';
@@ -592,6 +592,17 @@ const AUTOMATION_OBJECTS = Object.freeze([
     { clsid: '{0BE35203-8F91-11CE-9DE3-00AA004BB851}', progIds: ['StdFont'] },
 ]);
 
+/** What a setup asks for by name, from the Windows that has it on (`library-code.js`). */
+const SETUP_CLASSES = Object.freeze([
+    { clsid: '{304CE942-6E39-40D8-943A-B913C40C9CD4}', progIds: ['HNetCfg.FwMgr'], since: 5.1 },
+    { clsid: '{EC9846B3-2762-4A6B-A214-6ACB603462D2}',
+        progIds: ['HNetCfg.FwAuthorizedApplication'], since: 5.1 },
+    { clsid: '{0CA545C6-37AD-4A6C-BF92-9F7610067EF5}', progIds: ['HNetCfg.FwOpenPort'],
+        since: 5.1 },
+    { clsid: '{9A5EA990-3034-4D6F-9128-01F3C61022BC}',
+        progIds: ['gameux.GameExplorer.1', 'gameux.GameExplorer'], since: 6 },
+]);
+
 /**
  * devenum's device moniker, by the name MkParseDisplayName reads off
  * "@device:..." to find the class that parses the rest.
@@ -646,7 +657,8 @@ const machineKeys = (windows, directx, processors, machine64 = false)=>{
         // picture and font, which CLSIDFromProgID reads for a host that asks
         // for "JScript", "Msxml2.DOMDocument" or "StdPicture" by name; the
         // classes themselves are served by the engine.
-        ...[...SCRIPT_ENGINES, ...DOCUMENT_CLASSES, ...DEVICE_MONIKER, ...AUTOMATION_OBJECTS]
+        ...[...SCRIPT_ENGINES, ...DOCUMENT_CLASSES, ...DEVICE_MONIKER, ...AUTOMATION_OBJECTS,
+            ...SETUP_CLASSES.filter(({ since })=>since <= windowsNumber(windows))]
             .flatMap(({ clsid, progIds })=>[
                 { root: HKEY_LOCAL_MACHINE, path: `${MACHINE_CLASSES}\\CLSID\\${clsid}\\ProgID`,
                     values: { '': progIds[0] } },

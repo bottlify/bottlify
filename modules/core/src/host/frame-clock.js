@@ -62,6 +62,22 @@ export function createFrameClock(run){
 }
 
 /**
+ * The clock at `at` of a run's memory, ticked by the thread that shows its frames there.
+ *
+ * @param {ArrayBufferLike} buffer @param {number} at @param {number} length
+ */
+export function tickFrameClock(buffer, at, length){
+    const journal = openJournal({ buffer, at, bytes: length });
+    return {
+        /** @param {number} now */
+        tick(now){
+            journal.draft(RECORD).setFloat64(0, now, true);
+            journal.commit();
+        },
+    };
+}
+
+/**
  * A page's reader of a clock: the frames shown so far, and the times of the newest
  * of them into a caller's array, oldest first - at most `SLOTS - 1`, and only those
  * after the `since`-th frame. A time the presenter wrote over while it was read is

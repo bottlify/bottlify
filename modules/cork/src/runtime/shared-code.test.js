@@ -658,14 +658,29 @@ const executorPair = (bits, configs)=>{
     return { a, b, records, read, failing, at, ram, place };
 };
 
+/** A pool's translator lent and taken back idle. @param {ReturnType<typeof createCorkRuntime>} to */
+const lendOnce = to=>{
+    /** @type {((data: any) => void) | undefined} */
+    let answer;
+    const adapter = { post: ()=>{}, terminate: ()=>{}, onLost: ()=>{},
+        onMessage: (/** @type {(data: any) => void} */ on)=>{
+            answer = on;
+        } };
+    to.attachTranslator?.(adapter);
+    answer?.({ ready: true });
+    to.detachTranslator?.(adapter);
+};
+
 /**
  * `executorPair` run over the same 40 small regions until each has them relinked or
  * `turns` are out.
  *
  * @param {32 | 64} bits @param {object[]} configs @param {number} [turns]
+ * @param {(b: ReturnType<typeof createCorkRuntime>) => void} [before]
  */
-const relinkPair = async(bits, configs, turns = 50)=>{
+const relinkPair = async(bits, configs, turns = 50, before = ()=>{})=>{
     const { a, b, records, read, at, ram, place } = executorPair(bits, configs);
+    before(b);
     const entries = Array.from({ length: 40 }, (_, i)=>0x100000 + i * 64);
     entries.forEach(place);
     /** @param {ReturnType<typeof createCorkRuntime>} who */
@@ -715,11 +730,17 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.ok([...linked].every(key=>read[0].has(key) || read[1].has(key)));
     });
 
-    test(`an executor that never relinks takes the modules another relinked, ${bits}-bit`,
+    // Nor waits for a translator to, where a pool took its last back in quiet play.
+    for (const alone of [false, true])
+    {
+        test(`an executor that never relinks takes the modules another relinked${
+            alone ? ' with no translator' : ''}, ${bits}-bit`,
         async()=>{
             // Doom 3's engine thread never came to a relink of its own, and so never looked
             // for the worker executor's: both held a copy of the same code.
-            const { a, b, entries } = await relinkPair(bits, [{}, { relinkAfter: 0 }]);
+            const { a, b, entries } = await relinkPair(bits, [{}, { relinkAfter: 0,
+                ...alone ? { worker: true, translators: 0, holdMs: 0 } : {} }], 50,
+            alone ? lendOnce : undefined);
             const [one, other] = [a.diagnostics(), b.diagnostics()];
             assert.equal(other.relinks, 0);
             assert.equal(other.relinked, entries.length);
@@ -728,6 +749,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             assert.equal(other.heldBytes, one.relinkBytes, 'the same modules, held once more');
             assert.equal(other.adoptedBytes, other.heldBytes, 'all of them another\'s');
         });
+    }
 
     test(`an executor that meets new code all the time relinks its own when another relinks,`
         + ` ${bits}-bit`, async()=>{

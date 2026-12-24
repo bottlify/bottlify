@@ -949,7 +949,8 @@ export class BlockMemory {
      * destination's page is neither inaccessible nor holding translated code,
      * the source's can be read, and a copy's destination does not lie just
      * ahead of its source the way the copy goes, where the processor reads
-     * what it has just written and a memmove does not.
+     * what it has just written and a memmove does not: in memory, as one frame
+     * may lie at two addresses.
      *
      * @param {boolean} copy @param {number} to @param {number} from
      * @param {number} size @param {number} count @param {number} value
@@ -973,14 +974,18 @@ export class BlockMemory {
         const low = down ? to + size - bytes : to;
         if (copy)
         {
-            if ((pageFlags[from >>> 12] & PageFlag.INACCESSIBLE) !== 0
-                || (((down ? from - to : to - from) - 1) >>> 0) < bytes - 1)
+            if ((pageFlags[from >>> 12] & PageFlag.INACCESSIBLE) !== 0)
             {
                 return 0;
             }
             const lowest = down ? from + size - bytes : from;
             const lowAt = this.placeBoth(low, lowest, true);
             const source = this.place(lowest);
+            const lead = down ? source - lowAt : lowAt - source;
+            if (lead > 0 && lead < bytes)
+            {
+                return 0;
+            }
             // The views read after the places, which may have made them again (`fit`).
             this.ramBytes.copyWithin(lowAt, source, source + bytes);
         }

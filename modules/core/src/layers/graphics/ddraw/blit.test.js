@@ -38,8 +38,9 @@ function ram(size = 0x800){
         bytes,
         readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
             bytes.slice(at, at + length),
+        // A copy, as memory whose frames lie apart gives: what is written into it is lost.
         windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            bytes.subarray(at, at + length),
+            bytes.slice(at, at + length),
         writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
             bytes.set(value, at),
     };

@@ -121,8 +121,13 @@ export function createAudioModule(){
 
             // Guest memory a sound buffer or a codec's state lives in: the process's
             // heap, win32's, where the program's own allocations are.
-            /** @param {number} bytes */
-            const allocate = bytes=>win32.heap().allocate(bytes);
+            /**
+             * @param {number} bytes
+             * @param {number} [alignment]  a codec's region is aligned to its size, so it lies
+             *     in one frame and what is written through its window stays
+             */
+            const allocate = (bytes, alignment)=>win32.heap().allocate(bytes,
+                alignment === undefined ? undefined : { alignment });
             /** @param {number} address */
             const free = address=>win32.heap().free(address);
             /** @param {string} api */

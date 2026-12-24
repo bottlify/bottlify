@@ -31,7 +31,9 @@
 import { COLORONCOLOR, bitBlt, stretchBlt, stretchTarget } from './blit.js';
 import { channelsOf, packPixel, unpackPixel } from './channels.js';
 import { SRCCOPY } from './rop.js';
-import { BI_BITFIELDS, createSurface, dibPitch, isEmptyRect, nearestEntry } from './surface.js';
+import {
+    BI_BITFIELDS, MONOCHROME, createSurface, dibPitch, isEmptyRect, nearestEntry,
+} from './surface.js';
 
 /** BI_RGB: uncompressed, with the channel layout the bit count implies. */
 export const BI_RGB = 0;
@@ -317,6 +319,7 @@ function dibSurface(image){
     const surface = {
         width,
         height,
+        depth: bitCount,
         /** @param {number} y @param {number} x @param {number} count @param {Uint32Array} into @param {number} at */
         readRow(y, x, count, into, at){
             const row = (topDown ? y : height - 1 - y) - startScan;
@@ -389,7 +392,7 @@ export function decodeDib(image){
     {
         source.readRow?.(y, 0, width, words, y * width);
     }
-    return out;
+    return Object.assign(out, { depth: image.header.bitCount });
 }
 
 /**
@@ -696,6 +699,8 @@ export function stretchDIBits(options){
         rop,
         mode: options.mode,
         pattern: options.pattern,
+        // It has no background of its own to be 1: white is, as for a DC nobody has set.
+        convert: options.dest.mono === true ? whiteIsOne : null,
     }));
     if (!drawn)
     {
@@ -707,6 +712,14 @@ export function stretchDIBits(options){
     }
     return rop === SRCCOPY ? height : header.height;
 }
+
+/**
+ * A picture's pixel on a monochrome bitmap: 1 where it is white, its unused byte zero as well
+ * (Wine's dib.c "BitBlt dst 1-bpp ddb").
+ *
+ * @param {number} pixel
+ */
+const whiteIsOne = pixel=>MONOCHROME[pixel === MONOCHROME[1] ? 1 : 0];
 
 /**
  * StretchDIBits of a run-length encoded DIB: the stretch runs as for any

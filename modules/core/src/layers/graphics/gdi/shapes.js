@@ -199,7 +199,7 @@ export function polyline(painter, points, pen, closed = false){
     }
     if (pen.nib)
     {
-        fillRings(painter, strokeFigures(points, closed, pen.nib),
+        fillRings(painter, strokeFigures(points, closed, pen.nib, painter.clip),
             pen.ink ?? solidPattern(pen.color), true);
         return;
     }

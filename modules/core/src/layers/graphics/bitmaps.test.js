@@ -83,6 +83,8 @@ async function assemble({ canvas = false } = {}){
                         ram.set(bytes, address),
                     window: (/** @type {number} */ address, /** @type {number} */ length)=>
                         ram.subarray(address, address + length),
+                    contiguous: (/** @type {number} */ address, /** @type {number} */ length)=>
+                        ram.subarray(address, address + length),
                     readU32: (/** @type {number} */ address)=>view.getUint32(address, true),
                 });
             }

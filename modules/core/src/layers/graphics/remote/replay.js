@@ -2528,12 +2528,15 @@ export function createRecording(options){
         {
             readbacks.set(one, filled);
         }
+        // For who answers a lock without a call that comes here (`createLevelLocks`).
+        into.filling = filled;
         filled.then(()=>{
             for (const one of filledNow)
             {
                 if (readbacks.get(one) === filled)
                 {
                     readbacks.delete(one);
+                    into.filling = null;
                 }
             }
         });
