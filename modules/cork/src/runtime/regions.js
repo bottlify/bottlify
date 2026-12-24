@@ -63,7 +63,9 @@ export function createRegions(state){
         heldStarts.add(eip * 16 + entries.topOf(index));
         entries.remove(index);
         recordOf.delete(index);
-        record.slots = record.slots.filter(slot=>slot !== index);
+        // By no closure over `index`: it would cost an object at every leave held above.
+        const slot = record.slots.indexOf(index);
+        slot >= 0 && record.slots.splice(slot, 1);
         entries.noteStart(eip);
         counts.heldEntries++;
     };
