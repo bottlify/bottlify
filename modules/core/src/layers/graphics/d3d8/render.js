@@ -38,6 +38,7 @@
 import { ByteWindow, GuestSpan, putBytes, sourceFields, viewOf } from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { wordsOf } from '../internal/buffer-words.js';
+import { bufferKind, createHeldBy } from '../internal/held-by.js';
 import { writeRange } from '../../../system/port.js';
 import { floatBits } from '../../../system/floats.js';
 import { createFrameHistory } from './frame-history.js';
@@ -3736,6 +3737,8 @@ export function createRenderer(options){
     const dirtyTargets = new WeakSet();
     /** @type {WeakMap<object, any>} d3d8 buffer -> { gpu, held } */
     const buffers = new WeakMap();
+    /** What was made for each on the GPU and is not given back, for the report. @type {Set<any>} */
+    const madeBuffers = new Set();
     /** @type {WeakMap<object, any>} d3d8 texture -> { gpu, dirty, ... } */
     const textures = new WeakMap();
     /**
@@ -6263,6 +6266,17 @@ export function createRenderer(options){
         return out;
     };
 
+    /** What the backend keeps beside the program's memory for the buffers made now. */
+    const shadowsHeld = ()=>{
+        const by = createHeldBy();
+        for (const { kind, gpu } of madeBuffers)
+        {
+            const { shadow } = gpu.held;
+            shadow > 0 && by.took(kind, shadow);
+        }
+        return by.line(false);
+    };
+
     /** @param {any} buffer a d3d8 vertex or index buffer */
     const bufferFor = buffer=>buffers.get(buffer) ?? madeBuffer(buffer);
     /**
@@ -6280,6 +6294,7 @@ export function createRenderer(options){
             && typeof buffer.base === 'number';
         const made = {
             system,
+            kind: bufferKind(buffer.pool, buffer.usage),
             gpu: backend.createDynamicBuffer({
                 size: buffer.length,
                 usage: (index ? BufferUsage.INDEX : BufferUsage.VERTEX) | BufferUsage.COPY_DST
@@ -6295,6 +6310,7 @@ export function createRenderer(options){
             fresh: buffer.pool === D3DPOOL.MANAGED || buffer.pool === D3DPOOL.SYSTEMMEM,
         };
         buffers.set(buffer, made);
+        madeBuffers.add(made);
         // The last release gives the buffer's GPU memory back, as a texture's
         // does: once no stream binds it and the frames that drew from it are
         // replayed. A program that loads a level makes and drops buffers by
@@ -12281,6 +12297,7 @@ export function createRenderer(options){
                     {
                         releasedBuffers.delete(buffer);
                         buffers.delete(buffer);
+                        madeBuffers.delete(entry);
                         const gpu = entry.gpu;
                         chain = chain.then(()=>backend.releaseDynamicBuffer?.(gpu))
                             .catch(failure);
@@ -12429,6 +12446,8 @@ export function createRenderer(options){
                 ...verify ? { verifyDynamic: verify.figures() } : {},
                 // What the uploads waiting for their frames keep, and where.
                 keptTexels: texelStore.figures(),
+                // The copies kept beside the program's own memory, by the buffers' kind.
+                shadows: shadowsHeld(),
                 statesNamed: counters.statesNamed,
                 programs: programs.stats(),
                 // The fixed-function pipelines the backend built, and the GPU's

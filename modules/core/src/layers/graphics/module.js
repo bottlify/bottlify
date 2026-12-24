@@ -2058,6 +2058,8 @@ export function createGraphicsModule(){
                     // recording side's are the cache's `heldByName`.
                     // Direct3D 8's and 9's, by pool, in the program's own memory: one copy.
                     d3d9Held: seam?.device?.held ?? null,
+                    // And what the backend keeps beside it, which nobody is owed.
+                    d3d9Shadows: seam?.device?.shadows ?? null,
                     d3d10Held: seam?.direct3d10?.renderer?.held ?? null,
                     // DXT textures kept as BC blocks on the GPU, or decoded first:
                     // as the device that draws took them, the worker's where it draws.

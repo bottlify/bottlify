@@ -53,7 +53,7 @@ import { writeRecords } from '../../../system/records.js';
 import { transformGuestRecords } from '../../../system/port.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
-import { BUFFERS_BY_POOL, TEXTURES_BY_POOL } from '../internal/held-by.js';
+import { TEXTURES_BY_POOL, bufferKind } from '../internal/held-by.js';
 import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
 import { TargetPictures } from '../internal/target-pictures.js';
 import {
@@ -1654,7 +1654,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const createBuffer = options=>{
         // Its storages go back when the last reference does, the program's or
         // the device's binding, whichever is later.
-        const storages = [allocate(options.length, true, BUFFERS_BY_POOL[options.pool])];
+        const storages = [allocate(options.length, true, bufferKind(options.pool, options.usage))];
         const bufferCount = explicitCount(options.pool, ()=>storages.forEach(free),
             options.length);
         const locks = createBufferLocks({
@@ -1729,7 +1729,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         });
         Object.assign(buffer, storageCalls(buffer, storages,
             { allocate: bytes=>storage.whole(()=>allocate(bytes, true,
-                BUFFERS_BY_POOL[options.pool]), 0), renderer,
+                bufferKind(options.pool, options.usage)), 0), renderer,
             left: services.leftStorage }));
         return buffer;
     };
