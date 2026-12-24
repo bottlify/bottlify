@@ -660,7 +660,7 @@ export function createProcessFunctions(host){
                     {
                         return STATUS.INVALID_HANDLE;
                     }
-                    if (wholeAddress(count) !== 0)
+                    if (count !== 0)
                     {
                         guest.set32(count, previous);
                     }
@@ -684,7 +684,7 @@ export function createProcessFunctions(host){
                     {
                         return STATUS.INVALID_HANDLE;
                     }
-                    if (wholeAddress(count) !== 0)
+                    if (count !== 0)
                     {
                         guest.set32(count, previous);
                     }
@@ -707,7 +707,7 @@ export function createProcessFunctions(host){
             sig: 'NTSTATUS NtTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus)',
             /** @param {number[]} args */
             handler: ([handle, code])=>{
-                if ((handle >>> 0) !== 0)
+                if (handle !== 0)
                 {
                     const { result, error } = quietly('TerminateProcess', [handle, code]);
                     if (typeof result !== 'number')
@@ -761,13 +761,13 @@ export function createProcessFunctions(host){
                 + 'PPS_ATTRIBUTE_LIST AttributeList)',
             /** @param {number[]} args */
             handler: ([out, , , process, start, argument, flags, , commit, reserve])=>{
-                if (wholeAddress(out) === 0 || wholeAddress(start) === 0)
+                if (out === 0 || start === 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const suspended = ((flags >>> 0) & THREAD_CREATE_FLAGS_CREATE_SUSPENDED) !== 0;
-                const skipAttach = ((flags >>> 0) & THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH) !== 0;
-                if (((flags >>> 0) & THREAD_CREATE_FLAGS_SKIP_LOADER_INIT) !== 0
+                const suspended = (flags & THREAD_CREATE_FLAGS_CREATE_SUSPENDED) !== 0;
+                const skipAttach = (flags & THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH) !== 0;
+                if ((flags & THREAD_CREATE_FLAGS_SKIP_LOADER_INIT) !== 0
                     && !unhonoured.has(THREAD_CREATE_FLAGS_SKIP_LOADER_INIT))
                 {
                     unhonoured.add(THREAD_CREATE_FLAGS_SKIP_LOADER_INIT);
@@ -777,7 +777,7 @@ export function createProcessFunctions(host){
                 // Made stopped, so that its block says so before it runs.
                 const made = makeThread({ process, start, argument,
                     suspended: suspended || skipAttach,
-                    hidden: ((flags >>> 0) & THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER) !== 0,
+                    hidden: (flags & THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER) !== 0,
                     commit, reserve });
                 /** @param {any} thread */
                 const settle = thread=>{
@@ -785,7 +785,7 @@ export function createProcessFunctions(host){
                     {
                         return thread.status;
                     }
-                    if (((flags >>> 0) & THREAD_CREATE_FLAGS_BYPASS_PROCESS_FREEZE) !== 0)
+                    if ((flags & THREAD_CREATE_FLAGS_BYPASS_PROCESS_FREEZE) !== 0)
                     {
                         unfrozen.add(thread.id);
                     }
@@ -813,7 +813,7 @@ export function createProcessFunctions(host){
             /** @param {number[]} args */
             handler: ([process, , suspended, , reserve, commit, start, argument, out,
                 client])=>{
-                if (wholeAddress(start) === 0)
+                if (start === 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
@@ -825,7 +825,7 @@ export function createProcessFunctions(host){
                     {
                         return thread.status;
                     }
-                    if (wholeAddress(out) !== 0)
+                    if (out !== 0)
                     {
                         guest.setPtr(out, thread.handle);
                     }
@@ -833,9 +833,9 @@ export function createProcessFunctions(host){
                     {
                         quietly('CloseHandle', [thread.handle]);
                     }
-                    if (wholeAddress(client) !== 0)
+                    if (client !== 0)
                     {
-                        writeClient(wholeAddress(client),
+                        writeClient(client,
                             quietly('GetProcessIdOfThread', [thread.handle]).result >>> 0,
                             thread.id);
                     }
@@ -891,11 +891,11 @@ export function createProcessFunctions(host){
             /** @param {number[]} args */
             handler: ([out, access, attributes, client])=>{
                 void attributes;
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                if (wholeAddress(client) === 0)
+                if (client === 0)
                 {
                     return STATUS.INVALID_PARAMETER_MIX;
                 }
@@ -934,7 +934,7 @@ export function createProcessFunctions(host){
                 + 'PHANDLE NewThread)',
             /** @param {number[]} args */
             handler: ([process, thread, access, attributes, flags, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
@@ -974,19 +974,18 @@ export function createProcessFunctions(host){
                 {
                     return STATUS.RESOURCE_DATA_NOT_FOUND;
                 }
-                const wanted = id >>> 0;
                 const blocks = guest.u32(table);
                 for (let block = 0; block < blocks && 4 + (block + 1) * 12 <= size; block++)
                 {
                     const at = table + 4 + block * 12;
                     const low = guest.u32(at);
                     const high = guest.u32(at + 4);
-                    if (wanted < low || wanted > high)
+                    if (id < low || id > high)
                     {
                         continue;
                     }
                     let entry = table + guest.u32(at + 8);
-                    for (let skip = low; skip < wanted; skip++)
+                    for (let skip = low; skip < id; skip++)
                     {
                         const length = guest.u16(entry);
                         if (length === 0 || entry + length > table + size)
@@ -1037,7 +1036,7 @@ export function createProcessFunctions(host){
                 + 'PUNICODE_STRING ShellInfo, PUNICODE_STRING RuntimeData, ULONG Flags)',
             /** @param {number[]} args */
             handler: args=>createParameters(args.slice(0, 10),
-                ((args[10] >>> 0) & PROCESS_PARAMS_FLAG_NORMALIZED) !== 0),
+                (args[10] & PROCESS_PARAMS_FLAG_NORMALIZED) !== 0),
         },
 
         /** The block back to the process heap it came from. */
@@ -1045,9 +1044,9 @@ export function createProcessFunctions(host){
             sig: 'NTSTATUS RtlDestroyProcessParameters(PRTL_USER_PROCESS_PARAMETERS)',
             /** @param {number[]} args */
             handler: ([block])=>{
-                if (wholeAddress(block) !== 0)
+                if (block !== 0)
                 {
-                    host.free(wholeAddress(block));
+                    host.free(block);
                 }
                 return STATUS.SUCCESS;
             },
@@ -1070,8 +1069,8 @@ export function createProcessFunctions(host){
                 + 'PRTL_USER_PROCESS_INFORMATION ProcessInformation)',
             /** @param {number[]} args */
             handler: ([image, , parameters, , , , inherit, , , information])=>{
-                if (wholeAddress(image) === 0 || wholeAddress(parameters) === 0
-                    || wholeAddress(information) === 0)
+                if (image === 0 || parameters === 0
+                    || information === 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
@@ -1089,7 +1088,7 @@ export function createProcessFunctions(host){
                     port.setPtr(PROCESS_INFORMATION.ThreadHandle, child.thread);
                     port.setPtr(PROCESS_INFORMATION.UniqueProcess, child.processId);
                     port.setPtr(PROCESS_INFORMATION.UniqueThread, child.threadId);
-                    guest.setBytes(wholeAddress(information), answer);
+                    guest.setBytes(information, answer);
                     return STATUS.SUCCESS;
                 };
                 return made instanceof Promise ? made.then(settle) : settle(made);
@@ -1117,21 +1116,21 @@ export function createProcessFunctions(host){
             /** @param {number[]} args */
             handler: ([processOut, threadOut, , , , , processFlags, threadFlags, parameters,
                 createInfo, attributes])=>{
-                if (wholeAddress(processOut) === 0 || wholeAddress(threadOut) === 0
-                    || wholeAddress(parameters) === 0 || wholeAddress(attributes) === 0
-                    || ((threadFlags >>> 0) & THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER) !== 0)
+                if (processOut === 0 || threadOut === 0
+                    || parameters === 0 || attributes === 0
+                    || (threadFlags & THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER) !== 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const list = attributeList(wholeAddress(attributes));
+                const list = attributeList(attributes);
                 const imageName = list.get(PS_ATTRIBUTE_IMAGE_NAME);
                 if (!imageName)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
                 const image = guest.text(imageName.value, true, imageName.size, true);
-                const made = spawn(image, wholeAddress(parameters),
-                    ((processFlags >>> 0) & PROCESS_CREATE_FLAGS_INHERIT_HANDLES) !== 0);
+                const made = spawn(image, parameters,
+                    (processFlags & PROCESS_CREATE_FLAGS_INHERIT_HANDLES) !== 0);
                 /** @param {Spawned} child */
                 const settle = child=>{
                     if ('status' in child)
@@ -1145,11 +1144,11 @@ export function createProcessFunctions(host){
                     {
                         writeClient(client.value, child.processId, child.threadId);
                     }
-                    if (wholeAddress(createInfo) !== 0)
+                    if (createInfo !== 0)
                     {
-                        guest.set32(wholeAddress(createInfo) + width, PS_CREATE_SUCCESS);
+                        guest.set32(createInfo + width, PS_CREATE_SUCCESS);
                     }
-                    if (((threadFlags >>> 0) & THREAD_CREATE_FLAGS_CREATE_SUSPENDED) === 0)
+                    if ((threadFlags & THREAD_CREATE_FLAGS_CREATE_SUSPENDED) === 0)
                     {
                         const resumed = quietly('ResumeThread', [child.thread]).result;
                         if (resumed instanceof Promise)

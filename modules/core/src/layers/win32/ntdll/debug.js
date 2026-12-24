@@ -148,7 +148,7 @@ export function createDebugFunctions(host){
             argBytes: 4 + VARIADIC_SLOTS * 4,
             /** @param {number[]} args */
             handler: args=>{
-                const format = wholeAddress(args[0]);
+                const format = args[0];
                 if (format === 0)
                 {
                     return STATUS.SUCCESS;
@@ -195,12 +195,12 @@ export function createDebugFunctions(host){
             /** @param {number[]} args */
             handler: ([prefix, , , format, list])=>{
                 const lead =
-                    wholeAddress(prefix) === 0 ? '' : host.guest.cstr(wholeAddress(prefix),
+                    prefix === 0 ? '' : host.guest.cstr(prefix,
                         DBG_PRINT_LIMIT);
                 const print = host.crt._snprintf;
                 const say = host.kernel32.OutputDebugStringA;
                 const buffer = host.allocate(DBG_PRINT_LIMIT + 1);
-                if (!print || !say || buffer === 0 || wholeAddress(format) === 0)
+                if (!print || !say || buffer === 0 || format === 0)
                 {
                     return STATUS.SUCCESS;
                 }
@@ -224,13 +224,13 @@ export function createDebugFunctions(host){
             sig: 'ULONG DbgPrompt(PCCH Prompt, PCH Response, ULONG MaximumResponseLength)',
             /** @param {number[]} args */
             handler: ([prompt, response, most])=>{
-                if (wholeAddress(prompt) !== 0)
+                if (prompt !== 0)
                 {
                     host.kernel32.OutputDebugStringA?.handler([prompt]);
                 }
-                if (wholeAddress(response) !== 0 && (most >>> 0) !== 0)
+                if (response !== 0 && most !== 0)
                 {
-                    guest.set8(wholeAddress(response), 0);
+                    guest.set8(response, 0);
                 }
                 return 0;
             },
@@ -259,7 +259,7 @@ export function createDebugFunctions(host){
                 const teb = host.teb();
                 if (teb === 0)
                 {
-                    detached = handle >>> 0;
+                    detached = handle;
                 }
                 else
                 {

@@ -388,8 +388,8 @@ export function createCompressionFunctions(host){
                 {
                     return refusal;
                 }
-                guest.set32(wholeAddress(buffer), WORKSPACE);
-                guest.set32(wholeAddress(fragment), FRAGMENT_WORKSPACE);
+                guest.set32(buffer, WORKSPACE);
+                guest.set32(fragment, FRAGMENT_WORKSPACE);
                 return STATUS_SUCCESS;
             },
         },
@@ -410,16 +410,16 @@ export function createCompressionFunctions(host){
                 const output = new ByteRange(guest.run);
                 try
                 {
-                    const packed = compress(read(input, length), output, room >>> 0);
-                    if (packed.length > (room >>> 0))
+                    const packed = compress(read(input, length), output, room);
+                    if (packed.length > room)
                     {
                         return STATUS_BUFFER_TOO_SMALL;
                     }
                     if (packed.length > 0)
                     {
-                        guest.setBytes(wholeAddress(out), packed);
+                        guest.setBytes(out, packed);
                     }
-                    guest.set32(wholeAddress(final), packed.length);
+                    guest.set32(final, packed.length);
                     return STATUS_SUCCESS;
                 }
                 catch (e){
@@ -466,7 +466,7 @@ export function createCompressionFunctions(host){
                 + 'PUCHAR CompressedBuffer, ULONG CompressedBufferSize, ULONG FragmentOffset, '
                 + 'PULONG FinalUncompressedSize, PVOID WorkSpace)',
             /** @param {number[]} args */
-            handler: args=>decompressInto(args, args[5] >>> 0, true, args[6]),
+            handler: args=>decompressInto(args, args[5], true, args[6]),
         },
     };
 }

@@ -236,7 +236,7 @@ export function createAtomTableFunctions(host){
                 }
                 guest.set32(block, SIGNATURE);
                 tables.set(block, new Map());
-                guest.setPtr(wholeAddress(out), block);
+                guest.setPtr(out, block);
                 return STATUS.SUCCESS;
             },
         },
@@ -249,8 +249,8 @@ export function createAtomTableFunctions(host){
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                tables.delete(wholeAddress(table));
-                host.free(wholeAddress(table));
+                tables.delete(table);
+                host.free(table);
                 return STATUS.SUCCESS;
             },
         },
@@ -369,11 +369,11 @@ export function createAtomTableFunctions(host){
                 }
                 if (refCount !== 0)
                 {
-                    guest.set32(wholeAddress(refCount), /** @type {number} */ (found.references));
+                    guest.set32(refCount, /** @type {number} */ (found.references));
                 }
                 if (pinCount !== 0)
                 {
-                    guest.set32(wholeAddress(pinCount), found.pinned ? 1 : 0);
+                    guest.set32(pinCount, found.pinned ? 1 : 0);
                 }
                 if (name === 0 || nameLength === 0)
                 {
@@ -382,12 +382,12 @@ export function createAtomTableFunctions(host){
                 const room = guest.u32(nameLength);
                 if (room < 2)
                 {
-                    guest.set32(wholeAddress(nameLength), found.name.length * 2);
+                    guest.set32(nameLength, found.name.length * 2);
                     return STATUS.BUFFER_TOO_SMALL;
                 }
                 const text = found.name.slice(0, Math.floor(room / 2) - 1);
-                guest.setText(wholeAddress(name), text, true);
-                guest.set32(wholeAddress(nameLength), text.length * 2);
+                guest.setText(name, text, true);
+                guest.set32(nameLength, text.length * 2);
                 return STATUS.SUCCESS;
             },
         },
@@ -444,26 +444,24 @@ export function createAtomTableFunctions(host){
                 {
                     return found.status;
                 }
-                const size = length >>> 0;
-                if (size < BASIC_NAME_AT)
+                if (length < BASIC_NAME_AT)
                 {
                     return STATUS.INFO_LENGTH_MISMATCH;
                 }
-                const at = wholeAddress(buffer);
-                guest.fill(at, 0, BASIC_NAME_AT);
-                guest.set16(at, /** @type {number} */ (found.references));
-                guest.set16(at + 2, found.pinned ? 1 : 0);
-                guest.set16(at + 4, found.name.length * 2);
-                if (size <= BASIC_SIZE)
+                guest.fill(buffer, 0, BASIC_NAME_AT);
+                guest.set16(buffer, /** @type {number} */ (found.references));
+                guest.set16(buffer + 2, found.pinned ? 1 : 0);
+                guest.set16(buffer + 4, found.name.length * 2);
+                if (length <= BASIC_SIZE)
                 {
                     return STATUS.BUFFER_TOO_SMALL;
                 }
-                const text = found.name.slice(0, Math.floor((size - BASIC_NAME_AT) / 2) - 1);
+                const text = found.name.slice(0, Math.floor((length - BASIC_NAME_AT) / 2) - 1);
                 guest.setText((buffer + BASIC_NAME_AT) >>> 0, text, true);
                 guest.set16((buffer + 4) >>> 0, text.length * 2);
                 if (returned !== 0)
                 {
-                    guest.set32(wholeAddress(returned), BASIC_NAME_AT + (text.length + 1) * 2);
+                    guest.set32(returned, BASIC_NAME_AT + (text.length + 1) * 2);
                 }
                 return STATUS.SUCCESS;
             },

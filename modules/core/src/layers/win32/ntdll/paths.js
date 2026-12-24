@@ -335,7 +335,7 @@ export function createPathFunctions(host){
             sig: 'ULONG RtlDetermineDosPathNameType_U(PCWSTR Path)',
             /** @param {number[]} args */
             handler: ([path])=>(path === 0 ? 0
-                : dosPathType(guest.wstr(wholeAddress(path), 0x10000))),
+                : dosPathType(guest.wstr(path, 0x10000))),
         },
 
         /**
@@ -347,7 +347,7 @@ export function createPathFunctions(host){
             /** @param {number[]} args */
             handler: ([path])=>{
                 const found = path === 0 ? null
-                    : dosDeviceName(guest.wstr(wholeAddress(path), 0x10000));
+                    : dosDeviceName(guest.wstr(path, 0x10000));
                 return found === null ? 0 : (found.offset << 16 | found.length) >>> 0;
             },
         },
@@ -369,18 +369,18 @@ export function createPathFunctions(host){
                 const upper = text.toUpperCase();
                 if (oem !== 0)
                 {
-                    const head = readDescriptor(wholeAddress(oem));
+                    const head = readDescriptor(oem);
                     if (head.maximumLength < upper.length)
                     {
                         return 0;
                     }
                     guest.setBytes(head.buffer, Uint8Array.from(upper, c=>c.charCodeAt(0) & 0xff));
-                    guest.set16(wholeAddress(oem), upper.length);
+                    guest.set16(oem, upper.length);
                 }
                 const { legal, spaces: hasSpaces } = shortNameLegality(text);
                 if (legal && spaces !== 0)
                 {
-                    guest.set8(wholeAddress(spaces), hasSpaces ? 1 : 0);
+                    guest.set8(spaces, hasSpaces ? 1 : 0);
                 }
                 return legal ? 1 : 0;
             },
@@ -396,12 +396,12 @@ export function createPathFunctions(host){
                 + 'PWSTR *FilePart)',
             /** @param {number[]} args */
             handler: ([name, size, buffer, filePart])=>{
-                if (name === 0 || guest.wstr(wholeAddress(name), 2 * 2) === '')
+                if (name === 0 || guest.wstr(name, 2 * 2) === '')
                 {
                     return 0;
                 }
                 const chars = host.kernel32.GetFullPathNameW.handler(
-                    [name, (size >>> 0) >>> 1, buffer, filePart]) >>> 0;
+                    [name, size >>> 1, buffer, filePart]) >>> 0;
                 return chars * 2;
             },
         },
@@ -413,7 +413,7 @@ export function createPathFunctions(host){
                     sig: 'ULONG RtlGetCurrentDirectory_U(ULONG Size, PWSTR Buffer)',
                     /** @param {number[]} args */
                     handler: ([size, buffer])=>(host.kernel32.GetCurrentDirectoryW.handler(
-                        [(size >>> 0) >>> 1, buffer]) >>> 0) * 2,
+                        [size >>> 1, buffer]) >>> 0) * 2,
                 },
 
                 RtlSetCurrentDirectory_U: {
