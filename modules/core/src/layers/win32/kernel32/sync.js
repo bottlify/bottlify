@@ -378,19 +378,16 @@ export function createSyncFunctions(host){
     /**
      * What a stopped thread will run with, as GetThreadContext reads it: its
      * saved registers, under what a SetThreadContext not yet run put in their
-     * place - a caller that sets a context and reads it back sees its own.
+     * place - a caller that sets a context and reads it back sees its own. One in
+     * a wait stands where the call returns to, never inside our stub: a program
+     * that puts back the context it read would send it there for good.
      *
      * @param {any} thread
      */
     const stoppedRegisters = thread=>{
         const saved = savedRegisters(thread.context);
-        const pending = thread.resumeRegisters;
-        if (!pending)
-        {
-            return saved;
-        }
         // A 64-bit thread's registers whole are read by `writeLongContext`.
-        const registers = { ...pending };
+        const registers = { ...thread.resumeRegisters };
         delete registers.long;
         return { ...saved, ...registers,
             ...thread.parkedReturn !== null && thread.parkedReturn !== undefined

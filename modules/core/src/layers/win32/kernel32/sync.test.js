@@ -1585,3 +1585,22 @@ test('x64 control addresses survive a wait, a partial edit and a new continuatio
     assert.equal(other.resumeStack, 0x5_00007000);
     assert.deepEqual(control(), [0x5_00007000n, 0x6_00403000n]);
 });
+
+test('a 32-bit thread in a wait stands where its call returns to, not in our stub', ()=>{
+    // The stub's address, put back by a program that restores the context it read, sent the
+    // thread to the place our own waits park at, for good.
+    const host = /** @type {any} */ (fakeHost());
+    const other = host.threads.second;
+    other.context = { ...other.context, reg32: new Int32Array(8), eip: 0x10051a };
+    other.context.reg32[4] = 0x5000;
+    other.parkedReturn = 0x401551;
+    other.resumeStack = 0x500c;
+    host.register(0x20, 'thread', other);
+    const fns = createSyncFunctions(host);
+    const view = new DataView(host.bytes.buffer);
+    const at = 0x400;
+    view.setUint32(at, 0x10001, true);
+    assert.equal(fns.GetThreadContext.handler([0x20, at]), 1);
+    assert.deepEqual([view.getUint32(at + 0xb8, true), view.getUint32(at + 0xc4, true)],
+        [0x401551, 0x500c]);
+});
