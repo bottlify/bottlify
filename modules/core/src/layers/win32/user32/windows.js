@@ -63,7 +63,7 @@ import {
     writeWindowClass, lowLevelBytes,
     BSMINFO, COPYDATASTRUCT, FLASHWINFO, TRACKMOUSEEVENT, structIn,
 } from './structs.js';
-import { convertCharacter, textAs, translated } from './unicode.js';
+import { convertCharacter, textAs, toOurs, translated } from './unicode.js';
 import { DESKTOP_WINDOW, HWND_BROADCAST, createWindowDirectory } from './directory.js';
 import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
@@ -1475,9 +1475,12 @@ export function createWindowFunctions(host){
             // class's: it is DefDlgProcA or DefDlgProcW by the window's kind,
             // and hands the dialog procedure the message as the window took
             // it (`controls.js` dialogProc).
-            const reads = procedure === controlProcedures['#32770'] && record?.unicode === true;
-            return record ? translated(host, message, reads,
-                text=>watchDispatch(host, text, procedure(record, text, on)), record.style) : 0;
+            const dialog = procedure === controlProcedures['#32770'];
+            const run = (/** @type {any} */ text)=>
+                watchDispatch(host, text, procedure(record, text, on));
+            return !record ? 0
+                : dialog ? translated(host, message, record.unicode === true, run, record.style)
+                    : toOurs(host, message, run, record.style);
         }
         // A window's own procedure reads text in the encoding it was set in; a
         // procedure named by its address, as CallWindowProc names one, is
@@ -4308,6 +4311,18 @@ export function createWindowFunctions(host){
     };
 
     /**
+     * A window's text or its length, asked of the window as a program's SendMessage asks: its
+     * own thread runs the procedure, which alone knows the text.
+     *
+     * @param {number} hwnd @param {number} message @param {number} room
+     * @param {number} out  A whole address. @param {import('../common/text.js').Text} text
+     * @returns {number | Promise<number>}
+     */
+    const askText = (hwnd, message, room, out, text)=>
+        (/** @type {any} */ (table))[`SendMessage${text.wide ? 'W' : 'A'}`]
+            .handler([hwnd, message, room, out]);
+
+    /**
      * WM_NCCALCSIZE: the procedure is handed where the window goes, in its
      * parent's client coordinates, and answers where its client area is in
      * it -- in an NCCALCSIZE_PARAMS, with the old rectangles and the
@@ -6762,10 +6777,10 @@ export function createWindowFunctions(host){
                 {
                     return 0;
                 }
-                return guest.writeAnsi(out, record.title, room);
+                return textAs(guest, message.unicode === true).write(out, record.title, room);
             }
             case WM_GETTEXTLENGTH:
-                return guest.A.length(record.title);
+                return textAs(guest, message.unicode === true).length(record.title);
             // The system's colours are set in the context and a brush of the
             // background answered: the window text, on the window colour for
             // an edit or a list box and on the 3D face for the rest (combo.c
@@ -7291,8 +7306,8 @@ export function createWindowFunctions(host){
         }
         const taken = { hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3) };
         // An ANSI one is in the page already: no routine made for each, where a game has thousands.
-        return wide ? translated(host, { ...taken, unicode: true }, false,
-            ansi=>defWindowProc(record, ansi, thread)) : defWindowProc(record, taken, thread);
+        return wide ? toOurs(host, { ...taken, unicode: true },
+            text=>defWindowProc(record, text, thread)) : defWindowProc(record, taken, thread);
     };
 
     const mdi = createMdi({
@@ -8687,7 +8702,7 @@ export function createWindowFunctions(host){
         ...createDialogFunctions({
             host: Object.assign(Object.create(host), {
                 focus: focusWindow, setFocus, send, sendAcross, callProcedure, geometry,
-                children: childrenOf,
+                emptied, askText, children: childrenOf,
                 defDlgProc: controls.helpers.dialogProc, markDefault: controls.helpers.markDefault,
                 keyDown: (/** @type {number} */ key)=>
                     ((host.keyState?.(key) ?? 0) & 0x8000) !== 0,
@@ -9138,8 +9153,24 @@ export function createWindowFunctions(host){
                 {
                     return text.write(wholeAddress(out), (elsewhere ?? record).title, room);
                 }
-                return (/** @type {any} */ (table))[`SendMessage${text.wide ? 'W' : 'A'}`]
-                    .handler([record.hwnd, WM_GETTEXT, room, wholeAddress(out)]);
+                return askText(record.hwnd, WM_GETTEXT, room, wholeAddress(out), text);
+            },
+        },
+
+        /**
+         * WM_GETTEXTLENGTH, by the rules of GetWindowText. Without the
+         * terminator, unlike the buffer size that takes -- a caller allocates
+         * this plus one.
+         */
+        GetWindowTextLength: {
+            text: true,
+            sig: 'int GetWindowTextLength(HWND hWnd)',
+            handler: ([hwnd], text)=>{
+                const record = live(hwnd);
+                const read = !record ? directory.describe(hwnd, processId)
+                    : ownedElsewhere(record) ? record : null;
+                return read ? text.length(read.title)
+                    : record ? askText(record.hwnd, WM_GETTEXTLENGTH, 0, 0, text) : 0;
             },
         },
 

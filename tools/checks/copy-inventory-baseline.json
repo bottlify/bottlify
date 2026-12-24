@@ -2004,8 +2004,7 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/user32/dialogs.js": {
-   "guest -> host, string": 1,
-   "host -> guest (writeMemory)": 1
+   "guest -> host, string": 1
   },
   "src/layers/win32/user32/dlgdir.js": {
    "guest -> host, string": 1,
