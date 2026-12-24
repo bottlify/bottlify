@@ -254,6 +254,8 @@ sequenceDiagram
   A filter commits its output allocators before streaming. If one fails, the filter
   returns its error, decommits the previous outputs and stays stopped. If Pause or Run
   fails, the graph stops its filters and returns the first failure.
+  Allocator calls stay on the thread that requested the state change, even when
+  Stop has to wait for a delivery on the streaming thread.
   Each filter is registered as DllRegisterServer registers it, its moniker's
   property bag answering the FilterData a program reads (`devenum.js`); the devices devenum
   lists itself (the audio renderers, each installed video compressor) are `@device:cm:` monikers

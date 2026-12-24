@@ -170,3 +170,36 @@ testAtWidths('ReceiveConnection sees the proposed peer and type until it refuses
     assert.equal(await invoke('Disconnect'), 0);
     assert.equal(references, 0);
 });
+
+testAtWidths('Stop decommits on its caller after the streaming thread finishes', async width=>{
+    const guest = guestOver(new Uint8Array(0x1000), width);
+    const allocator = 0x100;
+    guest.setPtr(allocator, 0x200);
+    guest.setPtr(0x200 + width * 6, 6);
+    const caller = {};
+    let current = caller;
+    let calls = 0;
+    const base = createFilterBase({
+        guest, currentThread: ()=>current, publish: ()=>0, createInstance: ()=>0,
+        allocate: ()=>0, free: ()=>{},
+        callGuest: async(slot, args, thread)=>{
+            assert.equal(slot, 6);
+            assert.equal(thread, caller);
+            calls++;
+            return 0;
+        },
+    });
+    const create = base.defineFilter({
+        clsid: '{1B544C20-FD0B-11CE-8C63-00AA0044B51E}',
+        pins: ()=>[{ direction: 'output', name: 'Video' }],
+        changed: async()=>{
+            current = {};
+            return 0;
+        },
+    });
+    const filter = /** @type {import('./filter.js').Filter} */ (create().state);
+    filter.state = base.STATE_RUNNING;
+    filter.pins[0].allocator = allocator;
+    assert.equal(await base.changeState(filter, base.STATE_STOPPED), 0);
+    assert.equal(calls, 1);
+});
