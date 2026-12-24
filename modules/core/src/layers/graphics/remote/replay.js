@@ -270,8 +270,13 @@ function refsTo(target, count){
     return count;
 }
 
-/** The calls that say which bytes to copy rather than copy them, and the argument they say it in. */
-const MOVES_AT = new Map([['CopyRects', 5], ['UpdateTexture', 2]]);
+/**
+ * The calls that say which bytes to copy rather than copy them: the arguments they say it in
+ * and copy into.
+ */
+const COPIES = /** @type {Record<string, { held: number, into: number } | undefined>} */ ({
+    CopyRects: { held: 5, into: 3 }, UpdateTexture: { held: 2, into: 1 },
+});
 
 /**
  * The moves of a call's structure, its caller left none: the recording makes them.
@@ -487,7 +492,7 @@ const ORIGIN = performance.timeOrigin;
  *     the device's root (`IDirect3D9`), made with no renderer behind it
  * @param {(moves: readonly any[]) => void} [options.applyMoves]
  *     makes the copies a call describes in guest memory, as the caller would
- *     have (`MOVES_AT`): for a copy back the program is answered before it is made
+ *     have (`COPIES`): for a copy back the program is answered before it is made
  * @param {import('../../../system/port.js').Port} options.guest
  *     the program's memory, accessed by address even across physical frames
  * @param {(address: number, length: number) => ({ take: (address: number, length: number)
@@ -1886,7 +1891,7 @@ export function createRecording(options){
         const paced = PACED.has(name);
         const mayAnswer = answers.has(name);
         const making = handsOut(name);
-        const movesAt = MOVES_AT.get(name);
+        const copies = COPIES[name];
         const pure = PURE_GETTERS.has(name);
         const counting = name === 'addRef' || name === 'release';
         const resetting = name === 'Reset' || name === 'ResetEx';
@@ -2263,15 +2268,14 @@ export function createRecording(options){
             }
             // A copy out of a target whose pixels an earlier one asked for and that have not
             // come yet: its memory holds them when that one is answered.
-            const moves = movesAt !== undefined && applyMoves
-                ? takeMoves(applied[movesAt]) : NOTHING;
+            const moves = copies && applyMoves ? takeMoves(applied[copies.held]) : NOTHING;
             const coming = moves.length > 0 ? pixelsComing.get(applied[0]) : undefined;
             if (!mayAnswer || !answered(target, name, applied))
             {
                 called(WAIT.NONE, name);
-                if (moves.length > 0)
+                if (copies && moves.length > 0)
                 {
-                    return copyInTurn(applied[name === 'CopyRects' ? 3 : 1], moves, coming);
+                    return copyInTurn(applied[copies.into], moves, coming);
                 }
                 return typeof result === 'object' ? answerOf(result) : result;
             }
