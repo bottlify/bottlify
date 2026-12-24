@@ -34,7 +34,7 @@
  *                                  [--prefetch]
  *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--copies]
  *                                  [--heap-walk [SECONDS]]
- *                                  [--allocations]
+ *                                  [--allocations] [--watch-left]
  *                                  [--memory-dump S[,S...]] [--memory-pressure]
  *                                  [--export-translations FILE]
  *                                  [--watch SECONDS] [--press LABEL|LABEL... [--press-settle MS]]
@@ -341,6 +341,8 @@ function parse(argv){
         // The machine's memory in megabytes (`machineMemory`): every process of
         // the run together; 0, unset, bounds each process by --memory alone.
         machineMemory: number('--machine-memory', 0),
+        // Writes into memory given back said, by whose it was (`watchLeft`): a hunt's.
+        watchLeft: argv.includes('--watch-left'),
         watch: number('--watch', 0),
         // With --watch: the files under this directory of the volume, counted
         // at every look and listed whenever they change.
@@ -2514,6 +2516,22 @@ export async function game(options){
             thrown.push(`exception: ${params.exceptionDetails?.exception?.description
                 ?? JSON.stringify(params)}`);
         });
+        if (options.watchLeft)
+        {
+            // Said on the console of whichever thread found it, a worker's of a worker too.
+            cdp.on('Target.attachedToTarget', (/** @type {any} */ params)=>{
+                params.targetInfo?.type === 'worker'
+                    && cdp?.send('Runtime.enable', {}, params.sessionId).catch(()=>{});
+            });
+            cdp.on('Runtime.consoleAPICalled', (/** @type {any} */ params)=>{
+                const text = String(params.args?.[0]?.value ?? '');
+                if (/was written after it was given back/.test(text))
+                {
+                    thrown.push(text);
+                    console.log(`  ${((Date.now() - openedAt) / 1000).toFixed(1)} s: ${text}`);
+                }
+            });
+        }
 
         const gpu = await poll(cdp, sessionId,
             'window.__bottlify__ && window.__bottlify__.gpu'
@@ -2556,6 +2574,7 @@ export async function game(options){
             hooks: options.watches,
             record: options.record,
             memorySize: options.memory > 0 ? options.memory * 1024 * 1024 : undefined,
+            watchLeft: options.watchLeft || undefined,
             machineMemory: options.machineMemory > 0
                 ? options.machineMemory * 1024 * 1024 : undefined,
             watch: options.watchImports.length > 0
