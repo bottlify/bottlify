@@ -267,7 +267,7 @@ const EMPTY_FORMAT = new Uint8Array(0);
  *           Told once a connection is made, before Connect or ReceiveConnection
  *           returns; an error undoes it.
  * @property {(pin: Pin) => void | Promise<void>} [disconnected]
- * @property {(pin: Pin, sample: number) => number | Promise<number>} [receive]
+ * @property {(pin: Pin, sample: number, thread: any) => number | Promise<number>} [receive]
  *           An input pin's sample, the program's IMediaSample, one reference lent.
  * @property {(pin: Pin) => number | Promise<number>} [endOfStream]
  * @property {(pin: Pin, begin: boolean) => number | Promise<number>} [flush]
@@ -345,18 +345,18 @@ export function mediaType(fields){
 /**
  * A transform uses one delivery record per pin. Keep simultaneous calls
  * from overwriting the record while the downstream filter has the sample.
- * @param {(sample: number) => Promise<number>} receive
+ * @param {(sample: number, thread: any) => Promise<number>} receive
  */
 export function serialReceiver(receive){
     /** @type {Promise<number> | null} */
     let active = null;
-    /** @param {Pin} _pin @param {number} sample */
-    return async(_pin, sample)=>{
+    /** @param {Pin} _pin @param {number} sample @param {any} thread */
+    return async(_pin, sample, thread)=>{
         for (let pending = active; pending; pending = active)
         {
             await pending;
         }
-        active = receive(sample);
+        active = receive(sample, thread);
         try
         {
             return await active;
@@ -1297,6 +1297,27 @@ export function createFilterBase(host){
         },
     };
 
+    /**
+     * Run can wake a paused Receive on the graph's thread. Every sample
+     * method still belongs to the thread that entered the pin.
+     * @param {Pin} pin @param {number} sample @param {any} thread
+     */
+    const receive = (pin, sample, thread)=>{
+        if (sample === 0)
+        {
+            return E_POINTER;
+        }
+        if (pin.filter.state === STATE_STOPPED)
+        {
+            return VFW_E_WRONG_STATE;
+        }
+        if (pin.flushing)
+        {
+            return S_FALSE;
+        }
+        return pin.spec.receive?.(pin, sample, thread) ?? S_OK;
+    };
+
     /** @type {Record<string, (pin: Pin, args: number[]) => number | Promise<number>>} */
     const memInputMethods = {
         /** HRESULT GetAllocator(IMemAllocator **ppAllocator) */
@@ -1346,29 +1367,15 @@ export function createFilterBase(host){
         },
         GetAllocatorRequirements: ()=>E_NOTIMPL,
         /** HRESULT Receive(IMediaSample *pSample) */
-        Receive: async(pin, [sample])=>{
-            if (sample === 0)
-            {
-                return E_POINTER;
-            }
-            if (pin.filter.state === STATE_STOPPED)
-            {
-                return VFW_E_WRONG_STATE;
-            }
-            if (pin.flushing)
-            {
-                return S_FALSE;
-            }
-            return await pin.spec.receive?.(pin, sample) ?? S_OK;
-        },
+        Receive: (pin, [sample])=>receive(pin, sample, host.currentThread()),
         /** HRESULT ReceiveMultiple(IMediaSample **pSamples, long nSamples, long *nSamplesProcessed) */
         ReceiveMultiple: async(pin, [samples, count, processed])=>{
+            const thread = host.currentThread();
             let done = 0;
             let answer = S_OK;
             for (; done < (count | 0); done++)
             {
-                answer = await memInputMethods.Receive(pin,
-                    [guest.ptr(samples + done * guest.pointerSize)]);
+                answer = await receive(pin, guest.ptr(samples + done * guest.pointerSize), thread);
                 if (answer !== S_OK)
                 {
                     break;

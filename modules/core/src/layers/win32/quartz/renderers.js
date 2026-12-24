@@ -280,7 +280,7 @@ export function createRenderers(base, host, passThru){
                 state.audio.device = null;
                 releaseHeld(state);
             },
-            receive: serialReceiver(async sample=>{
+            receive: serialReceiver(async(sample, thread)=>{
                 const state = stateOf(owner);
                 if (owner.pins[0].ended)
                 {
@@ -296,7 +296,7 @@ export function createRenderers(base, host, passThru){
                         // Preroll makes the stream ready but lies outside the segment.
                         state.self[0] = sample;
                         const preroll = await host.callGuest(guest.method(sample, IS_PREROLL),
-                            state.self, host.currentThread());
+                            state.self, thread);
                         if (preroll === S_OK || generation !== state.generation)
                         {
                             return S_OK;
@@ -308,7 +308,7 @@ export function createRenderers(base, host, passThru){
                         await waitForFilter(state.held, 0xffffffff);
                     }
                     return spec.audio && generation === state.generation
-                        ? await playSample(host, owner.pins[0], sample, state) : S_OK;
+                        ? await playSample(host, owner.pins[0], sample, state, thread) : S_OK;
                 }
                 finally
                 {
