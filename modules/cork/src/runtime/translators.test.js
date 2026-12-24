@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { CACHE_VERSION, moduleDigest, packRegion, unpackRegion } from './cache.js';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { relinkBatch } from './emit-built.js';
-import { growElsewhere } from '../testing/stale-memory.js';
+import { growElsewhere } from '../../../core/src/system/memory-reach.fixture.js';
 import { machine, observe, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
 

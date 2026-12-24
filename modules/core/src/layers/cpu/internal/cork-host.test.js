@@ -11,7 +11,7 @@
  * instruction count; the wider interpreter tier is `cork-host.itest.js`.
  */
 
-import { FRAME_CHECK, createMemory, frameBits } from '@bottlify/cellar';
+import { FRAME_CHECK, createMemory, frameBits, openMemory } from '@bottlify/cellar';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createHook } from 'node:async_hooks';
 import { test } from 'node:test';
@@ -26,7 +26,7 @@ import { testLog } from '../../log/testing.fixture.js';
 import { spaceEnded } from '../module.js';
 import { backDisjoint } from '../disjoint-frames.fixture.js';
 import { testAccount, testPageFile, testRun } from '../testing.fixture.js';
-import { staleMemory } from '../../../system/memory-reach.fixture.js';
+import { seenAsNow } from '../../../system/memory-reach.fixture.js';
 import { readPlaced, placeFrames, scrambleFrames }
     from '../../../../../cork/src/testing/frames.js';
 
@@ -2230,7 +2230,7 @@ test('an executor reads frames another one was given past the end its stale buff
     const run = await spaceRun();
     const first = spaceHost({ executors: 2, run });
     const second = spaceHost({ executors: 2, executor: 1,
-        run: { ...run, memory: staleMemory(run.memory) },
+        run: { ...run, memory: seenAsNow(structuredClone(run.memory)) },
         slotAt: first.slotAt() });
     for (let k = 0; k < 16; k++)
     {
@@ -4028,6 +4028,32 @@ test('a second executor can own a frame before it has opened its source locally'
     assert.equal(owner.frames().figures().owned, before + 1);
     assert.equal(source.fills.size, 0);
     run.close();
+});
+
+test('code in a frame another executor was given in memory it grew is translated, though this'
+    + ' thread still sees the memory short', async t=>{
+    const run = await spaceRun();
+    t.after(()=>run.close());
+    const owner = spaceHost({ executors: 2, run });
+    // The peer's own handle of the memory, as a thread of its own has one.
+    const seen = openMemory(structuredClone(run.memory));
+    const peer = spaceHost({ executors: 2, executor: 1, run: seen, slotAt: owner.slotAt() });
+    seenAsNow(seen.memory);
+    const base = 0x40000000;
+    const code = base + 15 * 0x10000;
+    assert.ok(owner.back(base, base + 16 * 0x10000));
+    assert.ok(run.memory.buffer.byteLength > seen.memory.buffer.byteLength, 'the memory grew');
+    // mov ecx, 100000; L: add eax, ecx; dec ecx; jnz L; hlt
+    owner.writePhysical(code, Uint8Array.of(0xb9, 0xa0, 0x86, 1, 0, 1, 0xc8, 0x49, 0x75, 0xfb,
+        0xf4));
+    peer.writeReg32('eip', code);
+    for (let slice = 0; slice < 200 && !peer.halted(); slice++)
+    {
+        peer.runSlice(200);
+        await peer.cork().translatePending();
+    }
+    const { regions, barren } = peer.cork().diagnostics();
+    assert.deepEqual({ regions: regions > 0, barren }, { regions: true, barren: 0 });
 });
 
 test('a process can reclaim a frame while an executor waits for its trap answer', async t=>{
