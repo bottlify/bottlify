@@ -518,7 +518,9 @@ export function createScheduler(options){
     let recentAt = 0;
     /**
      * The host times the scheduler moves at every turn, in one array: a time kept in a
-     * variable a closure holds, or answered by a call, is a number boxed each time.
+     * variable a closure holds, or answered by a call, is a number boxed each time. So is one
+     * `Math.max` or `Math.min` is asked of, until V8's last compiler has the function, minutes
+     * into a run: what every turn runs compares (`turn-tier.test.js`).
      */
     const times = new Float64Array(TIMES);
     times[SHARED_END] = -1;
@@ -883,7 +885,11 @@ export function createScheduler(options){
     const expiringAt = new Float64Array(1);
 
     /** The soonest deadline, a wait's or a timer's, or Infinity. */
-    const soonestDue = ()=>Math.min(waits.soonest(), timers.soonest());
+    const soonestDue = ()=>{
+        const wait = waits.soonest();
+        const timer = timers.soonest();
+        return wait < timer ? wait : timer;
+    };
     /** The same, null for none. */
     const soonest = ()=>{
         const due = soonestDue();
@@ -1337,7 +1343,7 @@ export function createScheduler(options){
         turn.ms = held;
         turn.end = began + held;
         const lastEnd = times[LAST_END];
-        turn.outside = lastEnd === 0 ? 0 : Math.max(0, began - lastEnd);
+        turn.outside = lastEnd === 0 || began < lastEnd ? 0 : began - lastEnd;
         const second = Math.floor(began / 1000);
         const slot = busySlot(second);
         const name = next.name ?? '?';
@@ -1351,8 +1357,10 @@ export function createScheduler(options){
         // Only the part of the gap inside the window.
         const windowStart = (second - BUSY_SECONDS + 1) * 1000;
         // Slices on several executors overlap: none of that is time between them.
-        between[slot] += lastEnd === 0 ? 0 : Math.max(0, began - Math.max(lastEnd, windowStart));
-        times[LAST_END] = Math.max(lastEnd, began + held);
+        const since = lastEnd > windowStart ? lastEnd : windowStart;
+        between[slot] += lastEnd === 0 || began < since ? 0 : began - since;
+        const ended = began + held;
+        times[LAST_END] = lastEnd > ended ? lastEnd : ended;
         row[LAST_RAN] = times[LAST_END];
         row[RETIRED] += instructions;
         // The processor time Windows reports (GetThreadTimes, GetProcessTimes):
