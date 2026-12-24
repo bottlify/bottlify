@@ -10,7 +10,8 @@
  * translated, the first of the run to reach memory given back or never committed, finds
  * what lies there. Everything else faults alike: the null range, past the run, a page the
  * program closed itself, and any such read by code still interpreted, after which every
- * read is tested. A read off esp is compared with nothing, as a push or a store through it is not.
+ * read is tested. A read off esp is compared with nothing, as a push or a store through it is
+ * not: esp is held to the run where it is moved there.
  */
 
 import { test } from 'node:test';
@@ -174,25 +175,26 @@ for (const [name, { made, ends, flat = ends }] of Object.entries(CASES))
  * Off esp, by how far below it: a stack's page is had wherever its reserve is, given yet or
  * not, and where esp itself lies in no stack the process stops, whatever reads there.
  *
- * @type {Record<string, { made: number[], ends: string, flat?: string }>}
+ * @type {Record<string, { made: number[], ends: string }>}
  */
 const STACK_CASES = {
     'a page of the stack not given yet': { made: [0xbf, ...u32(0x40000)], ends: 'zero' },
     // mov edi, esp; sub edi, 0x40
-    'the null range': { made: [0x89, 0xe7, 0x83, 0xef, 0x40], ends: 'stops', flat: 'zero' },
+    'the null range': { made: [0x89, 0xe7, 0x83, 0xef, 0x40], ends: 'stops' },
     'past the run': { made: [0xbf, ...u32(0x90000000)], ends: 'stops' },
 };
 
 for (const [form, reader] of Object.entries(OFF_ESP))
 {
-    for (const [name, { made, ends, flat = ends }] of Object.entries(STACK_CASES))
+    for (const [name, { made, ends }] of Object.entries(STACK_CASES))
     {
         test(`${form} off esp of ${name}, by the table, flat, and flat while interpreted`,
             { timeout: 4 * CASE_MS }, async()=>{
                 const end = (/** @type {number} */ reads, /** @type {boolean} */ flatSpace)=>
                     endOf(()=>made, reads, flatSpace, reader).catch(()=>'stops');
                 assert.deepEqual({ table: await end(HOT, false), flat: await end(HOT, true),
-                    interpreted: await end(COLD, true) }, { table: ends, flat, interpreted: ends });
+                    interpreted: await end(COLD, true) },
+                { table: ends, flat: ends, interpreted: ends });
             });
     }
 }
