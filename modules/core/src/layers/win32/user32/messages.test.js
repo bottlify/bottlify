@@ -210,6 +210,21 @@ test('a timer becomes a message only once it is due', ()=>{
     });
 });
 
+test('a timer\'s id is whole past a dword, a number or a bigint alike', ()=>{
+    for (const id of [2 ** 32, 2 ** 32 + 7, 0xfedcba98_76543210n])
+    {
+        const { clock, queue } = timed();
+        queue.setTimer(0x40, id, 50, 0);
+        queue.setTimer(0x40, Number(BigInt(id) & 0xffffffffn), 1000, 0);
+        clock.at = 50;
+        const tick = queue.peek(ALL);
+        assert.equal(tick?.wide?.w, BigInt(id), `${id} ticks whole`);
+        assert.ok(queue.killTimer(0x40, BigInt(id)), 'and ends by its number');
+        clock.at = 100;
+        assert.equal(queue.peek(ALL), null, 'its low dword is another timer');
+    }
+});
+
 test('a timer is as long as asked from when it was set, not from the last credit', ()=>{
     const clock = { at: 0 };
     const queue = createMessageQueue({ now: ()=>clock.at, timeNow: ()=>clock.at += 3 });

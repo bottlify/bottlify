@@ -512,7 +512,7 @@ export function createMessageQueue(options = {}){
      *
      * @param {number} hwnd @param {number | bigint} id
      */
-    const timerKey = (hwnd, id)=>`${hwnd >>> 0}:${typeof id === 'bigint' ? id : id >>> 0}`;
+    const timerKey = (hwnd, id)=>`${hwnd >>> 0}:${id}`;
 
     /**
      * What a tick carries beside its dwords: an id or a TIMERPROC past 4 GiB.
@@ -1374,7 +1374,7 @@ export function createMessageQueue(options = {}){
                 key, slot: was ? was.slot : timerDeadlines.claim(),
                 hwnd: hwnd >>> 0, id: Number(BigInt(id) & 0xffffffffn), elapse: period,
                 proc: wholeAddress(proc),
-                ...typeof id === 'bigint' ? { whole: id } : {},
+                ...id >= 2 ** 32 ? { whole: BigInt(id) } : {},
                 thread: (hwnd >>> 0) === 0 ? currentThread() : null,
             };
             timers.set(key, timer);
