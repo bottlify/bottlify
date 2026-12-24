@@ -75,7 +75,8 @@ export function vulkanProgram({ width, height, colours }){
         'buffer', 'window', 'index', 'count', ...images.flatMap(i=>[`view${i}`, `frame${i}`])];
     return widthProgram(32, {
         imports: {
-            'KERNEL32.dll': ['Sleep', 'ExitProcess'], 'USER32.dll': ['CreateWindowExA'],
+            'KERNEL32.dll': ['Sleep', 'ExitProcess'],
+            'USER32.dll': ['CreateWindowExA', 'InvalidateRect', 'UpdateWindow'],
             'vulkan-1.dll': ['vkCreateInstance', 'vkEnumeratePhysicalDevices', 'vkCreateDevice',
                 'vkGetDeviceQueue', 'vkCreateWin32SurfaceKHR', 'vkCreateSwapchainKHR',
                 'vkGetSwapchainImagesKHR', 'vkCreateImageView', 'vkCreateRenderPass',
@@ -171,6 +172,9 @@ export function vulkanProgram({ width, height, colours }){
             call('vkQueueSubmit', held('queue'), 1, at('submitInfo'), 0, 0);
             call('vkQueuePresentKHR', held('queue'), at('presentInfo'));
         }
+        // Painted once more: its picture is the swapchain's, whatever GDI has of it.
+        w.call('InvalidateRect', [held('window'), 0, 1]);
+        w.call('UpdateWindow', [held('window')]);
         w.call('Sleep', [0x7fffffff]);
         w.label('failed');
         w.fold();

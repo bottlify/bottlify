@@ -122,8 +122,8 @@ test('in a 64-bit process CreateToolbarEx hands TBADDBITMAP at the width, a modu
             return 1;
         },
     }, undefined, 8);
-    for (const [instance, read] of [[0x1_4000_0000, 0x1_4000_0000], [0x9010_0000 | 0, 0x9010_0000],
-        [-1, -1]])
+    for (const [instance, read] of [[0x1_4000_0000, 0x1_4000_0000], [0x9010_0000, 0x9010_0000],
+        [0xffff_ffff, -1]])
     {
         m.fns.CreateToolbarEx.handler([0x100, 0, 7, 4, instance, 0x65, 0, 0, 0, 0, 0, 0, 20]);
         assert.deepEqual(given.splice(0), [read, 0x65, 0]);

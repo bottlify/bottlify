@@ -154,6 +154,8 @@ const SHLWAPI_VERSION = /** @type {[number, number, number, number]} */ ([6, 0, 
  *           advapi32's exports, for the registry helpers -- read when called, so
  *           an HKEY the program holds names the key it does there. Absent, those
  *           helpers answer ERROR_CALL_NOT_IMPLEMENTED.
+ * @property {(address: number) => { base: number, size: number } | null} [regionAt]
+ *           The region an address sits in: a `va_list` is read no further than its end.
  * @property {(bytes: number) => number} [allocate]
  * @property {(address: number) => void} [free]
  *           Guest memory for the handle and counts a helper asks advapi32 for.
@@ -341,7 +343,6 @@ export function createShlwapiFunctions(host){
      * @param {(text: string) => Uint8Array} encode
      */
     const pathCombine = (read, encode)=>({
-        argBytes: 12,
         /** @param {number[]} args */
         handler: ([destination, directory, file])=>{
             if ((destination >>> 0) === 0)
@@ -363,7 +364,6 @@ export function createShlwapiFunctions(host){
      * @param {(address: number) => string | null} read @param {number} unit
      */
     const pathFindExtension = (read, unit)=>({
-        argBytes: 4,
         /** @param {number[]} args */
         handler: ([pointer])=>{
             const path = read(pointer);
@@ -378,7 +378,6 @@ export function createShlwapiFunctions(host){
      * @param {(text: string) => Uint8Array} encode
      */
     const pathCompactPath = (read, encode)=>({
-        argBytes: 12,
         /** @param {number[]} args */
         handler: ([hdc, pointer, limit])=>{
             const path = read(pointer);
@@ -409,7 +408,6 @@ export function createShlwapiFunctions(host){
      * @param {(address: number) => string | null} read @param {number} unit
      */
     const pathFindFileName = (read, unit)=>({
-        argBytes: 4,
         /** @param {number[]} args */
         handler: ([pointer])=>{
             const path = read(pointer);
@@ -429,7 +427,6 @@ export function createShlwapiFunctions(host){
      * @param {(text: string) => Uint8Array} encode
      */
     const pathStripPath = (read, encode)=>({
-        argBytes: 4,
         /** @param {number[]} args */
         handler: ([pointer])=>{
             const path = read(pointer);
@@ -451,7 +448,6 @@ export function createShlwapiFunctions(host){
      * @param {(text: string) => Uint8Array} encode
      */
     const pathAppend = (read, encode)=>({
-        argBytes: 8,
         /** @param {number[]} args */
         handler: ([pointer, more])=>{
             const path = read(pointer);
@@ -472,7 +468,6 @@ export function createShlwapiFunctions(host){
 
     /** @param {(address: number) => string | null} read */
     const pathMatchSpec = read=>({
-        argBytes: 8,
         /** @param {number[]} args */
         handler: ([file, spec])=>{
             const path = read(file);
@@ -487,7 +482,6 @@ export function createShlwapiFunctions(host){
      * @param {(address: number) => string | null} read
      */
     const pathMatchSpecEx = read=>({
-        argBytes: 12,
         /** @param {number[]} args */
         handler: ([file, spec, flags])=>{
             const path = read(file);
@@ -513,7 +507,6 @@ export function createShlwapiFunctions(host){
      * @param {(address: number) => string | null} read
      */
     const pathIsDirectory = read=>({
-        argBytes: 4,
         /** @param {number[]} args */
         handler: ([pointer])=>{
             const entry = statPath(host, read(pointer));
@@ -530,7 +523,6 @@ export function createShlwapiFunctions(host){
      * @param {(address: number) => string | null} read
      */
     const pathIsDirectoryEmpty = read=>({
-        argBytes: 4,
         /** @param {number[]} args */
         handler: ([pointer])=>{
             const path = read(pointer);
@@ -568,7 +560,6 @@ export function createShlwapiFunctions(host){
      * @param {'A' | 'W'} width
      */
     const deleteEmptyKey = width=>({
-        argBytes: 8,
         /** @param {number[]} args */
         handler: ([key, subKey])=>{
             if (!host.advapi32 || !host.allocate)
@@ -611,10 +602,9 @@ export function createShlwapiFunctions(host){
     /**
      * A registry helper that is one advapi32 call under another name.
      *
-     * @param {string} name @param {number} argBytes
+     * @param {string} name
      */
-    const through = (name, argBytes)=>({
-        argBytes,
+    const through = name=>({
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ args)=>(host.advapi32
             ? registry(name, args) : ERROR_CALL_NOT_IMPLEMENTED),
@@ -627,7 +617,6 @@ export function createShlwapiFunctions(host){
      * @param {(address: number) => string | null} read @param {number} bytes  the answer's
      */
     const strToIntEx = (read, bytes)=>({
-        argBytes: 12,
         /** @param {number[]} args */
         handler: ([pointer, flags, out])=>{
             const text = read(pointer);
@@ -652,7 +641,6 @@ export function createShlwapiFunctions(host){
      * @param {(address: number) => string | null} read
      */
     const strToInt = read=>({
-        argBytes: 4,
         /** @param {number[]} args */
         handler: ([pointer])=>{
             const text = read(pointer);
@@ -676,7 +664,6 @@ export function createShlwapiFunctions(host){
      * @param {number} unit  the bytes a character of the destination takes
      */
     const copyText = (read, encode, unit)=>({
-        argBytes: 12,
         /** @param {number[]} args */
         handler: ([source, destination, room])=>{
             const limit = room | 0;
@@ -709,7 +696,6 @@ export function createShlwapiFunctions(host){
      * @param {'A' | 'W'} width
      */
     const registryPath = width=>({
-        argBytes: 20,
         /** @param {number[]} args */
         handler: async([key, subKey, value, path])=>{
             if (!host.advapi32 || !host.allocate)
@@ -736,11 +722,9 @@ export function createShlwapiFunctions(host){
     const wideChar = char=>utf16z(char).subarray(0, char.length * 2);
 
     const widths = createWidths(host);
-    const unattached = createRefusals(host)('SHAutoComplete', { argBytes: 8, answer: S_OK,
-        why: 'no autocompletion: the edit control is left as it is' });
-    const unregisteredTemplate = createRefusals(host)('SHRegisterValidateTemplate', {
-        argBytes: 8, answer: S_OK,
-        why: 'no folder web view template is registered: there are no folder views' });
+    const refuse = createRefusals(host);
+    const unattached = refuse('HRESULT SHAutoComplete(HWND hwndEdit, DWORD dwFlags)', {
+        answer: S_OK, why: 'no autocompletion: the edit control is left as it is' });
 
     /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any,
         returns?: string }>} */
@@ -767,7 +751,7 @@ export function createShlwapiFunctions(host){
          * which is what it does either way. No window is E_INVALIDARG.
          */
         SHAutoComplete: {
-            sig: 'HRESULT SHAutoComplete(HWND hwndEdit, DWORD dwFlags)',
+            ...unattached,
             /** @param {number[]} args */
             handler: ([window])=>((window >>> 0) === 0 ? E_INVALIDARG : unattached.handler()),
         },
@@ -808,11 +792,11 @@ export function createShlwapiFunctions(host){
         SHRegGetValueA: signed(
             'LSTATUS SHRegGetValueA(HKEY hkey, LPCSTR pszSubKey, LPCSTR pszValue, '
                 + 'SRRFLAGS srrfFlags, DWORD *pdwType, void *pvData, DWORD *pcbData)',
-            through('RegGetValueA', 28)),
+            through('RegGetValueA')),
         SHRegGetValueW: signed(
             'LSTATUS SHRegGetValueW(HKEY, LPCWSTR, LPCWSTR, SRRFLAGS, '
                 + 'DWORD *, void *, DWORD *)',
-            through('RegGetValueW', 28)),
+            through('RegGetValueW')),
 
         /**
          * A path the registry keeps, into a buffer of MAX_PATH characters: a
@@ -835,10 +819,10 @@ export function createShlwapiFunctions(host){
         SHCopyKeyA: { sig: 'LSTATUS SHCopyKeyA(HKEY hkeySrc, LPCSTR pszSrcSubKey, HKEY hkeyDest, '
                           + 'DWORD fReserved)',
         handler: (/** @type {number[]} */ args)=>
-            through('RegCopyTreeA', 12).handler(args.slice(0, 3)) },
+            through('RegCopyTreeA').handler(args.slice(0, 3)) },
         SHCopyKeyW: { sig: 'LSTATUS SHCopyKeyW(HKEY, LPCWSTR, HKEY, DWORD)',
             handler: (/** @type {number[]} */ args)=>
-                through('RegCopyTreeW', 12).handler(args.slice(0, 3)) },
+                through('RegCopyTreeW').handler(args.slice(0, 3)) },
 
         /**
          * A second handle on the same key, which the caller closes on its
@@ -880,10 +864,10 @@ export function createShlwapiFunctions(host){
          */
         SHDeleteKeyA: signed(
             'DWORD SHDeleteKeyA(HKEY hkey, LPCSTR pszSubKey)',
-            through('RegDeleteTreeA', 8)),
+            through('RegDeleteTreeA')),
         SHDeleteKeyW: signed(
             'DWORD SHDeleteKeyW(HKEY hkey, LPCWSTR pszSubKey)',
-            through('RegDeleteTreeW', 8)),
+            through('RegDeleteTreeW')),
 
         /**
          * A key with a subkey or a value is not empty, and is kept:
@@ -899,11 +883,11 @@ export function createShlwapiFunctions(host){
         SHDeleteValueA: signed(
             'DWORD SHDeleteValueA(HKEY hkey, LPCSTR pszSubKey, '
                 + 'LPCSTR pszValue)',
-            through('RegDeleteKeyValueA', 12)),
+            through('RegDeleteKeyValueA')),
         SHDeleteValueW: signed(
             'DWORD SHDeleteValueW(HKEY hkey, LPCWSTR pszSubKey, '
                 + 'LPCWSTR pszValue)',
-            through('RegDeleteKeyValueW', 12)),
+            through('RegDeleteKeyValueW')),
 
         PathFindExtensionA: {
             sig: 'LPSTR PathFindExtensionA(LPCSTR pszPath)',
@@ -1070,7 +1054,6 @@ export function createShlwapiFunctions(host){
      * @param {import('./text.js').Width} width
      */
     const registrySetPath = width=>({
-        argBytes: 20,
         /** @param {number[]} args */
         handler: ([key, subKey, value, path])=>{
             const suffix = width.wide ? 'W' : 'A';
@@ -1162,10 +1145,9 @@ export function createShlwapiFunctions(host){
          * Registers a web view template as trusted for Explorer's folder views,
          * which this machine does not show: S_OK, and said once.
          */
-        SHRegisterValidateTemplate: signed(
-            'HRESULT SHRegisterValidateTemplate(LPCWSTR filename, '
-                + 'BOOL unknown)',
-            unregisteredTemplate),
+        SHRegisterValidateTemplate: refuse(
+            'HRESULT SHRegisterValidateTemplate(LPCWSTR filename, BOOL unknown)', { answer: S_OK,
+                why: 'no folder web view template is registered: there are no folder views' }),
 
         /** kernel32's own. */
         DelayLoadFailureHook: {

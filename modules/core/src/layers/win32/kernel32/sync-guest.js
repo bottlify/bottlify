@@ -281,14 +281,12 @@ export function ReleaseSemaphore({ u32, setU32, compareExchange, host }, handle,
  *
  * @guestCode stdcall
  * @param {Guest} guest @param {u32} milliseconds
- * @returns {u32}
  */
 export function Sleep({ u32, host }, milliseconds){
     if (milliseconds !== 0 || u32(READY_WORD[0]) !== 0)
     {
         return host();
     }
-    return 0;
 }
 
 /**

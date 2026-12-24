@@ -40,7 +40,7 @@ function root(process, extended){
     const { memory, publisher, allocate } = process;
     const pointerSize = /** @type {4 | 8} */ (memory.guest.pointerSize);
     const seam = createDirect3D9Seam({ publisher, memory, pointerSize, screen: ()=>SCREEN,
-        identity: ()=>null, cursor: ()=>{}, windowClientSize: ()=>({ width: 64, height: 64 }),
+        cursor: ()=>{}, windowClientSize: ()=>({ width: 64, height: 64 }),
         gdi: { createSurfaceDc: ()=>0x7700, deleteSurfaceDc: ()=>{} } });
     const direct3d = createDirect3D9({ ...deviceRooms(), allocate });
     if (!extended)

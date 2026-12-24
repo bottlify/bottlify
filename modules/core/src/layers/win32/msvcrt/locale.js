@@ -209,9 +209,8 @@ export function createLocaleFunctions(host){
          * their strings do. Any other mapping is reported and left a copy.
          */
         __crtLCMapStringA: {
-            sig: 'int __crtLCMapStringA(LCID locale, DWORD flags, LPCSTR source, '
-                + 'int sourceCount, LPSTR destination, int destinationCount, int codePage, '
-                + 'BOOL error)',
+            sig: 'int __crtLCMapStringA(LCID locale, DWORD flags, LPCSTR source, int sourceCount, '
+                + 'LPSTR destination, int destinationCount, int codePage, BOOL error)',
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([, flags, source, sourceCount, destination, destinationCount])=>{
@@ -311,8 +310,8 @@ export function createLocaleFunctions(host){
             handler: ([file])=>take(fileLock(file)),
         },
         _unlock_file: {
+            sig: 'void _unlock_file(FILE *stream)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([file])=>release(fileLock(file)),
         },

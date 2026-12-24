@@ -8,8 +8,7 @@
  * What the graphics worker was sent, written down to be played again in node
  * (`tools/read/graphics-replay.mjs`): every root as it was made and every batch of
  * calls in the order it came. A batch says only where the guest memory a call
- * reads lies; that memory is kept beside it where it is asked for (`memory`,
- * `capture-memory.js`), and a replay reads zeros without it.
+ * reads lies; that memory is kept beside it (`capture-memory.js`).
  *
  * It begins with the worker, since a frame names objects made at any time
  * before it, and ends a number of presents after it is told to (`mark`):
@@ -68,7 +67,7 @@ const withoutLink = made=>{
  * @typedef {Object} CapturedRoot
  * @property {ReturnType<typeof createReader>} reader  its own reading of its batches: a
  *     reader keeps the strings and shapes of every batch before, as the played root's does
- * @property {ReturnType<typeof createReads> | null} reads  what the calls of its last batch
+ * @property {ReturnType<typeof createReads>} reads  what the calls of its last batch
  *     read of the program's memory, until the next batch comes
  * @property {number} calls  how many calls that batch holds; below zero, none is open
  */
@@ -77,12 +76,11 @@ const withoutLink = made=>{
  * @param {Object} options
  * @param {(piece: Uint8Array) => void} options.out  takes the next piece of the capture and
  *     is done with it when it returns; what it throws ends the capture (`fail`)
- * @param {boolean} [options.memory]  the guest memory the calls read is kept too
  * @param {number} [options.limit]  the most bytes it may be, before compression: it stops
  *     there and says so
  * @param {string} [options.commit]  of the engine captured, for whoever opens it
  */
-export function createCapture({ out, memory = false, limit = LIMIT, commit = 'not recorded' }){
+export function createCapture({ out, limit = LIMIT, commit = 'not recorded' }){
     const piece = new Uint8Array(PIECE);
     let filled = 0;
     /** @type {Map<number, CapturedRoot>} */
@@ -171,7 +169,7 @@ export function createCapture({ out, memory = false, limit = LIMIT, commit = 'no
      */
     const settle = (id, root)=>{
         const { reads, calls } = root;
-        if (reads && !failed && calls >= 0 && reads.played() >= calls)
+        if (!failed && calls >= 0 && reads.played() >= calls)
         {
             attempt(()=>put(CAPTURE.MEMORY, id, reads.record()));
         }
@@ -191,8 +189,8 @@ export function createCapture({ out, memory = false, limit = LIMIT, commit = 'no
             {
                 limits[name] = device.limits[name];
             }
-            attempt(()=>put(CAPTURE.OPEN, 0, [jsonBytes({ format: FORMAT, frames, commit, memory,
-                features: [...device.features ?? []], limits })]));
+            attempt(()=>put(CAPTURE.OPEN, 0, [jsonBytes({ format: FORMAT, frames, commit,
+                memory: true, features: [...device.features ?? []], limits })]));
         },
 
         /**
@@ -206,7 +204,7 @@ export function createCapture({ out, memory = false, limit = LIMIT, commit = 'no
         root(as){
             const id = ++made;
             roots.set(id, { reader: createReader({ ref: number=>number, service: ()=>null }),
-                reads: memory ? createReads(ranges, fail) : null, calls: -1 });
+                reads: createReads(ranges, fail), calls: -1 });
             if (!stopped)
             {
                 attempt(()=>put(CAPTURE.ROOT, id, [jsonBytes(withoutLink(as))]));
@@ -216,17 +214,17 @@ export function createCapture({ out, memory = false, limit = LIMIT, commit = 'no
 
         /**
          * The program's memory as root `id`'s device is to read it: `inPlace` (`in-place.js`)
-         * with what it reads written down on the way, or itself where it is not kept.
+         * with what it reads written down on the way.
          *
          * @template {import('./capture-memory.js').ReadMemory} M
          * @param {() => number} id  the root's number, known once it is made
          * @param {M} inPlace @returns {M}
          */
         reading(id, inPlace){
-            return memory ? readsKept(inPlace, ()=>{
+            return readsKept(inPlace, ()=>{
                 const root = roots.get(id());
                 return root && !failed && root.calls >= 0 ? root.reads : null;
-            }) : inPlace;
+            });
         },
 
         /**
@@ -261,7 +259,7 @@ export function createCapture({ out, memory = false, limit = LIMIT, commit = 'no
                 new DataView(count.buffer).setUint32(0, presents, true);
                 put(CAPTURE.CALLS, id, [count, copy]);
                 root.calls = calls;
-                root.reads?.begin();
+                root.reads.begin();
                 counts.batches++;
                 counts.presents += presents;
                 counts.sent += copy.length;
@@ -447,8 +445,9 @@ export async function* captureRecords(chunks){
 
 /**
  * The records with each batch's memory at the batch (`reads`), which the capture wrote after
- * it, and no `RANGE` or `MEMORY` among them; of a capture that keeps none, as they are. A batch
- * whose memory never came ends it: `cut` in the last record says how many records were left.
+ * it, and no `RANGE` or `MEMORY` among them. A batch whose memory never came ends it: `cut` in
+ * the last record says how many records were left. A capture made without the memory, as
+ * they once could be, is refused.
  *
  * @param {ReturnType<typeof captureRecords>} records
  * @returns {AsyncGenerator<{ kind: number, root: number, json?: any, presents?: number,
@@ -461,9 +460,8 @@ export async function* capturedBatches(records){
     const waiting = [];
     /** The last batch of each root, which its next `MEMORY` is of. @type {Map<number, any>} */
     const last = new Map();
-    let keeps = false;
     /** @param {any} one */
-    const ready = one=>!keeps || one.kind !== CAPTURE.CALLS || one.reads !== undefined;
+    const ready = one=>one.kind !== CAPTURE.CALLS || one.reads !== undefined;
     for await (const record of records)
     {
         if (record.kind === CAPTURE.RANGE)
@@ -477,7 +475,10 @@ export async function* capturedBatches(records){
         }
         else
         {
-            keeps ||= record.kind === CAPTURE.OPEN && record.json.memory === true;
+            if (record.kind === CAPTURE.OPEN && record.json.memory !== true)
+            {
+                throw new Error('a capture without the program\'s memory: make it again');
+            }
             waiting.push(record);
             if (record.kind === CAPTURE.CALLS)
             {

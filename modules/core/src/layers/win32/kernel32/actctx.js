@@ -36,7 +36,6 @@ import {
 import { x65599Step } from '../../../system/hash.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
-import { signed } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
 import { NO_ROOM } from './vfs.js';
 import { blockLayouts } from './teb.js';
@@ -1453,7 +1452,8 @@ export function createActivationContexts(host){
      * @param {(address: number) => string} readKey
      */
     const findSectionString = readKey=>({
-        argBytes: 20,
+        sig: 'BOOL FindActCtxSectionString(DWORD dwFlags, const GUID *, ULONG ulSectionId, '
+            + 'LPCTSTR lpStringToFind, PACTCTX_SECTION_KEYED_DATA ReturnedData)',
         /** @param {number[]} args */
         handler: ([flags, guid, id, key, data])=>{
             if ((data >>> 0) === 0 || (key >>> 0) === 0)
@@ -1690,7 +1690,7 @@ export function createActivationContexts(host){
      * @returns {Request | { error: number }}
      */
     const readRequest = (actctx, wide)=>{
-        if ((actctx >>> 0) === 0)
+        if (actctx === 0)
         {
             return { error: ERROR_INVALID_PARAMETER };
         }
@@ -1859,10 +1859,10 @@ export function createActivationContexts(host){
      * @param {boolean} wide
      */
     const createActCtx = wide=>({
-        argBytes: 4,
+        sig: 'HANDLE CreateActCtx(PCACTCTXA pActCtx)',
         /** @param {number[]} args */
         handler: ([actctx])=>{
-            const request = readRequest(actctx >>> 0, wide);
+            const request = readRequest(wholeAddress(actctx), wide);
             if ('error' in request)
             {
                 return fail(request.error, INVALID_HANDLE_VALUE);
@@ -2168,17 +2168,9 @@ export function createActivationContexts(host){
         },
 
         /** The key in the active context, then in the process default. */
-        FindActCtxSectionStringA: signed(
-            'BOOL FindActCtxSectionStringA(DWORD dwFlags, '
-                + 'const GUID *, ULONG ulSectionId, LPCTSTR lpStringToFind, '
-                + 'PACTCTX_SECTION_KEYED_DATA ReturnedData)',
-            findSectionString(address=>host.decodeAnsi(
-                host.encodeAnsi(guest.cstr(address, 0x10000))))),
-        FindActCtxSectionStringW: signed(
-            'BOOL FindActCtxSectionStringW(DWORD dwFlags, '
-                + 'const GUID *, ULONG ulSectionId, LPCTSTR lpStringToFind, '
-                + 'PACTCTX_SECTION_KEYED_DATA ReturnedData)',
-            findSectionString(address=>guest.wstr(address, 0x20000))),
+        FindActCtxSectionStringA: findSectionString(address=>host.decodeAnsi(
+            host.encodeAnsi(guest.cstr(address, 0x10000)))),
+        FindActCtxSectionStringW: findSectionString(address=>guest.wstr(address, 0x20000)),
 
         /**
          * COM classes (by CLSID or the GUID a ProgID points at), interfaces,

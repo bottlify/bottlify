@@ -790,3 +790,29 @@ test('empty path segments and a restore preserve the same machine keys', ()=>{
         assert.deepEqual(hive.toJSON(), initial);
     }
 });
+
+test('the interfaces COM marshals itself are registered with their proxies\' class, in both views',
+    ()=>{
+        // ole32's compobj.c, test_CoGetPSClsid; its registry.c deletes Interface to clear up
+        // after itself, which Windows refuses a key with subkeys.
+        for (const machine64 of [false, true])
+        {
+            const hive = createHive({ machine64 });
+            const classes = /** @type {any} */ (hive.root(HKEY_CLASSES_ROOT));
+            /** @param {string} path */
+            const text = path=>String.fromCharCode(
+                ...hive.getValue(/** @type {any} */ (hive.open(classes, path)), '')?.data ?? [])
+                .replace(/\0.*$/, '');
+            for (const at of machine64 ? ['Interface', 'Wow6432Node\\Interface'] : ['Interface'])
+            {
+                assert.equal(hive.remove(classes, at), 'has-subkeys', at);
+                /** @param {string} iid */
+                const kept = iid=>['', '\\NumMethods', '\\ProxyStubClsid32']
+                    .map(name=>text(`${at}\\${iid}${name}`));
+                assert.deepEqual(kept('{00000001-0000-0000-C000-000000000046}'),
+                    ['IClassFactory', '5', '{00000320-0000-0000-C000-000000000046}']);
+                assert.deepEqual(kept('{00020400-0000-0000-C000-000000000046}'),
+                    ['IDispatch', '7', '{00020420-0000-0000-C000-000000000046}']);
+            }
+        }
+    });

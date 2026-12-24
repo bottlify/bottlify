@@ -40,8 +40,6 @@ export const LIBRARY_SIZES = Object.freeze({
     'bcryptprimitives.dll': [[1, 0, 1], [1, 0, 1]],
     'Secur32.dll': [[1, 0, 31], [1, 0, 31]],
     'ncrypt.dll': [[1, 0, 15], [1, 0, 15]],
-    'nvapi.dll': [[1, 0, 3], [1, 0, 3]],
-    'nvapi64.dll': [[1, 0, 3], [1, 0, 3]],
     'cryptbase.dll': [[1, 0, 0], [1, 0, 0]],
     'cryptnet.dll': [[1, 0, 0], [1, 0, 0]],
     'msasn1.dll': [[1, 0, 0], [1, 0, 0]],
@@ -178,4 +176,6 @@ export const LIBRARY_SIZES = Object.freeze({
     'SHCORE.dll': [[1, 0, 65], [1, 0, 65]],
     'steamclient64.dll': [[0, 0, 0], [1, 0, 14]],
     'VCRUNTIME140_1.dll': [[0, 0, 0], [1, 0, 1]],
+    'nvapi.dll': [[1, 0, 8], [1, 0, 8]],
+    'nvapi64.dll': [[1, 0, 8], [1, 0, 8]],
 });

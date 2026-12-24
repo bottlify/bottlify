@@ -31,6 +31,8 @@
 /** @typedef {import('../msvcrt/guest-code.js').u32} u32 */
 /** @typedef {import('../msvcrt/guest-code.js').ptr} ptr */
 /** @typedef {import('../msvcrt/guest-code.js').f32} f32 */
+/** @typedef {import('../msvcrt/guest-code.js').f32bits} f32bits */
+/** @typedef {import('../msvcrt/guest-code.js').i32} i32 */
 /** @typedef {import('../msvcrt/guest-code.js').f64} f64 */
 
 /** 1.0f's bits. */
@@ -40,7 +42,7 @@ const ONE = 0x3f800000;
 const MINUS_ONE = 0xbf800000;
 
 /** D3DERR_INVALIDCALL: D3DXMatrixDecompose's answer for a matrix with a zero row. */
-const D3DERR_INVALIDCALL = 0x8876086c;
+const D3DERR_INVALIDCALL = 0x8876086c | 0;
 
 /** Where `fsin` and `fcos` stop reducing their argument. */
 const REDUCED = 2 ** 63;
@@ -153,7 +155,8 @@ export function D3DXMatrixMultiplyTranspose({ f32, setF32 }, out, a, b){
  * the three on the diagonal, their bits as they came.
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {ptr} out @param {u32} x @param {u32} y @param {u32} z
+ * @param {Guest} guest @param {ptr} out @param {f32bits} x @param {f32bits} y
+ * @param {f32bits} z
  * @returns {ptr}
  */
 export function D3DXMatrixScaling({ setU32 }, out, x, y, z){
@@ -1194,7 +1197,7 @@ export function D3DXMatrixTransformation2D({ f32, setU32, setF32 }, out, scaling
  * @guestCode stdcall
  * @param {Guest} guest @param {ptr} scale @param {ptr} rotation @param {ptr} translation
  * @param {ptr} m
- * @returns {ptr}
+ * @returns {i32}
  */
 export function D3DXMatrixDecompose({ f32, u32, setU32, setF32 }, scale, rotation, translation, m){
     const e0 = f32(m);

@@ -35,11 +35,11 @@ import {
     foldUnits, markIn, markOf, textOfUnits, unitsOf, unmarkedEncodingOf,
 } from './widetext.js';
 import { CRITICAL_SECTION } from '../kernel32/lock-code.js';
-import { wholeAddress } from '../common/pointers.js';
+import { lowDword, wholeAddress } from '../common/pointers.js';
 import { bytesOfUnits } from '../common/utf16.js';
 import { fieldOf, struct, widthOf, write } from '../../../system/layout.js';
 import { bufferPort, writeRange } from '../../../system/port.js';
-import { signed } from '../../../system/signature.js';
+import { cdecl, variadic } from './cdecl.js';
 
 /** `_open` flags, at msvcrt's values (fcntl.h). */
 /** The system error a read or write without the access answers. */
@@ -1318,12 +1318,6 @@ export function createIoFunctions(host, descriptors){
     };
 
     /**
-     * @param {number} argBytes
-     * @param {(args: number[]) => number | Promise<number>} handler
-     */
-    const cdecl = (argBytes, handler)=>({ convention: 'cdecl', argBytes, handler });
-
-    /**
      * A read or a write the descriptor refuses: EBADF, and for one open the
      * other way the system's own reason in `_doserrno`, ERROR_ACCESS_DENIED,
      * as ReadFile on a handle without the access answers.
@@ -1695,14 +1689,12 @@ export function createIoFunctions(host, descriptors){
     const osHandles = descriptors.handles
         ? {
             /**
-             * intptr_t _get_osfhandle(int fd)
-             *
              * The handle a descriptor's file is -- one ReadFile, SetEndOfFile
              * or CreateFileMapping take, at the descriptor's own position --
              * which stays the descriptor's to close. INVALID_HANDLE_VALUE with
              * EBADF for a number not open (Wine's msvcrt test_get_osfhandle).
              */
-            _get_osfhandle: cdecl(4, ([fd])=>{
+            _get_osfhandle: cdecl('intptr_t _get_osfhandle(int fd)', ([fd])=>{
                 const descriptor = descriptors.get(fd | 0);
                 if (!descriptor)
                 {
@@ -1713,8 +1705,6 @@ export function createIoFunctions(host, descriptors){
             }),
 
             /**
-             * int _open_osfhandle(intptr_t osfhandle, int flags)
-             *
              * A descriptor on a handle, which it owns from then on: `_close`
              * closes the handle, and a second descriptor on it finds it closed
              * (Wine's msvcrt test__open_osfhandle and test_close). Binary
@@ -1723,50 +1713,48 @@ export function createIoFunctions(host, descriptors){
              * is the handle's. -1 with EBADF for a handle that is not an
              * open file.
              */
-            _open_osfhandle: cdecl(8, ([handle, flags])=>descriptors.adopt(handle >>> 0, {
-                text: ((flags >>> 0) & O_TEXT) !== 0,
-                append: ((flags >>> 0) & O_APPEND) !== 0,
-                unicode: unicodeOf(flags >>> 0),
-            })),
+            _open_osfhandle: cdecl(
+                'int _open_osfhandle(intptr_t osfhandle, int flags)',
+                ([handle, flags])=>descriptors.adopt(lowDword(handle) >>> 0, {
+                    text: ((flags >>> 0) & O_TEXT) !== 0,
+                    append: ((flags >>> 0) & O_APPEND) !== 0,
+                    unicode: unicodeOf(flags >>> 0),
+                })),
         }
         : {};
 
     const duplicates = {
         /**
-         * int _pipe(int *pfds, unsigned int psize, int textmode)
-         *
          * A pipe, its reading end in `pfds[0]` and its writing end in
          * `pfds[1]`, in the mode asked or `_fmode`'s; the size is a hint
          * about buffering and bounds nothing. -1 with EINVAL for no array,
          * EMFILE when two numbers are not free.
          */
-        _pipe: signed(
-            'int _pipe(int *pfds, unsigned int psize, int textmode)',
-            cdecl(12, ([fds, , mode])=>{
-                if (wholeAddress(fds) === 0)
-                {
-                    fail(EINVAL);
-                    return -1;
-                }
-                const ends = descriptors.pipe(mode >>> 0);
-                if (!ends)
-                {
-                    return -1;
-                }
-                guest.set32s(wholeAddress(fds), ends);
-                return 0;
-            })),
+        _pipe: cdecl('int _pipe(int *pfds, unsigned int psize, int textmode)', ([fds, , mode])=>{
+            if (wholeAddress(fds) === 0)
+            {
+                fail(EINVAL);
+                return -1;
+            }
+            const ends = descriptors.pipe(mode >>> 0);
+            if (!ends)
+            {
+                return -1;
+            }
+            guest.set32s(wholeAddress(fds), ends);
+            return 0;
+        }),
 
-        /** int _dup(int fd) -- a second descriptor on the same file, its position shared. */
-        _dup: cdecl(4, ([fd])=>descriptors.duplicate(fd)),
+        /** A second descriptor on the same file, its position shared. */
+        _dup: cdecl('int _dup(int fd)', ([fd])=>descriptors.duplicate(fd)),
 
         /**
-         * int _dup2(int fd1, int fd2)
-         *
          * `fd2` made a second descriptor on `fd1`'s file, closing what it
          * had: 0, or -1 with EBADF for either number out of reach.
          */
-        _dup2: cdecl(8, ([fd, onto])=>(descriptors.duplicate(fd, onto) < 0 ? -1 : 0)),
+        _dup2: cdecl(
+            'int _dup2(int fd1, int fd2)',
+            ([fd, onto])=>(descriptors.duplicate(fd, onto) < 0 ? -1 : 0)),
     };
 
     const ioinfoEntry = IOINFO_LAYOUTS.msvcrt.at(guest.pointerSize);
@@ -1794,60 +1782,50 @@ export function createIoFunctions(host, descriptors){
         ...duplicates,
 
         /**
-         * int _open(const char *filename, int oflag [, int pmode])
-         *
          * The permission argument only marks a new file read-only on Windows,
          * and the volume keeps no such bit, so it is read and not used.
          */
-        _open: signed(
-            'int _open(const char *filename, int oflag [, int pmode])',
-            cdecl(12, ([path, oflag])=>openNamed(path, oflag, false))),
+        _open: variadic(
+            'int _open(const char *filename, int oflag, ...)',
+            ([path, oflag])=>openNamed(path, oflag, false), 1),
 
         /**
-         * int _creat(const char *filename, int pmode)
-         *
          * `_open` creating or truncating the file, for reading and writing, in
          * `_fmode`'s translation. `pmode` would mark a new file read-only, a
          * bit the volume does not keep.
          */
-        _creat: signed(
+        _creat: cdecl(
             'int _creat(const char *filename, int pmode)',
-            cdecl(8, ([path])=>openNamed(path, O_CREAT | O_TRUNC | O_RDWR, false))),
+            ([path])=>openNamed(path, O_CREAT | O_TRUNC | O_RDWR, false)),
 
-        /** int _wcreat(const wchar_t *filename, int pmode) -- `_creat`, wide. */
-        _wcreat: signed(
+        /** `_creat`, wide. */
+        _wcreat: cdecl(
             'int _wcreat(const wchar_t *filename, int pmode)',
-            cdecl(8, ([path])=>openNamed(path, O_CREAT | O_TRUNC | O_RDWR, true))),
+            ([path])=>openNamed(path, O_CREAT | O_TRUNC | O_RDWR, true)),
 
-        /** int _wopen(const wchar_t *filename, int oflag [, int pmode]) -- `_open`, wide. */
-        _wopen: signed(
-            'int _wopen(const wchar_t *filename, int oflag [, int pmode])',
-            cdecl(12, ([path, oflag])=>openNamed(path, oflag, true))),
+        /** `_open`, wide. */
+        _wopen: variadic(
+            'int _wopen(const wchar_t *filename, int oflag, ...)',
+            ([path, oflag])=>openNamed(path, oflag, true), 1),
 
         /**
-         * int _sopen(const char *filename, int oflag, int shflag [, int pmode])
-         *
          * `_open` with a sharing mode. The volume has no share modes -- an
          * open file may be opened again -- so the mode is read and not used.
          */
-        _sopen: signed(
-            'int _sopen(const char *filename, int oflag, int shflag [, int pmode])',
-            cdecl(16, ([path, oflag])=>openNamed(path, oflag, false))),
+        _sopen: variadic(
+            'int _sopen(const char *filename, int oflag, int shflag, ...)',
+            ([path, oflag])=>openNamed(path, oflag, false), 1),
 
-        /** int _wsopen(const wchar_t *filename, int oflag, int shflag [, int pmode]) */
-        _wsopen: signed(
-            'int _wsopen(const wchar_t *filename, int oflag, int shflag [, '
-                + 'int pmode])',
-            cdecl(16, ([path, oflag])=>openNamed(path, oflag, true))),
+        _wsopen: variadic(
+            'int _wsopen(const wchar_t *filename, int oflag, int shflag, ...)',
+            ([path, oflag])=>openNamed(path, oflag, true), 1),
 
         /**
-         * int _chsize(int fd, long size)
-         *
          * Cuts the file to `size` bytes or grows it with zeroes; the position
          * stays where it was. 0, or -1 with EBADF for a number not open or
          * not open for writing, and EINVAL for a negative size.
          */
-        _chsize: cdecl(8, ([fd, size])=>{
+        _chsize: cdecl('int _chsize(int fd, long size)', ([fd, size])=>{
             const descriptor = fileAt(fd);
             if (!descriptor)
             {
@@ -1872,8 +1850,8 @@ export function createIoFunctions(host, descriptors){
             return 0;
         }),
 
-        /** int _close(int fd) -- -1 and EBADF for a number not open. */
-        _close: cdecl(4, ([fd])=>{
+        /** -1 and EBADF for a number not open. */
+        _close: cdecl('int _close(int fd)', ([fd])=>{
             if (!descriptors.close(fd | 0))
             {
                 fail(EBADF);
@@ -1883,8 +1861,6 @@ export function createIoFunctions(host, descriptors){
         }),
 
         /**
-         * int _read(int fd, void *buffer, unsigned int count)
-         *
          * Reads `count` bytes of the file and answers with what they come to.
          * In text mode that is fewer: each CR LF is one LF, and a ^Z ends the
          * data until a seek. A CR that is the last byte read looks one byte
@@ -1892,58 +1868,54 @@ export function createIoFunctions(host, descriptors){
          * unless it is the only byte read, when the LF is read with it; any
          * other CR is kept (Wine's msvcrt test_file_write_read pins each case).
          */
-        _read: signed(
-            'int _read(int fd, void *buffer, unsigned int count)',
-            cdecl(12, ([fd, buffer, count])=>{
-                const descriptor = descriptors.get(fd | 0);
-                if (!descriptor || !descriptor.read)
-                {
-                    refuse(descriptor);
-                    return -1;
-                }
-                const wanted = count >>> 0;
-                if (wanted === 0)
-                {
-                    return 0;
-                }
-                if (descriptor.unicode !== 0 && wanted % 2 !== 0)
-                {
-                    fail(EINVAL);
-                    return -1;
-                }
-                if (descriptor.node === null || descriptor.ended)
-                {
-                    return 0;
-                }
-                const to = wholeAddress(buffer);
-                /** @param {Uint8Array} bytes @param {number} at */
-                const put = (bytes, at)=>guest.setBytes(to + at, bytes);
-                if (descriptor.unicode !== 0)
-                {
-                    return descriptors.pullInto(descriptor, wanted, put, { once: true });
-                }
-                if (descriptor.text)
-                {
-                    return readText(descriptor, wanted, put);
-                }
-                // Binary: what the volume holds goes to the program's buffer
-                // where it lies, one copy.
-                const start = descriptor.position;
-                return settle(host.files.readInto(descriptor.node, start, wanted, put), read=>{
-                    descriptor.position = start + read;
-                    return read;
-                });
-            })),
+        _read: cdecl('int _read(int fd, void *buffer, unsigned int count)', ([fd, buffer, count])=>{
+            const descriptor = descriptors.get(fd | 0);
+            if (!descriptor || !descriptor.read)
+            {
+                refuse(descriptor);
+                return -1;
+            }
+            const wanted = count >>> 0;
+            if (wanted === 0)
+            {
+                return 0;
+            }
+            if (descriptor.unicode !== 0 && wanted % 2 !== 0)
+            {
+                fail(EINVAL);
+                return -1;
+            }
+            if (descriptor.node === null || descriptor.ended)
+            {
+                return 0;
+            }
+            const to = wholeAddress(buffer);
+            /** @param {Uint8Array} bytes @param {number} at */
+            const put = (bytes, at)=>guest.setBytes(to + at, bytes);
+            if (descriptor.unicode !== 0)
+            {
+                return descriptors.pullInto(descriptor, wanted, put, { once: true });
+            }
+            if (descriptor.text)
+            {
+                return readText(descriptor, wanted, put);
+            }
+            // Binary: what the volume holds goes to the program's buffer
+            // where it lies, one copy.
+            const start = descriptor.position;
+            return settle(host.files.readInto(descriptor.node, start, wanted, put), read=>{
+                descriptor.position = start + read;
+                return read;
+            });
+        }),
 
         /**
-         * int _write(int fd, const void *buffer, unsigned int count)
-         *
          * The count of the caller's bytes, whatever text mode made of them on
          * the way out; -1 with ENOSPC when they did not all fit.
          */
-        _write: signed(
+        _write: cdecl(
             'int _write(int fd, const void *buffer, unsigned int count)',
-            cdecl(12, ([fd, buffer, count])=>{
+            ([fd, buffer, count])=>{
                 const descriptor = descriptors.get(fd | 0);
                 if (!descriptor || !descriptor.write)
                 {
@@ -1968,27 +1940,25 @@ export function createIoFunctions(host, descriptors){
                     return -1;
                 }
                 return wanted;
-            })),
+            }),
 
         /**
-         * long _lseek(int fd, long offset, int origin)
-         *
          * The new position; -1 with EINVAL for an origin that is not one or a
          * position before the start, EBADF for a number that is not a file.
          */
-        _lseek: cdecl(12, ([fd, offset, origin])=>seekTo(fd, offset | 0, origin)),
+        _lseek: cdecl(
+            'long _lseek(int fd, long offset, int origin)',
+            ([fd, offset, origin])=>seekTo(fd, offset | 0, origin)),
 
-        /** long _tell(int fd) -- the position, as `_lseek(fd, 0, SEEK_CUR)` answers it. */
-        _tell: cdecl(4, ([fd])=>fileAt(fd)?.position ?? -1),
+        /** The position, as `_lseek(fd, 0, SEEK_CUR)` answers it. */
+        _tell: cdecl('long _tell(int handle)', ([fd])=>fileAt(fd)?.position ?? -1),
 
         /**
-         * int _isatty(int fd)
-         *
          * The descriptor's character-device bit, as `__pioinfo` holds it:
          * nonzero (FDEV, 0x40) for one on the console, zero for a file. A
          * number not open is zero, with EBADF.
          */
-        _isatty: cdecl(4, ([fd])=>{
+        _isatty: cdecl('int _isatty(int fd)', ([fd])=>{
             const descriptor = descriptors.get(fd | 0);
             if (!descriptor)
             {
@@ -1999,12 +1969,10 @@ export function createIoFunctions(host, descriptors){
         }),
 
         /**
-         * int _eof(int fd)
-         *
          * 1 at or past the end of the file, and after a text-mode ^Z, which
          * ends the data a read will see until a seek; 0 before it.
          */
-        _eof: cdecl(4, ([fd])=>{
+        _eof: cdecl('int _eof(int fd)', ([fd])=>{
             const descriptor = fileAt(fd);
             if (!descriptor)
             {
@@ -2013,22 +1981,20 @@ export function createIoFunctions(host, descriptors){
             return descriptor.ended || descriptor.position >= descriptors.size(descriptor) ? 1 : 0;
         }),
 
-        /** long _filelength(int fd) -- the size, the position left where it was. */
-        _filelength: cdecl(4, ([fd])=>{
+        /** The size, the position left where it was. */
+        _filelength: cdecl('long _filelength(int fd)', ([fd])=>{
             const descriptor = fileAt(fd);
             return descriptor ? descriptors.size(descriptor) : -1;
         }),
 
         /**
-         * int _setmode(int fd, int mode)
-         *
          * The translation the descriptor had: `_O_TEXT`, `_O_BINARY`, or
          * `_O_WTEXT` for any of the three Unicode ones. The mode is checked
          * before the number and must be exactly one mode (Wine's msvcrt
          * test_setmode). A Unicode translation keeps its text in the
          * encoding it names, with no mark written.
          */
-        _setmode: cdecl(8, ([fd, mode])=>{
+        _setmode: cdecl('int _setmode(int fd, int mode)', ([fd, mode])=>{
             const wanted = mode >>> 0;
             if (wanted !== O_TEXT && wanted !== O_BINARY && !O_UNICODE.includes(wanted))
             {
@@ -2050,106 +2016,91 @@ export function createIoFunctions(host, descriptors){
         }),
 
         /**
-         * int _fstat(int fd, struct _stat *buffer)
-         *
          * A file is a regular file anyone may read and write, on device 0; a
          * console descriptor is a character device whose device is its number.
          */
-        _fstat: signed(
+        _fstat: cdecl(
             'int _fstat(int fd, struct _stat *buffer)',
-            cdecl(8, ([fd, buffer])=>statDescriptor(fd, buffer, time64 ? STAT64I32 : STAT32))),
+            ([fd, buffer])=>statDescriptor(fd, buffer, time64 ? STAT64I32 : STAT32)),
 
-        /** int _fstati64(int fd, struct _stati64 *buffer) -- `_fstat` with the 64-bit size. */
-        _fstati64: signed(
+        /** `_fstat` with the 64-bit size. */
+        _fstati64: cdecl(
             'int _fstati64(int fd, struct _stati64 *buffer)',
-            cdecl(8, ([fd, buffer])=>statDescriptor(fd, buffer,
-                time64 ? STAT64 : STAT32I64))),
+            ([fd, buffer])=>statDescriptor(fd, buffer,
+                time64 ? STAT64 : STAT32I64)),
 
         // The time stamps: __utimbuf64 is two __time64_t, __utimbuf32 two
         // longs, and msvcrt's own _utimbuf two of the process's time_t; a
         // null one is now.
-        /** int _utime64(const char *filename, struct __utimbuf64 *times) */
-        _utime64: signed(
+        _utime64: cdecl(
             'int _utime64(const char *filename, struct __utimbuf64 *times)',
-            cdecl(8, ([path, times])=>stamp(namedFile(path, false), times, 8))),
-        /** int _utime32(const char *filename, struct __utimbuf32 *times) */
-        _utime32: signed(
+            ([path, times])=>stamp(namedFile(path, false), times, 8)),
+        _utime32: cdecl(
             'int _utime32(const char *filename, struct __utimbuf32 *times)',
-            cdecl(8, ([path, times])=>stamp(namedFile(path, false), times, 4))),
-        /** int _utime(const char *filename, struct _utimbuf *times) */
-        _utime: signed(
+            ([path, times])=>stamp(namedFile(path, false), times, 4)),
+        _utime: cdecl(
             'int _utime(const char *filename, struct _utimbuf *times)',
-            cdecl(8, ([path, times])=>stamp(namedFile(path, false), times, timeBytes))),
+            ([path, times])=>stamp(namedFile(path, false), times, timeBytes)),
         /** int _wutime64/_wutime32/_wutime(const wchar_t *filename, struct _utimbuf *times) */
-        _wutime64: signed(
+        _wutime64: cdecl(
             'int _wutime64(const wchar_t *filename, struct _utimbuf *times)',
-            cdecl(8, ([path, times])=>stamp(namedFile(path, true), times, 8))),
-        _wutime32: signed(
+            ([path, times])=>stamp(namedFile(path, true), times, 8)),
+        _wutime32: cdecl(
             'int _wutime32(const wchar_t *filename, struct _utimbuf *times)',
-            cdecl(8, ([path, times])=>stamp(namedFile(path, true), times, 4))),
-        _wutime: signed(
+            ([path, times])=>stamp(namedFile(path, true), times, 4)),
+        _wutime: cdecl(
             'int _wutime(const wchar_t *filename, struct _utimbuf *times)',
-            cdecl(8, ([path, times])=>stamp(namedFile(path, true), times, timeBytes))),
-        /** int _futime64(int fd, struct __utimbuf64 *times) */
-        _futime64: signed(
+            ([path, times])=>stamp(namedFile(path, true), times, timeBytes)),
+        _futime64: cdecl(
             'int _futime64(int fd, struct __utimbuf64 *times)',
-            cdecl(8, ([fd, times])=>stamp(descriptors.get(fd | 0)?.path ?? null, times, 8,
-                EBADF))),
-        _futime32: cdecl(8, ([fd, times])=>stamp(descriptors.get(fd | 0)?.path ?? null, times, 4,
-            EBADF)),
-        _futime: cdecl(8, ([fd, times])=>stamp(descriptors.get(fd | 0)?.path ?? null, times,
-            timeBytes, EBADF)),
+            ([fd, times])=>stamp(descriptors.get(fd | 0)?.path ?? null, times, 8,
+                EBADF)),
+        _futime32: cdecl(
+            'int _futime32(int fd, struct __utimbuf32 *filetime)',
+            ([fd, times])=>stamp(descriptors.get(fd | 0)?.path ?? null, times, 4,
+                EBADF)),
+        _futime: cdecl(
+            'int _futime(int fd, struct _utimbuf *filetime)',
+            ([fd, times])=>stamp(descriptors.get(fd | 0)?.path ?? null, times,
+                timeBytes, EBADF)),
 
-        /** int _stat(const char *path, struct _stat *buffer) */
-        _stat: signed(
+        _stat: cdecl(
             'int _stat(const char *path, struct _stat *buffer)',
-            cdecl(8, ([path, buffer])=>statPath(path, buffer, time64 ? STAT64I32 : STAT32))),
+            ([path, buffer])=>statPath(path, buffer, time64 ? STAT64I32 : STAT32)),
 
-        /**
-         * int _stati64(const char *path, struct _stati64 *buffer)
-         *
-         * `_stat` with a size that goes past 4 GiB, and the same answers.
-         */
-        _stati64: signed(
+        /** `_stat` with a size that goes past 4 GiB, and the same answers. */
+        _stati64: cdecl(
             'int _stati64(const char *path, struct _stati64 *buffer)',
-            cdecl(8, ([path, buffer])=>statPath(path, buffer, time64 ? STAT64 : STAT32I64))),
+            ([path, buffer])=>statPath(path, buffer, time64 ? STAT64 : STAT32I64)),
 
-        /** int _stat64(const char *path, struct _stat64 *buffer) */
-        _stat64: signed(
+        _stat64: cdecl(
             'int _stat64(const char *path, struct _stat64 *buffer)',
-            cdecl(8, ([path, buffer])=>statPath(path, buffer, STAT64))),
-        /** int _stat64i32(const char *path, struct _stat64i32 *buffer) */
-        _stat64i32: signed(
+            ([path, buffer])=>statPath(path, buffer, STAT64)),
+        _stat64i32: cdecl(
             'int _stat64i32(const char *path, struct _stat64i32 *buffer)',
-            cdecl(8, ([path, buffer])=>statPath(path, buffer, STAT64I32))),
-        /** int _fstat64(int fd, struct _stat64 *buffer) */
-        _fstat64: signed(
+            ([path, buffer])=>statPath(path, buffer, STAT64I32)),
+        _fstat64: cdecl(
             'int _fstat64(int fd, struct _stat64 *buffer)',
-            cdecl(8, ([fd, buffer])=>statDescriptor(fd, buffer, STAT64))),
-        /** int _fstat64i32(int fd, struct _stat64i32 *buffer) */
-        _fstat64i32: signed(
+            ([fd, buffer])=>statDescriptor(fd, buffer, STAT64)),
+        _fstat64i32: cdecl(
             'int _fstat64i32(int fd, struct _stat64i32 *buffer)',
-            cdecl(8, ([fd, buffer])=>statDescriptor(fd, buffer, STAT64I32))),
+            ([fd, buffer])=>statDescriptor(fd, buffer, STAT64I32)),
 
         // The same over a wide path, which is read from memory as it lies.
-        /** int _wstat(const wchar_t *path, struct _stat *buffer) */
-        _wstat: signed(
+        _wstat: cdecl(
             'int _wstat(const wchar_t *path, struct _stat *buffer)',
-            cdecl(8, ([path, buffer])=>statPath(path, buffer, time64 ? STAT64I32 : STAT32,
-                true))),
-        /** int _wstati64(const wchar_t *path, struct _stati64 *buffer) */
-        _wstati64: signed(
+            ([path, buffer])=>statPath(path, buffer, time64 ? STAT64I32 : STAT32,
+                true)),
+        _wstati64: cdecl(
             'int _wstati64(const wchar_t *path, struct _stati64 *buffer)',
-            cdecl(8, ([path, buffer])=>statPath(path, buffer,
-                time64 ? STAT64 : STAT32I64, true))),
-        /** int _wstat64(const wchar_t *path, struct _stat64 *buffer) */
-        _wstat64: signed(
+            ([path, buffer])=>statPath(path, buffer,
+                time64 ? STAT64 : STAT32I64, true)),
+        _wstat64: cdecl(
             'int _wstat64(const wchar_t *path, struct _stat64 *buffer)',
-            cdecl(8, ([path, buffer])=>statPath(path, buffer, STAT64, true))),
-        /** int _wstat64i32(const wchar_t *path, struct _stat64i32 *buffer) */
-        _wstat64i32: signed(
+            ([path, buffer])=>statPath(path, buffer, STAT64, true)),
+        _wstat64i32: cdecl(
             'int _wstat64i32(const wchar_t *path, struct _stat64i32 *buffer)',
-            cdecl(8, ([path, buffer])=>statPath(path, buffer, STAT64I32, true))),
+            ([path, buffer])=>statPath(path, buffer, STAT64I32, true)),
 
         // An __int64 answer is EDX:EAX, and only a seam onto the registers
         // reaches EDX: without one these would answer a high half that is
@@ -2160,22 +2111,19 @@ export function createIoFunctions(host, descriptors){
                  * `_lseek` with an offset and an answer past 4 GiB: -1 as an
                  * __int64, with the same errno, when it fails.
                  */
-                _lseeki64: {
-                    sig: '__int64 _lseeki64(int fd, __int64 offset, int origin)',
-                    ...cdecl(16, ([fd, low, high, origin])=>
+                _lseeki64: cdecl(
+                    '__int64 _lseeki64(int fd, __int64 offset, int origin)',
+                    ([fd, low, high, origin])=>
                         int64Answer(seekTo(fd, (high | 0) * 0x100000000 + (low >>> 0), origin))),
-                },
 
-                _telli64: signed(
+                _telli64: cdecl(
                     '__int64 _telli64(int fd)',
-                    cdecl(4, ([fd])=>int64Answer(fileAt(fd)?.position ?? -1))),
+                    ([fd])=>int64Answer(fileAt(fd)?.position ?? -1)),
 
-                _filelengthi64: signed(
-                    '__int64 _filelengthi64(int fd)',
-                    cdecl(4, ([fd])=>{
-                        const descriptor = fileAt(fd);
-                        return int64Answer(descriptor ? descriptors.size(descriptor) : -1);
-                    })),
+                _filelengthi64: cdecl('__int64 _filelengthi64(int fd)', ([fd])=>{
+                    const descriptor = fileAt(fd);
+                    return int64Answer(descriptor ? descriptors.size(descriptor) : -1);
+                }),
             }
             : {}),
     };

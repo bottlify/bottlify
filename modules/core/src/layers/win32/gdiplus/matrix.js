@@ -16,7 +16,6 @@
  */
 
 import { Status, fn } from './kit.js';
-import { signed } from '../../../system/signature.js';
 
 /** @typedef {[number, number, number, number, number, number]} Elements */
 
@@ -142,60 +141,48 @@ export function createMatrixFunctions(kit){
     };
 
     const functions = {
-        GdipCreateMatrix: signed(
-            'Status GdipCreateMatrix(GpMatrix **matrix)',
-            fn(4, ([out])=>make([...IDENTITY], out))),
-        GdipCreateMatrix2: { sig: 'Status GdipCreateMatrix2(REAL m11, REAL m12, REAL m21, '
-                                 + 'REAL m22, REAL dx, REAL dy, GpMatrix **matrix)',
-        ...fn(28, ([a, b, c, d, e, f, out])=>
-            make(/** @type {Elements} */ ([a, b, c, d, e, f].map(kit.real)), out)) },
-        GdipCreateMatrix3: signed(
-            'Status GdipCreateMatrix3(const GpRectF *rect, '
-                + 'const GpPointF *pt, GpMatrix **matrix)',
-            fn(12, ([rect, points, out])=>{
-                if (!rect || !points || !out)
-                {
-                    return InvalidParameter;
-                }
-                const m = toParallelogram(kit.f32s(rect, 4), kit.points(points, 3));
-                return m ? make(/** @type {Elements} */ (m), out) : OutOfMemory;
-            })),
-        GdipCreateMatrix3I: signed(
-            'Status GdipCreateMatrix3I(const GpRect *rect, '
-                + 'const GpPoint *pt, GpMatrix **matrix)',
-            fn(12, ([rect, points, out])=>{
-                if (!rect || !points || !out)
-                {
-                    return InvalidParameter;
-                }
-                const m = toParallelogram(kit.i32s(rect, 4), kit.points(points, 3, true));
-                return m ? make(/** @type {Elements} */ (m), out) : OutOfMemory;
-            })),
-        GdipCloneMatrix: signed(
-            'Status GdipCloneMatrix(GpMatrix *matrix, GpMatrix **clone)',
-            fn(8, ([matrix, out])=>{
+        GdipCreateMatrix: fn('Status GdipCreateMatrix(GpMatrix **matrix)',
+            ([out])=>make([...IDENTITY], out)),
+        GdipCreateMatrix2: fn('Status GdipCreateMatrix2(REAL m11, REAL m12, REAL m21, REAL m22, '
+            + 'REAL dx, REAL dy, GpMatrix **matrix)', ([a, b, c, d, e, f, out])=>
+            make(/** @type {Elements} */ ([a, b, c, d, e, f].map(kit.real)), out)),
+        GdipCreateMatrix3: fn('Status GdipCreateMatrix3(const GpRectF *rect, const GpPointF *pt, '
+            + 'GpMatrix **matrix)', ([rect, points, out])=>{
+            if (!rect || !points || !out)
+            {
+                return InvalidParameter;
+            }
+            const m = toParallelogram(kit.f32s(rect, 4), kit.points(points, 3));
+            return m ? make(/** @type {Elements} */ (m), out) : OutOfMemory;
+        }),
+        GdipCreateMatrix3I: fn('Status GdipCreateMatrix3I(const GpRect *rect, const GpPoint *pt, '
+            + 'GpMatrix **matrix)', ([rect, points, out])=>{
+            if (!rect || !points || !out)
+            {
+                return InvalidParameter;
+            }
+            const m = toParallelogram(kit.i32s(rect, 4), kit.points(points, 3, true));
+            return m ? make(/** @type {Elements} */ (m), out) : OutOfMemory;
+        }),
+        GdipCloneMatrix: fn('Status GdipCloneMatrix(GpMatrix *matrix, GpMatrix **clone)',
+            ([matrix, out])=>{
                 const held = get(matrix);
                 return held ? make([...held.m], out) : InvalidParameter;
-            })),
-        GdipDeleteMatrix: signed(
-            'Status GdipDeleteMatrix(GpMatrix *matrix)',
-            fn(4, ([matrix])=>(kit.remove(matrix, 'matrix') ? Ok : InvalidParameter))),
-        GdipSetMatrixElements: signed(
-            'Status GdipSetMatrixElements(GpMatrix *matrix, '
-                + 'REAL m11 ... dy)',
-            fn(28, ([matrix, ...values])=>{
-                const held = get(matrix);
-                if (!held)
-                {
-                    return InvalidParameter;
-                }
-                held.m = single(values.slice(0, 6).map(kit.real));
-                return Ok;
-            }, { floats: { 1: 'f32' } })),
-        GdipGetMatrixElements: signed(
-            'Status GdipGetMatrixElements(const GpMatrix *matrix, '
-                + 'REAL *out)',
-            fn(8, ([matrix, out])=>{
+            }),
+        GdipDeleteMatrix: fn('Status GdipDeleteMatrix(GpMatrix *matrix)',
+            ([matrix])=>(kit.remove(matrix, 'matrix') ? Ok : InvalidParameter)),
+        GdipSetMatrixElements: fn('Status GdipSetMatrixElements(GpMatrix *matrix, REAL m11, '
+            + 'REAL m12, REAL m21, REAL m22, REAL dx, REAL dy)', ([matrix, ...values])=>{
+            const held = get(matrix);
+            if (!held)
+            {
+                return InvalidParameter;
+            }
+            held.m = single(values.slice(0, 6).map(kit.real));
+            return Ok;
+        }),
+        GdipGetMatrixElements: fn('Status GdipGetMatrixElements(const GpMatrix *matrix, REAL *out)',
+            ([matrix, out])=>{
                 const held = get(matrix);
                 if (!held || !out)
                 {
@@ -203,138 +190,112 @@ export function createMatrixFunctions(kit){
                 }
                 kit.putF32s(out, held.m);
                 return Ok;
-            })),
-        GdipMultiplyMatrix: signed(
-            'Status GdipMultiplyMatrix(GpMatrix *matrix, '
-                + 'const GpMatrix *matrix2, GpMatrixOrder order)',
-            fn(12, ([matrix, other, order])=>{
-                const held = get(matrix);
-                const by = get(other);
-                if (!held || !by || (order >>> 0) > MatrixOrderAppend)
-                {
-                    return InvalidParameter;
-                }
-                held.m = combine(held.m, by.m, order >>> 0);
-                return Ok;
-            })),
-        GdipTranslateMatrix: signed(
-            'Status GdipTranslateMatrix(GpMatrix *matrix, REAL dx, '
-                + 'REAL dy, GpMatrixOrder order)',
-            fn(16, ([matrix, dx, dy, order])=>{
-                const held = get(matrix);
-                if (!held || (order >>> 0) > MatrixOrderAppend)
-                {
-                    return InvalidParameter;
-                }
-                held.m = combine(held.m, [1, 0, 0, 1, kit.real(dx), kit.real(dy)], order >>> 0);
-                return Ok;
-            }, { floats: { 1: 'f32', 2: 'f32' } })),
-        GdipScaleMatrix: signed(
-            'Status GdipScaleMatrix(GpMatrix *matrix, REAL sx, REAL sy, '
-                + 'GpMatrixOrder order)',
-            fn(16, ([matrix, sx, sy, order])=>{
-                const held = get(matrix);
-                if (!held || (order >>> 0) > MatrixOrderAppend)
-                {
-                    return InvalidParameter;
-                }
-                held.m = combine(held.m, [kit.real(sx), 0, 0, kit.real(sy), 0, 0], order >>> 0);
-                return Ok;
-            }, { floats: { 1: 'f32', 2: 'f32' } })),
-        GdipRotateMatrix: signed(
-            'Status GdipRotateMatrix(GpMatrix *matrix, REAL angle, '
-                + 'GpMatrixOrder order)',
-            fn(12, ([matrix, angle, order])=>{
-                const held = get(matrix);
-                if (!held || (order >>> 0) > MatrixOrderAppend)
-                {
-                    return InvalidParameter;
-                }
-                held.m = combine(held.m, rotation(kit.real(angle)), order >>> 0);
-                return Ok;
-            }, { floats: { 1: 'f32' } })),
-        GdipShearMatrix: signed(
-            'Status GdipShearMatrix(GpMatrix *matrix, REAL shearX, '
-                + 'REAL shearY, GpMatrixOrder order)',
-            fn(16, ([matrix, sx, sy, order])=>{
-                const held = get(matrix);
-                if (!held || (order >>> 0) > MatrixOrderAppend)
-                {
-                    return InvalidParameter;
-                }
-                held.m = combine(held.m, [1, kit.real(sy), kit.real(sx), 1, 0, 0], order >>> 0);
-                return Ok;
-            }, { floats: { 1: 'f32', 2: 'f32' } })),
+            }),
+        GdipMultiplyMatrix: fn('Status GdipMultiplyMatrix(GpMatrix *matrix, '
+            + 'const GpMatrix *matrix2, GpMatrixOrder order)', ([matrix, other, order])=>{
+            const held = get(matrix);
+            const by = get(other);
+            if (!held || !by || (order >>> 0) > MatrixOrderAppend)
+            {
+                return InvalidParameter;
+            }
+            held.m = combine(held.m, by.m, order >>> 0);
+            return Ok;
+        }),
+        GdipTranslateMatrix: fn('Status GdipTranslateMatrix(GpMatrix *matrix, REAL dx, REAL dy, '
+            + 'GpMatrixOrder order)', ([matrix, dx, dy, order])=>{
+            const held = get(matrix);
+            if (!held || (order >>> 0) > MatrixOrderAppend)
+            {
+                return InvalidParameter;
+            }
+            held.m = combine(held.m, [1, 0, 0, 1, kit.real(dx), kit.real(dy)], order >>> 0);
+            return Ok;
+        }),
+        GdipScaleMatrix: fn('Status GdipScaleMatrix(GpMatrix *matrix, REAL sx, REAL sy, '
+            + 'GpMatrixOrder order)', ([matrix, sx, sy, order])=>{
+            const held = get(matrix);
+            if (!held || (order >>> 0) > MatrixOrderAppend)
+            {
+                return InvalidParameter;
+            }
+            held.m = combine(held.m, [kit.real(sx), 0, 0, kit.real(sy), 0, 0], order >>> 0);
+            return Ok;
+        }),
+        GdipRotateMatrix: fn('Status GdipRotateMatrix(GpMatrix *matrix, REAL angle, '
+            + 'GpMatrixOrder order)', ([matrix, angle, order])=>{
+            const held = get(matrix);
+            if (!held || (order >>> 0) > MatrixOrderAppend)
+            {
+                return InvalidParameter;
+            }
+            held.m = combine(held.m, rotation(kit.real(angle)), order >>> 0);
+            return Ok;
+        }),
+        GdipShearMatrix: fn('Status GdipShearMatrix(GpMatrix *matrix, REAL shearX, REAL shearY, '
+            + 'GpMatrixOrder order)', ([matrix, sx, sy, order])=>{
+            const held = get(matrix);
+            if (!held || (order >>> 0) > MatrixOrderAppend)
+            {
+                return InvalidParameter;
+            }
+            held.m = combine(held.m, [1, kit.real(sy), kit.real(sx), 1, 0, 0], order >>> 0);
+            return Ok;
+        }),
         /** InvalidParameter for one with no inverse. */
-        GdipInvertMatrix: signed(
-            'Status GdipInvertMatrix(GpMatrix *matrix)',
-            fn(4, ([matrix])=>{
-                const held = get(matrix);
-                const inverse = held ? invert(held.m) : null;
-                if (!held || !inverse)
-                {
-                    return InvalidParameter;
-                }
-                held.m = inverse;
-                return Ok;
-            })),
-        GdipTransformMatrixPoints: signed(
-            'Status GdipTransformMatrixPoints(GpMatrix *matrix, '
-                + 'GpPointF *pts, INT count)',
-            fn(12, ([matrix, points, count])=>
-                transformPoints(matrix, points, count, false, false))),
-        GdipTransformMatrixPointsI: signed(
-            'Status GdipTransformMatrixPointsI(GpMatrix *matrix, '
-                + 'GpPoint *pts, INT count)',
-            fn(12, ([matrix, points, count])=>
-                transformPoints(matrix, points, count, true, false))),
-        GdipVectorTransformMatrixPoints: signed(
-            'Status GdipVectorTransformMatrixPoints(GpMatrix *matrix, '
-                + 'GpPointF *pts, INT count)',
-            fn(12, ([matrix, points, count])=>
-                transformPoints(matrix, points, count, false, true))),
-        GdipVectorTransformMatrixPointsI: signed(
-            'Status GdipVectorTransformMatrixPointsI(GpMatrix *matrix, '
-                + 'GpPoint *pts, INT count)',
-            fn(12, ([matrix, points, count])=>
-                transformPoints(matrix, points, count, true, true))),
-        GdipIsMatrixInvertible: signed(
-            'Status GdipIsMatrixInvertible(const GpMatrix *matrix, '
-                + 'BOOL *result)',
-            fn(8, ([matrix, out])=>{
-                const held = !out ? undefined : get(matrix);
-                if (!held)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, Number(invert(held.m) !== null));
-                return Ok;
-            })),
-        GdipIsMatrixIdentity: signed(
-            'Status GdipIsMatrixIdentity(const GpMatrix *matrix, '
-                + 'BOOL *result)',
-            fn(8, ([matrix, out])=>{
-                const held = !out ? undefined : get(matrix);
-                if (!held)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, Number(isIdentity(held.m)));
-                return Ok;
-            })),
-        GdipIsMatrixEqual: signed(
-            'Status GdipIsMatrixEqual(const GpMatrix *a, '
-                + 'const GpMatrix *b, BOOL *result)',
-            fn(12, ([first, second, out])=>{
-                const a = get(first);
-                const b = get(second);
-                if (!a || !b || !out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, Number(a.m.every((value, at)=>value === b.m[at])));
-                return Ok;
-            })),
+        GdipInvertMatrix: fn('Status GdipInvertMatrix(GpMatrix *matrix)', ([matrix])=>{
+            const held = get(matrix);
+            const inverse = held ? invert(held.m) : null;
+            if (!held || !inverse)
+            {
+                return InvalidParameter;
+            }
+            held.m = inverse;
+            return Ok;
+        }),
+        GdipTransformMatrixPoints: fn('Status GdipTransformMatrixPoints(GpMatrix *matrix, '
+            + 'GpPointF *pts, INT count)', ([matrix, points, count])=>
+            transformPoints(matrix, points, count, false, false)),
+        GdipTransformMatrixPointsI: fn('Status GdipTransformMatrixPointsI(GpMatrix *matrix, '
+            + 'GpPoint *pts, INT count)', ([matrix, points, count])=>
+            transformPoints(matrix, points, count, true, false)),
+        GdipVectorTransformMatrixPoints: fn('Status GdipVectorTransformMatrixPoints('
+            + 'GpMatrix *matrix, GpPointF *pts, INT count)', ([matrix, points, count])=>
+            transformPoints(matrix, points, count, false, true)),
+        GdipVectorTransformMatrixPointsI: fn('Status GdipVectorTransformMatrixPointsI('
+            + 'GpMatrix *matrix, GpPoint *pts, INT count)', ([matrix, points, count])=>
+            transformPoints(matrix, points, count, true, true)),
+        GdipIsMatrixInvertible: fn('Status GdipIsMatrixInvertible(const GpMatrix *matrix, '
+            + 'BOOL *result)', ([matrix, out])=>{
+            const held = !out ? undefined : get(matrix);
+            if (!held)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, Number(invert(held.m) !== null));
+            return Ok;
+        }),
+        GdipIsMatrixIdentity: fn('Status GdipIsMatrixIdentity(const GpMatrix *matrix, '
+            + 'BOOL *result)', ([matrix, out])=>{
+            const held = !out ? undefined : get(matrix);
+            if (!held)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, Number(isIdentity(held.m)));
+            return Ok;
+        }),
+        GdipIsMatrixEqual: fn('Status GdipIsMatrixEqual(const GpMatrix *a, const GpMatrix *b, '
+            + 'BOOL *result)', ([first, second, out])=>{
+            const a = get(first);
+            const b = get(second);
+            if (!a || !b || !out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, Number(a.m.every((value, at)=>value === b.m[at])));
+            return Ok;
+        }),
     };
     return {
         functions,
