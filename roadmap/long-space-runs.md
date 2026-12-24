@@ -266,14 +266,16 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    to 38 % less (`containers` 360 and 255, `api` 187 and 138). `pieces.c`, whose every loop strays:
    own 98 and 156, shared 42 and 75, mixed 46 and 78, alloc 44 and 76, copy 39 and 70, so 1.6 to 1.8
    times. Its `code` is the table's: own 2.007 and 2.008, shared 4.326 and 4.325, mixed 4.571 and
-   4.589, alloc 6.548 and 6.548, copy 7.906 and 7.738. The cause of the wasm, seen region by region in
-   `mixed`: a loop's inner blocks have no entry, so after a miss the interpreter goes on round the
-   loop until it is hot and a region is formed from inside it, over the same code. Forming the region
-   again as it was and replacing it when ready was tried and taken out: it held more (`mixed` 90) and
-   missed 380 000 times meanwhile. Open, for after this step: the table's form of a region given one
-   more entry, at the head of the outermost of its loops the missing block lies in, so the interpreter
-   is back within a turn; or, where a region cannot be published so without a new record form, no heat
-   counted for starts inside a region whose table's form is due.
+   4.589, alloc 6.548 and 6.548, copy 7.906 and 7.738. The surplus was regions nothing ever entered:
+   the interpreter goes on from wherever a miss left a flat region, and those places, and one the
+   layer's sampler had noted meanwhile, were asked for beside the region's table form. Gone since, by
+   the rework of forming that came to dev meanwhile. Held wasm at the program's end, KB, on 2026-12-24
+   (Node 24, one executor, virtual clock): on 362ce86f own 149, shared 75, mixed 69, alloc 74, copy 56;
+   on e5d3f1aa 88, 38, 38, 36 and 39, where the table alone holds 88, 39, 41, 36 and 40. The share of
+   instructions run translated went from 0.85-0.95 to 0.998 and more (b68da980 describes that fault;
+   not bisected). Refusing such places as candidates while the region is awaited gave the same bytes
+   on 362ce86f and changes nothing on e5d3f1aa, so it was not taken; worth another look if a
+   program's report shows many regions never entered.
 5. **The gate.** `corpus-flat.itest.js` and `flat-space.itest.js` run flat beside the interpreter. New:
    seeded programs at both widths with pointers into the run, past it and past 4 GiB, and between
    turns a frame put out, brought back, laid off its home, unmapped, given again or closed; flat with
