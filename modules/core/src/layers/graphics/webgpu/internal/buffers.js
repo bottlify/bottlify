@@ -217,6 +217,9 @@ export function createCarries(device){
     };
 }
 
+/** The most bytes a lease is written one by one. */
+const MOVED_BY_ONE = 256;
+
 /**
  * A lock's lease: its view made only when asked for (`data`), a writer that takes `bytes` at
  * `offset` making none (`BufferLock`).
@@ -244,6 +247,25 @@ class Lease {
         this.flags = flags;
         this.renamed = renamed;
         this.view = null;
+    }
+
+    /**
+     * The whole of the lock written, from `source`'s bytes `from` to `to`. A few are moved one by
+     * one: a view of each side for sixty bytes of constants is more made than moved.
+     *
+     * @param {Uint8Array} source @param {number} from @param {number} to
+     */
+    put(source, from, to){
+        const { bytes, offset } = this;
+        if (to - from > MOVED_BY_ONE)
+        {
+            bytes.set(source.subarray(from, to), offset);
+            return;
+        }
+        for (let at = from; at < to; at++)
+        {
+            bytes[offset + at - from] = source[at];
+        }
     }
 
     get data(){

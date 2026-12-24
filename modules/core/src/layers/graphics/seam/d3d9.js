@@ -106,6 +106,7 @@ import {
 import { COMPILED as IN_GUEST } from './inguest.calls.js';
 import { D3DTSS9 } from '../d3d9/samplerstates.js';
 import { COMMANDS, commandObjects, commandSlot } from '../d3d9/commands.js';
+import { createLeftOut, leftOutLine, leftOutTally } from './left-out.js';
 import { ringTally } from './ring-tally.js';
 import { loudRefusals } from './refusals.js';
 import { createPresentWindows } from './present-window.js';
@@ -187,6 +188,21 @@ export const HOST_COMMAND_MIRRORS = {
     StretchRect: HOST_MIRRORS.stretch,
 };
 
+/**
+ * The calls that read, or put where the guest reads it, state a ring's setters set
+ * (`left-out.js`): the getters, what is made of several states at once, and a Reset that keeps
+ * them, an Ex device's.
+ *
+ * @type {Record<string, true | ((device: any) => boolean)>}
+ */
+const NEEDS_VALUES = { ...Object.fromEntries(['GetRenderState', 'GetTransform',
+    'MultiplyTransform', 'GetTextureStageState', 'GetSamplerState', 'GetMaterial', 'GetLight',
+    'GetLightEnable', 'GetClipPlane', 'GetVertexShaderConstantF', 'GetVertexShaderConstantI',
+    'GetVertexShaderConstantB', 'GetPixelShaderConstantF', 'GetPixelShaderConstantI',
+    'GetPixelShaderConstantB', 'BeginStateBlock', 'CreateStateBlock', 'ValidateDevice',
+    'ProcessVertices', 'ResetEx'].map(name=>[name, /** @type {const} */ (true)])),
+Reset: device=>device.extended === true };
+
 const D3D_OK = 0;
 const S_FALSE = 1;
 const D3DERR_INVALIDCALL = 0x8876086c | 0;
@@ -252,7 +268,7 @@ const MAX_SHADER_DWORDS = 1 << 16;
  * @param {(window: number) => boolean} [deps.windowShown]  Whether a window and its
  *     ancestors are shown, which decides whether a present into it is (`present-window.js`);
  *     absent, every present is.
- * @param {(window: number, fullscreen: boolean) => void} [deps.shownIn]  Hears each
+ * @param {import('./present-window.js').ShownIn} [deps.shownIn]  Hears each
  *     picture shown, with its window (`present-window.js`).
  * @param {import('../d3d9/resources.js').SurfaceGdi} [deps.gdi]
  *     Device contexts over a surface's pixels, for GetDC; absent, none is handed out.
@@ -267,6 +283,7 @@ const MAX_SHADER_DWORDS = 1 << 16;
  *     (`guestsBut`).
  * @param {(bytes: number) => number} [deps.allocate]  Guest memory, for a device's
  *     block of the state its setters write without leaving the guest.
+ * @param {(address: number) => void} [deps.free]  Where it goes back with the device.
  * @param {{ allocate: (bytes: number) => number, free: (address: number) => void }}
  *     [deps.privateHeap]  The process heap, where SetPrivateData keeps the bytes it is given.
  * @param {number} [deps.ringBytes]  A device's command ring's size (`shadow.js`).
@@ -287,7 +304,7 @@ export function createDirect3D9Seam(
         windowClientSize, windowShown, shownIn, gdi, now = ()=>performance.now(), waitUntil,
         presented,
         refresh = ()=>REFRESH_HZ,
-        allocate, allocateCode, ringBytes,
+        allocate, free, allocateCode, ringBytes,
         traps = new Set(), phases, pointerSize = 4, floatResult },
 )
 {
@@ -513,8 +530,10 @@ export function createDirect3D9Seam(
      * a full-screen device.
      *
      * @param {any} device @param {number} window  Where it goes.
+     * @param {any} [maker]  the swap chain, where it is not the device's own
      */
-    const shows = (device, window)=>presentWindows(window, fullScreen.has(device));
+    const shows = (device, window, maker = device)=>
+        presentWindows(window, fullScreen.has(device), maker);
 
     /**
      * Each device's block (`shadow.js`): its command ring, the buffers its
@@ -1578,7 +1597,7 @@ export function createDirect3D9Seam(
         Present: (chain, [sourceRect, destinationRect, window])=>{
             presentRects(sourceRect, destinationRect);
             const shown = shows(owners.get(chain),
-                (window >>> 0) || chainWindows.get(chain) || deviceWindow);
+                (window >>> 0) || chainWindows.get(chain) || deviceWindow, chain);
             if (shown)
             {
                 showScreen(chainOwners.get(chain));
@@ -3097,8 +3116,11 @@ export function createDirect3D9Seam(
 
     /** A device method's failure, said once as a divergence (refusals.js). */
     const refusedLoudly = loudRefusals('Direct3D 9', divergence);
+    const leftOutCount = leftOutTally();
+    const leftOut = createLeftOut(leftOutCount, divergence);
     /** @param {Record<string, any>} methods */
-    const synced = methods=>syncedMethods(methods, shadowOf, refusedLoudly);
+    const synced = methods=>syncedMethods(leftOut.withValues(methods, NEEDS_VALUES), shadowOf,
+        refusedLoudly);
     /** @type {Record<string, (builder: { trap: number }) => number>} */
     const deviceGuests = guestsBut(deviceGroup, allocate
         ? {
@@ -3622,6 +3644,7 @@ export function createDirect3D9Seam(
             const shadow = createShadow({
                 ringBytes,
                 allocate,
+                free,
                 guest: memory.guest,
                 shared: memory.sharedMemory, placedRun: memory.placedRun,
                 pumpMemory: memory.pumpMemory,
@@ -3673,6 +3696,12 @@ export function createDirect3D9Seam(
                 } },
             });
             shadows.set(held.device, shadow);
+            leftOutCount.devices += held.device.playWhole ? 1 : 0;
+            // The last reference can be a resource's: the device's pointers end with it.
+            held.device.whenGone = ()=>{
+                shadow.close();
+                publisher.unpublish(held.device);
+            };
             held.device.guestState = ()=>shadow.address();
             // The device's count holds what is bound at a count of zero
             // until it is unbound, which may be a record in the ring.
@@ -3866,6 +3895,8 @@ export function createDirect3D9Seam(
 
         /** What the device this program is drawing through has counted. */
         diagnostics: ()=>lastDevice?.diagnostics?.() ?? null,
+        /** What the devices leave out of their rings, and what had one played whole. */
+        leftOut: ()=>leftOutLine(leftOutCount),
 
         /**
          * What a live view reads of the device this program draws through

@@ -194,6 +194,7 @@ const STRIDED_STREAMS = Object.freeze({
  *              => Promise<number>} [callGuest]
  * @property {() => any} [currentThread]
  * @property {{ allocate: (bytes: number) => number }} [scratch]
+ * @property {(address: number) => void} [free]  where that goes back with the device
  * @property {(bytes: number) => number} [allocate]  Guest memory, for a device's block
  *     of the state its setters write without leaving the guest, and its command ring.
  * @property {(bytes: number) => number} [allocateCode]  Pages of their own for those
@@ -208,7 +209,7 @@ const STRIDED_STREAMS = Object.freeze({
  * @param {Direct3D7Deps} deps
  */
 export function createDirect3D7Seam(
-    { publisher, memory, render, callGuest, currentThread, scratch, allocate, allocateCode,
+    { publisher, memory, render, callGuest, currentThread, scratch, allocate, free, allocateCode,
         traps = new Set(), divergence, ringBytes })
 {
     const kept = createTrapFilter(traps);
@@ -224,9 +225,7 @@ export function createDirect3D7Seam(
      */
     const shadows = new WeakMap();
     /**
-     * Every block made, for `aroundDevices`.
-     * ponytail: never pruned -- a program makes a device or two -- prune on release if one
-     * remakes them by the thousand.
+     * The block of every device that lasts, for `aroundDevices`.
      *
      * @type {Set<ReturnType<typeof createShadow>>}
      */
@@ -277,7 +276,7 @@ export function createDirect3D7Seam(
      * @param {any} buffer
      */
     const noteLocked = buffer=>{
-        const owner = buffer ? vertexOwners.get(buffer) : undefined;
+        const owner = buffer ? ownerOf(buffer) : undefined;
         if (owner)
         {
             owner.noteLocked(asShadowBuffer(buffer), buffer.locked);
@@ -296,6 +295,16 @@ export function createDirect3D7Seam(
      * @type {WeakMap<object, ReturnType<typeof createShadow>>}
      */
     const vertexOwners = new WeakMap();
+    /** That device's, while it lasts: a buffer may outlive it. @param {any} buffer */
+    const ownerOf = buffer=>{
+        const owner = vertexOwners.get(buffer);
+        if (owner?.over())
+        {
+            vertexOwners.delete(buffer);
+            return undefined;
+        }
+        return owner;
+    };
     /** @type {WeakMap<object, any>} */
     const shadowBuffers = new WeakMap();
     /**
@@ -345,7 +354,7 @@ export function createDirect3D7Seam(
      */
     const adopt = (buffer, shadow)=>{
         const block = buffer ? vertexBlocks.get(buffer) : undefined;
-        if (!shadow || block === undefined || vertexOwners.has(buffer))
+        if (!shadow || block === undefined || ownerOf(buffer))
         {
             return;
         }
@@ -475,6 +484,7 @@ export function createDirect3D7Seam(
         const shadow = createShadow({
             ringBytes,
             allocate: /** @type {(bytes: number) => number} */ (allocate),
+            free,
             guest: memory.guest,
             shared: memory.sharedMemory, placedRun: memory.placedRun,
             pumpMemory: memory.pumpMemory,
@@ -529,6 +539,11 @@ export function createDirect3D7Seam(
         }
         device.guestState = ()=>shadow.address();
         device.settleGuestRefs = ()=>shadow.sync();
+        device.whenGone = ()=>{
+            shadow.close();
+            madeShadows.delete(shadow);
+            publisher.unpublish(device);
+        };
         return shadow;
     };
 
@@ -942,7 +957,7 @@ export function createDirect3D7Seam(
             // What the guest did to it first, as Direct3D 8's buffers settle;
             // a buffer no device took is taken by the last one made.
             adopt(buffer, shadowOf(lastDevice));
-            vertexOwners.get(buffer)?.settleBuffer(asShadowBuffer(buffer));
+            ownerOf(buffer)?.settleBuffer(asShadowBuffer(buffer));
             const hr = aroundDevices(()=>method(buffer, args));
             noteLocked(buffer);
             return hr;
@@ -1586,6 +1601,10 @@ export function createDirect3D7Seam(
                 made.buffer.guestState = ()=>own;
                 // A draw in a ring holds the buffer from when the ring is made.
                 made.buffer.settleGuestRefs = ()=>aroundDevices(()=>undefined);
+                made.buffer.whenGone = ()=>{
+                    ownerOf(made.buffer)?.forgetBuffer(asShadowBuffer(made.buffer));
+                    free?.(own);
+                };
             }
             guest.setPtr(out,
                 publisher.publish(made.buffer, bufferInterfaces, IID_IDirect3DVertexBuffer7));

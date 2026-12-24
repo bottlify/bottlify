@@ -33,7 +33,8 @@ const D3DUSAGE_DEPTHSTENCIL = 0x2;
  * @returns {import('../d3d8/commands.js').CommandEntry}
  */
 const constants = (name, kind, width, most)=>({
-    args: 3, pointer: 1, count: { arg: 2, shift: width === 1 ? 2 : 4, most }, span: 0,
+    args: 3, pointer: 1, knownFrom: 'twin', span: 0,
+    count: { arg: 2, shift: width === 1 ? 2 : 4, most },
     make: (d, c)=>d[name](c.arg(0), c.first(kind, c.arg(2) * width), c.arg(2)),
 });
 
@@ -56,7 +57,7 @@ const set = commandSet([...IDIRECT3DDEVICE9_SLOTS, ...STATE_BLOCK_SLOTS, ...TEXT
     SetTexture: { args: 2, objects: [1], within: [{ arg: 0, ranges: [[0, 15], [256, 260]] }],
         make: (d, c)=>d.SetTexture(c.arg(0), c.object()) },
     // D3DSAMP_ADDRESSU to D3DSAMP_DMAPOFFSET: any other type is refused.
-    SetSamplerState: { args: 3, within: [{ arg: 1, ranges: [[1, 13]] }],
+    SetSamplerState: { args: 3, knownFrom: 'block', within: [{ arg: 1, ranges: [[1, 13]] }],
         make: (d, c)=>d.SetSamplerState(c.arg(0), c.arg(1), c.arg(2)) },
     SetStreamSource: { args: 4, objects: [1], within: [{ arg: 0, ranges: [[0, 15]] }],
         make: (d, c)=>d.SetStreamSource(c.arg(0), c.object(), c.arg(2), c.arg(3)) },
@@ -117,4 +118,4 @@ const set = commandSet([...IDIRECT3DDEVICE9_SLOTS, ...STATE_BLOCK_SLOTS, ...TEXT
         make: (d, c)=>c.object()?.Apply() ?? D3DERR_INVALIDCALL },
 });
 
-export const { COMMANDS, commandSlot, commandObjects, runCommands } = set;
+export const { COMMANDS, commandSlot, commandObjects, runCommands, leftOut } = set;

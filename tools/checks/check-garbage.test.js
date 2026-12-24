@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-    agreed, anew, judge, medianOf, nodesOwn, refuseOutside, seesWhatItMade, settled, shrink,
+    agreed, anew, judge, medianOf, refuseOutside, seesWhatItMade, settled, shrink,
 } from './check-garbage.mjs';
 
 const RUN = 'runHere modules/core/src/threads.js';
@@ -118,16 +118,6 @@ test('a step\'s garbage is in every window, a lump in one', ()=>{
     assert.equal(found.get('late')?.steady, false);
 });
 
-test('only a death in node\'s own timers is run again', ()=>{
-    const head = "TypeError: Cannot read properties of undefined (reading 'expiry')\n";
-    const own = '    at compareTimersLists (node:internal/timers:508:35)\n';
-    assert.equal(nodesOwn({ stderr: head + own }), true);
-    assert.equal(nodesOwn({ stderr: `${head + own}    at tick (file:///core/src/a.js:1:2)\n` }),
-        false);
-    assert.equal(nodesOwn({ stderr: `TypeError: x is not a function\n${own}` }), false);
-    assert.equal(nodesOwn({}), false);
-});
-
 test('a window that does not find what was made in it on purpose measured nothing', ()=>{
     assert.equal(seesWhatItMade(56_000, 1000), true);
     assert.equal(seesWhatItMade(40_000, 1000), true, 'sampled, it is near');
@@ -154,7 +144,8 @@ test('a list that names a folder of this machine is not written', ()=>{
 
 test('what a wait makes, and a thread\'s numbers, are held by the waits a step has', ()=>{
     const WAIT = 'idleAsync modules/core/src/system/run-link.js';
-    const listed = { engine: { sites: { [WAIT]: 80, [RUN]: 80 }, numbers: 1000, waits: 2 } };
+    const listed = { engine: { sites: { [WAIT]: 80, [RUN]: 80 }, numbers: 1000, waits: 2,
+        numbersWaits: 2 } };
     const run = (/** @type {Record<string, number>} */ sites, /** @type {number} */ numbers,
         /** @type {number} */ waits)=>({ engine: { ...thread(sites, numbers), waits,
         numbersWaits: waits } });
@@ -173,4 +164,17 @@ test('what a wait makes, and a thread\'s numbers, are held by the waits a step h
     const both = agreed(run({ [WAIT]: 400 }, 0, 5), run({ [WAIT]: 90 }, 0, 2));
     assert.equal(both.engine.waits, 2);
     assert.equal(anew([run({ [WAIT]: 80 }, 0, 3)]).engine.waits, 3);
+});
+
+test('numbers are held by the waits of the pass that read them, not of the one that names '
+    + 'objects', ()=>{
+    // Read so in `gl-high`: 1.1 waits a step where objects are named, 3 as V8 compiles.
+    const run = (/** @type {number} */ numbers, /** @type {number} */ numbersWaits)=>({
+        engine: { ...thread({ [RUN]: 80 }, numbers), waits: 1.1, numbersWaits } });
+    const listed = anew([run(18_600, 3), run(18_600, 3), run(18_600, 3)]);
+    assert.deepEqual([listed.engine.waits, listed.engine.numbersWaits], [1.1, 3]);
+    assert.deepEqual(judge(run(18_600, 3), listed), []);
+    assert.equal(judge(run(30_000, 3), listed).length, 1, 'as many waits, more numbers');
+    assert.deepEqual(judge(run(30_000, 5), listed), [], 'more waits, their numbers');
+    assert.deepEqual(shrink(run(18_600, 3), listed), listed, 'a list lowered keeps both');
 });

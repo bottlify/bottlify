@@ -182,7 +182,7 @@
   "src/layers/graphics/d3d10/render.js": {
    "block copied (.slice)": 1,
    "block into a JS array ([...])": 3,
-   "block into block (.set)": 21,
+   "block into block (.set)": 22,
    "guest -> host (readMemory)": 1,
    "guest -> unverified destination": 3,
    "guest read use": 1,
@@ -239,6 +239,11 @@
    "guest -> host (readMemory)": 10,
    "guest -> unverified destination": 5,
    "guest read use": 10
+  },
+  "src/layers/graphics/d3d8/ring-values.js": {
+   "block copied (.slice)": 5,
+   "block into a JS array ([...])": 2,
+   "block into block (.set)": 3
   },
   "src/layers/graphics/d3d8/stateblock.js": {
    "block copied (TypedArray.from)": 2
@@ -323,8 +328,8 @@
    "block into block (.set)": 1
   },
   "src/layers/graphics/opengl/context-arrays.js": {
-   "block into block (.set)": 6,
-   "guest -> unverified destination": 4,
+   "block into block (.set)": 5,
+   "guest -> unverified destination": 1,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/opengl/context-legacy.js": {
@@ -521,7 +526,7 @@
    "block into block (.set)": 2
   },
   "src/layers/graphics/webgpu/internal/buffers.js": {
-   "block into block (.set)": 2
+   "block into block (.set)": 3
   },
   "src/layers/graphics/webgpu/internal/depth.js": {
    "block into block (.set)": 1
@@ -618,7 +623,7 @@
   "src/layers/win32/advapi32/cred.js": {
    "block into block (.set)": 5,
    "guest -> host (readMemory)": 1,
-   "guest -> host, string": 10,
+   "guest -> host, string": 7,
    "guest read use": 1,
    "host -> guest (writeMemory)": 5
   },
@@ -1936,7 +1941,7 @@
    "host -> guest (writeMemory)": 18
   },
   "src/layers/win32/shlwapi/path.js": {
-   "host -> guest (writeMemory)": 16
+   "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/shlwapi/registry.js": {
    "guest -> host (readMemory)": 1,
@@ -1948,7 +1953,7 @@
    "guest -> host, string": 2
   },
   "src/layers/win32/shlwapi/strings.js": {
-   "host -> guest (writeMemory)": 18
+   "host -> guest (writeMemory)": 13
   },
   "src/layers/win32/shlwapi/text.js": {
    "guest -> host, string": 2

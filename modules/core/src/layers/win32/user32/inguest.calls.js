@@ -13,6 +13,7 @@ import { declareGuestCode } from '../../../system/guest-code.js';
 const FUNCTIONS = /** @type {const} */ ({
     GetCursorPos: {
         convention: 'stdcall',
+        sig: 'BOOL GetCursorPos(LPPOINT lpPoint)',
         params: ['ptr'],
         returns: 'i32',
         uses: ['u32', 'setU32', 'ptr', 'teb', 'host', 'pointerBytes'],
@@ -20,6 +21,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     ShowCursor: {
         convention: 'stdcall',
+        sig: 'int ShowCursor(BOOL bShow)',
         params: ['u32'],
         returns: 'i32',
         uses: ['i32', 'compareExchange', 'host'],
@@ -27,6 +29,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     GetForegroundWindow: {
         convention: 'stdcall',
+        sig: 'HWND GetForegroundWindow(void)',
         params: [],
         returns: 'u32',
         uses: ['u32', 'host'],
@@ -34,7 +37,8 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     PeekMessage: {
         convention: 'stdcall',
-        params: ['ptr', 'ptr', 'u32', 'u32', 'u32'],
+        sig: 'BOOL PeekMessage(LPMSG, HWND, UINT, UINT, UINT)',
+        params: ['ptr', 'u32', 'u32', 'u32', 'u32'],
         returns: 'i32',
         uses: ['u32', 'teb', 'host', 'pointerBytes'],
         wide: true,

@@ -23,7 +23,7 @@ import { restoreFloatGroups, writeFloatGroups } from './fpu-context.js';
 import { CONTEXT_DEBUG_REGISTERS, debugGroupOf, setDebugRegisters, writeDebugGroup }
     from './debug-registers.js';
 import { wholeAddress } from '../common/pointers.js';
-import { argBytesOf, signed } from '../../../system/signature.js';
+import { partsOf } from '../../../system/signature.js';
 import { guestExport } from '../msvcrt/guest-code.js';
 import { COMPILED } from './inguest.calls.js';
 
@@ -158,6 +158,10 @@ const FILETIME_EPOCH_MS = 11644473600000;
  *           The same for a quadword, as `lock cmpxchg8b` takes one.
  * @property {() => any} currentThread
  * @property {(thread?: any) => any} park        Stops a thread; returns the parked token.
+ * @property {(thread: any) => { eip: number, esp: number, registers: any } | null} [goesOnAt]
+ *           Where a thread in a call the host has not answered yet goes on once it has.
+ * @property {(thread: any, where: { eip: number, esp: number | null, registers: any }) => void}
+ *           [sendOn]  Sends such a thread elsewhere, as its call answers.
  * @property {ReturnType<typeof import('./critical.js').createCriticalSections>} critical
  *           The queues behind contended sections, and the counters the fast
  *           paths keep.
@@ -194,12 +198,11 @@ const FILETIME_EPOCH_MS = 11644473600000;
 export const WAIT_WITH_INPUT = Symbol('wait with input');
 
 /**
- * Builds the function table: name -> { argBytes, handler } for a trap, or
- * { argBytes, guest } for guest code, with a `handler` beside it where a
+ * Builds the function table: name -> { sig, handler } for a trap, or
+ * { sig, guest } for guest code, with a `handler` beside it where a
  * 64-bit process takes the call as a trap.
  *
- * `argBytes` is the size of the argument list the guest compiled against; all of
- * these are stdcall, the bridge's default, so none of them says so.
+ * All of these are stdcall, the bridge's default, so none of them says so.
  *
  * @param {SyncHost} host
  */
@@ -310,14 +313,16 @@ export function createSyncFunctions(host){
      * program's dword (`interlocked.js`), with nothing to trap into; in a
      * 64-bit process its x86-64 (`long`).
      *
-     * @param {keyof typeof INTERLOCKED | keyof typeof INTERLOCKED_64} name
+     * @param {string} sig
      */
-    const interlockedExport = name=>{
+    const interlockedExport = sig=>{
+        const name = /** @type {keyof typeof INTERLOCKED | keyof typeof INTERLOCKED_64} */ (
+            partsOf(sig).name);
         const spec = name in INTERLOCKED
             ? INTERLOCKED[/** @type {keyof typeof INTERLOCKED} */ (name)]
             : INTERLOCKED_64[/** @type {keyof typeof INTERLOCKED_64} */ (name)];
         const { long } = spec;
-        return { argBytes: argBytesOf(spec), guest: ()=>interlockedAt(name), long: ()=>long };
+        return { sig, guest: ()=>interlockedAt(name), long: ()=>long };
     };
 
     /**
@@ -376,45 +381,56 @@ export function createSyncFunctions(host){
     };
 
     /**
-     * What a stopped thread will run with, as GetThreadContext reads it: its
-     * saved registers, under what a SetThreadContext not yet run put in their
-     * place - a caller that sets a context and reads it back sees its own.
+     * Where a stopped thread goes on that is not where it was stopped: a wait's or a host
+     * call's return, or what a SetThreadContext not yet run put there. A thread in a call
+     * stands there, never inside our stub: a program that puts back the context it read would
+     * send it into the stub for good. Null for one stopped in its own code.
+     *
+     * @param {any} thread
+     * @returns {{ eip: number, esp: number | null, registers: Record<string, any> | null } | null}
+     */
+    const goesOnAt = thread=>(thread.parkedReturn !== null && thread.parkedReturn !== undefined
+        ? { eip: thread.parkedReturn, esp: thread.resumeStack ?? null,
+            registers: thread.resumeRegisters ?? null }
+        : host.goesOnAt?.(thread) ?? null);
+
+    /**
+     * What a stopped thread will run with, as GetThreadContext reads it: its saved registers,
+     * under those it goes on with - a caller that sets a context and reads it back sees its own.
      *
      * @param {any} thread
      */
     const stoppedRegisters = thread=>{
         const saved = savedRegisters(thread.context);
-        const pending = thread.resumeRegisters;
-        if (!pending)
+        const next = goesOnAt(thread);
+        if (next === null)
         {
             return saved;
         }
         // A 64-bit thread's registers whole are read by `writeLongContext`.
-        const registers = { ...pending };
+        const registers = { ...next.registers };
         delete registers.long;
-        return { ...saved, ...registers,
-            ...thread.parkedReturn !== null && thread.parkedReturn !== undefined
-                ? { eip: thread.parkedReturn >>> 0 } : {},
-            ...thread.resumeStack !== null && thread.resumeStack !== undefined
-                ? { esp: wholeAddress(thread.resumeStack) } : {} };
+        return { ...saved, ...registers, eip: next.eip >>> 0,
+            ...next.esp === null ? {} : { esp: wholeAddress(next.esp) } };
     };
 
     /**
      * Read the register that a stopped x64 thread would resume with. A pending
      * stack takes precedence over the saved stub's RSP. The low dwords of the
      * first eight saved registers live in reg32 even before the first run.
-     * @param {any} thread @param {DataView} saved @param {number} index
+     * @param {any} thread @param {ReturnType<typeof goesOnAt>} next
+     * @param {DataView} saved @param {number} index
      * @returns {bigint}
      */
-    const registerAt = (thread, saved, index)=>{
-        const pending = thread.resumeRegisters?.long?.gpr?.[index];
+    const registerAt = (thread, next, saved, index)=>{
+        const pending = next?.registers?.long?.gpr?.[index];
         if (pending !== undefined)
         {
             return pending;
         }
-        if (index === RSP_INDEX && thread.resumeStack != null)
+        if (index === RSP_INDEX && next !== null && next.esp !== null)
         {
-            return BigInt(wholeAddress(thread.resumeStack));
+            return BigInt(wholeAddress(next.esp));
         }
         const { layout, reg32 } = thread.context;
         const value = saved.getBigUint64(layout.regs + index * 8, true);
@@ -433,10 +449,11 @@ export function createSyncFunctions(host){
         const flags = guest.u32(at + CONTEXT64.FLAGS);
         const { block, layout, eip } = thread.context;
         const saved = savedView(block);
-        const pending = thread.resumeRegisters;
+        const next = goesOnAt(thread);
+        const pending = next?.registers;
         /** @param {number} index */
         const put = index=>guest.set64(at + CONTEXT64.RAX + index * 8,
-            registerAt(thread, saved, index));
+            registerAt(thread, next, saved, index));
         if ((flags & CONTEXT64_INTEGER) === CONTEXT64_INTEGER)
         {
             for (let index = 0; index < 16; index++)
@@ -450,7 +467,7 @@ export function createSyncFunctions(host){
         if ((flags & CONTEXT64_CONTROL) === CONTEXT64_CONTROL)
         {
             put(RSP_INDEX);
-            guest.set64(at + CONTEXT64.RIP, wholeAddress(thread.parkedReturn ?? eip));
+            guest.set64(at + CONTEXT64.RIP, wholeAddress(next?.eip ?? eip));
             guest.set32(at + CONTEXT64.EFLAGS, pending?.eflags
                 ?? saved.getUint32(layout.eflags, true));
         }
@@ -472,6 +489,7 @@ export function createSyncFunctions(host){
      */
     const replaceContext = (thread, at)=>{
         const parked = thread.parkedReturn !== null && thread.parkedReturn !== undefined;
+        const next = goesOnAt(thread);
         /** @type {Record<string, any>} */
         const values = {};
         if (handleSize === 4)
@@ -499,13 +517,13 @@ export function createSyncFunctions(host){
             const replaceXmm = (flags & CONTEXT64_FLOATING_POINT) === CONTEXT64_FLOATING_POINT;
             const { block, layout } = thread.context;
             const saved = savedView(block);
-            const pending = thread.resumeRegisters?.long;
+            const pending = next?.registers?.long;
             const integer = (flags & CONTEXT64_INTEGER) === CONTEXT64_INTEGER;
             const control = (flags & CONTEXT64_CONTROL) === CONTEXT64_CONTROL;
             const gpr = Array.from({ length: 16 }, (_, index)=>
                 (index === RSP_INDEX ? control : integer)
                     ? view.getBigUint64(CONTEXT64.RAX + index * 8, true)
-                    : registerAt(thread, saved, index));
+                    : registerAt(thread, next, saved, index));
             if (control)
             {
                 values.esp = Number(gpr[RSP_INDEX]);
@@ -530,7 +548,26 @@ export function createSyncFunctions(host){
             values.eax = Number(BigInt.asUintN(32, gpr[0]));
         }
         const { eip, esp, ...registers } = values;
-        const merged = { ...thread.resumeRegisters ?? {}, ...registers };
+        const merged = { ...next?.registers, ...registers };
+        // EAX is the call's answer to give, whatever the record holds: one read in the middle
+        // of a wait and put back would lose what the wait answers. Of a thread stopped in its
+        // own code it is said here, so that a second record finds it the thread's.
+        if (next !== null && next.registers?.eax === undefined)
+        {
+            delete merged.eax;
+            delete merged.long?.gpr[0];
+        }
+        else
+        {
+            merged.eax ??= thread.context.reg32[0] >>> 0;
+        }
+        if (next !== null && !parked)
+        {
+            // In a call the host has not answered: it goes there as the call answers.
+            host.sendOn?.(thread, { eip: eip ?? next.eip, esp: esp ?? next.esp,
+                registers: merged });
+            return;
+        }
         if (eip === undefined && parked)
         {
             thread.resumeRegisters = merged;
@@ -905,8 +942,7 @@ export function createSyncFunctions(host){
         }),
 
         /**
-         * VOID ReinitializeCriticalSection(LPCRITICAL_SECTION lpCriticalSection):
-         * the section made new again, as InitializeCriticalSection makes it,
+         * The section made new again, as InitializeCriticalSection makes it,
          * whatever was waiting on it forgotten with it.
          */
         ReinitializeCriticalSection: {
@@ -1054,28 +1090,18 @@ export function createSyncFunctions(host){
         // for the other three. The two families disagree on purpose: a
         // reference count that answered the value before would release an
         // object one call early, a long way from here.
-        InterlockedIncrement: signed(
-            'LONG InterlockedIncrement(LONG volatile *Addend)',
-            interlockedExport('InterlockedIncrement')),
-        InterlockedDecrement: signed(
-            'LONG InterlockedDecrement(LONG volatile *Addend)',
-            interlockedExport('InterlockedDecrement')),
-        InterlockedExchange: signed(
-            'LONG InterlockedExchange(LONG volatile *Target, '
-                + 'LONG Value)',
-            interlockedExport('InterlockedExchange')),
-        InterlockedExchangeAdd: signed(
-            'LONG InterlockedExchangeAdd(LONG volatile *Addend, '
-                + 'LONG Value)',
-            interlockedExport('InterlockedExchangeAdd')),
-        InterlockedCompareExchange: signed(
-            'LONG InterlockedCompareExchange(LONG volatile *Destination, '
-                + 'LONG Exchange, LONG Comparand)',
-            interlockedExport('InterlockedCompareExchange')),
-        InterlockedCompareExchange64: signed(
-            'LONGLONG InterlockedCompareExchange64(LONGLONG volatile *Destination, '
-                + 'LONGLONG Exchange, LONGLONG Comparand)',
-            interlockedExport('InterlockedCompareExchange64')),
+        InterlockedIncrement: interlockedExport(
+            'LONG InterlockedIncrement(LONG volatile *Addend)'),
+        InterlockedDecrement: interlockedExport(
+            'LONG InterlockedDecrement(LONG volatile *Addend)'),
+        InterlockedExchange: interlockedExport(
+            'LONG InterlockedExchange(LONG volatile *Target, LONG Value)'),
+        InterlockedExchangeAdd: interlockedExport(
+            'LONG InterlockedExchangeAdd(LONG volatile *Addend, LONG Value)'),
+        InterlockedCompareExchange: interlockedExport('LONG InterlockedCompareExchange('
+            + 'LONG volatile *Destination, LONG Exchange, LONG Comparand)'),
+        InterlockedCompareExchange64: interlockedExport('LONGLONG InterlockedCompareExchange64('
+            + 'LONGLONG volatile *Destination, LONGLONG Exchange, LONGLONG Comparand)'),
 
         WaitForMultipleObjects: {
             sig: 'DWORD WaitForMultipleObjects(DWORD nCount, const HANDLE *lpHandles, '

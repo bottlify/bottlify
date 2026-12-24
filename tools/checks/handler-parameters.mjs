@@ -1,0 +1,243 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * A handler's parameters in the source, and what its body does to each: read from the syntax
+ * alone, for the check that counts the patches of width (check-signatures.mjs) and for the
+ * rewrite that takes them out. And the traps that hand on to a handler without its declaration.
+ *
+ * A handler is the function a spec holds under `handler`, `invoke` or `long`; its parameters
+ * are the names its list of dwords is taken apart into (`([hwnd, message])=>`), or the places
+ * read of a list it keeps whole (`args[1]`). A name declared again inside is another value.
+ */
+
+import ts from 'typescript';
+
+/** The keys a spec holds its host function under; `invoke` is given its object first. */
+const HANDLERS = new Map([['handler', 0], ['long', 0], ['invoke', 1]]);
+
+/** The ways a body makes a dword or an address of a parameter once more. */
+const CALLS = new Set(['wholeAddress', 'lowDword', 'pointerArg', 'forwarded']);
+
+/**
+ * @typedef {'wholeAddress' | 'lowDword' | 'pointerArg' | 'forwarded' | '>>> 0' | '| 0' | '=== -1'
+ *     } Patch
+ * @typedef {{ patch: Patch, place: number, node: ts.Node, value: ts.Node }} Site
+ *     `place`: the parameter's dword; `node`: the whole patch; `value`: the parameter in it
+ * @typedef {{ key: string, fn: ts.FunctionLikeDeclaration, spec: ts.ObjectLiteralExpression,
+ *     sites: Site[] }} Handler
+ */
+
+/** @param {ts.Node} node @returns {ts.Node} what parentheses and casts hold */
+export const bare = node=>(ts.isParenthesizedExpression(node) || ts.isAsExpression(node)
+    ? bare(node.expression) : node);
+
+/** @param {ts.Node} node @param {string} text */
+const isNumber = (node, text)=>(text.startsWith('-')
+    ? ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken
+        && ts.isNumericLiteral(node.operand) && node.operand.text === text.slice(1)
+    : ts.isNumericLiteral(node) && node.text === text);
+
+/** Whether a function's own parameters or a block's declarations take `name`. */
+const declares = (/** @type {ts.Node} */ node, /** @type {string} */ name)=>{
+    let found = false;
+    /** @param {ts.BindingName} binding */
+    const look = binding=>{
+        if (ts.isIdentifier(binding))
+        {
+            found ||= binding.text === name;
+            return;
+        }
+        binding.elements.forEach(one=>ts.isBindingElement(one) && look(one.name));
+    };
+    if (ts.isFunctionLike(node))
+    {
+        node.parameters.forEach(one=>look(one.name));
+    }
+    if (ts.isBlock(node))
+    {
+        node.statements.forEach(one=>ts.isVariableStatement(one)
+            && one.declarationList.declarations.forEach(each=>look(each.name)));
+    }
+    return found;
+};
+
+/**
+ * @param {ts.Node} node
+ * @returns {{ patch: Patch, value: ts.Node, place?: number } | undefined}
+ */
+function patchOf(node){
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)
+        && CALLS.has(node.expression.text) && node.arguments.length > 0)
+    {
+        const patch = /** @type {Patch} */ (node.expression.text);
+        const [value, place] = node.arguments;
+        return patch === 'pointerArg' || patch === 'forwarded'
+            ? { patch, value: bare(value),
+                place: place && ts.isNumericLiteral(place) ? Number(place.text) : -1 }
+            : { patch, value: bare(value) };
+    }
+    if (!ts.isBinaryExpression(node))
+    {
+        return undefined;
+    }
+    const value = bare(node.left);
+    switch (node.operatorToken.kind)
+    {
+        case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken:
+            return isNumber(node.right, '0') ? { patch: '>>> 0', value } : undefined;
+        case ts.SyntaxKind.BarToken:
+            return isNumber(node.right, '0') ? { patch: '| 0', value } : undefined;
+        case ts.SyntaxKind.EqualsEqualsEqualsToken:
+        case ts.SyntaxKind.ExclamationEqualsEqualsToken:
+            return isNumber(node.right, '-1') ? { patch: '=== -1', value } : undefined;
+        default:
+            return undefined;
+    }
+}
+
+/**
+ * The patches of one handler's body, each on a parameter of it.
+ *
+ * @param {ts.FunctionLikeDeclaration} fn @param {number} at  where its list of dwords is taken
+ * @returns {Site[]}
+ */
+export function sitesOf(fn, at){
+    const list = fn.parameters[at];
+    if (!list || !fn.body)
+    {
+        return [];
+    }
+    /** @type {Map<string, number>} */
+    const names = new Map();
+    let whole = '';
+    if (ts.isArrayBindingPattern(list.name))
+    {
+        list.name.elements.forEach((one, place)=>{
+            if (ts.isBindingElement(one) && ts.isIdentifier(one.name) && !one.dotDotDotToken)
+            {
+                names.set(one.name.text, place);
+            }
+        });
+    }
+    else if (ts.isIdentifier(list.name))
+    {
+        whole = list.name.text;
+    }
+    /** @type {Site[]} */
+    const sites = [];
+    /** @param {ts.Node} node @param {Map<string, number>} seen @param {string} args */
+    const walk = (node, seen, args)=>{
+        let inside = seen;
+        for (const name of seen.keys())
+        {
+            if (node !== fn.body && declares(node, name))
+            {
+                inside = inside === seen ? new Map(seen) : inside;
+                inside.delete(name);
+            }
+        }
+        const list_ = args !== '' && node !== fn.body && declares(node, args) ? '' : args;
+        const found = patchOf(node);
+        if (found)
+        {
+            const { patch, value } = found;
+            const place = found.place !== undefined
+                ? (ts.isIdentifier(value) && value.text === list_ ? found.place : -1)
+                : ts.isIdentifier(value) ? inside.get(value.text) ?? -1
+                    : ts.isElementAccessExpression(value) && ts.isIdentifier(value.expression)
+                        && value.expression.text === list_
+                        && ts.isNumericLiteral(value.argumentExpression)
+                        ? Number(value.argumentExpression.text) : -1;
+            if (place >= 0)
+            {
+                sites.push({ patch, place, node, value });
+            }
+        }
+        ts.forEachChild(node, child=>walk(child, inside, list_));
+    };
+    walk(fn.body, names, whole);
+    return sites;
+}
+
+/**
+ * Every handler written in a source, with the patches on its parameters.
+ *
+ * @param {ts.SourceFile} source @returns {Handler[]}
+ */
+export function handlersOf(source){
+    /** @type {Handler[]} */
+    const found = [];
+    /** @param {ts.Node} node */
+    const walk = node=>{
+        if (ts.isObjectLiteralExpression(node))
+        {
+            for (const property of node.properties)
+            {
+                const key = property.name && ts.isIdentifier(property.name)
+                    ? property.name.text : '';
+                const at = HANDLERS.get(key);
+                const fn = ts.isPropertyAssignment(property) ? bare(property.initializer)
+                    : property;
+                if (at !== undefined && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)
+                    || ts.isMethodDeclaration(fn)))
+                {
+                    found.push({ key, fn, spec: node, sites: sitesOf(fn, at) });
+                }
+            }
+        }
+        ts.forEachChild(node, walk);
+    };
+    walk(source);
+    return found;
+}
+
+/** @param {string} path @param {string} text */
+export const sourceOf = (path, text)=>ts.createSourceFile(path, text, ts.ScriptTarget.Latest,
+    true, ts.ScriptKind.JS);
+
+/** Whether a function under `handler` is another spec's: named as one, or called as one.
+ * @param {ts.Node} node @returns {boolean} */
+const handsOn = node=>(ts.isPropertyAccessExpression(node) && node.name.text === 'handler')
+    || (ts.forEachChild(node, child=>handsOn(child) || undefined) ?? false);
+
+/**
+ * The traps registered for another spec's handler with nothing said of its arguments but their
+ * bytes: `register(label, { argBytes: ..., handler: args=>table[name].handler(args) })`. The
+ * bridge makes each argument by its declared type, so a DWORD of all ones comes to such a
+ * handler as -1 where the export itself hands it unsigned. The spec is handed over whole
+ * (`{ ...table[name], handler }`), or its `sig` with it.
+ *
+ * @param {ts.SourceFile} source @returns {ts.CallExpression[]}
+ */
+export function bareTrapsOf(source){
+    /** @type {ts.CallExpression[]} */
+    const found = [];
+    /** @param {ts.Node} node */
+    const walk = node=>{
+        if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+            && node.expression.name.text === 'register')
+        {
+            for (const { properties } of node.arguments.filter(ts.isObjectLiteralExpression))
+            {
+                const named = new Map(properties.map(one=>[one.name?.getText(source), one]));
+                const handler = named.get('handler');
+                if (handler && handsOn(handler) && !named.has('sig')
+                    && !/^argBytes: 0$/.test(named.get('argBytes')?.getText(source) ?? '')
+                    // A field or two made by a call are no declaration, but `shapeOf`'s are.
+                    && !properties.some(one=>ts.isSpreadAssignment(one)
+                        && (!ts.isCallExpression(one.expression)
+                            || one.expression.expression.getText(source) === 'shapeOf')))
+                {
+                    found.push(node);
+                }
+            }
+        }
+        ts.forEachChild(node, walk);
+    };
+    walk(source);
+    return found;
+}

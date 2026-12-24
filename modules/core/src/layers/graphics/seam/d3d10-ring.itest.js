@@ -30,7 +30,7 @@ import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createHash } from 'node:crypto';
 import { createGraphicsLibraries } from './exports.js';
-import { TRAPS, callMachine } from './call-machine.itest.js';
+import { TRAPS, callMachine, countedHeap } from './call-machine.itest.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createDirect3D10 } from '../d3d10/root.js';
@@ -117,7 +117,7 @@ const floatWord = value=>new Uint32Array(new Float32Array([value]).buffer)[0];
  *
  * @param {boolean} guestCode @param {boolean} worker @param {MachineKind} [kind]
  */
-const machine = async(/** @type {boolean} */ guestCode, /** @type {boolean} */ worker,
+export const machine = async(/** @type {boolean} */ guestCode, /** @type {boolean} */ worker,
     kind = {})=>machineOn(worker ? await createMemory({ memory: { hot: 256 << 20 } })
     : null, guestCode, kind);
 
@@ -134,8 +134,10 @@ const machine = async(/** @type {boolean} */ guestCode, /** @type {boolean} */ w
 function machineOn(space, guestCode, { eleven = false, bits = 32 } = {}){
     const gpu = createFakeDevice();
     const reads = gpuReads(gpu);
-    const { host, memory, vtables, word, readBytes, writeBytes, readU32, writeU32, allocate,
-        allocateCode, call: callThrough } = callMachine({ bits, space });
+    const { host, memory, vtables, word, readBytes, writeBytes, readU32, writeU32,
+        allocate: placeIn, allocateCode, call: callThrough } = callMachine({ bits, space });
+    const heap = countedHeap(placeIn, { readBytes, writeBytes });
+    const { allocate, free } = heap;
     /**
      * A write watch as the engine's says what was written: here by what
      * changed since the last look, a page at a time, since cork's stores
@@ -167,7 +169,7 @@ function machineOn(space, guestCode, { eleven = false, bits = 32 } = {}){
             },
         };
     };
-    const guest = { allocate, free: ()=>{}, memory: memory.guest, watchWrites };
+    const guest = { allocate, free, memory: memory.guest, watchWrites };
     const drawing = {
         backend: createBackend({ scratches: testScratch,
             device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
@@ -204,6 +206,7 @@ function machineOn(space, guestCode, { eleven = false, bits = 32 } = {}){
         screen: ()=>({ width: 640, height: 480, bitsPerPixel: 32 }),
         windowClientSize: ()=>({ width: 16, height: 16 }),
         allocate,
+        free,
         allocateCode,
         guestCode,
         guestTraps: [],
@@ -333,6 +336,7 @@ function machineOn(space, guestCode, { eleven = false, bits = 32 } = {}){
         };
     };
 
+    const before = heap.held();
     // A device and a swap chain, through the entry point the host answers.
     const descAt = place([16, 16, 60, 1, DXGI_FORMAT.R8G8B8A8_UNORM, 0, 0, 1, 0, 0x20, 1,
         { pointer: HWND }, 1, 0, 0]);
@@ -349,7 +353,9 @@ function machineOn(space, guestCode, { eleven = false, bits = 32 } = {}){
     }
     const strings = new TextEncoder().encode('POSITION\0COLOR\0');
     writeBytes(STRINGS, strings);
-    return { run, gpu, reads, writeBytes, readBytes, readU32, pointerOf, libraries };
+    return { run, gpu, reads, writeBytes, readBytes, readU32, pointerOf, libraries, heap,
+        /** The heap's bytes out before there was a device. */
+        before };
 }
 
 /** A pixel shader whose colour is the first register of cb0. */

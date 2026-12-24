@@ -5,6 +5,7 @@
  */
 
 import { struct } from '../../../system/layout.js';
+import { partsOf } from '../../../system/signature.js';
 
 /**
  * dxva2 - here, the monitor configuration API it carries: the physical
@@ -34,37 +35,55 @@ const DESCRIPTION = 'Generic PnP Monitor';
  */
 
 /**
- * The monitor configuration calls that talk to the monitor, by their
- * argument bytes: each takes the physical monitor first.
+ * The monitor configuration calls that talk to the monitor: each takes the
+ * physical monitor first.
  */
-const DDC_CALLS = Object.freeze({
-    GetMonitorCapabilities: 12,
-    GetMonitorBrightness: 16,
-    GetMonitorContrast: 16,
-    GetMonitorColorTemperature: 8,
-    GetMonitorTechnologyType: 8,
-    GetMonitorRedGreenOrBlueDrive: 20,
-    GetMonitorRedGreenOrBlueGain: 20,
-    GetMonitorDisplayAreaSize: 20,
-    GetMonitorDisplayAreaPosition: 20,
-    SetMonitorBrightness: 8,
-    SetMonitorContrast: 8,
-    SetMonitorColorTemperature: 8,
-    SetMonitorRedGreenOrBlueDrive: 12,
-    SetMonitorRedGreenOrBlueGain: 12,
-    SetMonitorDisplayAreaSize: 12,
-    SetMonitorDisplayAreaPosition: 12,
-    DegaussMonitor: 4,
-    RestoreMonitorFactoryDefaults: 4,
-    RestoreMonitorFactoryColorDefaults: 4,
-    SaveCurrentMonitorSettings: 4,
-    GetCapabilitiesStringLength: 8,
-    CapabilitiesRequestAndCapabilitiesReply: 12,
-    GetVCPFeatureAndVCPFeatureReply: 20,
-    SetVCPFeature: 12,
-    SaveCurrentSettings: 4,
-    GetTimingReport: 8,
-});
+const DDC_CALLS = Object.freeze([
+    'BOOL GetMonitorCapabilities(HANDLE hMonitor, LPDWORD pdwMonitorCapabilities, '
+        + 'LPDWORD pdwSupportedColorTemperatures)',
+    'BOOL GetMonitorBrightness(HANDLE hMonitor, LPDWORD pdwMinimumBrightness, '
+        + 'LPDWORD pdwCurrentBrightness, LPDWORD pdwMaximumBrightness)',
+    'BOOL GetMonitorContrast(HANDLE hMonitor, LPDWORD pdwMinimumContrast, '
+        + 'LPDWORD pdwCurrentContrast, LPDWORD pdwMaximumContrast)',
+    'BOOL GetMonitorColorTemperature(HANDLE hMonitor, '
+        + 'LPMC_COLOR_TEMPERATURE pctCurrentColorTemperature)',
+    'BOOL GetMonitorTechnologyType(HANDLE hMonitor, '
+        + 'LPMC_DISPLAY_TECHNOLOGY_TYPE pdtyDisplayTechnologyType)',
+    'BOOL GetMonitorRedGreenOrBlueDrive(HANDLE hMonitor, MC_DRIVE_TYPE dtDriveType, '
+        + 'LPDWORD pdwMinimumDrive, LPDWORD pdwCurrentDrive, LPDWORD pdwMaximumDrive)',
+    'BOOL GetMonitorRedGreenOrBlueGain(HANDLE hMonitor, MC_GAIN_TYPE gtGainType, '
+        + 'LPDWORD pdwMinimumGain, LPDWORD pdwCurrentGain, LPDWORD pdwMaximumGain)',
+    'BOOL GetMonitorDisplayAreaSize(HANDLE hMonitor, MC_SIZE_TYPE stSizeType, '
+        + 'LPDWORD pdwMinimumWidthOrHeight, LPDWORD pdwCurrentWidthOrHeight, '
+        + 'LPDWORD pdwMaximumWidthOrHeight)',
+    'BOOL GetMonitorDisplayAreaPosition(HANDLE hMonitor, MC_POSITION_TYPE ptPositionType, '
+        + 'LPDWORD pdwMinimumPosition, LPDWORD pdwCurrentPosition, LPDWORD pdwMaximumPosition)',
+    'BOOL SetMonitorBrightness(HANDLE hMonitor, DWORD dwNewBrightness)',
+    'BOOL SetMonitorContrast(HANDLE hMonitor, DWORD dwNewContrast)',
+    'BOOL SetMonitorColorTemperature(HANDLE hMonitor, '
+        + 'MC_COLOR_TEMPERATURE ctCurrentColorTemperature)',
+    'BOOL SetMonitorRedGreenOrBlueDrive(HANDLE hMonitor, MC_DRIVE_TYPE dtDriveType, '
+        + 'DWORD dwNewDrive)',
+    'BOOL SetMonitorRedGreenOrBlueGain(HANDLE hMonitor, MC_GAIN_TYPE gtGainType, '
+        + 'DWORD dwNewGain)',
+    'BOOL SetMonitorDisplayAreaSize(HANDLE hMonitor, MC_SIZE_TYPE stSizeType, '
+        + 'DWORD dwNewDisplayAreaWidthOrHeight)',
+    'BOOL SetMonitorDisplayAreaPosition(HANDLE hMonitor, MC_POSITION_TYPE ptPositionType, '
+        + 'DWORD dwNewPosition)',
+    'BOOL DegaussMonitor(HANDLE hMonitor)',
+    'BOOL RestoreMonitorFactoryDefaults(HANDLE hMonitor)',
+    'BOOL RestoreMonitorFactoryColorDefaults(HANDLE hMonitor)',
+    'BOOL SaveCurrentMonitorSettings(HANDLE hMonitor)',
+    'BOOL GetCapabilitiesStringLength(HANDLE hMonitor, '
+        + 'LPDWORD pdwCapabilitiesStringLengthInCharacters)',
+    'BOOL CapabilitiesRequestAndCapabilitiesReply(HANDLE hMonitor, '
+        + 'LPSTR pszASCIICapabilitiesString, DWORD dwCapabilitiesStringLengthInCharacters)',
+    'BOOL GetVCPFeatureAndVCPFeatureReply(HANDLE hMonitor, BYTE bVCPCode, '
+        + 'LPMC_VCP_CODE_TYPE pvct, LPDWORD pdwCurrentValue, LPDWORD pdwMaximumValue)',
+    'BOOL SetVCPFeature(HANDLE hMonitor, BYTE bVCPCode, DWORD dwNewValue)',
+    'BOOL SaveCurrentSettings(HANDLE hMonitor)',
+    'BOOL GetTimingReport(HANDLE hMonitor, LPMC_TIMING_REPORT pmtrMonitorTimingReport)',
+]);
 
 /** @param {Dxva2Host} host */
 export function createDxva2Functions(host){
@@ -148,10 +167,10 @@ export function createDxva2Functions(host){
         },
     };
 
-    for (const [name, argBytes] of Object.entries(DDC_CALLS))
+    for (const sig of DDC_CALLS)
     {
-        table[name] = {
-            argBytes,
+        table[partsOf(sig).name] = {
+            sig,
             handler: ([handle])=>fail(open.has(handle)
                 ? ERROR_GRAPHICS_I2C_ERROR_TRANSMITTING_DATA : ERROR_INVALID_HANDLE),
         };

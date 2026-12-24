@@ -53,7 +53,7 @@ test('a 64-bit process reads its performance counter in the guest, each read lat
         const app = await createApp({ executable: program });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 50000 }), 3, 'one gigahertz, and later');
-        const calls = JSON.stringify(/** @type {any} */ (app.diagnostics()
+        const calls = JSON.stringify(/** @type {any} */ (app.debug.tables()
             .find((/** @type {any} */ layer)=>layer.name === 'bridge'))?.metrics?.byFunction ?? []);
         assert.doesNotMatch(calls, /QueryPerformance/, 'neither went to the host');
     });
@@ -87,7 +87,7 @@ test('a 64-bit process reads timeGetTime and GetTickCount in the guest, off one 
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 50000 }), 1,
             'the second no earlier, within a second');
-        const calls = JSON.stringify(/** @type {any} */ (app.diagnostics()
+        const calls = JSON.stringify(/** @type {any} */ (app.debug.tables()
             .find((/** @type {any} */ layer)=>layer.name === 'bridge'))?.metrics?.byFunction ?? []);
         assert.doesNotMatch(calls, /timeGetTime|GetTickCount/, 'neither went to the host');
     });

@@ -48,7 +48,6 @@ import { bufferPort } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
 import { fromBase64 } from '../../../system/base64.js';
 import { utf16z } from '../common/utf16.js';
-import { signed as signedSpec } from '../../../system/signature.js';
 
 /** @typedef {import('../crypto/x509.js').Certificate} Certificate */
 
@@ -1407,9 +1406,9 @@ export function createCertificateFunctions(host){
             : queried === NO_ROOM ? fail(ERROR_NOT_ENOUGH_MEMORY) : queried;
     };
 
-    /** @param {boolean} wide */
-    const getNameString = wide=>({
-        argBytes: 24,
+    /** @param {string} sig @param {boolean} wide */
+    const getNameString = (sig, wide)=>({
+        sig,
         handler: (/** @type {number[]} */ [address, type, flags, para, out, count])=>{
             if (!contexts.has(address))
             {
@@ -1800,16 +1799,12 @@ export function createCertificateFunctions(host){
          * The count of characters with the terminator; a name not there is
          * the empty string and 1.
          */
-        CertGetNameStringA: signedSpec(
-            'DWORD CertGetNameStringA(PCCERT_CONTEXT pCertContext, '
-                + 'DWORD dwType, DWORD dwFlags, void *pvTypePara, LPSTR pszNameString, '
-                + 'DWORD cchNameString)',
-            getNameString(false)),
-        CertGetNameStringW: signedSpec(
-            'DWORD CertGetNameStringW(PCCERT_CONTEXT pCertContext, '
-                + 'DWORD dwType, DWORD dwFlags, void *pvTypePara, LPSTR pszNameString, '
-                + 'DWORD cchNameString)',
-            getNameString(true)),
+        CertGetNameStringA: getNameString('DWORD CertGetNameStringA(PCCERT_CONTEXT pCertContext, '
+            + 'DWORD dwType, DWORD dwFlags, void *pvTypePara, LPSTR pszNameString, '
+            + 'DWORD cchNameString)', false),
+        CertGetNameStringW: getNameString('DWORD CertGetNameStringW(PCCERT_CONTEXT pCertContext, '
+            + 'DWORD dwType, DWORD dwFlags, void *pvTypePara, LPWSTR pszNameString, '
+            + 'DWORD cchNameString)', true),
 
         CertGetCertificateContextProperty: {
             sig: 'BOOL CertGetCertificateContextProperty(PCCERT_CONTEXT pCertContext, '

@@ -197,6 +197,20 @@ threads: 21431 calls a second; JS heap: 55 MB live, 113 MB held (most of 19 read
 
 From `node tools/run/jsc-heap.mjs --bun <bun 1.5.0 from npm> --program input,threads --runs 2, with --root a checkout of 6a8810e, then on e34a3ba, a 4-core Linux VM with the test suites running beside, 2026-12-22 (the checkouts' paths shortened)`. A line a run, of the main thread's heap. Live is the heap's size and held its capacity, both less extraMemorySize, each at its most over the readings: held far above live is garbage JavaScriptCore keeps blocks for. extraMemorySize is what it counts outside its heap; it reads several times the rss, so what it means here is not understood and it is no figure of memory. The input program reads its devices in a loop with no frame between, hundreds of thousands of calls a second, far past any game: it shows that garbage alone makes the heap hold several times its live size, not what a game holds. Workers' heaps are not read. Bun is no dependency of this repository; without --bun, or with one that does not run, the tool says not measured and fails.
 
+### How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside smoothed glyphs laid on whole pixels and a plain cut; and does any letter lose its ink unsmoothed?
+
+[`run/text-look.mjs`](run/text-look.mjs): `node tools/run/text-look.mjs [--out DIR]`
+
+```
+Tahoma 8               today   0.60 (H) 0.98  -
+Tahoma 8               cut     0.00 (i) 1.04  il
+MS Sans Serif 8        today   0.73 (x) 0.99  -
+MS Sans Serif 8        cut     0.00 (i) 1.03  ilj
+300 glyphs drawn the first time: unsmoothed 4.6 times what smoothed ones take (1.8 to 5.1)
+```
+
+From `node tools/run/text-look.mjs, headless Chromium 1243 on Linux with the Liberation faces standing in, 2026-12-24`. A letter's ink unsmoothed over its ink smoothed: 1 is all of it, 0 a letter that is gone, and the last column the letters left with less than half. `today` is the engine's own, laid on whole pixels and cut; `cut` the browser's glyph cut where it lies. It ends with 1 where `today` leaves a letter less than half. The pictures lie in DIR, `-x4` four times as large: black on white, white on blue, grey on a button's face. The faces are the browser's own, so the answer is that machine's: run it on Windows for Tahoma itself. A glyph is drawn once and kept, so the ratio is of a first drawing.
+
 ### What does handing a batch to an idle worker cost in the browser: a post with its buffer transferred, or bytes in shared memory and Atomics.notify to an Atomics.waitAsync?
 
 [`run/wake-latency.mjs`](run/wake-latency.mjs): `node tools/run/wake-latency.mjs [--n 400] [--rounds 6]`
@@ -680,7 +694,7 @@ From `run-count.mjs --bits 32 str switch vcall under qemu 8.2.2 with tools/lib/q
 
 ### What does one of a program's own instructions cost once its code has settled, with the whole app around it and the machine's time taken out, arm against arm?
 
-[`translator/pe-count.mjs`](translator/pe-count.mjs): `node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]|whole] [--cork JSON] [--app JSON] [--jobs N] [--json] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE] | --stretch FILE`
+[`translator/pe-count.mjs`](translator/pe-count.mjs): `node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]|whole] [--cork JSON] [--app JSON] [--jobs N] [--json] [--helpers] [--caches KB] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE] | --stretch FILE`
 
 ```
 machine instructions a guest instruction in 100-200,200-300,300-400,400-500,500-650,650-1100 million of the guest's (in V8's code, then the whole process but V8's optimising compiles), exits to the host a million of them, arms: <02baf440>, <665ffb01>
@@ -688,7 +702,7 @@ machine instructions a guest instruction in 100-200,200-300,300-400,400-500,500-
   sqlite64         arm 2  25.0049 26.7551 (0.9596) 11.0 exits  17.6071 18.3895 (0.9849) 4.3 exits  14.0926 14.4316 (0.9784) 2.0 exits  13.4342 13.5956 (0.9635) 1.0 exits  13.4639 13.8786 (0.9597) 2.0 exits  17.2614 17.7553 (1.0101) 3.7 exits  [314 regions, 16 formed again, 1 callees]
 ```
 
-From `pe-count.mjs --windows 100-200,200-300,300-400,400-500,500-650,650-1100 --exe sqlite64.exe --args "--verify --size 50 t.db" under qemu 8.2.2 with tools/lib/qemu-count.c, node 24.24.0, cork 02baf440 and a change of its loops, 2026-12-22`. Of each window an arm's first figure is machine instructions in the guest's own translated code over the guest instructions of the window (in this sample, taken before 2026-12-23, our JavaScript and V8's builtins are in it too), the second the whole process but V8's optimising compiles, the round bracket that against the first arm; a processor running the program takes 1. The square bracket says where the translator was at the last mark: its regions, how many it formed again with callees, the most callees one call has formed in - a window with regions still being formed again is not settled. All marks are in one run and the run is on a closed clock (tools/lib/closed-clock.mjs), so one tree gives the same figures every time; the counts taken before this tool as the difference of two runs on the machine's clock differed by a tenth on one tree. Before the exits: how often translated code left for the host in a million guest instructions, a spent budget apart - a handful is a settled program, thousands an access or a jump that leaves each time it runs. One window of a whole program can part by some 5 % between two trees that differ by little, up in one and down in the next: a change is judged by the whole span, each window weighed by its length (here 0.987).
+From `pe-count.mjs --windows 100-200,200-300,300-400,400-500,500-650,650-1100 --exe sqlite64.exe --args "--verify --size 50 t.db" under qemu 8.2.2 with tools/lib/qemu-count.c, node 24.24.0, cork 02baf440 and a change of its loops, 2026-12-22`. Of each window an arm's first figure is machine instructions in the guest's own translated code over the guest instructions of the window (in this sample, taken before 2026-12-23, our JavaScript and V8's builtins are in it too), the second the whole process but V8's optimising compiles, the round bracket that against the first arm; a processor running the program takes 1. The square bracket says where the translator was at the last mark: its regions, how many it formed again with callees, the most callees one call has formed in - a window with regions still being formed again is not settled. All marks are in one run and the run is on a closed clock (tools/lib/closed-clock.mjs), so one tree gives the same figures every time; the counts taken before this tool as the difference of two runs on the machine's clock differed by a tenth on one tree. Before the exits: how often translated code left for the host in a million guest instructions, a spent budget apart - a handful is a settled program, thousands an access or a jump that leaves each time it runs. One window of a whole program can part by some 5 % between two trees that differ by little, up in one and down in the next: a change is judged by the whole span, each window weighed by its length (here 0.987). With --caches KB a table follows each row: what missed a Cascade Lake core's modelled caches in a thousand of the guest's instructions, by kind of code - code in the first level and in the second, its page, where a jump went, then data the same - and three sizes in KB: the functions any of which ran, the lines of them that ran, the lines 90 % of the fetches fall in. Nothing is fetched ahead in the model, so a loop over an array misses more in it than on a processor; KB whole far over KB ran is cold code lying among the hot.
 
 ### Is this tree's translator better than that one's: a table of whole programs at both widths, and a verdict?
 
@@ -707,19 +721,25 @@ start: 2 level
 
 From `translator-bench.mjs --rows '^vm-x87|^math-sse' of one tree against itself (cork 244), node 24.24.0 under qemu 8.2.2, 4 cores, 2026-12-23`. A row is a program from its start to its end, about a thousand million of its own instructions, or a stretch of a run recorded by game.mjs --stretch: a game's own code alone, from an empty translator. A figure is machine instructions over the guest's; a processor running the program itself takes 1. `code` is the guest's own translated code, in both of V8's tiers, and nothing else: judge what a change does to the emitted code by it. `start` is all the process does in the first 300 million instructions, V8's compiles too, most of it our JavaScript and V8 at work on both; `whole` the same over all of the program. Each is base and new, then new over base. Two verdicts, by `code` and by `start`; under 0.0005 a row is level. The line under a row tells the whole by kind of code: `optimised` and `baseline` make up `code`; `helpers` is cork's other wasm (its interpreter, a module's own functions); `js` our JavaScript as V8 compiled it; `builtins`, `compile`, `gc` V8's own; `other` the rest of node, its parser first, and its libraries. A program that keeps coming to new code (entities, spread) does the start's work all along, so its `whole` says nothing of the code: until 2026-12-23 one column held the guest's code and our JavaScript together, and a verdict on the first was read off it. Wasm code V8 names nowhere stops the run with an error. With --time two more columns: new over base by turns, and base over itself, which says how far the first is to be believed. A program that ended otherwise, or ran other instructions, in the two trees stops the run with an error, and so does a stretch whose crossing is met elsewhere than it was recorded.
 
-### Is a recorded stretch of a game's run whole, and what does the game's own code take a frame with no engine and no graphics around it?
+### Is a recorded stretch of a game's run whole, what does the game's own code take a frame with no engine and no graphics around it, and how do its calls, returns and jumps go?
 
-[`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] (FILE from game.mjs --stretch or stretch-trim.mjs)`
+[`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] (FILE from game.mjs --stretch or stretch-trim.mjs)`
 
 ```
-frames9.stretch: 400 M instructions, 40 frames, 120 of the guest's 64 KB frames backed at its start
-met as recorded: 56759 crossings
-the program's code alone: 426 ms, 939 M instructions a second
-a frame: 10.00 M instructions, the most 10.00; 9.35 ms, the longest 28.20
-not in it: the engine's work at the crossings and between turns, 5456 of the recorded run's 5815 ms, and the graphics
+frames9.stretch: 300 M instructions, 30 frames, 120 of the guest's 64 KB frames backed at its start
+met as recorded: 42618 crossings
+the program's code alone: 434 ms, 691 M instructions a second
+a frame: 10.00 M instructions, the most 10.00; 11.83 ms, the longest 54.72
+not in it: the engine's work at the crossings and between turns, 5180 of the recorded run's 5510 ms, and the graphics
+by the thousand of 300 M instructions:
+  calls: CALL_FORMED 0.00, CALL_PREDICTED 0.00, CALL_LINKED 18.10, CALL_REL 0.00, CALL_INDIRECT 18.10, CALL_LEFT 0.00, CALL_ELSEWHERE 0.00, EMPTY_RETURN 0.00
+  a callee was apart for: APART_UNPREDICTED 18.10, APART_MISSED 0.00, APART_TRANSLATED 0.00, APART_BLOCKS 0.00, APART_BYTES 0.00, APART_SHAPE 0.00, APART_NESTED 0.00, APART_FULL 0.00
+  returns: RET_FORMED 0.00, RET_TO_CALL 18.10, RET_LEFT 0.06
+  jumps back: JUMP_LOOP 18.06, JUMP_DISPATCH 0.00, JUMP_OUT 0.00
+  through the entry hash: TRANSFER 0.06
 ```
 
-From `stretch-play.mjs frames9.stretch, a Direct3D 9 program of our own (tools/fixtures/d3d9-frames-program.mjs) recorded in headless Chrome over the fake GPU with --stretch-millions 400 --stretch-proof 300, node 24.24.0, 4 cores, 2026-12-23`. The first line is what the record holds. `met as recorded` is the check: every crossing came in its order, at its address and, recorded with --stretch-proof, with the guest's memory as it was; anything else ends in `not measured` and where. Then the program's code alone, from an empty translator, by this machine's clock: noise is in it, so two trees are compared by pe-count.mjs --stretch. A frame is from one present to the next; the times are taken at the first crossing after each. The last line is what is missing: the engine's JavaScript, by the share it had in the recorded run (which ran on the virtual clock with its translator on the same thread, so not the share of a run as played), and the graphics.
+From `stretch-play.mjs frames9.stretch --ways, a Direct3D 9 program of our own (tools/fixtures/d3d9-frames-program.mjs) recorded in headless Chrome over the fake GPU with --stretch-millions 400 --stretch-proof 300, node 24.24.0, 4 cores, 2026-12-24`. The first line is what the record holds. `met as recorded` is the check: every crossing came in its order, at its address and, recorded with --stretch-proof, with the guest's memory as it was; anything else ends in `not measured` and where. Then the program's code alone, from an empty translator, by this machine's clock: noise is in it, so two trees are compared by pe-count.mjs --stretch. A frame is from one present to the next; the times are taken at the first crossing after each. The last line is what is missing: the engine's JavaScript, by the share it had in the recorded run (which ran on the virtual clock with its translator on the same thread, so not the share of a run as played), and the graphics. With --ways the last lines count how control went between blocks, by the thousand of the program's instructions: a formed or predicted call and a RET_FORMED are jumps inside a region, a linked or indirect one and a RET_TO_CALL a wasm call with the registers written out, a LEFT and a TRANSFER a trip through the entry hash or the host. `a callee was apart for` says why a call was no jump; JUMP_DISPATCH is a jump back that no wasm loop held. With --ways the last table says how often the regions hold the same guest code and why: `callee` formed into its caller, a region that starts `after` a call, at a `loop` or in the `middle` of another that holds the same code, `joined` paths of two regions; for each, the wasm that holding it once would save and the ways between regions it would add by the thousand instructions - a cause with much of the first and none of the second is a copy that buys nothing. The line under it parts `again`: another x87 `top`, compiled in another `form`, or both.
 
 ### How is a recorded stretch of a game's run made small enough to keep?
 
@@ -1119,6 +1139,17 @@ declarations: 0 exports missing, 0 added, 1682 fields differ
 
 From `diff-declarations.mjs diff old.json new.json --limit 3 (the tree before and after W2 moved the signatures into the specs; every difference is a field the old table did not declare)`. The first line is the proof: no export missing or added. Each line after it is one field of one export that differs, before -> after; "undefined -> [..]" is a declaration the new tree has and the old did not. A field that is lost (a value -> undefined) is a regression.
 
+### Do two checkouts' win32 handlers do the same for the same calls, each through its own decode of the arguments?
+
+[`checks/diff-handlers.mjs`](checks/diff-handlers.mjs): `node tools/checks/diff-handlers.mjs <old checkout> [--bits 32|64] [--only REGEXP] [--calls N] [--seed N]`
+
+```
+KERNEL32.dll!DeleteAtom: ffffffff was, ffff is: ffffffff:ffffffff ffff
+diff-handlers: 9414 handlers at 32 bits, 8 calls each: 1 differ, 1 not steady (msvcrt.dll!rand_s), 1 did not come back (msvcrt.dll!_memicmp_l)
+```
+
+From `diff-handlers.mjs <97b349e> --bits 32 --calls 8, the bridge's decode by kind at both widths against the tree before it, 2026-12-23`. A line for each function that differs: what it answered in the old tree and in the new, whether the memory it wrote differs, and the slots it was given (high:low). Here DeleteAtom, handed an ATOM with ones above it, answers the sixteen bits. Not steady: two calls of the old tree differ by themselves. Did not come back: stopped after eight seconds, and not compared.
+
 ### What code does nothing reach: files no entry point runs, files only types or only tests reach, exports nobody takes?
 
 [`checks/unused-code.mjs`](checks/unused-code.mjs): `node tools/checks/unused-code.mjs [--exports] [--unresolved] [--json]`
@@ -1268,6 +1299,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-wide-arguments.mjs`](checks/check-wide-arguments.mjs) - A host function or COM method taking a 64-bit, floating or wide structure argument by value says so to the bridge, for an x86-64 caller, and keeps an address the bridge hands it whole (`npm run check:boundaries`)
 - [`checks/check-pointer-writes.mjs`](checks/check-pointer-writes.mjs) - Every guest pointer is read and written whole by the memory layer's reader and writer (or win32's guest ptr/setPtr), never as a dword and a zero made by hand (`npm run check:boundaries`)
 - [`checks/check-method-signatures.mjs`](checks/check-method-signatures.mjs) - Every COM method is declared by its signature, which names the addresses it is handed whole; what is not yet is a baseline that only shrinks (`npm run check:boundaries`)
+- [`checks/check-signatures.mjs`](checks/check-signatures.mjs) - How many exports have no signature, name a type of no kind, or patch a parameter's width by hand; each number only falls (--list says which) (`node tools/checks/check-signatures.mjs [--write] [--list [library]]`)
 - [`checks/check-decision-numbers.mjs`](checks/check-decision-numbers.mjs) - Each decision number is one heading, and every citation of one is carried (`npm run check:boundaries`)
 - [`checks/emit-digest.mjs`](checks/emit-digest.mjs) - The 32-bit translation is unchanged (--check against emit-digest.json) (`npm run check:boundaries`)
 - [`checks/check-emit-density.mjs`](checks/check-emit-density.mjs) - The wasm bytes a guest byte takes did not grow, at 32 and at 64 bits (against emit-density.json; --write keeps a gain) (`npm run check:boundaries`)
@@ -1336,6 +1368,8 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/connect.mjs`](lib/connect.mjs) - Attach to the shared browser and the launcher tab, for live.mjs
 - [`lib/profile.mjs`](lib/profile.mjs) - Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs
 - [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, which make buffers at all, and which send a message by structured clone, by bytes and count, for game.mjs --copies and --allocations
+- [`lib/tab-account.mjs`](lib/tab-account.mjs) - Put a tab's whole memory in one table that adds up to its footprint: the bottle by who has room in it, both threads' heaps by section, the unnamed rest last
+- [`lib/take-tab.mjs`](lib/take-tab.mjs) - Take that table from a run going on (`game.mjs --tab S`)
 - [`lib/memory-dump.mjs`](lib/memory-dump.mjs) - What each browser process holds by allocator (malloc, PartitionAlloc, V8 by isolate, Blink GC, the GPU's) and, on macOS, by page tag, span and owner (regions with vmmap's protections), the page's isolates measured in play and collected, for game.mjs --memory-dump and its /memory order
 - [`lib/native-heap.mjs`](lib/native-heap.mjs) - A renderer's native heap sampled over CDP (Memory.startSampling), its frames named from breakpad .sym files and atos, and the live bytes by the first frame that is not an allocator, for game.mjs --native-heap and tools/read/native-heap.mjs
 - [`lib/electron-sym/chromium-sym.mjs`](lib/electron-sym/chromium-sym.mjs) - A Chrome-compatible launcher (CDP_TEST_CHROME) for the Electron build whose symbols are public: an Electron app that opens pages in windows (hidden under --headless) and a CDP proxy that adds Target.createTarget; where.mjs says where tools/run/electron-sym.mjs put it
@@ -1353,6 +1387,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/make-pe.mjs`](fixtures/make-pe.mjs) - Build PE programs for the packages' tests
 - [`fixtures/width-code.mjs`](fixtures/width-code.mjs) - Write the instructions of a program of either width: a value into a register, a call, an instruction on memory (under `call-program.mjs` and `width-program.mjs`)
 - [`fixtures/width-program.mjs`](fixtures/width-program.mjs) - Build a seeded program of either width whose every answer folds, in order, into its exit code, and run it counting the calls that crossed (`call-program.mjs` is for what the system hands a program's own routines)
+- [`fixtures/once-programs.mjs`](fixtures/once-programs.mjs) - Programs that show one picture through one drawing API (OpenGL, Direct3D 7, 8, 9, 11, DirectDraw 7) in a window that owes a paint, then sleep, or let the API go and draw there with GDI
 - [`fixtures/vulkan-program.mjs`](fixtures/vulkan-program.mjs) - A Vulkan program from its instance to the shown frame: a swapchain, a render pass that clears to each colour in turn, the last left standing
 - [`fixtures/gdi-frames-program.mjs`](fixtures/gdi-frames-program.mjs) - A program that draws as a 2D game does, a whole picture put on its window by SetDIBitsToDevice for ever, for the garbage gate
 - [`fixtures/tone-program.mjs`](fixtures/tone-program.mjs) - Programs that play a tone of a known pitch and length through WASAPI, waveOut and DirectSound, for the sound delivery test

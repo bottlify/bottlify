@@ -453,6 +453,9 @@ test('the GPU is asked for one pass with a clear load op, and the acquired surfa
     assert.equal(b.acquire(), 2);
     assert.equal(b.acquire(), 0);
     assert.deepEqual(b.f.divergences, []);
+    assert.notEqual(b.f.makers[0].destroyed, true);
+    b.f.call('vkDestroySwapchainKHR', b.device, quad(b.swapchain), 0);
+    assert.equal(b.f.makers[0].destroyed, true, 'and that it goes with its swapchain');
 });
 
 test('a depth attachment reaches the GPU with its own load ops, stencil only when it has one', ()=>{

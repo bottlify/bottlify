@@ -18,6 +18,7 @@
  * line the docs give it.
  */
 
+import { FIRST_CALL_BYTES } from './compiled-ahead.js';
 import { CallStack } from '../emit/region.js';
 import { measuredCallDepth } from './stack-probe.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
@@ -299,6 +300,10 @@ export const SETTINGS = {
         doc: 'Execution counts per block, with `mechanisms` (how calls, returns and jumps'
             + ' went) and `forms` (each instruction form\'s executions and wasm bytes); a run'
             + ' with it keeps no translation store.' },
+    firstCallBytes: { kind: 'test', value: FIRST_CALL_BYTES,
+        doc: 'The wasm body from which on a new region waits for a translator to compile it,'
+            + ' rather than its first call on the engine\'s thread; the rest of its batch'
+            + ' does not wait.' },
     enteredMs: { kind: 'debug', value: 20_000,
         doc: 'Milliseconds a window: in which of the last seven a held region was entered is'
             + ' known, so a relink has the functions of those that run compiled ahead, and'

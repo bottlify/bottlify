@@ -65,9 +65,14 @@ const PURE_GETTERS = new Set([
     // hands one out, and whether a map waits for a copy into the resource --
     // never, on a device with no renderer, whose map is the played one's.
     'supports', 'pendingReadback',
+    // OpenGL's: the buffers whose bytes this side has to ask for, and those bytes come.
+    'storesAsked', 'storeVersion', 'takeStore',
     // OpenGL's: which of a ring run's draws' copied indices still lie at their address, by
     // this side's write watch (`playRing`); the run made then is what is sent.
     'ringMarks',
+    // Direct3D 8's and 9's: whether this side has the values its rings left out
+    // (`seam/left-out.js`), and those the played side answered.
+    'playWhole', 'takeStateValues',
 ]);
 
 /**
@@ -2041,6 +2046,19 @@ export function createRecording(options){
         : answerOf(method.apply(target, args.map(arg=>unwrap(arg)))));
 
     /**
+     * Tells a target that the pixels asked for did not come. Apart from `make`, where a closure
+     * over the target has every call make a context for it.
+     *
+     * @param {any} target @returns {(reply: { answer: any }) => void}
+     */
+    const pixelsHeard = target=>({ answer })=>{
+        if (answer !== 0)
+        {
+            target.pixelsLost();
+        }
+    };
+
+    /**
      * A method of the device's objects as the caller calls it on a proxy: made on
      * the object, recorded and sent. One for every object that has the method: made for
      * each, the closures were kilobytes a surface, and a program has them by the ten thousand.
@@ -2543,12 +2561,7 @@ export function createRecording(options){
                 return S_FALSE;
             }
             const reply = /** @type {PlayedAnswer | Promise<PlayedAnswer>} */ (
-                ask(name, target.pixelsLost ? ({ answer })=>{
-                    if (answer !== 0)
-                    {
-                        target.pixelsLost();
-                    }
-                } : undefined));
+                ask(name, target.pixelsLost ? pixelsHeard(target) : undefined));
             return reply instanceof Promise ? tookLater(reply, args.slice())
                 : took(args, reply);
         };

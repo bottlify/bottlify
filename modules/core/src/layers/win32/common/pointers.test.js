@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { longCall } from './long-call.fixture.js';
-import { answersAddress, shapeOf } from '../../../system/signature.js';
+import { shapeOf } from '../../../system/signature.js';
 import { guestOver } from './guest.fixture.js';
 import {
     countOf, forwarded, messageOf, numberAt, paramsOf, passedOn, pointerArg,
@@ -174,9 +174,12 @@ test('a C++ function whose decorated name answers an address answers it whole pa
             '??8type_info@@QBEHABV0@@Z': member(()=>-1),
             '??_Fbad_cast@@QAEXXZ': member(()=>0),
         };
+        const values = ['??1exception@@UAE@XZ', '??8type_info@@QBEHABV0@@Z',
+            '??_Fbad_cast@@QAEXXZ'];
         for (const [name, spec] of Object.entries(table))
         {
-            assert.equal(answersAddress(name), shapeOf(spec, { name }).returns === 'pointer', name);
+            assert.equal(shapeOf(spec, { name }).returns, values.includes(name) ? undefined
+                : 'pointer', name);
         }
         /** @param {string} name */
         const called = name=>({ ...table[/** @type {keyof typeof table} */ (name)],
@@ -189,5 +192,4 @@ test('a C++ function whose decorated name answers an address answers it whole pa
         assert.equal(await longCall(called('?_query_new_handler@@YAP6AHI@ZXZ'), []), BigInt(self));
         assert.equal(await longCall(called('??8type_info@@QBEHABV0@@Z'), [self, 0]),
             0xffffffffffffffffn, 'an int sign-extended as ever');
-        assert.equal(answersAddress('??1exception@@UAE@XZ'), false);
     });

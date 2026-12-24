@@ -31,13 +31,14 @@
  * goes.
  */
 
+import { unsmoothed } from '../../win32/gdi32/faces.js';
 import { BS_SOLID, OPAQUE, createPattern, solidPattern } from './brush.js';
 import {
     BLACKONWHITE, STRETCH_MODES, WHITEONBLACK, alphaBlend, bitBlt, patBlt, sourceConversion,
     stretchBlt, transparentBlt,
 } from './blit.js';
 import { DSTINVERT, PATCOPY, PATINVERT, R2_COPYPEN, rop2Table } from './rop.js';
-import { drawPixel } from './words.js';
+import { NOTHING, drawPixel } from './words.js';
 import {
     PEN_DASHES, PS_NULL, PS_SOLID, createPainter, ellipse, fillRect, frameRect, polyPolygon,
     polygon, polyline, rectangle,
@@ -47,6 +48,7 @@ import {
     isEmptyRect, nearestEntry, pixelToColor, surfaceBounds,
 } from './surface.js';
 import { encodeDib, setDIBitsToDevice, stretchDIBits } from './dib.js';
+import { DEFAULT_FONT } from './fonts.js';
 import { extTextOut, textExtent } from './text.js';
 import { FLOODFILLSURFACE, floodFill } from './flood.js';
 import { gradientFill, meshBounds } from './gradient.js';
@@ -113,6 +115,9 @@ function defaultState(){
  *           Where glyphs come from. Without one, or with one that has no
  *           canvas, text is drawn from the built-in pixel face.
  */
+
+/** @param {import("./contract.js").Rect} rect @param {number} x @param {number} y */
+const holds = (rect, x, y)=>x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
 
 /**
  * @param {DrawingOptions} [options]
@@ -245,6 +250,22 @@ export function createGdiDrawing(options = {}){
         }
     };
 
+    /** Whether a clip lets a pixel through. @param {any} context @param {number} x @param {number} y */
+    const paints = ({ clip, clipRects }, x, y)=>{
+        if (clipRects === null)
+        {
+            return holds(clip, x, y);
+        }
+        for (let at = 0; at < clipRects.length; at++)
+        {
+            if (holds(clipRects[at], x, y))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
     /**
      * The surface as a draw sees it while the DC accumulates bounds: the
      * same pixels, each write also widening the record's rectangle, which is
@@ -300,12 +321,20 @@ export function createGdiDrawing(options = {}){
      * @param {{ x: number, y: number }} [moving]
      * @returns {T}
      */
-    const clippedPieces = (context, draw, moving)=>{
+    const clippedPieces = (context, draw, moving)=>(context.clipRects === null
+        ? draw() : eachPiece(context, draw, moving));
+
+    /**
+     * `clippedPieces` where there are several: apart, since what the walk keeps is made on
+     * entry, and a clip is one rectangle most often.
+     *
+     * @template T
+     * @param {any} context @param {() => T} draw
+     * @param {{ x: number, y: number }} [moving]
+     * @returns {T}
+     */
+    const eachPiece = (context, draw, moving)=>{
         const pieces = context.clipRects;
-        if (pieces === null)
-        {
-            return draw();
-        }
         const ordered = moving && (moving.x > 0 || moving.y > 0)
             ? [...pieces].sort((a, b)=>(moving.y > 0 ? b.top - a.top : a.top - b.top)
                 || (moving.x > 0 ? b.left - a.left : a.left - b.left))
@@ -374,10 +403,10 @@ export function createGdiDrawing(options = {}){
     };
 
     /**
-     * The colour a pen or a brush draws a COLORREF in. On one bit, a section's or a monochrome
-     * bitmap's, a colour it does not have is the entry the background is not nearest to, unless
-     * it is the background, the same COLORREF with its flags (Wine's dib.c "h and v solid
-     * lines" and "Colors" on "1" and "1 ddb", and bitmap.c test_mono_bitmap).
+     * The colour a pen or a section's brush draws a COLORREF in. On one bit, a section's or a
+     * monochrome bitmap's, a colour it does not have is the entry the background is not nearest
+     * to, unless it is the background, the same COLORREF with its flags (Wine's dib.c "h and v
+     * solid lines" and "Colors" on "1" and "1 ddb", and bitmap.c test_mono_bitmap).
      *
      * @param {any} context @param {number} color
      */
@@ -439,11 +468,14 @@ export function createGdiDrawing(options = {}){
      */
     const patternBy = (context, attributes)=>createPattern({
         attributes: attributes.color === undefined ? attributes
-            : { ...attributes, color: inkColor(context, attributes.color) },
+            : { ...attributes, color: context.surface.mono === true
+                && (attributes.style ?? BS_SOLID) === BS_SOLID
+                ? exactColor(context, attributes.color) : inkColor(context, attributes.color) },
         bkMode: context.state.bkMode,
         bkColor: inkColor(context, context.state.bkColor),
         textColor: inkColor(context, context.state.textColor),
         mono: context.surface.mono === true,
+        dest: context.surface,
         oneBit: context.surface.bitCount !== 1 ? undefined : context.surface.mono === true
             ? MONOCHROME : [context.state.textColor, context.state.bkColor].map(color=>
                 colorToPixel(inkColor(context, color))),
@@ -487,7 +519,8 @@ export function createGdiDrawing(options = {}){
         // The engine is asked for the font the program selected; a context
         // with no font record -- one bound outside win32 -- gets its default.
         const record = objects.get(context.state.font);
-        const font = record && record.type === 'font' ? record.attributes : null;
+        const given = record && record.type === 'font' ? record.attributes : DEFAULT_FONT;
+        const font = context.surface.bitCount <= 8 ? unsmoothed(given) : given;
         return { ...cell, glyphs: (text, read, arg)=>fonts.string(text, font, read, arg) };
     };
 
@@ -639,9 +672,9 @@ export function createGdiDrawing(options = {}){
          */
         setPixel(hdc, x, y, color){
             const context = contextOf(hdc);
-            const point = { left: x | 0, top: y | 0, right: (x | 0) + 1, bottom: (y | 0) + 1 };
-            if (!context || (context.clipRects ?? [context.clip])
-                .every((/** @type {any} */ piece)=>isEmptyRect(intersectRect(piece, point))))
+            const left = x | 0;
+            const top = y | 0;
+            if (!context || !paints(context, left, top))
             {
                 return CLR_INVALID;
             }
@@ -649,16 +682,23 @@ export function createGdiDrawing(options = {}){
             // The answer is the colour asked for as the surface has it, on a palette or a
             // monochrome bitmap the nearest; the pixel is that colour through the pen's
             // raster operation (Wine's dib.c "SetPixel").
-            clipped(context, ()=>{
-                const { surface, state } = context;
-                if (state.rop2 === R2_COPYPEN)
-                {
-                    surface.write(x | 0, y | 0, pixel);
-                    return;
-                }
-                drawPixel(surface, surface.toWord, rop2Table(state.rop2), x | 0, y | 0, pixel, 0);
-            });
-            return pixelToColor(context.surface.nearest?.(pixel) ?? pixel);
+            const { surface, state } = context;
+            const table = rop2Table(state.rop2);
+            // Once, whichever piece of the clip it is in: an operation done again for each
+            // piece undid itself. By the hundred thousand, so with no closure and no rectangle.
+            if (state.rop2 === R2_COPYPEN)
+            {
+                surface.write(left, top, pixel);
+            }
+            else
+            {
+                drawPixel(surface, surface.toWord, table, left, top, pixel, 0);
+            }
+            if (state.boundsState === DCB_ENABLE && table !== NOTHING)
+            {
+                widenBounds(context, { left, top, right: left + 1, bottom: top + 1 });
+            }
+            return pixelToColor(surface.nearest?.(pixel) ?? pixel);
         },
 
         /**

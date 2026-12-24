@@ -135,6 +135,7 @@
     "src/layers/win32/msi/condition.js",
     "src/layers/win32/msi/database.js",
     "src/layers/win32/msxml/dom.js",
+    "src/layers/win32/oleaut32/proxied.js",
     "src/layers/win32/msxml/xml.js",
     "src/layers/win32/msxml/xpath.js",
     "src/layers/win32/ntdll/probe.js",
@@ -188,6 +189,7 @@
     "src/system/signature.js",
     "src/system/small.js",
     "src/system/text.js",
+    "src/system/undname.js",
     "src/system/x86.js",
     "src/zstd.js"
   ],

@@ -215,7 +215,7 @@ const FLOODFILLSURFACE = 1;
  * carries a premultiplied alpha in each pixel.
  */
 const AC_SRC_OVER = 0;
-const AC_SRC_ALPHA = 1;
+export const AC_SRC_ALPHA = 1;
 /**
  * GradientFill's last mode, triangles; the two before it are rectangles
  * shaded across and shaded down.
@@ -720,6 +720,7 @@ export function createDrawingFunctions(
             }
             if (holdsPixels(dest) && holdsPixels(source) && holdsPixels(mask))
             {
+                dcOf(source)?.targetDraws?.copiedOut();
                 return interfaces;
             }
         }
@@ -795,8 +796,9 @@ export function createDrawingFunctions(
             services.presentDesktop?.(dc);
         }
         const other = (source >>> 0) === 0 ? null : dcOf(source);
-        return mapped && (mapsAway(dc) || (other ? mapsAway(other) : false))
+        const drawn = mapped && (mapsAway(dc) || (other ? mapsAway(other) : false))
             ? mappedView(dc, interfaces) : interfaces;
+        return dc.targetDraws ? dc.targetDraws.around(drawn) : drawn;
     };
 
     /**
@@ -2943,7 +2945,7 @@ export function createDrawingFunctions(
             },
         },
         GetArcDirection: {
-            argBytes: 4,
+            sig: 'int GetArcDirection(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);

@@ -172,7 +172,8 @@ import { utf16z } from './common/utf16.js';
 import { runTables } from './common/run-tables.js';
 import { fromBase64 } from '../../system/base64.js';
 import { utf16le, utf8 } from '../../system/text.js';
-import { signed } from '../../system/signature.js';
+import { partsOf, signed } from '../../system/signature.js';
+import { paired } from './common/text.js';
 
 /**
  * The locale functions with MultiByteToWideChar and WideCharToMultiByte
@@ -316,6 +317,23 @@ const D3DX10_SHARED = /^D3DX(Vec|Matrix|Quaternion|Plane|Color|Float|SH|FresnelT
  */
 /** AVRT's answer to a registration: a handle no other call names. */
 const AVRT_TASK_HANDLE = 0x41565254;
+/** PSAPI's calls, each kernel32's `K32` entry of the name. */
+const PSAPI_CALLS = Object.freeze([
+    'BOOL EnumProcesses(DWORD *lpidProcess, DWORD cb, LPDWORD lpcbNeeded)',
+    'BOOL EmptyWorkingSet(HANDLE hProcess)',
+    'BOOL GetProcessMemoryInfo(HANDLE Process, PPROCESS_MEMORY_COUNTERS ppsmemCounters, DWORD cb)',
+    'BOOL GetPerformanceInfo(PPERFORMANCE_INFORMATION pPerformanceInformation, DWORD cb)',
+    'DWORD GetProcessImageFileNameA(HANDLE hProcess, LPSTR lpImageFileName, DWORD nSize)',
+    'DWORD GetProcessImageFileNameW(HANDLE hProcess, LPWSTR lpImageFileName, DWORD nSize)',
+    'BOOL EnumProcessModules(HANDLE hProcess, HMODULE *lphModule, DWORD cb, LPDWORD lpcbNeeded)',
+    'DWORD GetModuleFileNameExA(HANDLE hProcess, HMODULE hModule, LPSTR lpFilename, DWORD nSize)',
+    'DWORD GetModuleFileNameExW(HANDLE hProcess, HMODULE hModule, LPWSTR lpFilename, DWORD nSize)',
+    'DWORD GetModuleBaseNameA(HANDLE hProcess, HMODULE hModule, LPSTR lpBaseName, DWORD nSize)',
+    'DWORD GetModuleBaseNameW(HANDLE hProcess, HMODULE hModule, LPWSTR lpBaseName, DWORD nSize)',
+    'BOOL GetModuleInformation(HANDLE hProcess, HMODULE hModule, LPMODULEINFO lpmodinfo, DWORD cb)',
+    'DWORD GetMappedFileNameA(HANDLE hProcess, LPVOID lpv, LPSTR lpFilename, DWORD nSize)',
+    'DWORD GetMappedFileNameW(HANDLE hProcess, LPVOID lpv, LPWSTR lpFilename, DWORD nSize)',
+]);
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
 /** What a call the process cannot make here answers. */
@@ -1203,7 +1221,10 @@ export function createWin32Module(){
                 visit: kernel.handles.visit,
             };
 
-            const threadState = createThreadState(()=>kernel.currentThread(), guest, blocks.teb);
+            // The thread a call is answered for (`answering`), who is seldom on the processor
+            // after a wait: its last error is written to no other's block.
+            const threadState = createThreadState(
+                ()=>bridge.callerThread() ?? kernel.currentThread(), guest, blocks.teb);
             const { setError, lastErrorOf, setErrorOn: setErrorOnBlock } = threadState;
             /**
              * A call made in a child (`kernel32/cross-process.js`). The thread
@@ -2903,7 +2924,7 @@ export function createWin32Module(){
                 if (apartmentClass === 0)
                 {
                     const procedure = bridge.register('<OleMainThreadWndProc>', {
-                        argBytes: 16,
+                        sig: 'LRESULT OleMainThreadWndProc(HWND, UINT, WPARAM, LPARAM)',
                         /** @param {number[]} args */
                         handler: ([hwnd, message, wParam, lParam])=>{
                             const own = apartmentProcedures.get(hwnd >>> 0);
@@ -4149,6 +4170,9 @@ export function createWin32Module(){
                             memory.compareExchangeU64(address, expected, value),
                         currentThread: ()=>kernel.currentThread(),
                         park: (/** @type {any} */ thread)=>bridge.park(thread),
+                        goesOnAt: (/** @type {any} */ thread)=>bridge.goesOnAt(thread),
+                        sendOn: (/** @type {any} */ thread, /** @type {any} */ where)=>
+                            bridge.sendOn(thread, where),
                         critical,
                         /** @param {number} bytes */
                         allocate: bytes=>heap.allocate(bytes),
@@ -5053,6 +5077,7 @@ export function createWin32Module(){
                 'SHLWAPI.dll': ({ createShlwapiFunctions, createUnknownFunctions })=>
                     ({ ...createShlwapiFunctions({
                         guest,
+                        regionAt: address=>memory.find(address) ?? null,
                         // The COM helpers call methods of the program's own objects.
                         drive: steps=>bridge.drive(steps),
                         // SHCreateStreamOnFile's streams are objects of shlwapi's own.
@@ -5139,31 +5164,11 @@ export function createWin32Module(){
 
                 // The process status library: kernel32's K32 entries under
                 // their original names.
-                'PSAPI.DLL': ()=>({
-                    EnumProcesses: { argBytes: 12, handler: (/** @type {number[]} */ args)=>
-                        libraries['KERNEL32.dll'].K32EnumProcesses.handler(args) },
-                    EmptyWorkingSet: { argBytes: 4, handler: (/** @type {number[]} */ args)=>
-                        libraries['KERNEL32.dll'].K32EmptyWorkingSet.handler(args) },
-                    GetProcessMemoryInfo: { argBytes: 12, handler: (/** @type {number[]} */ args)=>
-                        libraries['KERNEL32.dll'].K32GetProcessMemoryInfo.handler(args) },
-                    GetPerformanceInfo: { argBytes: 8, handler: (/** @type {number[]} */ args)=>
-                        libraries['KERNEL32.dll'].K32GetPerformanceInfo.handler(args) },
-                    ...Object.fromEntries(['GetProcessImageFileNameA',
-                        'GetProcessImageFileNameW'].map(name=>[name, {
-                        argBytes: 12,
-                        handler: (/** @type {number[]} */ args)=>
-                            libraries['KERNEL32.dll'][`K32${name}`].handler(args),
-                    }])),
-                    ...Object.fromEntries(['EnumProcessModules', 'GetModuleFileNameExA',
-                        'GetModuleFileNameExW', 'GetModuleBaseNameA', 'GetModuleBaseNameW',
-                        'GetModuleInformation', 'GetMappedFileNameA', 'GetMappedFileNameW']
-                        .map(name=>[name, {
-                            // Four arguments, each of them.
-                            argBytes: 16,
-                            handler: (/** @type {number[]} */ args)=>
-                                libraries['KERNEL32.dll'][`K32${name}`].handler(args),
-                        }])),
-                }),
+                'PSAPI.DLL': ()=>Object.fromEntries(PSAPI_CALLS.map(sig=>{
+                    const { name } = partsOf(sig);
+                    return [name, { sig, handler: (/** @type {number[]} */ args)=>
+                        libraries['KERNEL32.dll'][`K32${name}`].handler(args) }];
+                })),
 
                 // The debug help library with no symbol files: what a crash
                 // reporter walks the faulting stack with.
@@ -5863,25 +5868,33 @@ export function createWin32Module(){
                 // scheduled as audio or playback. The engine schedules its
                 // threads by itself, so a registration is taken and holds
                 // nothing; the task index it writes is the first task's.
-                'AVRT.dll': ()=>Object.fromEntries([
-                    ...['AvSetMmThreadCharacteristicsA', 'AvSetMmThreadCharacteristicsW']
-                        .map(name=>[name, { argBytes: 8,
-                            handler: (/** @type {number[]} */ [task, index])=>{
-                                if ((task >>> 0) === 0 || (index >>> 0) === 0)
-                                {
-                                    setError(ERROR_INVALID_PARAMETER);
-                                    return 0;
-                                }
-                                guest.set32(index, 1);
-                                return AVRT_TASK_HANDLE;
-                            } }]),
-                    ['AvRevertMmThreadCharacteristics', { argBytes: 4,
-                        handler: (/** @type {number[]} */ [handle])=>((handle >>> 0) === 0
-                            ? (setError(ERROR_INVALID_HANDLE), 0) : 1) }],
-                    ['AvSetMmThreadPriority', { argBytes: 8,
-                        handler: (/** @type {number[]} */ [handle])=>((handle >>> 0) === 0
-                            ? (setError(ERROR_INVALID_HANDLE), 0) : 1) }],
-                ]),
+                'AVRT.dll': ()=>{
+                    /** @param {number[]} args */
+                    const register = ([task, index])=>{
+                        if ((task >>> 0) === 0 || (index >>> 0) === 0)
+                        {
+                            setError(ERROR_INVALID_PARAMETER);
+                            return 0;
+                        }
+                        guest.set32(index, 1);
+                        return AVRT_TASK_HANDLE;
+                    };
+                    /** @param {number[]} args */
+                    const registered = ([handle])=>((handle >>> 0) === 0
+                        ? (setError(ERROR_INVALID_HANDLE), 0) : 1);
+                    return {
+                        ...paired(guest, {
+                            AvSetMmThreadCharacteristics: { text: true, handler: register,
+                                sig: 'HANDLE AvSetMmThreadCharacteristics(LPCTSTR TaskName, '
+                                    + 'LPDWORD TaskIndex)' },
+                        }),
+                        AvRevertMmThreadCharacteristics: { handler: registered,
+                            sig: 'BOOL AvRevertMmThreadCharacteristics(HANDLE AvrtHandle)' },
+                        AvSetMmThreadPriority: { handler: registered,
+                            sig: 'BOOL AvSetMmThreadPriority(HANDLE AvrtHandle, '
+                                + 'AVRT_PRIORITY Priority)' },
+                    };
+                },
                 // DirectWrite's fonts are gdi32's faces, measured and drawn by
                 // the same engine GDI's text is.
                 'DWrite.dll': ({ createDwriteFunctions })=>createDwriteFunctions({ guest, heap,
@@ -6457,34 +6470,47 @@ export function createWin32Module(){
                     // token names is started as that one: CreateProcess, the token
                     // dropped from the front of the arguments.
                     CreateProcessAsUserA: {
-                        argBytes: 44,
+                        sig: 'BOOL CreateProcessAsUserA(HANDLE hToken, LPCSTR lpApplicationName, '
+                            + 'LPSTR lpCommandLine, LPSECURITY_ATTRIBUTES lpProcessAttributes, '
+                            + 'LPSECURITY_ATTRIBUTES lpThreadAttributes, BOOL bInheritHandles, '
+                            + 'DWORD dwCreationFlags, LPVOID lpEnvironment, '
+                            + 'LPCSTR lpCurrentDirectory, LPSTARTUPINFOA lpStartupInfo, '
+                            + 'LPPROCESS_INFORMATION lpProcessInformation)',
                         /** @param {number[]} args */
                         handler: ([, ...args])=>
                             libraries['KERNEL32.dll'].CreateProcessA.handler(args),
                     },
                     CreateProcessAsUserW: {
-                        argBytes: 44,
+                        sig: 'BOOL CreateProcessAsUserW(HANDLE hToken, LPCWSTR lpApplicationName, '
+                            + 'LPWSTR lpCommandLine, LPSECURITY_ATTRIBUTES lpProcessAttributes, '
+                            + 'LPSECURITY_ATTRIBUTES lpThreadAttributes, BOOL bInheritHandles, '
+                            + 'DWORD dwCreationFlags, LPVOID lpEnvironment, '
+                            + 'LPCWSTR lpCurrentDirectory, LPSTARTUPINFOW lpStartupInfo, '
+                            + 'LPPROCESS_INFORMATION lpProcessInformation)',
                         /** @param {number[]} args */
                         handler: ([, ...args])=>
                             libraries['KERNEL32.dll'].CreateProcessW.handler(args),
                     },
-                    // BOOL CreateProcessWithTokenW(HANDLE hToken, DWORD dwLogonFlags,
-                    //     LPCWSTR app, LPWSTR command, DWORD flags, LPVOID env,
-                    //     LPCWSTR directory, LPSTARTUPINFOW, LPPROCESS_INFORMATION):
-                    // the one user's token, so CreateProcess with no attributes.
+                    // The one user's token, so CreateProcess with no attributes.
                     CreateProcessWithTokenW: {
-                        argBytes: 36,
+                        sig: 'BOOL CreateProcessWithTokenW(HANDLE hToken, DWORD dwLogonFlags, '
+                            + 'LPCWSTR lpApplicationName, LPWSTR lpCommandLine, '
+                            + 'DWORD dwCreationFlags, LPVOID lpEnvironment, '
+                            + 'LPCWSTR lpCurrentDirectory, LPSTARTUPINFOW lpStartupInfo, '
+                            + 'LPPROCESS_INFORMATION lpProcessInformation)',
                         /** @param {number[]} args */
                         handler: ([, , app, command, flags, env, directory, startup, info])=>
                             libraries['KERNEL32.dll'].CreateProcessW.handler([app, command, 0,
                                 0, 0, flags, env, directory, startup, info]),
                     },
-                    // BOOL CreateProcessWithLogonW(LPCWSTR user, LPCWSTR domain,
-                    //     LPCWSTR password, DWORD logonFlags, then CreateProcessWithTokenW's
-                    //     last seven): the one account by its name is started as itself;
-                    // any other name is a logon that fails. Its password is not checked.
+                    // The one account by its name is started as itself; any other
+                    // name is a logon that fails. Its password is not checked.
                     CreateProcessWithLogonW: {
-                        argBytes: 44,
+                        sig: 'BOOL CreateProcessWithLogonW(LPCWSTR lpUsername, LPCWSTR lpDomain, '
+                            + 'LPCWSTR lpPassword, DWORD dwLogonFlags, LPCWSTR lpApplicationName, '
+                            + 'LPWSTR lpCommandLine, DWORD dwCreationFlags, LPVOID lpEnvironment, '
+                            + 'LPCWSTR lpCurrentDirectory, LPSTARTUPINFOW lpStartupInfo, '
+                            + 'LPPROCESS_INFORMATION lpProcessInformation)',
                         /** @param {number[]} args */
                         handler: ([user, domain, , , ...rest])=>{
                             // UNLEN characters and the terminator, in bytes.
@@ -7684,6 +7710,8 @@ export function createWin32Module(){
                  * one particular thing, and a count of messages does not say which.
                  */
                 messages: ()=>queue.diagnostics(),
+                /** What was drawn with GDI on render targets (`gdi32/target-draws.js`). */
+                targetDraws: ()=>gdi.targetDraws(),
 
                 /**
                  * Which messages a window procedure is still inside.
@@ -7737,6 +7765,9 @@ export function createWin32Module(){
                  * calls it still learns of a deactivation that came and went.
                  */
                 applicationDeactivations: ()=>windowService.deactivations(),
+                /** Whether each page there may be written, by its protection: what a system
+                 * probes an out-pointer for. */
+                writable,
 
                 /**
                  * One event of the mouse or the keyboard as the device reported
@@ -7968,6 +7999,7 @@ export function createWin32Module(){
                     // Apart from the queues' other figures, which a report leaves out
                     // as too many and too deep.
                     looks: current ? current.messages().looks : null,
+                    targetDraws: current ? current.targetDraws() : null,
                     // What is left of the one arena everything the guest is handed
                     // comes out of. A program sizes its own caches from this, so a
                     // layer that takes from it and never gives back does not merely
@@ -7975,11 +8007,14 @@ export function createWin32Module(){
                     heap: current ? current.heap().diagnostics() : null,
                     mappings: current ? current.mappings() : null,
                     refusedOpens: current ? current.refusedOpens() : [],
+                    exitCode: current ? current.exitCode() : null,
+                },
+                whole: ()=>({
+                    // Of all the handles, the pipes'; every window, and the messages each is in.
                     pipes: current ? current.pipes() : [],
                     windows: current ? current.windows() : [],
                     windowProcedures: current ? current.windowProcedures() : [],
-                    exitCode: current ? current.exitCode() : null,
-                },
+                }),
             };
         },
 

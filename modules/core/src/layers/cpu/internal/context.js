@@ -407,6 +407,7 @@ export function setContextLong(context, long){
         throw new Error('cpu: a long-mode context is set on a 64-bit thread only');
     }
     const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
+    // One left out is passed over: a call's answer, set by itself.
     long.gpr?.forEach((value, index)=>{
         view.setBigUint64(layout.regs + index * 8, BigInt.asUintN(64, value), true);
         if (index < 8)

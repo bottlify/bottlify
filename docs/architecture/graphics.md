@@ -230,7 +230,10 @@ flowchart TB
   again with it added. Named by what they hold (a family a program added a face to is named by
   that face's bytes), they are shared by the run's processes; one the cache lets go of is drawn
   again as it is asked for, and one it has no room for is read where it was built for that
-  read and drawn again at the next, counted (`pagesRefused`). A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
+  read and drawn again at the next, counted (`pagesRefused`). A font asked for
+  unsmoothed, any font on a surface of eight bits a pixel and fewer, and GetGlyphOutline's one-bit
+  bitmap have glyphs of their own: laid where the strokes fill whole pixels (`gdi/whole-pixels.js`)
+  and then cut at half a coverage. A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
   GetGlyphOutline, DirectWrite's system faces and D3DX's font read its coverage inside the
   read, and D3DX's font reads it again when it writes its page of the device. An OpenGL sized level's RGBA, which a read-back or a copy makes from its
   bytes on a device, is made again at each read and not kept; the processor's rasteriser keeps
@@ -257,10 +260,13 @@ flowchart TB
   written into it later keep the texture BC.
   An OpenGL buffer object's store is memory held in the run's cache (`opengl/context-arrays.js`
   `storeFor`, the context's `holds`), made by `glBufferData` and `glBufferStorage`, let go of when
-  the store is made again, the buffer deleted or its share group collected; where the cache has
+  the store is made again, the buffer deleted or the last context of its share group; where the cache has
   no room the call is `GL_OUT_OF_MEMORY`, said as a loss, and the buffer keeps the store it had.
-  A recorded context keeps one too, to answer the program's reads, as the played one draws from
-  its own. A linked program's uniform values are memory held there as well
+  With a graphics worker the store is the worker's alone: the engine keeps none until a call there
+  reads a buffer's bytes (`storesAsked`: a read, a map that shows them, the bounds of indices over
+  client arrays, an unpack buffer), which waits for the worker's answer once and keeps them from
+  then on; `openglStoresAsked` counts those by call. There `GL_OUT_OF_MEMORY` is not raised
+  (decision A328). A linked program's uniform values are memory held there as well
   (`opengl/context-glsl.js` `executableOf`), written with the link's defaults where they lie and
   let go of with the executable; no room is `GL_OUT_OF_MEMORY`, said as a loss, and the program
   keeps what linked last. An OpenGL context's matrix stacks, one a mode and one a texture unit, of
@@ -320,6 +326,11 @@ flowchart TB
   word, with `xchg`: the engine makes both atomic there. The host reads each length with an
   atomic load before the record, and lets the lock go with an atomic swap. What the routine
   wrote before, the vertices the program wrote before the call included, is then there too.
+  A Direct3D 9 device that records for the graphics worker leaves out of its ring the setters
+  whose values only the worker's device reads (`CommandEntry.knownFrom`): constants, lights,
+  render states, transforms. The first call that needs one on this side - a state block made, a
+  getter the guest's block does not answer - asks the worker for them all, and that device's ring
+  is played whole from then on (`seam/left-out.js`; `d3d9Ring` in the report).
 - **Direct3D 10's command ring.** This version's setters and draws are `void`, so the guest's
   routines (`graphics/seam/d3d10-inguest.js`, written as `@guestCode`) carry every call they
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,
@@ -367,7 +378,10 @@ flowchart TB
   whether an error is possible at all: each keeps the arguments it has seen, with the words of
   the block an error of the call hangs on, and marks the block doubtful at any it has not
   (`opengl/proofs.js`). A run that raised no error proves what it kept; an error, or a call of
-  the host's that may change what an error hangs on, empties the table. With a graphics worker the
+  the host's that may change what an error hangs on, empties the table. Beside that the block
+  keeps what is bound and selected (`GL_BOUND`: the units' textures, the assembly programs, the
+  matrix mode and its stacks' depths) and marks each name a routine binds, which may make an
+  object (`GL_NAMES`), so that `glGen*` hands out none of them. With a graphics worker the
   engine's own context makes no draw of the ring that could leave nothing there but an error it
   can rule out (`passedOn`): the worker's alone does. A draw whose copied
   indices the engine's write watch finds unwritten since before the ring was last read names
@@ -486,10 +500,11 @@ flowchart TB
   assembly programs go through `arb-wgsl.js`.
 - **Textures** of up to eight bits a channel go to the GPU as `bgra8unorm`, those of sixteen and
   thirty-two bits a channel as half floats (`rgba16float`, `rg16float`, `r16float`), the formats
-  every WebGPU device filters and blends; DXT-compressed ones are decoded on the CPU by
-  default (`graphics.compressedTextures` in [`core/configuration.md`](../core/configuration.md#graphics)),
-  through the one S3TC codec D3DX reads and writes them with too (media's `internal/s3tc.js`).
-  Asked to keep them, the device that draws grants it (`webgpu/features.js` `blockTexturesOn`):
+  every WebGPU device filters and blends; DXT-compressed ones stay compressed
+  (`graphics.compressedTextures` in [`core/configuration.md`](../core/configuration.md#graphics)),
+  or are decoded on the CPU where the GPU takes no such blocks, through the one S3TC codec D3DX
+  reads and writes them with too (media's `internal/s3tc.js`). The device that draws grants it
+  (`webgpu/features.js` `blockTexturesOn`):
   a root played in the graphics worker carries the ask there and that worker's device decides,
   as the program's own thread has no device or not the one that draws. In Direct3D 10 and 11 a DXT volume stays compressed only where the GPU has
   `texture-compression-bc-sliced-3d`, and a 16-bit normalised texture is kept in 32-bit floats
