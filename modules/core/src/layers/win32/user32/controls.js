@@ -578,7 +578,11 @@ const OPAQUE = 2;
  * @property {(hdc: number, saved: number) => void} [unclip]
  * @property {(hdc: number, font: number) => boolean} [selectFont]
  * @property {(hdc: number, x: number, y: number, bitmap: number, width?: number,
- *     height?: number) => boolean} bitmap  Stretched to a size when one is given.
+ *     height?: number, blended?: boolean) => boolean} bitmap  Stretched to a size when one is
+ *     given; `blended`, by its alpha.
+ * @property {(bitmap: number) => number} [premultiplied]  A copy of a 32-bit bitmap with its
+ *     colours multiplied by its alpha, 0 for one that has none.
+ * @property {(bitmap: number) => void} [forget]
  * @property {(bitmap: number) => { width: number, height: number, corner: number } | null}
  *     [bitmapShape]  A bitmap's size and its top-left pixel's colour.
  * @property {(hdc: number, x: number, y: number,
@@ -1662,12 +1666,19 @@ export function createControlProcedures(host){
             case SS_ICON:
             case SS_BITMAP: {
                 const image = state.image ?? 0;
+                // Without a picture user32's own leaves what is under it, whatever brush it was
+                // answered; Common Controls 6 fills itself (Wine's static.c test_updates, both).
+                if (image === 0 && kind === SS_BITMAP && (record.controlsVersion ?? 5) < 6)
+                {
+                    return true;
+                }
                 const picture = image !== 0 ? host.picture?.(image) ?? null : null;
                 const shape = picture ?? (image !== 0 ? draw.bitmapShape?.(image) ?? null : null);
                 const place = imagePlace(record, rect, shape);
                 // A bitmap centred leaves the rest of the control its top-left
                 // pixel's colour, as the static control fills it.
-                if (place.centred && !picture && shape && 'corner' in shape)
+                const blended = image !== 0 && image === state.ownPicture;
+                if (place.centred && !picture && !blended && shape && 'corner' in shape)
                 {
                     draw.fill(hdc, rect, shape.corner);
                 }
@@ -1678,7 +1689,8 @@ export function createControlProcedures(host){
                 const drawn = picture
                     ? draw.picture?.(hdc, place.x, place.y, picture, place.width, place.height)
                         === true
-                    : draw.bitmap(hdc, place.x, place.y, image, place.width, place.height);
+                    : draw.bitmap(hdc, place.x, place.y, image, place.width, place.height,
+                        blended);
                 if (image !== 0 && !drawn && !state.imageDivergenceSaid)
                 {
                     state.imageDivergenceSaid = true;
@@ -1708,13 +1720,24 @@ export function createControlProcedures(host){
     };
 
     /**
-     * The image a static shows from now on; the one before is the answer.
+     * The image a static shows from now on; the one before is the answer, and its receiver's.
+     * Common Controls 6 keeps a 32-bit bitmap that has an alpha as a premultiplied copy of its
+     * own and blends it (Wine's comctl32 static.c); one it `loaded` itself is let go of then.
      *
-     * @param {any} record @param {number} image @param {number} type @param {unknown} [thread]
+     * @param {any} record @param {number} given @param {number} type @param {unknown} [thread]
+     * @param {boolean} [loaded]
      */
-    const setPicture = (record, image, type, thread)=>{
+    const setPicture = (record, given, type, thread, loaded = false)=>{
         const state = stateOf(record);
         const previous = state.image ?? 0;
+        const own = type === IMAGE_BITMAP && given !== 0 && (record.controlsVersion ?? 5) >= 6
+            ? host.draw?.premultiplied?.(given) ?? 0 : 0;
+        if (own !== 0 && loaded)
+        {
+            host.draw?.forget?.(given);
+        }
+        const image = own || given;
+        state.ownPicture = own;
         state.image = image;
         state.imageType = type === IMAGE_CURSOR ? IMAGE_ICON : type;
         host.invalidate(record);
@@ -1765,7 +1788,8 @@ export function createControlProcedures(host){
             : after(host.loadImage?.(record.instance, name, types[at], record.createText),
                 image=>image || load(at + 1)));
         return after(load(), image=>(image === 0 ? 0
-            : setPicture(record, image, kind === SS_ICON ? IMAGE_ICON : IMAGE_BITMAP, thread)));
+            : setPicture(record, image, kind === SS_ICON ? IMAGE_ICON : IMAGE_BITMAP, thread,
+                true)));
     };
 
     /**
@@ -1827,6 +1851,13 @@ export function createControlProcedures(host){
                 });
             case WM_ERASEBKGND:
                 return 1;
+            case WM_NCDESTROY:
+                if (state.ownPicture)
+                {
+                    host.draw?.forget?.(state.ownPicture);
+                    state.image = state.ownPicture = 0;
+                }
+                return common(record, message, thread);
             case WM_NCHITTEST:
                 return (record.style & SS_NOTIFY) !== 0 ? HTCLIENT : HTTRANSPARENT;
             case WM_GETDLGCODE:
