@@ -18,8 +18,6 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { setFlagsFromString } from 'node:v8';
-import { runInNewContext } from 'node:vm';
 
 import {
     D3D10_BIND, D3D10_CPU_ACCESS, D3D10_DRIVER_TYPE, D3D10_MAP, D3D10_SDK_VERSION, D3D10_USAGE,
@@ -404,35 +402,56 @@ test('the gate fails a hold that hands over what the block held before, or one r
     }
 });
 
-test('a resource\'s held bytes go back to the cache once nothing can reach it, and with the '
-    + 'holder', { timeout: 60_000 }, async()=>{
-    setFlagsFromString('--expose-gc');
-    const collect = /** @type {() => void} */ (runInNewContext('gc'));
+test('a resource\'s held bytes go back to the cache with its last holder, without a collection, '
+    + 'and with the cache\'s own', { timeout: 60_000 }, async()=>{
     const cache = await testCache();
     const scratches = createScratches(cache.space('scratch').hold);
     const holds = (/** @type {string} */ name, /** @type {number} */ length)=>
         scratches.hold(name, length);
-    await (async()=>{
-        const { device, context } = deviceOf('d3d11', holds);
-        for (let n = 0; n < 8; n++)
+    const now = ()=>scratches.figures().held;
+    for (const api of /** @type {const} */ (['d3d10', 'd3d11']))
+    {
+        const { device, context } = deviceOf(api, holds);
+        const read = { Usage: D3D10_USAGE.STAGING, BindFlags: 0,
+            CPUAccessFlags: D3D10_CPU_ACCESS.READ, MiscFlags: 0 };
+        // Made and dropped in one turn of the program's: no promise runs between them.
+        for (let n = 0; n < 200; n++)
         {
-            /** @type {{ resource?: any }} */
-            const out = {};
-            assert.equal(device.CreateBuffer({ ByteWidth: 4096, Usage: D3D10_USAGE.STAGING,
-                BindFlags: 0, CPUAccessFlags: D3D10_CPU_ACCESS.READ, MiscFlags: 0 }, null, out),
-            S_OK);
+            const out = /** @type {any} */ ({});
+            assert.equal(device.CreateBuffer({ ...read, ByteWidth: 1 << 20 }, null, out), S_OK);
+            assert.equal(now(), 1, `${api}: the one that lives, at ${n}`);
             out.resource.release();
         }
+        assert.equal(now(), 0);
+        // A view outlives the program's last reference to what it is of.
+        const made = /** @type {any} */ ({});
+        assert.equal(device.CreateBuffer({ ByteWidth: 4096, Usage: D3D10_USAGE.DEFAULT,
+            BindFlags: D3D10_BIND.SHADER_RESOURCE, CPUAccessFlags: 0, MiscFlags: 0 },
+        { pSysMem: new Uint8Array(4096) }, made), S_OK);
+        const seen = /** @type {any} */ ({});
+        assert.equal(device.CreateShaderResourceView(made.resource, { Format: DXGI_FORMAT.R32_FLOAT,
+            ViewDimension: 1, FirstElement: 0, NumElements: 4 }, seen), S_OK);
+        made.resource.release();
+        assert.equal(now(), 1, `${api}: a view holds it`);
+        seen.view.release();
+        assert.equal(now(), 0);
+        // A read-back under way into a resource dropped meanwhile: held till it is in.
+        const drawn = /** @type {any} */ ({});
+        const texture = { Width: 64, Height: 64, MipLevels: 1, ArraySize: 1,
+            Format: DXGI_FORMAT.R8G8B8A8_UNORM, SampleDesc: { Count: 1, Quality: 0 } };
+        assert.equal(device.CreateTexture2D({ ...texture, Usage: D3D10_USAGE.DEFAULT,
+            BindFlags: D3D10_BIND.RENDER_TARGET, CPUAccessFlags: 0, MiscFlags: 0 }, null, drawn),
+        S_OK);
+        const staging = /** @type {any} */ ({});
+        assert.equal(device.CreateTexture2D({ ...texture, ...read }, null, staging), S_OK);
+        context.CopyResource(staging.resource, drawn.resource);
         context.Flush();
+        staging.resource.release();
+        drawn.resource.release();
+        assert.equal(now(), 1, `${api}: the frame is under way`);
         await device.idle();
-        assert.equal(scratches.figures().held, 8, 'each resource\'s bytes held');
-    })();
-    for (let tries = 0; tries < 50 && scratches.figures().held > 0; tries++)
-    {
-        collect();
-        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(now(), 0, `${api}: and is done`);
     }
-    assert.equal(scratches.figures().held, 0, 'let go of once nothing reaches them');
     // Kept for the next holds, and given back with the holder.
     assert.equal(cache.keeper.under('scratch/').bodies, scratches.figures().spare.rooms);
     scratches.releaseAll();

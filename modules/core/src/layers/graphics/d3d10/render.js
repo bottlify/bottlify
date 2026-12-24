@@ -650,12 +650,11 @@ export function createRenderer(services){
     /** @type {WeakMap<object, any>} resource -> backing */
     const backings = new WeakMap();
     /**
-     * Where a resource's bytes are held: memory of the run's cache, zero as
-     * new memory is. They are let go of when nothing can reach the backing any more -
-     * not at the program's last reference, which a view, a share's other
-     * device, a copy or a read-back in flight outlive, and only the collector
-     * knows when the last of those went; the owner's going (the root, the
-     * process) takes back what is still held before then (`Held.until`).
+     * Where a resource's bytes are held: memory of the run's cache, zero as new memory is.
+     * They go back with its GPU objects (`retire`): when its last holder went - not at the
+     * program's last reference, which a view or a share's other device outlives - and the
+     * frames it may lie in are done, a read-back in flight with them. The collector is the
+     * net below that (`Held.until`), and the owner's going (the root, the process) takes the rest.
      */
     const holds = services.holds;
     if (!holds)
@@ -683,6 +682,7 @@ export function createRenderer(services){
     /** @param {any} backing  one nothing holds and no frame to come reads */
     const retire = backing=>{
         const { maker, gpu, twins, mirrors, standIns } = backing;
+        backing.forget();
         if (gpu)
         {
             maker.destroyDynamicBuffer(gpu);
@@ -719,8 +719,17 @@ export function createRenderer(services){
             }
         }
     };
+    /** Frames handed over and not done yet. */
+    let replaying = 0;
     /** @param {typeof leaving[number]} one */
     const leave = one=>{
+        // With nothing recorded or under way it goes now: a program that makes and drops
+        // resources in one turn of its own never lets a promise's run.
+        if (one.backing && recording.length === 0 && replaying === 0)
+        {
+            settleLeft([one]);
+            return;
+        }
         leaving.push(one);
         if (recording.length === 0)
         {
@@ -1226,6 +1235,7 @@ export function createRenderer(services){
         const length = layout.sliceBytes * layout.slices;
         /** @type {import('../../cache/scratch.js').Held | null} */
         let held = null;
+        let forgotten = false;
         backing = {
             id: nextBacking++, layout, gpu: null, texture: null, surface: null,
             size: length,
@@ -1237,10 +1247,21 @@ export function createRenderer(services){
             get bytes(){
                 if (!held)
                 {
+                    if (forgotten)
+                    {
+                        lose('the bytes of a resource the program let go of are read again:'
+                            + ' they are zeros');
+                    }
                     held = holds('d3d10/resource', length);
                     held.until(this);
                 }
                 return held.bytes;
+            },
+            /** Its bytes back to the bottle: nothing reaches them any more. */
+            forget(){
+                held?.release();
+                held = null;
+                forgotten = true;
             },
             sampleCount: desc.SampleDesc ? desc.SampleDesc.Count : 1,
             guest: guestStorageOf(desc, length),
@@ -4655,7 +4676,7 @@ export function createRenderer(services){
          */
         retain(resource, holder){
             const backing = backings.get(resource);
-            if (backend && backing && !holders.has(holder))
+            if (backing && !holders.has(holder))
             {
                 holders.add(holder);
                 backing.holders++;
@@ -6131,6 +6152,7 @@ export function createRenderer(services){
         const counting = recordingCounters;
         recordingCounters = new Set();
         const cut = backend.markPresent();
+        replaying++;
         chain = chain.then(async()=>{
             const began = performance.now();
             try
@@ -6165,6 +6187,7 @@ export function createRenderer(services){
                 }
             }
             settleLeft(list);
+            replaying--;
         });
         return chain;
     }
