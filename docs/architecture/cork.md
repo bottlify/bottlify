@@ -288,7 +288,7 @@ for the access keeps testing one window for several (`closedReached`).
   its address as the run begins, code adds that constant and reads no entry (`inRun`), and a
   frame with no memory under it, or one outside the run, has a page flag of its own (`AWAY`) that
   closes it to this code alone, so the access is left to the interpreter. The places are the bottle's
-  own RAM, so one of less than 640 MiB has too few for a program's addresses and its processes
+  own RAM, so one of less than 512 MiB has too few for a program's addresses and its processes
   read the table (`flatBytesOf`; `noRunFor` in the diagnostics says why one has no run). While every frame given
   has its page there, a read is one compare with how far the run's memory reaches, a word each
   executor's state page holds (`runTop`), and tests no page; reads at addresses of the code's own,

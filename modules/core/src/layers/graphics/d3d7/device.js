@@ -395,6 +395,7 @@ export function createDirect3D7(ddraw, services = {}){
             holds: services.holds,
             texelCache: services.texelCache ?? null,
             compressedTextures: services.compressedTextures === true,
+            divergence: services.divergence,
         })
         : null;
 
