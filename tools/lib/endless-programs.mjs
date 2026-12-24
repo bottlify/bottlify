@@ -12,6 +12,7 @@
 
 import { d3d8FramesProgram } from '../fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
+import { gdiDepthsProgram, gdiFramesProgram } from '../fixtures/gdi-frames-program.mjs';
 import { glFramesProgram } from '../fixtures/gl-frames-program.mjs';
 import { inputProgram } from '../fixtures/input-program.mjs';
 import { threadsProgram } from '../fixtures/threads-program.mjs';
@@ -36,6 +37,10 @@ export const ENDLESS = {
     'sound-voices': { program: ()=>directSoundTone({ endless: true, voices: 29 }), heard: true },
     'sound-waves': { program: ()=>waveOutTone({ endless: true }), heard: true },
     'sound-stream': { program: ()=>wasapiTone({ endless: true }), heard: true, windows: 'win10' },
+    // A 2D game: a whole picture put on its window, and the screen composed of it.
+    gdi: { program: gdiFramesProgram, graphics: true },
+    // The same drawn in a sixteen-bit bitmap: points, a masked sprite, a 32-bit picture.
+    'gdi-depths': { program: gdiDepthsProgram, graphics: true },
     gl: { program: ()=>glFramesProgram({ frames, draws, stream: true }), graphics: true },
     d3d8: { program: ()=>d3d8FramesProgram({ frames, draws }), graphics: true },
     d3d9: { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true }),

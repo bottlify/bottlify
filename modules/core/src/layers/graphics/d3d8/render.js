@@ -44,6 +44,10 @@ import { createFrameHistory } from './frame-history.js';
 import { IDENTITY, multiplyMatrices } from './matrix.js';
 import { vertexCountOf } from './primitives.js';
 import { HashedStates } from './statehash.js';
+import {
+    NO_ADDRESS_VARIANT, addressVariantOf, createSamplings, lodBiasOf, onesKey, textureDimensionOf,
+    variantsKey,
+} from './sampling.js';
 import { createDynamicVerify } from './verify-dynamic.js';
 import {
     COLORWRITEENABLE_ALPHA, COORD_SET_MASK, D3DBLEND, D3DCLEAR, D3DCMP, D3DCULL, D3DFILL, D3DFMT,
@@ -67,7 +71,7 @@ import {
     D3DSAMP, D3DTSS9, D3DVERTEXTEXTURESAMPLER0, SAMPLER_COUNT, SAMPLER_STATE_KEY,
 } from '../d3d9/samplerstates.js';
 import { D3DDECLUSAGE, MAX_STREAMS } from '../d3d9/declaration.js';
-import { OPCODE, REGISTER, SHADER_KIND } from '../d3d9/shader.js';
+import { LEGACY_STAGES, OPCODE, REGISTER } from '../d3d9/shader.js';
 import { createS3tcDecoder, decodeAlphaBlock } from '../../media/internal/s3tc.js';
 import { createTexelStore } from '../internal/texel-store.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
@@ -76,7 +80,7 @@ import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import { WRITTEN_SPANS, changedSpans, pageMarksOf, writtenSpans }
     from '../webgpu/internal/changed.js';
 import {
-    CLIP_LOCATION, TRANSFORM_PROJECTED, clipStateOf, fixedFragmentStage, generates, generationOf,
+    CLIP_LOCATION, clipStateOf, fixedFragmentStage, generates, generationOf,
     readsNormal, tailOf, coordinateTransformOf, vertexTailOf,
 } from '../webgpu/internal/fixedfunction.js';
 import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipeline.js';
@@ -154,80 +158,6 @@ const PLANAR_ROWS = Object.freeze([0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7,
 
 /** What those elements hold when the transform moves nothing: the identity, by columns. */
 const PLANAR_IDENTITY = Object.freeze([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-
-/**
- * The stages a 1.x pixel shader samples: four below 1.4, six in it.
- */
-const LEGACY_STAGES = 6;
-
-/** The texture a `dcl` of each D3DSAMPLER_TEXTURE_TYPE declares. */
-const DECLARED_DIMENSION = Object.freeze({ 2: '2d', 3: 'cube', 4: '3d' });
-
-/** @type {WeakMap<object, { index: number, dimension: string | null }[]>} */
-const declaredSamplerLists = new WeakMap();
-
-/**
- * The samplers a shader reads, each with the dimension it declares: a 1.x pixel
- * shader's are its stages, of whatever dimension is bound there; every other
- * shader's are its `dcl`s.
- *
- * @param {import('../d3d9/shader.js').ParsedShader} parsed
- * @returns {{ index: number, dimension: string | null }[]}
- */
-function declaredSamplers(parsed){
-    let list = declaredSamplerLists.get(parsed);
-    if (!list)
-    {
-        list = parsed.version.kind === SHADER_KIND.PIXEL && parsed.version.major < 2
-            ? Array.from({ length: LEGACY_STAGES }, (_, index)=>({ index, dimension: null }))
-            : parsed.instructions
-                .filter(instruction=>instruction.opcode === OPCODE.DCL
-                    && instruction.dest?.type === REGISTER.SAMPLER)
-                .map(instruction=>({
-                    index: /** @type {import('../d3d9/shader.js').Operand} */ (instruction.dest)
-                        .index,
-                    dimension: /** @type {Record<number, string>} */ (DECLARED_DIMENSION)[
-                        /** @type {any} */ (instruction.declaration).samplerType] ?? '2d',
-                }));
-        declaredSamplerLists.set(parsed, list);
-    }
-    return list;
-}
-
-/**
- * A list of `onesAt`'s, for a key: each sampler's channels, empty for none.
- * Built by hand: a shader draw sampling a texture of fewer than four channels
- * (a shadow map of one) asks for it every draw, and a mapped copy joined was
- * an array and a closure each time.
- *
- * @param {number[] | null} ones
- */
-const onesKey = ones=>{
-    if (ones === null)
-    {
-        return '';
-    }
-    let key = '';
-    for (let index = 0; index < ones.length; index++)
-    {
-        key += index === 0 ? `${ones[index] ?? 0}` : `,${ones[index] ?? 0}`;
-    }
-    return key;
-};
-
-/**
- * A list of `variantsAt`'s, for a key: each sampler's variant, empty for none.
- *
- * @param {(import('../d3d9/wgsl.js').SamplerVariant | undefined)[]} variants
- */
-const variantsKey = variants=>Array.from(variants, variant=>(variant
-    // Whether a sampler biases its level, not by how much: the draw fills the
-    // value in (`biasRegister`), and one module serves every value.
-    ? `${variant.lodBias ? 'b' : 0}/${variant.mirrorOnce ?? 0}`
-        + `/${variant.border ? `${variant.border.mask}:${variant.border.colour}` : ''}`
-        + (variant.dimension ? `/${variant.dimension}` : '')
-        + (variant.compared ? '/z' : '')
-    : '')).join(',');
 
 /** Textures whose texels a dumping run keeps. Enough to find one, not a heap dump. */
 const TEXTURE_DUMP_LIMIT = 96;
@@ -2665,69 +2595,6 @@ export function stageCascade(model, layout, how = {}){
     return { stages, textures, truncated: unbound };
 }
 
-/** What `addressVariantOf` answers for a stage that addresses as a WebGPU sampler can. */
-const NO_ADDRESS_VARIANT = Object.freeze({});
-
-/** The variant of a sampler a shadow map is bound to (`SamplerVariant.compared`). */
-const COMPARED_VARIANT = Object.freeze({ compared: true });
-
-/**
- * The address modes of a sampler that no WebGPU sampler has, by axis (1 u,
- * 2 v, 4 w): D3DTADDRESS_MIRRORONCE, and D3DTADDRESS_BORDER with the border
- * colour it reads. A cube map's faces are not addressed, a flat texture has
- * no w, and a sampler with neither mode answers `NO_ADDRESS_VARIANT`.
- *
- * @param {(state: number) => number} get  The stage's or sampler's states.
- * @param {string | null} dimension  '2d', 'cube' or '3d'; null for not known,
- *     which counts every axis.
- * @returns {{ mirrorOnce?: number, border?: { mask: number, colour: number } }}
- */
-export function addressVariantOf(get, dimension){
-    if (dimension === 'cube')
-    {
-        return NO_ADDRESS_VARIANT;
-    }
-    // Read at every shader draw for each sampler: no list made for it.
-    const axes = dimension === '2d' ? 2 : 3;
-    let mirrorOnce = 0;
-    let border = 0;
-    for (let axis = 0; axis < axes; axis++)
-    {
-        const mode = get(ADDRESS_STATES[axis]);
-        mirrorOnce |= mode === D3DTADDRESS.MIRRORONCE ? 1 << axis : 0;
-        border |= mode === D3DTADDRESS.BORDER ? 1 << axis : 0;
-    }
-    if (mirrorOnce === 0 && border === 0)
-    {
-        return NO_ADDRESS_VARIANT;
-    }
-    const colour = get(D3DTSS.BORDERCOLOR) >>> 0;
-    return {
-        ...(mirrorOnce === 0 ? {} : { mirrorOnce }),
-        ...(border === 0 ? {} : { border: { mask: border, colour } }),
-    };
-}
-
-/** The address states of the U, V and W axes, in that order. */
-const ADDRESS_STATES = Object.freeze([D3DTSS.ADDRESSU, D3DTSS.ADDRESSV, D3DTSS.ADDRESSW]);
-
-/** The furthest a level-of-detail bias moves a sample, either way, as hardware holds it. */
-const LOD_BIAS_LIMIT = 16;
-
-/**
- * D3DSAMP_MIPMAPLODBIAS (D3DTSS_ in Direct3D 8), a DWORD holding a float, as
- * the bias a sample adds to its level of detail: zero for one that is no
- * number, held to what hardware reaches.
- *
- * @param {number} dword
- * @returns {number}
- */
-export function lodBiasOf(dword){
-    const bias = bitsFloat(dword);
-    return Number.isFinite(bias)
-        ? Math.min(LOD_BIAS_LIMIT, Math.max(-LOD_BIAS_LIMIT, bias)) + 0 : 0;
-}
-
 /**
  * A bump stage's matrix and luminance, only for a bump stage: they are written
  * into its shader, and a key that carried them always would split pipelines
@@ -2788,20 +2655,6 @@ function readsTexture(op, arg1, arg2, arg0){
         || op === D3DTOP.BUMPENVMAP || op === D3DTOP.BUMPENVMAPLUMINANCE
         || argumentsRead(op, arg1, arg2, arg0)
             .some(arg=>(arg & D3DTA_SELECTMASK) === D3DTA.TEXTURE);
-}
-
-/**
- * What a texture is sampled as: a cube map, a volume, or two-dimensional.
- *
- * @param {any} texture
- * @returns {'2d' | 'cube' | '3d'}
- */
-function textureDimensionOf(texture){
-    if (texture?.cube === true)
-    {
-        return 'cube';
-    }
-    return texture?.volume === true ? '3d' : '2d';
 }
 
 /**
@@ -7077,7 +6930,9 @@ export function createRenderer(options){
             arena.commands.clear();
             recording = {
                 commands: arena.commands, pending: null, pipelineCount: 0,
-                pass: null, viewport: null, scissor: '',
+                pass: null, viewport: null,
+                // The rectangle last set, null where it is the viewport's.
+                scissor: /** @type {{ x: number, y: number, width: number, height: number } | null} */ (null),
                 arena,
                 texels: null,
                 drawsTaken: 0, occlusion: false, cut: /** @type {number | undefined} */ (undefined), parked: false,
@@ -7287,7 +7142,7 @@ export function createRenderer(options){
         frame.commands.push(pass);
         frame.pass = pass;
         frame.viewport = null;
-        frame.scissor = '';
+        frame.scissor = null;
     };
 
     /** @param {RenderModel} model */
@@ -7378,7 +7233,7 @@ export function createRenderer(options){
         {
             frame.commands.push({ kind: 'viewport', rect: drawnDepthRange(model.viewport.rect) });
             frame.viewport = model.viewport;
-            frame.scissor = '';
+            frame.scissor = null;
         }
         return frame;
     };
@@ -7387,8 +7242,8 @@ export function createRenderer(options){
      * The scissor a draw runs under: under D3DRS_SCISSORTESTENABLE the
      * scissor rectangle cut to the viewport, which is what the draw may
      * touch; otherwise the viewport's own, which setting the viewport set.
-     * The recording remembers which is in force (the empty string for the
-     * viewport's), so a run of draws under one scissor sets it once.
+     * The recording remembers which is in force (null for the viewport's),
+     * so a run of draws under one scissor sets it once.
      *
      * @param {RenderModel} model
      * @param {any} frame  the recording, with the model's viewport applied
@@ -7398,27 +7253,30 @@ export function createRenderer(options){
         const on = scissor !== undefined
             && (model.renderStates.get(D3DRS9.SCISSORTESTENABLE) ?? 0) !== 0;
         const view = model.viewport.rect;
-        let key = '';
-        let rect = null;
-        if (on)
+        const last = frame.scissor;
+        if (!on)
         {
-            const x = Math.max(view.x, scissor.left);
-            const y = Math.max(view.y, scissor.top);
-            rect = {
-                x, y,
-                width: Math.max(0, Math.min(view.x + view.width, scissor.right) - x),
-                height: Math.max(0, Math.min(view.y + view.height, scissor.bottom) - y),
-            };
-            key = `${rect.x},${rect.y},${rect.width},${rect.height}`;
+            if (last !== null)
+            {
+                frame.scissor = null;
+                frame.commands.push({ kind: 'scissor', rect: {
+                    x: view.x, y: view.y, width: view.width, height: view.height,
+                } });
+            }
+            return;
         }
-        if (frame.scissor === key)
+        const x = Math.max(view.x, scissor.left);
+        const y = Math.max(view.y, scissor.top);
+        const width = Math.max(0, Math.min(view.x + view.width, scissor.right) - x);
+        const height = Math.max(0, Math.min(view.y + view.height, scissor.bottom) - y);
+        // Asked at every draw, and mostly the one set: compared before anything is made.
+        if (last !== null && last.x === x && last.y === y && last.width === width
+            && last.height === height)
         {
             return;
         }
-        frame.scissor = key;
-        frame.commands.push({ kind: 'scissor', rect: rect ?? {
-            x: view.x, y: view.y, width: view.width, height: view.height,
-        } });
+        frame.scissor = { x, y, width, height };
+        frame.commands.push({ kind: 'scissor', rect: frame.scissor });
     };
 
     const programs = createProgramCache({ backend });
@@ -7526,6 +7384,7 @@ export function createRenderer(options){
      */
     const comparedTexture = texture=>!!texture
         && FORMAT_INFO[textures.get(texture)?.format]?.depth === true;
+    const { samplingOf } = createSamplings({ onesOf: onesOfTexture, compared: comparedTexture });
 
     /**
      * A shadow map's sampler: the stage's filter and addressing, comparing
@@ -8064,12 +7923,6 @@ export function createRenderer(options){
     };
 
     /**
-     * What `samplingOf` answers for a shader of model 2 or later whose
-     * textures all sample as they are kept.
-     */
-    const PLAIN_SAMPLING = Object.freeze({ key: '', pixelKey: '' });
-
-    /**
      * The textures a shader draw's preparation lists for a fixed stage, which
      * it has none of: one list for every such draw, read and never written.
      *
@@ -8086,167 +7939,6 @@ export function createRenderer(options){
         truncated: null, usedAt: 0, pipelineKey: null, recordedIn: 0, firstDraw: 0,
         program: blankProgram() };
 
-    /**
-     * The channels the texture bound at each of a shader's samplers samples as
-     * one that the GPU's texture lacks, by sampler number; null when there are
-     * none, which is every draw of four-channel textures. A texture of another
-     * dimension than the sampler declares is not bound (`samplerBindingsOf`)
-     * and has nothing filled.
-     *
-     * @param {RenderModel} model
-     * @param {import('../d3d9/shader.js').ParsedShader | null} parsed
-     * @param {number} first  The stage the shader's s0 is: 0, or D3DVERTEXTEXTURESAMPLER0.
-     * @returns {number[] | null}
-     */
-    const onesAt = (model, parsed, first)=>{
-        if (!parsed)
-        {
-            return null;
-        }
-        /** @type {number[] | null} */
-        let ones = null;
-        for (const { index, dimension } of declaredSamplers(parsed))
-        {
-            const texture = model.textures.get(first + index);
-            const bound = texture
-                && (dimension === null || dimension === textureDimensionOf(texture));
-            const missing = bound ? onesOfTexture(texture) : 0;
-            if (missing !== 0)
-            {
-                ones ??= [];
-                ones[index] = missing;
-            }
-        }
-        return ones;
-    };
-
-    /**
-     * What each of a shader's samplers asks of its reads that its GPU sampler
-     * cannot do (`SamplerVariant` in the translator), by sampler number; null
-     * when none asks, which is every draw whose samplers hold no level bias
-     * and address no axis mirror-once or by a border. A 1.x stage, which
-     * declares no dimension, is addressed as the texture bound there is.
-     *
-     * @param {RenderModel} model
-     * @param {import('../d3d9/shader.js').ParsedShader | null} parsed
-     * @param {number} first  The stage the shader's s0 is: 0, or D3DVERTEXTEXTURESAMPLER0.
-     * @returns {import('../d3d9/wgsl.js').SamplerVariant[] | null}
-     */
-    const variantsAt = (model, parsed, first)=>{
-        if (!parsed)
-        {
-            return null;
-        }
-        /** @type {import('../d3d9/wgsl.js').SamplerVariant[] | null} */
-        let variants = null;
-        for (const { index, dimension } of declaredSamplers(parsed))
-        {
-            variantStates = model.stageStates(first + index);
-            const lodBias = lodBiasOf(variantState(D3DTSS.MIPMAPLODBIAS));
-            const texture = model.textures.get(first + index);
-            const bound = texture ? textureDimensionOf(texture) : null;
-            // A volume under a sampler declared two-dimensional, or the other
-            // way round: read as the texture is, with the coordinate's
-            // components it takes (Wine's d3d9 test_mismatched_sample_types).
-            const crossed = dimension !== null && bound !== null && dimension !== bound
-                && dimension !== 'cube' && bound !== 'cube' ? bound : null;
-            // A shadow map under a sampler of two dimensions (or a 1.x
-            // stage's) is compared: its comparison sampler filters and
-            // addresses it.
-            if (comparedTexture(texture) && (dimension === null || dimension === '2d'))
-            {
-                variants ??= [];
-                variants[index] = COMPARED_VARIANT;
-                continue;
-            }
-            const addressing = addressVariantOf(variantState,
-                crossed ?? dimension ?? bound ?? '2d');
-            if (lodBias !== 0 || addressing !== NO_ADDRESS_VARIANT || crossed)
-            {
-                variants ??= [];
-                variants[index] = { ...(lodBias === 0 ? {} : { lodBias }), ...addressing,
-                    ...(crossed ? { dimension: crossed } : {}) };
-            }
-        }
-        variantStates = null;
-        return variants;
-    };
-    /**
-     * The sampler `variantsAt` reads, and one reader of it for every draw: a
-     * reader made for each sampler of each shader draw was a closure a
-     * sampler a draw on the heap.
-     *
-     * @type {Map<number, number> | null}
-     */
-    let variantStates = null;
-    /** @param {number} state */
-    const variantState = state=>variantStates?.get(state) ?? 0;
-
-    /**
-     * What a shader's reads depend on beyond the shader: the channels each
-     * texture it samples lacks and reads as one (`onesAt`) and what its
-     * samplers' state asks of the reads (`variantsAt`), for its pixel and
-     * its vertex samplers; and for a 1.x pixel shader, the dimension of the
-     * texture bound at each stage and, below 1.4, the component
-     * D3DTTFF_PROJECTED divides each stage's coordinates by.
-     *
-     * @param {RenderModel} model @param {ProgramState} program
-     * @returns {{ key: string, pixelKey: string, stageDimensions?: string[],
-     *     projectedBy?: string[], pixelOnes?: number[], vertexOnes?: number[],
-     *     pixelVariants?: import('../d3d9/wgsl.js').SamplerVariant[],
-     *     vertexVariants?: import('../d3d9/wgsl.js').SamplerVariant[] }}
-     *     `key` is empty for a draw that reads nothing beyond its shaders, and
-     *     `pixelKey` the part of it the pixel shader's translation reads.
-     */
-    const samplingOf = (model, program)=>{
-        const pixelOnes = onesAt(model, program.pixel, 0);
-        const vertexOnes = onesAt(model, program.vertex, D3DVERTEXTEXTURESAMPLER0);
-        const pixelVariants = variantsAt(model, program.pixel, 0);
-        const vertexVariants = variantsAt(model, program.vertex, D3DVERTEXTEXTURESAMPLER0);
-        const version = program.pixel?.version;
-        if (pixelOnes === null && vertexOnes === null && pixelVariants === null
-            && vertexVariants === null && (!version || version.major >= 2))
-        {
-            // What nearly every draw of a shader-model-2 program is: nothing
-            // made for it.
-            return PLAIN_SAMPLING;
-        }
-        const pixelPart = (pixelOnes === null ? '' : `|o${onesKey(pixelOnes)}`)
-            + (pixelVariants === null ? '' : `|s${variantsKey(pixelVariants)}`);
-        const ones = pixelPart + (vertexOnes === null ? '' : `|v${onesKey(vertexOnes)}`)
-            + (vertexVariants === null ? '' : `|t${variantsKey(vertexVariants)}`);
-        const filled = {
-            ...(pixelOnes === null ? {} : { pixelOnes }),
-            ...(vertexOnes === null ? {} : { vertexOnes }),
-            ...(pixelVariants === null ? {} : { pixelVariants }),
-            ...(vertexVariants === null ? {} : { vertexVariants }),
-        };
-        if (!version || version.major >= 2)
-        {
-            return ones === '' ? PLAIN_SAMPLING
-                : { key: ones, pixelKey: pixelPart, ...filled };
-        }
-        /** @type {string[]} */
-        const stageDimensions = [];
-        /** @type {string[]} */
-        const projectedBy = [];
-        for (let stage = 0; stage < LEGACY_STAGES; stage++)
-        {
-            stageDimensions.push(textureDimensionOf(model.textures.get(stage)));
-            const flags = version.minor >= 4
-                ? 0
-                : model.stageStates(stage).get(D3DTSS.TEXTURETRANSFORMFLAGS) ?? 0;
-            // By w whatever the count: the fixed vertex stage puts the
-            // count's last component there, and a vertex shader's w is its
-            // own (decisions.md A44, Wine's d3d9 test_texture_transform_flags).
-            projectedBy.push((flags & TRANSFORM_PROJECTED) === 0 ? '' : 'w');
-        }
-        const stages = `${stageDimensions.join(',')}|${projectedBy.join(',')}`;
-        return {
-            key: `${stages}${ones}`, pixelKey: `${stages}${pixelPart}`,
-            stageDimensions, projectedBy, ...filled,
-        };
-    };
 
     /**
      * Each sampler's level-of-detail bias, into the registers a translation
@@ -12148,7 +11840,7 @@ export function createRenderer(options){
             frame.commands.push({ kind: 'scissor', rect: {
                 x: rect.x, y: rect.y, width: rect.width, height: rect.height,
             } });
-            frame.scissor = '';
+            frame.scissor = null;
         },
 
         /**

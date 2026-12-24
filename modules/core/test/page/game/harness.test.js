@@ -18,13 +18,19 @@ import assert from 'node:assert/strict';
 import {
     listen, scheduleKeyTimes, schedulePresses, presentFrame, recordSample, resetSamples, profile,
     byModule, guestSamples, seedFiles, bundleStoreOptions, presentingProcess, scalars,
-    executorsAnswered, asPlayed,
+    executorsAnswered, asPlayed, showsLive,
 } from './harness.js';
 import { createDoorbell, createMemory, openDoorbell } from '@bottlify/cellar';
 import { napOn } from '../../../src/app.js';
 import { drainTable } from './sound-drain.js';
 import { createMixer } from '../../../src/layers/audio/output/mixer.js';
 import { soundMemory } from '../../../src/layers/audio/output/sound.fixture.js';
+
+test('a watched run shows its frames, one on the stand-in GPU has none to show', ()=>{
+    assert.equal(showsLive({ live: true }), true);
+    assert.equal(showsLive({ live: true, fakeGpu: true }), false);
+    assert.equal(showsLive({ fakeGpu: false }), false);
+});
 
 /** An `app` that only remembers what was sent and what it was asked to do. */
 function fakeApp(){
