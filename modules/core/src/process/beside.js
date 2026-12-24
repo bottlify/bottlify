@@ -1413,7 +1413,12 @@ function settled(){
 /** The last frames a process is weighed by for which presents (`presentingLog`): the profiler's ring. */
 const PRESENTING_FRAMES = 240;
 
-/** A process's calls in place alone, no record of it handled (`Link.pump`). */
+/**
+ * A process's calls in place alone (`Link.pump`), which are its asks of the run's keeper: a page
+ * put out or read back, a body reserved, raised or dropped, names of an owner. None of them waits
+ * for that process, or for any: the keeper takes pages at once or refuses, and leaves a range its
+ * index lacks asked for. Every other request of it, which might, is a record, and is not run.
+ */
 const WORDS_ONLY = { words: true };
 /** What a process Windows found no memory for ends with (STATUS_NO_MEMORY). */
 const STATUS_NO_MEMORY = 0xc0000017;
