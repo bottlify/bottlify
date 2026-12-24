@@ -16,15 +16,17 @@
  * (`formShared`) as a batch's regions do; emitting: their functions, in batches as a
  * translator worker emits them; relinking: what a worker makes of a job, its region
  * formed into the worker's own records and emitted; scouting: what the thread that runs
- * the program forms, without records, to know a region by.
+ * the program forms, without records, to know a region by; first: the same on a translator,
+ * told what ran.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { allocationPerCall, bytesPerCall, heapPerCall } from '../../../tools/fixtures/allocation.mjs';
-import { decode, MODE_64 } from './decode/decoder.js';
-import { formRegion, formShared, REGION_BLOCKS, releaseBlocks } from './region.js';
+import { DecodeWorkspace, decode, MODE_64 } from './decode/decoder.js';
+import { formRegion, formShared, instructionCount, REGION_BLOCKS, releaseBlocks }
+    from './region.js';
 import { emitBatch, relinkBatch, relinkJob } from './runtime/emit-built.js';
 import { ownLayout } from './runtime/layout.js';
 
@@ -40,8 +42,8 @@ const EMITTED = 4 * BATCH;
  * time, and a twentieth (Node 24.22.3, x64).
  */
 const BOUNDS = {
-    x87: { decode: 260, form: 395, emit: 216, relink: 258, scout: 80 },
-    x64: { decode: 265, form: 405, emit: 282, relink: 282, scout: 85 },
+    x87: { decode: 260, first: 64, form: 395, emit: 216, relink: 258, scout: 66 },
+    x64: { decode: 265, first: 74, form: 405, emit: 282, relink: 282, scout: 81 },
 };
 
 /**
@@ -115,6 +117,31 @@ for (const variant of /** @type {const} */ (['x87', 'x64']))
             t.diagnostic(`${bytes.toFixed(0)} bytes an instruction`);
             assert.ok(bytes < bound.decode, `${bytes.toFixed(0)} bytes an instruction`);
         });
+
+    test(`forming the ${variant} image's regions first, told what ran, makes at most `
+        + `${bound.first} bytes an instruction`, async t=>{
+        // As a translator forms new code: into its workspace, with no records, a block that
+        // never ran left out.
+        const workspace = new DecodeWorkspace();
+        const ran = (/** @type {number} */ address)=>(Math.imul(address, 0x9e3779b1) >>> 8) % 5 > 1;
+        const form = (/** @type {number} */ entry)=>formRegion(read, entry,
+            { translatable, mode, records: false, workspace, ran });
+        let made = 0;
+        for (const { entry } of regions)
+        {
+            const region = form(entry);
+            made += region.blocks.reduce((sum, block)=>sum + instructionCount(block), 0);
+            releaseBlocks(region);
+        }
+        let next = 0;
+        const bytes = await bytesPerCall(()=>{
+            releaseBlocks(form(regions[next].entry));
+            next = next + 1 === regions.length ? 0 : next + 1;
+        }, { calls: regions.length });
+        const each = bytes * regions.length / made;
+        t.diagnostic(`${each.toFixed(0)} bytes an instruction`);
+        assert.ok(each < bound.first, `${each.toFixed(0)} bytes an instruction`);
+    });
 
     test(`forming the ${variant} image's regions makes at most ${bound.form} bytes an `
         + 'instruction', async t=>{
