@@ -570,11 +570,8 @@ const CASES = {
     WinHelp: s=>s.call('WinHelp', 0, 0, 0, 0),
 };
 
-const BY_FLAGS = 'flaggedItem reads lpNewItem by its low dword';
 gatePairs(side, CASES, 127, {
     wsprintf: 'its variadic arguments are read a dword each',
-    ...Object.fromEntries(['AppendMenu', 'InsertMenu', 'ModifyMenu', 'InsertMenuItem',
-        'SetMenuItemInfo', 'GetMenuItemInfo', 'GetMenuString'].map(base=>[base, BY_FLAGS])),
 });
 
 test('a monitor\'s name and the wallpaper are written in the caller\'s text', ()=>bothWidths(side,
