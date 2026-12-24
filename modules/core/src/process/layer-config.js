@@ -9,7 +9,7 @@ import { SETTINGS, processorName } from '../settings.js';
 import { knownRoutines } from '../layers/win32/msvcrt/known-routines.js';
 import { TEB, TEB64 } from '../layers/win32/kernel32/teb.js';
 import {
-    moduleKeyOf, walkFile, WHOLE_READ_BYTES, withLibraryExtension,
+    moduleKeyOf, openFilm, withLibraryExtension,
 } from './libraries.js';
 import { GRAPHICS_CHOICES } from '../layers/graphics/choice.js';
 import { CORK_TSC_MHZ } from '../layers/cpu/machine.js';
@@ -250,12 +250,11 @@ export async function layerConfig(deps){
         media: {
             // The starter chooses a decoder. A URL travels to every worker
             // while only a process that plays a clip needs to fetch it.
-            run: options.run,
             wasmUrl: options.media?.wasmUrl,
             wasmBytes: options.media?.wasmBytes,
             // The decoder a machine that replaced this one already made, so
             // this process opens its cinematics over the same compiled module
-            // and linear memory instead of compiling the binary again. Absent
+            // instead of compiling the binary again. Absent
             // on the first process, which makes its own.
             instance: options.media?.instance,
             // The hosted JPEG library reads a program's buffers and writes its
@@ -828,9 +827,10 @@ export async function layerConfig(deps){
                     }
                     try
                     {
-                        return await media.openFrom(
-                            /** @param {Parameters<typeof walkFile>[4]} put */
-                            put=>walkFile(filesystem(), blocks(), path, WHOLE_READ_BYTES, put));
+                        const file = openFilm(filesystem(), blocks(), path, error=>
+                            reportDivergence('DirectShow', `the film ${path} ends early: ${
+                                error instanceof Error ? error.message : String(error)}`, 'loss'));
+                        return file && await media.open(file);
                     }
                     catch (e){
                         // A film that cannot be read or cannot be decoded is an

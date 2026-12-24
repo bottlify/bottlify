@@ -1724,6 +1724,16 @@
    "parts": []
   },
   {
+   "path": "tools/generators/films.mjs",
+   "category": "generators",
+   "kind": "generator",
+   "browser": false,
+   "question": "Rewrite the films the video decoder is held to, and what the reference build decodes them to (ffmpeg)",
+   "command": "node tools/generators/films.mjs --reference <checkout> --wasm <video-decoder.wasm>",
+   "tests": [],
+   "parts": []
+  },
+  {
    "path": "tools/generators/x64-decode-fixture.mjs",
    "category": "generators",
    "kind": "generator",
