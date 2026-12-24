@@ -64,12 +64,13 @@ const pointerWide = bytes=>{
 /**
  * Whether `bytes` at `address` lie inside a shared view of the RAM: an address
  * past it - a space's past 4 GiB, where the view may not reach - goes by
- * the accessors, never by an index that `>>>` wrapped onto another word.
+ * the accessors, never by an index that `>>>` wrapped onto another word. In elements: the
+ * bytes of a RAM of 2 GiB are a number V8 makes on the heap at each ask.
  *
  * @param {Int32Array | BigInt64Array} view @param {number} address @param {number} bytes
  */
 const within = (view, address, bytes)=>
-    wholeAddress(address) + bytes <= view.byteLength;
+    (wholeAddress(address) + bytes) / view.BYTES_PER_ELEMENT <= view.length;
 
 /** Where a quadword pointer is put together before it is written in one store. */
 const pointerBytes = new Uint8Array(8);

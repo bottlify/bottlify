@@ -14,12 +14,15 @@
  * 2^31 elements on the length is negative, every place is past the end, and a read answers
  * nothing. `byteLength` is right there, and costs the same once compiled whole.
  *
+ * That holds for what is asked seldom. In a hot path a length past 2^31 is a number V8 makes on
+ * the heap at each ask, before its last compiler: there the end is held beside the view.
+ *
  *     node tools/checks/check-view-lengths.mjs
  *
- * Read by the compiler's types: a typed array made on the `buffer` of a WebAssembly.Memory
- * without a length, or bytes of one put again into the name that held them, followed through
- * names, parameters and what functions answer. A view handed through an object of callbacks
- * is not followed; `tools/lib/view-lengths.mjs` finds those in a run.
+ * Read by the compiler's types: a view of bytes or of pairs made on the `buffer` of a
+ * WebAssembly.Memory without a length, or bytes of one put again into the name that held them,
+ * followed through names, parameters and what functions answer. A view handed through an object
+ * of callbacks is not followed; `tools/lib/view-lengths.mjs` finds those in a run.
  */
 
 import { dirname, join, relative, resolve } from 'node:path';
@@ -28,7 +31,8 @@ import ts from 'typescript';
 import { isMain } from '../lib/common.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
-const TYPED = /^(?:U?[Ii]nt(?:8|16|32)|Uint8Clamped|Float(?:32|64)|Big(?:I|Ui)nt64)Array$/;
+/** Wider ones reach 2^31 elements at 8 GiB, and their asks go another way, slower, there. */
+const TYPED = /^(?:U?[Ii]nt(?:8|16)|Uint8Clamped)Array$/;
 const LEFT_OUT = /\.(?:test|itest|fixture)\.m?js$|\/testing\/|\.x86\.js$/;
 
 /**
@@ -116,7 +120,7 @@ export function viewLengths(program, reads){
     };
     /**
      * Bytes put into a name that held others: a view taken again as the memory grows, not one
-     * of a record or a table. Wider ones are past 32 bits only over the whole of a memory.
+     * of a record or a table.
      *
      * @param {ts.NewExpression} node
      */

@@ -191,6 +191,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     };
     /** @type {Uint8Array | null} */
     let cachedBytes = null;
+    /** Its end, held: a length past 2^31 is a number made at each ask. */
+    let cachedEnd = 0;
     /**
      * The guest's bytes `[address, end)` where they lie in the memory, or null
      * where a byte is past RAM and only `read` answers it: what compares a
@@ -216,14 +218,14 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
         const start = layout.ramBase + physical;
         const stop = start + (end - address);
         // A shared memory that grew keeps its old buffer whole, only shorter
-        // than the memory now is: taken again once a range reaches past it. By `byteLength`:
-        // V8 13.6 can take a `length` of 2 GiB for a negative one.
+        // than the memory now is: taken again once a range reaches past it.
         if (cachedBytes === null || cachedBytes.buffer.byteLength === 0
-            || cachedBytes.byteLength < stop)
+            || cachedEnd < stop)
         {
             cachedBytes = new Uint8Array(ramOf.buffer);
+            cachedEnd = cachedBytes.byteLength;
         }
-        return cachedBytes.byteLength < stop ? null : cachedBytes.subarray(start, stop);
+        return cachedEnd < stop ? null : cachedBytes.subarray(start, stop);
     };
     const counterWord = ()=>view().getUint32(layout.counter, true);
     /** Whether every block counts its executions (`blockProfile`). */
