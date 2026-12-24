@@ -1029,6 +1029,12 @@ export function processController(deps){
              */
             read: (address, length)=>memory.readBytes(address >>> 0, length),
             /**
+             * Lets go every translated module of a paused program, which comes back from the
+             * store as it runs on: what they cost is what a collection then gives back.
+             * Answers how many went.
+             */
+            letGoModules: ()=>core.api('cpu').letGoModules(),
+            /**
              * A program of the volume started beside this one, as its
              * CreateProcess would start it: the child's process id, or null.
              *
