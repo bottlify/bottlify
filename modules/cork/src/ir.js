@@ -1078,12 +1078,16 @@ export function evaluate(instruction, state){
             state.reg[0] = (state.reg[0] & 0xffffff00 | state.memory.read(at, 1)) >>> 0;
             return;
         }
-        case 'fxsave':
-            fxsave(state, operandAddress(state, instruction.operands[0]));
+        case 'fxsave': case 'fxrstor':
+        {
+            const where = operandAddress(state, instruction.operands[0]);
+            if ((where & 15) !== 0)
+            {
+                throw new Fault(13, instruction.eip);
+            }
+            (op === 'fxsave' ? fxsave : fxrstor)(state, where);
             return;
-        case 'fxrstor':
-            fxrstor(state, operandAddress(state, instruction.operands[0]));
-            return;
+        }
         case 'cpuid':
         {
             const answer = cpuidLeaf(state.reg[0], state.reg[1],
