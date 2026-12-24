@@ -361,7 +361,7 @@
    "block into a JS array ([...])": 1
   },
   "src/layers/graphics/opengl/gpu.js": {
-   "block into block (.set)": 8,
+   "block into block (.set)": 9,
    "guest -> host (readMemory)": 5,
    "guest read use": 5
   },
