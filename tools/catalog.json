@@ -834,6 +834,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/checks/diff-handlers.mjs",
+   "category": "checks",
+   "browser": false,
+   "question": "Do two checkouts' win32 handlers do the same for the same calls, each through its own decode of the arguments?",
+   "command": "node tools/checks/diff-handlers.mjs <old checkout> [--bits 32|64] [--only REGEXP] [--calls N] [--seed N]",
+   "tests": [],
+   "sample": "KERNEL32.dll!DeleteAtom: ffffffff was, ffff is: ffffffff:ffffffff ffff\ndiff-handlers: 9414 handlers at 32 bits, 8 calls each: 1 differ, 1 not steady (msvcrt.dll!rand_s), 1 did not come back (msvcrt.dll!_memicmp_l)",
+   "source": "diff-handlers.mjs <97b349e> --bits 32 --calls 8, the bridge's decode by kind at both widths against the tree before it, 2026-12-23",
+   "read": "A line for each function that differs: what it answered in the old tree and in the new, whether the memory it wrote differs, and the slots it was given (high:low). Here DeleteAtom, handed an ATOM with ones above it, answers the sixteen bits. Not steady: two calls of the old tree differ by themselves. Did not come back: stopped after eight seconds, and not compared.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/checks/unused-code.mjs",
    "category": "checks",
    "browser": false,
@@ -1624,6 +1636,22 @@
    ],
    "parts": [
     "tools/checks/method-signatures-baseline.json"
+   ]
+  },
+  {
+   "path": "tools/checks/check-signatures.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "How many exports have no signature, name a type of no kind, or patch a parameter's width by hand; each number only falls (--list says which)",
+   "command": "node tools/checks/check-signatures.mjs [--write] [--list [library]]",
+   "tests": [
+    "tools/checks/check-signatures.test.js",
+    "tools/checks/handler-parameters.test.js"
+   ],
+   "parts": [
+    "tools/checks/signatures-baseline.json",
+    "tools/checks/handler-parameters.mjs"
    ]
   },
   {

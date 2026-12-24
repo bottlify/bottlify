@@ -41,7 +41,6 @@ import {
 } from './structs.js';
 import { readRect } from '../user32/structs.js';
 import { floatBits } from '../../../system/floats.js';
-import { signed } from '../../../system/signature.js';
 import { writeRecords } from '../../../system/records.js';
 import { paired } from '../common/text.js';
 
@@ -580,10 +579,9 @@ const RASTER_FONTTYPE = 0x0001;
  */
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
- * `argBytes` is the size of the argument list the guest compiled against. All
- * of gdi32 is stdcall, the bridge's default, so none of them says so.
+ * All of gdi32 is stdcall, the bridge's default, so none of them says so.
  *
  * @param {GdiHost} host
  */
@@ -760,10 +758,11 @@ export function createGdiFunctions(host){
      * stands for; answers the one before, CLR_INVALID for a handle that is
      * no DC.
      *
+     * @param {string} sig
      * @param {'Brush' | 'Pen'} kind @param {'dcBrushColor' | 'dcPenColor'} field
      */
-    const setDcColor = (kind, field)=>({
-        argBytes: 8,
+    const setDcColor = (sig, kind, field)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, color])=>{
             const dc = dcOf(handle);
@@ -3909,23 +3908,23 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * COLORREF SetDCBrushColor(HDC hdc, COLORREF color), SetDCPenColor alike
+         * SetDCBrushColor and SetDCPenColor
          *
          * The color the DC's DC_BRUSH or DC_PEN stands for; answers the one
          * before, CLR_INVALID for a handle that is no DC.
          */
-        SetDCBrushColor: signed(
-            'COLORREF SetDCBrushColor(HDC hdc, COLORREF color)',
-            setDcColor('Brush', 'dcBrushColor')),
-        SetDCPenColor: setDcColor('Pen', 'dcPenColor'),
-        /** COLORREF GetDCBrushColor(HDC hdc), GetDCPenColor alike */
+        SetDCBrushColor: setDcColor('COLORREF SetDCBrushColor(HDC hdc, '
+            + 'COLORREF color)', 'Brush', 'dcBrushColor'),
+        SetDCPenColor: setDcColor('COLORREF SetDCPenColor(HDC hdc, '
+            + 'COLORREF color)', 'Pen', 'dcPenColor'),
+        /** GetDCBrushColor and GetDCPenColor */
         GetDCBrushColor: {
             sig: 'COLORREF GetDCBrushColor(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.dcBrushColor ?? CLR_INVALID,
         },
         GetDCPenColor: {
-            argBytes: 4,
+            sig: 'COLORREF GetDCPenColor(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.dcPenColor ?? CLR_INVALID,
         },
@@ -3997,7 +3996,7 @@ export function createGdiFunctions(host){
             },
         },
         GetPolyFillMode: {
-            argBytes: 4,
+            sig: 'int GetPolyFillMode(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.polyFillMode ?? 0,
         },
@@ -4151,7 +4150,7 @@ export function createGdiFunctions(host){
             },
         },
         GetGraphicsMode: {
-            argBytes: 4,
+            sig: 'int GetGraphicsMode(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -4497,7 +4496,7 @@ export function createGdiFunctions(host){
         },
         // The face stays drawable: a run keeps the fonts it was given.
         RemoveFontMemResourceEx: {
-            argBytes: 4,
+            sig: 'BOOL RemoveFontMemResourceEx(HANDLE h)',
             /** @param {number[]} args */
             handler: ([handle])=>(memoryFonts.delete(handle >>> 0) ? 1 : 0),
         },
@@ -4697,7 +4696,10 @@ export function createGdiFunctions(host){
             handler: args=>setIcmProfile(args),
         },
 
-        Escape: { argBytes: 20, handler: ()=>0 },
+        Escape: {
+            sig: 'int Escape(HDC hdc, int iEscape, int cjIn, LPCSTR pvIn, LPVOID pvOut)',
+            handler: ()=>0,
+        },
 
         /**
          * No driver escape is implemented, QUERYESCSUPPORT included: zero is

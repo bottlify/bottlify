@@ -38,7 +38,7 @@ import {
 import { createPageRuns, firstEndingAfter } from './page-runs.js';
 import { PageRun, createPageRun } from './process-memory.js';
 import { copyOnWrite, imageWriteCopy, protectionWithin, writtenCopy } from './view-rights.js';
-import { argBytesOf, shapeOf, signed } from '../../../system/signature.js';
+import { argBytesOf, shapeOf } from '../../../system/signature.js';
 
 /** Flags the guest passes; the rest of HeapAlloc's flags do not change behaviour here. */
 const HEAP_ZERO_MEMORY = 0x00000008;
@@ -1502,13 +1502,16 @@ const viewPageProtection = (view, page)=>{
 /**
  * FlushInstructionCache's handler, the reference of its guest code (`inguest.js`).
  */
-const flushInstructionCache = { argBytes: 12, handler: ()=>1 };
+const flushInstructionCache = {
+    sig: 'BOOL FlushInstructionCache(HANDLE hProcess, LPCVOID lpBaseAddress, SIZE_T dwSize)',
+    handler: ()=>1,
+};
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
- * All of these are stdcall, which is the bridge's default, so none of them says
- * so. `argBytes` is the size of the argument list the guest compiled against.
+ * All of these are stdcall, which is the bridge's default, so none of them
+ * says so.
  *
  * Every heap shares the one arena and a heap handle is an ownership tag over
  * it: HeapCreate's sizes are advisory even on Windows (a private heap grows),
@@ -4024,10 +4027,10 @@ export function createHeapFunctions(host){
             handler: ([handle])=>globals.global.lock(wholeAddress(handle)),
         },
         GlobalFix: {
-            argBytes: 4,
+            sig: 'void GlobalFix(HGLOBAL hMem)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                globals.global.lock(handle >>> 0);
+                globals.global.lock(wholeAddress(handle));
                 return 0;
             },
         },
@@ -4037,10 +4040,10 @@ export function createHeapFunctions(host){
             handler: ([handle])=>globals.global.unlock(wholeAddress(handle)),
         },
         GlobalUnfix: {
-            argBytes: 4,
+            sig: 'void GlobalUnfix(HGLOBAL hMem)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                globals.global.unlock(handle >>> 0);
+                globals.global.unlock(wholeAddress(handle));
                 return 0;
             },
         },
@@ -4412,11 +4415,11 @@ export function createHeapFunctions(host){
          * a reason not to jump. The processor here notices a written code page
          * on its own, so the request is already satisfied by the time it arrives.
          */
-        FlushInstructionCache: signed(
-            'BOOL FlushInstructionCache(HANDLE hProcess, '
-                + 'LPCVOID lpBaseAddress, SIZE_T dwSize)',
-            guestEntry(inGuest.FlushInstructionCache,
-                COMPILED.FlushInstructionCache, {}, flushInstructionCache)),
+        FlushInstructionCache: {
+            sig: flushInstructionCache.sig,
+            ...guestEntry(inGuest.FlushInstructionCache, COMPILED.FlushInstructionCache, {},
+                flushInstructionCache),
+        },
 
         /**
          * The arena is answered from the allocator, which knows what is in it:
@@ -4783,10 +4786,10 @@ export function createHeapFunctions(host){
      * and on a child the same call made in the child (`cross-process.js`).
      *
      * @param {'VirtualAlloc' | 'VirtualFree' | 'VirtualProtect' | 'VirtualQuery'} name
-     * @param {number} argBytes
+     * @param {string} sig
      */
-    const inProcess = (name, argBytes)=>({
-        argBytes,
+    const inProcess = (name, sig)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([process, ...rest])=>{
             // With no handle table, only the pseudo-handle names a process.
@@ -4860,8 +4863,8 @@ export function createHeapFunctions(host){
         [PAGE_STATE]: (address, until, into)=>regionAnswer(address, pageState, into, until),
         VirtualAllocEx: {
             wholeSizes: true,
-            sig: 'LPVOID VirtualAllocEx(HANDLE, LPVOID, SIZE_T, DWORD, DWORD)',
-            ...inProcess('VirtualAlloc', 20),
+            ...inProcess('VirtualAlloc', 'LPVOID VirtualAllocEx(HANDLE hProcess, '
+                + 'LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType, DWORD flProtect)'),
         },
         /**
          * PVOID VirtualAlloc2FromApp(...): VirtualAlloc2 under the name a
@@ -4869,18 +4872,18 @@ export function createHeapFunctions(host){
          * the capability -- a desktop process has none of.
          */
         VirtualAlloc2FromApp: table.VirtualAlloc2,
-        VirtualFreeEx: signed(
-            'BOOL VirtualFreeEx(HANDLE, LPVOID, SIZE_T, DWORD)',
-            { wholeSizes: true, ...inProcess('VirtualFree', 16) }),
-        VirtualProtectEx: signed(
-            'BOOL VirtualProtectEx(HANDLE, LPVOID, SIZE_T, DWORD, '
-                + 'PDWORD)',
-            { wholeSizes: true, ...inProcess('VirtualProtect', 20) }),
-        VirtualQueryEx: {
-            sig: 'SIZE_T VirtualQueryEx(HANDLE, LPCVOID, '
-                + 'PMEMORY_BASIC_INFORMATION, SIZE_T)',
-            ...inProcess('VirtualQuery', 16),
+        VirtualFreeEx: {
+            wholeSizes: true,
+            ...inProcess('VirtualFree', 'BOOL VirtualFreeEx(HANDLE hProcess, LPVOID lpAddress, '
+                + 'SIZE_T dwSize, DWORD dwFreeType)'),
         },
+        VirtualProtectEx: {
+            wholeSizes: true,
+            ...inProcess('VirtualProtect', 'BOOL VirtualProtectEx(HANDLE hProcess, '
+                + 'LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect, PDWORD lpflOldProtect)'),
+        },
+        VirtualQueryEx: inProcess('VirtualQuery', 'SIZE_T VirtualQueryEx(HANDLE, LPCVOID, '
+            + 'PMEMORY_BASIC_INFORMATION, SIZE_T)'),
         LocalReAlloc: {
             sig: 'HLOCAL LocalReAlloc(HLOCAL hMem, SIZE_T uBytes, UINT uFlags)',
             /** @param {number[]} args */
@@ -4909,7 +4912,7 @@ export function createHeapFunctions(host){
             handler: ()=>table.HeapCompact.handler([processHeap, 0]),
         },
         LocalCompact: {
-            argBytes: 4,
+            sig: 'SIZE_T LocalCompact(UINT uMinFree)',
             handler: ()=>table.HeapCompact.handler([processHeap, 0]),
         },
         LocalShrink: {

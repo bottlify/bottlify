@@ -63,6 +63,7 @@ export const CHECKS = [
     'tools/checks/check-lock-release.mjs',
     'tools/checks/check-machine-buffer.mjs',
     'tools/checks/check-method-signatures.mjs',
+    'tools/checks/check-signatures.mjs',
     'tools/checks/check-module-registries.mjs',
     'tools/checks/check-out-before-park.mjs',
     'tools/checks/check-overlapped-layout.mjs',

@@ -15,9 +15,12 @@
  * and never a missing export that ends the program.
  */
 
+import { partsOf } from '../../../system/signature.js';
+
 /**
  * @typedef {Object} Refusal
- * @property {number} argBytes  The stdcall argument bytes; 0 for cdecl.
+ * @property {number} [argBytes]  The stdcall argument bytes, where the call is named without its
+ *     signature; 0 for cdecl.
  * @property {number | (() => number)} [answer]  What the call returns; 0 by default.
  * @property {number} [lastError]  The last error it leaves; untouched when absent.
  * @property {string} why  What is not here, for the divergence.
@@ -28,25 +31,30 @@
  *
  * @param {{ setLastError?: (code: number) => void,
  *     divergence?: (api: string, detail: string) => void }} host
- * @returns {(name: string, refusal: Refusal)
- *     => { argBytes?: number, sig?: string, handler: () => number }}
+ * @returns {(call: string, refusal: Refusal)
+ *     => { argBytes?: number, sig?: string, handler: () => number }}  `call`: the function's
+ *     signature, `RET Name(params)`
  */
 export function createRefusals(host){
     /** @type {Set<string>} */
     const said = new Set();
-    return (name, { argBytes, answer = 0, lastError, why })=>({
-        argBytes,
-        handler: ()=>{
-            if (!said.has(name))
-            {
-                said.add(name);
-                host.divergence?.(name, why);
-            }
-            if (lastError !== undefined)
-            {
-                host.setLastError?.(lastError);
-            }
-            return typeof answer === 'function' ? answer() : answer;
-        },
-    });
+    return (call, { argBytes, answer = 0, lastError, why })=>{
+        const signature = call.includes('(');
+        const name = signature ? partsOf(call).name : call;
+        return {
+            ...signature ? { sig: call } : { argBytes },
+            handler: ()=>{
+                if (!said.has(name))
+                {
+                    said.add(name);
+                    host.divergence?.(name, why);
+                }
+                if (lastError !== undefined)
+                {
+                    host.setLastError?.(lastError);
+                }
+                return typeof answer === 'function' ? answer() : answer;
+            },
+        };
+    };
 }

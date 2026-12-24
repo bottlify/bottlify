@@ -1095,6 +1095,17 @@ declarations: 0 exports missing, 0 added, 1682 fields differ
 
 From `diff-declarations.mjs diff old.json new.json --limit 3 (the tree before and after W2 moved the signatures into the specs; every difference is a field the old table did not declare)`. The first line is the proof: no export missing or added. Each line after it is one field of one export that differs, before -> after; "undefined -> [..]" is a declaration the new tree has and the old did not. A field that is lost (a value -> undefined) is a regression.
 
+### Do two checkouts' win32 handlers do the same for the same calls, each through its own decode of the arguments?
+
+[`checks/diff-handlers.mjs`](checks/diff-handlers.mjs): `node tools/checks/diff-handlers.mjs <old checkout> [--bits 32|64] [--only REGEXP] [--calls N] [--seed N]`
+
+```
+KERNEL32.dll!DeleteAtom: ffffffff was, ffff is: ffffffff:ffffffff ffff
+diff-handlers: 9414 handlers at 32 bits, 8 calls each: 1 differ, 1 not steady (msvcrt.dll!rand_s), 1 did not come back (msvcrt.dll!_memicmp_l)
+```
+
+From `diff-handlers.mjs <97b349e> --bits 32 --calls 8, the bridge's decode by kind at both widths against the tree before it, 2026-12-23`. A line for each function that differs: what it answered in the old tree and in the new, whether the memory it wrote differs, and the slots it was given (high:low). Here DeleteAtom, handed an ATOM with ones above it, answers the sixteen bits. Not steady: two calls of the old tree differ by themselves. Did not come back: stopped after eight seconds, and not compared.
+
 ### What code does nothing reach: files no entry point runs, files only types or only tests reach, exports nobody takes?
 
 [`checks/unused-code.mjs`](checks/unused-code.mjs): `node tools/checks/unused-code.mjs [--exports] [--unresolved] [--json]`
@@ -1242,6 +1253,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-wide-arguments.mjs`](checks/check-wide-arguments.mjs) - A host function or COM method taking a 64-bit, floating or wide structure argument by value says so to the bridge, for an x86-64 caller, and keeps an address the bridge hands it whole (`npm run check:boundaries`)
 - [`checks/check-pointer-writes.mjs`](checks/check-pointer-writes.mjs) - Every guest pointer is read and written whole by the memory layer's reader and writer (or win32's guest ptr/setPtr), never as a dword and a zero made by hand (`npm run check:boundaries`)
 - [`checks/check-method-signatures.mjs`](checks/check-method-signatures.mjs) - Every COM method is declared by its signature, which names the addresses it is handed whole; what is not yet is a baseline that only shrinks (`npm run check:boundaries`)
+- [`checks/check-signatures.mjs`](checks/check-signatures.mjs) - How many exports have no signature, name a type of no kind, or patch a parameter's width by hand; each number only falls (--list says which) (`node tools/checks/check-signatures.mjs [--write] [--list [library]]`)
 - [`checks/check-decision-numbers.mjs`](checks/check-decision-numbers.mjs) - Each decision number is one heading, and every citation of one is carried (`npm run check:boundaries`)
 - [`checks/emit-digest.mjs`](checks/emit-digest.mjs) - The 32-bit translation is unchanged (--check against emit-digest.json) (`npm run check:boundaries`)
 - [`checks/check-emit-density.mjs`](checks/check-emit-density.mjs) - The wasm bytes a guest byte takes did not grow, at 32 and at 64 bits (against emit-density.json; --write keeps a gain) (`npm run check:boundaries`)

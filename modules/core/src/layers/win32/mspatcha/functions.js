@@ -680,14 +680,20 @@ export function createMspatchaFunctions(host){
             handler: args=>signByName('GetFilePatchSignatureA', nameA, args, false),
         },
         GetFilePatchSignatureW: {
-            sig: 'BOOL GetFilePatchSignatureW(LPCWSTR, ..., LPWSTR)',
-            argBytes: 36,
+            sig: 'BOOL GetFilePatchSignatureW(LPCWSTR FileName, ULONG OptionFlags, '
+                + 'PVOID OptionData, ULONG IgnoreRangeCount, '
+                + 'PPATCH_IGNORE_RANGE IgnoreRangeArray, ULONG RetainRangeCount, '
+                + 'PPATCH_RETAIN_RANGE RetainRangeArray, ULONG SignatureBufferSize, '
+                + 'LPWSTR SignatureBuffer)',
             /** @param {number[]} args */
             handler: args=>signByName('GetFilePatchSignatureW', nameW, args, true),
         },
         GetFilePatchSignatureByHandle: {
-            sig: 'BOOL GetFilePatchSignatureByHandle(HANDLE, ULONG, PVOID, ..., LPSTR)',
-            argBytes: 36,
+            sig: 'BOOL GetFilePatchSignatureByHandle(HANDLE FileHandle, ULONG OptionFlags, '
+                + 'PVOID OptionData, ULONG IgnoreRangeCount, '
+                + 'PPATCH_IGNORE_RANGE IgnoreRangeArray, ULONG RetainRangeCount, '
+                + 'PPATCH_RETAIN_RANGE RetainRangeArray, ULONG SignatureBufferSize, '
+                + 'LPSTR SignatureBuffer)',
             /** @param {number[]} args */
             handler: async([handle, ...rest])=>{
                 const thread = host.callerThread();
@@ -701,8 +707,11 @@ export function createMspatchaFunctions(host){
             },
         },
         GetFilePatchSignatureByBuffer: {
-            sig: 'BOOL GetFilePatchSignatureByBuffer(PBYTE, ULONG, ULONG, PVOID, ..., LPSTR)',
-            argBytes: 40,
+            sig: 'BOOL GetFilePatchSignatureByBuffer(PBYTE FileBufferWritable, ULONG FileSize, '
+                + 'ULONG OptionFlags, PVOID OptionData, ULONG IgnoreRangeCount, '
+                + 'PPATCH_IGNORE_RANGE IgnoreRangeArray, ULONG RetainRangeCount, '
+                + 'PPATCH_RETAIN_RANGE RetainRangeArray, ULONG SignatureBufferSize, '
+                + 'LPSTR SignatureBuffer)',
             /** @param {number[]} args */
             handler: ([address, size, ...rest])=>{
                 const api = 'GetFilePatchSignatureByBuffer';

@@ -5,7 +5,8 @@
  */
 
 import { formatToString, guestAccess } from './format.js';
-import { createScanStore, runScan, VARIADIC_SLOTS } from './scan.js';
+import { cdecl, variadic } from './cdecl.js';
+import { createScanStore, runScan } from './scan.js';
 import { EBADF, EILSEQ, EINVAL } from './globals.js';
 import { createDescriptors, LF, settle } from './io.js';
 import {
@@ -14,7 +15,6 @@ import {
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
 import { bytesOfUnits } from '../common/utf16.js';
-import { signed } from '../../../system/signature.js';
 
 /**
  * Buffered file streams: fopen and the calls that take what it hands out.
@@ -781,46 +781,29 @@ export function createStdioFunctions(host){
         return emit(stream, Uint8Array.of(c & 0xff)) === 1 ? c & 0xff : EOF;
     };
 
-    /**
-     * A cdecl entry: the caller cleans up, so `argBytes` is only what the
-     * bridge reads off the stack.
-     *
-     * @param {number} argBytes
-     * @param {(args: number[]) => number | Promise<number>} handler
-     */
-    const cdecl = (argBytes, handler)=>({ convention: 'cdecl', argBytes, handler });
+    /** fgetc and getc. */
+    const fgetc = cdecl('int fgetc(FILE *stream)', ([pointer])=>{
+        const stream = argument(pointer);
+        return stream ? nextByte(stream) : EOF;
+    });
 
-    /** int fgetc(FILE *stream) / int getc(FILE *stream) */
-    const fgetc = signed(
-        'int fgetc(FILE *stream)',
-        cdecl(4, ([pointer])=>{
-            const stream = argument(pointer);
-            return stream ? nextByte(stream) : EOF;
-        }));
+    /** fputc and putc. */
+    const fputc = cdecl('int fputc(int c, FILE *stream)', ([c, pointer])=>{
+        const stream = argument(pointer);
+        return stream ? putChar(stream, c) : EOF;
+    });
 
-    /** int fputc(int c, FILE *stream) / int putc(int c, FILE *stream) */
-    const fputc = signed(
-        'int fputc(int c, FILE *stream)',
-        cdecl(8, ([c, pointer])=>{
-            const stream = argument(pointer);
-            return stream ? putChar(stream, c) : EOF;
-        }));
+    /** fgetwc and getwc. */
+    const fgetwc = cdecl('wint_t fgetwc(FILE *stream)', ([pointer])=>{
+        const stream = argument(pointer);
+        return stream ? nextUnit(stream) : WEOF;
+    });
 
-    /** wint_t fgetwc(FILE *stream) / wint_t getwc(FILE *stream) */
-    const fgetwc = signed(
-        'wint_t fgetwc(FILE *stream)',
-        cdecl(4, ([pointer])=>{
-            const stream = argument(pointer);
-            return stream ? nextUnit(stream) : WEOF;
-        }));
-
-    /** wint_t fputwc(wchar_t c, FILE *stream) / wint_t putwc(wchar_t c, FILE *stream) */
-    const fputwc = signed(
-        'wint_t fputwc(wchar_t c, FILE *stream)',
-        cdecl(8, ([c, pointer])=>{
-            const stream = argument(pointer);
-            return stream && putUnits(stream, [c & 0xffff]) === 1 ? c & 0xffff : WEOF;
-        }));
+    /** fputwc and putwc. */
+    const fputwc = cdecl('wint_t fputwc(wchar_t c, FILE *stream)', ([c, pointer])=>{
+        const stream = argument(pointer);
+        return stream && putUnits(stream, [c & 0xffff]) === 1 ? c & 0xffff : WEOF;
+    });
 
     /**
      * fseek's body, its offset whole: zero on success.
@@ -892,9 +875,9 @@ export function createStdioFunctions(host){
         },
 
         /** The same array, for a runtime that asks by call. */
-        __iob_func: { sig: 'FILE *__iob_func(void)', ...cdecl(0, ()=>host.iob?.() ?? 0) },
+        __iob_func: cdecl('FILE *__iob_func(void)', ()=>host.iob?.() ?? 0),
 
-        __p__iob: { sig: 'FILE *__p__iob(void)', ...cdecl(0, ()=>host.iob?.() ?? 0) },
+        __p__iob: cdecl('FILE *__p__iob(void)', ()=>host.iob?.() ?? 0),
 
         /**
          * NULL when the volume has no such file, or the mode is not one; the
@@ -902,36 +885,38 @@ export function createStdioFunctions(host){
          * or empty name and a mode that is not one are EINVAL; the descriptor
          * says why a name could not be opened.
          */
-        fopen: { sig: 'FILE *fopen(const char *filename, const char *mode)',
-            ...cdecl(8, ([path, mode])=>openStream(
+        fopen: cdecl(
+            'FILE *fopen(const char *filename, const char *mode)',
+            ([path, mode])=>openStream(
                 wholeAddress(path) === 0 ? '' : narrowAt(path),
-                wholeAddress(mode) === 0 ? null : narrowAt(mode))) },
+                wholeAddress(mode) === 0 ? null : narrowAt(mode))),
 
         /**
          * fopen answering why: 0 and the stream in `*file`, or errno's code
          * and null there. No `file`, name or mode is EINVAL.
          */
-        fopen_s: signed(
+        fopen_s: cdecl(
             'errno_t fopen_s(FILE **file, const char *filename, const char *mode)',
-            cdecl(12, ([out, path, mode])=>openInto(out, path, mode, narrowAt))),
+            ([out, path, mode])=>openInto(out, path, mode, narrowAt)),
 
-        _wfopen_s: signed(
-            'errno_t _wfopen_s(FILE **file, const wchar_t *filename, '
-                + 'const wchar_t *mode)',
-            cdecl(12, ([out, path, mode])=>openInto(out, path, mode,
-                unitsAt))),
+        _wfopen_s: cdecl(
+            'errno_t _wfopen_s(FILE **file, const wchar_t *filename, const wchar_t *mode)',
+            ([out, path, mode])=>openInto(out, path, mode,
+                unitsAt)),
 
         /** Fopen, wide. */
-        _wfopen: { sig: 'FILE *_wfopen(const wchar_t *filename, const wchar_t *mode)',
-            ...cdecl(8, ([path, mode])=>openStream(
+        _wfopen: cdecl(
+            'FILE *_wfopen(const wchar_t *filename, const wchar_t *mode)',
+            ([path, mode])=>openStream(
                 wholeAddress(path) === 0 ? '' : unitsAt(path),
-                wholeAddress(mode) === 0 ? null : unitsAt(mode))) },
+                wholeAddress(mode) === 0 ? null : unitsAt(mode))),
 
         /** fopen with a sharing mode, which the volume has none of. */
-        _fsopen: { sig: 'FILE *_fsopen(const char *filename, const char *mode, int shflag)',
-            ...cdecl(12, ([path, mode])=>openStream(
+        _fsopen: cdecl(
+            'FILE *_fsopen(const char *filename, const char *mode, int shflag)',
+            ([path, mode])=>openStream(
                 wholeAddress(path) === 0 ? '' : narrowAt(path),
-                wholeAddress(mode) === 0 ? null : narrowAt(mode))) },
+                wholeAddress(mode) === 0 ? null : narrowAt(mode))),
 
         /**
          * A file no other has the name of, in the root of the current drive
@@ -939,21 +924,21 @@ export function createStdioFunctions(host){
          * removed when the stream closes or the process ends. NULL when it
          * cannot be made.
          */
-        tmpfile: { sig: 'FILE *tmpfile(void)',
-            ...cdecl(0, ()=>{
-                const next = ()=>`\t${TEMPORARY_STEM}.${(temporaryCount++).toString(32)}`;
-                let name = next();
-                while (host.files.stat(name)?.exists === true)
-                {
-                    name = next();
-                }
-                return openStream(name, 'w+bD');
-            }) },
+        tmpfile: cdecl('FILE *tmpfile(void)', ()=>{
+            const next = ()=>`\t${TEMPORARY_STEM}.${(temporaryCount++).toString(32)}`;
+            let name = next();
+            while (host.files.stat(name)?.exists === true)
+            {
+                name = next();
+            }
+            return openStream(name, 'w+bD');
+        }),
 
-        _wfsopen: { sig: 'FILE *_wfsopen(const wchar_t *filename, const wchar_t *mode, int shflag)',
-            ...cdecl(12, ([path, mode])=>openStream(
+        _wfsopen: cdecl(
+            'FILE *_wfsopen(const wchar_t *filename, const wchar_t *mode, int shflag)',
+            ([path, mode])=>openStream(
                 wholeAddress(path) === 0 ? '' : unitsAt(path),
-                wholeAddress(mode) === 0 ? null : unitsAt(mode))) },
+                wholeAddress(mode) === 0 ? null : unitsAt(mode))),
 
         /**
          * Closes the stream's file and opens the one named in the same
@@ -963,8 +948,9 @@ export function createStdioFunctions(host){
          * a null stream and a mode that is not one are EINVAL, and close
          * nothing.
          */
-        freopen: { sig: 'FILE *freopen(const char *filename, const char *mode, FILE *stream)',
-            ...cdecl(12, ([path, mode, pointer])=>{
+        freopen: cdecl(
+            'FILE *freopen(const char *filename, const char *mode, FILE *stream)',
+            ([path, mode, pointer])=>{
                 const stream = argument(pointer);
                 const parsed = wholeAddress(mode) === 0 ? null : parseMode(narrowAt(mode));
                 const text = wholeAddress(path) === 0 ? '' : narrowAt(path);
@@ -994,45 +980,39 @@ export function createStdioFunctions(host){
                     standOn(stream, kept, parsed.flags);
                     return stream.record;
                 });
-            }) },
+            }),
 
-        _fdopen: {
-            sig: 'FILE *_fdopen(int fd, const char *mode)',
-            ...cdecl(8, ([fd, mode])=>openOn(fd, wholeAddress(mode) === 0 ? null : narrowAt(mode))),
-        },
+        _fdopen: cdecl(
+            'FILE *_fdopen(int fd, const char *mode)',
+            ([fd, mode])=>openOn(fd, wholeAddress(mode) === 0 ? null : narrowAt(mode))),
 
         /** _fdopen, the mode wide. */
-        _wfdopen: { sig: 'FILE *_wfdopen(int fd, const wchar_t *mode)',
-            ...cdecl(8, ([fd, mode])=>openOn(fd,
-                wholeAddress(mode) === 0 ? null : unitsAt(mode))) },
+        _wfdopen: cdecl('FILE *_wfdopen(int fd, const wchar_t *mode)', ([fd, mode])=>openOn(fd,
+            wholeAddress(mode) === 0 ? null : unitsAt(mode))),
 
         /**
          * EOF for a stream that is not one; a null one is also EINVAL, where
          * one closed already leaves errno as it was.
          */
-        fclose: signed(
-            'int fclose(FILE *stream)',
-            cdecl(4, ([pointer])=>{
-                const stream = argument(pointer);
-                if (!stream)
-                {
-                    return EOF;
-                }
-                return release(stream) ? 0 : EOF;
-            })),
+        fclose: cdecl('int fclose(FILE *stream)', ([pointer])=>{
+            const stream = argument(pointer);
+            if (!stream)
+            {
+                return EOF;
+            }
+            return release(stream) ? 0 : EOF;
+        }),
 
         /**
          * fclose on every stream but stdin, stdout and stderr, and the count
          * of them (Wine's msvcrt test_fopen_fclose_fcloseall).
          */
-        _fcloseall: signed(
-            'int _fcloseall(void)',
-            cdecl(0, ()=>{
-                const opened = [...streams.values()]
-                    .filter(stream=>standardIndex(stream.record) < 0);
-                opened.forEach(release);
-                return opened.length;
-            })),
+        _fcloseall: cdecl('int _fcloseall(void)', ()=>{
+            const opened = [...streams.values()]
+                .filter(stream=>standardIndex(stream.record) < 0);
+            opened.forEach(release);
+            return opened.length;
+        }),
 
         /**
          * fflush on every stream: nothing waits to be written, and what
@@ -1040,17 +1020,15 @@ export function createStdioFunctions(host){
          * the descriptor is (Wine's msvcrt test_fflush). The answer is the
          * count of streams open, the standard three always among them.
          */
-        _flushall: signed(
-            'int _flushall(void)',
-            cdecl(0, ()=>{
-                let opened = (host.iob?.() ?? 0) === 0 ? 0 : STANDARD_STREAMS;
-                for (const stream of streams.values())
-                {
-                    stream.pushback.length = 0;
-                    opened += standardIndex(stream.record) < 0 ? 1 : 0;
-                }
-                return opened;
-            })),
+        _flushall: cdecl('int _flushall(void)', ()=>{
+            let opened = (host.iob?.() ?? 0) === 0 ? 0 : STANDARD_STREAMS;
+            for (const stream of streams.values())
+            {
+                stream.pushback.length = 0;
+                opened += standardIndex(stream.record) < 0 ? 1 : 0;
+            }
+            return opened;
+        }),
 
         /**
          * The count of whole elements read; every byte read is delivered and
@@ -1058,8 +1036,9 @@ export function createStdioFunctions(host){
          * documented to advance by what was read. The bytes may be on their
          * way, in which case the caller parks on them.
          */
-        fread: { sig: 'size_t fread(void *buffer, size_t size, size_t count, FILE *stream)',
-            ...cdecl(16, ([buffer, size, count, pointer])=>{
+        fread: cdecl(
+            'size_t fread(void *buffer, size_t size, size_t count, FILE *stream)',
+            ([buffer, size, count, pointer])=>{
                 const stream = argument(pointer);
                 const wanted = (size >>> 0) * (count >>> 0);
                 if (!stream || wanted === 0)
@@ -1082,14 +1061,15 @@ export function createStdioFunctions(host){
                 const at = wholeAddress(buffer);
                 return settle(takeInto(stream, wanted, false, 1,
                     (bytes, offset)=>guest.setBytes(at + offset, bytes)), done);
-            }) },
+            }),
 
         /**
          * In a Unicode translation the bytes are UTF-16, and an odd count of
          * them is EINVAL with nothing written.
          */
-        fwrite: { sig: 'size_t fwrite(const void *buffer, size_t size, size_t count, FILE *stream)',
-            ...cdecl(16, ([buffer, size, count, pointer])=>{
+        fwrite: cdecl(
+            'size_t fwrite(const void *buffer, size_t size, size_t count, FILE *stream)',
+            ([buffer, size, count, pointer])=>{
                 const stream = argument(pointer);
                 const wanted = (size >>> 0) * (count >>> 0);
                 if (!stream || wanted === 0)
@@ -1114,148 +1094,133 @@ export function createStdioFunctions(host){
                     raise(stream, IOERR);
                 }
                 return Math.floor(stored / (size >>> 0));
-            }) },
+            }),
 
         /** Zero on success. */
-        fseek: signed(
+        fseek: cdecl(
             'int fseek(FILE *stream, long offset, int origin)',
-            cdecl(12, ([pointer, offset, origin])=>seek(pointer, offset | 0, origin))),
+            ([pointer, offset, origin])=>seek(pointer, offset | 0, origin)),
 
         /** Fseek past 4 GiB. */
-        _fseeki64: {
-            sig: 'int _fseeki64(FILE *stream, __int64 offset, int origin)',
-            ...cdecl(16, ([pointer, low, high, origin])=>
+        _fseeki64: cdecl(
+            'int _fseeki64(FILE *stream, __int64 offset, int origin)',
+            ([pointer, low, high, origin])=>
                 seek(pointer, (high | 0) * 0x100000000 + (low >>> 0), origin)),
-        },
 
         ...(host.setRegisters
             ? {
-                /** __int64 _ftelli64(FILE *stream) -- -1 for a stream that is not one. */
-                _ftelli64: signed(
-                    '__int64 _ftelli64(FILE *stream)',
-                    cdecl(4, ([pointer])=>{
-                        const stream = argument(pointer);
-                        const bits = BigInt.asUintN(64, BigInt(stream ? tellOf(stream) : -1));
-                        host.setRegisters?.({ edx: Number(bits >> 32n) });
-                        return Number(bits & 0xffffffffn);
-                    })),
+                /** -1 for a stream that is not one. */
+                _ftelli64: cdecl('__int64 _ftelli64(FILE *stream)', ([pointer])=>{
+                    const stream = argument(pointer);
+                    const bits = BigInt.asUintN(64, BigInt(stream ? tellOf(stream) : -1));
+                    host.setRegisters?.({ edx: Number(bits >> 32n) });
+                    return Number(bits & 0xffffffffn);
+                }),
             }
             : {}),
 
         /** -1 for a stream that is not one. */
-        ftell: signed(
-            'long ftell(FILE *stream)',
-            cdecl(4, ([pointer])=>{
-                const stream = argument(pointer);
-                return stream ? tellOf(stream) : -1;
-            })),
+        ftell: cdecl('long ftell(FILE *stream)', ([pointer])=>{
+            const stream = argument(pointer);
+            return stream ? tellOf(stream) : -1;
+        }),
 
         /**
          * The position ftell answers, stored as the eight bytes of an fpos_t;
          * nonzero with EINVAL for a null argument.
          */
-        fgetpos: signed(
-            'int fgetpos(FILE *stream, fpos_t *pos)',
-            cdecl(8, ([pointer, pos])=>{
-                const stream = argument(pointer);
-                if (stream && wholeAddress(pos) === 0)
-                {
-                    fail(EINVAL);
-                }
-                if (!stream || wholeAddress(pos) === 0)
-                {
-                    return -1;
-                }
-                guest.set64(pos, BigInt(tellOf(stream)));
-                return 0;
-            })),
+        fgetpos: cdecl('int fgetpos(FILE *stream, fpos_t *pos)', ([pointer, pos])=>{
+            const stream = argument(pointer);
+            if (stream && wholeAddress(pos) === 0)
+            {
+                fail(EINVAL);
+            }
+            if (!stream || wholeAddress(pos) === 0)
+            {
+                return -1;
+            }
+            guest.set64(pos, BigInt(tellOf(stream)));
+            return 0;
+        }),
 
         /**
          * fseek to what fgetpos stored: the end of the file clears and what
          * ungetc gave back is gone. Nonzero with EINVAL for a null argument or
          * a position before the start, EBADF for the console.
          */
-        fsetpos: signed(
-            'int fsetpos(FILE *stream, const fpos_t *pos)',
-            cdecl(8, ([pointer, pos])=>{
-                const stream = argument(pointer);
-                if (stream && wholeAddress(pos) === 0)
-                {
-                    fail(EINVAL);
-                }
-                if (!stream || wholeAddress(pos) === 0)
-                {
-                    return -1;
-                }
-                if (descriptorOf(stream)?.node === null)
-                {
-                    fail(EBADF);
-                    return -1;
-                }
-                return reposition(stream, Number(guest.i64(pos))) ? 0 : -1;
-            })),
+        fsetpos: cdecl('int fsetpos(FILE *stream, const fpos_t *pos)', ([pointer, pos])=>{
+            const stream = argument(pointer);
+            if (stream && wholeAddress(pos) === 0)
+            {
+                fail(EINVAL);
+            }
+            if (!stream || wholeAddress(pos) === 0)
+            {
+                return -1;
+            }
+            if (descriptorOf(stream)?.node === null)
+            {
+                fail(EBADF);
+                return -1;
+            }
+            return reposition(stream, Number(guest.i64(pos))) ? 0 : -1;
+        }),
 
         /** The start, with both conditions cleared. */
-        rewind: signed(
-            'void rewind(FILE *stream)',
-            cdecl(4, ([pointer])=>{
-                const stream = argument(pointer);
-                const descriptor = stream ? descriptorOf(stream) : null;
-                if (stream && descriptor && descriptor.node !== null)
-                {
-                    descriptors.seek(descriptor, 0);
-                    stream.pushback.length = 0;
-                    setFlags(stream, stream.flags & ~(IOEOF | IOERR));
-                }
-                return 0;
-            })),
+        rewind: cdecl('void rewind(FILE *stream)', ([pointer])=>{
+            const stream = argument(pointer);
+            const descriptor = stream ? descriptorOf(stream) : null;
+            if (stream && descriptor && descriptor.node !== null)
+            {
+                descriptors.seek(descriptor, 0);
+                stream.pushback.length = 0;
+                setFlags(stream, stream.flags & ~(IOEOF | IOERR));
+            }
+            return 0;
+        }),
 
         /**
          * The functions behind the macros, reading the same flags the macros
          * read from `_flag`.
          */
-        feof: signed(
-            'int feof(FILE *stream)',
-            cdecl(4, ([pointer])=>(argument(pointer)?.flags ?? 0) & IOEOF)),
-        ferror: cdecl(4, ([pointer])=>(argument(pointer)?.flags ?? 0) & IOERR),
+        feof: cdecl('int feof(FILE *stream)', ([pointer])=>(argument(pointer)?.flags ?? 0) & IOEOF),
+        ferror: cdecl(
+            'int ferror(FILE *stream)',
+            ([pointer])=>(argument(pointer)?.flags ?? 0) & IOERR),
 
         /** The descriptor's ^Z end of data too. */
-        clearerr: signed(
-            'void clearerr(FILE *stream)',
-            cdecl(4, ([pointer])=>{
-                const stream = argument(pointer);
-                if (stream)
+        clearerr: cdecl('void clearerr(FILE *stream)', ([pointer])=>{
+            const stream = argument(pointer);
+            if (stream)
+            {
+                setFlags(stream, stream.flags & ~(IOEOF | IOERR));
+                const descriptor = descriptorOf(stream);
+                if (descriptor)
                 {
-                    setFlags(stream, stream.flags & ~(IOEOF | IOERR));
-                    const descriptor = descriptorOf(stream);
-                    if (descriptor)
-                    {
-                        descriptor.ended = false;
-                    }
+                    descriptor.ended = false;
                 }
-                return 0;
-            })),
+            }
+            return 0;
+        }),
 
         /**
          * Every write has already reached the volume, so there is nothing to
          * flush and the answer is 0 -- for NULL, which means every stream,
          * too. What it still does is documented: what ungetc gave back is gone.
          */
-        fflush: signed(
-            'int fflush(FILE *stream)',
-            cdecl(4, ([pointer])=>{
-                if (wholeAddress(pointer) === 0)
-                {
-                    return 0;
-                }
-                const stream = streamOf(pointer);
-                if (!stream)
-                {
-                    return EOF;
-                }
-                stream.pushback.length = 0;
+        fflush: cdecl('int fflush(FILE *stream)', ([pointer])=>{
+            if (wholeAddress(pointer) === 0)
+            {
                 return 0;
-            })),
+            }
+            const stream = streamOf(pointer);
+            if (!stream)
+            {
+                return EOF;
+            }
+            stream.pushback.length = 0;
+            return 0;
+        }),
 
         fgetc,
         getc: fgetc,
@@ -1266,64 +1231,58 @@ export function createStdioFunctions(host){
          * stream at its end, when fewer are left; a word that is -1 reads as
          * EOF too, which the caller tells apart with feof.
          */
-        _getw: signed(
-            'int _getw(FILE *stream)',
-            cdecl(4, ([pointer])=>{
-                const stream = argument(pointer);
-                if (!stream || narrowRefused(stream))
+        _getw: cdecl('int _getw(FILE *stream)', ([pointer])=>{
+            const stream = argument(pointer);
+            if (!stream || narrowRefused(stream))
+            {
+                return EOF;
+            }
+            if (!readable(stream))
+            {
+                raise(stream, IOERR);
+                return EOF;
+            }
+            return settle(take(stream, 4, false), bytes=>{
+                if (bytes.length < 4)
                 {
+                    raise(stream, IOEOF);
                     return EOF;
                 }
-                if (!readable(stream))
-                {
-                    raise(stream, IOERR);
-                    return EOF;
-                }
-                return settle(take(stream, 4, false), bytes=>{
-                    if (bytes.length < 4)
-                    {
-                        raise(stream, IOEOF);
-                        return EOF;
-                    }
-                    return new DataView(bytes.buffer, bytes.byteOffset).getInt32(0, true);
-                });
-            })),
+                return new DataView(bytes.buffer, bytes.byteOffset).getInt32(0, true);
+            });
+        }),
 
         /** Its four bytes: the word, or EOF. */
-        _putw: signed(
-            'int _putw(int word, FILE *stream)',
-            cdecl(8, ([word, pointer])=>{
-                const stream = argument(pointer);
-                if (!stream || narrowRefused(stream))
-                {
-                    return EOF;
-                }
-                if (!writable(stream))
-                {
-                    refuseWrite(stream);
-                    return EOF;
-                }
-                const bytes = new Uint8Array(4);
-                new DataView(bytes.buffer).setInt32(0, word | 0, true);
-                return emit(stream, bytes) === 4 ? word | 0 : EOF;
-            })),
+        _putw: cdecl('int _putw(int word, FILE *stream)', ([word, pointer])=>{
+            const stream = argument(pointer);
+            if (!stream || narrowRefused(stream))
+            {
+                return EOF;
+            }
+            if (!writable(stream))
+            {
+                refuseWrite(stream);
+                return EOF;
+            }
+            const bytes = new Uint8Array(4);
+            new DataView(bytes.buffer).setInt32(0, word | 0, true);
+            return emit(stream, bytes) === 4 ? word | 0 : EOF;
+        }),
 
         /**
          * What the `getc` macro calls once it has counted `_cnt` below zero:
          * the next byte, or EOF, with `_cnt` back at zero so the next macro
          * comes here again.
          */
-        _filbuf: signed(
-            'int _filbuf(FILE *stream)',
-            cdecl(4, ([pointer])=>{
-                const stream = streamOf(pointer);
-                if (!stream)
-                {
-                    return EOF;
-                }
-                guest.set32(stream.record + layout.cnt, 0);
-                return nextByte(stream);
-            })),
+        _filbuf: cdecl('int _filbuf(FILE *stream)', ([pointer])=>{
+            const stream = streamOf(pointer);
+            if (!stream)
+            {
+                return EOF;
+            }
+            guest.set32(stream.record + layout.cnt, 0);
+            return nextByte(stream);
+        }),
 
         /**
          * A line, its line feed kept, of at most `count - 1` bytes, and the
@@ -1331,9 +1290,9 @@ export function createStdioFunctions(host){
          * the end partway is not a failure but is the end of the file, which
          * `feof` then reports.
          */
-        fgets: {
-            sig: 'char *fgets(char *buffer, int count, FILE *stream)',
-            ...cdecl(12, ([buffer, count, pointer])=>{
+        fgets: cdecl(
+            'char *fgets(char *buffer, int count, FILE *stream)',
+            ([buffer, count, pointer])=>{
                 const stream = argument(pointer);
                 if (stream && (wholeAddress(buffer) === 0 || (count | 0) <= 0))
                 {
@@ -1365,7 +1324,6 @@ export function createStdioFunctions(host){
                     return to;
                 });
             }),
-        },
 
         fputc,
         putc: fputc,
@@ -1374,13 +1332,11 @@ export function createStdioFunctions(host){
          * getc on stdin and putc on stdout: the same streams, and so the same
          * records, the program's own macros read.
          */
-        getchar: signed(
-            'int getchar(void)',
-            cdecl(0, ()=>{
-                const stream = standardStream(0);
-                return stream ? nextByte(stream) : EOF;
-            })),
-        putchar: cdecl(4, ([c])=>{
+        getchar: cdecl('int getchar(void)', ()=>{
+            const stream = standardStream(0);
+            return stream ? nextByte(stream) : EOF;
+        }),
+        putchar: cdecl('int putchar(int c)', ([c])=>{
             const stream = standardStream(1);
             return stream ? putChar(stream, c) : EOF;
         }),
@@ -1391,56 +1347,50 @@ export function createStdioFunctions(host){
          * char -- or EOF for a stream not open for writing (Wine's msvcrt
          * test_flsbuf).
          */
-        _flsbuf: signed(
-            'int _flsbuf(int c, FILE *stream)',
-            cdecl(8, ([c, pointer])=>{
-                const stream = streamOf(pointer);
-                if (!stream)
-                {
-                    return EOF;
-                }
-                guest.set32(stream.record + layout.cnt, 0);
-                return putChar(stream, c);
-            })),
+        _flsbuf: cdecl('int _flsbuf(int c, FILE *stream)', ([c, pointer])=>{
+            const stream = streamOf(pointer);
+            if (!stream)
+            {
+                return EOF;
+            }
+            guest.set32(stream.record + layout.cnt, 0);
+            return putChar(stream, c);
+        }),
 
         /** 0, or EOF on an error. */
-        fputs: signed(
-            'int fputs(const char *str, FILE *stream)',
-            cdecl(8, ([string, pointer])=>{
-                const stream = argument(pointer);
-                if (stream && wholeAddress(string) === 0)
-                {
-                    fail(EINVAL);
-                }
-                if (!stream || wholeAddress(string) === 0 || narrowRefused(stream))
-                {
-                    return EOF;
-                }
-                if (!writable(stream))
-                {
-                    refuseWrite(stream);
-                    return EOF;
-                }
-                const bytes = encodeAnsi(narrowAt(string));
-                return emit(stream, bytes) === bytes.length ? 0 : EOF;
-            })),
+        fputs: cdecl('int fputs(const char *str, FILE *stream)', ([string, pointer])=>{
+            const stream = argument(pointer);
+            if (stream && wholeAddress(string) === 0)
+            {
+                fail(EINVAL);
+            }
+            if (!stream || wholeAddress(string) === 0 || narrowRefused(stream))
+            {
+                return EOF;
+            }
+            if (!writable(stream))
+            {
+                refuseWrite(stream);
+                return EOF;
+            }
+            const bytes = encodeAnsi(narrowAt(string));
+            return emit(stream, bytes) === bytes.length ? 0 : EOF;
+        }),
 
         /**
          * Gives a byte back to be read next, clearing the end of the file;
          * EOF itself cannot be given back and changes nothing.
          */
-        ungetc: signed(
-            'int ungetc(int c, FILE *stream)',
-            cdecl(8, ([c, pointer])=>{
-                const stream = argument(pointer);
-                if (!stream || (c | 0) === EOF || !readable(stream) || narrowRefused(stream))
-                {
-                    return EOF;
-                }
-                stream.pushback.push(c & 0xff);
-                setFlags(stream, stream.flags & ~IOEOF);
-                return c & 0xff;
-            })),
+        ungetc: cdecl('int ungetc(int c, FILE *stream)', ([c, pointer])=>{
+            const stream = argument(pointer);
+            if (!stream || (c | 0) === EOF || !readable(stream) || narrowRefused(stream))
+            {
+                return EOF;
+            }
+            stream.pushback.push(c & 0xff);
+            setFlags(stream, stream.flags & ~IOEOF);
+            return c & 0xff;
+        }),
 
         fgetwc,
         getwc: fgetwc,
@@ -1448,13 +1398,11 @@ export function createStdioFunctions(host){
         putwc: fputwc,
 
         /** On stdin and stdout. */
-        getwchar: signed(
-            'wint_t getwchar(void)',
-            cdecl(0, ()=>{
-                const stream = standardStream(0);
-                return stream ? nextUnit(stream) : WEOF;
-            })),
-        putwchar: cdecl(4, ([c])=>{
+        getwchar: cdecl('wint_t getwchar(void)', ()=>{
+            const stream = standardStream(0);
+            return stream ? nextUnit(stream) : WEOF;
+        }),
+        putwchar: cdecl('wint_t putwchar(wchar_t c)', ([c])=>{
             const stream = standardStream(1);
             return stream && putUnits(stream, [c & 0xffff]) === 1 ? c & 0xffff : WEOF;
         }),
@@ -1465,8 +1413,9 @@ export function createStdioFunctions(host){
          * In binary mode CR LF is two characters, in the other modes one LF
          * (Wine's msvcrt test_fgetwc).
          */
-        fgetws: { sig: 'wchar_t *fgetws(wchar_t *buffer, int count, FILE *stream)',
-            ...cdecl(12, ([buffer, count, pointer])=>{
+        fgetws: cdecl(
+            'wchar_t *fgetws(wchar_t *buffer, int count, FILE *stream)',
+            ([buffer, count, pointer])=>{
                 const stream = argument(pointer);
                 if (stream && (wholeAddress(buffer) === 0 || (count | 0) <= 0))
                 {
@@ -1501,84 +1450,72 @@ export function createStdioFunctions(host){
                     guest.set16(to + read * 2, 0);
                     return to;
                 });
-            }) },
+            }),
 
         /** 0, or EOF on an error. */
-        fputws: signed(
-            'int fputws(const wchar_t *str, FILE *stream)',
-            cdecl(8, ([string, pointer])=>{
-                const stream = argument(pointer);
-                if (stream && wholeAddress(string) === 0)
-                {
-                    fail(EINVAL);
-                }
-                if (!stream || wholeAddress(string) === 0)
-                {
-                    return EOF;
-                }
-                return putUnits(stream, unitsOfText(unitsAt(string))) < 0 ? EOF : 0;
-            })),
+        fputws: cdecl('int fputws(const wchar_t *str, FILE *stream)', ([string, pointer])=>{
+            const stream = argument(pointer);
+            if (stream && wholeAddress(string) === 0)
+            {
+                fail(EINVAL);
+            }
+            if (!stream || wholeAddress(string) === 0)
+            {
+                return EOF;
+            }
+            return putUnits(stream, unitsOfText(unitsAt(string))) < 0 ? EOF : 0;
+        }),
 
         /**
          * ungetc for a character, given back as the bytes the stream reads it
          * from; WEOF, and one text mode has no byte for, change nothing.
          */
-        ungetwc: signed(
-            'wint_t ungetwc(wint_t c, FILE *stream)',
-            cdecl(8, ([c, pointer])=>{
-                const stream = argument(pointer);
-                const unit = c & 0xffff;
-                if (!stream || unit === WEOF || !readable(stream))
-                {
-                    return WEOF;
-                }
-                const width = widthOf(stream);
-                if (width === 1 && unit > 0xff)
-                {
-                    return WEOF;
-                }
-                stream.pushback.push(...(width === 2 ? [unit >>> 8, unit & 0xff] : [unit]));
-                setFlags(stream, stream.flags & ~IOEOF);
-                return unit;
-            })),
+        ungetwc: cdecl('wint_t ungetwc(wint_t c, FILE *stream)', ([c, pointer])=>{
+            const stream = argument(pointer);
+            const unit = c & 0xffff;
+            if (!stream || unit === WEOF || !readable(stream))
+            {
+                return WEOF;
+            }
+            const width = widthOf(stream);
+            if (width === 1 && unit > 0xff)
+            {
+                return WEOF;
+            }
+            stream.pushback.push(...(width === 2 ? [unit >>> 8, unit & 0xff] : [unit]));
+            setFlags(stream, stream.flags & ~IOEOF);
+            return unit;
+        }),
 
         /** The string and an LF on stdout: 0, or WEOF. */
-        _putws: signed(
-            'int _putws(const wchar_t *str)',
-            cdecl(4, ([string])=>{
-                const stream = standardStream(1);
-                if (wholeAddress(string) === 0)
-                {
-                    fail(EINVAL);
-                    return WEOF;
-                }
-                return stream && putUnits(stream, [...unitsOfText(unitsAt(string)), LF]) >= 0
-                    ? 0 : WEOF;
-            })),
+        _putws: cdecl('int _putws(const wchar_t *str)', ([string])=>{
+            const stream = standardStream(1);
+            if (wholeAddress(string) === 0)
+            {
+                fail(EINVAL);
+                return WEOF;
+            }
+            return stream && putUnits(stream, [...unitsOfText(unitsAt(string)), LF]) >= 0
+                ? 0 : WEOF;
+        }),
 
         /**
          * The count of wide characters written, or -1. In this family %s is a
          * wide string and %S a narrow one.
          */
-        fwprintf: signed(
-            'int fwprintf(FILE *stream, const wchar_t *format, ...)',
-            cdecl(8 + VARIADIC_SLOTS * 4, args=>{
-                const stream = argument(args[0]);
-                return stream ? printWide(stream, args[1], args.slice(2)) : -1;
-            })),
+        fwprintf: variadic('int fwprintf(FILE *stream, const wchar_t *format, ...)', args=>{
+            const stream = argument(args[0]);
+            return stream ? printWide(stream, args[1], args.slice(2)) : -1;
+        }),
 
         /** Fwprintf on stdout. */
-        wprintf: signed(
-            'int wprintf(const wchar_t *format, ...)',
-            cdecl(4 + VARIADIC_SLOTS * 4, args=>{
-                const stream = standardStream(1);
-                return stream ? printWide(stream, args[0], args.slice(1)) : -1;
-            })),
+        wprintf: variadic('int wprintf(const wchar_t *format, ...)', args=>{
+            const stream = standardStream(1);
+            return stream ? printWide(stream, args[0], args.slice(1)) : -1;
+        }),
 
         /** The descriptor, as the macro reads `_file`. */
-        _fileno: signed(
-            'int _fileno(FILE *stream)',
-            cdecl(4, ([pointer])=>argument(pointer)?.fd ?? -1)),
+        _fileno: cdecl('int _fileno(FILE *stream)', ([pointer])=>argument(pointer)?.fd ?? -1),
 
         /**
          * The count of characters formatted; a negative one on a stream not
@@ -1588,121 +1525,104 @@ export function createStdioFunctions(host){
          * scanf over what the stream reads, consuming no more of it than the
          * scan did.
          */
-        fscanf: signed(
-            'int fscanf(FILE *stream, const char *format, ...)',
-            cdecl(8 + VARIADIC_SLOTS * 4, args=>{
-                const stream = argument(args[0]);
-                if (!stream || wholeAddress(args[1]) === 0)
-                {
-                    fail(EINVAL);
-                    return EOF;
-                }
-                return narrowRefused(stream) ? EOF
-                    : scanStream(stream, narrowAt(args[1]), args.slice(2));
-            })),
+        fscanf: variadic('int fscanf(FILE *stream, const char *format, ...)', args=>{
+            const stream = argument(args[0]);
+            if (!stream || wholeAddress(args[1]) === 0)
+            {
+                fail(EINVAL);
+                return EOF;
+            }
+            return narrowRefused(stream) ? EOF
+                : scanStream(stream, narrowAt(args[1]), args.slice(2));
+        }),
 
-        fprintf: signed(
-            'int fprintf(FILE *stream, const char *format, ...)',
-            cdecl(8 + VARIADIC_SLOTS * 4, args=>{
-                const stream = argument(args[0]);
-                return stream ? printTo(stream, args[1], args.slice(2)) : EOF;
-            })),
+        fprintf: variadic('int fprintf(FILE *stream, const char *format, ...)', args=>{
+            const stream = argument(args[0]);
+            return stream ? printTo(stream, args[1], args.slice(2)) : EOF;
+        }),
 
         /**
          * fprintf on stdout, so a program that moved stdout with freopen
          * finds the text where it moved it. The variadic arguments sit above
          * the format on the caller's stack and arrive as the tail of `args`.
          */
-        printf: signed(
-            'int printf(const char *format, ...)',
-            cdecl(4 + VARIADIC_SLOTS * 4, args=>{
-                const stream = standardStream(1);
-                return stream ? printTo(stream, args[0], args.slice(1)) : EOF;
-            })),
+        printf: variadic('int printf(const char *format, ...)', args=>{
+            const stream = standardStream(1);
+            return stream ? printTo(stream, args[0], args.slice(1)) : EOF;
+        }),
 
         /** The string and a newline on stdout: 0, or EOF. */
-        puts: signed(
-            'int puts(const char *str)',
-            cdecl(4, ([string])=>{
-                const stream = standardStream(1);
-                if (!stream || narrowRefused(stream) || !writable(stream))
+        puts: cdecl('int puts(const char *str)', ([string])=>{
+            const stream = standardStream(1);
+            if (!stream || narrowRefused(stream) || !writable(stream))
+            {
+                if (stream && !writable(stream))
                 {
-                    if (stream && !writable(stream))
-                    {
-                        refuseWrite(stream);
-                    }
-                    return EOF;
+                    refuseWrite(stream);
                 }
-                const line = encodeAnsi(`${narrowAt(string)}\n`);
-                return emit(stream, line) === line.length ? 0 : EOF;
-            })),
+                return EOF;
+            }
+            const line = encodeAnsi(`${narrowAt(string)}\n`);
+            return emit(stream, line) === line.length ? 0 : EOF;
+        }),
 
         // A `va_list` carries no count, so it is read through whoever knows
         // how far the caller's stack reaches; without that, the four below
         // stay unexported.
         ...(host.varargs
             ? {
-                /** int vprintf(const char *format, va_list args) -- printf from a list. */
-                vprintf: signed(
-                    'int vprintf(const char *format, va_list args)',
-                    cdecl(8, ([format, list])=>{
-                        const stream = standardStream(1);
-                        const values = /** @type {(list: number) => number[]} */ (host.varargs);
-                        return stream ? printTo(stream, format, values(list)) : EOF;
-                    })),
+                /** printf from a list. */
+                vprintf: cdecl('int vprintf(const char *format, va_list args)', ([format, list])=>{
+                    const stream = standardStream(1);
+                    const values = /** @type {(list: number) => number[]} */ (host.varargs);
+                    return stream ? printTo(stream, format, values(list)) : EOF;
+                }),
 
-                /** int vfprintf(FILE *stream, const char *format, va_list args) */
-                vfprintf: signed(
-                    'int vfprintf(FILE *stream, const char *format, '
-                        + 'va_list args)',
-                    cdecl(12, ([pointer, format, list])=>{
+                vfprintf: cdecl(
+                    'int vfprintf(FILE *stream, const char *format, va_list args)',
+                    ([pointer, format, list])=>{
                         const stream = argument(pointer);
                         const values = /** @type {(list: number) => number[]} */ (host.varargs);
                         return stream ? printTo(stream, format, values(list)) : EOF;
-                    })),
+                    }),
 
-                /** int vfwprintf(FILE *stream, const wchar_t *format, va_list args) */
-                vfwprintf: signed(
-                    'int vfwprintf(FILE *stream, const wchar_t *format, '
-                        + 'va_list args)',
-                    cdecl(12, ([pointer, format, list])=>{
+                vfwprintf: cdecl(
+                    'int vfwprintf(FILE *stream, const wchar_t *format, va_list args)',
+                    ([pointer, format, list])=>{
                         const stream = argument(pointer);
                         const values = /** @type {(list: number) => number[]} */ (host.varargs);
                         return stream ? printWide(stream, format, values(list)) : -1;
-                    })),
+                    }),
 
-                /** int vwprintf(const wchar_t *format, va_list args) */
-                vwprintf: signed(
+                vwprintf: cdecl(
                     'int vwprintf(const wchar_t *format, va_list args)',
-                    cdecl(8, ([format, list])=>{
+                    ([format, list])=>{
                         const stream = standardStream(1);
                         const values = /** @type {(list: number) => number[]} */ (host.varargs);
                         return stream ? printWide(stream, format, values(list)) : -1;
-                    })),
+                    }),
             }
             : {}),
 
         /** setvbuf with the buffer's own size, BUFSIZ, or none for no buffer. */
-        setbuf: signed(
-            'void setbuf(FILE *stream, char *buffer)',
-            cdecl(8, ([pointer, buffer])=>{
-                const stream = streamOf(pointer);
-                if (stream)
-                {
-                    guest.set32(stream.record + layout.bufsiz,
-                        wholeAddress(buffer) === 0 ? UNBUFFERED : DEFAULT_BUFFER);
-                }
-                return 0;
-            })),
+        setbuf: cdecl('void setbuf(FILE *stream, char *buffer)', ([pointer, buffer])=>{
+            const stream = streamOf(pointer);
+            if (stream)
+            {
+                guest.set32(stream.record + layout.bufsiz,
+                    wholeAddress(buffer) === 0 ? UNBUFFERED : DEFAULT_BUFFER);
+            }
+            return 0;
+        }),
 
         /**
          * Every stream here writes straight through to the volume, so a
          * valid request is accepted and does nothing -- which is the
          * buffering this call already promised.
          */
-        setvbuf: signed(
+        setvbuf: cdecl(
             'int setvbuf(FILE *stream, char *buffer, int mode, size_t size)',
-            cdecl(16, ([pointer, , mode, size])=>{
+            ([pointer, , mode, size])=>{
                 const stream = streamOf(pointer);
                 if (!stream || (mode !== IOFBF && mode !== IOLBF && mode !== IONBF))
                 {
@@ -1711,6 +1631,6 @@ export function createStdioFunctions(host){
                 guest.set32(stream.record + layout.bufsiz,
                     mode === IONBF ? UNBUFFERED : size >>> 0);
                 return 0;
-            })),
+            }),
     };
 }

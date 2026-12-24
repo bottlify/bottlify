@@ -119,3 +119,17 @@ test('in a 64-bit process the external UI handler and its context are kept whole
     assert.equal(fns.MsiSetExternalUIW.handler([handler, 0x7, 2 ** 33 + 0x10]), 0);
     assert.equal(fns.MsiSetExternalUIW.handler([0, 0, 0]), handler, 'and returned whole');
 });
+
+test('a transaction\'s event is cleared as the handle it is, eight bytes in a 64-bit process', ()=>{
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        const { fns, put, u32, guest } = setup(pointerSize);
+        const name = put(0x1000, 'batch');
+        guest.fill(0x68, 0xff, 32);
+        assert.equal(fns.MsiBeginTransactionA.handler([name, 0, 0x60, 0x68]), 0);
+        assert.equal(fns.MsiJoinTransaction.handler([u32(0x60), 0, 0x78]), 0);
+        const past = pointerSize === 8 ? 0 : 0xffffffff;
+        assert.deepEqual([0x68, 0x6c, 0x70, 0x78, 0x7c, 0x80].map(u32),
+            [0, past, 0xffffffff, 0, past, 0xffffffff]);
+    }
+});

@@ -60,7 +60,7 @@ const PERF_ATTRIB_BY_REFERENCE = 1;
  */
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
  * @param {PerfHost} host
  */
@@ -114,12 +114,10 @@ export function createPerfFunctions(host){
      * PerfSetULongCounterValue and PerfSetULongLongCounterValue: the value,
      * in place, for a counter of that size held by value.
      *
-     * @param {boolean} large
+     * @param {string} sig @param {boolean} large
      */
-    const setValue = large=>({
-        argBytes: large ? 20 : 16,
-        // A ULONGLONG value is one slot to a 64-bit caller.
-        ...large ? { quadwords: [3] } : {},
+    const setValue = (sig, large)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [provider, instance, id, low, high])=>{
             const found = counterOf(provider, instance, id);
@@ -296,8 +294,11 @@ export function createPerfFunctions(host){
             },
         },
 
-        PerfSetULongCounterValue: setValue(false),
-        PerfSetULongLongCounterValue: setValue(true),
+        PerfSetULongCounterValue: setValue('ULONG PerfSetULongCounterValue(HANDLE Provider, '
+            + 'PPERF_COUNTERSET_INSTANCE Instance, ULONG CounterId, ULONG Value)', false),
+        PerfSetULongLongCounterValue: setValue('ULONG PerfSetULongLongCounterValue('
+            + 'HANDLE Provider, PPERF_COUNTERSET_INSTANCE Instance, ULONG CounterId, '
+            + 'ULONGLONG Value)', true),
 
         PerfOpenQueryHandle: {
             sig: 'ULONG PerfOpenQueryHandle(LPCWSTR szMachine, HANDLE *hQuery)',

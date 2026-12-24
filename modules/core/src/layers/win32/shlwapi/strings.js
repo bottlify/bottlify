@@ -17,7 +17,8 @@
 import { formatToString } from '../msvcrt/format.js';
 import { wholeAddress } from '../common/pointers.js';
 import { foldName } from '../../../system/text.js';
-import { signed, signedAll } from '../../../system/signature.js';
+import { signed } from '../../../system/signature.js';
+import { bothOf, one } from './text.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -206,29 +207,7 @@ const int64 = (low, high)=>BigInt.asIntN(64, BigInt(high >>> 0) << 32n | BigInt(
  */
 export function createStringFunctions(host, { A, W }){
     const { guest } = host;
-    /** @param {string} name @param {number} argBytes
-     *  @param {(width: import('./text.js').Width, args: number[]) => number} body
-     *  @param {{ quadwords?: number[], returns?: string }} [marshal]  A LONGLONG by value: one
-     *      slot at 64 bits; an address answered (`returns: 'pointer'`). */
-    const both = (name, argBytes, body, marshal = {})=>({
-        [`${name}A`]: {
-            argBytes,
-            ...marshal,
-            handler: (/** @type {number[]} */ args)=>body(A, args),
-        },
-        [`${name}W`]: {
-            argBytes,
-            ...marshal,
-            handler: (/** @type {number[]} */ args)=>body(W, args),
-        },
-    });
-    /** @param {import('./text.js').Width} width @param {number} argBytes
-     *  @param {(width: import('./text.js').Width, args: number[]) => number} body
-     *  @param {{ quadwords?: number[], returns?: string }} [marshal]  A LONGLONG by value: one
-     *      slot at 64 bits; an address answered (`returns: 'pointer'`). */
-    const one = (width, argBytes, body, marshal = {})=>({
-        argBytes, ...marshal, handler: (/** @type {number[]} */ args)=>body(width, args),
-    });
+    const both = bothOf(A, W);
 
     /**
      * Two strings compared, at most `limit` characters of each when a
@@ -354,33 +333,28 @@ export function createStringFunctions(host, { A, W }){
 
     return {
         /** The first place the character is, or NULL. */
-        ...signedAll(
-            'PSTR StrChrA(PCSTR pszStart, WORD wMatch)',
-            both('StrChr', 8, (width, [start, code])=>{
-                const text = width.read(start);
-                const wanted = searched(width, code);
-                const at = text === null || wanted === null ? -1 : text.indexOf(wanted);
-                return at < 0 ? 0 : (start >>> 0) + at * width.unit;
-            }, { returns: 'pointer' })),
+        ...both('PSTR StrChr(PCSTR pszStart, WORD wMatch)', (width, [start, code])=>{
+            const text = width.read(start);
+            const wanted = searched(width, code);
+            const at = text === null || wanted === null ? -1 : text.indexOf(wanted);
+            return at < 0 ? 0 : (start >>> 0) + at * width.unit;
+        }),
 
         /** StrChr with case ignored. */
-        ...signedAll(
-            'PSTR StrChrIA(PCSTR pszStart, WORD wMatch)',
-            both('StrChrI', 8, (width, [start, code])=>{
-                const text = width.read(start);
-                const wanted = searched(width, code);
-                const at = text === null || wanted === null ? -1
-                    : foldName(text).indexOf(foldName(wanted));
-                return at < 0 ? 0 : (start >>> 0) + at * width.unit;
-            }, { returns: 'pointer' })),
+        ...both('PSTR StrChrI(PCSTR pszStart, WORD wMatch)', (width, [start, code])=>{
+            const text = width.read(start);
+            const wanted = searched(width, code);
+            const at = text === null || wanted === null ? -1
+                : foldName(text).indexOf(foldName(wanted));
+            return at < 0 ? 0 : (start >>> 0) + at * width.unit;
+        }),
 
         /**
          * The last place it is before pszEnd, or in the whole string for a
          * null end.
          */
-        ...signedAll(
-            'PSTR StrRChrA(PCSTR pszStart, PCSTR pszEnd, WORD wMatch)',
-            both('StrRChr', 12, (width, [start, end, code])=>{
+        ...both('PSTR StrRChr(PCSTR pszStart, PCSTR pszEnd, WORD wMatch)',
+            (width, [start, end, code])=>{
                 const text = width.read(start);
                 const wanted = searched(width, code);
                 if (text === null || wanted === null)
@@ -391,46 +365,38 @@ export function createStringFunctions(host, { A, W }){
                     : Math.min(text.length, Math.floor(((end >>> 0) - (start >>> 0)) / width.unit));
                 const at = stop <= 0 ? -1 : text.lastIndexOf(wanted, stop - 1);
                 return at < 0 ? 0 : (start >>> 0) + at * width.unit;
-            }, { returns: 'pointer' })),
+            }),
 
         /**
          * How many characters lead the string before one of the set; the
          * whole length when none is there. The I spelling ignores case.
          */
-        ...signedAll(
-            'int StrCSpnA(LPCSTR pszStr, LPCSTR pszSet)',
-            both('StrCSpn', 8, (width, [text, set])=>span(width, text, set, false))),
-        ...both('StrCSpnI', 8, (width, [text, set])=>span(width, text, set, true)),
+        ...both('int StrCSpn(LPCSTR pszStr, LPCSTR pszSet)',
+            (width, [text, set])=>span(width, text, set, false)),
+        ...both('int StrCSpnI(LPCWSTR pszStr, LPCWSTR pszSet)',
+            (width, [text, set])=>span(width, text, set, true)),
 
-        StrCmpW: signed(
-            'int StrCmpW(PCWSTR psz1, PCWSTR psz2)',
-            one(W, 8, (width, [first, second])=>compare(width, first, second, 0, null))),
+        StrCmpW: one('int StrCmpW(PCWSTR psz1, PCWSTR psz2)',
+            W, (width, [first, second])=>compare(width, first, second, 0, null)),
 
-        StrCmpIW: signed(
-            'int StrCmpIW(PCWSTR psz1, PCWSTR psz2)',
-            one(W, 8, (width, [first, second])=>
-                compare(width, first, second, NORM_IGNORECASE, null))),
+        StrCmpIW: one('int StrCmpIW(PCWSTR psz1, PCWSTR psz2)', W, (width, [first, second])=>
+            compare(width, first, second, NORM_IGNORECASE, null)),
 
-        ...signedAll(
-            'int StrCmpNA(PCSTR psz1, PCSTR psz2, int nChar)',
-            both('StrCmpN', 12, (width, [first, second, count])=>
-                compare(width, first, second, 0, count | 0))),
+        ...both('int StrCmpN(PCSTR psz1, PCSTR psz2, int nChar)', (width, [first, second, count])=>
+            compare(width, first, second, 0, count | 0)),
 
-        ...signedAll(
-            'int StrCmpNIA(PCSTR psz1, PCSTR psz2, int nChar)',
-            both('StrCmpNI', 12, (width, [first, second, count])=>
-                compare(width, first, second, NORM_IGNORECASE, count | 0))),
+        ...both('int StrCmpNI(PCSTR psz1, PCSTR psz2, int nChar)', (width, [first, second, count])=>
+            compare(width, first, second, NORM_IGNORECASE, count | 0)),
 
         /** The copy's destination. */
-        StrCpyW: { sig: 'PWSTR StrCpyW(PWSTR psz1, PCWSTR psz2)',
-            ...one(W, 8, (width, [destination, source])=>{
-                const text = width.read(source);
-                if ((destination >>> 0) !== 0 && text !== null)
-                {
-                    guest.setBytes(destination, width.sz(text));
-                }
-                return wholeAddress(destination);
-            }) },
+        StrCpyW: one('PWSTR StrCpyW(PWSTR psz1, PCWSTR psz2)', W, (width, [destination, source])=>{
+            const text = width.read(source);
+            if ((destination >>> 0) !== 0 && text !== null)
+            {
+                guest.setBytes(destination, width.sz(text));
+            }
+            return wholeAddress(destination);
+        }),
 
         /**
          * At most cchMax characters, the terminator one of them: with room for
@@ -438,33 +404,31 @@ export function createStringFunctions(host, { A, W }){
          * empty one, and with no room nothing is written (Wine's
          * test_StrXXX_overflows).
          */
-        StrCpyNW: { sig: 'PWSTR StrCpyNW(PWSTR pszDst, PCWSTR pszSrc, int cchMax)',
-            ...one(W, 12, (width, [destination, source, room])=>{
+        StrCpyNW: one('PWSTR StrCpyNW(PWSTR pszDst, PCWSTR pszSrc, int cchMax)',
+            W, (width, [destination, source, room])=>{
                 if ((destination >>> 0) !== 0 && (room | 0) > 0)
                 {
                     writeCut(width, destination, (room | 0) > 1 ? width.read(source) ?? '' : '',
                         room | 0);
                 }
                 return wholeAddress(destination);
-            }) },
+            }),
 
         /** Psz2 appended to psz1. */
-        StrCatW: { sig: 'PWSTR StrCatW(PWSTR psz1, PCWSTR psz2)',
-            ...one(W, 8, (width, [destination, source])=>{
-                const head = width.read(destination);
-                const tail = width.read(source);
-                if (head !== null && tail !== null)
-                {
-                    guest.setBytes(destination + head.length * width.unit,
-                        width.sz(tail));
-                }
-                return wholeAddress(destination);
-            }) },
+        StrCatW: one('PWSTR StrCatW(PWSTR psz1, PCWSTR psz2)', W, (width, [destination, source])=>{
+            const head = width.read(destination);
+            const tail = width.read(source);
+            if (head !== null && tail !== null)
+            {
+                guest.setBytes(destination + head.length * width.unit,
+                    width.sz(tail));
+            }
+            return wholeAddress(destination);
+        }),
 
         /** pszSrc appended, cut to what the buffer holds with its terminator. */
-        ...signedAll(
-            'PSTR StrCatBuffA(PSTR pszDest, PCSTR pszSrc, int cchDestBuffSize)',
-            both('StrCatBuff', 12, (width, [destination, source, size])=>{
+        ...both('PSTR StrCatBuff(PSTR pszDest, PCSTR pszSrc, int cchDestBuffSize)',
+            (width, [destination, source, size])=>{
                 const head = width.read(destination);
                 const tail = width.read(source);
                 if (head !== null && tail !== null && (size | 0) > head.length)
@@ -473,71 +437,62 @@ export function createStringFunctions(host, { A, W }){
                         (size | 0) - head.length);
                 }
                 return wholeAddress(destination);
-            }, { returns: 'pointer' })),
+            }),
 
         /** A copy the caller LocalFrees. */
-        ...signedAll(
-            'PSTR StrDupA(PCSTR pszSrch)',
-            both('StrDup', 4, (width, [source])=>duplicate(width, source), { returns: 'pointer' })),
+        ...both('PSTR StrDup(PCSTR pszSrch)', (width, [source])=>duplicate(width, source)),
 
         /**
          * A wide copy, from either spelling, in memory the caller frees with
          * CoTaskMemFree. No string is E_INVALIDARG with a null copy (Wine's
          * test_SHStrDupN).
          */
-        ...signedAll(
-            'HRESULT SHStrDupA(LPCSTR psz, LPWSTR *ppwsz)',
-            both('SHStrDup', 8, (width, [source, out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_INVALIDARG;
-                }
-                const text = (source >>> 0) === 0 ? null : width.read(source);
-                const block = text === null ? 0 : host.allocate?.((text.length + 1) * 2) ?? 0;
-                if (block !== 0)
-                {
-                    guest.setBytes(block, W.sz(/** @type {string} */ (text)));
-                }
-                guest.setBytes(out, Uint8Array.of(block & 0xff, block >>> 8 & 0xff,
-                    block >>> 16 & 0xff, block >>> 24 & 0xff));
-                return text === null ? E_INVALIDARG : block === 0 ? E_OUTOFMEMORY : S_OK;
-            })),
+        ...both('HRESULT SHStrDup(LPCSTR psz, LPWSTR *ppwsz)', (width, [source, out])=>{
+            if ((out >>> 0) === 0)
+            {
+                return E_INVALIDARG;
+            }
+            const text = (source >>> 0) === 0 ? null : width.read(source);
+            const block = text === null ? 0 : host.allocate?.((text.length + 1) * 2) ?? 0;
+            if (block !== 0)
+            {
+                guest.setBytes(block, W.sz(/** @type {string} */ (text)));
+            }
+            guest.setBytes(out, Uint8Array.of(block & 0xff, block >>> 8 & 0xff,
+                block >>> 16 & 0xff, block >>> 24 & 0xff));
+            return text === null ? E_INVALIDARG : block === 0 ? E_OUTOFMEMORY : S_OK;
+        }),
 
         /**
          * Where the second string first is in the first, case and all; NULL
          * for an empty one (Wine's test_StrStrA).
          */
-        ...signedAll(
-            'PSTR StrStrA(PCSTR pszFirst, PCSTR pszSrch)',
-            both('StrStr', 8, (width, [first, second])=>{
-                const text = width.read(first);
-                const wanted = width.read(second);
-                const at = text === null || !wanted ? -1 : text.indexOf(wanted);
-                return at < 0 ? 0 : (first >>> 0) + at * width.unit;
-            }, { returns: 'pointer' })),
+        ...both('PSTR StrStr(PCSTR pszFirst, PCSTR pszSrch)', (width, [first, second])=>{
+            const text = width.read(first);
+            const wanted = width.read(second);
+            const at = text === null || !wanted ? -1 : text.indexOf(wanted);
+            return at < 0 ? 0 : (first >>> 0) + at * width.unit;
+        }),
 
         /**
          * StrStr with case ignored, folded a character at a time so a match's
          * place in the folded text is its place in the caller's; NULL for an
          * empty search (Wine's test_StrStrIA).
          */
-        ...signedAll(
-            'PSTR StrStrIA(PCSTR pszFirst, PCSTR pszSrch)',
-            both('StrStrI', 8, (width, [first, second])=>{
-                const text = width.read(first);
-                const wanted = width.read(second);
-                const at = text === null || !wanted ? -1 : foldName(text).indexOf(foldName(wanted));
-                return at < 0 ? 0 : (first >>> 0) + at * width.unit;
-            }, { returns: 'pointer' })),
+        ...both('PSTR StrStrI(PCSTR pszFirst, PCSTR pszSrch)', (width, [first, second])=>{
+            const text = width.read(first);
+            const wanted = width.read(second);
+            const at = text === null || !wanted ? -1 : foldName(text).indexOf(foldName(wanted));
+            return at < 0 ? 0 : (first >>> 0) + at * width.unit;
+        }),
 
         /**
          * The last place the search starts before pszLast, case ignored; a
          * match may run past pszLast, and a null pszLast is the whole string
          * (Wine's test_StrRStrI).
          */
-        ...signedAll(
-            'PSTR StrRStrIA(PCSTR pszSource, PCSTR pszLast, PCSTR pszSrch)',
-            both('StrRStrI', 12, (width, [source, last, search])=>{
+        ...both('PSTR StrRStrI(PCSTR pszSource, PCSTR pszLast, PCSTR pszSrch)',
+            (width, [source, last, search])=>{
                 const text = width.read(source);
                 const wanted = width.read(search);
                 if (text === null || !wanted)
@@ -549,13 +504,11 @@ export function createStringFunctions(host, { A, W }){
                         Math.floor(((last >>> 0) - (source >>> 0)) / width.unit));
                 const at = stop <= 0 ? -1 : foldName(text).lastIndexOf(foldName(wanted), stop - 1);
                 return at < 0 ? 0 : (source >>> 0) + at * width.unit;
-            }, { returns: 'pointer' })),
+            }),
 
         /** `timeInterval`'s text, cut to the buffer; the characters written. */
-        ...signedAll(
-            'int StrFromTimeIntervalA(PSTR pszOut, UINT cchMax, DWORD dwTimeMS, '
-                + 'int digits)',
-            both('StrFromTimeInterval', 16, (width, [buffer, room, milliseconds, digits])=>{
+        ...both('int StrFromTimeInterval(PSTR pszOut, UINT cchMax, DWORD dwTimeMS, int digits)',
+            (width, [buffer, room, milliseconds, digits])=>{
                 const text = timeInterval(milliseconds, digits);
                 if ((buffer >>> 0) === 0 || (room >>> 0) === 0)
                 {
@@ -563,12 +516,10 @@ export function createStringFunctions(host, { A, W }){
                 }
                 writeCut(width, buffer, text, room >>> 0);
                 return Math.min(text.length, (room >>> 0) - 1);
-            })),
+            }),
 
-        ...signedAll(
-            'HRESULT StrRetToBufA(STRRET *pstr, PCUITEMID_CHILD pidl, '
-                + 'LPSTR pszBuf, UINT cchBuf)',
-            both('StrRetToBuf', 16, strRetToBuf)),
+        ...both('HRESULT StrRetToBuf(STRRET *pstr, PCUITEMID_CHILD pidl, LPSTR pszBuf, '
+            + 'UINT cchBuf)', strRetToBuf),
 
         /** StrRetToBuf's text as a BSTR the caller frees with SysFreeString. */
         StrRetToBSTR: {
@@ -607,46 +558,45 @@ export function createStringFunctions(host, { A, W }){
         },
 
         /** StrChr within the first cchMax characters. */
-        StrChrNW: { sig: 'PWSTR StrChrNW(PCWSTR pszStart, WCHAR wMatch, UINT cchMax)',
-            ...one(W, 12, (width, [start, code, count])=>{
+        StrChrNW: one('PWSTR StrChrNW(PCWSTR pszStart, WCHAR wMatch, UINT cchMax)',
+            W, (width, [start, code, count])=>{
                 const text = width.read(start)?.slice(0, count >>> 0) ?? null;
                 const wanted = searched(width, code);
                 const at = text === null || wanted === null ? -1 : text.indexOf(wanted);
                 return at < 0 ? 0 : (start >>> 0) + at * width.unit;
-            }) },
+            }),
 
         /** The first character of the string that is in the set, or NULL. */
-        ...signedAll(
-            'PSTR StrPBrkA(PCSTR psz, PCSTR pszSet)',
-            both('StrPBrk', 8, (width, [text, set])=>{
-                const string = width.read(text);
-                const stops = width.read(set);
-                if (string === null || !stops)
-                {
-                    return 0;
-                }
-                const at = [...string].findIndex(c=>stops.includes(c));
-                return at < 0 ? 0 : (text >>> 0) + at * width.unit;
-            }, { returns: 'pointer' })),
+        ...both('PSTR StrPBrk(PCSTR psz, PCSTR pszSet)', (width, [text, set])=>{
+            const string = width.read(text);
+            const stops = width.read(set);
+            if (string === null || !stops)
+            {
+                return 0;
+            }
+            const at = [...string].findIndex(c=>stops.includes(c));
+            return at < 0 ? 0 : (text >>> 0) + at * width.unit;
+        }),
 
         /**
          * StrStr where the match starts within the first cchMax characters,
          * running past them if it must (Wine's test_StrStrNW); the I form
          * ignores case.
          */
-        StrStrNW: { sig: 'PWSTR StrStrNW(PCWSTR pszFirst, PCWSTR pszSrch, UINT cchMax)',
-            ...one(W, 12, (width, [first, second, count])=>{
+        StrStrNW: one('PWSTR StrStrNW(PCWSTR pszFirst, PCWSTR pszSrch, UINT cchMax)',
+            W, (width, [first, second, count])=>{
                 const text = width.read(first);
                 const wanted = width.read(second);
                 const at = text === null || !wanted ? -1 : text.indexOf(wanted);
                 return at < 0 || at >= (count >>> 0) ? 0 : (first >>> 0) + at * width.unit;
-            }) },
-        StrStrNIW: one(W, 12, (width, [first, second, count])=>{
-            const text = width.read(first);
-            const wanted = width.read(second);
-            const at = text === null || !wanted ? -1 : foldName(text).indexOf(foldName(wanted));
-            return at < 0 || at >= (count >>> 0) ? 0 : (first >>> 0) + at * width.unit;
-        }),
+            }),
+        StrStrNIW: one('LPWSTR StrStrNIW(LPCWSTR pszFirst, LPCWSTR pszSrch, UINT cchMax)',
+            W, (width, [first, second, count])=>{
+                const text = width.read(first);
+                const wanted = width.read(second);
+                const at = text === null || !wanted ? -1 : foldName(text).indexOf(foldName(wanted));
+                return at < 0 || at >= (count >>> 0) ? 0 : (first >>> 0) + at * width.unit;
+            }),
 
         /**
          * The source copied in at a place in the buffer -- -1 is the end of
@@ -654,29 +604,26 @@ export function createStringFunctions(host, { A, W }){
          * fit with its terminator; where the copy ends. A place past the
          * buffer writes nothing (Wine's test_StrCatChainW).
          */
-        StrCatChainW: signed(
-            'DWORD StrCatChainW(PWSTR pszDst, DWORD cchDst, DWORD ichAt, '
-                + 'PCWSTR pszSrc)',
-            one(W, 16, (width, [destination, size, place, source])=>{
-                const room = size >>> 0;
-                let at = (place | 0) === -1 ? (width.read(destination) ?? '').length : place >>> 0;
-                if ((destination >>> 0) === 0 || room === 0 || at > room)
-                {
-                    return at;
-                }
-                if (at === room)
-                {
-                    at--;
-                }
-                const text = (width.read(source) ?? '').slice(0, room - at - 1);
-                guest.setBytes(destination + at * width.unit, width.sz(text));
-                return at + text.length;
-            })),
+        StrCatChainW: one('DWORD StrCatChainW(PWSTR pszDst, DWORD cchDst, DWORD ichAt, '
+            + 'PCWSTR pszSrc)', W, (width, [destination, size, place, source])=>{
+            const room = size >>> 0;
+            let at = (place | 0) === -1 ? (width.read(destination) ?? '').length : place >>> 0;
+            if ((destination >>> 0) === 0 || room === 0 || at > room)
+            {
+                return at;
+            }
+            if (at === room)
+            {
+                at--;
+            }
+            const text = (width.read(source) ?? '').slice(0, room - at - 1);
+            guest.setBytes(destination + at * width.unit, width.sz(text));
+            return at + text.length;
+        }),
 
         /** StrCpyN that answers where the copy's terminator went. */
-        ...signedAll(
-            'PSTR StrCpyNXA(PSTR pszDst, PCSTR pszSrc, int cchMax)',
-            both('StrCpyNX', 12, (width, [destination, source, count])=>{
+        ...both('PSTR StrCpyNX(PSTR pszDst, PCSTR pszSrc, int cchMax)',
+            (width, [destination, source, count])=>{
                 if ((destination >>> 0) === 0 || (count | 0) <= 0)
                 {
                     return wholeAddress(destination);
@@ -684,12 +631,11 @@ export function createStringFunctions(host, { A, W }){
                 const text = (width.read(source) ?? '').slice(0, (count | 0) - 1);
                 guest.setBytes(destination, width.sz(text));
                 return (destination >>> 0) + text.length * width.unit;
-            }, { returns: 'pointer' })),
+            }),
 
         /** A copy cut to the buffer; the characters written, terminator and all. */
-        SHAnsiToAnsi: signed(
-            'DWORD SHAnsiToAnsi(LPCSTR lpszSrc, LPSTR lpszDst, int iLen)',
-            one(A, 12, (width, [source, destination, count])=>{
+        SHAnsiToAnsi: one('DWORD SHAnsiToAnsi(LPCSTR lpszSrc, LPSTR lpszDst, int iLen)',
+            A, (width, [source, destination, count])=>{
                 const text = (width.read(source) ?? '').slice(0, Math.max(0, (count | 0) - 1));
                 if ((destination >>> 0) === 0 || (count | 0) <= 0)
                 {
@@ -697,92 +643,80 @@ export function createStringFunctions(host, { A, W }){
                 }
                 guest.setBytes(destination, width.sz(text));
                 return text.length + 1;
-            })),
-        SHUnicodeToUnicode: signed(
-            'DWORD SHUnicodeToUnicode(LPCWSTR lpszSrc, '
-                + 'LPWSTR lpszDst, int iLen)',
-            one(W, 12, (width, [source, destination, count])=>{
-                const text = (width.read(source) ?? '').slice(0, Math.max(0, (count | 0) - 1));
-                if ((destination >>> 0) === 0 || (count | 0) <= 0)
-                {
-                    return 0;
-                }
-                guest.setBytes(destination, width.sz(text));
-                return text.length + 1;
-            })),
+            }),
+        SHUnicodeToUnicode: one('DWORD SHUnicodeToUnicode(LPCWSTR lpszSrc, LPWSTR lpszDst, '
+            + 'int iLen)', W, (width, [source, destination, count])=>{
+            const text = (width.read(source) ?? '').slice(0, Math.max(0, (count | 0) - 1));
+            if ((destination >>> 0) === 0 || (count | 0) <= 0)
+            {
+                return 0;
+            }
+            guest.setBytes(destination, width.sz(text));
+            return text.length + 1;
+        }),
 
         /**
          * Zero when the two are one character
          * whatever its case, as StrCmpI compares.
          */
-        ...signedAll(
-            'BOOL ChrCmpIA(WORD w1, WORD w2)',
-            both('ChrCmpI', 8, (width, [first, second])=>{
-                const a = searched(width, first) ?? '';
-                const b = searched(width, second) ?? '';
-                return foldName(a) === foldName(b) ? 0 : 1;
-            })),
+        ...both('BOOL ChrCmpI(WORD w1, WORD w2)', (width, [first, second])=>{
+            const a = searched(width, first) ?? '';
+            const b = searched(width, second) ?? '';
+            return foldName(a) === foldName(b) ? 0 : 1;
+        }),
 
         /**
          * Whether the first nChar characters of each are equal, as
          * CompareString has them, with case or without.
          */
-        ...signedAll(
-            'BOOL StrIsIntlEqualA(BOOL fCaseSens, LPCSTR pString1, '
-                + 'LPCSTR pString2, int nChar)',
-            both('StrIsIntlEqual', 16, (width, [sensitive, first, second, count])=>
+        ...both('BOOL StrIsIntlEqual(BOOL fCaseSens, LPCSTR pString1, LPCSTR pString2, int nChar)',
+            (width, [sensitive, first, second, count])=>
                 (compare(width, first, second, sensitive ? 0 : NORM_IGNORECASE, count | 0) === 0
-                    ? 1 : 0))),
-        ...both('IntlStrEqWorker', 16, (width, [sensitive, first, second, count])=>
+                    ? 1 : 0)),
+        ...both('BOOL IntlStrEqWorker(BOOL fCaseSens, LPCWSTR lpString1, LPCWSTR lpString2, '
+            + 'int nChar)', (width, [sensitive, first, second, count])=>
             (compare(width, first, second, sensitive ? 0 : NORM_IGNORECASE, count | 0) === 0
                 ? 1 : 0)),
 
         /** `byteSize`'s text, cut to the buffer; the buffer. */
-        StrFormatByteSizeA: { sig: 'PSTR StrFormatByteSizeA(DWORD dw, PSTR pszBuf, UINT cchBuf)',
-            ...one(A, 12, (width, [size, buffer, room])=>{
+        StrFormatByteSizeA: one('PSTR StrFormatByteSizeA(DWORD dw, PSTR pszBuf, UINT cchBuf)',
+            A, (width, [size, buffer, room])=>{
                 writeCut(width, buffer, byteSize(BigInt(size >>> 0)), room >>> 0);
                 return wholeAddress(buffer);
-            }) },
-        StrFormatByteSizeW: signed(
-            'PWSTR StrFormatByteSizeW(LONGLONG qdw, PWSTR pszBuf, '
-                + 'UINT cchBuf)',
-            one(W, 16, (width, [low, high, buffer, room])=>{
+            }),
+        StrFormatByteSizeW: one('PWSTR StrFormatByteSizeW(LONGLONG qdw, PWSTR pszBuf, UINT cchBuf)',
+            W, (width, [low, high, buffer, room])=>{
                 writeCut(width, buffer, byteSize(int64(low, high)), room >>> 0);
                 return wholeAddress(buffer);
-            }, { quadwords: [0], returns: 'pointer' })),
-        StrFormatByteSize64A: signed(
-            'PSTR StrFormatByteSize64A(LONGLONG qdw, PSTR pszBuf, '
-                + 'UINT cchBuf)',
-            one(A, 16, (width, [low, high, buffer, room])=>{
-                writeCut(width, buffer, byteSize(int64(low, high)), room >>> 0);
-                return wholeAddress(buffer);
-            }, { quadwords: [0], returns: 'pointer' })),
+            }),
+        StrFormatByteSize64A: one('PSTR StrFormatByteSize64A(LONGLONG qdw, PSTR pszBuf, '
+            + 'UINT cchBuf)', A, (width, [low, high, buffer, room])=>{
+            writeCut(width, buffer, byteSize(int64(low, high)), room >>> 0);
+            return wholeAddress(buffer);
+        }),
 
         /**
          * The same text, its last digit rounded (SFBS_FLAGS_ROUND_TO_NEAREST_DISPLAYED_DIGIT)
          * or cut (SFBS_FLAGS_TRUNCATE_UNDISPLAYED_DECIMAL_DIGITS); any other
          * flag, or no buffer, is E_INVALIDARG.
          */
-        StrFormatByteSizeEx: signed(
-            'HRESULT StrFormatByteSizeEx(ULONGLONG ull, '
-                + 'SFBS_FLAGS flags, PWSTR pszBuf, UINT cchBuf)',
-            one(W, 20, (width, [low, high, flags, buffer, room])=>{
-                if ((flags !== 1 && flags !== 2) || (room >>> 0) === 0 || (buffer >>> 0) === 0)
-                {
-                    return E_INVALIDARG;
-                }
-                const size = BigInt.asUintN(64, int64(low, high));
-                writeCut(width, buffer, byteSize(size, flags === 1), room >>> 0);
-                return S_OK;
-            }, { quadwords: [0] })),
+        StrFormatByteSizeEx: one('HRESULT StrFormatByteSizeEx(ULONGLONG ull, SFBS_FLAGS flags, '
+            + 'PWSTR pszBuf, UINT cchBuf)', W, (width, [low, high, flags, buffer, room])=>{
+            if ((flags !== 1 && flags !== 2) || (room >>> 0) === 0 || (buffer >>> 0) === 0)
+            {
+                return E_INVALIDARG;
+            }
+            const size = BigInt.asUintN(64, int64(low, high));
+            writeCut(width, buffer, byteSize(size, flags === 1), room >>> 0);
+            return S_OK;
+        }),
 
         /** `kbSize`'s text, cut to the buffer; the buffer. */
-        ...signedAll(
-            'PSTR StrFormatKBSizeA(LONGLONG qdw, PSTR pszBuf, UINT cchBuf)',
-            both('StrFormatKBSize', 16, (width, [low, high, buffer, room])=>{
+        ...both('PSTR StrFormatKBSize(LONGLONG qdw, PSTR pszBuf, UINT cchBuf)',
+            (width, [low, high, buffer, room])=>{
                 writeCut(width, buffer, kbSize(int64(low, high)), room >>> 0);
                 return wholeAddress(buffer);
-            }, { quadwords: [0], returns: 'pointer' })),
+            }),
 
         /**
          * The C runtime's formatting, cut to the buffer with its terminator:
@@ -815,30 +749,25 @@ export function createStringFunctions(host, { A, W }){
          * The C-locale comparisons: character by character by code, with no
          * locale's ordering; the I spellings fold case first.
          */
-        ...signedAll(
-            'int StrCmpCA(LPCSTR pszStr1, LPCSTR pszStr2)',
-            both('StrCmpC', 8, (width, [first, second])=>ordinal(width, first, second, false,
-                null))),
-        ...signedAll(
-            'int StrCmpICA(LPCSTR pszStr1, LPCSTR pszStr2)',
-            both('StrCmpIC', 8, (width, [first, second])=>ordinal(width, first, second, true,
-                null))),
-        ...signedAll(
-            'int StrCmpNCA(LPCSTR pszStr1, LPCSTR pszStr2, int nChar)',
-            both('StrCmpNC', 12, (width, [first, second, count])=>
-                ordinal(width, first, second, false, count | 0))),
-        ...signedAll(
-            'int StrCmpNICA(LPCSTR pszStr1, LPCSTR pszStr2, int nChar)',
-            both('StrCmpNIC', 12, (width, [first, second, count])=>
-                ordinal(width, first, second, true, count | 0))),
+        ...both('int StrCmpC(LPCSTR pszStr1, LPCSTR pszStr2)',
+            (width, [first, second])=>ordinal(width, first, second, false,
+                null)),
+        ...both('int StrCmpIC(LPCSTR pszStr1, LPCSTR pszStr2)',
+            (width, [first, second])=>ordinal(width, first, second, true,
+                null)),
+        ...both('int StrCmpNC(LPCSTR pszStr1, LPCSTR pszStr2, int nChar)',
+            (width, [first, second, count])=>
+                ordinal(width, first, second, false, count | 0)),
+        ...both('int StrCmpNIC(LPCSTR pszStr1, LPCSTR pszStr2, int nChar)',
+            (width, [first, second, count])=>
+                ordinal(width, first, second, true, count | 0)),
 
         /**
          * Explorer's ordering of names: case ignored, and a run of digits
          * compared as the number it spells, so "File2" comes before "File10".
          */
-        StrCmpLogicalW: signed(
-            'int StrCmpLogicalW(PCWSTR psz1, PCWSTR psz2)',
-            one(W, 8, (width, [first, second])=>{
+        StrCmpLogicalW: one('int StrCmpLogicalW(PCWSTR psz1, PCWSTR psz2)',
+            W, (width, [first, second])=>{
                 const a = width.read(first);
                 const b = width.read(second);
                 if (a === null || b === null)
@@ -846,15 +775,14 @@ export function createStringFunctions(host, { A, W }){
                     return a === b ? 0 : a === null ? -1 : 1;
                 }
                 return logicalOrder(a, b);
-            })),
+            }),
 
         /**
          * At most cchMax - 1 characters of the back added to the front, and
          * the terminator after them; the front is the answer.
          */
-        ...signedAll(
-            'LPSTR StrNCatA(LPSTR pszFront, LPCSTR pszBack, int cchMax)',
-            both('StrNCat', 12, (width, [front, back, count])=>{
+        ...both('LPSTR StrNCat(LPSTR pszFront, LPCSTR pszBack, int cchMax)',
+            (width, [front, back, count])=>{
                 const head = width.read(front);
                 const tail = width.read(back);
                 if (head === null || tail === null || (count | 0) <= 0)
@@ -864,12 +792,11 @@ export function createStringFunctions(host, { A, W }){
                 guest.setBytes(front + head.length * width.unit,
                     width.sz(tail.slice(0, (count | 0) - 1)));
                 return wholeAddress(front);
-            }, { returns: 'pointer' })),
+            }),
 
         /** StrRChr with case ignored. */
-        ...signedAll(
-            'LPSTR StrRChrIA(LPCSTR pszStart, LPCSTR pszEnd, WORD wMatch)',
-            both('StrRChrI', 12, (width, [start, end, code])=>{
+        ...both('LPSTR StrRChrI(LPCSTR pszStart, LPCSTR pszEnd, WORD wMatch)',
+            (width, [start, end, code])=>{
                 const text = width.read(start);
                 if (text === null)
                 {
@@ -886,65 +813,60 @@ export function createStringFunctions(host, { A, W }){
                     }
                 }
                 return 0;
-            }, { returns: 'pointer' })),
+            }),
 
         /** How many characters lead the string that are all of the set. */
-        ...signedAll(
-            'int StrSpnA(LPCSTR psz, LPCSTR pszSet)',
-            both('StrSpn', 8, (width, [text, set])=>{
-                const string = width.read(text);
-                const allowed = width.read(set);
-                if (string === null || allowed === null)
-                {
-                    return 0;
-                }
-                let at = 0;
-                while (at < string.length && allowed.includes(string[at]))
-                {
-                    at++;
-                }
-                return at;
-            })),
+        ...both('int StrSpn(LPCSTR psz, LPCSTR pszSet)', (width, [text, set])=>{
+            const string = width.read(text);
+            const allowed = width.read(set);
+            if (string === null || allowed === null)
+            {
+                return 0;
+            }
+            let at = 0;
+            while (at < string.length && allowed.includes(string[at]))
+            {
+                at++;
+            }
+            return at;
+        }),
 
         /**
          * The characters of the set taken off both ends, in place; TRUE when
          * any was.
          */
-        ...signedAll(
-            'BOOL StrTrimA(LPSTR psz, LPCSTR pszTrimChars)',
-            both('StrTrim', 8, (width, [text, set])=>{
-                const string = width.read(text);
-                const trimmed = width.read(set);
-                if (string === null || trimmed === null)
-                {
-                    return 0;
-                }
-                let from = 0;
-                let to = string.length;
-                while (from < to && trimmed.includes(string[from]))
-                {
-                    from++;
-                }
-                while (to > from && trimmed.includes(string[to - 1]))
-                {
-                    to--;
-                }
-                if (from === 0 && to === string.length)
-                {
-                    return 0;
-                }
-                guest.setBytes(text, width.sz(string.slice(from, to)));
-                return 1;
-            })),
+        ...both('BOOL StrTrim(LPSTR psz, LPCSTR pszTrimChars)', (width, [text, set])=>{
+            const string = width.read(text);
+            const trimmed = width.read(set);
+            if (string === null || trimmed === null)
+            {
+                return 0;
+            }
+            let from = 0;
+            let to = string.length;
+            while (from < to && trimmed.includes(string[from]))
+            {
+                from++;
+            }
+            while (to > from && trimmed.includes(string[to - 1]))
+            {
+                to--;
+            }
+            if (from === 0 && to === string.length)
+            {
+                return 0;
+            }
+            guest.setBytes(text, width.sz(string.slice(from, to)));
+            return 1;
+        }),
 
         /**
          * StrRetToBuf's text in a block of the COM allocator's, which the
          * caller frees with CoTaskMemFree; NULL and the failure for a STRRET
          * with no text.
          */
-        ...signedAll(
-            'HRESULT StrRetToStrA(STRRET *pstr, PCUITEMID_CHILD pidl, LPSTR *ppsz)',
-            both('StrRetToStr', 12, (width, [strret, item, out])=>{
+        ...both('HRESULT StrRetToStr(STRRET *pstr, PCUITEMID_CHILD pidl, LPSTR *ppsz)',
+            (width, [strret, item, out])=>{
                 if ((out >>> 0) === 0 || !host.allocate)
                 {
                     return E_INVALIDARG;
@@ -980,7 +902,7 @@ export function createStringFunctions(host, { A, W }){
                 {
                     host.free?.(scratch);
                 }
-            })),
+            }),
     };
 
     /**
@@ -1024,7 +946,6 @@ export function createStringFunctions(host, { A, W }){
     function listPrinter(width){
         const { handler } = printer(width);
         return {
-            argBytes: 16,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [destination, room, format, list])=>{
                 const words = (list >>> 0) === 0 ? []

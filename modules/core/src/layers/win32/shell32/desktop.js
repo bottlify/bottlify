@@ -322,10 +322,8 @@ export function createDesktopFunctions(host){
          * the object's server is not loaded into this one in its place, since
          * the object would then run where the program does not expect it.
          */
-        SHLoadInProc: signed(
-            'HRESULT SHLoadInProc(REFCLSID rclsid)',
-            refuse('SHLoadInProc', { argBytes: 4, answer: E_FAIL,
-                why: 'no shell process to load an object into' })),
+        SHLoadInProc: refuse('HRESULT SHLoadInProc(REFCLSID rclsid)', { answer: E_FAIL,
+            why: 'no shell process to load an object into' }),
 
         /**
          * A document noted in the Start menu's recent list. There is no Start

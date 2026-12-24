@@ -34,7 +34,6 @@ import { SharedBlock } from '../common/owned-bytes.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { keepBlock } from '../common/kept.js';
 import { guestBytesEqual, verifyGuestRange, writeRange } from '../../../system/port.js';
-import { signed } from '../../../system/signature.js';
 
 /** @typedef {import('../crypto/digest.js').Digest} Digest */
 /** @typedef {import('../crypto/rc4.js').StreamCipher} StreamCipher */
@@ -278,7 +277,7 @@ function createDigest(algid){
  */
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
  * @param {CryptoHost} host
  */
@@ -754,7 +753,8 @@ export function createCryptoFunctions(host){
      * @param {string} name
      */
     const signHash = name=>({
-        argBytes: 24,
+        sig: 'BOOL CryptSignHash(HCRYPTHASH hHash, DWORD dwKeySpec, LPCSTR szDescription, '
+            + 'DWORD dwFlags, BYTE *pbSignature, DWORD *pdwSigLen)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [hashHandle])=>{
             if (!asHash(hashHandle))
@@ -772,7 +772,8 @@ export function createCryptoFunctions(host){
      * the modulus, the recovered DigestInfo compared with the hash's own.
      */
     const verifySignature = {
-        argBytes: 24,
+        sig: 'BOOL CryptVerifySignature(HCRYPTHASH hHash, const BYTE *pbSignature, '
+            + 'DWORD dwSigLen, HCRYPTKEY hPubKey, LPCSTR szDescription, DWORD dwFlags)',
         /** @param {number[]} args */
         handler: ([hashHandle, signature, sigLen, pubKeyHandle, , flags])=>{
             const hash = asHash(hashHandle);
@@ -1765,7 +1766,8 @@ export function createCryptoFunctions(host){
          * this provider holds.
          */
         CryptExportKey: {
-            sig: 'BOOL CryptExportKey(hKey, hExpKey, dwBlobType, dwFlags, pbData, pdwDataLen)',
+            sig: 'BOOL CryptExportKey(HCRYPTKEY hKey, HCRYPTKEY hExpKey, DWORD dwBlobType, '
+                + 'DWORD dwFlags, BYTE *pbData, DWORD *pdwDataLen)',
             /** @param {number[]} args */
             handler: ([keyHandle, expKeyHandle, blobType, , data, sizePointer])=>{
                 const key = asKey(keyHandle);
@@ -1854,29 +1856,17 @@ export function createCryptoFunctions(host){
             },
         },
 
-        CryptSignHashA: signed(
-            'BOOL CryptSignHashA(HCRYPTHASH hHash, DWORD dwKeySpec, LPCSTR szDescription, '
-                + 'DWORD dwFlags, BYTE *pbSignature, DWORD *pdwSigLen)',
-            signHash('CryptSignHashA')),
+        CryptSignHashA: signHash('CryptSignHashA'),
 
         /**
          * The A form's answer: the description, the only text, is ignored by
          * every provider since NT 4 and read by neither.
          */
-        CryptSignHashW: signed(
-            'BOOL CryptSignHashW(HCRYPTHASH hHash, DWORD dwKeySpec, '
-                + 'LPCWSTR szDescription, DWORD dwFlags, BYTE *pbSignature, DWORD *pdwSigLen)',
-            signHash('CryptSignHashW')),
+        CryptSignHashW: signHash('CryptSignHashW'),
 
-        CryptVerifySignatureA: signed(
-            'BOOL CryptVerifySignatureA(HCRYPTHASH hHash, const BYTE *pbSignature, '
-                + 'DWORD dwSigLen, HCRYPTKEY hPubKey, LPCSTR szDescription, DWORD dwFlags)',
-            verifySignature),
+        CryptVerifySignatureA: verifySignature,
 
         /** The same verification: the description is not read. */
-        CryptVerifySignatureW: signed(
-            'BOOL CryptVerifySignatureW(HCRYPTHASH hHash, const BYTE *pbSignature, '
-                + 'DWORD dwSigLen, HCRYPTKEY hPubKey, LPCWSTR szDescription, DWORD dwFlags)',
-            verifySignature),
+        CryptVerifySignatureW: verifySignature,
     };
 }

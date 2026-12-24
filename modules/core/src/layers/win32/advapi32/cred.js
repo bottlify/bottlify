@@ -173,7 +173,7 @@ export const unmarshal = text=>{
  */
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
  * @param {CredHost} host
  */

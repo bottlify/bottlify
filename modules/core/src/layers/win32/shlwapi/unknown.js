@@ -16,7 +16,6 @@ import { compareGuestBytes, guestBytesEqual } from '../../../system/port.js';
 import { IID_IUNKNOWN, IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { parseGuid } from '../../../system/guid.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 const S_OK = 0;
 const E_FAIL = 0x80004005 | 0;
@@ -132,6 +131,9 @@ export function createUnknownFunctions(host){
         return S_OK;
     };
 
+    const load = forward(
+        'HRESULT SHLoadFromPropertyBag(IUnknown *lpUnknown, IPropertyBag *lpPropBag)',
+        [IID_IPERSISTPROPERTYBAG], 5, ([, bag])=>[bag, 0]);
     /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const table = {
         /**
@@ -410,86 +412,62 @@ export function createUnknownFunctions(host){
          * IObjectWithSite::SetSite, or where the object has none,
          * IInternetSecurityManager::SetSecuritySite.
          */
-        IUnknown_SetSite: signed(
-            'HRESULT IUnknown_SetSite(IUnknown *obj, IUnknown *site)',
-            forward([IID_IOBJECTWITHSITE, IID_IINTERNETSECURITYMANAGER], 3, 8,
-                ([, site])=>[site])),
+        IUnknown_SetSite: forward('HRESULT IUnknown_SetSite(IUnknown *obj, IUnknown *site)',
+            [IID_IOBJECTWITHSITE, IID_IINTERNETSECURITYMANAGER], 3, ([, site])=>[site]),
 
         /** IObjectWithSite::GetSite; NULL written first. */
-        IUnknown_GetSite: signed(
-            'HRESULT IUnknown_GetSite(LPUNKNOWN lpUnknown, REFIID iid, '
-                + 'PVOID *lppSite)',
-            forward([IID_IOBJECTWITHSITE], 4, 12, ([, iid, out])=>[iid, out], 2)),
+        IUnknown_GetSite: forward('HRESULT IUnknown_GetSite(LPUNKNOWN lpUnknown, REFIID iid, '
+            + 'PVOID *lppSite)', [IID_IOBJECTWITHSITE], 4, ([, iid, out])=>[iid, out], 2),
 
         /** IOleWindow::GetWindow, or IInternetSecurityMgrSite's. */
-        IUnknown_GetWindow: signed(
-            'HRESULT IUnknown_GetWindow(IUnknown *lpUnknown, '
-                + 'HWND *lphWnd)',
-            forward([IID_IOLEWINDOW, IID_IINTERNETSECURITYMGRSITE], 3, 8,
-                ([, out])=>[out], 1)),
+        IUnknown_GetWindow: forward('HRESULT IUnknown_GetWindow(IUnknown *lpUnknown, HWND *lphWnd)',
+            [IID_IOLEWINDOW, IID_IINTERNETSECURITYMGRSITE], 3, ([, out])=>[out], 1),
 
         /** IShellService::SetOwner. */
-        IUnknown_SetOwner: signed(
-            'HRESULT IUnknown_SetOwner(IUnknown *iface, IUnknown *pUnk)',
-            forward([IID_ISHELLSERVICE], 3, 8, ([, owner])=>[owner])),
+        IUnknown_SetOwner: forward('HRESULT IUnknown_SetOwner(IUnknown *iface, IUnknown *pUnk)',
+            [IID_ISHELLSERVICE], 3, ([, owner])=>[owner]),
 
-        IUnknown_QueryStatus: signed(
-            'HRESULT IUnknown_QueryStatus(IUnknown *lpUnknown, '
-                + 'REFGUID pguidCmdGroup, ULONG cCmds, OLECMD *prgCmds, OLECMDTEXT *pCmdText)',
-            forward([IID_IOLECOMMANDTARGET], 3, 20, ([, ...rest])=>rest)),
+        IUnknown_QueryStatus: forward('HRESULT IUnknown_QueryStatus(IUnknown *lpUnknown, '
+            + 'REFGUID pguidCmdGroup, ULONG cCmds, OLECMD *prgCmds, OLECMDTEXT *pCmdText)',
+        [IID_IOLECOMMANDTARGET], 3, ([, ...rest])=>rest),
 
-        IUnknown_Exec: signed(
-            'HRESULT IUnknown_Exec(IUnknown *lpUnknown, '
-                + 'REFGUID pguidCmdGroup, DWORD nCmdID, DWORD nCmdexecopt, VARIANT *pvaIn, '
-                + 'VARIANT *pvaOut)',
-            forward([IID_IOLECOMMANDTARGET], 4, 24, ([, ...rest])=>rest)),
+        IUnknown_Exec: forward('HRESULT IUnknown_Exec(IUnknown *lpUnknown, REFGUID pguidCmdGroup, '
+            + 'DWORD nCmdID, DWORD nCmdexecopt, VARIANT *pvaIn, VARIANT *pvaOut)',
+        [IID_IOLECOMMANDTARGET], 4, ([, ...rest])=>rest),
 
         /** IUnknown_QueryStatus, the reserved word passed over. */
-        MayQSForward: signed(
-            'HRESULT MayQSForward(IUnknown *lpUnknown, PVOID lpReserved, '
-                + 'REFGUID riidCmdGrp, ULONG cCmds, OLECMD *prgCmds, OLECMDTEXT *pCmdText)',
-            forward([IID_IOLECOMMANDTARGET], 3, 24, ([, , ...rest])=>rest)),
+        MayQSForward: forward('HRESULT MayQSForward(IUnknown *lpUnknown, PVOID lpReserved, '
+            + 'REFGUID riidCmdGrp, ULONG cCmds, OLECMD *prgCmds, OLECMDTEXT *pCmdText)',
+        [IID_IOLECOMMANDTARGET], 3, ([, , ...rest])=>rest),
 
-        MayExecForward: signed(
-            'HRESULT MayExecForward(IUnknown *lpUnknown, INT iUnk, '
-                + 'REFGUID pguidCmdGroup, DWORD nCmdID, DWORD nCmdexecopt, VARIANT *pvaIn, '
-                + 'VARIANT *pvaOut)',
-            forward([IID_IOLECOMMANDTARGET], 4, 28, ([, , ...rest])=>rest)),
+        MayExecForward: forward('HRESULT MayExecForward(IUnknown *lpUnknown, INT iUnk, '
+            + 'REFGUID pguidCmdGroup, DWORD nCmdID, DWORD nCmdexecopt, VARIANT *pvaIn, '
+            + 'VARIANT *pvaOut)', [IID_IOLECOMMANDTARGET], 4, ([, , ...rest])=>rest),
 
-        IUnknown_UIActivateIO: signed(
-            'HRESULT IUnknown_UIActivateIO(IUnknown *unknown, '
-                + 'BOOL activate, LPMSG msg)',
-            forward([IID_IINPUTOBJECT], 3, 12, ([, ...rest])=>rest)),
-        IUnknown_HasFocusIO: signed(
-            'HRESULT IUnknown_HasFocusIO(IUnknown *lpUnknown)',
-            forward([IID_IINPUTOBJECT], 4, 4, ()=>[])),
-        IUnknown_TranslateAcceleratorIO: signed(
-            'HRESULT IUnknown_TranslateAcceleratorIO(IUnknown *lpUnknown, '
-                + 'LPMSG lpMsg)',
-            forward([IID_IINPUTOBJECT], 5, 8, ([, ...rest])=>rest)),
+        IUnknown_UIActivateIO: forward('HRESULT IUnknown_UIActivateIO(IUnknown *unknown, '
+            + 'BOOL activate, LPMSG msg)', [IID_IINPUTOBJECT], 3, ([, ...rest])=>rest),
+        IUnknown_HasFocusIO: forward('HRESULT IUnknown_HasFocusIO(IUnknown *lpUnknown)',
+            [IID_IINPUTOBJECT], 4, ()=>[]),
+        IUnknown_TranslateAcceleratorIO: forward(
+            'HRESULT IUnknown_TranslateAcceleratorIO(IUnknown *lpUnknown, LPMSG lpMsg)',
+            [IID_IINPUTOBJECT], 5, ([, ...rest])=>rest),
 
-        IUnknown_OnFocusChangeIS: signed(
-            'HRESULT IUnknown_OnFocusChangeIS(LPUNKNOWN lpUnknown, '
-                + 'LPUNKNOWN pFocusObject, BOOL bFocus)',
-            forward([IID_IINPUTOBJECTSITE], 3, 12, ([, ...rest])=>rest)),
+        IUnknown_OnFocusChangeIS: forward('HRESULT IUnknown_OnFocusChangeIS(LPUNKNOWN lpUnknown, '
+            + 'LPUNKNOWN pFocusObject, BOOL bFocus)',
+        [IID_IINPUTOBJECTSITE], 3, ([, ...rest])=>rest),
 
-        IUnknown_TranslateAcceleratorOCS: signed(
-            'HRESULT IUnknown_TranslateAcceleratorOCS(IUnknown *lpUnknown, '
-                + 'LPMSG lpMsg, DWORD dwModifiers)',
-            forward([IID_IOLECONTROLSITE], 7, 12,
-                ([, ...rest])=>rest)),
-        IUnknown_OnFocusOCS: signed(
-            'HRESULT IUnknown_OnFocusOCS(IUnknown *lpUnknown, '
-                + 'BOOL fGotFocus)',
-            forward([IID_IOLECONTROLSITE], 8, 8, ([, ...rest])=>rest)),
+        IUnknown_TranslateAcceleratorOCS: forward(
+            'HRESULT IUnknown_TranslateAcceleratorOCS(IUnknown *lpUnknown, LPMSG lpMsg, '
+            + 'DWORD dwModifiers)', [IID_IOLECONTROLSITE], 7, ([, ...rest])=>rest),
+        IUnknown_OnFocusOCS: forward('HRESULT IUnknown_OnFocusOCS(IUnknown *lpUnknown, '
+            + 'BOOL fGotFocus)', [IID_IOLECONTROLSITE], 8, ([, ...rest])=>rest),
 
         /** IPersistPropertyBag::Load with no error log. */
         SHLoadFromPropertyBag: {
-            sig: 'HRESULT SHLoadFromPropertyBag(IUnknown *lpUnknown, IPropertyBag *lpPropBag)',
+            ...load,
             /** @param {number[]} args */
             handler: args=>(wholeAddress(args[0]) === 0 || wholeAddress(args[1]) === 0
-                ? E_INVALIDARG
-                : forward([IID_IPERSISTPROPERTYBAG], 5, 8, ([, bag])=>[bag, 0]).handler(args)),
+                ? E_INVALIDARG : load.handler(args)),
         },
 
         /** IUnknown_QueryService for SID_SWebBrowserApp. */
@@ -684,12 +662,12 @@ export function createUnknownFunctions(host){
      * go: E_FAIL with no object or none of them, NULL first written through
      * the out pointer at `clears` when there is one.
      *
-     * @param {Uint8Array[]} interfaces @param {number} slot @param {number} argBytes
+     * @param {string} sig @param {Uint8Array[]} interfaces @param {number} slot
      * @param {(args: number[]) => number[]} pick @param {number} [clears]
      */
-    function forward(interfaces, slot, argBytes, pick, clears){
+    function forward(sig, interfaces, slot, pick, clears){
         return {
-            argBytes,
+            sig,
             /** @param {number[]} args */
             handler: async(/** @type {number[]} */ args)=>{
                 if (clears !== undefined && (args[clears] >>> 0) !== 0)

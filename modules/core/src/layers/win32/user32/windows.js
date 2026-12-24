@@ -1122,10 +1122,9 @@ class WindowTable extends Map {
 }
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
- * `argBytes` is the size of the argument list the guest compiled against. All
- * of user32 is stdcall, the bridge's default, so none of them says so.
+ * All of user32 is stdcall, the bridge's default, so none of them says so.
  *
  * @param {WindowHost} host
  */
@@ -8922,7 +8921,6 @@ export function createWindowFunctions(host){
         UnregisterClass: {
             text: true,
             sig: 'BOOL UnregisterClass(LPCTSTR lpClassName, HINSTANCE hInstance)',
-            addresses: [1],
             handler: ([className, instance], text)=>unregister(className, text,
                 wholeAddress(instance)),
         },
@@ -8931,7 +8929,6 @@ export function createWindowFunctions(host){
         GetClassInfo: {
             text: true,
             sig: 'BOOL GetClassInfo(HINSTANCE, LPCTSTR lpClassName, LPWNDCLASSA/W lpWndClass)',
-            addresses: [0, 1],
             handler: ([instance, className, out], text)=>classInfo(instance, className, out, text,
                 false),
         },
@@ -8944,7 +8941,6 @@ export function createWindowFunctions(host){
         GetClassInfoEx: {
             text: true,
             sig: 'BOOL GetClassInfoEx(HINSTANCE, LPCTSTR lpClassName, LPWNDCLASSEXA/W)',
-            addresses: [0, 1],
             handler: ([instance, className, out], text)=>classInfo(instance, className, out, text,
                 true),
         },
@@ -9394,7 +9390,7 @@ export function createWindowFunctions(host){
             handler: ([hwnd])=>(live(hwnd) ? 1 : 0),
         },
         UnregisterTouchWindow: {
-            argBytes: 4,
+            sig: 'BOOL UnregisterTouchWindow(HWND hwnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>(live(hwnd) ? 1 : 0),
         },
@@ -9404,14 +9400,15 @@ export function createWindowFunctions(host){
             handler: ()=>0,
         },
         GetTouchInputInfo: {
-            argBytes: 16,
+            sig: 'BOOL GetTouchInputInfo(HTOUCHINPUT hTouchInput, UINT cInputs, '
+                + 'PTOUCHINPUT pInputs, int cbSize)',
             handler: ()=>{
                 host.setLastError?.(ERROR_INVALID_HANDLE);
                 return 0;
             },
         },
         CloseTouchInputHandle: {
-            argBytes: 4,
+            sig: 'BOOL CloseTouchInputHandle(HTOUCHINPUT hTouchInput)',
             handler: ()=>{
                 host.setLastError?.(ERROR_INVALID_HANDLE);
                 return 0;
@@ -9439,7 +9436,7 @@ export function createWindowFunctions(host){
             },
         },
         GetWindowDisplayAffinity: {
-            argBytes: 8,
+            sig: 'BOOL GetWindowDisplayAffinity(HWND hWnd, DWORD *pdwAffinity)',
             /** @param {number[]} args */
             handler: ([hwnd, out])=>{
                 const record = live(hwnd);
@@ -9629,7 +9626,6 @@ export function createWindowFunctions(host){
             text: true,
             sig: 'HHOOK SetWindowsHookEx(int idHook, HOOKPROC lpfn, HINSTANCE hmod, '
                 + 'DWORD dwThreadId)',
-            addresses: [1],
             handler: ([type, proc, module, thread])=>{
                 const kind = type | 0;
                 if (kind < WH_MIN || kind > WH_MAX)

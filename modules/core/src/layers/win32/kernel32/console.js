@@ -41,10 +41,9 @@ export const HANDLE_STDERR = 3;
  */
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
- * `argBytes` is the size of the argument list the guest compiled against. Both
- * are stdcall, which is the bridge's default, so neither says so.
+ * Both are stdcall, which is the bridge's default, so neither says so.
  *
  * Writing is not here. A standard handle and a file are written through the same
  * entry point, so it belongs with the one that knows about files -- two

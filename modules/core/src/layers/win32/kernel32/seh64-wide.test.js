@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createSeh64 } from './seh64.js';
 import { createUnwinder } from './unwind.js';
-import { wholeAddresses } from '../../bridge/internal/arguments.js';
+import { argumentPlan, typedArguments } from '../../bridge/internal/arguments.js';
 import { shapeOf } from '../../../system/signature.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -154,7 +154,7 @@ test('the unwind tables\' entries take a 64-bit caller\'s addresses whole, as th
      * A call as the bridge's `readLongCall` makes it from a 64-bit caller's
      * slots, one value each: a slot its dword with its high half beside it in
      * `args.high`, a declared quadword two dwords of the 32-bit signature, and
-     * the declared addresses joined again (`wholeAddresses`).
+     * the declared addresses joined again (`typedArguments`).
      *
      * @param {any} spec @param {number[]} slots
      */
@@ -176,7 +176,7 @@ test('the unwind tables\' entries take a 64-bit caller\'s addresses whole, as th
             }
         }
         assert.equal(args.length, argBytesOf(spec) / 4, 'the slots fill the signature\'s dwords');
-        wholeAddresses(shapeOf(spec).addresses ?? null, args, high);
+        typedArguments(argumentPlan(args.length, shapeOf(spec)), args, high);
         return spec.handler(Object.assign(args, { high }));
     };
     const out = WIDE + 0xe000;

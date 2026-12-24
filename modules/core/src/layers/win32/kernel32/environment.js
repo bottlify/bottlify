@@ -29,7 +29,6 @@ import {
 import { COMPUTER_NAME } from './drives.js';
 import { wholeAddress } from '../common/pointers.js';
 import { foldName } from '../../../system/text.js';
-import { signed } from '../../../system/signature.js';
 
 /** Error codes this file can produce. */
 const ERROR_ENVVAR_NOT_FOUND = 203;
@@ -446,7 +445,7 @@ export function createEnvironmentFunctions(host){
         /** @type {{ desktop: number, title: number } | null} */
         let strings = null;
         return {
-            argBytes: 4,
+            sig: 'VOID GetStartupInfo(LPSTARTUPINFO lpStartupInfo)',
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [info])=>{
                 const record = host.startup?.() ?? null;
@@ -507,7 +506,7 @@ export function createEnvironmentFunctions(host){
          */
         GetEnvironmentStrings: { sig: 'LPCH GetEnvironmentStrings(VOID)',
             handler: ()=>environmentBlock(false) },
-        GetEnvironmentStringsA: { returns: 'pointer', argBytes: 0,
+        GetEnvironmentStringsA: { sig: 'LPCH GetEnvironmentStringsA(void)',
             handler: ()=>environmentBlock(false) },
 
         GetEnvironmentStringsW: { sig: 'LPWCH GetEnvironmentStringsW(VOID)',
@@ -646,18 +645,13 @@ export function createEnvironmentFunctions(host){
             },
         },
 
-        /** VOID GetStartupInfoA(LPSTARTUPINFOA lpStartupInfo) */
-        GetStartupInfoA: signed(
-            'VOID GetStartupInfoA(LPSTARTUPINFO lpStartupInfo)',
-            startupInfo(false)),
+        GetStartupInfoA: startupInfo(false),
 
         /**
          * The same answer,
          * STARTUPINFOW being STARTUPINFOA's size with its strings wide.
          */
-        GetStartupInfoW: signed(
-            'VOID GetStartupInfoW(LPSTARTUPINFOW lpStartupInfo)',
-            startupInfo(true)),
+        GetStartupInfoW: startupInfo(true),
 
         /**
          * The same store as the ANSI form. Two stores would let a program set a

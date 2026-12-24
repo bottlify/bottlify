@@ -165,9 +165,9 @@ export function createKit(host){
                 {
                     return;
                 }
-                const methods = flatten(chain[i]).methods.map(([method, argBytes, marshal])=>{
+                const methods = flatten(chain[i]).methods.map(([method, , sig])=>{
                     const own = impl[method];
-                    return { name: method, argBytes, ...marshal, invoke: own ? guarded(own)
+                    return { name: method, sig, invoke: own ? guarded(own)
                         : ()=>{
                             diverge(`${link}::${method}`, 'not provided');
                             return E_NOTIMPL;

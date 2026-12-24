@@ -2943,7 +2943,7 @@ export function createDrawingFunctions(
             },
         },
         GetArcDirection: {
-            argBytes: 4,
+            sig: 'int GetArcDirection(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
