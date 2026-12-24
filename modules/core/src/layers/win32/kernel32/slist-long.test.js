@@ -53,17 +53,15 @@ test('each call answers and writes at 64 bits as its handler, over entries of an
             args: args.map((value, i)=>(name.endsWith('Ex') && i === 3 ? argumentOf(value, i)
                 : BigInt(value))), returnTo: RETURN });
         assert.ok(halted && m.rip() === RETURN + 1, `${name} returns`);
-        if (name !== 'InitializeSListHead')
-        {
-            assert.equal(m.reg('rax'), BigInt(answer), `${name}(${args.map(a=>a.toString(16))})`);
-        }
+        assert.equal(m.reg('rax'), BigInt(answer), `${name}(${args.map(a=>a.toString(16))})`);
         assert.equal(m.reg('rsp'), BigInt(STACK_64 + 8));
         KEPT_64.forEach(kept=>assert.equal(m.reg(kept), entry[kept], `${name} keeps ${kept}`));
         assert.deepEqual(Buffer.from(m.read(DATA, SPAN)), Buffer.from(bytes.subarray(DATA)), name);
         return answer;
     };
     const view = new DataView(bytes.buffer);
-    call('InitializeSListHead', DATA);
+    fns.InitializeSListHead.handler([DATA]);
+    m.write(DATA, bytes.subarray(DATA, DATA + 16));
     for (let i = 0; i < 1500; i++)
     {
         const kind = next() % 8;
