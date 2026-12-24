@@ -611,12 +611,19 @@ export function createWinmmFunctions(host){
      * @param {boolean} [canRunGuest]  False from `tick`, which has no thread.
      * @returns {number | Promise<number>}
      */
-    const flush = (device, result, canRunGuest = true)=>{
-        const notify = host.notify;
-        if (!notify || device.delivering)
-        {
-            return result;
-        }
+    const flush = (device, result, canRunGuest = true)=>(host.notify && !device.delivering
+        && device.pending.length > 0
+        ? tell(host.notify, device, result, canRunGuest) : result);
+
+    /**
+     * `flush` where a notice is owed: apart, since what a wait in it keeps is made as it
+     * begins, 142 bytes a turn of a device that played and owed none.
+     *
+     * @param {NonNullable<WinmmHost['notify']>} notify
+     * @param {WaveOut} device @param {number} result @param {boolean} canRunGuest
+     * @returns {number | Promise<number>}
+     */
+    const tell = (notify, device, result, canRunGuest)=>{
         device.delivering = true;
         // Read now, before the first notice suspends anything: every notice in
         // this burst belongs to the call being answered, and after an await the
