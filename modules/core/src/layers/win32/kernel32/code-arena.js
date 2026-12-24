@@ -28,20 +28,30 @@ export const PAGE = 4096;
 const ALIGN = 16;
 
 /**
+ * A place for `bytes` of code, 0 when the heap has none to give; and which of the places
+ * given an address lies in, start and end, or null: of those that are a `routine`, called
+ * and returning, as all are unless said.
+ *
+ * @typedef {((bytes: number, routine?: boolean) => number)
+ *     & { placeOf: (address: number) => ({ from: number, to: number } | null) }} CodeArena
+ */
+
+/**
  * @param {(bytes: number) => number} allocate  the heap, which hands back memory
  *     aligned to nothing in particular; 0 when it has none
  * @param {() => number} [part]  which part of the memory `allocate` takes from
  *     now: code placed in another part than the last starts a span of its own
  *     there (the engine's span, a part a module: `app.js` `engineCode`), so
  *     where a module's routines lie does not depend on what was placed before
- * @returns {(bytes: number) => number}  a place for `bytes` of code, 0 when the heap has
- *     none to give
+ * @returns {CodeArena}
  */
 export function createCodeArena(allocate, part = ()=>0){
     let at = 0;
     let end = 0;
     let taken = 0;
-    return bytes=>{
+    /** Every place given, its length by its start. @type {Map<number, number>} */
+    const given = new Map();
+    const place = (/** @type {number} */ bytes, routine = true)=>{
         const size = Math.ceil(bytes / ALIGN) * ALIGN;
         const now = part();
         if (at === 0 || at + size > end || now !== taken)
@@ -60,13 +70,25 @@ export function createCodeArena(allocate, part = ()=>0){
         }
         const placed = at;
         at += size;
+        if (routine)
+        {
+            given.set(placed, bytes);
+        }
         return placed;
     };
+    return Object.assign(place, { placeOf: (/** @type {number} */ address)=>{
+        for (const [from, bytes] of given)
+        {
+            if (address >= from && address < from + bytes)
+            {
+                return { from, to: from + bytes };
+            }
+        }
+        return null;
+    } });
 }
 
-/**
- * @typedef {(number[] | string | { jump: number[], to: string, short?: boolean })} Piece
- */
+/** @typedef {import('../msvcrt/guest-code.js').Piece} Piece */
 
 /**
  * Guest code assembled where it will be placed, ending at a label `slow`

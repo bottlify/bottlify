@@ -11,7 +11,7 @@ import { unsignedAddress } from './internal/arguments.js';
 import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven, stepsThroughPromises } from './internal/drive.js';
 import { createVtables } from './internal/vtable.js';
-import { shapeOf } from '../../system/signature.js';
+import { argBytesOf } from '../../system/signature.js';
 
 /**
  * bridge - the boundary a call crosses in either direction.
@@ -465,10 +465,7 @@ export function createBridgeModule(){
                     convention = Convention.STDCALL, handler,
                     preserveResult = false, lastError = true,
                 } = spec;
-                const { argBytes, quadwords, floats, structs, returns, addresses, sizes,
-                    numbers } = shapeOf(spec, { thiscall: convention === Convention.THISCALL,
-                    // `library!export`: a C++ export's decorated name is a declaration.
-                    name: name.slice(name.indexOf('!') + 1) });
+                const argBytes = argBytesOf(spec);
                 if (argBytes === undefined)
                 {
                     throw new Error(`bridge: ${name} declares neither sig nor argBytes`);
@@ -490,10 +487,7 @@ export function createBridgeModule(){
                 const { id, address } = cpu.registerTrap(
                     name, calleeCleanup(convention, argBytes), { preserveResult });
                 state.dispatcher.register(id, { name, convention, argBytes, handler, lastError,
-                    ...quadwords ? { quadwords } : {}, ...floats ? { floats } : {},
-                    ...structs ? { structs } : {}, ...returns ? { returns } : {},
-                    ...addresses ? { addresses } : {}, ...sizes ? { sizes } : {},
-                    ...numbers ? { numbers } : {} });
+                    spec });
                 state.dispatcher.placed(address, name);
                 return address;
             };

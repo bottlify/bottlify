@@ -97,6 +97,7 @@ async function setup(){
             /** @param {any} node @param {number} offset @param {Uint8Array} data */
             write: (node, offset, data)=>volume.write(node, offset, data),
             placeOf: node=>volume.placeOf(node),
+            placeNow: node=>volume.placeNow(node),
             whenHere: action=>volume.whenHere(action),
             /** @param {any} node */
             size: node=>fs.size(node),

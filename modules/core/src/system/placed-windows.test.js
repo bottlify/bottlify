@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWindowDirectory } from '../layers/win32/user32/directory.js';
+import { testDirectory } from '../layers/win32/user32/directory.fixture.js';
 import {
     baseOf, compositionPlan, visibleProcess,
 } from '../layers/graphics/webgpu/internal/compose.js';
@@ -43,7 +43,7 @@ test('a screen laid out by the table is the one laid out by the window manager',
     for (let seed = 1; seed <= 60; seed++)
     {
         const next = random(seed);
-        const directory = createWindowDirectory({ placed: placeWindows(runOf()) });
+        const directory = testDirectory({ placed: placeWindows(runOf()) });
         const { manager } = directory;
         const other = windowsReader(/** @type {any} */ (directory.placed));
         for (let step = 0; step < 80; step++)
@@ -79,7 +79,7 @@ test('a screen laid out by the table is the one laid out by the window manager',
 test('of more windows than the table holds the topmost are in it, and that is said once', ()=>{
     /** @type {string[]} */
     const losses = [];
-    const directory = createWindowDirectory({ placed: placeWindows(runOf()),
+    const directory = testDirectory({ placed: placeWindows(runOf()),
         onLoss: detail=>losses.push(detail) });
     for (let hwnd = 1; hwnd <= PLACED_WINDOWS + 3; hwnd++)
     {
@@ -94,7 +94,7 @@ test('of more windows than the table holds the topmost are in it, and that is sa
 });
 
 test('a look at windows that did not change makes nothing', async()=>{
-    const directory = createWindowDirectory({ placed: placeWindows(runOf()) });
+    const directory = testDirectory({ placed: placeWindows(runOf()) });
     for (let hwnd = 1; hwnd <= 6; hwnd++)
     {
         directory.publish(state(hwnd, hwnd % 3));

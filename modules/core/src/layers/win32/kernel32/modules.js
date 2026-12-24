@@ -414,7 +414,7 @@ export function createModuleFunctions(host){
      * @param {boolean} wide
      */
     const moduleFileName = (handle, buffer, size, wide)=>{
-        const module = handle === 0 ? host.find(null) : host.byBase(handle >>> 0);
+        const module = handle === 0 ? host.find(null) : host.byBase(wholeAddress(handle));
         if (!module)
         {
             host.setLastError(ERROR_MOD_NOT_FOUND);
@@ -442,7 +442,7 @@ export function createModuleFunctions(host){
      * @param {boolean} wide @param {boolean} baseName
      */
     const moduleText = (handle, buffer, size, wide, baseName)=>{
-        const module = handle === 0 ? host.find(null) : host.byBase(handle >>> 0);
+        const module = handle === 0 ? host.find(null) : host.byBase(wholeAddress(handle));
         if (!module)
         {
             host.setLastError(ERROR_INVALID_HANDLE);
@@ -531,7 +531,8 @@ export function createModuleFunctions(host){
 
     /** @param {number} handle */
     const freeLibrary = handle=>{
-        const module = host.byBase(handle >>> 0) ?? host.dataFile?.(handle >>> 0) ?? null;
+        const base = wholeAddress(handle);
+        const module = host.byBase(base) ?? host.dataFile?.(base) ?? null;
         if (!module)
         {
             // A handle with the low bits set is a data file's, and one
@@ -552,12 +553,12 @@ export function createModuleFunctions(host){
      * @param {number} handles @param {number} size @param {number} needed
      */
     const enumModules = (handles, size, needed)=>{
-        if ((needed >>> 0) === 0)
+        if (wholeAddress(needed) === 0)
         {
             host.setLastError(ERROR_NOACCESS);
             return 0;
         }
-        const bases = (host.list?.() ?? []).map(module=>module.base >>> 0);
+        const bases = (host.list?.() ?? []).map(module=>module.base);
         const fits = Math.min(bases.length, Math.floor((size >>> 0) / handleSize));
         for (let at = 0; at < fits; at++)
         {

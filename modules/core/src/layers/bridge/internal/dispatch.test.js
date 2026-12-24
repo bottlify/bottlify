@@ -13,6 +13,7 @@ import { createDispatcher } from './dispatch.js';
 import { longMachine as machine64 } from './long-machine.fixture.js';
 import { WRITER_COLUMNS, WRITER_COUNTS, createWriterAccount } from '../../memory/internal/writers.js';
 import { createTableMemory, openTable } from '@bottlify/cellar';
+import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 
 /**
  * A CPU and an address space stood in for, so these tests are about marshalling
@@ -44,6 +45,7 @@ function machine(options = {}){
     const registers = { esp, ecx, eax: 0 };
     const cpu = {
         bits: ()=>32,
+        ...stackByEsp,
         /** @param {string} name */
         readReg32: name=>registers[name] ?? 0,
         /** @param {string} name @param {number} value */
@@ -1526,6 +1528,7 @@ test('a register file lent by the cpu carries ESP and EAX, and one that reads em
             lent++;
             return file;
         },
+        ...stackByEsp,
         /** @param {string} name */
         readReg32: name=>{
             byName.push(`read ${name}`);
