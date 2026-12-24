@@ -46,6 +46,7 @@ export const IID_IBASIC_VIDEO = '{56A868B5-0AD4-11CE-B03A-0020AF0BA770}';
 export const IID_IMEDIA_EVENT = '{56A868B6-0AD4-11CE-B03A-0020AF0BA770}';
 export const IID_IMEDIA_EVENT_EX = '{56A868C0-0AD4-11CE-B03A-0020AF0BA770}';
 export const IID_IMEDIA_SEEKING = '{36B73880-C2C8-11CF-8B46-00805F6CEF60}';
+export const IID_IAM_FILTER_MISC_FLAGS = '{2DD74950-A890-11D1-ABE8-00A0C905F375}';
 export const IID_IFILTER_MAPPER2 = '{B79BB0B0-33C1-11D1-ABE1-00A0C905F375}';
 
 /**
@@ -424,6 +425,8 @@ export const VTABLE = {
     QueryInterface: 0,
     /** IReferenceClock */
     ClockGetTime: 3,
+    /** IAMFilterMiscFlags */
+    GetMiscFlags: 3,
     /** IMediaSeeking */
     SeekingGetDuration: 10,
     SeekingGetStopPosition: 11,
