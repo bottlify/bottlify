@@ -38,6 +38,8 @@ import {
 const SRCCOPY_TABLE = 0xcc;
 /** PATCOPY's: the pattern. */
 const PATCOPY_TABLE = 0xf0;
+/** What an operation on the pattern takes where no brush was given: black. */
+const NO_BRUSH = Object.assign(()=>0, { solid: 0 });
 
 /**
  * How the copies went: by rows, or a pixel at a time and why. A copy whose
@@ -261,7 +263,8 @@ export function bitBlt(options){
         return true;
     }
     blitRows({ dest, area, src: ropUsesSource(table) || ropUsesSource(background) ? src : null,
-        shiftX, shiftY, backward: backwardY, pattern: usesPattern ? pattern ?? null : null, convert,
+        shiftX, shiftY, backward: backwardY, pattern: usesPattern ? pattern ?? NO_BRUSH : null,
+        convert,
         mask, table, background });
     return true;
 }

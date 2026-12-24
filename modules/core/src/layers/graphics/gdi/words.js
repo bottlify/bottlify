@@ -37,15 +37,15 @@ export function wordsOf(surface){
     {
         return toWord;
     }
-    draw = (draw + 1) >>> 0;
+    const mine = draw = (draw + 1) >>> 0;
     const { pixels, words, draws } = known;
     return pixel=>{
         const at = Math.imul(pixel, 0x9e3779b1) >>> 20;
-        if (draws[at] !== draw || pixels[at] !== pixel >>> 0)
+        if (draws[at] !== mine || pixels[at] !== pixel >>> 0)
         {
             words[at] = toWord(pixel);
             pixels[at] = pixel;
-            draws[at] = draw;
+            draws[at] = mine;
         }
         return words[at];
     };
@@ -62,7 +62,8 @@ export function sameWords(a, b){
     {
         return false;
     }
-    const [one, other] = [a.palette ?? null, b.palette ?? null];
+    const one = a.palette ?? null;
+    const other = b.palette ?? null;
     return one === other || !!one && !!other && one.length === other.length
         && one.every((entry, index)=>entry === other[index]);
 }

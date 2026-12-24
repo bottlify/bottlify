@@ -49,7 +49,7 @@ import { extTextOut, textExtent } from './text.js';
 import { FLOODFILLSURFACE, floodFill } from './flood.js';
 import { gradientFill, meshBounds } from './gradient.js';
 import { paletteEntryToPixel } from '../../win32/gdi32/structs.js';
-import { nibOf } from '../../win32/gdi32/wide.js';
+import { nibOf, penWidth, unitOf } from '../../win32/gdi32/wide.js';
 
 /** SetBoundsRect's flag for a DC that accumulates what it draws. */
 const DCB_ENABLE = 4;
@@ -106,6 +106,7 @@ function defaultState(){
  *           the pen the program created rather than to a second copy of it.
  * @property {(font: number) => import("./contract.js").TextMetrics} [metrics]
  *           What the bookkeeping half reports for the selected font.
+ * @property {(api: string, detail: string) => void} [divergence]
  * @property {import("./fonts.js").FontEngine} [fonts]
  *           Where glyphs come from. Without one, or with one that has no
  *           canvas, text is drawn from the built-in pixel face.
@@ -360,12 +361,19 @@ export function createGdiDrawing(options = {}){
     /** @param {any} context @returns {import("./shapes.js").Pen} */
     const penOf = context=>{
         const record = objects.get(context.state.pen);
-        const pen = record && record.type === 'pen' ? record.attributes : DEFAULT_PEN;
+        const given = record && record.type === 'pen' ? record.attributes : DEFAULT_PEN;
+        const unit = unitOf(context.state);
+        const pen = unit.x === 1 ? given : { ...given, width: penWidth(given, unit.x) };
         // Dashes are a one-pixel pen's: CreatePen's wider ones are whole.
         const dashes = (pen.width | 0) <= 1
             && ((pen.extended ?? 0) & PS_TYPE_MASK) !== PS_GEOMETRIC
             ? PEN_DASHES[pen.style] : undefined;
-        const nib = pen.style === PS_NULL ? null : nibOf(pen, context.state.miterLimit);
+        const nib = pen.style === PS_NULL ? null : nibOf(given, context.state.miterLimit, unit.x);
+        if (nib && Math.abs(unit.x - unit.y) > unit.x / 64)
+        {
+            options.divergence?.('LineTo', 'a wide pen is as wide down as it is across, though'
+                + ' the mapping is not the same both ways');
+        }
         // A geometric pen paints with a brush, hatched or patterned from the brush origin.
         const ink = nib && (pen.brushStyle ?? BS_SOLID) !== BS_SOLID
             ? patternBy(context, objects.get(pen.ink)?.attributes
@@ -460,7 +468,7 @@ export function createGdiDrawing(options = {}){
         // with no font record -- one bound outside win32 -- gets its default.
         const record = objects.get(context.state.font);
         const font = record && record.type === 'font' ? record.attributes : null;
-        return { ...cell, glyphs: (code, read, arg)=>fonts.glyph(code, font, read, arg) };
+        return { ...cell, glyphs: (text, read, arg)=>fonts.string(text, font, read, arg) };
     };
 
     return {

@@ -26,8 +26,9 @@ import { createGdiDrawing } from './gdi/context.js';
 import { blitPaths } from './gdi/blit.js';
 import { createFontEngine } from './gdi/fonts.js';
 import {
-    dibPitch, intersectRect, isEmptyRect, surfaceForDdb, surfaceForDibSection,
+    dibPitch, intersectRect, isEmptyRect, surfaceForDdb,
 } from './gdi/surface.js';
+import { rowsAt, stillLies, surfaceAt } from './gdi/rows.js';
 import { textExtent } from './gdi/text.js';
 import { createScreen } from './gdi/screen.js';
 import { DEFAULT_VIDEO_MEMORY, GRAPHICS_CHOICES, graphicsChoice } from './choice.js';
@@ -1239,15 +1240,17 @@ export function createGraphicsModule(){
                 ...(typeof config?.processId === 'number' ? { source: config.processId } : {}),
             });
 
+            const pixelMemory = /** @type {import('./gdi/rows.js').PixelMemory} */ (
+                /** @type {unknown} */ (memory));
             /**
              * The screen, composed of the desktop's background and a surface for
              * each top-level window (`gdi/screen.js`), in guest memory so the
              * presenter reads it the way it reads a DirectDraw primary.
              */
             const screens = createScreen({
-                allocate: bytes=>win32.heap().allocate(bytes, { owner: SCRATCH }),
+                allocate: bytes=>win32.heap().allocate(bytes, { owner: SCRATCH, whole: true }),
                 free: address=>config?.free?.(address),
-                bytesAt: (address, length)=>services.windowMemory(address, length),
+                memory: pixelMemory,
                 size: ()=>services.screen,
                 surfaceOf: hwnd=>win32.windowSurfaceOf(hwnd) ?? null,
                 windows: ()=>win32.windowSurfaces(),
@@ -1269,7 +1272,6 @@ export function createGraphicsModule(){
              */
             const copyPrimary = (surface, region, target, dx, dy)=>{
                 const bytesPerPixel = surface.bitCount >>> 3;
-                const out = target.surface.bytes;
                 for (const rect of region)
                 {
                     const width = rect.right - rect.left;
@@ -1277,24 +1279,47 @@ export function createGraphicsModule(){
                     {
                         continue;
                     }
-                    const rows = services.windowMemory(
-                        surface.buffer + rect.top * surface.pitch + rect.left * bytesPerPixel,
-                        (rect.bottom - rect.top - 1) * surface.pitch + width * bytesPerPixel);
+                    const begins = surface.buffer + rect.top * surface.pitch
+                        + rect.left * bytesPerPixel;
+                    const span = (rect.bottom - rect.top - 1) * surface.pitch
+                        + width * bytesPerPixel;
+                    const rows = services.windowMemory(begins, span);
+                    // Straight into its bytes where both lie in the memory at once, else a row
+                    // at a time by the memory's own calls.
+                    const whole = target.surface.words && target.surface.stands?.()
+                        && stillLies(pixelMemory, rows, begins) ? target.surface.bytes : null;
+                    const words = whole ? null : new Uint32Array(width);
+                    const out = whole ?? new Uint8Array(/** @type {any} */ (words).buffer);
+                    const into = whole ? target.surface : rowsAt(pixelMemory, target);
+                    const line = whole ? null : new Uint8Array(width * bytesPerPixel);
                     for (let y = rect.top; y < rect.bottom; y++)
                     {
-                        const from = (y - rect.top) * surface.pitch;
-                        const at = (y + dy) * target.pitch + (rect.left + dx) * 4;
+                        const lies = (y - rect.top) * surface.pitch;
+                        const row = line ?? rows;
+                        if (line)
+                        {
+                            pixelMemory.readInto(begins + lies, line.length, line);
+                        }
+                        const from = line ? 0 : lies;
+                        const at = whole ? (y + dy) * target.pitch + (rect.left + dx) * 4 : 0;
                         if (surface.bitCount === 32)
                         {
-                            out.set(rows.subarray(from, from + width * 4), at);
-                            continue;
+                            out.set(row.subarray(from, from + width * 4), at);
                         }
-                        expandRow(rows, width, surface.bitCount, surface.palette, out, from, at);
-                        // The desktop's fourth byte is padding, as GDI keeps it,
-                        // not the alpha a presented row carries.
-                        for (let x = at + 3; x < at + width * 4; x += 4)
+                        else
                         {
-                            out[x] = 0;
+                            expandRow(row, width, surface.bitCount, surface.palette, out, from,
+                                at);
+                            // The desktop's fourth byte is padding, as GDI keeps it,
+                            // not the alpha a presented row carries.
+                            for (let x = at + 3; x < at + width * 4; x += 4)
+                            {
+                                out[x] = 0;
+                            }
+                        }
+                        if (words)
+                        {
+                            into.storeWords?.(y + dy, rect.left + dx, width, words, 0);
                         }
                     }
                 }
@@ -1415,7 +1440,7 @@ export function createGraphicsModule(){
                     cellWidth: measured.aveCharWidth,
                     cellHeight: measured.height,
                     ascent: measured.ascent,
-                    glyphs: (code, read, arg)=>fonts.glyph(code, font, read, arg),
+                    glyphs: (text, read, arg)=>fonts.string(text, font, read, arg),
                 } : null;
             };
 
@@ -1684,12 +1709,17 @@ export function createGraphicsModule(){
                     // a DIB section and reads the pixels back through the
                     // pointer it was given, so the drawing has to land there.
                     // A section over memory the program laid out says its own stride.
-                    const bytes = services.windowMemory(bits,
-                        (bitmap.pitch ?? dibPitch(bitmap.width, bitmap.bitCount)) * bitmap.height);
-                    return surfaceForDibSection({ ...bitmap, bits }, bytes, bits);
+                    return surfaceAt(pixelMemory, bits, { ...bitmap,
+                        pitch: bitmap.pitch ?? dibPitch(bitmap.width, bitmap.bitCount) });
                 },
                 /** The screen's pixels as composed now, or null in a build with no heap for them. */
-                desktop: ()=>screens.compose()?.surface ?? null,
+                desktop: ()=>{
+                    const held = screens.compose();
+                    return !held || held.surface.words ? held?.surface ?? null
+                        : { ...held.surface, offset: 0,
+                            bytes: services.windowMemory(held.buffer,
+                                held.pitch * held.height) };
+                },
                 /**
                  * Shows the screen. Called after a paint pass and after a
                  * draw; the presenter coalesces what arrives within one flush

@@ -64,6 +64,7 @@
  *           Its pixels as words, a row `pitch / 4` words apart from the first
  *           stored one, when each word is the pixel itself; null or absent
  *           when it is not.
+ * @property {() => boolean} [stands]  Whether its bytes still are the pixels' (`rows.js`).
  * @property {(pixel: number) => number} [toWord]  The word the surface holds for a pixel.
  * @property {(y: number, x: number, count: number, into: Uint32Array, at: number) => void
  *     } [loadWords]  A run of a row's words, as they are held.
@@ -120,10 +121,10 @@
  * @property {number} cellWidth    Advance from one character origin to the next.
  * @property {number} cellHeight   Full line height, ascent plus descent.
  * @property {number} ascent       Baseline offset from the top of the cell.
- * @property {<T, A>(code: number, read: (glyph: import("./fonts.js").Glyph, arg: A) => T,
- *     arg?: A) => T | null} [glyphs]
- *           The font engine's glyphs for the selected font, read in place
- *           (`fonts.js` `GlyphReader`), when there is an engine: each carries
+ * @property {<A>(text: string, read: (glyph: import("./fonts.js").Glyph, arg: A) => void,
+ *     arg: A) => void} [glyphs]
+ *           The font engine's glyphs of a string in the selected font, one after another, read
+ *           in place (`fonts.js` `StringReader`), when there is an engine: each carries
  *           its own advance, and `cellWidth` is then only an average.
  */
 
