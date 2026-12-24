@@ -494,6 +494,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     thread's event loop brings one back: a host call that touches the image holds it
  * @property {(at: number, page: number, pages: number) => void} [onSpace]  Told the space the
  *     process made: where its head lies, and its own range, `pages` pages from `page`
+ * @property {(detail: string) => void} [onStands]  Told where an access of the program's has
+ *     waited a second for a page of the run (`roomLater`)
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
  *     the frame table from then on, all of it (`flatSpace`): one region that misses the run
  *     goes to the table alone and is not told
@@ -1525,7 +1527,8 @@ export function createCorkHost(config){
         return at - again.since < AGAIN_MS;
     };
     /** The frames programs' accesses wait for with no page to be had: since when, and when the
-     * run was last asked for one. @type {Map<number, { since: number, asked: number }>} */
+     * run was last asked for one; `said` after a second, that a run which stands is no riddle.
+     * @type {Map<number, { since: number, asked: number, said?: boolean }>} */
     const short = new Map();
     /**
      * An access of the program's whose frame gets no page (`why`) looks again in a while: on
@@ -1544,6 +1547,11 @@ export function createCorkHost(config){
             unbrought = frame;
             lose(why);
             return false;
+        }
+        if (at - wait.since >= AGAIN_GAP_MS && !wait.said)
+        {
+            wait.said = true;
+            config.onStands?.(`an access of the program's waits for memory: ${why}`);
         }
         short.set(frame, wait);
         if (executor !== 0)
