@@ -17,9 +17,9 @@
  *     node tools/checks/check-view-lengths.mjs
  *
  * Read by the compiler's types: a typed array made on the `buffer` of a WebAssembly.Memory
- * without a length, or bytes of one put again into the name that held them, followed through names, parameters and what
- * functions answer. A view handed through an object of callbacks is not followed;
- * `tools/lib/view-lengths.mjs` finds those in a run.
+ * without a length, or bytes of one put again into the name that held them, followed through
+ * names, parameters and what functions answer. A view handed through an object of callbacks
+ * is not followed; `tools/lib/view-lengths.mjs` finds those in a run.
  */
 
 import { dirname, join, relative, resolve } from 'node:path';
@@ -59,7 +59,10 @@ export function viewLengths(program, reads){
     /** @param {ts.Node} node */
     const isMemory = node=>checker.getNonNullableType(checker.getTypeAtLocation(node))
         .getSymbol()?.name === 'Memory';
-    /** @param {ts.Node | undefined} node @param {Set<any>} names @param {Set<any>} answers @returns {boolean} */
+    /**
+     * @param {ts.Node | undefined} node @param {Set<any>} names @param {Set<any>} answers
+     * @returns {boolean}
+     */
     const holds = (node, names, answers)=>{
         if (!node)
         {
