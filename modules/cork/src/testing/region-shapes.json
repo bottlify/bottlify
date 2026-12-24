@@ -21,7 +21,7 @@
   },
   "32/fmath-pc24": {
    "counts": {
-    "TRANSFER": 16,
+    "TRANSFER": 28,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 0,
@@ -59,7 +59,7 @@
   },
   "32/fmath-x87": {
    "counts": {
-    "TRANSFER": 16,
+    "TRANSFER": 28,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 0,
@@ -135,8 +135,8 @@
   },
   "32/load-x87": {
    "counts": {
-    "TRANSFER": 16436,
-    "RET_LEFT": 16403,
+    "TRANSFER": 16262,
+    "RET_LEFT": 16370,
     "CALL_LEFT": 0,
     "CALL_LINKED": 0,
     "CALL_FORMED": 0,
@@ -154,20 +154,20 @@
   },
   "32/lua-x87": {
    "counts": {
-    "TRANSFER": 172381,
-    "RET_LEFT": 30206,
-    "CALL_LEFT": 15931,
-    "CALL_LINKED": 283308,
-    "CALL_FORMED": 122659,
-    "RET_FORMED": 116312,
-    "RET_TO_CALL": 282053,
-    "JUMP_DISPATCH": 239137,
-    "APART_FULL": 12618,
-    "APART_NESTED": 38466,
-    "APART_BLOCKS": 202325,
-    "APART_UNPREDICTED": 7724,
-    "APART_TRANSLATED": 38250,
-    "CALLS_ASIDE": 28733
+    "TRANSFER": 188988,
+    "RET_LEFT": 30874,
+    "CALL_LEFT": 16474,
+    "CALL_LINKED": 280194,
+    "CALL_FORMED": 124264,
+    "RET_FORMED": 118651,
+    "RET_TO_CALL": 279012,
+    "JUMP_DISPATCH": 238494,
+    "APART_FULL": 12609,
+    "APART_NESTED": 35049,
+    "APART_BLOCKS": 205643,
+    "APART_UNPREDICTED": 6572,
+    "APART_TRANSLATED": 36937,
+    "CALLS_ASIDE": 28749
    },
    "factor": 2
   },
@@ -307,12 +307,12 @@
   "64/game-x64": {
    "counts": {
     "TRANSFER": 0,
-    "RET_LEFT": 6,
+    "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 3173,
     "CALL_FORMED": 0,
     "RET_FORMED": 4027,
-    "RET_TO_CALL": 3171,
+    "RET_TO_CALL": 3173,
     "JUMP_DISPATCH": 0,
     "APART_FULL": 0,
     "APART_NESTED": 0,
@@ -325,8 +325,8 @@
   },
   "64/load-x64": {
    "counts": {
-    "TRANSFER": 16412,
-    "RET_LEFT": 16342,
+    "TRANSFER": 16229,
+    "RET_LEFT": 16302,
     "CALL_LEFT": 0,
     "CALL_LINKED": 0,
     "CALL_FORMED": 0,
@@ -344,19 +344,19 @@
   },
   "64/lua-x64": {
    "counts": {
-    "TRANSFER": 159764,
-    "RET_LEFT": 28118,
-    "CALL_LEFT": 16502,
-    "CALL_LINKED": 278118,
-    "CALL_FORMED": 124170,
-    "RET_FORMED": 121934,
-    "RET_TO_CALL": 276995,
-    "JUMP_DISPATCH": 240160,
-    "APART_FULL": 12519,
-    "APART_NESTED": 43451,
-    "APART_BLOCKS": 198886,
-    "APART_UNPREDICTED": 5609,
-    "APART_TRANSLATED": 34302,
+    "TRANSFER": 167634,
+    "RET_LEFT": 32250,
+    "CALL_LEFT": 16654,
+    "CALL_LINKED": 279056,
+    "CALL_FORMED": 123907,
+    "RET_FORMED": 116775,
+    "RET_TO_CALL": 278017,
+    "JUMP_DISPATCH": 240234,
+    "APART_FULL": 12517,
+    "APART_NESTED": 35731,
+    "APART_BLOCKS": 205351,
+    "APART_UNPREDICTED": 6322,
+    "APART_TRANSLATED": 35936,
     "CALLS_ASIDE": 28692
    },
    "factor": 2

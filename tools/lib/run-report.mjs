@@ -53,35 +53,6 @@ export function describeShare(cork){
 }
 
 /**
- * The relink that had the most held at once: what was held as it began, at the most with old and
- * new modules side by side, and after; and how many of the old it could let go of only once hot
- * and cold regions alike had moved.
- *
- * @param {any} cork  a runtime's diagnostics
- * @returns {string}
- */
-export function describeRelinkWave({ relinkWave: wave }){
-    return wave ? `the relink that held the most: ${mib(wave.from)} MiB as it began,`
-        + ` ${mib(wave.most)} at the most, ${mib(wave.after)} after; ${wave.regions} regions of`
-        + ` ${wave.modules} modules, ${wave.mixed} of them with hot and cold both`
-        : `the relink that held the most: ${wave === null ? 'none was made' : 'not measured'}`;
-}
-
-/**
- * What the relinks took over in all, and how much of it the program had not entered lately: code
- * a move makes no faster.
- *
- * @param {any} cork  a runtime's diagnostics
- * @returns {string}
- */
-export function describeRelinkTook({ relinkTook: took }){
-    return took ? `the relinks took ${took.regions} regions of ${took.modules} modules,`
-        + ` ${mib(took.bytes)} MiB; not entered lately: ${took.idleRegions} regions, and all of`
-        + ` ${took.idleModules} modules, ${mib(took.idleBytes)} MiB`
-        : 'what the relinks took: not measured';
-}
-
-/**
  * Where the translator's batches were made, in one line (cork's `batchRooms`): in ranges of
  * the run's free pages, or in arrays of their own.
  *
@@ -400,6 +371,22 @@ export function describeFootprint(looks){
         : `, ${failed.length} more failed: ${failed[0].failed}`}): the page's renderer`
         + ` ${mb(last.renderer)} at ${last.at} s, at most ${mb(most.renderer)} at ${most.at} s;`
         + ` the GPU process ${mb(last.gpu)}; the whole browser ${mb(last.all)}`;
+}
+
+/**
+ * What the run's memory holds beside the cache and the programs' frames (`runPlaces`).
+ *
+ * @param {any} places
+ */
+export function describeRunPlaces(places){
+    if (!places)
+    {
+        return 'placed in the run\'s memory: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
+    return `placed in the run's memory: ${mb(places.placed)}, ${mb(places.touched)} of it touched,`
+        + ` in ${places.runs} places of whole pages; the longest ${places.ranges.slice(0, 8)
+            .map((/** @type {any} */ one)=>`${mb(one.bytes)} (${mb(one.touched)})`).join(', ')}`;
 }
 
 /** The longest call of the disk within a hold. @param {any} call @returns {string} */

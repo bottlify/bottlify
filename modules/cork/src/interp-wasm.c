@@ -235,16 +235,6 @@ static u32 hotMask;
 static u32 hotThreshold;
 static u8 *hash;
 static u32 hashShift;
-/* The entry hash's slot of an address: `slotOf` in runtime/entries.js. */
-static inline u32 slotOf(u32 eip)
-{
-    return (((eip >> 13) * 0x9e3779b1u) >> hashShift & ~1023u) | (eip * 0x9e3779b1u) >> 22;
-}
-/* And the one looked at next, after so many: `nextSlot` there. */
-static inline u32 nextSlot(u32 slot, u32 looks)
-{
-    return (slot + (looks < 16 ? 1 : 1025)) & ((1u << (32 - hashShift)) - 1);
-}
 static u32 trapPort;
 static u32 *starts;
 static u32 *startAt;
@@ -4248,7 +4238,7 @@ static u32 runInteger(u32 budget)
                     code = W_HOT;
                     goto done;
                 }
-                u32 slot = slotOf(to), looks = 0;
+                u32 slot = (to * 0x9e3779b1u) >> hashShift;
                 u8 *table = HASH_OF(target);
                 for (;;)
                 {
@@ -4259,7 +4249,7 @@ static u32 runInteger(u32 budget)
                         code = W_ENTRY;
                         goto done;
                     }
-                    slot = nextSlot(slot, ++looks);
+                    slot = (slot + 1) & ((1u << (32 - hashShift)) - 1);
                 }
             }
         }
@@ -5351,7 +5341,7 @@ static u32 runInteger(u32 budget)
                 code = W_HOT;
                 goto done;
             }
-            u32 slot = slotOf(target), looks = 0;
+            u32 slot = (target * 0x9e3779b1u) >> hashShift;
             for (;;)
             {
                 u32 key = *(u32 *)(hash + slot * 12);
@@ -5363,7 +5353,7 @@ static u32 runInteger(u32 budget)
                     code = W_ENTRY;
                     goto done;
                 }
-                slot = nextSlot(slot, ++looks);
+                slot = (slot + 1) & ((1u << (32 - hashShift)) - 1);
             }
         }
         else

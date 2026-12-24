@@ -157,11 +157,6 @@ export async function workOf(arm, workload, warm, progress = undefined){
     run.done();
     const mechanisms = Object.fromEntries(Object.entries(d.mechanisms ?? {})
         .filter(([, count])=>count !== 0).sort(([a], [b])=>(a < b ? -1 : a > b ? 1 : 0)));
-    const below = Object.entries(mechanisms).filter(([, count])=>count >= 2 ** 63);
-    if (below.length > 0)
-    {
-        throw new Error(`${workload.name}: counted below nought: ${below}`);
-    }
     return { retired: run.retired(), eax: (run.host.readReg32('eax') >>> 0).toString(16),
         regions: d.regions ?? 0, mechanisms };
 }

@@ -125,7 +125,6 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
  * @property {number[]} [stops]          the addresses forming was told not to take in
  *                                       (`stops`), and the code it left out for never having
  *                                       run (`ran`): what a region formed again is told
- * @property {true} [full]  a cap left code out of it
  * @property {true} [moved]  what its stops form may be another: code was taken after it was
  *                                       left out (`ran`), and in the order they take it a cap
  *                                       may be met; or left out where a cap had cut a block
@@ -1978,7 +1977,7 @@ export function withBlocks(region, blocks){
         pages: region.pages, reads: region.reads, formable: region.formable,
         tables: region.tables, hash: region.hash, sources: region.sources,
         refused: region.refused, bases: region.bases, stops: region.stops, mode: region.mode,
-        full: region.full, moved: region.moved };
+        moved: region.moved };
 }
 
 /**
@@ -3277,7 +3276,6 @@ function newForming(){
             sources: sourcesOf(),
             refused: refused ?? NO_REFUSED,
             ...stopsKept ? { stops: stopsKept } : {},
-            ...capped || blocks.length >= BLOCK_LIMIT ? { full: true } : {},
             ...late && pastCaps() || (capped || blocks.length >= BLOCK_LIMIT)
                 && blocks.some(({ exit, end })=>exit.kind === 'cut' && stopsKept?.includes(end))
                 ? { moved: true } : {},

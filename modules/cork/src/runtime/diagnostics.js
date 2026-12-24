@@ -218,15 +218,11 @@ export function createDiagnostics(state){
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
-        formedApart: 0, formedOther: 0, absorbed: 0,
+        formedApart: 0, formedOther: 0,
         // Regions a translator formed first (`first-asked.js`), and those of them not taken:
         // written since, or their address answered for by another by then.
         firstsApart: 0, firstsGone: 0, reformsApart: 0,
         onceStops: 0,
-        // By the maps of the images' functions (`by-function.js`): the starts formed first; the
-        // hot blocks a map does not know, those at another x87 top, and those whose start has
-        // not run; the stops given regions, and to how many.
-        byFunction: { starts: 0, unknown: 0, otherTop: 0, notRun: 0, stops: 0, stopped: 0 },
         unrunStops: 0,
         formedBlocks: 0,
         formedHeld: 0,
@@ -278,9 +274,6 @@ export function createDiagnostics(state){
         // The relinks held back for records on the run's disk: the chunks, their records not
         // there and still out when each went, and how long it was held.
         relinkWaits: { chunks: 0, away: 0, notBack: 0, ms: 0, longestMs: 0 },
-        relinkTook: { modules: 0, regions: 0, bytes: 0, idleRegions: 0, idleModules: 0,
-            idleBytes: 0 },
-        relinkWave: { from: 0, most: 0, after: 0, regions: 0, modules: 0, mixed: 0 },
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
@@ -643,14 +636,6 @@ export function createDiagnostics(state){
             relinkBytes: counts.relinkBytes,
             relinkHow: { ...counts.relinkHow },
             relinkWaits: { ...counts.relinkWaits },
-            // The old modules every relink took regions of, those regions and their wasm bytes;
-            // and what a move gains no speed for: regions not entered lately, and the modules
-            // with none that was.
-            relinkTook: { ...counts.relinkTook },
-            // The relink whose modules grew the most over what was held as it began: the bytes
-            // held then, at the most with old and new side by side, and once it was over; and
-            // the old modules its regions left, those with hot and cold both among them.
-            relinkWave: counts.relinks > 0 ? { ...counts.relinkWave } : null,
             // Where batches' bytes were made (`batch-rooms.js`).
             batchRooms: rt.batchRooms.figures(),
             merges: counts.merges,
@@ -664,10 +649,13 @@ export function createDiagnostics(state){
             // past `cacheBytes` those gone longest without running, and those
             // not entered for `coldMs`; their regions are brought back from the
             // store when asked for again.
+            // A module several executors run whole is one compiled code, counted by the one that
+            // pays for it, so a sum over executors has it once: `heldElsewhereBytes` are those
+            // it runs too and another counts.
             heldBytes: rt.heldBytes,
+            heldElsewhereBytes: rt.elsewhereBytes,
             // Of `heldBytes`, the modules read from the store (another executor's, an earlier
-            // run's, or its own let go): a sum over executors counts them again where another
-            // holds them too; the rest it made and holds itself.
+            // run's, or its own let go); the rest it made and holds itself.
             adoptedBytes: rt.takenBytes,
             heldModules: rt.heldModules.size,
             cacheBytes: settings.cacheBytes,
@@ -692,7 +680,6 @@ export function createDiagnostics(state){
             // The function table's length: what the regions' indices span.
             tableSize: table ? table.length : 0,
             entries: table ? entries.hashed() : entries.count(),
-            ...table ? { entryLooks: entries.looks() } : {},
             // Every entry, hashed or not: past the hash's room the rest are
             // reached from translated code only through the host.
             entriesAll: entries.count(),
@@ -822,8 +809,6 @@ export function createDiagnostics(state){
             emitFailures: counts.emitFailures,
             formedApart: counts.formedApart,
             formedOther: counts.formedOther,
-            // Regions that gave way to a larger one with all of their entries.
-            absorbed: counts.absorbed,
             firstsApart: counts.firstsApart,
             firstsGone: counts.firstsGone,
             // Of the regions formed again for their calls, by a translator.
@@ -831,7 +816,6 @@ export function createDiagnostics(state){
             // Code new regions did not take in because another region held it
             // (`translated-once.js`), and how much of the live regions' code is held twice.
             onceStops: counts.onceStops,
-            byFunction: { ...counts.byFunction },
             // Code new regions did not take in because it never ran (`first-form.js`).
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
@@ -854,11 +838,8 @@ export function createDiagnostics(state){
             worker: /** @type {'ready' | 'loading' | 'none'} */ (rt.translatorReady() ? 'ready'
                 : rt.translatorLoading() ? 'loading' : 'none'),
             translators: rt.translators.length,
-            imageScans: rt.imageScans.figures(),
             translatorsReady: rt.translators.filter(one=>one.ready).length,
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
-            // Batches back and not yet published, regions whose large function is compiled now.
-            publishing: rt.toPublish.length + rt.uncompiled.size,
             prediction: { due: counts.predictDue, noShare: counts.predictNoShare,
                 reformsOut: counts.predictReformsOut, notFormed: counts.predictNotFormed,
                 noRegion: counts.predictNoRegion, held: counts.predictHeld,

@@ -7,8 +7,8 @@
 import { NO_FACTS } from './region-facts.js';
 import { hashOfWords } from './region-words.js';
 import { SUMMARY_PARTS } from './summary.js';
-import { ANY_TOP, TransferPath, nextSlot, slotOf } from './entries.js';
-import { HASH_NEAR, Tables, hashSlotsOf } from './layout.js';
+import { ANY_TOP, TransferPath, slotOf } from './entries.js';
+import { Tables, hashSlotsOf } from './layout.js';
 import { PageFlag } from './pages.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
@@ -23,8 +23,9 @@ function probe(v, base, count, first, eip, top){
     {
         return -1;
     }
-    for (let i = 1, slot = first; i <= count + HASH_NEAR; slot = nextSlot(slot, i++, count - 1))
+    for (let i = 0; i < count; i++)
     {
+        const slot = (first + i) & (count - 1);
         const at = base + slot * Tables.HASH_SLOT;
         const key = v.getUint32(at, true);
         if (key === 0)

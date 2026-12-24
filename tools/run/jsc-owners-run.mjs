@@ -21,6 +21,16 @@ import { fileFetcher, openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/index.js';
 
 const asked = JSON.parse(process.argv[2]);
+/** Every shared memory made here, the run's among them. @type {WebAssembly.Memory[]} */
+const memories = [];
+WebAssembly.Memory = new Proxy(WebAssembly.Memory, { construct(target, args, newTarget){
+    const memory = Reflect.construct(target, args, newTarget);
+    if (args[0].shared)
+    {
+        memories.push(memory);
+    }
+    return memory;
+} });
 const core = `${asked.root}/modules/core/src`;
 await import(`${asked.root}/modules/cork/src/testing/workspace.preload.js`);
 const { createApp } = await import(`${core}/app.js`);
@@ -86,7 +96,8 @@ const app = await createApp({ executable, imagePath: placement.imagePath,
     windows: manifest.windows, unattended: true, memorySize: asked.memory * 1048576,
     commandLine: `"${placement.imagePath}" ${asked.args}`,
     bundle: { fetch: fileFetcher(file), store: null, prefetch: false, prefix: placement.prefix },
-    cork: { config: { wholeBottle: true, ...asked.cork } }, graphics: { compressedTextures: true },
+    ...asked.executors > 1 ? { cpu: { cores: asked.executors } } : {},
+    cork: { config: asked.cork }, graphics: { compressedTextures: true },
     device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
         adapter: { vendor: 'fake', architecture: '', description: 'stand-in' },
         ...asked.worker ? { openWorker: graphicsThread({ frames: 'none' }, undefined,
@@ -124,16 +135,18 @@ async function collect(){
 }
 /** @param {string} name */
 function read(name){
-    const { cork } = metricsOf(app.debug.tables(), 'cpu');
+    const { cork, executors = [] } = metricsOf(app.debug.tables(), 'cpu');
     const { heapSize, heapCapacity, extraMemorySize: extra } = heapStats();
-    const lives = cork.moduleLives;
-    const bottle = asked.cork.wholeBottle === false ? NaN : asked.memory * 1048576;
+    const all = [cork, ...executors.map((/** @type {any} */ one)=>one?.cork).filter(Boolean)];
+    const sum = (/** @type {(one: any) => number} */ of)=>all.reduce((n, one)=>n + of(one), 0);
+    // The longest is the bottle's, as long as it has grown to.
+    const bottle = Math.max(...memories.map(({ buffer })=>buffer.byteLength));
     /** @type {any} */ (globalThis).Bun.unsafe.mimallocDump();
     // Where Bun dumps, so a reading comes after its dump.
     console.error(`reading ${JSON.stringify({ name, calls: calls(), seconds, ...pages(bottle),
         heap: { live: heapSize - extra, held: heapCapacity - extra, extra },
-        wasm: { modules: cork.heldModules, held: cork.heldBytes,
-            alive: lives.bytes - lives.bytesCollected } })}`);
+        wasm: { modules: sum(one=>one.heldModules), held: sum(one=>one.heldBytes),
+            alive: cork.moduleLives.bytes - cork.moduleLives.bytesCollected } })}`);
 }
 read('as it stopped');
 await collect();

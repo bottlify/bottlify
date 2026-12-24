@@ -15,7 +15,10 @@
  * where it is.
  *
  *     node tools/run/jsc-owners.mjs --bun PATH --bundle ID --calls N [--args '...'] [--memory MB]
- *         [--cork JSON] [--graphics worker] [--root DIR] [--minutes 6]
+ *         [--cork JSON] [--executors 1] [--graphics worker] [--root DIR] [--minutes 6]
+ *
+ * With several executors the wasm held is the sum of what each holds, a module two hold counted
+ * twice; what is alive, and what is let go of, is the program's own thread's alone.
  */
 
 import { spawnSync } from 'node:child_process';
@@ -118,6 +121,7 @@ if (isMain(import.meta.url))
         args: option(argv, '--args', ''), memory: number(argv, '--memory', 512),
         cork: JSON.parse(/** @type {string} */ (option(argv, '--cork', '{}'))),
         worker: option(argv, '--graphics') === 'worker',
+        executors: number(argv, '--executors', 1),
         minutes: number(argv, '--minutes', 6) })],
     { encoding: 'utf8', cwd: REPO_ROOT, maxBuffer: 1 << 28,
         env: { ...process.env, BUN_GC_TIMER_DISABLE: '1' } });

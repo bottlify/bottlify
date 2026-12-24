@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { askedBeside, collectOften, collectionsAsked, frameShown, madeCode, releasedCode,
-    runsJavaScriptCore } from './gc-nudge.js';
+    runsJavaScriptCore, runsV8 } from './gc-nudge.js';
 
 const SAFARI = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15'
     + ' (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
@@ -27,6 +27,13 @@ test('JavaScriptCore is told by the agent: Safari and every iOS browser, not Bli
     assert.equal(runsJavaScriptCore('Node.js/22'), false);
 });
 
+test('V8 is told by the agent: Blink and node, and no engine that is not known', ()=>{
+    assert.deepEqual([CHROME, EDGE, 'Node.js/24'].map(agent=>runsV8(agent)), [true, true, true]);
+    assert.deepEqual([SAFARI, CHROME_IOS, FIREFOX, ''].map(agent=>runsV8(agent)),
+        [false, false, false, false]);
+    assert.equal(runsV8(), true, 'this node');
+});
+
 test('JavaScriptCore is told by its errors\' mark, whatever the agent says', ()=>{
     const marked = Object.assign(new Error(), { sourceURL: 'here.js' });
     assert.equal(runsJavaScriptCore('Bun/1.5.0', marked), true);
@@ -43,8 +50,12 @@ test('a thread asks for collections on JavaScriptCore alone: by its period, by a
     const made = [];
     /** @type {{ work: () => void, ms: number }[]} */
     const timers = [];
-    const every = (/** @type {() => void} */ work, /** @type {number} */ ms)=>
+    let held = 0;
+    const every = (/** @type {() => void} */ work, /** @type {number} */ ms)=>{
         timers.push({ work, ms });
+        held++;
+        return { unref: ()=>held-- };
+    };
     const look = (/** @type {number} */ ms)=>{
         clock += ms;
         timers[0].work();
@@ -71,6 +82,7 @@ test('a thread asks for collections on JavaScriptCore alone: by its period, by a
         collectOften(10_000, { needed: true, every });
         collectOften(10_000, { needed: true, every });
         assert.deepEqual(timers.map(({ ms })=>ms), [2000]);
+        assert.equal(held, 0, 'and it holds no process');
         let besides = 0;
         const unasked = askedBeside(()=>{
             besides++;

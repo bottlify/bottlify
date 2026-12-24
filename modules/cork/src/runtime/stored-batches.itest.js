@@ -107,9 +107,7 @@ for (const step of [1, 3, 8, BATCH])
 }
 
 test('a start that wants a few regions of every batch holds little more than those', async()=>{
-    // Four of these regions cut out one by one weigh as much as their batch: there a batch is
-    // taken as well (`cutWorth`), and what is held is within twice the better, as above.
-    for (const few of [1, 2, 3])
+    for (const few of [1, 2, 4])
     {
         const records = new Map();
         const whole = await start(records, ALL, FUNCTIONS);

@@ -199,20 +199,20 @@ From `node tools/run/jsc-heap.mjs --bun <bun 1.5.0 from npm> --program input,thr
 
 ### Whose memory does a game hold on JavaScriptCore, Safari's engine: the bottle, translated code, the engine's own, garbage?
 
-[`run/jsc-owners.mjs`](run/jsc-owners.mjs): `node tools/run/jsc-owners.mjs --bun PATH --bundle ID --calls N [--args '...'] [--memory MB] [--cork JSON] [--graphics worker] [--root DIR] [--minutes 6]`
+[`run/jsc-owners.mjs`](run/jsc-owners.mjs): `node tools/run/jsc-owners.mjs --bun PATH --bundle ID --calls N [--args '...'] [--memory MB] [--cork JSON] [--executors 1] [--graphics worker] [--root DIR] [--minutes 6]`
 
 ```
-Bun 1.5.0, WebKit 98ba5155977261a0fdb17431816ab17b7fff031b, doom3 stopped after 340109 calls, 85 s, the engine of <a98c0f221>
-as it stopped: resident 1052 MB: the bottle 452, malloc and the heaps 485, machine code 72, the rest 43; JS heap 56 live of 113, extra 1594; wasm 35.7 held in 38 modules, 46.4 alive
-    507 MB by size class in 1459943 allocations: 65536 x 2121, 16384 x 7733, 262144 x 238, 96 x 151707, 524288 x 21, 32 x 336351, 448 x 21347, 12288 x 667, 128 x 63171, 48 x 164497
-collected: resident 1010 MB: the bottle 452, malloc and the heaps 455, machine code 60, the rest 43; JS heap 54 live of 109, extra 3126; wasm 35.7 held in 38 modules, 36.0 alive
-    457 MB by size class in 1379965 allocations: 16384 x 7517, 65536 x 1734, 262144 x 218, 96 x 147673, 524288 x 21, 32 x 308470, 448 x 20811, 128 x 60972, 112 x 67632, 48 x 154624
-its modules let go of: resident 904 MB: the bottle 452, malloc and the heaps 365, machine code 44, the rest 43; JS heap 50 live of 93, extra 1078; wasm 0.0 held in 0 modules, 3.0 alive
-    327 MB by size class in 1325726 allocations: 16384 x 6620, 65536 x 701, 262144 x 151, 96 x 146372, 524288 x 19, 32 x 301796, 448 x 20548, 128 x 59053, 112 x 66730, 48 x 150811
-the price of 33.0 MB of wasm let go of: 90 MB of malloc (2.7 a byte), 16 MB of machine code (0.5 a byte)
+Bun 1.5.0, WebKit 98ba5155977261a0fdb17431816ab17b7fff031b, doom3 stopped after 340921 calls, 74 s, the engine of <22530b96b>
+as it stopped: resident 1751 MB: the bottle 462, malloc and the heaps 1124, machine code 125, the rest 40; JS heap 49 live of 482, extra 258107; wasm 36.7 held in 48 modules, 93.2 alive
+    1231 MB by size class in 3475619 allocations: 16384 x 31187, 65536 x 4098, 262144 x 545, 32 x 1567222, 48 x 610321, 524288 x 36, 96 x 191192, 8192 x 1666, 12288 x 1089, 64 x 201302
+collected: resident 1554 MB: the bottle 462, malloc and the heaps 932, machine code 119, the rest 40; JS heap 55 live of 409, extra 86851; wasm 36.7 held in 48 modules, 37.1 alive
+    998 MB by size class in 1987656 allocations: 16384 x 26953, 65536 x 3402, 262144 x 413, 32 x 580521, 96 x 177295, 12288 x 1006, 48 x 244641, 14336 x 791, 2560 x 4104, 1280 x 8157
+its modules let go of: resident 1487 MB: the bottle 462, malloc and the heaps 866, machine code 118, the rest 40; JS heap 52 live of 360, extra 86851; wasm 0.0 held in 0 modules, 2.0 alive
+    935 MB by size class in 1613389 allocations: 16384 x 24162, 65536 x 3390, 262144 x 410, 96 x 168050, 12288 x 992, 14336 x 789, 32 x 329090, 2560 x 4009, 1280 x 8006, 112 x 85321
+the price of 35.1 MB of wasm let go of: 66 MB of malloc (1.9 a byte), 1 MB of machine code (0.0 a byte)
 ```
 
-From `node tools/run/jsc-owners.mjs --bun <bun 1.5.0 from npm> --bundle doom3 --calls 340000 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground', Doom 3's demo as its level begins, on a98c0f221 with Cellar e1c50ba5, a 4-core Linux VM, 2026-12-24 (the checkout's path shortened)`. Three readings at one place of the program. From `as it stopped` to `collected` is garbage; from there to `its modules let go of` is what the translated code cost, which the last line gives a byte of wasm. The parts of a reading add up to what is resident. `alive` far over `held` is modules a relink replaced and nothing collected. Extra is what JavaScriptCore counts as alive outside its heap and puts its collections off by: twice the bottle at rest. Two arms are compared at the same --calls, never at the same second; one run differs from the next by some 50 MB. No page, no network and no GPU are in it, and Linux is not macOS.
+From `node tools/run/jsc-owners.mjs --bun <bun 1.5.0 from npm> --bundle doom3 --calls 340000 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground', Doom 3's demo as its level begins, on 22530b96b with Cellar e1c50ba5, a 4-core Linux VM, 2026-12-24 (the checkout's path shortened)`. Three readings at one place of the program. From `as it stopped` to `collected` is garbage; from there to `its modules let go of` is what the translated code cost, which the last line gives a byte of wasm. The parts of a reading add up to what is resident. `alive` far over `held` is modules a relink replaced and nothing collected. Extra is what JavaScriptCore counts as alive outside its heap and puts its collections off by: twice the bottle at rest, and once more for every older length of it something still holds. Two arms are compared at the same --calls, never at the same second; one run differs from the next by some 50 MB. No page, no network and no GPU are in it, and Linux is not macOS.
 
 ### How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside smoothed glyphs laid on whole pixels and a plain cut; and does any letter lose its ink unsmoothed?
 
@@ -799,7 +799,7 @@ From `two-writers.mjs threads64.exe sqlite 20 turned: SQLite 3.50.4 in two threa
 
 ### Is a recorded stretch of a game's run whole, what does the game's own code take a frame with no engine and no graphics around it, and how do its calls, returns and jumps go?
 
-[`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] [--image FILE[@BASE]]... (FILE from game.mjs --stretch or stretch-trim.mjs)`
+[`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] (FILE from game.mjs --stretch or stretch-trim.mjs)`
 
 ```
 frames9.stretch: 300 M instructions, 30 frames, 120 of the guest's 64 KB frames backed at its start
@@ -815,7 +815,7 @@ by the thousand of 300 M instructions:
   through the entry hash: TRANSFER 0.06
 ```
 
-From `stretch-play.mjs frames9.stretch --ways, a Direct3D 9 program of our own (tools/fixtures/d3d9-frames-program.mjs) recorded in headless Chrome over the fake GPU with --stretch-millions 400 --stretch-proof 300, node 24.24.0, 4 cores, 2026-12-24`. The first line is what the record holds. `met as recorded` is the check: every crossing came in its order, at its address and, recorded with --stretch-proof, with the guest's memory as it was; anything else ends in `not measured` and where. Then the program's code alone, from an empty translator, by this machine's clock: noise is in it, so two trees are compared by pe-count.mjs --stretch. A frame is from one present to the next; the times are taken at the first crossing after each. The last line is what is missing: the engine's JavaScript, by the share it had in the recorded run (which ran on the virtual clock with its translator on the same thread, so not the share of a run as played), and the graphics. With --ways the last lines count how control went between blocks, by the thousand of the program's instructions: a formed or predicted call and a RET_FORMED are jumps inside a region, a linked or indirect one and a RET_TO_CALL a wasm call with the registers written out, a LEFT and a TRANSFER a trip through the entry hash or the host. `a callee was apart for` says why a call was no jump; JUMP_DISPATCH is a jump back that no wasm loop held. With --ways the last table says how often the regions hold the same guest code and why: `callee` formed into its caller, a region that starts `after` a call, at a `loop` or in the `middle` of another that holds the same code, `joined` paths of two regions; for each, the wasm that holding it once would save and the ways between regions it would add by the thousand instructions - a cause with much of the first and none of the second is a copy that buys nothing. The line under it parts `again`: another x87 `top`, compiled in another `form`, or both. With --image, a line an image says how many pages of its code in the record are the file's, and `by the images' functions` how often a rule met something: starts formed first, hot blocks the map does not know, those at another x87 top or whose start has not run, the stops given and to how many regions.
+From `stretch-play.mjs frames9.stretch --ways, a Direct3D 9 program of our own (tools/fixtures/d3d9-frames-program.mjs) recorded in headless Chrome over the fake GPU with --stretch-millions 400 --stretch-proof 300, node 24.24.0, 4 cores, 2026-12-24`. The first line is what the record holds. `met as recorded` is the check: every crossing came in its order, at its address and, recorded with --stretch-proof, with the guest's memory as it was; anything else ends in `not measured` and where. Then the program's code alone, from an empty translator, by this machine's clock: noise is in it, so two trees are compared by pe-count.mjs --stretch. A frame is from one present to the next; the times are taken at the first crossing after each. The last line is what is missing: the engine's JavaScript, by the share it had in the recorded run (which ran on the virtual clock with its translator on the same thread, so not the share of a run as played), and the graphics. With --ways the last lines count how control went between blocks, by the thousand of the program's instructions: a formed or predicted call and a RET_FORMED are jumps inside a region, a linked or indirect one and a RET_TO_CALL a wasm call with the registers written out, a LEFT and a TRANSFER a trip through the entry hash or the host. `a callee was apart for` says why a call was no jump; JUMP_DISPATCH is a jump back that no wasm loop held. With --ways the last table says how often the regions hold the same guest code and why: `callee` formed into its caller, a region that starts `after` a call, at a `loop` or in the `middle` of another that holds the same code, `joined` paths of two regions; for each, the wasm that holding it once would save and the ways between regions it would add by the thousand instructions - a cause with much of the first and none of the second is a copy that buys nothing. The line under it parts `again`: another x87 `top`, compiled in another `form`, or both.
 
 ### How is a recorded stretch of a game's run made small enough to keep?
 
@@ -866,21 +866,6 @@ inputs: translation zone, store a process (in memory, alone an executor), atomic
 ```
 
 From `live-modules.mjs --bits 32 --executors both, default scale 0.25, one run per configuration, Node 26.15.0 on macOS arm64 (Apple M1) with tests running alongside, 2026-12-21`. Each row sums the executors at a phase end. `published` counts running regions. `held` counts all region functions in their modules. `before` and `alive` count functions in live compiled modules before and after a forced collection. The engine's collection timing affects `before`. `made` includes recompilations from the store and relinks. The multiple divides `made` by the largest published total sampled about every 3 ms of guest work and at each phase end (`peak.published` in JSON). With two executors, the peak was 9,110 regions. No phase ended with more than 6,763. The process count includes a compilation just once even when both executors use the module with `--share`. Run measurements one at a time because they count compilations across the process.
-
-### What does a scan of an image's code find before it runs - functions, blocks, loops - what does it cost, and which blocks that ran did it miss?
-
-[`translator/code-map.mjs`](translator/code-map.mjs): `node --import ./modules/cork/src/testing/workspace.preload.js tools/translator/code-map.mjs IMAGE... [--run 'vm 2'] [--json]`
-
-```
-bench-x87.exe: 32-bit, 121 KB of code: 632 functions, 630 known by data alone, 7808 blocks; the map 15880 bytes, 0.128 a byte of code
-  first and again: 96.6, 106.6 ms, the longest step 12.8, 12.3 ms of 871; 0.6 MB held on the way
-  ran 'spread 2': 4724 blocks, 0 not in the map (0.00 % of the runs), 0 of no function
-bench-x64.exe: 64-bit, 125 KB of code: 634 functions, 84 known by data alone, 7884 blocks; the map 16040 bytes, 0.125 a byte of code
-  first and again: 164.9, 63.5 ms, the longest step 18.4, 5.4 ms of 877; 0.2 MB held on the way
-  ran 'vm 2': 134 blocks, 9 not in the map (0.00 % of the runs), 0 of no function
-```
-
-From `code-map.mjs on modules/cork/bench/bin/bench-x87.exe --run 'spread 2' and bench-x64.exe --run 'vm 2', two other runs beside it, Node 24.24.0 on a 4-core Linux VM, 2026-12-24`. A function known by data alone is one only a pointer names: it is to be formed from its start once code there has run. The longest step is what a translator's batch would wait for, the first figure with the scan's own code not compiled yet. Held is array buffers past what the file takes, looked at every 64 steps, so a peak between two looks is not in it. A block not in the map is formed as without one; its share of the runs says whether that matters. The blocks that ran are those of translated code: what stayed interpreted is not told.
 
 ### What are the wasm bytes a run translates made of: the guest's own work, the memory path, flags, exits, x87 bookkeeping, dispatch, against the guest bytes they cover?
 
@@ -1446,7 +1431,6 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/side-allocations.mjs`](lib/side-allocations.mjs) - which side of a command path allocated a sampled byte, the engine's or the graphics worker's, when both run in one thread: marks in the samples' order, the fake GPU's left out
 - [`lib/closed-clock.mjs`](lib/closed-clock.mjs) - the machine's time taken out of a counted run: the clock and the timers moved by what the program does
 - [`lib/thread-profile.mjs`](lib/thread-profile.mjs) - a V8 CPU profile of the Node thread a tool runs the engine on, over a window of the run (install-watch and launch-probe --cpu-profile FILE:FROM:FOR)
-- [`lib/stretch-image.mjs`](lib/stretch-image.mjs) - The images a recorded stretch ran, from their files: found in its memory by their code, or refused, and told to the translator.
 - [`lib/stretch-host.mjs`](lib/stretch-host.mjs) - A tree's bare cpu host, made to play a recorded stretch of a run.
 - [`lib/by-turns.mjs`](lib/by-turns.mjs) - The time of one program under two trees that run by turns, a process each.
 - [`lib/qemu-count.mjs`](lib/qemu-count.mjs) - node under qemu-x86_64 with the counting plugin: marks, totals by kind of code (the guest's translated code by tier, our JavaScript, V8's own), the plugin built

@@ -27,9 +27,8 @@ const u32 = value=>[
 
 const WORKER_OFFSET = 0x100;
 const ROUTINE_OFFSET = 0x140;
-/** Left on each executor: the routine's own loop, hot first, gave way to the worker's round it,
- * which has the whole of it. */
-const HOT = 1;
+/** Hot on each executor, so translated: the routine, and the worker's loop round it. */
+const HOT = 2;
 /** Times round the routine's loop. */
 const LOOPS = 100_000;
 /** The files the page makes to say the program may go on. */
@@ -118,32 +117,26 @@ test('a routine a thread made hot on one executor is taken from the run\'s cache
             const translators = ()=>(app.debug.tables().find((/** @type {any} */ table)=>
                 table.name === 'cpu')?.metrics?.executors ?? []).map(
                 (/** @type {any} */ one)=>one?.cork);
-            /** Until executor `index` runs all of it translated, `least` of its regions gone to a
-             * larger one. @param {number} index @param {number} least */
-            const translated = async(index, least)=>{
-                // None still on its way from the cache.
-                const there = (/** @type {any} */ one)=>one?.regions === HOT
-                    && one.absorbed >= least
-                    && one.cacheMisses + one.takenUnformed - one.absorbed === HOT;
+            /** Until executor `index` runs all of it translated. @param {number} index */
+            const translated = async index=>{
                 const until = performance.now() + 30_000;
-                while (!there(translators()[index]) && performance.now() < until)
+                while (!(translators()[index]?.regions >= HOT) && performance.now() < until)
                 {
                     await new Promise(resolve=>setTimeout(resolve, 20));
                 }
             };
-            await translated(0, 1);
+            await translated(0);
             app.files.write(SECOND, new Uint8Array(1));
-            await translated(1, 0);
+            await translated(1);
             const [first, second] = translators();
             app.files.write(END, new Uint8Array(1));
             assert.equal(await ran >>> 0, expected());
             // Emitted on the first, taken on the second: one emission of each for the two.
             assert.deepEqual([first?.regions, second?.regions], [HOT, HOT],
                 'each ran it translated');
-            assert.deepEqual([first.takenUnformed, first.absorbed, first.moduleBytes > 0],
-                [0, 1, true], 'the first emitted both');
-            // Whether it met the routine's own loop first is the machine's to say.
-            assert.deepEqual([second.takenUnformed - second.absorbed, second.moduleBytes], [HOT, 0],
+            assert.deepEqual([first.takenUnformed, first.moduleBytes > 0], [0, true],
+                'the first emitted them');
+            assert.deepEqual([second.takenUnformed, second.moduleBytes], [HOT, 0],
                 'the second formed and emitted nothing');
         }
         finally

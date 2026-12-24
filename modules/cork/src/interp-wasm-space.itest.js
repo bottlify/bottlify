@@ -31,7 +31,6 @@ import {
     CALLS, CORPUS, FAR_SWITCH, HOISTED_SWITCHES, MASKED_SWITCHES, SWITCHES, compare, load,
     loopCases, machine, nested, pool, program,
 } from './testing/long-machine.js';
-import { slotOf } from './runtime/entries.js';
 
 const SPACE = 2 ** 33;
 /** Where the areas lie: as in 4 GiB, the data past it, and both there (an image at
@@ -259,7 +258,7 @@ test('a jump\'s target in the code block is counted and found by its offset ther
     // jmp +2; nop; nop; mov eax, 3; hlt -- the target's offset has an entry.
     const entry = directed([0xeb, 0x02, 0x90, 0x90, 0xb8, 3, 0, 0, 0, 0xf4]);
     const target = CORPUS.codeAt + 4;
-    const slot = slotOf(target, entry.layout.hashShift ?? 16);
+    const slot = Math.imul(target, 0x9e3779b1) >>> (entry.layout.hashShift ?? 16);
     entry.view.setUint32(entry.layout.tables + Tables.HASH + slot * Tables.HASH_SLOT, target,
         true);
     /** Neither start at a count that is noted hot: what a run does next is the hash's. */
@@ -288,7 +287,7 @@ test('a jump\'s target in the code block is counted and found by its offset ther
     const codePlace = /** @type {number} */ (below.place(CODE));
     lowCode.copyWithin(CORPUS.dataAt, codePlace, codePlace + 16);
     below.view.setUint32(below.layout.tables + Tables.HASH
-        + slotOf(CORPUS.dataAt + 4, below.layout.hashShift ?? 16)
+        + (Math.imul(CORPUS.dataAt + 4, 0x9e3779b1) >>> (below.layout.hashShift ?? 16))
         * Tables.HASH_SLOT, CORPUS.dataAt + 4, true);
     // The data's place 4 GiB below, open for this.
     createPageTable(below.memory, below.layout).clearRange(CORPUS.dataAt, 4096, 0xff);

@@ -19,7 +19,7 @@
  */
 
 import { FIRST_CALL_BYTES } from './compiled-ahead.js';
-import { CallStack } from '../emit/calls.js';
+import { CallStack } from '../emit/region.js';
 import { measuredCallDepth } from './stack-probe.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
 
@@ -69,6 +69,11 @@ export const SETTINGS = {
         value: /** @type {{ at: number, index: number } | null} */ (null), shown: 'none',
         doc: 'Where the process\'s record of code shared between its executors lies, and which'
             + ' executor this runtime is, when other executors share its page flags.' },
+    codeByBytes: { kind: 'host', value: false,
+        doc: 'Whether the engine keeps one compiled code for a module\'s bytes in every worker of'
+            + ' the process, as V8 does: a stored module another executor runs is then taken whole'
+            + ' and charged in part (`sharedWholeBytes`); else it is cut and charged as if nobody'
+            + ' ran it.' },
     doorbell: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The words a translation worker rings after it answers: the count of answers'
             + ' posted and the bell the engine thread sleeps on, its count followed by the'
@@ -101,9 +106,9 @@ export const SETTINGS = {
         doc: 'The wasm bytes of the modules running regions are in, past which those gone'
             + ' longest without running are let go (0: no ceiling); the core sets a ceiling'
             + ' only where `crossTailCalls` is off, the iOS path below.' },
-    wholeBottle: { kind: 'host', value: undefined, shown: 'on JavaScriptCore',
-        doc: 'The run\'s memory at the bottle\'s length from the start, not grown as it is used:'
-            + ' JavaScriptCore counts as alive each older length that something still holds.' },
+    bottleStep: { kind: 'host', value: undefined, shown: '64 MiB on JavaScriptCore, else 0',
+        doc: 'The bytes the run\'s memory grows by at least (0: by what is taken): JavaScriptCore'
+            + ' counts as alive each older length something still holds, and collects the later.' },
     collectMs: { kind: 'host', value: 10_000,
         doc: 'Milliseconds between two collections each thread of the run asks of JavaScriptCore,'
             + ' which beside a large shared memory lets as much garbage stand; every 2 s while'
@@ -248,23 +253,6 @@ export const SETTINGS = {
         doc: '`false` forms a region whole wherever other regions hold its code, rather than'
             + ' stopping where they have an entry outside the loops left once it stops at code'
             + ' that never ran.' },
-    // Regions by the functions a scan of the image found (`by-function.js`); with either, an
-    // image whose code runs hot is scanned (`image-scans.js`).
-    functionStarts: { kind: 'debug', value: false,
-        doc: '`true` forms a function from its start once code inside it runs hot, where a scan'
-            + ' of the program\'s image knows the function.' },
-    functionStops: { kind: 'debug', value: false,
-        doc: '`true` stops a region at a block of its function that another region holds, on no'
-            + ' loop of the function, where a scan of the program\'s image knows it.' },
-    // A tail of 132 bytes others held was entered from its function at each of a hot loop's
-    // calls: twice the transfers for 20 KB of wasm (`entities`, roadmap/trade-offs.md).
-    functionStopBytes: { kind: 'debug', value: 0,
-        doc: 'Bytes of code a region leaves to others by `functionStops` at least; less, and it'
-            + ' stops at none of those blocks.' },
-    // A bytecode interpreter's loop was formed again for each case and each return into one.
-    switchOnce: { kind: 'debug', value: true,
-        doc: '`false` forms the loop round a switch again at each way into it, though little of'
-            + ' it fits a region.' },
     // What no store holds formed where it is emitted (`first-batch.js`).
     formsApart: { kind: 'debug', value: true,
         doc: '`false` forms every new region on the engine\'s thread, rather than on the'
@@ -293,7 +281,10 @@ export const SETTINGS = {
             + ' the transfer.' },
     // Where the entry in the target's first slot is the one the transfer would
     // take at its first look, the transfer's hashing, probe and checks are not
-    // run (`addGuestCall` in emit/calls.js).
+    // run (`linkedCall` in emit/integer.js).
+    linkedCalls: { kind: 'debug', value: true,
+        doc: '`false` sends every direct call through the transfer rather than calling the'
+            + ' function its first hash slot holds.' },
     // Far Cry in Chromium ran 4-6% more instructions a second with it, cold
     // and warm, once the regions it forms again were formed under the credit
     // (`holdMs`); formed in one call they had frozen frames, and with
@@ -376,6 +367,14 @@ export const SETTINGS = {
         doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
             + ' a stored batch until the cuts, each with this, have cost its wasm; then the'
             + ' batch is taken whole.' },
+    sharedWholeBytes: { kind: 'test', value: 10 << 20, shown: '10 MiB',
+        doc: 'The largest stored module taken whole for a few of its regions because another'
+            + ' executor of the process runs it so: the code is then one for both, where regions'
+            + ' cut out of it are a copy. Its bytes are walked again on the thread that takes it,'
+            + ' some 0.5 ms a megabyte; a larger one is cut as if nobody ran it, and 0 cuts all.' },
+    sharedModulePart: { kind: 'test', value: 3,
+        doc: 'An executor running a stored module whole that another pays for is charged this'
+            + ' part of it (a third): its instance and the records of its regions.' },
     hotDecay: { kind: 'test', value: 2 ** 27, shown: '2^27',
         doc: 'Instructions a host retires between two halvings of every hot count, which makes'
             + ' a count a rate (0: counts only grow).' },
@@ -465,8 +464,6 @@ export const SETTINGS = {
     mergeAfter: { kind: 'test', value: 1 << 16,
         doc: 'Transfers between two modules before they are merged on the translation worker'
             + ' (0: never).' },
-    absorb: { kind: 'test', value: true,
-        doc: 'A region with every entry of a running one takes them, and that one goes.' },
     checkedAfter: { kind: 'test', value: 4,
         doc: 'Failed x87 shape tests before a region is formed again without one.' },
     hashSlots: { kind: 'test', value: undefined, shown: '2^20',

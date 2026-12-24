@@ -202,7 +202,7 @@ from the tab's account (`translation`) as each is kept and given back as it goes
 tiered up for the first, since V8 keeps one compiled module for the bytes of any module still
 alive in the browser's process. When a process replaces a module in a relink or evicts it, it asks the holder to
 retire the code too (`retire`). A module in use stays until its last user releases it. Where
-JavaScriptCore runs, which is not known to do so, no module is posted or kept.
+another engine runs, none being known to do so, no module is posted or kept.
 The run's two accounts, Cellar's ([account](https://github.com/bottlify/cellar/blob/dev/docs/account.md)),
 made once by the run ([`cache/account.js`](../../modules/core/src/layers/cache/account.js)
 `createRunAccount`), count every process's memory by kind, whichever thread holds it: the
@@ -271,10 +271,10 @@ kept for it (the translator port, its graphics roots and rings, and their view o
 its memory), whether it said goodbye or failed.
 
 JavaScriptCore counts a shared memory's whole length as alive on every thread that holds it, and
-lets about as much garbage stand before it collects. So on that engine alone the run's memory has
-its length from the start (`wholeBottle`), as each older length still held would count again, and
-the engine's thread, the executors', the graphics worker's and the translators ask for a collection
-themselves (`collectMs`, [`gc-nudge.js`](../../modules/core/src/layers/cpu/internal/gc-nudge.js)).
+lets about as much garbage stand before it collects. So on that engine alone
+the run's memory grows in steps (`bottleStep`), as each older length still held counts again, and
+the engine's thread, the executors', the graphics worker's and the translators ask for a
+collection themselves (`collectMs`, [`gc-nudge.js`](../../modules/core/src/layers/cpu/internal/gc-nudge.js)).
 
 A process thread seldom asks the volume: every change to a drive moves that drive's word in the
 run's memory (one word per drive letter), and what a process thread read of a drive - its sizes,

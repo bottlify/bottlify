@@ -6,14 +6,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinkTook,
-    describeRelinkWave,
-    describeRelinked,
+import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
     describeShare,
     describeLinks,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
-    describeRunCache, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
+    describeRunCache, describeRunPlaces,
+    describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeTabMemory,
     describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
@@ -210,24 +209,6 @@ test('the line of a flat process\'s run says why it was left and how its frames 
     assert.match(line, /^its run left after 12 instructions: so \(then 328 frames off/);
     assert.match(line, /167 of them .* in 2 pieces: 118 at 0x400000, 49 at 0x10000;/);
     assert.match(line, /; now 3 frames off/);
-});
-
-test('the line of what relinks took says how much of it was not entered lately', ()=>{
-    assert.equal(describeRelinkTook({ relinkTook: { modules: 146, regions: 4232,
-        bytes: 73 << 20, idleRegions: 2100, idleModules: 40, idleBytes: 11 << 20 } }),
-    'the relinks took 4232 regions of 146 modules, 73.0 MiB; not entered lately: 2100 regions,'
-        + ' and all of 40 modules, 11.0 MiB');
-    assert.match(describeRelinkTook({}), /not measured$/);
-});
-
-test('the line of a relink says what was held at once and what kept the old', ()=>{
-    assert.equal(describeRelinkWave({ relinkWave: { from: 20 << 20, most: 37 << 20,
-        after: 21 << 20, regions: 4789, modules: 150, mixed: 120 } }),
-    'the relink that held the most: 20.0 MiB as it began, 37.0 at the most, 21.0 after;'
-        + ' 4789 regions of 150 modules, 120 of them with hot and cold both');
-    assert.equal(describeRelinkWave({ relinkWave: null }),
-        'the relink that held the most: none was made');
-    assert.match(describeRelinkWave({}), /not measured$/);
 });
 
 test('the relinked functions line says whence each came, and the batch rooms line where batches'
@@ -439,4 +420,12 @@ test('the mappings line says what mapping files held the thread for, and its wai
         + ' to their first access; the thread waited for pages 2 times, 1100 ms in all, the'
         + ' longest 1000 ms, 0 refused');
     assert.equal(describeMappings(null), 'files mapped: not measured');
+});
+
+test('what the run\'s memory holds beside the cache, in how many places, the longest first', ()=>{
+    assert.equal(describeRunPlaces(null), 'placed in the run\'s memory: not measured');
+    assert.equal(describeRunPlaces({ placed: 30 * MIB, touched: 5 * MIB, runs: 2666, ranges: [
+        { bytes: 20 * MIB, touched: 4 * MIB }, { bytes: 65536, touched: 65536 }] }),
+    'placed in the run\'s memory: 30.0 MB, 5.0 MB of it touched, in 2666 places of whole pages;'
+        + ' the longest 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
 });

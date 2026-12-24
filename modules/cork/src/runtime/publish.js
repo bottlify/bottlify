@@ -257,15 +257,6 @@ export function createPublish(state, onPublished){
                 unpublish([one.replaces]);
             }
         }
-        if (settings.absorb)
-        {
-            const whole = heldWhole(record, labels, cut, top);
-            if (whole.length > 0)
-            {
-                unpublish(whole);
-                counts.absorbed += whole.length;
-            }
-        }
         const fn = bindFunction(record, instance, built.exportName ?? 'r0');
         for (let i = 0; i < labels.length; i += 2)
         {
@@ -476,40 +467,6 @@ export function createPublish(state, onPublished){
      */
     const writtenSince = ({ stamp: formed, region })=>formed !== stamp(region.pages)
         || region.sources !== undefined && sourcesChanged(region.sources, 0, 0x100000000);
-
-    /**
-     * The running regions every entry of which a new one has at the same top: they give way
-     * to it, as an entry stays with who made it first and both would run on. Not one with
-     * callees its calls were seen to go to that the new one goes out for.
-     * @param {RegionRecord} record  the new one @param {ArrayLike<number>} labels
-     * @param {ReadonlySet<number> | null} cut @param {number} top
-     */
-    const heldWhole = (record, labels, cut, top)=>{
-        /** Of each region met, its entries the new one has. @type {Map<RegionRecord, number>} */
-        const met = new Map();
-        for (let i = 0; i < labels.length; i += 2)
-        {
-            const start = labels[i];
-            const slot = entries.entryOf(start, top);
-            const old = slot < 0 ? undefined : recordOf.get(slot);
-            if (old !== undefined && entries.topOf(slot) === top && !cut?.has(labels[i + 1])
-                && (start === record.entry || !heldStarts.has(start * 16 + top)))
-            {
-                met.set(old, (met.get(old) ?? 0) + 1);
-            }
-        }
-        /** @type {RegionRecord[]} */
-        const whole = [];
-        for (const [old, count] of met)
-        {
-            if (count === old.slots.length && (old.targets ?? []).every(([site])=>
-                record.targets?.some(([named])=>named === site)))
-            {
-                whole.push(old);
-            }
-        }
-        return whole;
-    };
 
     /**
      * An emitted batch: its module instantiated once, kept under its own key

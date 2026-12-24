@@ -188,22 +188,6 @@ for the access keeps testing one window for several (`closedReached`).
   waits till those sent before have formed theirs, and gives way where they have its address. The
   engine's thread forms where there is no translator, no memory shared with one, a block profile
   is taken, or `formsApart` is `false`.
-- **An image is scanned once a process, behind the program's code**, where regions are to be
-  formed by its functions (`functionStarts`, `functionStops`, both off by default). Sixteen regions formed in an
-  image mapped from its file, on any executor, raise a word of the image's in the process's memory
-  (`MAP_WORD`, `cork-host.js`); the process's own executor then has it scanned
-  (`runtime/image-scans.js`) by a translator, begun while no batch is out. The scan
-  (`runtime/scan-job.js`) goes 3 ms or one step at a time, so a batch posted meanwhile goes next;
-  it works in pages lent of the run's free ones, given back at its end, and with none to spare it is
-  tried again later. The map of functions, blocks and loops (`runtime/code-map.js`) is one body in
-  the run's cache, named by the file's place there, and the next start finds it. It tells of the
-  file's code: a bit for each 64 KiB of an image says that the program made it its own or may write
-  it with no word of it, so code unpacked or patched there is not taken for the file's. By it
-  ([`by-function.js`](../../modules/cork/src/runtime/by-function.js)) a function is formed from its
-  start once code inside it runs hot, one known by data alone only once its start has run, and a
-  region stops at a block of its own function that another holds, on no loop of it. Where the map
-  knows nothing, regions are formed as without one; a wrong one costs time, never an answer
-  (`by-function.test.js`).
 - **The store.** A translation is keyed by the cache version, the browser's features, the memory
   layout, the bundle id, the entry address, the x87 stack top (any top for a region with no x87 in
   it) and the run's modes. Its record says what forming made of it: a 64-bit FNV hash of the
@@ -240,7 +224,15 @@ for the access keeps testing one window for several (`closedReached`).
   regions a step wants are cut out into a module of their own, nothing emitted
   ([`cut-module.js`](../../modules/cork/src/runtime/cut-module.js)), until the cuts have cost
   what the batch would, each with the 16 KiB a module costs beside its wasm (`moduleBytes`);
-  then the batch is taken whole (`takeModule`). A batch module is read where the store keeps it (`withRecord`) and
+  then the batch is taken whole (`takeModule`). One that another executor of the process runs
+  whole is taken whole at once, a relinked module of thousands of functions as a small batch: V8
+  has one compiled code for the same bytes in every worker, and a cut is other bytes, a copy.
+  Which are run so stands in the executors' shared record (`holdModule` in
+  [`shared-code.js`](../../modules/cork/src/runtime/shared-code.js)); one of them pays the tab's
+  account for the code, the others a third of it (`sharedModulePart`), and another takes the whole
+  charge up as the payer goes. Past 10 MiB (`sharedWholeBytes`) a module is cut as before, its
+  bytes being walked again on the thread that takes it. No engine but V8 is known to keep code
+  by bytes, so in any other every module is cut and paid for as if nobody else ran it (`codeByBytes`). A batch module is read where the store keeps it (`withRecord`) and
   compiled inside that read, its bytes never copied out - where the work is bounded (an executor
   in a worker), off the thread a share at a call, read again as its compile starts; one moved
   to the process's range is moved in a copy of its own, since others read the same bytes. The processes of a run handed one store also share the batch modules they

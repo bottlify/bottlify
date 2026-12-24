@@ -64,6 +64,7 @@ import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/shared-charge.js';
 import { runsJavaScriptCore } from './layers/cpu/internal/gc-nudge.js';
+import { growInSteps } from './system/memory-steps.js';
 import { bufferReaching, createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
     openDoorbell } from '@bottlify/cellar';
 import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
@@ -87,6 +88,7 @@ import { createSystemModules } from './process/system-modules.js';
 import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
 import { joinedScratches, openRunCache } from './process/run-cache.js';
+import { runPlaces } from './process/run-places.js';
 import { createRunAccount } from './layers/cache/account.js';
 import { cacheSpace, ownedSpace } from './layers/cache/module.js';
 import { processesBeside } from './process/beside.js';
@@ -3750,20 +3752,20 @@ export function flatBytesOf(hot){
 
 /** The threads one run names at once in its memory's identities: every worker, with room. */
 const RUN_THREADS = 256;
+/** What the bottle grows by at least on JavaScriptCore (`growInSteps`). */
+const BOTTLE_STEP = 64 << 20;
 
 /**
  * The run's memory (`roadmap/one-machine-buffer.md`), Cellar's (`createMemory`), made
  * once by the run and opened by every thread of it: the run's accounts, its cache and
  * its links, and every process's frames and tables. Cellar rounds the bottle to whole
- * frames. The commit limit Windows answers (`GlobalMemoryStatusEx`): the RAM and a page
- * file twice as large, within what the disk has room for, or RAM alone without a disk.
+ * frames. Only the CPU address window needs a power of two. The commit limit Windows
+ * answers (`GlobalMemoryStatusEx`): the RAM and a page file twice as large, within what
+ * the disk has room for, or RAM alone when there is no disk.
  *
  * @param {import('./app-options.js').AppOptions} options
- * @param {{ whole?: boolean }} [engine]
  */
-export async function runMemoryOf(options,
-    { whole = options.cork?.config?.wholeBottle ?? runsJavaScriptCore() } = {})
-{
+export async function runMemoryOf(options){
     const hot = options.memorySize ?? DEFAULT_MEMORY_SIZE;
     // A browser can report spare disk on a thread that cannot use it.
     // Ask for no backing there, without opening the store a second time.
@@ -3771,19 +3773,11 @@ export async function runMemoryOf(options,
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
     const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
     const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
-        diskRoom: disk ? undefined : 0 });
-    if (whole)
+        diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
+    const step = options.cork?.config?.bottleStep ?? (runsJavaScriptCore() ? BOTTLE_STEP : 0);
+    if (step > 0)
     {
-        // Before a view of it is made: JavaScriptCore counts as alive the buffer of every length
-        // a view is still held of, and puts its collections off by that. Doom 3 counted 67 GB of
-        // them on a bottle of 512 MB, 1.6 so (Bun 1.5.0). A page not written takes nothing.
-        try
-        {
-            run.memory.grow((run.hot - run.memory.buffer.byteLength) / 65536);
-        }
-        catch (e){
-            console.warn(`the bottle grows as it is used: ${e instanceof Error ? e.message : e}`);
-        }
+        growInSteps(run.memory, step, run.hot);
     }
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
@@ -4191,6 +4185,10 @@ async function startApp(options, onFailure){
         runFolder: ()=>openRunFolderOf(options, events),
         account: options.memoryBudget?.machine,
         onLoss: detail=>events.emit('loss', { api: 'cache', detail }),
+        ...options.watchLeft ? { watchLeft: write=>console.error('cache: a room of'
+            + ` ${write.name} was written after it was given back, ${write.ms} ms before at the`
+            + ` most: ${write.length} bytes from its byte ${write.at}, found at a ${write.seen}: ${
+                write.bytes.map(byte=>byte.toString(16)).join(' ')}`) } : {},
         // The person is told there is no room, once; the store lets its least
         // recently used packs go for what comes next (Cellar), and what is
         // kept of the layouts before it and of other bundles' translations
@@ -5086,6 +5084,11 @@ async function startApp(options, onFailure){
          */
         runCacheHeldFor: ()=>runCache?.heldFor()
             ?? `${NOT_MEASURED}: the run's cache is kept where the run is, not here`,
+        /**
+         * What the run's memory holds beside the frames and the cache, each range and how much
+         * of it was ever written (`run-places.js`). A read of every byte of them.
+         */
+        runPlaces: ()=>runPlaces(run),
         /**
          * The compiled modules this thread keeps alive for the run's processes
          * (`withHeldModules`), including how many it dropped on a runtime's
