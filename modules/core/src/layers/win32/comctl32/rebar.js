@@ -209,6 +209,7 @@ export const REBAR_STRUCTURES = new Map([
  * @property {number} least  The shortest the band can be, as last measured.
  * @property {number | null} length  As last laid out; null until it is.
  * @property {number} row
+ * @property {boolean} adopts  Its child is new to it and still to be made the bar's.
  * @property {number[]} dropped  Children it had before, to be hidden.
  * @property {Rect} rect  Along the bar first, as RB_GETRECT answers.
  */
@@ -474,7 +475,8 @@ export function createRebarProcedure(host, tk, images){
      * What puts each band's child where its band is - past the header, as
      * long as the band less the space after the child, its least height
      * within an edge - and shows it, or hides the child of a hidden band:
-     * one step per child that is not there yet.
+     * one step per child that is not there yet. A band's new child is made
+     * the bar's own first, whatever window the program made it in.
      *
      * @param {any} record
      * @returns {(() => unknown)[]}
@@ -505,6 +507,12 @@ export function createRebarProcedure(host, tk, images){
             {
                 continue;
             }
+            const adopts = band.adopts;
+            if (adopts)
+            {
+                band.adopts = false;
+                steps.push(()=>host.setParent?.(band.child, record.hwnd));
+            }
             const shown = (child.style & WS_VISIBLE) !== 0;
             if (!visible(band))
             {
@@ -523,7 +531,7 @@ export function createRebarProcedure(host, tk, images){
             const length = Math.max(0, band.rect.right - along - AFTER_CHILD);
             const [x, y, width, tall] = held.vertical ? [across, along, height, length]
                 : [along, across, length, height];
-            if (host.move && (child.x !== x || child.y !== y || child.width !== width
+            if (host.move && (adopts || child.x !== x || child.y !== y || child.width !== width
                 || child.height !== tall))
             {
                 steps.push(()=>host.move?.(band.child, x, y, width, tall));
@@ -584,7 +592,8 @@ export function createRebarProcedure(host, tk, images){
         style: 0, fore: 0, back: host.sysColor(COLOR_3DFACE), text: '', image: -1, child: 0,
         cxMinChild: 0, cyMinChild: 0, cx: 0, bitmap: 0, id: 0, cyChild: 0,
         cyMaxChild: NO_MAXIMUM, cyIntegral: 0, cxIdeal: 0, param: 0,
-        fixedHeader: null, header: 0, least: 0, length: null, row: 0, dropped: [],
+        fixedHeader: null, header: 0, least: 0, length: null, row: 0, adopts: false,
+        dropped: [],
         rect: { left: 0, top: 0, right: 0, bottom: 0 },
     });
 
@@ -628,6 +637,7 @@ export function createRebarProcedure(host, tk, images){
             {
                 band.dropped.push(band.child);
             }
+            band.adopts ||= child !== 0 && band.child !== child;
             band.child = child;
         }
         if ((mask & RBBIM_CHILDSIZE) !== 0)

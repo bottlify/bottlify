@@ -188,6 +188,33 @@ test('the parent hears RBN_HEIGHTCHANGE when the bar grows, with the bar already
     assert.equal(context.sent.filter(message=>message.message === WM_MEASUREITEM).length, 1);
 });
 
+test('a band\'s window becomes the bar\'s own, whatever window it was made in', async()=>{
+    // 7-Zip makes its address box inside a toolbar and gives both to the bar: left there, the
+    // box was clipped to the toolbar.
+    const { context, hwnd } = await rebar(CCS_NODIVIDER);
+    const make = async(/** @type {number} */ parent)=>context.fns.CreateWindowExA.handler(
+        [0, putName(context, TOOLBAR_CLASS), 0, 0x50000004, 0, 0, 20, 20, parent, 5, 0x400000, 0]);
+    const outer = context.fns.GetParent.handler([hwnd]);
+    const tools = await make(outer);
+    const box = await make(tools);
+    const spare = await make(outer);
+    const give = async(/** @type {number} */ message, /** @type {number} */ at,
+        /** @type {number} */ child)=>context.send([hwnd, message, at, info(context,
+        RBBIM_SIZE | RBBIM_CHILDSIZE | RBBIM_CHILD, { [F.cx]: 60, [F.cxMinChild]: 30,
+            [F.cyMinChild]: 20, [F.hwndChild]: child })]);
+    await give(RB_INSERTBANDA, -1, tools);
+    await give(RB_INSERTBANDA, -1, box);
+    const parents = ()=>[tools, box, spare].map(each=>context.fns.GetParent.handler([each]));
+    assert.deepEqual(parents(), [hwnd, hwnd, outer]);
+    const [bar, second] = [context.windowRect(hwnd), await rectOf(context, hwnd, 1)];
+    assert.ok(context.windowRect(box).left >= bar.left + second[0], 'and stands in its band');
+    // One given in a child's place is taken as well; a window the program moves out stays out.
+    await give(RB_SETBANDINFOA, 1, spare);
+    context.fns.SetParent.handler([tools, outer]);
+    await context.send([hwnd, RB_SETBANDINFOA, 0, info(context, RBBIM_SIZE, { [F.cx]: 90 })]);
+    assert.deepEqual(parents(), [outer, hwnd, hwnd]);
+});
+
 test('RB_GETBANDINFO answers a new band\'s defaults, and the heights of variable height '
     + 'alone', async()=>{
     const { context, hwnd } = await rebar();

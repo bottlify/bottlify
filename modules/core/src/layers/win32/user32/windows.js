@@ -7187,6 +7187,7 @@ export function createWindowFunctions(host){
         },
         move: (hwnd, x, y, width, height)=>/** @type {any} */ (table).MoveWindow
             .handler([hwnd, x, y, width, height, 1]),
+        setParent: (hwnd, parent)=>/** @type {any} */ (table).SetParent.handler([hwnd, parent]),
         place: (hwnd, after, x, y, width, height, flags, thread)=>placeWindow([hwnd, after, x, y,
             width, height, flags], thread ?? host.callerThread?.()),
         clientOrigin: record=>geometry.clientOrigin(record),

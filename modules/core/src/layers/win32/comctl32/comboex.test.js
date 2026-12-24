@@ -208,6 +208,25 @@ test('item -1 is the edit: setting its text puts it there, and its value is kept
         assert.equal(context.memory.u32(ITEM + F.lParam), 0x1abe11ed);
     });
 
+test('the box\'s own text is its edit\'s, set and read', async()=>{
+    // 7-Zip shows the folder it is in by setting the box's text.
+    const { context, hwnd, send } = await comboEx();
+    const edit = send([hwnd, CBEM_GETEDITCONTROL, 0, 0]);
+    context.memory.putString(STRINGS, 'C:\\Work\\');
+    assert.equal(await context.fns.SetWindowTextA.handler([hwnd, STRINGS]), 1);
+    for (const window of [hwnd, edit])
+    {
+        assert.equal(await context.fns.GetWindowTextLengthA.handler([window]), 8);
+        assert.equal(await context.fns.GetWindowTextA.handler([window, BUFFER, 100]), 8);
+        assert.equal(context.memory.readCString(BUFFER, 100), 'C:\\Work\\');
+    }
+    // Without an edit the caption is the window's own.
+    const list = await comboEx(CBS_DROPDOWNLIST);
+    list.context.memory.putString(STRINGS, 'own');
+    await list.context.fns.SetWindowTextA.handler([list.hwnd, STRINGS]);
+    assert.equal(await list.context.fns.GetWindowTextLengthA.handler([list.hwnd]), 3);
+});
+
 test('a field left to the parent is asked for, and kept when the parent says so', async()=>{
     const { context, hwnd, send, item } = await comboEx();
     /** @type {number[]} */
