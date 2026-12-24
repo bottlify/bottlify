@@ -60,7 +60,6 @@ const KNOWN = {
     'layers/win32/kernel32/heap.js': { place: EXPORT },
     'layers/win32/kernel32/process.js': { place: EXPORT },
     'layers/win32/kernel32/slimsync.js': { place: EXPORT, executeOnceAt: EXPORT },
-    'layers/win32/kernel32/slist.js': { guest: EXPORT },
     'layers/win32/kernel32/sync.js': { interlockedAt: EXPORT },
     'layers/win32/kernel32/thread-calls.js': { place: 'its `code` is picked by width as it is made' },
     'layers/win32/msvcrt/heap.js': { place: EXPORT },

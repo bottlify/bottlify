@@ -976,6 +976,22 @@ From `pdb-hot.mjs dbg/leak/swapper-ngen-load-blocks.json clr.dll dbg/sym/clr.pdb
 
 From `disasm.mjs steam-231160-net clr.dll b5a08:8`. Offset in the module, bytes, instruction: the hottest clr.dll address of the ngen load is a function's epilogue (its security cookie check, then ret 4).
 
+### What does one exception cost a program, SEH and C++, by the frames it passes?
+
+[`translator/exception-bench.mjs`](translator/exception-bench.mjs): `node tools/translator/exception-bench.mjs [--rounds 3] [--bits 32|64]`
+
+```
+us an exception, the median of 1 rounds of 3000 (min..max); node 24.24.0, Intel(R) Xeon(R) Processor @ 2.80GHz, load 6.4 on 4 cores
+64-bit seh    0 frames    301.6  (301.6..301.6)
+64-bit c++    0 frames    518.9  (518.9..518.9)
+64-bit seh    8 frames    299.1  (299.1..299.1)
+64-bit c++    8 frames   1147.4  (1147.4..1147.4)
+64-bit seh   32 frames    744.7  (744.7..744.7)
+64-bit c++   32 frames   2846.9  (2846.9..2846.9)
+```
+
+From `exception-bench.mjs --rounds 1 --bits 64, on a machine doing other work (its load on the first line)`. us from the raise to the handler's block, 3000 of each after 200 to warm. The c++ rows destroy an object in every frame, so their growth by frames is what one destructor called in an unwind costs; the seh rows' growth is the walk alone. The first line's load says whether the times can be compared with another run's: on a busy machine compare CPU time, the two trees in turn.
+
 ### What does one call into the host, or one maths operation, cost?
 
 [`translator/host-call-bench.mjs`](translator/host-call-bench.mjs): `node tools/translator/host-call-bench.mjs [N] --call SPEC... | --math [--rows RE]`
@@ -1461,7 +1477,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-wide-arguments.mjs`](checks/check-wide-arguments.mjs) - A host function or COM method taking a 64-bit, floating or wide structure argument by value says so to the bridge, for an x86-64 caller, and keeps an address the bridge hands it whole (`npm run check:boundaries`)
 - [`checks/check-pointer-writes.mjs`](checks/check-pointer-writes.mjs) - Every guest pointer is read and written whole by the memory layer's reader and writer (or win32's guest ptr/setPtr), never as a dword and a zero made by hand (`npm run check:boundaries`)
 - [`checks/check-method-signatures.mjs`](checks/check-method-signatures.mjs) - Every COM method is declared by its signature, which names the addresses it is handed whole; what is not yet is a baseline that only shrinks (`npm run check:boundaries`)
-- [`checks/check-signatures.mjs`](checks/check-signatures.mjs) - How many exports have no signature, name a type of no kind, or patch a parameter's width by hand; each number only falls (--list says which) (`node tools/checks/check-signatures.mjs [--write] [--list [library]]`)
+- [`checks/check-signatures.mjs`](checks/check-signatures.mjs) - How many exports have no signature, name a type of no kind, take their variadic arguments by hand, or patch a parameter's width; each number only falls (--list says which) (`node tools/checks/check-signatures.mjs [--write] [--list [library]]`)
 - [`checks/check-decision-numbers.mjs`](checks/check-decision-numbers.mjs) - Each decision number is one heading, and every citation of one is carried (`npm run check:boundaries`)
 - [`checks/emit-digest.mjs`](checks/emit-digest.mjs) - The 32-bit translation is unchanged (--check against emit-digest.json) (`npm run check:boundaries`)
 - [`checks/check-emit-density.mjs`](checks/check-emit-density.mjs) - The wasm bytes a guest byte takes did not grow, at 32 and at 64 bits (against emit-density.json; --write keeps a gain) (`npm run check:boundaries`)

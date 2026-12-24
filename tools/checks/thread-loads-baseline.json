@@ -170,6 +170,7 @@
   "core/src/layers/win32/programs/runonce.js",
   "core/src/layers/win32/programs/table.js",
   "core/src/layers/win32/programs/winver.js",
+  "core/src/layers/win32/rpcrt4/layouts.js",
   "core/src/layers/win32/run-registry.js",
   "core/src/layers/win32/shlwapi/text.js",
   "core/src/layers/win32/steamclient/client.js",

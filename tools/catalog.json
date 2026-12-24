@@ -736,6 +736,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/translator/exception-bench.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "What does one exception cost a program, SEH and C++, by the frames it passes?",
+   "command": "node tools/translator/exception-bench.mjs [--rounds 3] [--bits 32|64]",
+   "tests": [],
+   "sample": "us an exception, the median of 1 rounds of 3000 (min..max); node 24.24.0, Intel(R) Xeon(R) Processor @ 2.80GHz, load 6.4 on 4 cores\n64-bit seh    0 frames    301.6  (301.6..301.6)\n64-bit c++    0 frames    518.9  (518.9..518.9)\n64-bit seh    8 frames    299.1  (299.1..299.1)\n64-bit c++    8 frames   1147.4  (1147.4..1147.4)\n64-bit seh   32 frames    744.7  (744.7..744.7)\n64-bit c++   32 frames   2846.9  (2846.9..2846.9)",
+   "source": "exception-bench.mjs --rounds 1 --bits 64, on a machine doing other work (its load on the first line)",
+   "read": "us from the raise to the handler's block, 3000 of each after 200 to warm. The c++ rows destroy an object in every frame, so their growth by frames is what one destructor called in an unwind costs; the seh rows' growth is the walk alone. The first line's load says whether the times can be compared with another run's: on a busy machine compare CPU time, the two trees in turn.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/translator/host-call-bench.mjs",
    "category": "translator",
    "browser": false,
@@ -1919,7 +1931,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "How many exports have no signature, name a type of no kind, or patch a parameter's width by hand; each number only falls (--list says which)",
+   "question": "How many exports have no signature, name a type of no kind, take their variadic arguments by hand, or patch a parameter's width; each number only falls (--list says which)",
    "command": "node tools/checks/check-signatures.mjs [--write] [--list [library]]",
    "tests": [
     "tools/checks/check-signatures.test.js",
