@@ -371,7 +371,7 @@ export function createThreadInfoFunctions(host){
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
-                const asked = groupMaskAt(guest, processors, wholeAddress(at));
+                const asked = groupMaskAt(guest, processors, at);
                 if ('status' in asked)
                 {
                     return asked.status;
@@ -474,7 +474,7 @@ export function createThreadInfoFunctions(host){
                     host.setLastError?.(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                const asked = groupMaskAt(guest, processors, wholeAddress(wanted));
+                const asked = groupMaskAt(guest, processors, wanted);
                 if ('status' in asked)
                 {
                     host.setLastError?.(errorOf(asked.status));
