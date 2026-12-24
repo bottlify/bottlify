@@ -1296,9 +1296,9 @@ export function scalars(layers){
 }
 
 /**
- * Asks the processes for their diagnostics until every executor has answered once: they answer
+ * Asks the processes for their diagnostics until no executor's answer is still out: they answer
  * between slices, which on a busy game took longer than a moment, and one that had not was
- * missing from the run's report.
+ * missing from the run's report, or in it with what it had said as the run began.
  *
  * @param {() => Promise<(any[] | null)[]>} ask  each process's layer tables, asked anew
  * @param {{ forMs?: number, everyMs?: number }} [limits]

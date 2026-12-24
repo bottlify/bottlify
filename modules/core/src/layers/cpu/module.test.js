@@ -70,7 +70,7 @@ test('an executor\'s report its link refused is said in its row and counted, and
     const instance = { figures: { add: (/** @type {number} */ _, /** @type {number} */ at)=>{
         counted.push(at);
     } }, remoteFigures: new Map(), remoteAnswered: new Map(),
-        remoteUnanswered: new Map(),
+    remoteUnanswered: new Map(),
     remoteAsked: new Map() };
     const settled = ()=>new Promise(resolve=>setTimeout(resolve, 0));
     const asked = CPU_COUNTERS.indexOf('executorReports');
