@@ -541,7 +541,7 @@ export async function createRemoteApp(wiring){
          * this side's last relay to the keeper is done, so the keeper holds
          * the tail when this resolves.
          *
-         * @param {{ maxTurns?: number }} [runOptions]
+         * @param {{ maxTurns?: number, timeoutMs?: number | null }} [runOptions]
          * @returns {Promise<number>}
          */
         async run(runOptions){

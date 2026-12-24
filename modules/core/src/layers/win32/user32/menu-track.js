@@ -101,7 +101,8 @@ export const POPUP_CLASS = '#32768';
  * A menu open: its window, or the owner's bar; `rects` on the screen's axes from `x`, `y`.
  *
  * @typedef {{ menu: any, hwnd: number, bar: boolean, x: number, y: number,
- *     layout: { rects: Rect[], width: number, height: number }, selected: number }} Level
+ *     layout: { rects: Rect[], width: number, height: number }, selected: number,
+ *     lit?: any }} Level  `lit`, the item hilited
  */
 
 /** @typedef {{ rects: Rect[], width: number, height: number }} Layout */
@@ -109,13 +110,18 @@ export const POPUP_CLASS = '#32768';
 
 /**
  * What the loop needs of the window manager: `controls`, the system controls' host; `take`, the
- * next message as GetMessage takes it, or nothing yet; `bar`, a window's bar on the screen.
- *
+ * next message as GetMessage takes it, or nothing yet; `bar`, a window's bar on the screen;
+ * `laidOut`, told how a popup is shown, for whoever asks once it is not; `lineHeight`, the
+ * system font's.
+ */
+
+/**
  * @typedef {{ host: any, controls: any, toolkit: any, live: (hwnd: number) => any,
  *     menuOf: (handle: number) => any, submenuOf: (item: any) => any, bar: BarOf,
+ *     laidOut: (menu: any, layout: Layout) => void,
  *     take: (thread: unknown) => any, threadId: (thread: unknown) => number | null,
  *     filter: (message: any, code: number, thread: unknown) => any, deliver: Function,
- *     translate: Function, repaintBar: (record: any) => unknown }} TrackingHost
+ *     translate: Function, lineHeight: () => number, repaintBar: (of: any) => any }} TrackingHost
  */
 
 /** @param {TrackingHost} given */
@@ -131,11 +137,12 @@ export function createMenuTracking(given){
     /** @typedef {(size: { width: number, height: number }) => { x: number, y: number }} Place */
     /**
      * Follows a menu until something is chosen or it is dismissed: `start`, the item of the
-     * bar pressed; `place`, where a popup of the size goes. Answers the command, or 0, and
+     * bar pressed; `typed`, the letter a key opens the bar with, or none for the bar alone;
+     * `place`, where a popup of the size goes. Answers the command, or 0, and
      * whether there was anything to choose from.
      *
      * @param {any} owner  The window told of it. @param {any} menu
-     * @param {{ bar?: boolean, start?: number, flags?: number, place?: Place }} how
+     * @param {{ bar?: boolean, start?: number, typed?: string, flags?: number, place?: Place }} how
      * @param {unknown} thread @returns {Promise<{ id: number, empty: boolean }>}
      */
     const follow = async(owner, menu, how, thread)=>{
@@ -160,7 +167,6 @@ export function createMenuTracking(given){
         const redraw = async level=>{
             if (level.bar)
             {
-                owner.barSelected = level.selected;
                 await given.repaintBar(owner);
                 return;
             }
@@ -171,17 +177,38 @@ export function createMenuTracking(given){
             }
         };
 
+        /**
+         * The level's chosen item hilited, as GetMenuState says of it, and the one before no
+         * more.
+         *
+         * @param {Level} level @param {any} item
+         */
+        const light = (level, item)=>{
+            if (level.lit)
+            {
+                level.lit.state &= ~MF_HILITE;
+            }
+            level.lit = item;
+            if (item)
+            {
+                item.state = (item.state ?? 0) | MF_HILITE;
+            }
+        };
+
         /** Closes the levels past the first `count`. @param {number} count */
         const closeTo = async count=>{
             while (levels.length > count)
             {
-                const level = /** @type {Level} */ (levels.pop());
+                const level = levels[levels.length - 1];
+                light(level, null);
                 if (level.hwnd !== 0)
                 {
                     open.delete(level.hwnd);
                     await controls.destroy(level.hwnd);
+                    // Its window is still named as it is told (GetMenuBarInfo), though gone.
                     await say(WM_UNINITMENUPOPUP, level.menu.handle, 0);
                 }
+                levels.pop();
             }
         };
 
@@ -198,8 +225,9 @@ export function createMenuTracking(given){
             }
             await closeTo(depth + 1);
             level.selected = index;
-            await redraw(level);
             const item = level.menu.items[index];
+            light(level, item);
+            await redraw(level);
             if (item)
             {
                 const submenu = item.submenu !== 0;
@@ -228,7 +256,7 @@ export function createMenuTracking(given){
                 if (((item.type ?? 0) & 0x0100) !== 0)
                 {
                     sizes.set(item, await measureItem(controls, owner.hwnd, { id: 0 },
-                        { type: ODT_MENU, item: item.id, width: 0, height: 18,
+                        { type: ODT_MENU, item: item.id, width: 0, height: given.lineHeight(),
                             data: item.data ?? 0 }, thread));
                 }
                 else if ((item.bitmap ?? 0) !== 0)
@@ -242,6 +270,7 @@ export function createMenuTracking(given){
             }
             const layout = layOutPopup(shown.items, text=>host.draw?.measure(0, text).width
                 ?? text.length * 8, item=>sizes.get(item) ?? null, screen.height);
+            given.laidOut(shown, layout);
             const { x, y } = place(layout);
             const at = { x: Math.max(0, Math.min(x, screen.width - layout.width)),
                 y: Math.max(0, Math.min(y, screen.height - layout.height)) };
@@ -485,6 +514,11 @@ export function createMenuTracking(given){
             }
         };
 
+        if (bar)
+        {
+            owner.barTracked = { popup: ()=>levels[1]?.hwnd ?? 0,
+                selected: ()=>levels[0]?.selected ?? -1 };
+        }
         await say(WM_ENTERMENULOOP, bar ? 0 : 1, 0);
         // From here to its release the mouse is the menu's: the program cannot take it.
         tracked.holding = true;
@@ -507,8 +541,9 @@ export function createMenuTracking(given){
                 if (placed)
                 {
                     levels.push({ menu, hwnd: 0, bar: true, ...placed, selected: -1 });
-                    await select(0, start, true);
-                    await enter(0, start);
+                    await select(0, start, how.typed === undefined);
+                    await (how.typed === undefined ? enter(0, start)
+                        : how.typed === '' ? 0 : letter(how.typed));
                 }
             }
             else
@@ -575,11 +610,14 @@ export function createMenuTracking(given){
             active = null;
             if (bar)
             {
-                owner.barSelected = -1;
                 await (live(owner.hwnd) ? given.repaintBar(owner) : 0);
             }
             await (empty ? 0 : say(WM_MENUSELECT, 0xffff0000, 0));
             await say(WM_EXITMENULOOP, bar ? 0 : 1, 0);
+            if (bar)
+            {
+                owner.barTracked = null;
+            }
         }
         if (!chosen)
         {
@@ -595,6 +633,16 @@ export function createMenuTracking(given){
                 : { hwnd: owner.hwnd, message: WM_COMMAND, wParam: id & 0xffff, lParam: 0 });
         }
         return { id, empty };
+    };
+
+    /** Whether there is nobody to choose, which is said. @param {string} api */
+    const nobody = api=>{
+        if (host.unattended)
+        {
+            host.divergence?.(api,
+                'nobody to choose from a menu, the run is unattended: dismissed');
+        }
+        return host.unattended === true;
     };
 
     return {
@@ -664,6 +712,24 @@ export function createMenuTracking(given){
         },
 
         /**
+         * SC_KEYMENU: a window's bar followed from the keyboard, its first item chosen and
+         * closed, or the one of the letter typed open.
+         *
+         * @param {any} record @param {string} typed  The letter, or none.
+         * @param {unknown} thread @returns {number | Promise<number>}
+         */
+        keys(record, typed, thread){
+            const menu = menuOf(record.menu);
+            if (!menu || active || !given.bar(record) || nobody('SC_KEYMENU'))
+            {
+                return 0;
+            }
+            const start = menu.items.findIndex((/** @type {any} */ item)=>!isSeparator(item));
+            return start < 0 ? 0
+                : follow(record, menu, { bar: true, start, typed }, thread).then(()=>0);
+        },
+
+        /**
          * TrackPopupMenu: the command with TPM_RETURNCMD, else whether it was shown.
          *
          * @param {number} handle @param {number} flags @param {number} x @param {number} y
@@ -679,10 +745,8 @@ export function createMenuTracking(given){
                     : !owner ? ERROR_INVALID_WINDOW_HANDLE : ERROR_POPUP_ALREADY_ACTIVE);
                 return 0;
             }
-            if (host.unattended)
+            if (nobody('TrackPopupMenu'))
             {
-                host.divergence?.('TrackPopupMenu',
-                    'nobody to choose from a menu, the run is unattended: dismissed');
                 return 0;
             }
             host.setLastError?.(0);

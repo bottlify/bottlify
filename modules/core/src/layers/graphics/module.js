@@ -974,6 +974,7 @@ export function createGraphicsModule(){
                     skipTexture: knobs?.skipTexture,
                     probeTexture: knobs?.probeTexture,
                     keepImages: knobs?.keepImages,
+                    digestTexels: knobs?.digestTexels === true,
                     // Which window a DC belongs to is GDI's knowledge, and the
                     // pixel format belongs to the window: without this every DC
                     // would be a drawable of its own and a format set on one
@@ -1312,9 +1313,6 @@ export function createGraphicsModule(){
                 const screen = services.screen;
                 const rects = windowsAbove(win32.windows(), holder,
                     { left: 0, top: 0, right: screen.width, bottom: screen.height });
-                // ponytail: the whole desktop is uploaded at each paint while a
-                // window is over the picture; only the windows' rows if a
-                // dialog that paints often over a game shows in a profile.
                 const desktop = rects.length > 0 ? screens.compose() : null;
                 state.shown.overlay(desktop, desktop ? rects : []);
             };

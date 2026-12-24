@@ -81,6 +81,39 @@ test('the first process by its id is the program, not the child the facade speak
             [...row[1].matchAll(/`(\w+)`/g)].map(name=>name[1]));
         assert.ok(told.length >= 6, told.join());
         assert.deepEqual((await app.debug.figures(told)).missing, [], 'each documented name');
-        app.stop?.();
+        // Neither program ends by itself, and a stop only ends the slice: the run was waited
+        // out to its limit, a minute.
+        await app.dispose();
         await running;
+    });
+
+test('looks more frequent than a worker answers do not queue at it', { timeout: 120_000 },
+    async t=>{
+        const app = /** @type {any} */ (await createApp({ executable: child(), concurrency: 2 }));
+        t.after(()=>app.dispose());
+        const ran = app.run({ timeoutMs: 60_000 }).catch(()=>null);
+        /** Requests for tables the program's worker was handed, by its last answer. */
+        const handed = ()=>app.diagnostics().find((/** @type {any} */ table)=>table.name === 'link')
+            ?.metrics.handed.find((/** @type {any} */ row)=>row.name === 'report.diagnostics')
+            ?.count ?? 0;
+        /** @param {number} above */
+        const past = async above=>{
+            const until = performance.now() + 60_000;
+            while (handed() <= above && performance.now() < until)
+            {
+                await new Promise(resolve=>setTimeout(resolve, 20));
+            }
+            return handed();
+        };
+        const before = await past(0);
+        assert.ok(before > 0, 'the worker answers');
+        for (let look = 0; look < 500; look++)
+        {
+            app.diagnostics();
+        }
+        const after = await past(before + 1);
+        assert.ok(after > before + 1, 'and is asked again once it answered');
+        assert.ok(after < before + 50, `${after - before} requests for 500 looks at once`);
+        app.stop();
+        await ran;
     });

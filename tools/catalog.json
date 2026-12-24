@@ -86,6 +86,7 @@
    "question": "Where does an installer, or an installed program, stop in Node, and what is each process waiting on?",
    "command": "node tools/run/install-watch.mjs <setup.exe | disc.iso | archive.zip> | --bundle ID [--which PATH] [--args ARGS]",
    "tests": [
+    "tools/run/install-watch.test.js",
     "tools/run/wizard-buttons.test.js"
    ],
    "parts": [
@@ -93,7 +94,7 @@
    ],
    "sample": "0.8 OUT stateblock.c:416: Running initial read state tests\n0.8 divergence {\"api\":\"Direct3D 8\",\"detail\":\"GetLightEnable(0x0, 0x81ff948) answered D3DERR_INVALIDCALL\"}\n0.8 divergence {\"api\":\"Direct3D 8\",\"detail\":\"GetLight(0x0, 0x81ff8e0) answered D3DERR_INVALIDCALL\"}\n1.0 OUT stateblock.c:1155: Test failed: Chain stage 0, render state 0x9b: expected 0, got 0x3f800000.\n1.6 OUT 16b0:stateblock: 9283 tests executed (0 marked as todo, 0 as flaky, 1 failure), 0 skipped.\n1.6 exit {\"code\":1}\nrun -> 1",
    "source": "node tools/run/install-watch.mjs --bundle wine-d3d8 --args stateblock --every 5 --minutes 1",
-   "read": "Each line is seconds since the start and what happened: OUT is what the program printed, divergence a call answered otherwise than Windows would, then how each process ended. Here Wine's stateblock test ran 9283 checks and one failed (render state 0x9b read back 1.0, expected 0).",
+   "read": "Each line is seconds since the start and what happened: OUT is what the program printed, divergence a call answered otherwise than Windows would, then how each process ended. `loss` is something the program made that did not happen; NO ROOM names the option that gives a setup larger than its machine the room. Here Wine's stateblock test ran 9283 checks and one failed (render state 0x9b read back 1.0, expected 0).",
    "kind": "instrument"
   },
   {
@@ -1343,6 +1344,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-text-pairs.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "no A function and its W twin are written apart past the baseline",
+   "command": "node tools/checks/check-text-pairs.mjs [--write] [--list [library]]",
+   "tests": [
+    "tools/checks/check-text-pairs.test.js"
+   ],
+   "parts": [
+    "tools/checks/text-pairs-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-control-structs.mjs",
    "category": "checks",
    "kind": "check",
@@ -2163,6 +2178,15 @@
    ]
   },
   {
+   "path": "tools/fixtures/gdi-frames-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program that draws as a 2D game does, a whole picture put on its window by SetDIBitsToDevice for ever, for the garbage gate",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/tone-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
@@ -2261,7 +2285,7 @@
    "kind": "fixture",
    "browser": false,
    "question": "A program one of whose threads waits in its own loop with no call and stores at every turn, for a recorded run that cannot end a turn at a call",
-   "command": "node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds]",
+   "command": "node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds | fills | moved]",
    "tests": []
   },
   {

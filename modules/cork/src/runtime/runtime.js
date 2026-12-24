@@ -125,7 +125,8 @@ export function createCorkRuntime(env){
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
     const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,
         frameMissed, watchable, untestedFrom
-    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped));
+    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped,
+        env.onRegionsDropped));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
         takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));

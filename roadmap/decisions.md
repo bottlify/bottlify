@@ -843,11 +843,12 @@ the run's end, so those fault warm or cold, and a page the program closes itself
 PAGE_GUARD) has every read tested from that call on. The gap left is memory never reserved, not
 committed or given back: the first read of the run to reach some, if already translated, finds
 zeros or the old bytes, and once an interpreted one has faulted there every read is tested.
-A read off `esp` is compared with nothing, as a push or a store through it is not (A285). With
-`esp` itself led into the null range it finds zeros, where the table stops the process; past the
-run's end the process stops both ways. A page of the stack below its guard page, not given yet,
-reads as zero by the table, flat and interpreted alike, where Windows raises an access violation.
-`closed-reads.itest.js` holds each case by the table, flat and interpreted. *2026-12-23.*
+A read off `esp` is compared with nothing, as a push or a store through it is not (A285): `esp`
+itself is held to the run where it is moved there, so led into the null range or past the run's
+end the process stops as by the table (until 2026-12-24 the null range read as zeros). A page of
+the stack below its guard page, not given yet, reads as zero by the table, flat and interpreted
+alike, where Windows raises an access violation. `closed-reads.itest.js` holds each case by the
+table, flat and interpreted. *2026-12-23, 2026-12-24.*
 
 **A80. Temporary: D3D11CreateDevice refuses D3D11_CREATE_DEVICE_VIDEO_SUPPORT with
 DXGI_ERROR_UNSUPPORTED.** A game that plays its videos through Media Foundation or D3D11 video
@@ -3202,3 +3203,14 @@ it is given, else `lpstrInitialDir`, else where a file was last chosen, else the
 Windows 7 and later look at the program's history first, which is not kept from run to run. A
 hook, a template and the Help button are left out until their step in `roadmap/file-dialogs.md`,
 and each call that asks for them says so. *2026-12-22.*
+
+**A317. What GDI draws that no picture of Windows' shows is drawn like its nearest neighbour.**
+Lines, hatches, gradients and mirrored rectangles are drawn to the hash of Windows' own pictures
+(Wine's `dib.c`). Those pictures leave cases out, and these were chosen, not measured. The dashes of
+`PS_DOT`, `PS_DASHDOT` and `PS_DASHDOTDOT` are runs of 3 / 3, 9 / 6 / 3 / 6 and 9 / 3 / 3 / 3 / 3 / 3.
+A dash runs on round the corners of a polyline, an arc and a stroked path, as it does round a
+rectangle's. A gradient on a 5-6-5 surface is dithered in five bits of each channel, green
+included, as 5-5-5 and 4-4-4 are. Under `LAYOUT_RTL`, `FillRect`, `FrameRect`, `InvertRect`,
+`Ellipse` and an opaque text rectangle cover their mirrored pixels as `PatBlt` and `Rectangle` do,
+where a region is one column before them. A picture from Windows of any of these settles it.
+*2026-12-24.*

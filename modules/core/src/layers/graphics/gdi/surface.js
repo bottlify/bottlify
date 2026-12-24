@@ -185,6 +185,7 @@ export function pixelToColor(pixel){
  * @property {string} [format]     RGB_555 (default) or RGB_565, for 16 bits.
  * @property {number[]} [masks]    Red, green and blue masks, for 16 or 32 bits,
  *                                 in place of the depth's own layout.
+ * @property {boolean} [alpha]     Default true: false for a DIB of three named channels.
  * @property {boolean} [mono]      A monochrome device bitmap, not a DIB: see the contract.
  */
 
@@ -230,7 +231,8 @@ export function nearestEntry(entries, pixel){
  * contract's half; the depth is for whoever presents or re-reads the bytes.
  *
  * @typedef {import("./contract.js").Surface & {
- *     bitCount: number, palette: number[] | null, format: string, mono: boolean,
+ *     bitCount: number, palette: number[] | null, format: string, mono: boolean, alpha: boolean,
+ *     layout: string,
  *     nearest: (pixel: number) => number }} DepthSurface
  */
 
@@ -318,6 +320,56 @@ export function createSurface(options){
         return found.index;
     };
 
+    /** The word held at `x` of the row that begins at `row`. @type {(row: number, x: number) => number} */
+    const wordAt = {
+        // The leftmost pixel is the byte's top bit.
+        1: (/** @type {number} */ row, /** @type {number} */ x)=>
+            (bytes[row + (x >>> 3)] >>> (7 - (x & 7))) & 1,
+        // And of two pixels in a byte, the high nibble.
+        4: (/** @type {number} */ row, /** @type {number} */ x)=>
+            (bytes[row + (x >>> 1)] >>> ((x & 1) === 0 ? 4 : 0)) & 0x0f,
+        8: (/** @type {number} */ row, /** @type {number} */ x)=>bytes[row + x],
+        16: (/** @type {number} */ row, /** @type {number} */ x)=>
+            bytes[row + x * 2] | (bytes[row + x * 2 + 1] << 8),
+        24: (/** @type {number} */ row, /** @type {number} */ x)=>
+            bytes[row + x * 3] | (bytes[row + x * 3 + 1] << 8) | (bytes[row + x * 3 + 2] << 16),
+        32: words ? (/** @type {number} */ row, /** @type {number} */ x)=>
+            words[((row - offset) >>> 2) + x]
+            : (/** @type {number} */ row, /** @type {number} */ x)=>(bytes[row + x * 4]
+                | (bytes[row + x * 4 + 1] << 8) | (bytes[row + x * 4 + 2] << 16)
+                | (bytes[row + x * 4 + 3] << 24)) >>> 0,
+    }[/** @type {1 | 4 | 8 | 16 | 24 | 32} */ (bitCount)];
+
+    /** @type {(row: number, x: number, word: number) => void} */
+    const setWordAt = bitCount === 1 ? (row, x, word)=>{
+        const at = row + (x >>> 3);
+        const mask = 0x80 >>> (x & 7);
+        bytes[at] = (word & 1) !== 0 ? bytes[at] | mask : bytes[at] & ~mask;
+    } : bitCount === 4 ? (row, x, word)=>{
+        const at = row + (x >>> 1);
+        const shift = (x & 1) === 0 ? 4 : 0;
+        bytes[at] = (bytes[at] & (0xf0 >>> shift)) | ((word & 0x0f) << shift);
+    } : words ? (row, x, word)=>{
+        words[((row - offset) >>> 2) + x] = word;
+    } : (row, x, word)=>{
+        const size = bitCount >>> 3;
+        for (let index = 0, at = row + x * size; index < size; index++)
+        {
+            bytes[at + index] = word >>> (index * 8);
+        }
+    };
+
+    /** The word a pixel is held as: the nearest index, a packed word. @type {(pixel: number) => number} */
+    const toWord = bitCount <= 8 ? pixel=>indexOf(pixel >>> 0) & ((1 << bitCount) - 1)
+        : channels ? pixel=>packPixel(pixel >>> 0, channels)
+            : bitCount === 16 ? pixel=>narrow16(pixel >>> 0, format)
+                : bitCount === 24 ? pixel=>pixel & 0xffffff : pixel=>pixel >>> 0;
+    /** And the pixel a word shows. @type {(word: number) => number} */
+    const fromWord = bitCount <= 8
+        ? word=>(/** @type {number[]} */ (palette)[word] ?? 0) >>> 0
+        : channels ? word=>unpackPixel(word, channels)
+            : bitCount === 16 ? word=>expand16(word, format) : word=>word;
+
     return {
         width,
         height,
@@ -329,47 +381,19 @@ export function createSurface(options){
         palette,
         format,
         mono: options.mono === true,
+        alpha: options.alpha !== false,
         // Its pixels as words, a row `pitch / 4` apart from the first stored
         // one, where each word is the pixel itself: 32 bits deep, aligned and
         // with no channel masks to pack. Null otherwise. What lets a plain copy
         // between two such surfaces move rows instead of pixels.
         words: words && !channels ? words : null,
 
+        // Two surfaces of one layout hold the same word for the same colour, their tables apart.
+        layout: [bitCount, bitCount === 16 && !channels ? format : '', options.mono === true,
+            ...(channels ? options.masks ?? [] : [])].join(' '),
+
         /** @param {number} x @param {number} y */
-        read(x, y){
-            if (bitCount === 1)
-            {
-                // The leftmost pixel is the byte's top bit.
-                const bit = (bytes[rowOffset(y) + (x >>> 3)] >>> (7 - (x & 7))) & 1;
-                return (/** @type {number[]} */ (palette)[bit] ?? 0) >>> 0;
-            }
-            if (bitCount === 4)
-            {
-                // And of two pixels in a byte, the high nibble.
-                const pair = bytes[rowOffset(y) + (x >>> 1)];
-                const index = (x & 1) === 0 ? pair >>> 4 : pair & 0x0f;
-                return (/** @type {number[]} */ (palette)[index] ?? 0) >>> 0;
-            }
-            if (bitCount === 8)
-            {
-                return (/** @type {number[]} */ (palette)[bytes[rowOffset(y) + x]] ?? 0) >>> 0;
-            }
-            if (bitCount === 16)
-            {
-                const at = rowOffset(y) + (x * 2);
-                const value = bytes[at] | (bytes[at + 1] << 8);
-                return channels ? unpackPixel(value, channels) : expand16(value, format);
-            }
-            if (bitCount === 24)
-            {
-                const at = rowOffset(y) + (x * 3);
-                return (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16)) >>> 0;
-            }
-            const at = rowOffset(y) + (x * 4);
-            const value = words ? words[(at - offset) >>> 2]
-                : bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24);
-            return channels ? unpackPixel(value, channels) : value >>> 0;
-        },
+        read: (x, y)=>fromWord(wordAt(rowOffset(y), x)),
 
         /**
          * A run of a row's pixels, each as `read` answers it, into `into` from
@@ -412,57 +436,36 @@ export function createSurface(options){
         },
 
         /** @param {number} x @param {number} y @param {number} pixel */
-        write(x, y, pixel){
-            if (bitCount === 1)
+        write: (x, y, pixel)=>setWordAt(rowOffset(y), x, toWord(pixel)),
+
+        toWord,
+
+        /**
+         * A run of a row as it is held: indices, sixteen-bit words, a pixel's three or four bytes.
+         *
+         * @param {number} y @param {number} x @param {number} count
+         * @param {Uint32Array} into @param {number} at
+         */
+        loadWords(y, x, count, into, at){
+            const row = rowOffset(y);
+            for (let i = 0; i < count; i++)
             {
-                const at = rowOffset(y) + (x >>> 3);
-                const mask = 0x80 >>> (x & 7);
-                bytes[at] = (indexOf(pixel >>> 0) & 1) !== 0 ? bytes[at] | mask : bytes[at] & ~mask;
-                return;
+                into[at + i] = wordAt(row, x + i);
             }
-            if (bitCount === 4)
+        },
+
+        /**
+         * The same run put back, each word cut to what the depth keeps.
+         *
+         * @param {number} y @param {number} x @param {number} count
+         * @param {Uint32Array} from @param {number} at
+         */
+        storeWords(y, x, count, from, at){
+            const row = rowOffset(y);
+            for (let i = 0; i < count; i++)
             {
-                const at = rowOffset(y) + (x >>> 1);
-                const index = indexOf(pixel >>> 0) & 0x0f;
-                bytes[at] = (x & 1) === 0
-                    ? (bytes[at] & 0x0f) | (index << 4)
-                    : (bytes[at] & 0xf0) | index;
-                return;
+                setWordAt(row, x + i, from[at + i]);
             }
-            if (bitCount === 8)
-            {
-                bytes[rowOffset(y) + x] = indexOf(pixel >>> 0);
-                return;
-            }
-            if (bitCount === 16)
-            {
-                const at = rowOffset(y) + (x * 2);
-                const value = channels
-                    ? packPixel(pixel >>> 0, channels)
-                    : narrow16(pixel >>> 0, format);
-                bytes[at] = value & 0xff;
-                bytes[at + 1] = (value >>> 8) & 0xff;
-                return;
-            }
-            if (bitCount === 24)
-            {
-                const at = rowOffset(y) + (x * 3);
-                bytes[at] = pixel & 0xff;
-                bytes[at + 1] = (pixel >>> 8) & 0xff;
-                bytes[at + 2] = (pixel >>> 16) & 0xff;
-                return;
-            }
-            const at = rowOffset(y) + (x * 4);
-            const value = channels ? packPixel(pixel >>> 0, channels) : pixel >>> 0;
-            if (words)
-            {
-                words[(at - offset) >>> 2] = value;
-                return;
-            }
-            bytes[at] = value & 0xff;
-            bytes[at + 1] = (value >>> 8) & 0xff;
-            bytes[at + 2] = (value >>> 16) & 0xff;
-            bytes[at + 3] = (value >>> 24) & 0xff;
         },
 
         /**
@@ -500,21 +503,7 @@ export function createSurface(options){
         },
 
         /** @param {number} pixel @returns {number} what a write of it reads back as */
-        nearest(pixel){
-            if (bitCount <= 8)
-            {
-                return (/** @type {number[]} */ (palette)[indexOf(pixel >>> 0)] ?? 0) >>> 0;
-            }
-            if (channels)
-            {
-                return unpackPixel(packPixel(pixel >>> 0, channels), channels);
-            }
-            if (bitCount === 16)
-            {
-                return expand16(narrow16(pixel >>> 0, format), format);
-            }
-            return bitCount === 24 ? (pixel & 0xffffff) >>> 0 : pixel >>> 0;
-        },
+        nearest: pixel=>fromWord(toWord(pixel)),
     };
 }
 
@@ -559,6 +548,7 @@ export function surfaceForDibSection(attributes, memory, base = 0){
         palette: attributes.palette,
         format: formatOf(attributes),
         masks: masksOf(attributes) ?? undefined,
+        alpha: attributes.compression !== BI_BITFIELDS,
     });
 }
 
@@ -713,6 +703,17 @@ export function viewOf(parent, rect){
         const py = y + top;
         return px >= 0 && py >= 0 && px < parent.width && py < parent.height;
     };
+    /**
+     * How much of a run lies before the parent, and how much on it.
+     *
+     * @param {number} x @param {number} y @param {number} count
+     */
+    const reached = (x, y, count)=>{
+        const skipped = Math.max(0, -(x + left));
+        const seen = y + top < 0 || y + top >= parent.height ? 0
+            : Math.min(count, parent.width - x - left) - skipped;
+        return [skipped, seen];
+    };
     // Wholly inside a top-down parent whose words are its pixels, the view's
     // rows are the parent's from its corner on, `pitch` apart as the parent's
     // are: the row paths of a blit take it as they take the parent -- a child
@@ -732,6 +733,28 @@ export function viewOf(parent, rect){
         bytes: parent.bytes,
         offset: parent.offset + (top * parent.pitch) + (left * 4),
         words,
+        bitCount: parent.bitCount,
+        palette: parent.palette,
+        mono: parent.mono,
+        alpha: parent.alpha,
+        layout: parent.layout,
+        nearest: parent.nearest,
+        toWord: parent.toWord,
+        loadWords: parent.loadWords && ((y, x, count, into, at)=>{
+            const [skipped, seen] = reached(x, y, count);
+            into.fill(0, at, at + count);
+            if (seen > 0)
+            {
+                parent.loadWords?.(y + top, x + left + skipped, seen, into, at + skipped);
+            }
+        }),
+        storeWords: parent.storeWords && ((y, x, count, from, at)=>{
+            const [skipped, seen] = reached(x, y, count);
+            if (seen > 0)
+            {
+                parent.storeWords?.(y + top, x + left + skipped, seen, from, at + skipped);
+            }
+        }),
         readRow: parentRow
             ? (/** @type {number} */ y, /** @type {number} */ x, /** @type {number} */ count,
                 /** @type {Uint32Array} */ into, /** @type {number} */ at)=>
