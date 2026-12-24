@@ -836,10 +836,11 @@ export function engineContractProblem(engineModule, url){
  * @property {number} moduleBytes      Wasm bytes built this run.
  * @property {number} [batchModulesHeld]  Stored batches' instances still reachable (held weakly).
  * @property {number} [heldBytes]  Wasm bytes of the modules some running region is in now
- *     (what translated code holds; `moduleBytes` is all made in the run).
+ *     (what translated code holds; `moduleBytes` is all made in the run). One that several
+ *     executors run whole is counted by the one that pays for it, so a sum has it once.
+ * @property {number} [heldElsewhereBytes]  Those it runs too and another executor counts.
  * @property {number} [adoptedBytes]  Of `heldBytes`, the modules read from the store (another
- *     executor's, an earlier run's, or its own let go): a sum over executors counts them again
- *     where another holds them too; the rest each made and holds itself.
+ *     executor's, an earlier run's, or its own let go); the rest each made and holds itself.
  * @property {number} [heldModules]  How many such modules.
  * @property {number} [heldFunctions]  The region functions they hold, a running region's or
  *     one left in its module by a region gone: the wasm engine keeps a record of each.
