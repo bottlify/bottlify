@@ -107,7 +107,7 @@ export function createVulkanSeam({ graphics, guest, divergence, resolution }){
     };
 
     /** @type {Record<string, { argBytes?: number, sig?: string,
-     *     handler: (args: number[]) => number | Promise<number> }>} */
+     *     handler: (args: number[]) => any }>}  a promise where the call waits */
     const table = {};
     for (const [name, abi] of Object.entries(COMMANDS))
     {
