@@ -304,6 +304,7 @@ const STORES = {
     writePhysical: ([at, bytes, from = 0, length = bytes.length - from])=>[at, length],
     writeData: ([at, bytes, from = 0, length = bytes.length - from])=>[at, length],
     writePhysicalInto: ([at, length])=>[at, length],
+    moveData: ([to, , length])=>[to, length],
     writeU32Data: ([at])=>[at, 4],
     wrote: ([at, length])=>[at, length],
     markWritten: ([at, length])=>[at, length],

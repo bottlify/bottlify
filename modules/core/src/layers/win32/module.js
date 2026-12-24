@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { compileSpace } from './d3dx9/compile-cache.js';
 import { createConsoleFunctions } from './kernel32/console.js';
 import { processInformationLayout, startupInfoLayout } from './kernel32/startup-info.js';
 import { createThreadingFunctions, listProcesses } from './kernel32/threading.js';
@@ -21,7 +22,8 @@ import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
 import { SKIP_THREAD_ATTACH, TEB, blockLayouts } from './kernel32/teb.js';
 import { createModuleFunctions } from './kernel32/modules.js';
-import { CLOSE_HANDLE, createFileFunctions, withSystemLibraries } from './kernel32/files.js';
+import { CLOSE_HANDLE, createFileFunctions, searchDirectories, withSystemLibraries }
+    from './kernel32/files.js';
 import { createRichEditControls } from './riched/richedit.js';
 import { loadGuestCode } from '../../system/guest-code.js';
 import { createLazyLibraries } from './lazy-libraries.js';
@@ -89,8 +91,8 @@ import { createMessageQueue } from './user32/messages.js';
 import { KEY_OF_HANDLE, createRegistryFunctions } from './advapi32/functions.js';
 import { KEY_SECURITY, RECORD_SECURITY } from './advapi32/named-security.js';
 import {
-    ADMINISTRATORS_SID, PRIVILEGE_STATE, USER_SID_TEXT, RECORD_OBJECT_SECURITY, accountNamed,
-    createTokenFunctions, isTokenMember,
+    ADMINISTRATORS_SID, DESCRIPTOR_RIGHTS, PRIVILEGE_STATE, USER_SID_TEXT, RECORD_OBJECT_SECURITY,
+    accountNamed, createTokenFunctions, isTokenMember,
 } from './advapi32/tokens.js';
 import { SERVICE_BY_NAME, SERVICE_SECURITY, createServiceFunctions } from './advapi32/services.js';
 import { userLayouts, writeWindowClass } from './user32/structs.js';
@@ -2547,6 +2549,27 @@ export function createWin32Module(){
                 },
             });
 
+            /**
+             * A file's whole path, as the file calls resolve its name; with `search`, a
+             * bare one is first looked for where OpenFile looks. A name no path can be
+             * made of names no file.
+             *
+             * @param {string} name @param {boolean} search
+             */
+            const locateFile = (name, search)=>{
+                try
+                {
+                    const found = search && !/[\\/:]/.test(name)
+                        ? searchDirectories(modules.imagePath(), filesystem.currentDirectory())
+                            .map(directory=>`${directory.replace(/\\$/, '')}\\${name}`)
+                            .find(path=>volume.stat(path)?.exists) : undefined;
+                    return filesystem.resolve(found ?? name).path || name;
+                }
+                catch (e){
+                    void e;
+                    return name;
+                }
+            };
             // Built here rather than with the other tables because two things need
             // it: the library a program links against, and whoever drives the
             // machine, which has to move the play cursor from outside a guest call.
@@ -3789,8 +3812,8 @@ export function createWin32Module(){
             const d3dxHost = { guest,
                 divergence: config?.divergence, vtables: comVtables, heap,
                 shaderCompiled: config?.shaderCompiled,
-                // Compiles done, for every process of the run to answer again.
-                compiles: host.requireApi('cache').space('d3dx-compiles'),
+                // Compiles done, for every process of this run and the next to answer again.
+                compiles: compileSpace(/** @type {any} */ (host.requireApi('cache'))),
                 // Images decoded, read in place at the next create of the same file.
                 images: host.requireApi('cache').space('d3dx-images'),
                 // The font engine GDI draws with, for D3DX's font.
@@ -4469,6 +4492,11 @@ export function createWin32Module(){
                         byBase: base=>modules.byBase(base),
                         setLastError: setError,
                         imagePath: ()=>modules.imagePath(),
+                        pathThere: path=>{
+                            // A drive in the device namespace is the drive.
+                            const dos = path.replace(/^\\\\[.?]\\(?=[a-z]:\\)/i, '');
+                            return volume.stat(dos)?.exists ? filesystem.resolve(dos).path : null;
+                        },
                         libraryHome,
                         list: ()=>modules.list?.() ?? [],
                         nativePath: nativePathOf,
@@ -4837,6 +4865,7 @@ export function createWin32Module(){
                         call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                         callerThread: ()=>bridge.callerThread(),
                         divergence: config?.divergence,
+                        locate: locateFile,
                     }),
                 }),
 
@@ -5336,6 +5365,10 @@ export function createWin32Module(){
                 }),
 
                 // The AVIFile library with no file handlers registered.
+                'authz.dll': ({ createAuthzFunctions })=>createAuthzFunctions({ guest,
+                    setLastError: setError, divergence: config?.divergence,
+                    rights: ()=>/** @type {any} */ (libraries['ADVAPI32.dll'])[
+                        DESCRIPTOR_RIGHTS] }),
                 'AVIFIL32.dll': ({ createAvifilFunctions })=>createAvifilFunctions({ guest }),
 
                 // The DMOs' registry, kept under the classes root where Windows
@@ -7074,9 +7107,9 @@ export function createWin32Module(){
                 }),
                 openDebugObject: (/** @type {any} */ object)=>
                     kernel.handles.open('debug-object', object),
-                // The program's path, and as the object manager names it.
-                imagePath: ()=>{
-                    const win32 = modules.imagePath();
+                // The program's path or a child's, and as the object manager names it.
+                imagePath: (/** @type {any} */ child = null)=>{
+                    const win32 = child ? String(child.imagePath ?? '') : modules.imagePath();
                     return { win32, native: nativePathOf(win32) ?? win32 };
                 },
                 divergence: config?.divergence,

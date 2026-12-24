@@ -201,19 +201,29 @@ export const ARENA_BYTES = 16 << 20;
 export const TABLE_BYTES = GLOBAL_BYTES + SLOTS * SLOT_STRIDE;
 
 /**
- * The resampler's seam between one output block and the next, kept per slot
- * by the device: the next read position in input frames from the ring's read
- * count (negative reaches into `tail`, the last stereo frame read before the
- * ring ran dry), the `GENERATION` it was built against, and the output frames
- * a stream has waited, unbroken.
+ * The numbers of a slot that are no whole numbers, in a row of doubles the device keeps for it:
+ * a double handed from one function to another is an object made, and a block hands them for
+ * every voice. `AT`, the next read position in input frames from what the slot reads next,
+ * negative reaching into the tail; `STEP`, input frames an output frame; the gain of each side;
+ * and the last stereo frame a queue read before it ran dry.
+ */
+const AT = 0;
+const STEP = 1;
+const LEFT = 2;
+const RIGHT = 3;
+const TAIL = 4;
+const ROW = 6;
+
+/**
+ * The resampler's seam between one output block and the next, kept per slot by the device: the
+ * `GENERATION` it was built against, whether the row holds a tail, and the output frames a
+ * stream has waited, unbroken.
  *
- * @typedef {{ pos: number, tail: Float32Array | null, generation: number, held: number }} Seam
+ * @typedef {{ carried: boolean, generation: number, held: number }} Seam
  */
 
 /** @returns {Seam} */
-export function createSeam(){
-    return { pos: 0, tail: null, generation: -1, held: 0 };
-}
+const createSeam = ()=>({ carried: false, generation: -1, held: 0 });
 
 /**
  * The words of a seqlock as one side keeps them: a whole copy it reads its
@@ -390,29 +400,28 @@ export function tableViews(table, memory = null){
 }
 
 /**
- * Where a frame's samples are read from, set once a block for a slot: a
- * queue's ring from where the device reads (`origin`, round `mask`), clamped
- * to its last frame (`limit`), or a voice's mirror from its cursor (`start`
- * frames past `origin`, round `wrap` frames); `tail` a queue's stereo frame
- * before frame 0. Kept with the slot, so a block makes no closure to read through.
+ * Where a slot's frames are read from, set once a block: a queue's ring from where the device
+ * reads (`origin`, round `mask`), or a voice's mirror from its cursor (`start` frames past
+ * `origin`, round `wrap` frames, 0 for none). Kept with the slot, so a block makes no closure
+ * to read through.
  *
  * @typedef {{ bytes: Uint8Array, mask: number, origin: number, start: number, wrap: number,
- *     limit: number, stride: number, width: number, code: number,
- *     tail: Float32Array | null }} Source
+ *     stride: number, width: number, code: number, channels: number }} Source
  */
 
 /** @returns {Source} */
 const createSource = ()=>({ bytes: new Uint8Array(0), mask: -1, origin: 0, start: 0, wrap: 0,
-    limit: 0, stride: 1, width: 1, code: 16, tail: null });
+    stride: 1, width: 1, code: 16, channels: 1 });
 
 /**
- * A slot as the device plays it: the engine's words as last seen whole, its
- * own words, the ring, the seam and the source.
+ * A slot as the device plays it: the engine's words as last seen whole, its own words, the
+ * ring, the seam, its row of doubles and the source. `frames`, the stereo frames a block
+ * decodes, is one room for every slot; `led`: a queue plays with its lead behind it; `waited`:
+ * the output frames what came to an empty one has waited.
  *
  * @typedef {{ engine: ReturnType<typeof wordsOf>, device: ReturnType<typeof writerOf>,
- *     ring: ReturnType<typeof openByteRing>, pcm: Uint8Array, seam: Seam,
- *     source: Source, led: boolean, waited: number }} PlayedSlot  `led`: a queue plays with
- *     its lead behind it; `waited`: the output frames what came to an empty one has waited
+ *     ring: ReturnType<typeof openByteRing>, pcm: Uint8Array, seam: Seam, row: Float64Array,
+ *     frames: Float64Array, source: Source, led: boolean, waited: number }} PlayedSlot
  */
 
 /**
@@ -425,6 +434,16 @@ const createSource = ()=>({ bytes: new Uint8Array(0), mask: -1, origin: 0, start
  */
 
 /**
+ * @param {ReturnType<typeof wordsOf>} engine @param {ReturnType<typeof writerOf>} device
+ * @param {ReturnType<typeof openByteRing>} ring @param {Uint8Array} pcm
+ * @param {Float64Array} frames
+ * @returns {PlayedSlot}
+ */
+const createSlot = (engine, device, ring, pcm, frames)=>({ engine, device, ring, pcm,
+    seam: createSeam(), row: new Float64Array(ROW), frames, source: createSource(),
+    led: false, waited: 0 });
+
+/**
  * A track table as the device opens it, once: everything a block reads,
  * made here so that a block makes nothing.
  *
@@ -433,14 +452,13 @@ const createSource = ()=>({ bytes: new Uint8Array(0), mask: -1, origin: 0, start
  */
 export function playedTable(table, memory = null){
     const views = tableViews(table, memory);
+    const frames = new Float64Array(ROOM * 2);
     return {
         rate: wordsOf(views.rate),
         counts: writerOf(views.counts),
         claims: views.claims,
-        slots: views.slots.map(({ engine, device, ring, pcm })=>({
-            engine: wordsOf(engine), device: writerOf(device), ring, pcm,
-            seam: createSeam(), source: createSource(), led: false, waited: 0,
-        })),
+        slots: views.slots.map(({ engine, device, ring, pcm })=>createSlot(wordsOf(engine),
+            writerOf(device), ring, pcm, frames)),
         arena: views.arena,
     };
 }
@@ -448,63 +466,18 @@ export function playedTable(table, memory = null){
 /** A centre or surround channel's share of a front one when folded to stereo: -3 dB. */
 const FOLD = Math.SQRT1_2;
 
-/**
- * A sample of a frame of `source`.
- *
- * @param {Source} source @param {number} frame @param {number} channel
- */
-function sampleOf(source, frame, channel){
-    const at = source.wrap > 0 ? (source.start + frame) % source.wrap
-        : Math.min(frame, source.limit);
-    return pcmSample(source.bytes, source.origin + at * source.stride + channel * source.width,
-        source.code, source.mask);
-}
+/** The last frame of what never ends: a loop, a buffer written whole. */
+const ENDLESS = 0x7fffffff;
 
-/**
- * One side of the stereo output (0 left, 1 right) from a frame of a voice: a
- * mono or stereo voice as it is; a surround one folded down as ITU-R BS.775
- * does, that side's front with the centre and that side's surrounds at -3 dB
- * and the LFE left out. Without the fold only the first two channels were
- * heard, and a film mixed into 5.1 kept its voice in the centre: silence. The
- * orders are the WAVEFORMATEXTENSIBLE default masks' - 3 FL FR FC, 4 FL FR
- * BL BR, 5 FL FR FC BL BR, 6 FL FR FC LFE BL BR, 8 the six and SL SR. Before a
- * queue's frame 0, the side the last block carried over, already folded.
- *
- * @param {Source} source @param {number} frame @param {number} side @param {number} channels
- * @returns {number}
- */
-function sideOf(source, frame, side, channels){
-    if (frame < 0 && source.tail)
-    {
-        return source.tail[side];
-    }
-    frame = Math.max(frame, 0);
-    if (channels <= 2)
-    {
-        return sampleOf(source, frame, Math.min(side, channels - 1));
-    }
-    let value = sampleOf(source, frame, side);
-    if (channels !== 4)
-    {
-        value += sampleOf(source, frame, 2) * FOLD;
-    }
-    const surround = channels === 4 ? 2 : channels === 5 ? 3 : channels >= 6 ? 4 : -1;
-    if (surround >= 0)
-    {
-        value += sampleOf(source, frame, surround + side) * FOLD;
-    }
-    if (channels >= 8)
-    {
-        value += sampleOf(source, frame, 6 + side) * FOLD;
-    }
-    return value;
-}
+/** Input frames decoded at once, for as many output frames as they reach. */
+const ROOM = 256;
 
 /** Added to a slot's `BITS` when its samples are IEEE floats rather than integers. */
 export const FLOAT_SAMPLES = 0x10000;
 
 /** Where a float sample's bits are read back, made once. */
-const FLOAT_BITS = new DataView(new ArrayBuffer(4));
+const FLOAT = new Float32Array(1);
+const FLOAT_BITS = new Int32Array(FLOAT.buffer);
 
 /**
  * Bytes a sample of a slot's `BITS` takes.
@@ -516,34 +489,221 @@ export function sampleBytes(code){
 }
 
 /**
- * The sample at `at` of `bytes` as a float around zero: unsigned eight-bit
- * with silence at 128, signed sixteen-, twenty-four- and thirty-two-bit, or a
- * thirty-two-bit IEEE float, as `code` (a slot's `BITS`) says. `mask` wraps
- * an offset round a ring, or is -1 for none.
+ * Adds one channel of `count` frames to one side of `frames`, at `into`: each sample as a float
+ * around zero, times `share`. Eight bits are unsigned with silence at 128, the wider kinds signed,
+ * or 32-bit IEEE floats, as the source's `code` (a slot's `BITS`) says. One loop for each kind:
+ * a sample handed back by a function was an object made, for every frame of every voice.
  *
- * @param {Uint8Array} bytes @param {number} at @param {number} code @param {number} mask
- * @returns {number}
+ * @param {Source} source @param {number} at  The first sample's byte.
+ * @param {number} count @param {Float64Array} frames @param {number} into
+ * @param {number} share
  */
-export function pcmSample(bytes, at, code, mask){
-    const width = sampleBytes(code);
+function addChannel(source, at, count, frames, into, share){
+    const { bytes, mask, stride, width, code } = source;
+    const end = into + count * 2;
     if (width === 1)
     {
-        return (bytes[at & mask] - 128) / 128;
+        for (let to = into; to < end; to += 2, at += stride)
+        {
+            frames[to] += (bytes[at & mask] - 128) / 128 * share;
+        }
     }
-    let value = 0;
-    for (let index = width - 1; index >= 0; index--)
+    else if (width === 2)
     {
-        value = value * 256 + bytes[(at + index) & mask];
+        for (let to = into; to < end; to += 2, at += stride)
+        {
+            frames[to] += ((bytes[at & mask] | bytes[(at + 1) & mask] << 8) << 16 >> 16)
+                / 0x8000 * share;
+        }
     }
-    if ((code & FLOAT_SAMPLES) !== 0)
+    else if (width === 3)
     {
-        FLOAT_BITS.setUint32(0, value);
-        return FLOAT_BITS.getFloat32(0);
+        for (let to = into; to < end; to += 2, at += stride)
+        {
+            frames[to] += ((bytes[at & mask] << 8 | bytes[(at + 1) & mask] << 16
+                | bytes[(at + 2) & mask] << 24) >> 8) / 0x800000 * share;
+        }
     }
-    const half = 2 ** (width * 8 - 1);
-    return (value >= half ? value - 2 * half : value) / half;
+    else if (width === 4)
+    {
+        const float = (code & FLOAT_SAMPLES) !== 0;
+        for (let to = into; to < end; to += 2, at += stride)
+        {
+            const bits = bytes[at & mask] | bytes[(at + 1) & mask] << 8
+                | bytes[(at + 2) & mask] << 16 | bytes[(at + 3) & mask] << 24;
+            FLOAT_BITS[0] = bits;
+            frames[to] += (float ? FLOAT[0] : bits / 0x80000000) * share;
+        }
+    }
+    else
+    {
+        // Wider than a number's 32-bit halves: DirectSound takes any whole number of bytes.
+        const half = 2 ** (width * 8 - 1);
+        for (let to = into; to < end; to += 2, at += stride)
+        {
+            let value = 0;
+            for (let index = width - 1; index >= 0; index--)
+            {
+                value = value * 256 + bytes[(at + index) & mask];
+            }
+            frames[to] += (value >= half ? value - 2 * half : value) / half * share;
+        }
+    }
 }
 
+/**
+ * Decodes `count` frames of `source` from `first` into `frames` as stereo: a mono or stereo
+ * voice as it is; a surround one folded down as ITU-R BS.775 does, each side's front with the
+ * centre and that side's surrounds at -3 dB and the LFE left out. Without the fold a film mixed
+ * into 5.1 kept its voice in the centre: silence. The orders are the WAVEFORMATEXTENSIBLE
+ * default masks' - 3 FL FR FC, 4 FL FR BL BR, 5 FL FR FC BL BR, 6 FL FR FC LFE BL BR, 8 the six
+ * and SL SR.
+ *
+ * @param {Source} source @param {number} first @param {number} count
+ * @param {Float64Array} frames @param {number} into  Where the first frame goes.
+ */
+function decode(source, first, count, frames, into){
+    const { origin, start, wrap, stride, width, channels } = source;
+    frames.fill(0, into, into + count * 2);
+    const surround = channels === 4 ? 2 : channels === 5 ? 3 : channels >= 6 ? 4 : -1;
+    for (let done = 0; done < count;)
+    {
+        // Round a mirror's end a run begins again at its first frame.
+        const frame = wrap > 0 ? (start + first + done) % wrap : first + done;
+        const run = wrap > 0 ? Math.min(count - done, wrap - frame) : count - done;
+        const at = origin + frame * stride;
+        const to = into + done * 2;
+        addChannel(source, at, run, frames, to, 1);
+        if (channels === 1)
+        {
+            for (let left = to; left < to + run * 2; left += 2)
+            {
+                frames[left + 1] = frames[left];
+            }
+        }
+        else
+        {
+            addChannel(source, at + width, run, frames, to + 1, 1);
+        }
+        if (channels === 3 || channels > 4)
+        {
+            addChannel(source, at + 2 * width, run, frames, to, FOLD);
+            addChannel(source, at + 2 * width, run, frames, to + 1, FOLD);
+        }
+        if (surround > 0)
+        {
+            addChannel(source, at + surround * width, run, frames, to, FOLD);
+            addChannel(source, at + (surround + 1) * width, run, frames, to + 1, FOLD);
+        }
+        if (channels >= 8)
+        {
+            addChannel(source, at + 6 * width, run, frames, to, FOLD);
+            addChannel(source, at + 7 * width, run, frames, to + 1, FOLD);
+        }
+        done += run;
+    }
+}
+
+/**
+ * Adds a slot's sound to an output block, from its row's position on at its step, each output
+ * frame between two input frames: while the first of them is `last` at most, the second held at
+ * `held`. What a queue carried over is its frame -1. The position moves on in the row.
+ *
+ * @param {PlayedSlot} slot @param {number} last @param {number} held
+ * @param {Float32Array} block @param {number} blockFrames
+ * @returns {number} output frames added
+ */
+function addFrames(slot, last, held, block, blockFrames){
+    const { row, source, frames, seam } = slot;
+    const step = row[STEP];
+    const leftGain = row[LEFT];
+    const rightGain = row[RIGHT];
+    const reach = Math.max(1, Math.floor((ROOM - 4) / step));
+    let at = row[AT];
+    let made = 0;
+    while (made < blockFrames && Math.floor(at) <= last)
+    {
+        const first = Math.floor(at);
+        const until = Math.min(blockFrames, made + reach);
+        const count = Math.min(held - first + 1,
+            Math.floor(at - first + (until - made - 1) * step) + 3);
+        if (first < 0)
+        {
+            decode(source, 0, count - 1, frames, 2);
+            frames[0] = seam.carried ? row[TAIL] : frames[2];
+            frames[1] = seam.carried ? row[TAIL + 1] : frames[3];
+        }
+        else
+        {
+            decode(source, first, count, frames, 0);
+        }
+        for (; made < until; made++, at += step)
+        {
+            const whole = Math.floor(at);
+            if (whole > last)
+            {
+                break;
+            }
+            const blend = at - whole;
+            const one = (whole - first) * 2;
+            if (blend === 0)
+            {
+                block[made * 2] += frames[one] * leftGain;
+                block[made * 2 + 1] += frames[one + 1] * rightGain;
+                continue;
+            }
+            const two = (Math.min(whole + 1, held) - first) * 2;
+            block[made * 2] += (frames[one] * (1 - blend) + frames[two] * blend) * leftGain;
+            block[made * 2 + 1] += (frames[one + 1] * (1 - blend) + frames[two + 1] * blend)
+                * rightGain;
+        }
+    }
+    row[AT] = at;
+    return made;
+}
+
+/** Blocks `warmMixer` plays: the loops are compiled by then. */
+const WARM_BLOCKS = 300;
+
+/**
+ * Plays each width of sample into nothing, on the thread that will mix, before its first block
+ * is due: run for the first time in a block, thirty voices took twice as long as it lasts.
+ * `bytes` is what is read, any of the run's memory: V8 compiles for the kind of buffer it saw.
+ *
+ * @param {Uint8Array} bytes
+ */
+export function warmMixer(bytes){
+    const none = /** @type {any} */ (null);
+    const slot = createSlot(none, none, none, bytes, new Float64Array(ROOM * 2));
+    const { row, source } = slot;
+    const block = new Float32Array(256);
+    source.bytes = bytes;
+    for (let turn = 0; turn < WARM_BLOCKS; turn++)
+    {
+        source.width = turn % 4 + 1;
+        source.code = source.width * 8;
+        source.channels = turn % 3 + 1;
+        source.stride = source.width * source.channels;
+        source.wrap = Math.floor(bytes.length / source.stride);
+        row[AT] = 0;
+        row[STEP] = turn % 2 ? 1 : 0.459375;
+        row[LEFT] = 0.5;
+        row[RIGHT] = 0.5;
+        addFrames(slot, ENDLESS, ENDLESS, block, block.length / 2);
+    }
+}
+
+/**
+ * The step and the gains of a block, from the slot's words into its row.
+ *
+ * @param {Float64Array} row @param {Int32Array} engine @param {number} outputRate
+ */
+function setRow(row, engine, outputRate){
+    const gain = engine[GAIN] / GAIN_SCALE;
+    row[STEP] = engine[RATE] / outputRate;
+    row[LEFT] = gain * (1 - engine[LEFT_CUT] / GAIN_SCALE);
+    row[RIGHT] = gain * (1 - engine[RIGHT_CUT] / GAIN_SCALE);
+}
 
 /**
  * Whether a queue plays now. What arrives at an empty one is played once the adapter's lead
@@ -586,7 +746,7 @@ function hasLead(slot, frames, rate, blockFrames, outputRate, whole){
  */
 export function resampleInto(slot, claims, block, blockFrames, arena, outputRate){
     const engine = slot.engine.look();
-    const { device, ring, seam, source } = slot;
+    const { device, ring, seam, row, source } = slot;
     const state = engine[STATE];
     if (state !== STATE_OPEN)
     {
@@ -616,8 +776,8 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
     if (engine[GENERATION] !== seam.generation)
     {
         seam.generation = engine[GENERATION];
-        seam.pos = 0;
-        seam.tail = null;
+        seam.carried = false;
+        row[AT] = 0;
         slot.led = false;
         slot.waited = 0;
         // Counts that wrap at 2^32, so the difference is formed in 32 bits.
@@ -629,12 +789,8 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
     }
 
     const rate = engine[RATE];
-    const channels = engine[CHANNELS];
-    const gain = engine[GAIN] / GAIN_SCALE;
-    const leftGain = gain * (1 - engine[LEFT_CUT] / GAIN_SCALE);
-    const rightGain = gain * (1 - engine[RIGHT_CUT] / GAIN_SCALE);
     const width = sampleBytes(engine[BITS]);
-    const stride = width * channels;
+    const stride = width * engine[CHANNELS];
     const there = ring.available();
     const availableFrames = Math.floor(there / stride);
     if (availableFrames === 0)
@@ -652,11 +808,12 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
     source.origin = ring.peek(0, there);
     source.start = 0;
     source.wrap = 0;
-    source.limit = availableFrames - 1;
     source.stride = stride;
     source.width = width;
     source.code = engine[BITS];
-    source.tail = seam.tail;
+    source.channels = engine[CHANNELS];
+    setRow(row, engine, outputRate);
+    const lastFrame = availableFrames - 1;
 
     /** @type {number} */
     let produced;
@@ -666,43 +823,23 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
     if (rate === outputRate)
     {
         // No seam to carry: consecutive blocks already concatenate exactly.
-        consumedFrames = Math.min(availableFrames, blockFrames);
-        for (let frame = 0; frame < consumedFrames; frame++)
-        {
-            block[frame * 2] += sideOf(source, frame, 0, channels) * leftGain;
-            block[frame * 2 + 1] += sideOf(source, frame, 1, channels) * rightGain;
-        }
-        produced = consumedFrames;
-        seam.pos = 0;
-        seam.tail = null;
+        row[AT] = 0;
+        produced = addFrames(slot, lastFrame, lastFrame, block, blockFrames);
+        consumedFrames = produced;
+        row[AT] = 0;
+        seam.carried = false;
     }
     else
     {
-        const step = rate / outputRate;
-        let pos = seam.pos;
-        let frame = 0;
-        while (frame < blockFrames && pos < availableFrames - 1)
-        {
-            const left = Math.floor(pos);
-            const blend = pos - left;
-            for (let side = 0; side < 2; side++)
-            {
-                block[frame * 2 + side] += (sideOf(source, left, side, channels) * (1 - blend)
-                    + sideOf(source, left + 1, side, channels) * blend)
-                    * (side === 0 ? leftGain : rightGain);
-            }
-            pos += step;
-            frame++;
-        }
-        produced = frame;
-
-        if (pos < availableFrames - 1)
+        produced = addFrames(slot, lastFrame - 1, lastFrame, block, blockFrames);
+        if (row[AT] < lastFrame)
         {
             // The block filled before the ring ran dry: only the whole input
             // frames behind the read position are done with, so the fraction
             // in front of it stays in the ring for the next block to read.
-            consumedFrames = Math.floor(pos);
-            seam.pos = pos - consumedFrames;
+            // Before the first frame nothing is, and the tail is still to be read.
+            consumedFrames = Math.max(0, Math.floor(row[AT]));
+            row[AT] -= consumedFrames;
         }
         else
         {
@@ -710,13 +847,11 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
             // is retired, and the last frame carries into the seam so the
             // interpolation across it is not lost.
             consumedFrames = availableFrames;
-            seam.pos = pos - availableFrames;
-            const tail = seam.tail ?? new Float32Array(2);
-            const left = sideOf(source, availableFrames - 1, 0, channels);
-            const right = sideOf(source, availableFrames - 1, 1, channels);
-            tail[0] = left;
-            tail[1] = right;
-            seam.tail = tail;
+            row[AT] -= availableFrames;
+            decode(source, lastFrame, 1, slot.frames, 0);
+            row[TAIL] = Math.fround(slot.frames[0]);
+            row[TAIL + 1] = Math.fround(slot.frames[1]);
+            seam.carried = true;
         }
     }
 
@@ -748,7 +883,7 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
  * @returns {number} output frames this voice produced
  */
 function playVoice(slot, engine, block, blockFrames, arena, outputRate){
-    const { device, seam } = slot;
+    const { device, seam, row } = slot;
     const own = device.words;
     const playing = engine[PLAY];
     if (playing === 0 || playing === own[ENDED])
@@ -765,8 +900,8 @@ function playVoice(slot, engine, block, blockFrames, arena, outputRate){
     if (engine[GENERATION] !== seam.generation)
     {
         seam.generation = engine[GENERATION];
-        seam.pos = 0;
-        seam.tail = null;
+        seam.carried = false;
+        row[AT] = 0;
     }
     const produced = playVoiceBlock(slot, engine, block, blockFrames, arena, outputRate, playing);
     device.end();
@@ -781,21 +916,16 @@ function playVoice(slot, engine, block, blockFrames, arena, outputRate){
  * @param {Uint8Array} arena @param {number} outputRate @param {number} playing
  */
 function playVoiceBlock(slot, engine, block, blockFrames, arena, outputRate, playing){
-    const { device, seam, source } = slot;
+    const { device, seam, row, source } = slot;
     const own = device.words;
     const rate = engine[RATE];
-    const channels = engine[CHANNELS];
     const width = sampleBytes(engine[BITS]);
-    const stride = width * channels;
+    const stride = width * engine[CHANNELS];
     const frames = Math.floor(engine[LENGTH] / stride);
     if (rate <= 0 || frames <= 0)
     {
         return 0;
     }
-    const looping = engine[LOOPING] !== 0;
-    const gain = engine[GAIN] / GAIN_SCALE;
-    const leftGain = gain * (1 - engine[LEFT_CUT] / GAIN_SCALE);
-    const rightGain = gain * (1 - engine[RIGHT_CUT] / GAIN_SCALE);
     const start = Math.floor(own[POSITION] / stride) % frames;
     source.bytes = arena;
     source.mask = -1;
@@ -805,13 +935,14 @@ function playVoiceBlock(slot, engine, block, blockFrames, arena, outputRate, pla
     source.stride = stride;
     source.width = width;
     source.code = engine[BITS];
-    source.tail = null;
+    source.channels = engine[CHANNELS];
+    setRow(row, engine, outputRate);
 
     // Past the last frame a voice that does not loop has nothing: the
     // interpolation holds that frame rather than reading round to the first.
-    const end = looping ? Infinity : frames - 1 - start;
+    const end = engine[LOOPING] !== 0 ? ENDLESS : frames - 1 - start;
     // And a stream has nothing past what was written of it.
-    let written = Infinity;
+    let written = ENDLESS;
     const streaming = engine[STREAM] !== 0 && engine[STREAM] !== own[GAVE_UP];
     if (streaming)
     {
@@ -820,36 +951,12 @@ function playVoiceBlock(slot, engine, block, blockFrames, arena, outputRate, pla
         written = Math.floor(Math.max(ahead, 0) / stride) - 1;
     }
     const last = Math.min(end, written);
-    const step = rate / outputRate;
-    let pos = seam.pos;
-    let produced = 0;
-    let ended = false;
-    while (produced < blockFrames)
-    {
-        const left = Math.floor(pos);
-        if (left > last)
-        {
-            ended = left > end;
-            break;
-        }
-        const blend = pos - left;
-        const right = Math.min(left + 1, last);
-        for (let side = 0; side < 2; side++)
-        {
-            block[produced * 2 + side] += (sideOf(source, left, side, channels) * (1 - blend)
-                + sideOf(source, right, side, channels) * blend)
-                * (side === 0 ? leftGain : rightGain);
-        }
-        pos += step;
-        produced++;
-    }
+    const produced = addFrames(slot, last, last, block, blockFrames);
+    const consumed = Math.floor(row[AT]);
     // A block can fill on a one-shot's last frame. The next frame to read is
     // then past the end as surely as if the loop had come round to it, and
     // read as a lap it starts the sound again from the beginning.
-    if (!ended && Math.floor(pos) > end)
-    {
-        ended = true;
-    }
+    const ended = consumed > end;
     if (!ended && produced < blockFrames)
     {
         device.put(HELD, own[HELD] + blockFrames - produced);
@@ -868,15 +975,14 @@ function playVoiceBlock(slot, engine, block, blockFrames, arena, outputRate, pla
     }
     if (ended)
     {
-        seam.pos = 0;
+        row[AT] = 0;
         device.put(ENDED, playing);
         device.put(POSITION, 0);
         device.put(ENDS, own[ENDS] + 1);
     }
     else
     {
-        const consumed = Math.floor(pos);
-        seam.pos = pos - consumed;
+        row[AT] -= consumed;
         const reached = start + consumed;
         device.put(POSITION, (reached % frames) * stride);
         if (reached >= frames)

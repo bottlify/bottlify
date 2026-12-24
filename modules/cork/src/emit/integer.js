@@ -928,7 +928,9 @@ export function emitInstruction(e, instruction, flagsLive){
             // told what is left of the budget: what ran between two reads.
             e.countMechanism(Mechanism.RDTSC);
             // i64.trunc_sat_f64_u: the host's count is a whole double.
-            b.localGet(Local.budget).call(e.context.rdtsc).op(0xfc, [0x07]).localSet(Local.t64);
+            b.localGet(Local.budget).call(e.context.rdtsc);
+            atState(e.context, b).loadAt('f64', e.layout.tsc);
+            b.op(0xfc, [0x07]).localSet(Local.t64);
             b.localGet(Local.t64).op(I64.wrap);
             writeReg(e, 0, 4, false);
             b.localGet(Local.t64).i64const(32n).op(I64.shrU).op(I64.wrap);
@@ -2562,6 +2564,11 @@ export function readOp(e, operand){
         case 'reg':
         {
             const reg = /** @type {number} */ (operand.reg);
+            if (operand.size === 1 && !operand.high && e.hasByte(reg))
+            {
+                b.localGet(e.byteLocal(reg));
+                return;
+            }
             b.localGet(registerLocal(e, reg));
             if (isLong(e))
             {
@@ -2693,13 +2700,29 @@ function finishWrite(e, operand, offset, exact = false){
  */
 export function writeReg(e, reg, size, high, exact = false){
     const { b } = e;
-    const local = registerLocal(e, reg);
     if (isLong(e))
     {
-        writeLongReg(e, local, size, high, exact);
+        writeLongReg(e, registerLocal(e, reg), size, high, exact);
         return;
     }
-    if (size === 4 || !high && widenedNext(e, reg, size))
+    if (size === 1 && !high && e.owing)
+    {
+        if (!exact)
+        {
+            b.i32const(0xff).op(I32.and);
+        }
+        b.localSet(e.byteLocal(reg));
+        e.oweByte(reg);
+        return;
+    }
+    if (size === 4)
+    {
+        e.dropByte(reg);
+        b.localSet(registerLocal(e, reg));
+        return;
+    }
+    const local = registerLocal(e, reg);
+    if (!high && widenedNext(e, reg, size))
     {
         b.localSet(local);
         return;
@@ -5440,6 +5463,36 @@ function casesByEntry(e){
 }
 
 /**
+ * Pushes the register a switch's table is indexed by, its low half: it only picks which
+ * case's address the target is matched with, and a case is taken only on a match, so an
+ * index past the low half picks a case the target does not name.
+ *
+ * @param {E} e @param {import('../region.js').SwitchTable} table
+ */
+function pushSwitchIndex(e, table){
+    e.b.localGet(registerLocal(e, table.index));
+    if (isLong(e))
+    {
+        e.b.op(I64.wrap);
+    }
+}
+
+/**
+ * Keeps a switch's index before the instruction that reads its table, which may write the
+ * index's register over (`SwitchTable.before`), for the jump that follows (`switchCases`).
+ *
+ * @param {E} e @param {Instruction} instruction  the one about to be emitted
+ */
+export function keepSwitchIndex(e, instruction){
+    const table = e.region.blocks[e.blockIndex].exit.table;
+    if (table?.before !== undefined && table.before === guestOf(instruction.eip))
+    {
+        pushSwitchIndex(e, table);
+        e.b.localSet(e.lazyLocal(ValType.i32, 'switchIndex'));
+    }
+}
+
+/**
  * A switch's jump (`SwitchTable`, the target already in `eip`, long mode's whole
  * in `LONG_WIDE`): the index picks its case by a `br_table`, and a case whose
  * table entry still names the target it was formed with is a jump inside the
@@ -5462,36 +5515,18 @@ function switchCases(e){
     }
     // Charged once, at the block's depth, for every way out below.
     e.charge();
-    if (table.before !== undefined)
-    {
-        // The table's read wrote the index over (MSVC's `mov eax, [rcx + rax*4 + d];
-        // add rax, rcx; jmp rax`): the register holds the target, not the index, so
-        // the target alone picks the case, matched with each in turn.
-        // ponytail: a compare per case; a br_table on the index saved at `before`
-        // if a switch of hundreds of cases shows in a profile.
-        for (const target of cases)
-        {
-            e.markArm();
-            // Long mode's alone (`region-switch64.js`): the whole target in `LONG_WIDE`.
-            b.localGet(LONG_WIDE).i64const(codeAddress(e, target)).op(I64.eq);
-            e.openIf('case');
-            e.jumpTo(target);
-            e.close();
-        }
-        return;
-    }
     e.open('switchOut', EMPTY);
     for (let k = cases.length - 1; k >= 0; k--)
     {
         e.open(controlName('case', k), EMPTY);
     }
-    b.localGet(registerLocal(e, table.index));
-    if (isLong(e))
+    if (table.before === undefined)
     {
-        // The low half alone: the index only picks which case's address the
-        // target is matched with, and a case is taken only on a match, so an
-        // index past the low half picks a case the target does not name.
-        b.op(I64.wrap);
+        pushSwitchIndex(e, table);
+    }
+    else
+    {
+        b.localGet(e.lazyLocal(ValType.i32, 'switchIndex'));
     }
     b.brTable(table.entries.map(target=>{
         const k = cases.indexOf(target);

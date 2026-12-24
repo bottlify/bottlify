@@ -30,6 +30,16 @@ const tone = frames=>{
     return bytes;
 };
 
+/**
+ * The tone from its start again: [cursor] and [left] as they began, and a jump to `loop` from
+ * the code's length `here`.
+ *
+ * @param {(name: string) => number} at @param {number} loop @param {number} here
+ * @param {number} left
+ */
+const fromStart = (at, loop, here, left)=>[0xc7, 0x05, ...u32(at('cursor')), ...u32(at('tone')),
+    0xc7, 0x05, ...u32(at('left')), ...u32(left), 0xe9, ...u32(loop - (here + 25))];
+
 /** @param {string} text @returns {number[]} a GUID's sixteen bytes */
 export const guid = text=>{
     const hex = text.replace(/[{}-]/g, '');
@@ -62,9 +72,11 @@ export const guid = text=>{
  * With `work`, the main thread makes a frame between its waits as a game
  * does, that many rounds of a two-instruction loop.
  *
- * @param {{ busy?: boolean, work?: number }} [options]
+ * `endless`: the tone begins again instead, for a run measured while it plays.
+ *
+ * @param {{ busy?: boolean, work?: number, endless?: boolean }} [options]
  */
-export function wasapiTone({ busy = false, work = 0 } = {}){
+export function wasapiTone({ busy = false, work = 0, endless = false } = {}){
     return buildExe({
         imports: {
             'ole32.dll': ['CoInitialize', 'CoCreateInstance'],
@@ -158,6 +170,10 @@ export function wasapiTone({ busy = false, work = 0 } = {}){
             bytes.push(0xa1, ...u32(at('left')), 0x2b, 0x05, ...u32(at('chunk')),
                 0xa3, ...u32(at('left')), 0x0f, 0x8f);
             bytes.push(...u32(loop - (bytes.length + 4)));
+            if (endless)
+            {
+                bytes.push(...fromStart(at, loop, bytes.length, TONE_FRAMES));
+            }
             bytes.push(...call(iat, 'Sleep', [400]), ...call(iat, 'ExitProcess', [0]));
             if (busy)
             {
@@ -189,9 +205,11 @@ const WAVE_FRAMES = 960;
  * buffers of 20 ms, written once and then each written again with the next
  * stretch of the tone as its WHDR_DONE comes back, woken by an event
  * (CALLBACK_EVENT), until the tone is out; then it waits for it to be heard
- * and exits.
+ * and exits. `endless`: it starts the tone again instead.
+ *
+ * @param {{ endless?: boolean }} [options]
  */
-export function waveOutTone(){
+export function waveOutTone({ endless = false } = {}){
     /** @type {Record<string, number[]>} */
     const buffers = {};
     for (let n = 0; n < WAVE_BUFFERS; n++)
@@ -271,6 +289,10 @@ export function waveOutTone(){
             // cmp dword [left], 0; jg loop
             bytes.push(0x83, 0x3d, ...u32(at('left')), 0, 0x0f, 0x8f);
             bytes.push(...u32(loop - (bytes.length + 4)));
+            if (endless)
+            {
+                bytes.push(...fromStart(at, loop, bytes.length, TONE_FRAMES));
+            }
             bytes.push(...call(iat, 'Sleep', [400]), ...call(iat, 'ExitProcess', [0]));
             return bytes;
         },
@@ -287,18 +309,20 @@ const DS_LEAST = RATE * 2 / 100;
  * the play cursor has left behind written again from the tone (two parts
  * where it wraps), until the tone and a buffer of silence after it are out;
  * then it waits for the buffer to be heard and exits. `endless`: it starts the
- * tone again instead, for a run that is measured while it plays.
+ * tone again instead, for a run that is measured while it plays. `voices`: that many buffers
+ * more, each looping the tone's first tenth of a second untouched, as a game's effects do.
  *
- * @param {{ endless?: boolean, reserve?: number }} [options]  `reserve`, `buildExe`'s
+ * @param {{ endless?: boolean, reserve?: number, voices?: number }} [options]  `reserve`,
+ *     `buildExe`'s
  */
-export function directSoundTone({ endless = false, reserve = 0 } = {}){
+export function directSoundTone({ endless = false, reserve = 0, voices = 0 } = {}){
     return buildExe({
         reserve,
         imports: {
             'DSOUND.dll': ['DirectSoundCreate'],
             'KERNEL32.dll': ['Sleep', 'ExitProcess'],
         },
-        codeSize: 0x400,
+        codeSize: 0x400 + voices * 0x120,
         data: {
             // WAVEFORMATEX: PCM, mono, 48 kHz, 16 bits.
             format: [1, 0, 1, 0, ...u32(RATE), ...u32(RATE * 2), 2, 0, 16, 0, 0, 0],
@@ -348,19 +372,30 @@ export function directSoundTone({ endless = false, reserve = 0 } = {}){
                 0xff, 0x15, ...u32(iat('DirectSoundCreate')));
             check();
             bytes.push(0xc7, 0x05, ...u32(at('desc') + 16), ...u32(at('format')));
-            // CreateSoundBuffer(&desc, &buffer, NULL)
-            bytes.push(...pushArgs([at('desc'), at('buffer'), 0]));
-            comPushed('device', 3);
-            // The whole buffer filled first.
-            bytes.push(0xc7, 0x05, ...u32(at('cursor')), ...u32(at('tone')));
-            bytes.push(0xc7, 0x05, ...u32(at('at')), ...u32(0));
-            bytes.push(0xc7, 0x05, ...u32(at('amount')), ...u32(DS_BYTES));
-            write();
+            /** A buffer made in [buffer], the whole of it filled from the tone's start. */
+            const make = ()=>{
+                // CreateSoundBuffer(&desc, &buffer, NULL)
+                bytes.push(...pushArgs([at('desc'), at('buffer'), 0]));
+                comPushed('device', 3);
+                bytes.push(0xc7, 0x05, ...u32(at('cursor')), ...u32(at('tone')));
+                bytes.push(0xc7, 0x05, ...u32(at('at')), ...u32(0));
+                bytes.push(0xc7, 0x05, ...u32(at('amount')), ...u32(DS_BYTES));
+                write();
+            };
+            /** Play(0, 0, DSBPLAY_LOOPING) */
+            const play = ()=>{
+                bytes.push(...push(1), ...push(0), ...push(0));
+                comPushed('buffer', 12);
+            };
+            for (let n = 0; n < voices; n++)
+            {
+                make();
+                play();
+            }
+            make();
             // What is left to write: the rest of the tone, and a buffer of silence behind it.
             bytes.push(0xc7, 0x05, ...u32(at('left')), ...u32(TONE_FRAMES * 2));
-            // Play(0, 0, DSBPLAY_LOOPING)
-            bytes.push(...push(1), ...push(0), ...push(0));
-            comPushed('buffer', 12);
+            play();
             const loop = bytes.length;
             bytes.push(...call(iat, 'Sleep', [5]));
             bytes.push(...push(at('writer')), ...push(at('play')));
@@ -382,9 +417,7 @@ export function directSoundTone({ endless = false, reserve = 0 } = {}){
             bytes.push(...u32(loop - (bytes.length + 4)));
             if (endless)
             {
-                bytes.push(0xc7, 0x05, ...u32(at('cursor')), ...u32(at('tone')),
-                    0xc7, 0x05, ...u32(at('left')), ...u32(TONE_FRAMES * 2), 0xe9);
-                bytes.push(...u32(loop - (bytes.length + 4)));
+                bytes.push(...fromStart(at, loop, bytes.length, TONE_FRAMES * 2));
             }
             // What is still in the buffer heard before it goes.
             bytes.push(...call(iat, 'Sleep', [300]), ...call(iat, 'ExitProcess', [0]));

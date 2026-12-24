@@ -21,6 +21,7 @@
  *   makes, whichever triangles the tessellator cut it into.
  */
 
+import { sound } from './gate-page.mjs';
 import { parseDxbc, SHADER_KIND, SYSTEM_VALUE, COMPONENT_TYPE }
     from '../../modules/core/src/layers/graphics/d3d10/dxbc.js';
 import {
@@ -88,7 +89,7 @@ export function drawPageRunner(){
         pass.dispatchWorkgroups(Math.ceil(invocations / 64));
         pass.end();
         const staged = reads.map(([group, binding])=>{
-            const one = made[group].find(entry=>entry.binding === binding);
+            const one = /** @type {any} */ (made[group].find(entry=>entry.binding === binding));
             const out = device.createBuffer({ size: one.size, usage: 0x1 | 0x8 });
             encoder.copyBufferToBuffer(one.buffer, 0, out, 0, one.size);
             return out;
@@ -116,49 +117,14 @@ export function drawPageRunner(){
      */
     page.tessDraw = async(width, height, scene)=>{
         const device = (await page.tessDevice).device;
-        const { D3D11CreateDevice } = await import('/src/layers/graphics/d3d10/device.js');
-        const { createBackend } = await import('/src/layers/graphics/webgpu/backend.js');
-        // The backend's rooms, held in a real cache as a run's are.
-        const { testScratch } = await import('/src/layers/cache/testing.fixture.js');
-        /** @type {string[]} */
-        const said = [];
-        /** @type {any[]} */
-        const textures = [];
-        device.pushErrorScope('validation');
-        const backend = createBackend({ scratches: testScratch,
-            device, queue: device.queue, presentTo: ()=>{} });
-        /** @type {any} */
-        const out = { wantDevice: true, wantContext: true };
-        const hr = D3D11CreateDevice(null, 1, null, 0, [0xb000], out, {
-            backend,
-            createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
-            createTexture: (/** @type {any} */ descriptor)=>{
-                const texture = device.createTexture(descriptor);
-                textures.push({ descriptor, texture });
-                return texture;
-            },
-            divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
-                said.push(detail),
-        });
-        if (hr !== 0)
-        {
-            return { error: `D3D11CreateDevice answered ${hr}` };
-        }
-        const d3d = out.device;
-        const context = out.context;
+        const { openDrawingDevice } = await import('/sandbox/drawing-device.mjs');
+        const { d3d, context, said, check, texelsOf, failure } = openDrawingDevice(device);
         /** @type {any} */
         const made = {};
-        /** @param {string} what @param {number} answer */
-        const check = (what, answer)=>{
-            if (answer !== 0)
-            {
-                throw new Error(`${what} answered ${answer >>> 0}`);
-            }
-        };
         check('CreateTexture2D', d3d.CreateTexture2D({ Width: width, Height: height,
             MipLevels: 1, ArraySize: 1, Format: 28, SampleDesc: { Count: 1, Quality: 0 },
             Usage: 0, BindFlags: 0x20, CPUAccessFlags: 0, MiscFlags: 0 }, null, made));
-        const target = textures.at(-1).texture;
+        const target = made.resource;
         check('CreateRenderTargetView', d3d.CreateRenderTargetView(made.resource, null, made));
         context.OMSetRenderTargets([made.view], null);
         context.ClearRenderTargetView(made.view, scene.clear ?? [0, 0, 0, 0]);
@@ -217,43 +183,12 @@ export function drawPageRunner(){
         {
             context.Draw(scene.vertexCount, scene.startVertex ?? 0);
         }
-        context.Flush();
-        await d3d.idle();
-        const rowBytes = Math.ceil((width * 4) / 256) * 256;
-        const read = device.createBuffer({ size: rowBytes * height, usage: 0x1 | 0x8 });
-        const encoder = device.createCommandEncoder();
-        encoder.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: rowBytes },
-            { width, height });
-        device.queue.submit([encoder.finish()]);
-        const failure = await device.popErrorScope();
-        await read.mapAsync(1);
-        const mapped = new Uint8Array(read.getMappedRange());
-        const pixels = [];
-        for (let y = 0; y < height; y++)
-        {
-            pixels.push(...mapped.subarray(y * rowBytes, y * rowBytes + width * 4));
-        }
-        return { pixels, said, error: failure?.message ?? null,
+        const pixels = [...new Uint8Array(Uint32Array.from(
+            await texelsOf(target, width, height, 28, 1)).buffer)];
+        const refused = await failure();
+        return { pixels, said, error: refused,
             tessellation: d3d.diagnostics().tessellation };
     };
-}
-
-/** @param {any} cdp @param {string} sessionId @param {string} expression */
-async function evaluate(cdp, sessionId, expression){
-    const answer = await cdp.send('Runtime.evaluate', {
-        expression: `${expression}.then(r => JSON.stringify(r))`,
-        awaitPromise: true, returnByValue: true,
-    }, sessionId);
-    if (answer.exceptionDetails)
-    {
-        throw new Error(`page threw: ${JSON.stringify(answer.exceptionDetails)}`);
-    }
-    const got = JSON.parse(answer.result.value);
-    if (got.error)
-    {
-        throw new Error(got.error);
-    }
-    return got;
 }
 
 const scratch = new DataView(new ArrayBuffer(4));
@@ -351,10 +286,10 @@ const componentBytes = format=>(format === 'unorm10-10-10-2' ? 4
 /**
  * Seeded vertex fetches through `linkVertexPatches` on the device.
  *
- * @param {any} cdp @param {string} sessionId
+ * @param {import('./gate-page.mjs').Call} call
  * @returns {Promise<number>} how many cases failed
  */
-export async function fetchCases(cdp, sessionId){
+export async function fetchCases(call){
     let failed = 0;
     let compared = 0;
     const formats = [...FORMATS];
@@ -394,7 +329,8 @@ export async function fetchCases(cdp, sessionId){
             inputs: signature,
             outputs,
             instructions: [
-                ...signature.map((one, at)=>(one.systemValue ? dclInputSiv(v(at), one.systemValue)
+                ...signature.map((one, at)=>('systemValue' in one
+                    ? dclInputSiv(v(at), one.systemValue)
                     : dclInput(v(at)))),
                 ...outputs.map((_, at)=>dclOutput(o(at))),
                 ...outputs.map((_, at)=>mov(o(at), v(at))),
@@ -438,8 +374,8 @@ export async function fetchCases(cdp, sessionId){
         };
         const params = [points * instances, points, 2, indexOffset, first, baseVertex >>> 0,
             startInstance, 0, 0, strides[0], 0, 0, 0, strides[1], 0, 0];
-        const got = await evaluate(cdp, sessionId, `computeRun(${JSON.stringify(linked.code)},`
-            + ` 'vertexPatches', ${points * instances}, ${JSON.stringify([[], [
+        const got = sound(await call('computeRun', linked.code, 'vertexPatches',
+            points * instances, [[], [
                 { binding: VERTEX_PATCH_BINDING.indices, type: 'read-only-storage',
                     words: words(indexBytes) },
                 { binding: VERTEX_PATCH_BINDING.out, type: 'storage',
@@ -449,13 +385,14 @@ export async function fetchCases(cdp, sessionId){
                     words: words(stream0) },
                 { binding: VERTEX_PATCH_BINDING.streams + 1, type: 'read-only-storage',
                     words: words(stream1) },
-            ]])}, [[1, ${VERTEX_PATCH_BINDING.out}]])`);
+            ]], [[1, VERTEX_PATCH_BINDING.out]]));
         const out = got.results[0];
         const padded = [stream0, stream1].map(bytes=>{
             const copy = new Uint8Array(Math.ceil(bytes.length / 4) * 4);
             copy.set(bytes);
             return copy;
         });
+        /** @type {string[]} */
         const problems = [];
         for (let point = 0; point < points * instances; point++)
         {
@@ -506,10 +443,10 @@ export async function fetchCases(cdp, sessionId){
  * seeded counts, the buffers' room cut short in the middle: every offset, the
  * patches culled (exactly those past the room), the draw's arguments.
  *
- * @param {any} cdp @param {string} sessionId
+ * @param {import('./gate-page.mjs').Call} call
  * @returns {Promise<number>} how many cases failed
  */
-export async function scanCases(cdp, sessionId){
+export async function scanCases(call){
     let failed = 0;
     for (const [seed, patches] of [[1, 1], [2, 255], [3, 600], [4, 2049]])
     {
@@ -521,19 +458,18 @@ export async function scanCases(cdp, sessionId){
         const room = [Math.max(1, Math.floor(total[0] * 0.7)), Math.floor(total[1] * 0.9)];
         const records = Array.from({ length: patches }, ()=>[2, 0, 2, 0,
             0x40000000, 0x40000000, 0x40000000, 0x40000000, 0x40000000, 0x40000000, 0, 0]);
-        const got = await evaluate(cdp, sessionId, `computeRun(${JSON.stringify(TESS_SCAN_WGSL)},`
-            + ` 'scanPatches', 1, ${JSON.stringify([[
-                { binding: TESS_SCAN_BINDINGS.counts, type: 'read-only-storage',
-                    words: counts.flat() },
-                { binding: TESS_SCAN_BINDINGS.offsets, type: 'storage',
-                    words: new Array(patches * 2).fill(0) },
-                { binding: TESS_SCAN_BINDINGS.patches, type: 'storage', words: records.flat() },
-                { binding: TESS_SCAN_BINDINGS.args, type: 'storage',
-                    words: new Array(TESS_ARGS_WORDS).fill(7) },
-                { binding: TESS_SCAN_BINDINGS.params, type: 'uniform',
-                    words: [patches, 0, room[0], room[1]] },
-            ]])}, [[0, ${TESS_SCAN_BINDINGS.offsets}], [0, ${TESS_SCAN_BINDINGS.patches}],`
-            + ` [0, ${TESS_SCAN_BINDINGS.args}]])`);
+        const got = sound(await call('computeRun', TESS_SCAN_WGSL, 'scanPatches', 1, [[
+            { binding: TESS_SCAN_BINDINGS.counts, type: 'read-only-storage',
+                words: counts.flat() },
+            { binding: TESS_SCAN_BINDINGS.offsets, type: 'storage',
+                words: new Array(patches * 2).fill(0) },
+            { binding: TESS_SCAN_BINDINGS.patches, type: 'storage', words: records.flat() },
+            { binding: TESS_SCAN_BINDINGS.args, type: 'storage',
+                words: new Array(TESS_ARGS_WORDS).fill(7) },
+            { binding: TESS_SCAN_BINDINGS.params, type: 'uniform',
+                words: [patches, 0, room[0], room[1]] },
+        ]], [[0, TESS_SCAN_BINDINGS.offsets], [0, TESS_SCAN_BINDINGS.patches],
+            [0, TESS_SCAN_BINDINGS.args]]));
         const [offsets, written, args] = got.results;
         const problems = [];
         let run = [0, 0];
@@ -580,12 +516,12 @@ export async function scanCases(cdp, sessionId){
  * clockwise, drawn when clockwise, discarded with an edge factor of zero, and
  * drawn again with one of five.
  *
- * @param {any} cdp @param {string} sessionId
+ * @param {import('./gate-page.mjs').Call} call
  * @param {(options: { factors: number[], output: number }) => Uint8Array} hull
  * @param {{ ds: Uint8Array, ps: Uint8Array, vs: Uint8Array }} shaders
  * @returns {Promise<number>} how many cases differ
  */
-export async function cullCases(cdp, sessionId, hull, shaders){
+export async function cullCases(call, hull, shaders){
     const WHITE = 0xffffffff;
     const GREEN = 0xff00ff00;
     const cases = [
@@ -604,7 +540,7 @@ export async function cullCases(cdp, sessionId, hull, shaders){
             vertices: [-1, -1, 0, 1, -1, 1, 0, 1, 1, -1, 0, 1, 1, 1, 0, 1],
             indices: null, vertexCount: 4, topology: 36, cull: true, clear: [1, 1, 1, 1],
         };
-        const got = await evaluate(cdp, sessionId, `tessDraw(8, 8, ${JSON.stringify(scene)})`);
+        const got = sound(await call('tessDraw', 8, 8, scene));
         const colours = new Set();
         for (let at = 0; at < got.pixels.length; at += 4)
         {
@@ -625,11 +561,11 @@ export async function cullCases(cdp, sessionId, hull, shaders){
 /**
  * Two patches through the engine's device; every pixel against the picture.
  *
- * @param {any} cdp @param {string} sessionId
+ * @param {import('./gate-page.mjs').Call} call
  * @param {{ ds: Uint8Array, hs: Uint8Array, ps: Uint8Array, vs: Uint8Array }} shaders
  * @returns {Promise<number>} 1 when it differs
  */
-export async function drawCase(cdp, sessionId, shaders, way = 'direct'){
+export async function drawCase(call, shaders, way = 'direct'){
     const width = 16;
     const height = 8;
     const base = {
@@ -648,8 +584,7 @@ export async function drawCase(cdp, sessionId, shaders, way = 'direct'){
         'indirect': { indirect: { offset: 8, words: [0xdead, 0xdead, 2, 1, 1, 0] } },
     };
     const scene = { ...base, ...ways[way] };
-    const got = await evaluate(cdp, sessionId,
-        `tessDraw(${width}, ${height}, ${JSON.stringify(scene)})`);
+    const got = sound(await call('tessDraw', width, height, scene));
     let wrong = 0;
     const examples = [];
     for (let y = 0; y < height; y++)

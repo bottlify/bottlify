@@ -151,7 +151,7 @@ const ALLOCATOR = { Commit: 5, Decommit: 6, GetBuffer: 7 };
 /** IMediaSample's. */
 const SAMPLE = {
     GetPointer: 3, GetSize: 4, SetTime: 6, SetSyncPoint: 8, SetPreroll: 10,
-    SetActualDataLength: 12, SetDiscontinuity: 16, SetMediaTime: 18,
+    SetActualDataLength: 12, GetMediaType: 13, SetDiscontinuity: 16, SetMediaTime: 18,
 };
 /** IMemInputPin::Receive's, and IPin's that travel downstream. */
 const RECEIVE = 6;
@@ -164,6 +164,9 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  * @property {(address: number, length: number) => number | Promise<number>} [write]
  *           Fill the allocator's sample directly. Only S_OK delivers it.
  * @property {number} [length]  Required capacity for a direct write.
+ * @property {(type: MediaType) => number} [retype]  Told the type the allocator gave the
+ *           sample, where the peer changes the connection's on the way; the sample is written
+ *           in it, `length` read after, and a failure is the delivery's.
  * @property {Uint8Array} [data]  bytes the filter made
  * @property {{ at: number, length: number }} [held]  or bytes in guest memory, a block
  *           the filter holds until the delivery is done, copied from there guest to guest
@@ -425,6 +428,21 @@ export function createFilterBase(host){
             if (!media)
             {
                 return E_UNEXPECTED;
+            }
+            if (sample.retype)
+            {
+                guest.setPtr(scratch, 0);
+                const given = await invoke(media, SAMPLE.GetMediaType, [scratch]);
+                const type = given === S_OK ? guest.ptr(scratch) : 0;
+                if (type)
+                {
+                    const taken = sample.retype(readMediaType(type));
+                    deleteMediaType(type);
+                    if (failed(taken))
+                    {
+                        return taken;
+                    }
+                }
             }
             guest.setPtr(scratch + 4, 0);
             const pointer = await invoke(media, SAMPLE.GetPointer, [scratch + 4]);
