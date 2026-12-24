@@ -156,6 +156,14 @@ export function ddbPitch(width, bitCount){
 export const INDEXED = 2 ** 32;
 
 /**
+ * The colour of a pixel meant for a surface, for who computes with it instead of writing it.
+ *
+ * @param {import("./contract.js").Surface} surface @param {number} pixel
+ */
+export const colourOf = (surface, pixel)=>(pixel >= INDEXED && surface.nearest
+    ? surface.nearest(pixel) : pixel);
+
+/**
  * A COLORREF is 0x00bbggrr and a 32bpp pixel is 0x00rrggbb: the conversion is a
  * red/blue swap, not a copy, and getting it wrong is a bug whose only symptom
  * is that everything is the wrong colour in a plausible way.

@@ -31,7 +31,7 @@ import { combineRow, combineWord, ropTable, ropUsesPattern, ropUsesSource } from
 import { blitRows, cutsColours, drawPixel, fiveBits, wordsOf, monoWhere } from './words.js';
 import { TRANSPARENT_PIXEL } from './brush.js';
 import {
-    colorToPixel, createSurface, intersectRect, isEmptyRect, surfaceBounds,
+    colorToPixel, colourOf, createSurface, intersectRect, isEmptyRect, surfaceBounds,
 } from './surface.js';
 
 /** SRCCOPY's table: the source, whatever the destination and the pattern. */
@@ -781,8 +781,8 @@ export function alphaBlend(options){
     const looked = dest.bitCount === 4 || dest.bitCount === 8;
     return stretchEach(options, (x, y, src, left, top)=>{
         const read = src.read(left, top);
-        const mixed = blendPixel(convert ? convert(read) : read, dest.read(x, y), constant,
-            perPixel);
+        const mixed = blendPixel(convert ? colourOf(dest, convert(read)) : read, dest.read(x, y),
+            constant, perPixel);
         dest.write(x, y, looked ? fiveBits(mixed) : mixed);
     });
 }

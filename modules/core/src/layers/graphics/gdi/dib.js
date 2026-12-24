@@ -32,7 +32,7 @@ import { COLORONCOLOR, bitBlt, stretchBlt, stretchTarget } from './blit.js';
 import { channelsOf, packPixel, unpackPixel } from './channels.js';
 import { SRCCOPY } from './rop.js';
 import {
-    BI_BITFIELDS, MONOCHROME, createSurface, dibPitch, isEmptyRect, nearestEntry,
+    BI_BITFIELDS, MONOCHROME, colourOf, createSurface, dibPitch, isEmptyRect, nearestEntry,
 } from './surface.js';
 import { monoWhere } from './words.js';
 
@@ -815,7 +815,7 @@ function stretchRle(options){
         src: surface,
         rop: options.rop ?? SRCCOPY,
         mode: options.mode,
-        pattern: pattern && ((px, py)=>pattern(px + left, py + top)),
+        pattern: pattern && ((px, py)=>colourOf(dest, pattern(px + left, py + top))),
     });
     if (!drawn)
     {

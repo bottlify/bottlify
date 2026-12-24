@@ -2555,3 +2555,76 @@ test('a bit of a monochrome bitmap is a word equal to the background\'s, spare b
     fns.StretchDIBits.handler([mono, 0, 0, 2, 1, 0, 0, 2, 1, bits, HEADER, 0, 0xcc0020]);
     assert.deepEqual(seen(), [0xffffff, 0]);
 });
+
+test('on one bit a colour not there is what the background is not, a section or a bitmap', ()=>{
+    const { fns, guest } = wiredGdi();
+    const [HEADER, OUT] = [0x2000, 0x3000];
+    const mono = fns.CreateCompatibleDC.handler([0]);
+    fns.SelectObject.handler([mono, fns.CreateBitmap.handler([16, 1, 1, 1, 0])]);
+    const section = fns.CreateCompatibleDC.handler([0]);
+    guest.set32s(HEADER, [40, 16, -1, 1 | 1 << 16, 0, 0, 0, 0, 2, 0, 0, 0xffffff]);
+    fns.SelectObject.handler([section, fns.CreateDIBSection.handler([section, HEADER, 0, OUT, 0,
+        0])]);
+    const [LIGHT, DARK, RED] = [0xf0caa6, 0x1e140a, 0x0000ff];
+    /**
+     * What a brush and a pen of a colour leave over a background.
+     *
+     * @param {number} dc @param {number} background @param {number} color
+     */
+    const drawn = (dc, background, color)=>{
+        fns.SetBkColor.handler([dc, background]);
+        fns.SelectObject.handler([dc, fns.CreateSolidBrush.handler([color])]);
+        fns.PatBlt.handler([dc, 0, 0, 1, 1, 0xf00021]);
+        fns.SelectObject.handler([dc, fns.CreatePen.handler([0, 1, color])]);
+        fns.MoveToEx.handler([dc, 2, 0, 0]);
+        fns.LineTo.handler([dc, 4, 0]);
+        return [0, 2].map(x=>fns.GetPixel.handler([dc, x, 0]) === 0xffffff ? 1 : 0);
+    };
+    for (const dc of [mono, section])
+    {
+        assert.deepEqual(drawn(dc, LIGHT, RED), [0, 0], 'over a light one');
+        assert.deepEqual(drawn(dc, DARK, RED), [1, 1], 'over a dark one');
+        assert.deepEqual(drawn(dc, LIGHT, LIGHT), [1, 1], 'the background itself');
+        assert.deepEqual(drawn(dc, LIGHT, 0x02000000 | LIGHT), [0, 0], 'not by another name');
+        assert.deepEqual(drawn(dc, LIGHT, 0xffffff), [1, 1], 'a colour that is there');
+        assert.deepEqual(drawn(dc, DARK, 0), [0, 0], 'and the other');
+    }
+});
+
+test('a DIBINDEX is its entry\'s colour to whoever computes with it', ()=>{
+    const { fns, guest } = wiredGdi();
+    const [HEADER, OUT, RUNS] = [0x2000, 0x3000, 0x3100];
+    const DIBINDEX = 0x10ff0000;
+    const falling = Array.from({ length: 256 }, (__, index)=>(255 - index) * 0x010101);
+    guest.set32s(HEADER, [40, 4, -1, 1 | 8 << 16, 0, 0, 0, 0, 256, 0, ...falling]);
+    const dc = fns.CreateCompatibleDC.handler([0]);
+    fns.SelectObject.handler([dc, fns.CreateDIBSection.handler([dc, HEADER, 0, OUT, 0, 0])]);
+    const bits = guest.u32(OUT);
+    const mono = fns.CreateCompatibleDC.handler([0]);
+    fns.SelectObject.handler([mono, fns.CreateBitmap.handler([4, 1, 1, 1, 0])]);
+    fns.PatBlt.handler([mono, 0, 0, 4, 1, 0x42]);
+    fns.SetTextColor.handler([dc, DIBINDEX | 10]);
+    fns.BitBlt.handler([dc, 0, 0, 1, 1, mono, 0, 0, 0xcc0020]);
+    fns.GdiAlphaBlend.handler([dc, 1, 0, 1, 1, mono, 0, 0, 1, 1, 0xff0000]);
+    assert.equal(guest.u8(bits), 10);
+    // A blend's answer is looked up by five bits a channel: 245 is shown as 244.
+    assert.equal(guest.u8(bits + 1), 11);
+    // A run-length picture is drawn beside the bitmap, its pattern with it.
+    guest.set32s(HEADER, [40, 2, 1, 1 | 8 << 16, 1, 4, 0, 0, 1, 0, 0]);
+    guest.setBytes(RUNS, Uint8Array.of(2, 0, 0, 1));
+    fns.SelectObject.handler([dc, fns.CreateSolidBrush.handler([DIBINDEX | 20])]);
+    fns.StretchDIBits.handler([dc, 2, 0, 2, 1, 0, 0, 2, 1, RUNS, HEADER, 0, 0xf00021]);
+    assert.deepEqual([2, 3].map(x=>guest.u8(bits + x)), [20, 20]);
+});
+
+test('GradientFill leaves a monochrome bitmap as it is, and says it is done', ()=>{
+    const { fns, guest } = wiredGdi();
+    const [VERTICES, MESH] = [0x2000, 0x2100];
+    const dc = fns.CreateCompatibleDC.handler([0]);
+    fns.SelectObject.handler([dc, fns.CreateBitmap.handler([16, 1, 1, 1, 0])]);
+    fns.PatBlt.handler([dc, 0, 0, 16, 1, 0x42]);
+    guest.set32s(VERTICES, [0, 0, 0xff00ff00 | 0, 0xff00, 16, 1, 0xff00ff00 | 0, 0xff00]);
+    guest.set32s(MESH, [0, 1]);
+    assert.equal(fns.GdiGradientFill.handler([dc, VERTICES, 2, MESH, 1, 0]), 1);
+    assert.equal(fns.GetPixel.handler([dc, 3, 0]), 0);
+});
