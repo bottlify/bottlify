@@ -65,6 +65,7 @@ import {
     MIPS_GENERATED, gpuRenderable, isDepthFormat, resolvable, textureStorage, viewFormatOf,
 } from './gpuformats.js';
 import { levelExtent } from './validity.js';
+import { blendPart } from '../webgpu/internal/blend-part.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import {
     BINDING, BUFFER_VIEW_FORMATS, NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, STORAGE_TEXTURE_FORMAT,
@@ -220,7 +221,11 @@ const BLEND_FACTOR = Object.freeze({
     [D3D10_BLEND.INV_SRC1_ALPHA]: 'one-minus-src1-alpha',
 });
 
-/** The factors that blend by the pixel shader's second output. */
+/**
+ * The factors that blend by the pixel shader's second output.
+ *
+ * @type {ReadonlySet<number>}
+ */
 const DUAL_SOURCE = new Set([D3D10_BLEND.SRC1_COLOR, D3D10_BLEND.INV_SRC1_COLOR,
     D3D10_BLEND.SRC1_ALPHA, D3D10_BLEND.INV_SRC1_ALPHA]);
 
@@ -3240,16 +3245,22 @@ export function createRenderer(services){
                 return null;
             }
             const target = blend.targets[index];
-            for (const factor of [target.SrcBlend, target.DestBlend, target.SrcBlendAlpha,
-                target.DestBlendAlpha])
-            {
-                if (target.BlendEnable && (!BLEND_FACTOR[factor]
-                    || (DUAL_SOURCE.has(factor) && !dualSource)))
+            /** @param {number} factor */
+            const factorOf = factor=>{
+                if (!BLEND_FACTOR[factor] || (DUAL_SOURCE.has(factor) && !dualSource))
                 {
                     throw new Error(`blend factor ${factor} has no counterpart`
                         + `${DUAL_SOURCE.has(factor) ? ' without dual-source-blending' : ''}`);
                 }
-            }
+                return BLEND_FACTOR[factor];
+            };
+            /** @param {number} operation @param {number} from @param {number} to */
+            const part = (operation, from, to)=>blendPart(BLEND_OP[operation],
+                ()=>factorOf(from), ()=>factorOf(to));
+            const blended = target.BlendEnable
+                ? { color: part(target.BlendOp, target.SrcBlend, target.DestBlend),
+                    alpha: part(target.BlendOpAlpha, target.SrcBlendAlpha, target.DestBlendAlpha) }
+                : null;
             if (target.BlendEnable && !blendable(format, float32Blending) && !/int$/.test(format))
             {
                 diverge(`a ${format} target is drawn unblended: WebGPU blends one only with a`
@@ -3261,22 +3272,7 @@ export function createRenderer(services){
                 writeMask: program.targets.includes(index)
                     ? target.RenderTargetWriteMask & state.targetWriteMasks[index]
                     : 0,
-                ...(target.BlendEnable && blendable(format, float32Blending)
-                    ? {
-                        blend: {
-                            color: {
-                                srcFactor: BLEND_FACTOR[target.SrcBlend],
-                                dstFactor: BLEND_FACTOR[target.DestBlend],
-                                operation: BLEND_OP[target.BlendOp],
-                            },
-                            alpha: {
-                                srcFactor: BLEND_FACTOR[target.SrcBlendAlpha],
-                                dstFactor: BLEND_FACTOR[target.DestBlendAlpha],
-                                operation: BLEND_OP[target.BlendOpAlpha],
-                            },
-                        },
-                    }
-                    : {}),
+                ...(blended && blendable(format, float32Blending) ? { blend: blended } : {}),
             };
         };
         const colourTargets = formats.map(colourTarget);
@@ -4205,7 +4201,7 @@ export function createRenderer(services){
      * What a map of a staging resource waits for till the bytes a command brings it are there.
      *
      * @param {any} to @returns {{ promise: Promise<void>, sequence: number, delivered: boolean,
-     *     arrive: () => void }}
+     *     arrive: (brought?: boolean) => void }}  not `brought`, its bytes are as they were
      */
     const waitingOn = to=>{
         /** @type {(value?: any) => void} */
