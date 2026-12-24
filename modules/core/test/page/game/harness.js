@@ -2400,10 +2400,15 @@ export function createHarness(canvas, how = {}){
         // The address space as the run left it: a fault's address read against it.
         result.layout = metrics('memory').layout ?? [];
         result.instructions = metrics('cpu').instructions ?? null;
+        // Whether its threads would have had work for one executor more, or have it now.
+        result.together = metrics('kernel').parallel ? { ...metrics('kernel').parallel,
+            threads: typeof metrics('kernel').threadTimes === 'string'
+                ? JSON.parse(metrics('kernel').threadTimes) : {} } : null;
         // Whether the run had the executors it was given: how many slices ran
         // on the others, the most threads at once, and why none ran if they did not.
         result.executors = {
             refused: metrics('cpu').executorsRefused ?? null,
+            opened: metrics('cpu').executorsOpened ?? [],
             others: (metrics('cpu').executors ?? []).length,
             slices: metrics('kernel').executorSlices ?? null,
             mostAtOnce: metrics('kernel').mostAtOnce ?? null,
