@@ -4914,11 +4914,11 @@ async function startApp(options, onFailure){
             return held;
         }
         const timer = setTimeout(()=>{
-            const inWorker = reachable.has(programId);
-            if (besides.size > (inWorker ? 1 : 0))
+            const apart = reachable.has(programId);
+            if (besides.size > (apart ? 1 : 0))
             {
                 held.failure = runLate(timeoutMs);
-                if (!inWorker && !standing.has(mainLine.current))
+                if (!apart && !standing.has(mainLine.current))
                 {
                     // As `fail` has it: a handler may answer with an error of its own.
                     held.failure = events.emit('error', { reason: 'runaway',
