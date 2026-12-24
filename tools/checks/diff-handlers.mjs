@@ -16,27 +16,37 @@
  * layers of its own: a function whose two answers differ there (a clock's, a random number's)
  * says nothing and is counted apart.
  *
- *     node tools/checks/diff-handlers.mjs <old checkout> [--bits 32|64] [--only REGEXP]
- *         [--calls N] [--seed N]
+ *     node tools/checks/diff-handlers.mjs <old checkout> [--new CHECKOUT] [--bits 32|64]
+ *         [--only REGEXP] [--calls N] [--seed N] [--methods] [--exact]
  *
  * The calls are made in a child process: one that does not come back is stopped, named and
  * passed over. What a handler does on a stand-in of the test host it does not reach further.
+ *
+ * `--methods` compares the COM methods instead, each published by its own checkout's vtable
+ * (method-tables.mjs): what each is handed, its answer, its writes, and every call it makes on
+ * the object, which is a stand-in; two values of one dword are one, a sign being no difference
+ * there. Every export is called first, for the tables made with an object; one no export
+ * made is not among them.
+ *
+ * A function is left at its first difference. With `--exact` it is called to the end, its slots
+ * what a compiler leaves for each declared type - nothing above a narrower value, a pointer to
+ * memory or null: what still differs is not of a slot's unused bits.
  */
 
 import { fork } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REPO_ROOT, isMain, option } from '../lib/common.mjs';
+import { methodsOf, watchMethods } from './method-tables.mjs';
 import { DATA, ENDS, LOW, WINDOW, layerAt, outcome } from './check-wide-addresses.mjs';
 
 /** How long one function's calls may take before the child is stopped. */
 const PATIENCE_MS = 8000;
-/** Where a variadic call's arguments after the declared ones lie, and how many are given. */
-const LIST = LOW + 0x30000;
-const TAIL = 16;
 
 /** An address with no memory behind it: an answer Windows gives without reading it stays one. */
 const NO_MEMORY = 0x7ffe8000;
+/** The bytes from the window's start a call's arguments point into; the arena is past them. */
+const ARGUMENTS = 0x40000;
 /** Where a 32-bit call's stack lies, outside what a handler reaches. */
 const STACK = 0x7ff00000;
 
@@ -57,7 +67,7 @@ const pick = (next, from)=>from[Math.floor(next() * from.length)];
  *
  * @param {() => number} next @param {string} kind  `address`, `size`, `number` or `dword`
  */
-function slotOf(next, kind){
+export function slotOf(next, kind){
     if (kind === 'address')
     {
         const at = pick(next, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
@@ -73,6 +83,28 @@ function slotOf(next, kind){
     }
     return { low, high: kind === 'size' ? pick(next, [0, 0, 0, 1, 0xffffffff])
         : pick(next, [0, 1, 0xffffffff, Math.floor(next() * 2 ** 32)]) };
+}
+
+/** What a compiler leaves above a value of each kind, and of its own bits. */
+const EXTENDED = /** @type {Record<string, (low: number) => { low: number, high: number }>} */ ({
+    u32: low=>({ low, high: 0 }),
+    handle: low=>({ low, high: 0 }),
+    size: low=>({ low, high: 0 }),
+    u16: low=>({ low: low & 0xffff, high: 0 }),
+    u8: low=>({ low: low & 0xff, high: 0 }),
+    i16: low=>EXTENDED.i32(low << 16 >> 16),
+    i8: low=>EXTENDED.i32(low << 24 >> 24),
+    i32: low=>({ low: low >>> 0, high: (low | 0) < 0 ? 0xffffffff : 0 }),
+});
+
+/**
+ * The same as a compiler leaves it. @param {() => number} next @param {string} kind  of the
+ * declaration: `address`, or one of `EXTENDED`
+ */
+export function exactSlotOf(next, kind){
+    return kind === 'address'
+        ? { low: next() < 0.2 ? 0 : LOW + DATA + Math.floor(next() * 0x40) * 0x10, high: 0 }
+        : (EXTENDED[kind] ?? EXTENDED.i32)(slotOf(next, 'dword').low);
 }
 
 /**
@@ -123,11 +155,14 @@ function crossed({ createDispatcher, parking }, spec, name, slots){
  * A checkout's side of the comparison: how it decodes a call and places the answer.
  *
  * @param {string} root @param {32 | 64} bits
+ * @param {{ calls: (key: string) => boolean, shapes?: (library: string, name: string) => any }
+ *     | null} prime  for its methods: whether to call an export first, and the shape both
+ *     checkouts are given it by
  */
-async function sideOf(root, bits){
+async function sideOf(root, bits, prime){
     /** @param {string} path */
     const load = path=>import(pathToFileURL(join(root, 'modules/core/src', path)).href);
-    const { shapeOf, signatureIn } = await load('system/signature.js');
+    const { shapeOf } = await load('system/signature.js');
     const decode = await load('layers/bridge/internal/arguments.js');
     const { createDispatcher } = await load('layers/bridge/internal/dispatch.js');
     const { createParking } = await load('layers/bridge/internal/parking.js');
@@ -136,18 +171,34 @@ async function sideOf(root, bits){
     const { ORIGINAL_EXPORT } = await load('layers/win32/msvcrt/invalid-parameter.js');
     const make = ()=>layerAt(LOW, { bits, root });
     let layer = await make();
+    /** @type {Record<string, Record<string, any>>} */
+    let libraries = layer.libraries;
     /** @param {string} library @param {string} name */
     const specOf = (library, name)=>{
-        const entry = layer.libraries[library]?.[name];
+        const entry = libraries[library]?.[name];
         return entry?.[ORIGINAL_EXPORT] ?? entry;
     };
-    return {
+    /** The exports, where `libraries` has become the methods. */
+    const exported = ()=>({ ...layer.libraries, ...above });
+    /** @type {Record<string, any>} */
+    let above = {};
+    const side = {
         specOf,
-        libraries: ()=>layer.libraries,
+        /** @param {string} library @param {string} name */
+        exportShape: (library, name)=>{
+            const entry = exported()[library]?.[name];
+            const spec = entry?.[ORIGINAL_EXPORT] ?? entry;
+            return spec && side.shape(spec, name);
+        },
+        libraries: ()=>libraries,
         window: ()=>layer.window,
         again: async()=>{
-            await layer.dispose();
-            layer = await make();
+            if (prime === null)
+            {
+                await layer.dispose();
+                layer = await make();
+                libraries = layer.libraries;
+            }
         },
         /** @param {any} spec @param {string} name */
         shape: (spec, name)=>shapeOf(spec, { thiscall: spec.convention === 'thiscall', name }),
@@ -179,57 +230,85 @@ async function sideOf(root, bits){
                         : at((address - 4) / 8 + 0x1000).high)
                     : address >= LOW && address < LOW + WINDOW - 4
                         ? view.getUint32(address - LOW, true) : 0),
-                writeU32: ()=>{} }, -0x8000 - 8, args, args.high);
+                }, -0x8000 - 8, args, args.high);
             }
             else
             {
                 args = crossed({ createDispatcher, parking }, { ...spec, ...shape }, name, slots);
             }
-            // A variadic's arguments lie in memory too, for a side that hands their address.
-            const sig = signatureIn(spec, { thiscall, name });
-            if (sig?.includes('...'))
-            {
-                const fixed = (shapeOf({ sig }, { thiscall }).argBytes ?? 0) >>> 2;
-                const view = new DataView(layer.window.buffer);
-                slots.slice(fixed).forEach(({ low, high }, i)=>{
-                    const slot = LIST - LOW + i * (bits >>> 3);
-                    view.setUint32(slot, low, true);
-                    if (bits === 64)
-                    {
-                        view.setUint32(slot + 4, high, true);
-                    }
-                });
-                if (shape.list)
-                {
-                    args[fixed] = LIST;
-                }
-            }
             const { answer, threw } = await outcome(spec.handler, args);
             const number = typeof answer === 'number' || typeof answer === 'bigint';
             // A fraction no register holds is told as it is.
             const fraction = typeof answer === 'number' && !Number.isInteger(answer);
-            return threw !== undefined ? `threw ${threw}` : !number ? `${typeof answer}`
+            const calls = spec.trace?.length > 0 ? `, made ${spec.trace.join(' ')}` : '';
+            return calls + (threw !== undefined ? `threw ${threw}` : !number ? `${typeof answer}`
                 : fraction ? `${answer}`
                     : bits === 64 ? decode.longAnswer(answer, null, decode.zeroExtendsOf(shape))
-                        .toString(16) : BigInt.asUintN(32, BigInt(answer)).toString(16);
+                        .toString(16) : BigInt.asUintN(32, BigInt(answer)).toString(16));
         },
     };
+    if (prime !== null)
+    {
+        above = { ...await layer.above('graphics/module.js', 'graphicsModule'),
+            ...await layer.above('audio/module.js', 'audioModule'),
+            ...await layer.above('input/module.js', 'inputModule') };
+        libraries = exported();
+        const pristine = Uint8Array.from(layer.window.subarray(0, ARGUMENTS));
+        for (const [library, name] of Object.entries(libraries).flatMap(([from, table])=>
+            Object.keys(table ?? {}).map(one=>[from, one])))
+        {
+            const spec = specOf(library, name);
+            if (typeof spec?.handler !== 'function' || ENDS.test(name)
+                || !prime.calls(`${library}!${name}`))
+            {
+                continue;
+            }
+            const next = random(name.length);
+            const shape = prime.shapes?.(library, name) ?? side.shape(spec, name);
+            for (let n = 0; n < 3; n++)
+            {
+                layer.window.set(pristine);
+                await side.call(library, name, Array.from({ length: (shape.argBytes ?? 0) >>> 2 },
+                    (_, at)=>exactSlotOf(next, kindAt(at, shape)))).catch(()=>{});
+            }
+        }
+        layer.window.set(pristine);
+        const { createVtables } = await load('layers/bridge/internal/vtable.js');
+        libraries = methodsOf(pathToFileURL(join(root, 'modules/core/src/layers/')).href,
+            createVtables, bits === 64);
+    }
+    return side;
 }
 
 /** @param {number} at @param {any} shape */
-const kindAt = (at, shape)=>(shape.addresses?.includes(at) ? 'address'
-    : shape.sizes?.includes(at) ? 'size' : shape.numbers?.[at] ? 'number' : 'dword');
+const kindAt = (at, shape, exact = false)=>(exact && shape.dwords?.[at] ? shape.dwords[at]
+    : shape.addresses?.includes(at) ? 'address'
+        : shape.sizes?.includes(at) ? 'size' : shape.numbers?.[at] ? 'number' : 'dword');
 
 /** The child: every function's calls, from the one after the last that did not come back. */
 async function child(){
-    const { root, bits, only, calls, seed, after } = JSON.parse(process.argv[3]);
-    const sides = [await sideOf(root, bits), await sideOf(root, bits),
-        await sideOf(REPO_ROOT, bits)];
-    const [first, second, now] = sides;
+    const { root, bits, only, calls, seed, after, methods, exact, skipped, latest } =
+        JSON.parse(process.argv[3]);
+    if (methods)
+    {
+        watchMethods();
+    }
     const say = (/** @type {any} */ message)=>/** @type {any} */ (process).send(message);
+    const goes = (/** @type {string} */ key)=>{
+        say({ priming: key });
+        return !skipped.includes(key);
+    };
+    const is = await sideOf(latest, bits, methods ? { calls: goes } : null);
+    const was = await sideOf(root, bits, methods
+        ? { calls: goes, shapes: is.exportShape } : null);
+    // A method's state is its library's, made once: both are called as often.
+    const sides = methods ? [was, was, is, is] : [was, await sideOf(root, bits, null), is];
+    const [first, second, now] = sides;
     process.on('unhandledRejection', ()=>{});
     const wanted = only ? new RegExp(only) : null;
     const pristine = Uint8Array.from(now.window());
+    // Past the arguments' data lies the arena, where two checkouts' layers were not made alike.
+    const compared = methods ? ARGUMENTS : pristine.length;
     /** @type {Set<Function>} */
     const seen = new Set();
     let started = after === null;
@@ -263,22 +342,21 @@ async function child(){
                 const kinds = [];
                 for (let word = 0; word < slots; word++)
                 {
-                    kinds.push(kindAt(word, shape));
+                    kinds.push(kindAt(word, shape, exact));
                     word += bits === 64 && (shape.quadwords?.includes(word)
                         || shape.floats?.[word] === 'f64') ? 1 : 0;
                 }
-                kinds.push(...Array.from({ length: shape.list ? TAIL : 0 },
-                    ()=>pick(next, ['address', 'dword'])));
-                const given = kinds.map(kind=>slotOf(next, kind));
+                const given = kinds.map(kind=>(exact ? exactSlotOf : slotOf)(next, kind));
                 /** @type {string[]} */
                 const said = [];
                 for (const side of sides)
                 {
-                    side.window().set(pristine.subarray(0, 0x40000));
+                    side.window().set(pristine.subarray(0, ARGUMENTS));
                     said.push(await side.call(library, name, given));
                 }
                 const same = (/** @type {typeof first} */ a, /** @type {typeof first} */ b)=>
-                    Buffer.compare(a.window(), b.window()) === 0;
+                    Buffer.compare(a.window().subarray(0, compared),
+                        b.window().subarray(0, compared)) === 0;
                 const steady = said[0] === said[1] && same(first, second);
                 const agree = said[0] === said[2] && same(first, now);
                 if (!steady || !agree)
@@ -288,7 +366,10 @@ async function child(){
                         `${high ? `${high.toString(16)}:` : ''}${low.toString(16)}`).join(' ')}` }
                         : { unsteady: key });
                     await Promise.all(sides.map(side=>side.again()));
-                    break;
+                    if (!exact || !steady)
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -300,37 +381,51 @@ async function child(){
 async function main(){
     const { argv } = process;
     const root = resolve(argv[2] ?? '');
-    const asked = { root, bits: Number(option(argv, '--bits', '64')),
+    const asked = { root, latest: resolve(option(argv, '--new') ?? REPO_ROOT),
+        bits: Number(option(argv, '--bits', '64')),
         only: option(argv, '--only') ?? null, calls: Number(option(argv, '--calls', '12')),
-        seed: Number(option(argv, '--seed', '1')) };
+        seed: Number(option(argv, '--seed', '1')), methods: argv.includes('--methods'),
+        exact: argv.includes('--exact') };
     /** @type {{ differs: string, detail: string }[]} */
     const differs = [];
     /** @type {string[]} */
     const unsteady = [];
     /** @type {string[]} */
     const held = [];
+    /** The exports the priming of `--methods` does not come back from. @type {string[]} */
+    const skipped = [];
     let handlers = 0;
     /** @type {string | null} */
     let after = null;
     for (let done = false; !done;)
     {
         const run = fork(fileURLToPath(import.meta.url),
-            ['--child', JSON.stringify({ ...asked, after })], { stdio: ['ignore', 'ignore',
+            ['--child', JSON.stringify({ ...asked, after, skipped })], { stdio: ['ignore', 'ignore',
                 'inherit', 'ipc'] });
         await new Promise(settle=>{
             /** @type {ReturnType<typeof setTimeout>} */
             let timer;
+            /** @type {string | null} */
+            let priming = null;
+            const lost = ()=>void (priming !== null ? skipped.push(priming)
+                : held.push(String(after)));
             const wait = (/** @type {number} */ ms)=>{
                 clearTimeout(timer);
                 timer = setTimeout(()=>{
-                    held.push(String(after));
+                    lost();
                     run.kill('SIGKILL');
                 }, ms);
             };
             wait(PATIENCE_MS * 8);
             run.on('message', (/** @type {any} */ message)=>{
-                if (message.key)
+                if (message.priming)
                 {
+                    priming = message.priming;
+                    wait(PATIENCE_MS);
+                }
+                else if (message.key)
+                {
+                    priming = null;
                     after = message.key;
                     wait(PATIENCE_MS);
                 }
@@ -349,15 +444,17 @@ async function main(){
                 clearTimeout(timer);
                 if (!done && code !== null)
                 {
-                    held.push(String(after));
+                    lost();
                 }
                 settle(undefined);
             });
         });
     }
     differs.forEach(one=>console.log(`${one.differs}: ${one.detail}`));
-    console.log(`diff-handlers: ${handlers} handlers at ${asked.bits} bits, ${asked.calls} calls`
-        + ` each: ${differs.length} differ, ${unsteady.length} not steady (${
+    const functions = new Set(differs.map(one=>one.differs)).size;
+    console.log(`diff-handlers: ${handlers} ${asked.methods ? 'methods' : 'handlers'} at ${
+        asked.bits} bits, ${asked.calls} calls`
+        + ` each: ${functions} differ, ${unsteady.length} not steady (${
             unsteady.join(', ')}), ${held.length} did not come back (${held.join(', ')})`);
     process.exitCode = differs.length > 0 ? 1 : 0;
 }

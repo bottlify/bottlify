@@ -1045,16 +1045,16 @@ declarations: 0 exports missing, 0 added, 1682 fields differ
 
 From `diff-declarations.mjs diff old.json new.json --limit 3 (the tree before and after W2 moved the signatures into the specs; every difference is a field the old table did not declare)`. The first line is the proof: no export missing or added. Each line after it is one field of one export that differs, before -> after; "undefined -> [..]" is a declaration the new tree has and the old did not. A field that is lost (a value -> undefined) is a regression.
 
-### Do two checkouts' win32 handlers do the same for the same calls, each through its own decode of the arguments?
+### Do two checkouts' win32 handlers, or their COM methods, do the same for the same calls, each through its own decode of the arguments?
 
-[`checks/diff-handlers.mjs`](checks/diff-handlers.mjs): `node tools/checks/diff-handlers.mjs <old checkout> [--bits 32|64] [--only REGEXP] [--calls N] [--seed N]`
+[`checks/diff-handlers.mjs`](checks/diff-handlers.mjs): `node tools/checks/diff-handlers.mjs <old checkout> [--new CHECKOUT] [--bits 32|64] [--only REGEXP] [--calls N] [--seed N] [--methods] [--exact]`
 
 ```
-KERNEL32.dll!DeleteAtom: ffffffff was, ffff is: ffffffff:ffffffff ffff
-diff-handlers: 9414 handlers at 32 bits, 8 calls each: 1 differ, 1 not steady (msvcrt.dll!rand_s), 1 did not come back (msvcrt.dll!_memicmp_l)
+win32/ieframe/browser.js!put_Silent#1: , made given (32769) .state.flags.Silent = boolean0 was, , made given (4294934529) .state.flags.Silent = boolean0 is: 7ffe8000 bb1d3de:8001
+diff-handlers: 2084 methods at 64 bits, 12 calls each: 20 differ, 5 not steady (graphics/seam/vtables.js!GetDDInterface#1), 5 did not come back (graphics/seam/vtables.js!OMSetRenderTargets#1)
 ```
 
-From `diff-handlers.mjs <97b349e> --bits 32 --calls 8, the bridge's decode by kind at both widths against the tree before it, 2026-12-23`. A line for each function that differs: what it answered in the old tree and in the new, whether the memory it wrote differs, and the slots it was given (high:low). Here DeleteAtom, handed an ATOM with ones above it, answers the sixteen bits. Not steady: two calls of the old tree differ by themselves. Did not come back: stopped after eight seconds, and not compared.
+From `diff-handlers.mjs <00b0e8f80> --new <c4d6ed763> --methods, the declarations against the tree before them, 2026-12-24, lines cut`. A line for each that differs: what it answered in the old tree and in the new, with --methods what it was handed and did to its object, whether the memory it wrote differs, and the slots it was given (high:low). Here a VARIANT_BOOL of 0x8001 came as it stood and now comes by its sign; the method did the same. With --exact the slots hold what a compiler leaves, so what still differs is not a slot's leftover. Not steady: two calls of the old tree differ by themselves. Did not come back: stopped after eight seconds, and not compared.
 
 ### What code does nothing reach: files no entry point runs, files only types or only tests reach, exports nobody takes?
 
