@@ -20,6 +20,7 @@
  *   node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12]
  *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>]
  *       [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]
+ *       [--shooter] [--textures <n>] [--constants <n>] [--tally]
  *
  * Prints, a line a run, the engine's and the worker's time a frame (the median over the
  * frames after `--warm`; the worker's is the time spent in the receiver's takes, its replay
@@ -33,6 +34,10 @@
  * a program's go, that many draws of the kinds the renderer takes apart or puts together itself:
  * strips and fans, points and wireframe, user pointers, one shader without the other, fog under a
  * shader, a further stream, and a texture written between two draws of the frame.
+ * `--shooter` has all draws but one in twenty be a shader's from its model's buffers, and
+ * `--textures` and `--constants` give each that many SetTexture and vertex constant calls more:
+ * a game's shape by its own counts, `--batch` being its draws a run. `--tally` adds how the
+ * ring's time on the engine's thread parts (`ringPlay`), with its calls by name.
  * `--digest` prints instead a hash of everything each frame asked of
  * the GPU, with the fake GPU keeping its log. The calls after the first frame agree
  * for a direct run and a remote one of the same seed (`d3d9-ring-replay.itest.js`).
@@ -69,6 +74,8 @@ const { random } = await import(inGraphics('remote/played-fixtures.js'));
 const { testCache } = await import(inGraphics('../cache/testing.fixture.js'));
 const { GuestSpan } = await import(inGraphics('internal/guest-span.js'));
 
+const { ringPlay, ringTally } = await import(inGraphics('seam/ring-tally.js'));
+
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */
 const flag = (name, fallback)=>(args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
@@ -82,6 +89,12 @@ const seed = Number(flag('--seed', '1'));
 const remote = flag('--mode', 'remote') === 'remote';
 const cases = Number(flag('--cases', '0'));
 const digest = args.includes('--digest');
+/** The stages past the first a shader draw sets a texture of, and its constant setters more. */
+const moreTextures = Number(flag('--textures', '0'));
+const moreConstants = Number(flag('--constants', '0'));
+/** Whether every draw is a shader's from its model's buffers, but one in twenty: a game's. */
+const shooter = args.includes('--shooter');
+const tally = args.includes('--tally');
 /** Where `--digest` writes each frame's calls as the text it hashed, to compare two runs. */
 const dump = flag('--dump', '');
 const captureOut = flag('--capture', '');
@@ -399,7 +412,7 @@ async function run(profiler = null, capture = null){
 
     // The frame's draws: what kind each is, its model, texture and constants, chosen once.
     const plan = Array.from({ length: draws }, ()=>{
-        const roll = next.below(10);
+        const roll = shooter ? next.below(20) === 0 ? 9 : 0 : next.below(10);
         return { kind: roll < 7 ? 'shader' : roll < 9 ? 'fixed' : 'dynamic',
             model: next.below(MODELS), texture: next.below(TEXTURES), blend: next.below(3) === 0,
             first: next.below(INDICES / 3 - 100) * 3, count: 20 + next.below(80),
@@ -465,6 +478,14 @@ async function run(profiler = null, capture = null){
         {
             record('SetVertexShaderConstantF', 0, COPIED, 4, ...matrix(d, f));
             record('SetPixelShaderConstantF', 0, COPIED, 1, ...step.tint.map(floatBits));
+            for (let k = 0; k < moreConstants; k++)
+            {
+                record('SetVertexShaderConstantF', 4 + k * 4, COPIED, 4, ...matrix(d + k, f));
+            }
+            for (let k = 1; k <= moreTextures; k++)
+            {
+                record('SetTexture', k, textures[(step.texture + k) % TEXTURES]);
+            }
         }
         record('DrawIndexedPrimitive', D3DPT.TRIANGLELIST, 0, 0,
             step.kind === 'dynamic' ? DYNAMIC_VERTICES : VERTICES, step.first, step.count);
@@ -509,8 +530,20 @@ async function run(profiler = null, capture = null){
             throw new Error(`a ring run of ${write - RING_AT} bytes`);
         }
         const records = new GuestSpan(shared.guest, RING_AT, write - RING_AT);
-        onEngine(()=>device.commands(records, commandObjects(records, objectAt, null,
-            runObjects)));
+        // Told part by part as the seam tells it (`ringPlay`).
+        onEngine(()=>{
+            ringTally.finding();
+            const objects = commandObjects(records, objectAt, null, runObjects);
+            ringTally.making();
+            try
+            {
+                device.commands(records, objects);
+            }
+            finally
+            {
+                ringTally.handed();
+            }
+        });
     };
     // What a draw by pointer names, whose bytes its record carries.
     const bytesOf = (/** @type {number} */ length)=>
@@ -617,6 +650,10 @@ async function run(profiler = null, capture = null){
     const ids = { last: -1, start: Infinity };
     for (let f = 0; f < frames; f++)
     {
+        if (f === warm && tally && !profiler)
+        {
+            ringPlay(true);
+        }
         if (f === warm)
         {
             capture?.mark(frames - warm);
@@ -684,13 +721,16 @@ async function run(profiler = null, capture = null){
             gpu.reset();
         }
     }
+    const told = ringTally.figures();
+    const played = ringPlay(false);
     marks.marking(false);
     const profile = profiler ? (await profiler.post('HeapProfiler.stopSampling')).profile : null;
     for (const end of ends)
     {
         end();
     }
-    return { engineMs, workerFrameMs, replayMs, digests, profile, errors: digest ? gpu.errors : [],
+    return { engineMs, workerFrameMs, replayMs, digests, profile, told, played,
+        errors: digest ? gpu.errors : [],
         drawn: Math.floor(gpu.stats.draws / frames) };
 }
 
@@ -724,13 +764,22 @@ console.log(`${remote ? 'remote' : 'direct'}, ${draws} draws a frame, ${batch} a
     + ` node ${process.versions.node}`);
 for (let r = 0; r < runs; r++)
 {
-    const { engineMs, workerFrameMs, replayMs } = await run();
+    const { engineMs, workerFrameMs, replayMs, told, played } = await run();
     const sorted = [...engineMs].sort((a, b)=>a - b);
     console.log(`run ${r + 1}: engine ${median(engineMs).toFixed(2)} ms a frame (min `
         + `${sorted[0].toFixed(2)}, max ${sorted[sorted.length - 1].toFixed(2)})`
         + (remote ? `; worker ${median(workerFrameMs).toFixed(2)} ms a frame (min `
             + `${Math.min(...workerFrameMs).toFixed(2)})` : '')
         + `; replay ${median(replayMs).toFixed(2)} (min ${Math.min(...replayMs).toFixed(2)})`);
+    if (tally)
+    {
+        const whole = told.objectsMs + told.playMs + told.recordMs;
+        const share = (/** @type {number} */ ms)=>`${Math.round(100 * ms / whole)} %`;
+        console.log(`  ring: ${(told.runs / (frames - warm)).toFixed(0)} runs a frame,`
+            + ` ${(whole / (frames - warm)).toFixed(2)} ms: objects ${share(told.objectsMs)},`
+            + ` calls ${share(told.playMs)}, recording ${share(told.recordMs)}`);
+        played.slice(1).forEach(line=>console.log(line));
+    }
 }
 const profiler = new Session();
 profiler.connect();
