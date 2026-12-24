@@ -46,6 +46,7 @@ export const THREADS = {
  * @property {boolean} wide     a character above U+00FF: held two bytes a character
  * @property {string[]} imports static, resolved
  * @property {string[]} lazy    dynamic with a literal specifier, resolved
+ * @property {string[]} builtins  node's own modules it imports, which no browser has
  */
 
 /** @type {Map<string, Module>} */
@@ -61,6 +62,11 @@ function resolveFrom(specifier, from){
     if (specifier.startsWith('node:'))
     {
         return null;
+    }
+    // Where the pages of the gates are served core's sources.
+    if (specifier.startsWith('/src/'))
+    {
+        return resolve(REPO_ROOT, 'modules/core', specifier.slice(1));
     }
     if (specifier.startsWith('.') || specifier.startsWith('/'))
     {
@@ -81,6 +87,8 @@ export function moduleAt(path){
     const imports = [];
     /** @type {string[]} */
     const lazy = [];
+    /** @type {string[]} */
+    const builtins = [];
     /** @type {any} */
     let tree;
     try
@@ -102,10 +110,7 @@ export function moduleAt(path){
             || node.type === 'ExportNamedDeclaration') && node.source)
         {
             const at = resolveFrom(node.source.value, path);
-            if (at)
-            {
-                imports.push(at);
-            }
+            (at ? imports : builtins).push(at ?? node.source.value);
         }
         if (node.type === 'ImportExpression' && node.source.type === 'Literal')
         {
@@ -129,7 +134,7 @@ export function moduleAt(path){
     };
     walk(tree);
     const module = { path, bytes: Buffer.byteLength(text), chars: text.length,
-        wide: wideCharacter(text) !== null, imports, lazy };
+        wide: wideCharacter(text) !== null, imports, lazy, builtins };
     parsed.set(path, module);
     return module;
 }

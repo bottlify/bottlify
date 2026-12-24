@@ -30,6 +30,8 @@ export const CHECKS = [
     'tools/checks/copy-inventory.mjs',
     'tools/checks/check-wide-addresses.mjs --high 0x140000000'
         + ' --known tools/checks/wide-addresses-high.json',
+    'tools/checks/check-tools-types.mjs',
+    'tools/bench/stand.mjs --work',
     'tools/checks/check-wide-addresses.mjs',
     'tools/checks/check-guest-pointers.mjs',
     'tools/checks/check-copies.mjs',

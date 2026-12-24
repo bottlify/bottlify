@@ -42,6 +42,10 @@ flowchart TB
   table once per opening and keeps the resampler state of each surviving table. A busy writer
   can leave a block silent. The processor never waits. A process withdrawing its table first
   removes it from the directory and defers release until the current block ends.
+- **A block is mixed in two steps** (`output/mix.js`): a slot's frames are decoded and folded to
+  stereo into one room of doubles, a loop for each width of sample, and another loop interpolates
+  them into the block. A slot's position and gains lie in its row of doubles. So a block makes no
+  object, and its loops are warmed on the audio thread before the first is due (`warmMixer`).
 - **DirectMusic** parses segment descriptors while the guest owns them. Each download holds one
   range of PCM per named wave. Cellar places small ranges in spans and large ones in pages.
   PCM from a borrowed file is retained once. MPEG decodes directly into its final range.

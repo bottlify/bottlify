@@ -886,6 +886,20 @@
    ]
   },
   {
+   "path": "tools/gates/gate-page.mjs",
+   "category": "gates",
+   "kind": "library",
+   "browser": true,
+   "question": "The page the gates run in, opened, called and closed; and the engine's Direct3D 11 device in it, with the rooms and holds a run gives",
+   "command": "",
+   "tests": [
+    "tools/gates/gate-pages.test.js"
+   ],
+   "parts": [
+    "tools/gates/drawing-device.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/gs-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -1208,6 +1222,20 @@
    "command": "npm run check:boundaries",
    "tests": [
     "tools/checks/check-out-before-park.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/check-tools-types.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does a tool import what is not there, call with an argument missing, or gain a type error (every file of tools/ read by TypeScript)?",
+   "command": "node tools/checks/check-tools-types.mjs [--write] [--list]",
+   "tests": [
+    "tools/checks/check-tools-types.test.js"
+   ],
+   "parts": [
+    "tools/checks/tools-types-baseline.json"
    ]
   },
   {
@@ -1779,6 +1807,15 @@
    "tests": []
   },
   {
+   "path": "tools/lib/audio-thread.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The page's audio thread in node: a worker running the real worklet over a run's sound output, on its own clock",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/lib/endless-programs.mjs",
    "category": "lib",
    "kind": "library",
@@ -1929,7 +1966,9 @@
    "browser": false,
    "question": "A Chrome DevTools Protocol client",
    "command": "",
-   "tests": []
+   "tests": [
+    "tools/lib/cdp.test.js"
+   ]
   },
   {
    "path": "tools/lib/browser.mjs",
