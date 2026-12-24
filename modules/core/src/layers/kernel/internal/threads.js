@@ -1064,7 +1064,7 @@ export function createScheduler(options){
         {
             return RAISED;
         }
-        return (raised === null || isAway(raised) || thread.takesTurn)
+        return (raised === null || !isReady(raised) || thread.takesTurn)
             && at - threadFields.numbers(thread)[READY_SINCE] >= starvation
             ? STARVED : queue.level(thread);
     };
