@@ -21,6 +21,7 @@ import {
     IID_IMEM_ALLOCATOR, IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN, IMEDIA_FILTER_SLOTS, IPIN_SLOTS,
     FILTER_INFO, MAX_NAME, PIN_INFO, VTABLE,
 } from './interfaces.js';
+import { pointerWidth } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
 /**
@@ -421,14 +422,7 @@ export function createFilterBase(host){
             answer=>resolve(answer >>> 0), tag));
     };
 
-    /**
-     * Eight bytes by value as a method's arguments: the two words an i386 stack takes, or the
-     * one quadword of x86-64.
-     *
-     * @param {bigint} bits @returns {(number | bigint)[]}
-     */
-    const quad = bits=>(guest.pointerSize === 8 ? [BigInt.asUintN(64, bits)]
-        : [Number(BigInt.asUintN(32, bits)), Number(BigInt.asUintN(32, bits >> 32n))]);
+    const quad = pointerWidth(guest.pointerSize).quadword;
 
     /**
      * How a delivery is called: from the streaming thread, for a filter that

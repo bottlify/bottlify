@@ -37,6 +37,7 @@ import { AM_MEDIA_TYPE, VIDEOINFOHEADER } from '../common/media-type.js';
 import { BITMAPINFOHEADER } from '../gdi32/structs.js';
 import { write } from '../../../system/layout.js';
 import { describe, handlersOf } from '../common/com-interface.js';
+import { pointerWidth } from '../common/pointers.js';
 import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO } from './filter.js';
 import { MEDIASUBTYPE } from './colorspace.js';
 import {
@@ -88,7 +89,7 @@ const FRAMES_PER_TICK = 4;
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} free
- * @property {(entry: number, args: number[], thread: any) => Promise<number>} callGuest
+ * @property {(entry: number, args: (number | bigint)[], thread: any) => Promise<number>} callGuest
  * @property {() => any} currentThread
  * @property {(object: ComObject, iid: string) => number} publish
  * @property {(pointer: number) => any} objectAt
@@ -157,6 +158,7 @@ export function packBottomUpRgb24(bgra, out, width, height, stride, first = 0){
  */
 export function createStreaming(host){
     const { guest } = host;
+    const { quadword } = pointerWidth(guest.pointerSize);
     /**
      * An out the caller may pass as NULL, a dword or, `set` the port's
      * `setPtr`, a pointer: E_POINTER for none.
@@ -179,7 +181,8 @@ export function createStreaming(host){
      * A method of one of the program's objects, called on the thread the
      * program is calling in on.
      *
-     * @param {any} thread @param {number} self @param {number} slot @param {number[]} [args]
+     * @param {any} thread @param {number} self @param {number} slot
+     * @param {(number | bigint)[]} [args]
      */
     const call = async(thread, self, slot, args = [])=>
         (await host.callGuest(guest.method(self, slot), [self, ...args], thread)) >>> 0;
@@ -599,9 +602,10 @@ export function createStreaming(host){
      * A producer can send NewSegment and samples before Pause returns.
      * Visit the receiving filters first, even if they joined the graph last.
      *
-     * @param {any} thread @param {number[]} filters @param {number} slot @param {number[]} [args]
+     * @param {any} thread @param {number[]} filters @param {number} slot @param {bigint} [start]
      */
-    const each = async(thread, filters, slot, args = [])=>{
+    const each = async(thread, filters, slot, start = 0n)=>{
+        const args = slot === VTABLE.FilterRun ? quadword(start) : [];
         const count = filters.length;
         if (count === 0)
         {
@@ -680,6 +684,27 @@ export function createStreaming(host){
         }
         host.free(slot);
         return result;
+    };
+
+    /**
+     * Even S_FALSE supplies a time. Only a failing HRESULT leaves it undefined.
+     * @param {any} thread @param {number} clock
+     */
+    const referenceTime = async(thread, clock)=>{
+        const out = host.allocate(8);
+        if (!out)
+        {
+            return E_OUTOFMEMORY;
+        }
+        try
+        {
+            const hr = await call(thread, clock, VTABLE.ClockGetTime, [out]);
+            return failed(hr) ? hr : guest.i64(out);
+        }
+        finally
+        {
+            host.free(out);
+        }
     };
 
     /**
@@ -1240,5 +1265,6 @@ export function createStreaming(host){
     };
 
     return { createSource, connect, feed, restart, close, each, states, join, findByName,
-        leave, remove, teardown, connectedClock, setClock, call, later, connectGraph };
+        leave, remove, teardown, connectedClock, referenceTime, setClock, call, later,
+        connectGraph };
 }

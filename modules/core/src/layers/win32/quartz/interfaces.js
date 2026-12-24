@@ -422,6 +422,8 @@ export const VTABLE = {
     AddRef: 1,
     Release: 2,
     QueryInterface: 0,
+    /** IReferenceClock */
+    ClockGetTime: 3,
     /** IBaseFilter */
     FilterStop: 4,
     FilterPause: 5,

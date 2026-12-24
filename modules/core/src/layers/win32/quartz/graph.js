@@ -80,6 +80,9 @@ const STATE_STOPPED = 0;
 const STATE_PAUSED = 1;
 const STATE_RUNNING = 2;
 
+/** Give all filters 50 ms to enter Run before the first timestamp is due. */
+const RUN_LEAD = 500000n;
+
 /** SetNotifyFlags' one flag: notifications are registered but not posted. */
 const AM_MEDIAEVENT_NONOTIFY = 0x01;
 
@@ -207,6 +210,8 @@ const WINDOW_HANDLES = new Set(['Owner', 'MessageDrain']);
  * @property {number} eventHandle  The kernel event GetEventHandle hands out, made with the
  *           graph's first ask; zero until then.
  * @property {number} version   IGraphVersion's: one more each time a filter joins or leaves.
+ * @property {bigint} runStart  Reference time corresponding to stream time zero.
+ * @property {bigint | null} pausedTime  Stream time frozen by Pause, null before the first Run.
  * @property {boolean} autoClock
  * @property {number} syncSource  The reference clock IMediaFilter was given, one reference held.
  * @property {number} site        The site IObjectWithSite was given, one reference held.
@@ -298,7 +303,7 @@ function newGraphState(){
         source: null,
         version: 0,
         eventHandle: 0,
-        syncSource: 0, autoClock: true,
+        syncSource: 0, autoClock: true, runStart: 0n, pausedTime: null,
         site: 0,
     };
 }
@@ -514,12 +519,12 @@ function createQuartz(host, base){
      * it failed earlier, and a program that ignored that HRESULT is still owed
      * the event its playback loop waits for.
      *
-     * @param {FilterGraphState} graph
+     * @param {FilterGraphState} graph @param {bigint} [start]
      */
-    const run = graph=>{
+    const run = (graph, start = 0n)=>{
         if (streaming && graph.filters.length > 0)
         {
-            return startFilters(graph);
+            return startFilters(graph, start);
         }
         graph.state = STATE_RUNNING;
         autoShow(graph);
@@ -593,9 +598,11 @@ function createQuartz(host, base){
 
     /**
      * @param {FilterGraphState} graph @param {number} slot @param {number} state
-     * @param {any} [thread]
+     * @param {any} [thread] @param {bigint} [start]
      */
-    const moveFilters = async(graph, slot, state, thread = host.stream?.currentThread())=>{
+    const moveFilters = async(graph, slot, state, thread = host.stream?.currentThread(),
+        start = 0n)=>
+    {
         playing.delete(graph);
         const filters = /** @type {NonNullable<typeof streaming>} */ (streaming);
         if (slot === VTABLE.FilterPause && graph.autoClock && !graph.syncSource && host.filters)
@@ -606,13 +613,43 @@ function createQuartz(host, base){
                 return selected;
             }
         }
-        const result = await filters.each(thread, graph.filters, slot,
-            slot === VTABLE.FilterRun ? [0, 0] : undefined);
+        let result = S_OK;
+        if (state === STATE_STOPPED || !graph.syncSource)
+        {
+            graph.runStart = 0n;
+            graph.pausedTime = null;
+        }
+        else if (start)
+        {
+            graph.runStart = start;
+        }
+        else if ((state === STATE_RUNNING) !== (graph.state === STATE_RUNNING))
+        {
+            const now = await filters.referenceTime(thread, graph.syncSource);
+            if (typeof now === 'number')
+            {
+                result = now;
+            }
+            else if (state === STATE_RUNNING)
+            {
+                graph.runStart = graph.pausedTime === null ? now + RUN_LEAD
+                    : now - graph.pausedTime;
+            }
+            else
+            {
+                graph.pausedTime = now - graph.runStart;
+            }
+        }
+        if (result === S_OK)
+        {
+            result = await filters.each(thread, graph.filters, slot, graph.runStart);
+        }
         if ((result | 0) < 0 && state !== STATE_STOPPED)
         {
             // A failed transition may have left another filter holding its allocator.
             await filters.each(thread, graph.filters, VTABLE.FilterStop);
             graph.state = STATE_STOPPED;
+            graph.pausedTime = null;
             return result;
         }
         graph.state = state;
@@ -624,8 +661,8 @@ function createQuartz(host, base){
         return (result | 0) < 0 || result === S_FALSE ? result : S_OK;
     };
 
-    /** @param {FilterGraphState} graph */
-    const startFilters = async graph=>{
+    /** @param {FilterGraphState} graph @param {bigint} start */
+    const startFilters = async(graph, start)=>{
         // Pause can let the streaming thread run before we issue Run.
         const thread = host.stream?.currentThread();
         const paused = graph.state === STATE_STOPPED
@@ -634,7 +671,7 @@ function createQuartz(host, base){
         {
             return paused;
         }
-        const running = await moveFilters(graph, VTABLE.FilterRun, STATE_RUNNING, thread);
+        const running = await moveFilters(graph, VTABLE.FilterRun, STATE_RUNNING, thread, start);
         // A renderer may still be waiting for its first sample after Run returns.
         return running === S_OK ? paused : running;
     };
@@ -1938,7 +1975,7 @@ function createQuartz(host, base){
         },
         Stop: (graph, args)=>mediaControl.Stop(graph, args),
         Pause: (graph, args)=>mediaControl.Pause(graph, args),
-        Run: (graph, args)=>mediaControl.Run(graph, args),
+        Run: (graph, [low, high])=>run(graph, BigInt(high | 0) << 32n | BigInt(low >>> 0)),
         GetState: (graph, [timeout, out])=>(out === 0 ? E_POINTER
             : mediaControl.GetState(graph, [timeout, out])),
         SetSyncSource: (graph, [clock])=>selectClock(graph, host.stream?.currentThread(), clock),

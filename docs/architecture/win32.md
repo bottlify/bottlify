@@ -255,7 +255,11 @@ sequenceDiagram
   Both passes of Run stay on the calling thread. Before pausing its filters
   the graph selects a connected filter's reference clock or the system clock.
   An explicit SetSyncSource(NULL) disables that choice until SetDefaultSyncSource.
-  The graph and each filter hold their own references.
+  The graph and each filter hold their own references. Run gives every filter
+  the same 64-bit start time, 50 ms ahead of the selected clock on first run.
+  Pause freezes stream time, so resuming advances the start by the pause duration.
+  IMediaFilter::Run can supply its own nonzero origin instead.
+  A graph without a clock passes zero.
   The AVI Splitter uses the stream header's sample size. Its buffer hint affects
   allocation only. For 32-bit RGB it offers ARGB32 first, then RGB32.
   AVI and WAVE pins share seek limits in media time. Each pin converts at its own

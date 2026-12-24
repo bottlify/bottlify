@@ -14,6 +14,7 @@ import { packBottomUpRgb24 } from './stream.js';
 import {
     CLSID_ASYNC_READER, CLSID_FILTER_GRAPH, CLSID_FILTER_GRAPH_NO_THREAD, IID_IBASE_FILTER,
     CLSID_SYSTEM_CLOCK, IID_IMEDIA_FILTER, IID_IREFERENCE_CLOCK,
+    CLSID_MEMORY_ALLOCATOR, IID_IMEM_ALLOCATOR,
     FILTER_INFO, IID_IFILTER_GRAPH2, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
     IID_IMEDIA_EVENT_SINK, IID_IMEDIA_POSITION, IID_IMEM_INPUT_PIN, IID_IPIN, PIN_INFO,
 } from './interfaces.js';
@@ -845,6 +846,156 @@ testAtWidths('the graph finds the name it assigned and releases each FILTER_INFO
         }
         await releaseAll(object);
     });
+
+/** @param {4 | 8} width */
+async function timedGraph(width){
+    const m = machine(width);
+    const { guest, stream } = m.host;
+    const registry = createComRegistry();
+    registerQuartzClasses(registry, /** @type {any} */ (m.host));
+    const graph = registry.create(CLSID_FILTER_GRAPH);
+    assert.ok(graph);
+    const builder = stream.publish(graph, IID_IGRAPH_BUILDER);
+    const media = stream.publish(graph, IID_IMEDIA_FILTER);
+    const control = stream.publish(graph, IID_IMEDIA_CONTROL);
+    const time = { now: 0x200000fffffffdn, reads: 0, result: S_OK };
+    const ignored = ()=>0x80004001;
+    let refs = 0;
+    const add = ()=>++refs;
+    const drop = ()=>--refs;
+    const clock = m.guestObject([ignored, add, drop, ([, out])=>{
+        time.reads++;
+        guest.set64(out, time.now);
+        return time.result;
+    }]);
+    /** @type {bigint[]} */
+    const starts = [];
+    /** @type {number[]} */
+    const stopped = [];
+    /** @type {number[]} */
+    const members = [];
+    const sink = { clock: 0, start: 0n };
+    for (let i = 0; i < 2; i++)
+    {
+        const filter = m.guestObject([()=>E_NOINTERFACE, add, drop, ignored,
+            ([self])=>(stopped.push(self), S_OK), ()=>S_OK, args=>{
+                const [, low, high] = args;
+                starts.push(width === 8 ? BigInt(low) : BigInt(high) << 32n | BigInt(low));
+                if (!i)
+                {
+                    sink.start = starts[starts.length - 1];
+                }
+                assert.equal(args.length, width === 8 ? 2 : 3);
+                return S_OK;
+            }, ignored, ([, source])=>{
+                if (!i)
+                {
+                    sink.clock = source;
+                }
+                return S_OK;
+            }, ignored, ignored, ignored, ignored, ()=>S_OK]);
+        assert.equal(await m.invoke(builder, 'AddFilter', [filter, 0]), S_OK);
+        members.push(filter);
+    }
+    assert.equal(await m.invoke(media, 'SetSyncSource', [clock]), S_OK);
+    return { m, graph, media, control, time, starts, stopped, members, registry, sink };
+}
+
+testAtWidths('Run shares one reference time, freezes stream time on Pause and resets on Stop',
+    async width=>{
+        const { m, graph, media, control, time, starts } = await timedGraph(width);
+        assert.equal(await m.invoke(control, 'Run'), S_OK);
+        const first = starts[0];
+        assert.ok(first > time.now && first <= time.now + 1000000n);
+        assert.deepEqual(starts, [first, first]);
+        assert.equal(time.reads, 1);
+        time.now += 12345678n;
+        assert.equal(await m.invoke(control, 'Pause'), S_OK);
+        time.now += 30000001n;
+        assert.equal(await m.invoke(control, 'Run'), S_OK);
+        assert.deepEqual(starts.slice(2), [first + 30000001n, first + 30000001n]);
+        assert.equal(time.reads, 3);
+        assert.equal(await m.invoke(control, 'Stop'), S_OK);
+        time.result = S_FALSE;
+        assert.equal(await m.invoke(control, 'Run'), S_OK);
+        assert.ok(starts[4] > time.now);
+        assert.equal(await m.invoke(control, 'Stop'), S_OK);
+        assert.equal(await m.invoke(media, 'SetSyncSource', [0]), S_OK);
+        assert.equal(await m.invoke(control, 'Run'), S_OK);
+        assert.deepEqual(starts.slice(6), [0n, 0n]);
+        assert.equal(time.reads, 4);
+        await releaseAll(graph);
+    });
+
+testAtWidths('IMediaFilter Run accepts an explicit origin or zero for the clock', async width=>{
+    const { m, graph, media, time, starts } = await timedGraph(width);
+    assert.equal(await m.invoke(media, 'Run', [0xfedcba98, 0x234567]), S_OK);
+    const origin = 0x234567fedcba98n;
+    assert.deepEqual(starts, [origin, origin]);
+    assert.equal(time.reads, 0);
+    assert.equal(await m.invoke(media, 'Pause'), S_OK);
+    assert.equal(await m.invoke(media, 'Run', [1, 0]), S_OK);
+    assert.deepEqual(starts.slice(2), [1n, 1n]);
+    assert.equal(await m.invoke(media, 'Stop'), S_OK);
+    assert.equal(await m.invoke(media, 'Run', [0, 0]), S_OK);
+    assert.ok(starts[4] > time.now);
+    await releaseAll(graph);
+});
+
+testAtWidths('a clocked renderer presents a stamped sample in its stream interval',
+    async width=>{
+        const { m, registry, graph, control, time, sink } = await timedGraph(width);
+        const { guest, stream } = m.host;
+        const allocator = registry.create(CLSID_MEMORY_ALLOCATOR);
+        assert.ok(allocator);
+        const alloc = stream.publish(allocator, IID_IMEM_ALLOCATOR);
+        const props = m.allocate(32);
+        guest.set32(props, 1);
+        guest.set32(props + 4, 16);
+        guest.set32(props + 8, 1);
+        assert.equal(m.invoke(alloc, 'SetProperties', [props, props + 16]), S_OK);
+        assert.equal(m.invoke(alloc, 'Commit'), S_OK);
+        const out = m.allocate(width);
+        assert.equal(await m.invoke(alloc, 'GetBuffer', [out, 0, 0, 0]), S_OK);
+        const sample = guest.ptr(out);
+        const stamp = m.allocate(16);
+        guest.set64(stamp, 0);
+        guest.set64(stamp + 8, 1000000);
+        assert.equal(m.invoke(sample, 'SetTime', [stamp, stamp + 8]), S_OK);
+        assert.equal(await m.invoke(control, 'Run'), S_OK);
+        time.now += 1000000n;
+        const now = m.allocate(8);
+        /** @type {number[]} */
+        const shown = [];
+        /** @param {number} frame */
+        const receive = async frame=>{
+            assert.equal(m.invoke(frame, 'GetTime', [stamp, stamp + 8]), S_OK);
+            await stream.callGuest(guest.method(sink.clock, 3), [sink.clock, now]);
+            const elapsed = guest.i64(now) - sink.start;
+            if (elapsed >= guest.i64(stamp) && elapsed < guest.i64(stamp + 8))
+            {
+                shown.push(frame);
+            }
+        };
+        await receive(sample);
+        assert.deepEqual(shown, [sample]);
+        time.now += 1000000n;
+        await receive(sample);
+        assert.deepEqual(shown, [sample], 'the renderer discards a late frame');
+        stream.objectAt(sample).release();
+        assert.equal(m.invoke(alloc, 'Decommit'), S_OK);
+        allocator.release();
+        await releaseAll(graph);
+    });
+
+testAtWidths('a failed clock read stops the paused filters before returning', async width=>{
+    const { m, graph, control, time, starts, stopped } = await timedGraph(width);
+    time.result = 0x80004005;
+    assert.equal(await m.invoke(control, 'Run') >>> 0, time.result);
+    assert.deepEqual(starts, []);
+    assert.equal(stopped.length, 2);
+    await releaseAll(graph);
+});
 
 testAtWidths('Pause chooses one clock for the graph unless the caller disabled it',
     async width=>{
