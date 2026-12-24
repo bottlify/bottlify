@@ -789,10 +789,8 @@ export function createPathFunctions(host, { A, W }){
                 }
                 const bytes = W.sz(path);
                 const alloc = host.library?.('KERNEL32.dll')?.LocalAlloc;
-                const block = alloc ? /** @type {number} */ (alloc.handler([0,
-                    bytes.length])) >>> 0 : 0;
-                guest.setBytes(out, Uint8Array.of(block & 0xff, block >>> 8 & 0xff,
-                    block >>> 16 & 0xff, block >>> 24 & 0xff));
+                const block = alloc ? wholeAddress(alloc.handler([0, bytes.length])) : 0;
+                guest.setPtr(out, block);
                 if (!block)
                 {
                     return E_OUTOFMEMORY;

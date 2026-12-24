@@ -16,6 +16,9 @@
 
 import { formatToString } from '../msvcrt/format.js';
 import { wholeAddress } from '../common/pointers.js';
+import {
+    STRRET, STRRET_CAPACITY, STRRET_CSTR, STRRET_OFFSET, STRRET_WSTR,
+} from '../common/strret.js';
 import { foldName } from '../../../system/text.js';
 import { signed, signedAll } from '../../../system/signature.js';
 
@@ -28,13 +31,6 @@ const E_FAIL = 0x80004005;
 const NORM_IGNORECASE = 0x1;
 const LOCALE_USER_DEFAULT = 0x400;
 const CSTR_EQUAL = 2;
-
-/** STRRET's kinds, its union after the type word, and its in-place text. */
-const STRRET_WSTR = 0;
-const STRRET_OFFSET = 1;
-const STRRET_CSTR = 2;
-const STRRET_UNION = 4;
-const STRRET_CSTR_LENGTH = 260;
 
 /**
  * @typedef {Object} StringHost
@@ -301,29 +297,31 @@ export function createStringFunctions(host, { A, W }){
      * @param {import('./text.js').Width} width @param {number[]} args
      */
     const strRetToBuf = (width, [strret, item, buffer, room])=>{
-        if ((buffer >>> 0) === 0 || (room >>> 0) === 0 || (strret >>> 0) === 0)
+        const at = wholeAddress(strret);
+        if (wholeAddress(buffer) === 0 || (room >>> 0) === 0 || at === 0)
         {
             return E_FAIL;
         }
-        const kind = guest.u32(strret);
-        const field = guest.u32(strret + STRRET_UNION);
+        const { uType, pOleStr, uOffset, cStr } = STRRET.at(guest.pointerSize);
+        const kind = guest.u32(at + uType);
         /** @type {string | null} */
         let text = null;
         if (kind === STRRET_WSTR)
         {
-            text = W.read(field);
+            const string = guest.ptr(at + pOleStr);
+            text = W.read(string);
             if (text !== null)
             {
-                host.free?.(field);
+                host.free?.(string);
             }
         }
         else if (kind === STRRET_CSTR)
         {
-            text = A.read((strret >>> 0) + STRRET_UNION, STRRET_CSTR_LENGTH);
+            text = A.read(at + cStr, STRRET_CAPACITY);
         }
-        else if (kind === STRRET_OFFSET && (item >>> 0) !== 0)
+        else if (kind === STRRET_OFFSET && wholeAddress(item) !== 0)
         {
-            text = A.read((item >>> 0) + field);
+            text = A.read(wholeAddress(item) + guest.u32(at + uOffset));
         }
         writeCut(width, buffer, text ?? '', room >>> 0);
         return text === null ? E_FAIL : S_OK;
@@ -488,18 +486,17 @@ export function createStringFunctions(host, { A, W }){
         ...signedAll(
             'HRESULT SHStrDupA(LPCSTR psz, LPWSTR *ppwsz)',
             both('SHStrDup', 8, (width, [source, out])=>{
-                if ((out >>> 0) === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const text = (source >>> 0) === 0 ? null : width.read(source);
+                const text = wholeAddress(source) === 0 ? null : width.read(source);
                 const block = text === null ? 0 : host.allocate?.((text.length + 1) * 2) ?? 0;
                 if (block !== 0)
                 {
                     guest.setBytes(block, W.sz(/** @type {string} */ (text)));
                 }
-                guest.setBytes(out, Uint8Array.of(block & 0xff, block >>> 8 & 0xff,
-                    block >>> 16 & 0xff, block >>> 24 & 0xff));
+                guest.setPtr(out, block);
                 return text === null ? E_INVALIDARG : block === 0 ? E_OUTOFMEMORY : S_OK;
             })),
 
@@ -579,7 +576,7 @@ export function createStringFunctions(host, { A, W }){
                 {
                     return E_INVALIDARG;
                 }
-                guest.setBytes(out, Uint8Array.of(0, 0, 0, 0));
+                guest.setPtr(out, 0);
                 const scratch = host.allocate(0x2000);
                 if (!scratch)
                 {
@@ -593,10 +590,8 @@ export function createStringFunctions(host, { A, W }){
                         return hr;
                     }
                     const alloc = host.library?.('OLEAUT32.dll')?.SysAllocString;
-                    const bstr = alloc ? /** @type {number} */ (alloc.handler([scratch])) >>> 0 : 0;
-                    guest.setBytes(out, Uint8Array.of(bstr & 0xff,
-                        bstr >>> 8 & 0xff,
-                        bstr >>> 16 & 0xff, bstr >>> 24 & 0xff));
+                    const bstr = alloc ? wholeAddress(alloc.handler([scratch])) : 0;
+                    guest.setPtr(out, bstr);
                     return bstr ? S_OK : E_OUTOFMEMORY;
                 }
                 finally
@@ -945,11 +940,11 @@ export function createStringFunctions(host, { A, W }){
         ...signedAll(
             'HRESULT StrRetToStrA(STRRET *pstr, PCUITEMID_CHILD pidl, LPSTR *ppsz)',
             both('StrRetToStr', 12, (width, [strret, item, out])=>{
-                if ((out >>> 0) === 0 || !host.allocate)
+                if (wholeAddress(out) === 0 || !host.allocate)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setBytes(out, Uint8Array.of(0, 0, 0, 0));
+                guest.setPtr(out, 0);
                 const scratch = host.allocate(0x2000);
                 if (!scratch)
                 {
@@ -966,14 +961,13 @@ export function createStringFunctions(host, { A, W }){
                     const ole32 = host.library?.('ole32.dll');
                     const size = (text.length + 1) * width.unit;
                     const block = ole32?.CoTaskMemAlloc
-                        ? /** @type {number} */ (ole32.CoTaskMemAlloc.handler([size])) >>> 0 : 0;
+                        ? wholeAddress(ole32.CoTaskMemAlloc.handler([size])) : 0;
                     if (block === 0)
                     {
                         return E_OUTOFMEMORY;
                     }
                     guest.setBytes(block, width.sz(text));
-                    guest.setBytes(out, Uint8Array.of(block & 0xff, block >>> 8 & 0xff,
-                        block >>> 16 & 0xff, block >>> 24 & 0xff));
+                    guest.setPtr(out, block);
                     return S_OK;
                 }
                 finally
