@@ -69,7 +69,8 @@ test('an executor\'s report its link refused is said in its row and counted, and
     const counted = [];
     const instance = { figures: { add: (/** @type {number} */ _, /** @type {number} */ at)=>{
         counted.push(at);
-    } }, remoteFigures: new Map(), remoteUnanswered: new Map(),
+    } }, remoteFigures: new Map(), remoteAnswered: new Map(),
+    remoteUnanswered: new Map(),
     remoteAsked: new Map() };
     const settled = ()=>new Promise(resolve=>setTimeout(resolve, 0));
     const asked = CPU_COUNTERS.indexOf('executorReports');
@@ -95,7 +96,8 @@ test('an executor\'s report its link refused is said in its row and counted, and
 
 test('an executor that does not answer says since when and what it does, and one closed leaves its'
     + ' row', async()=>{
-    const instance = { figures: null, remoteFigures: new Map(), remoteUnanswered: new Map(),
+    const instance = { figures: null, remoteFigures: new Map(), remoteAnswered: new Map(),
+        remoteUnanswered: new Map(),
         remoteAsked: new Map() };
     /** @type {((value: any) => void)[]} */
     const answers = [];
@@ -115,6 +117,32 @@ test('an executor that does not answer says since when and what it does, and one
     const row = closedRow(instance, remote);
     assert.deepEqual([row.retired, row.spent.traps, row.unanswered], [30, 1,
         'closed, no thread on it any more; its last report is from before']);
+});
+
+test('an executor asked again says that its figures are from before, how old they are, and that it'
+    + ' is waited for', async()=>{
+    // As a game's report: asked as the run began, when nothing had run there, and at its end.
+    const instance = { figures: null, remoteFigures: new Map(), remoteAnswered: new Map(),
+        remoteUnanswered: new Map(),
+        remoteAsked: new Map() };
+    /** @type {((value: any) => void)[]} */
+    const answers = [];
+    const remote = { index: 1, retired: ()=>40, busy: ()=>true,
+        diagnostics: ()=>new Promise(resolve=>answers.push(resolve)) };
+    const settled = ()=>new Promise(resolve=>setTimeout(resolve, 0));
+    executorRow(instance, remote);
+    answers[0]({ retired: 0, regions: 0 });
+    await new Promise(resolve=>setTimeout(resolve, 30));
+    const first = executorRow(instance, remote);
+    assert.deepEqual([first.retired, first.waiting, first.unanswered], [0, false, null]);
+    assert.ok(Number(first.answeredMsAgo) >= 20, `${first.answeredMsAgo} ms old`);
+    const old = executorRow(instance, remote);
+    assert.deepEqual([old.retired, old.waiting], [0, true]);
+    assert.match(String(old.unanswered), /^not answered yet: asked \d+ ms ago, a slice out on it$/);
+    answers[1]({ retired: 40, regions: 3 });
+    await settled();
+    const now = executorRow(instance, remote);
+    assert.deepEqual([now.retired, now.regions, now.unanswered], [40, 3, null]);
 });
 
 /** A cpu instance over a log of its own, for tests that never boot the machine. */
