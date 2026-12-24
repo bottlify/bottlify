@@ -85,6 +85,7 @@ import {
     readsNormal, tailOf, coordinateTransformOf, vertexTailOf,
 } from '../webgpu/internal/fixedfunction.js';
 import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipeline.js';
+import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
 import { bitsFloat, fromHalf, toHalf } from '../../../system/floats.js';
 import { toBase64 } from '../../../system/base64.js';
 import { fnv1a, fnv1aKey } from '../../../system/hash.js';
@@ -103,12 +104,6 @@ const ZERO_STREAM_BYTES = 2048;
 
 /** A count no draw of a frame could fall short of: what `occlusion: 'visible'` answers. */
 const OCCLUSION_ALL_VISIBLE = 0x00ffffff;
-
-/**
- * How long a replay's wait for its pipelines must be to count as one
- * (`pipelineWaits`), in ms: built already, they answer within a turn.
- */
-const PIPELINE_WAIT_MS = 1;
 
 /** A stage state's DWORD, as the D3D8 header lays it out. */
 const D3DTA_SELECTMASK = D3DTA.SELECTMASK;
@@ -3955,6 +3950,7 @@ export function createRenderer(options){
 
     /** The counts a present reads directly. @type {import('../figures.js').FrameFigures} */
     const figures = { draws: 0, gpuFrames: 0, gpuMs: 0, last: null };
+    const pipelineWaits = createPipelineWaits();
     const counters = {
         frames: 0,
         clears: 0,
@@ -4031,14 +4027,6 @@ export function createRenderer(options){
          * the time, or with more than are kept (`STATES_AT_MOST`).
          */
         preparedDropped: 0,
-        /**
-         * Frames whose replay waited for a pipeline still being built (its
-         * shaders compiled by the GPU's driver), the time they waited in all,
-         * and the longest: a frame that draws a state for the first time in
-         * the run is late by that long, whatever was cached of the program's
-         * code. Over `PIPELINE_WAIT_MS` only: a replay always yields once.
-         */
-        pipelineWaits: { frames: 0, ms: 0, worst: 0 },
         /**
          * How many times a draw's state was laid out and named. Once per change
          * of state a draw reads, when the device versions its state; one per
@@ -12405,9 +12393,7 @@ export function createRenderer(options){
                 prepared: { ...counters.prepared },
                 sampled: { ...counters.sampled },
                 preparedDropped: counters.preparedDropped,
-                pipelineWaits: { frames: counters.pipelineWaits.frames,
-                    ms: Math.round(counters.pipelineWaits.ms),
-                    worst: Math.round(counters.pipelineWaits.worst) },
+                pipelineWaits: pipelineWaits.report(),
                 ...verify ? { verifyDynamic: verify.figures() } : {},
                 // What the uploads waiting for their frames keep, and where.
                 keptTexels: texelStore.figures(),
@@ -12722,13 +12708,7 @@ export function createRenderer(options){
      */
     function play(waitFrom, recorded, surface, snapshot, again, depthRead){
         const began = clock();
-        if (began - waitFrom >= PIPELINE_WAIT_MS)
-        {
-            const waits = counters.pipelineWaits;
-            waits.frames++;
-            waits.ms += began - waitFrom;
-            waits.worst = Math.max(waits.worst, began - waitFrom);
-        }
+        pipelineWaits.add(began - waitFrom);
         const frame = backend.beginFrame(recorded);
         // A frame counts when a query is open as it starts or opens in it,
         // and then every pass of it can: a BEGIN may land in any of them.
