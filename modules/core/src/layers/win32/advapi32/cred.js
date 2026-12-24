@@ -6,6 +6,8 @@
 
 import { guestFields } from '../../../system/port.js';
 import { utf16z } from '../common/utf16.js';
+import { struct } from '../../../system/layout.js';
+import { bufferPort } from '../../../system/port.js';
 
 /**
  * The credential manager: what a program saves a user name and a password
@@ -35,10 +37,11 @@ const CRED_TYPE_MAXIMUM = 7;
 const CRED_PERSIST_SESSION = 1;
 const CRED_PERSIST_ENTERPRISE = 3;
 
-/** CREDENTIALA/W on a 32-bit machine. */
-const CREDENTIAL = Object.freeze({ FLAGS: 0, TYPE: 4, TARGET: 8, COMMENT: 12, WRITTEN: 16,
-    BLOB_SIZE: 24, BLOB: 28, PERSIST: 32, ATTRIBUTE_COUNT: 36, ATTRIBUTES: 40, ALIAS: 44,
-    USER: 48, SIZE: 52 });
+/** CREDENTIALA/W as wincred.h declares them. */
+const CREDENTIAL_LAYOUT = struct([['FLAGS', 'u32'], ['TYPE', 'u32'], ['TARGET', 'ptr'],
+    ['COMMENT', 'ptr'], ['WRITTEN', 'u32', 2], ['BLOB_SIZE', 'u32'], ['BLOB', 'ptr'],
+    ['PERSIST', 'u32'], ['ATTRIBUTE_COUNT', 'u32'], ['ATTRIBUTES', 'ptr'], ['ALIAS', 'ptr'],
+    ['USER', 'ptr']]);
 
 /** CRED_MARSHAL_TYPE: a certificate's hash, and a user name for a target. */
 const CertCredential = 1;
@@ -178,6 +181,7 @@ export const unmarshal = text=>{
  */
 export function createCredFunctions(host){
     const { guest } = host;
+    const CREDENTIAL = CREDENTIAL_LAYOUT.at(guest.pointerSize);
     /** @type {Credential[]} */
     const store = [];
 
@@ -207,8 +211,9 @@ export function createCredFunctions(host){
     const layout = (entry, base, at)=>{
         /** @type {[number, Uint8Array][]} */
         const parts = [];
-        const head = new Uint8Array(CREDENTIAL.SIZE);
-        const view = new DataView(head.buffer);
+        const block = new Uint8Array(CREDENTIAL.SIZE);
+        const view = new DataView(block.buffer);
+        const head = bufferPort(block, guest.pointerSize);
         let next = at + CREDENTIAL.SIZE;
         /** @param {number} slot @param {Uint8Array | null} bytes */
         const place = (slot, bytes)=>{
@@ -216,9 +221,9 @@ export function createCredFunctions(host){
             {
                 return;
             }
-            view.setUint32(slot, base + next, true);
+            head.setPtr(slot, base + next);
             parts.push([next, bytes]);
-            next += bytes.length + 3 & ~3;
+            next += bytes.length + guest.pointerSize - 1 & -guest.pointerSize;
         };
         view.setUint32(CREDENTIAL.FLAGS, entry.flags, true);
         view.setUint32(CREDENTIAL.TYPE, entry.type, true);
@@ -233,7 +238,7 @@ export function createCredFunctions(host){
         place(CREDENTIAL.ALIAS, entry.alias === null ? null : ansi(entry.alias));
         place(CREDENTIAL.USER, entry.user === null ? null : ansi(entry.user));
         const bytes = new Uint8Array(next - at);
-        bytes.set(head, 0);
+        bytes.set(block, 0);
         for (const [offset, part] of parts)
         {
             bytes.set(part, offset - at);
@@ -290,29 +295,32 @@ export function createCredFunctions(host){
                 }
                 /** @param {number} slot */
                 const field = slot=>guest.u32(credential + slot);
+                const text = (/** @type {number} */ slot)=>
+                    guest.optionalText(guest.ptr(credential + slot), false, 0x8000);
                 const type = field(CREDENTIAL.TYPE);
-                const target = guest.optionalText(field(CREDENTIAL.TARGET), false, 0x8000);
+                const target = text(CREDENTIAL.TARGET);
                 const persist = field(CREDENTIAL.PERSIST);
                 if (!validType(type) || target === null || persist < CRED_PERSIST_SESSION
                     || persist > CRED_PERSIST_ENTERPRISE)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const user = guest.optionalText(field(CREDENTIAL.USER), false, 0x8000);
+                const user = text(CREDENTIAL.USER);
                 if (type !== CRED_TYPE_GENERIC && !user)
                 {
                     return fail(ERROR_BAD_USERNAME);
                 }
                 const blobSize = field(CREDENTIAL.BLOB_SIZE);
+                const blob = guest.ptr(credential + CREDENTIAL.BLOB);
                 /** @type {Credential} */
                 const entry = {
                     flags: field(CREDENTIAL.FLAGS), type, target,
-                    comment: guest.optionalText(field(CREDENTIAL.COMMENT), false, 0x8000),
+                    comment: text(CREDENTIAL.COMMENT),
                     // A copy: the vault keeps the secret past the call.
-                    blob: blobSize === 0 || field(CREDENTIAL.BLOB) === 0 ? new Uint8Array(0)
-                        : guest.snapshot(field(CREDENTIAL.BLOB), blobSize),
+                    blob: blobSize === 0 || blob === 0 ? new Uint8Array(0)
+                        : guest.snapshot(blob, blobSize),
                     persist, user,
-                    alias: guest.optionalText(field(CREDENTIAL.ALIAS), false, 0x8000),
+                    alias: text(CREDENTIAL.ALIAS),
                     written: host.now?.() ?? [0, 0],
                 };
                 const at = find(target, type);

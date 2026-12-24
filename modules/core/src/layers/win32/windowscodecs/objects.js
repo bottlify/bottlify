@@ -32,7 +32,7 @@ import { PixelWork, bgraOf, checkedRect, clippedSource, conversionOf, convertedS
 import { E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, S_OK, createKit } from './kit.js';
 import { createInfos } from './info.js';
 import { withGuestBytes } from '../common/guest.js';
-import { lowDword, wholeAddress } from '../common/pointers.js';
+import { lowDword, pointerWidth, wholeAddress } from '../common/pointers.js';
 import { statstgLayout, writeStreamStat } from '../common/statstg.js';
 import { keepBlock } from '../common/kept.js';
 import { NO_ROOM, readIntoHeap, withBytes, withFile } from '../kernel32/vfs.js';
@@ -69,6 +69,7 @@ const READ_CHUNK = 0x10000;
 export function createCodecs(host){
     const { guest } = host;
     const STATSTG = statstgLayout(guest.pointerSize);
+    const { quadword } = pointerWidth(guest.pointerSize);
     const kit = createKit(host);
     const { make, hand, doubleOf, rect, method, diverge } = kit;
     const access = { guest, heap: host.heap, method };
@@ -927,8 +928,8 @@ export function createCodecs(host){
         }),
         readInto: (caller, at, length, out, privateBlock)=>withBlock(access,
             privateBlock ? 4 : 16 + length, async block=>{
-                const seek = await method(caller, pointer, 5, [at >>> 0,
-                    Math.floor(at / 0x100000000), STREAM_SEEK.SET, 0]);
+                const seek = await method(caller, pointer, 5,
+                    [...quadword(at), STREAM_SEEK.SET, 0]);
                 if (seek < 0)
                 {
                     throw new CodecError(seek, 'IStream::Seek');
@@ -955,8 +956,7 @@ export function createCodecs(host){
         write: (caller, at, source, count)=>withBlock(access, 16 + count, async block=>{
             // Seek can run application code and change the source.
             guest.copy(block + 16, source, count, true);
-            await method(caller, pointer, 5, [at >>> 0, Math.floor(at / 0x100000000),
-                STREAM_SEEK.SET, 0]);
+            await method(caller, pointer, 5, [...quadword(at), STREAM_SEEK.SET, 0]);
             const hr = await method(caller, pointer, 4, [block + 16, count, block]);
             if (hr < 0)
             {
@@ -965,7 +965,7 @@ export function createCodecs(host){
             return guest.u32(block);
         }),
         rewind: async caller=>{
-            await method(caller, pointer, 5, [0, 0, STREAM_SEEK.SET, 0]);
+            await method(caller, pointer, 5, [...quadword(0), STREAM_SEEK.SET, 0]);
         },
     });
 

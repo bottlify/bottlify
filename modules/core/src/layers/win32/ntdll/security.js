@@ -5,6 +5,7 @@
  */
 
 import { partsOf } from '../../../system/signature.js';
+import { SD, descriptorPart } from '../advapi32/descriptors.js';
 
 /**
  * The Rtl forms of the SID, ACL and security descriptor calls, over advapi32's.
@@ -26,7 +27,6 @@ const SECURITY_DESCRIPTOR_REVISION = 1;
 /** SECURITY_DESCRIPTOR_CONTROL's bits these read. */
 const SE_OWNER_DEFAULTED = 0x0001;
 const SE_GROUP_DEFAULTED = 0x0002;
-const SE_SELF_RELATIVE = 0x8000;
 /** ACL_REVISION and ACL_REVISION_DS, the revisions an ACL has; and its header's size. */
 const MIN_ACL_REVISION = 2;
 const MAX_ACL_REVISION = 4;
@@ -158,10 +158,10 @@ export function createSecurityFunctions(host){
      * its defaulted bit as a BOOLEAN - one byte where advapi32's is a BOOL.
      *
      * @param {string} sig
-     * @param {number} slot  the field's offset in the absolute layout
+     * @param {'OWNER' | 'GROUP'} name
      * @param {number} defaultedBit  SE_OWNER_DEFAULTED or SE_GROUP_DEFAULTED
      */
-    const sidOf = (sig, slot, defaultedBit)=>({
+    const sidOf = (sig, name, defaultedBit)=>({
         sig,
         /** @param {number[]} args */
         handler: ([descriptor, out, defaulted])=>{
@@ -173,10 +173,8 @@ export function createSecurityFunctions(host){
             {
                 return STATUS_UNKNOWN_REVISION;
             }
-            const control = guest.u16(descriptor + 2);
-            const value = guest.u32(descriptor + slot);
-            const sid = (control & SE_SELF_RELATIVE) === 0 || value === 0 ? value
-                : (descriptor + value) >>> 0;
+            const control = guest.u16(descriptor + SD.CONTROL);
+            const sid = descriptorPart(guest, descriptor, name);
             guest.setPtr(out, sid);
             guest.set8(defaulted,
                 sid !== 0 && (control & defaultedBit) !== 0 ? 1 : 0);
@@ -184,10 +182,11 @@ export function createSecurityFunctions(host){
         },
     });
     table.RtlGetOwnerSecurityDescriptor = sidOf('NTSTATUS RtlGetOwnerSecurityDescriptor('
-        + 'PSECURITY_DESCRIPTOR, PSID *Owner, PBOOLEAN OwnerDefaulted)', 4, SE_OWNER_DEFAULTED);
+        + 'PSECURITY_DESCRIPTOR, PSID *Owner, PBOOLEAN OwnerDefaulted)', 'OWNER',
+    SE_OWNER_DEFAULTED);
     table.RtlGetGroupSecurityDescriptor = sidOf('NTSTATUS RtlGetGroupSecurityDescriptor('
         + 'PSECURITY_DESCRIPTOR SecurityDescriptor, PSID *Group, '
-        + 'PBOOLEAN GroupDefaulted)', 8, SE_GROUP_DEFAULTED);
+        + 'PBOOLEAN GroupDefaulted)', 'GROUP', SE_GROUP_DEFAULTED);
 
     /**
      * Where the next ACE would go, after the ACL's last: NULL with TRUE when

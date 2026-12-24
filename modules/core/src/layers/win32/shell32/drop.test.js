@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createDropFunctions, dropPaths } from './drop.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { callExport } from '../../bridge/internal/host-call.js';
 
 /**
  * A drop block at 0x1000 as a program posts one, behind a kernel32 whose
@@ -51,6 +52,7 @@ function drop(paths, { wide = false, outside = false } = {}){
     };
     const fns = createDropFunctions({
         guest: guestOver(memory),
+        callExport,
         library: name=>(name === 'KERNEL32.dll' ? kernel32 : undefined),
     }, decodeAnsi, text=>encodeAnsi(text));
     return { fns, memory, view, freed };

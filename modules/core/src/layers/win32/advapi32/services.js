@@ -1259,7 +1259,7 @@ export function createServiceFunctions(host){
             // answers in UTF-16, and the A side converts in the room it got.
             const costOf = (/** @type {{ name: string, display: string }} */ entry)=>
                 record + (entry.name.length + entry.display.length + 2) * 2;
-            let room = (buffer >>> 0) === 0 ? 0 : size >>> 0;
+            let room = buffer === 0 ? 0 : size >>> 0;
             let fitting = 0;
             while (fitting < rest.length && costOf(rest[fitting]) <= room)
             {

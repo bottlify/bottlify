@@ -2820,7 +2820,7 @@ export function createDrawingFunctions(
                     return 1;
                 }
                 const call = host.call;
-                if (!call || (proc >>> 0) === 0)
+                if (!call || proc === 0)
                 {
                     return 0;
                 }
@@ -4445,7 +4445,7 @@ export function createDrawingFunctions(
                 const data = /** @type {number} */ (args[3]);
                 const call = host.call;
                 const scratch = host.surfaces;
-                if (!dcOf(handle) || (proc >>> 0) === 0 || !call || !scratch)
+                if (!dcOf(handle) || proc === 0 || !call || !scratch)
                 {
                     return 0;
                 }
@@ -4937,7 +4937,7 @@ function describeObject(record, room, wide, long = false){
                 view.setUint32(EXTLOGPEN64.elpHatch, attributes.hatch >>> 0, true);
                 view.setUint32(EXTLOGPEN64.elpNumEntries, entries.length, true);
                 entries.forEach((entry, index)=>view.setUint32(
-                    EXTLOGPEN64.elpStyleEntry + index * 4, entry >>> 0, true));
+                    EXTLOGPEN64.elpStyleEntry + index * 4, entry, true));
                 return bytes;
             }
             return attributes.extended !== undefined

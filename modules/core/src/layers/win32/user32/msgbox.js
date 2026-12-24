@@ -398,7 +398,7 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
             return null;
         }
         return (at >>> 0) <= 0xffff
-            ? host.loadString?.(instance >>> 0, at & 0xffff) ?? ''
+            ? host.loadString?.(instance, at & 0xffff) ?? ''
             : readText(host, at >>> 0, wide, 0x10000);
     };
 

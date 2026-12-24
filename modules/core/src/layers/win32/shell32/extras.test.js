@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createShellExtras } from './extras.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { callExport } from '../../bridge/internal/host-call.js';
 
 /**
  * The extras over guest memory, a kernel32 that expands `%X%` to `y`, a
@@ -78,6 +79,7 @@ function machine(paths = [], table = {}, pointerSize = 4){
             return at;
         },
         free: at=>void live.delete(at),
+        callExport,
         library: name=>(name === 'KERNEL32.dll' ? kernel32 : name === 'ole32.dll' ? {
             CoTaskMemAlloc: { handler: (/** @type {number[]} */ [bytes])=>{
                 const at = heap;

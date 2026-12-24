@@ -623,7 +623,7 @@ export function createThreadingFunctions(host){
      * @param {number} pointer @param {boolean} [wide] @returns {string | null}
      */
     const nameOf = (pointer, wide)=>{
-        if ((pointer >>> 0) === 0)
+        if (pointer === 0)
         {
             return null;
         }
@@ -2168,7 +2168,7 @@ export function createThreadingFunctions(host){
         const asked = host.setLastErrorFor ? askChild({ askChild: host.askChild,
             guest, currentThread: host.currentThread,
             setLastErrorFor: host.setLastErrorFor }, target,
-        { call: 'CreateThread', args: [0, stack >>> 0, start >>> 0, parameter >>> 0,
+        { call: 'CreateThread', args: [0, stack, start, parameter,
             flags >>> 0, { out: 4 }] }, [null, null, null, null, null, idOut >>> 0],
         (answer, made)=>{
             const bytes = answer.outs[5];

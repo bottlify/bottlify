@@ -197,7 +197,7 @@ export function createPropVariantFunctions(host){
         }
         else
         {
-            view.setUint32(at, address >>> 0, true);
+            view.setUint32(at, address, true);
         }
     };
     /** @param {number} address */

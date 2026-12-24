@@ -1782,7 +1782,7 @@ export function createObjectFunctions(options){
         {
             return 0;
         }
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return record.entries.length;
         }

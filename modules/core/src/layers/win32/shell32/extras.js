@@ -139,6 +139,8 @@ const IID_IIMAGELIST2 = '{192B9D83-50FC-457B-90A0-2B82A8B5DAE1}';
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} [allocate]
  * @property {(address: number) => void} [free]
+ * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
+ *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }>
  *     | undefined} [library]
  * @property {(object: any, iid: string) => number} [publish]
@@ -181,7 +183,7 @@ export function createShellExtras(host, parts){
         {
             throw new Error(`shell32: KERNEL32.dll!${name} is not there to build on`);
         }
-        return /** @type {number} */ (await target.handler(args)) >>> 0;
+        return /** @type {number} */ (await host.callExport?.(target, args));
     };
     /** A DWORD answered through an out-parameter the caller may leave NULL. @param {number} address @param {number} value */
     const answerOut = (address, value)=>{

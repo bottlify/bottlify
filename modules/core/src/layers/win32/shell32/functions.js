@@ -52,6 +52,7 @@ import { WIN32_FIND_DATAA } from '../kernel32/files.js';
 import { urlOfShortcut } from './internet-shortcut.js';
 import { wholeAddress, pointerWidth } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
+import { struct } from '../../../system/layout.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -139,15 +140,12 @@ const SHPPFW_IGNOREFILENAME = 0x04;
 /** The longest command line a process can be given, in characters. */
 const MAX_COMMAND_LINE = 32767;
 
-/** SHELLEXECUTEINFOA: the fields a launch reads, and the two it writes back. */
-const SEI_MASK = 4;
-const SEI_VERB = 12;
-const SEI_FILE = 16;
-const SEI_PARAMETERS = 20;
-const SEI_DIRECTORY = 24;
-const SEI_CLASS = 40;
-const SHELLEXECUTEINFO_HINSTAPP = 32;
-const SHELLEXECUTEINFO_PROCESS = 56;
+const SHELLEXECUTEINFO = struct([['cbSize', 'u32'], ['fMask', 'u32'], ['hwnd', 'handle'],
+    ['lpVerb', 'ptr'], ['lpFile', 'ptr'], ['lpParameters', 'ptr'], ['lpDirectory', 'ptr'],
+    ['nShow', 'i32'], ['hInstApp', 'ptr'], ['lpIDList', 'ptr'], ['lpClass', 'ptr'],
+    ['hkeyClass', 'handle'], ['dwHotKey', 'u32'], ['hIcon', 'handle'], ['hProcess', 'handle']]);
+/** NOTIFYICONDATA up to what names the icon. */
+const NOTIFYICONDATA = struct([['cbSize', 'u32'], ['hWnd', 'handle'], ['uID', 'u32']]);
 
 /**
  * The mask bits that change what the record means rather than what is done:
@@ -166,17 +164,12 @@ const NIM_SETFOCUS = 3;
 const NIM_SETVERSION = 4;
 const SEE_MASK_DOENVSUBST = 0x00000200;
 
-/**
- * SHFILEOPSTRUCT, either spelling. shellapi.h packs the structure to one byte
- * on Win32 and fFlags is a WORD, so the BOOL after it sits at 18, not at the
- * 20 natural alignment would give it, and hNameMappings at 22.
- */
-const SHFILEOPSTRUCT_FUNC = 4;
-const SHFILEOPSTRUCT_FROM = 8;
-const SHFILEOPSTRUCT_TO = 12;
-const SHFILEOPSTRUCT_FLAGS = 16;
-const SHFILEOPSTRUCT_ABORTED = 18;
-const SHFILEOPSTRUCT_MAPPINGS = 22;
+const SHFILEOPSTRUCT_FIELDS = /** @type {const} */ ([['hwnd', 'handle'], ['wFunc', 'u32'],
+    ['pFrom', 'ptr'], ['pTo', 'ptr'], ['fFlags', 'u16'], ['fAnyOperationsAborted', 'u32'],
+    ['hNameMappings', 'ptr'], ['lpszProgressTitle', 'ptr']]);
+/** SHFILEOPSTRUCT, either spelling: shellapi.h packs it to a byte in a 32-bit program alone. */
+const SHFILEOPSTRUCT = Object.freeze({ 4: struct(SHFILEOPSTRUCT_FIELDS, { pack: 1 }),
+    8: struct(SHFILEOPSTRUCT_FIELDS) });
 
 /** Asks for the renames FOF_RENAMEONCOLLISION made, in hNameMappings. */
 const FOF_WANTMAPPINGHANDLE = 0x0020;
@@ -248,6 +241,8 @@ const CSIDL_FOLDERS = Object.freeze({
  * @property {(steps: Generator<{ entry: number, args: number[] }, any, number>) => any} [drive]
  *           Runs a handler's calls into the guest: SHBindToObject on a folder
  *           of the program's own.
+ * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
+ *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }>
  *     | undefined} [library]
  *           Another library's exports, read when a call is made: what the
@@ -339,6 +334,9 @@ const SHDID_COMPUTER_FIXED = 8;
  */
 export function createShellFunctions(host){
     const { guest } = host;
+    const SEI = SHELLEXECUTEINFO.at(guest.pointerSize);
+    const OP = SHFILEOPSTRUCT[guest.pointerSize].at(guest.pointerSize);
+    const ICON = NOTIFYICONDATA.at(guest.pointerSize);
 
     /** @param {number} csidl @returns {string | null} */
     const folderOf = csidl=>host.folders?.[CSIDL_FOLDERS[csidl & ~CSIDL_FLAG_MASK]] ?? null;
@@ -426,7 +424,7 @@ export function createShellFunctions(host){
      * @returns {string | null}
      */
     const stringOf = address=>{
-        if ((address >>> 0) === 0)
+        if (address === 0)
         {
             return null;
         }
@@ -518,7 +516,7 @@ export function createShellFunctions(host){
      * @returns {string[] | null}
      */
     const listAt = (address, wide)=>{
-        if ((address >>> 0) === 0)
+        if (address === 0)
         {
             return null;
         }
@@ -576,26 +574,26 @@ export function createShellFunctions(host){
             const volume = fileVolume();
             if (!volume)
             {
-                guest.set32(operation + SHFILEOPSTRUCT_ABORTED, 1);
+                guest.set32(operation + OP.fAnyOperationsAborted, 1);
                 return ERROR_CALL_NOT_IMPLEMENTED;
             }
-            const from = listAt(dwordAt(operation, SHFILEOPSTRUCT_FROM), wide);
-            const flags = dwordAt(operation, SHFILEOPSTRUCT_FLAGS) & 0xffff;
+            const from = listAt(guest.ptr(operation + OP.pFrom), wide);
+            const flags = guest.u16(operation + OP.fFlags);
             if (from !== null)
             {
-                guest.set32(operation + SHFILEOPSTRUCT_ABORTED, 0);
+                guest.set32(operation + OP.fAnyOperationsAborted, 0);
             }
             if ((flags & FOF_WANTMAPPINGHANDLE) !== 0)
             {
                 // Renames made on a collision are not kept as a mapping
                 // object, so there is none to hand over.
-                guest.set32(operation + SHFILEOPSTRUCT_MAPPINGS, 0);
+                guest.setPtr(operation + OP.hNameMappings, 0);
             }
             const deps = { volume, resolve: host.resolve, divergence: host.divergence };
             return runFileOperation(deps, {
-                func: dwordAt(operation, SHFILEOPSTRUCT_FUNC),
+                func: guest.u32(operation + OP.wFunc),
                 from,
-                to: listAt(dwordAt(operation, SHFILEOPSTRUCT_TO), wide),
+                to: listAt(guest.ptr(operation + OP.pTo), wide),
                 flags,
             });
         },
@@ -618,14 +616,6 @@ export function createShellFunctions(host){
         },
     });
 
-    /**
-     * The dword a record holds at an offset.
-     *
-     * @param {number} record @param {number} offset
-     * @returns {number}
-     */
-    const dwordAt = (record, offset)=>guest.u32(record + offset);
-
     /** @type {Set<string>} The notification area's icons, by window and id. */
     const trayIcons = new Set();
     const notifyIcon = {
@@ -635,7 +625,7 @@ export function createShellFunctions(host){
             {
                 return 0;
             }
-            const icon = `${dwordAt(data, 4)}:${dwordAt(data, 8)}`;
+            const icon = `${guest.u32(data + ICON.hWnd)}:${guest.u32(data + ICON.uID)}`;
             const known = trayIcons.has(icon);
             switch (message)
             {
@@ -1093,21 +1083,21 @@ export function createShellFunctions(host){
             {
                 return 0;
             }
-            const mask = dwordAt(info, SEI_MASK);
+            const mask = guest.u32(info + SEI.fMask);
             /** @param {number} offset */
-            const field = offset=>textOf(dwordAt(info, offset), wide);
+            const field = offset=>textOf(guest.ptr(info + offset), wide);
             const expanded = (mask & SEE_MASK_DOENVSUBST) !== 0 ? substitute : (/** @type {string | null} */ text)=>text;
             // A class asked for and not named is no class to open with.
-            const given = (mask & SEE_MASK_CLASSNAME) !== 0 ? field(SEI_CLASS) : null;
+            const given = (mask & SEE_MASK_CLASSNAME) !== 0 ? field(SEI.lpClass) : null;
             const started = (mask & SEE_MASK_IDLIST) !== 0
                 || ((mask & SEE_MASK_CLASSNAME) !== 0 && !given)
                 ? { answer: SE_ERR_NOASSOC, record: null }
-                : start(field(SEI_VERB), expanded(field(SEI_FILE)), field(SEI_PARAMETERS),
-                    expanded(field(SEI_DIRECTORY)), given);
-            guest.set32(info + SHELLEXECUTEINFO_HINSTAPP, started.answer);
+                : start(field(SEI.lpVerb), expanded(field(SEI.lpFile)), field(SEI.lpParameters),
+                    expanded(field(SEI.lpDirectory)), given);
+            guest.setPtr(info + SEI.hInstApp, started.answer);
             if ((mask & SEE_MASK_NOCLOSEPROCESS) !== 0)
             {
-                guest.set32(info + SHELLEXECUTEINFO_PROCESS, started.record?.handle ?? 0);
+                guest.setPtr(info + SEI.hProcess, started.record?.handle ?? 0);
             }
             return started.answer === LAUNCH_SUCCESS ? 1 : 0;
         },
@@ -2113,11 +2103,12 @@ export function createShellFunctions(host){
         }, namespace) : {}),
 
         ...createIdListFunctions({ guest, allocate: host.allocate, free: host.free }),
-        ...createDropFunctions({ guest, library: host.library }, decodeAnsi,
-            text=>encodeAnsi(text)),
+        ...createDropFunctions({ guest, library: host.library,
+            callExport: host.callExport }, decodeAnsi,
+        text=>encodeAnsi(text)),
         ...createShellExtras({
             guest, allocate: host.allocate, free: host.free, library: host.library,
-            publish: host.publish, divergence: host.divergence,
+            callExport: host.callExport, publish: host.publish, divergence: host.divergence,
         }, {
             /** @returns {Record<string, { handler: (args: number[]) => any }>} */
             get table(){

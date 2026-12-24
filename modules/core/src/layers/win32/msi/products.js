@@ -706,7 +706,7 @@ export function createProductFunctions(context){
         }),
         ...undocumented('MsiGetProductCodeFromPackageCode', 8, wide=>([packageCode, buffer])=>{
             const code = reader(wide)(packageCode);
-            if (code === null || squashGuid(code) === null || (buffer >>> 0) === 0)
+            if (code === null || squashGuid(code) === null || buffer === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -1712,7 +1712,7 @@ export function createProductFunctions(context){
         ...undocumented('Migrate10CachedPackages', 16, ()=>()=>ERROR_SUCCESS),
         ...undocumented('MsiLoadString', 20, ()=>([, , buffer, room])=>{
             // msi.dll's own string table: none of its strings is carried here.
-            if ((buffer >>> 0) !== 0 && (room | 0) > 0)
+            if (buffer !== 0 && (room | 0) > 0)
             {
                 context.guest.fill(buffer, 0, 2);
             }

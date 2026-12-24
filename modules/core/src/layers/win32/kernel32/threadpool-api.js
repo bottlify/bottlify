@@ -232,7 +232,7 @@ export function createThreadpoolApi(core){
      * @returns {Item | number}  the object, or the Win32 error that refused it
      */
     const make = (kind, callback, context, environment)=>{
-        if ((callback >>> 0) === 0)
+        if (callback === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }

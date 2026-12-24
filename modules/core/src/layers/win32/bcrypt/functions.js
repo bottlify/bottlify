@@ -261,7 +261,7 @@ export function createBcryptFunctions(host){
      */
     const crypt = (args, encrypting)=>{
         const [key, input, inputLength, , iv, ivLength, output, room, result, flags] = args;
-        const held = keys.get(key >>> 0);
+        const held = keys.get(key);
         if (!held)
         {
             return STATUS_INVALID_HANDLE;

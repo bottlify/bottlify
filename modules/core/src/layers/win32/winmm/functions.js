@@ -42,6 +42,7 @@ import { lowDword, wholeAddress } from '../common/pointers.js';
 import { bufferPort, guestFields, verifyGuestRange, writeMade } from '../../../system/port.js';
 import { namesOf, partsOf, signed } from '../../../system/signature.js';
 import { withGuestBytes } from '../common/guest.js';
+import { struct } from '../../../system/layout.js';
 
 /** Success, and the errors a caller distinguishes. */
 const MMSYSERR_NOERROR = 0;
@@ -156,6 +157,9 @@ const MCI_COMMANDS = new Set([
     'sysinfo', 'undo', 'unfreeze', 'update', 'where', 'window',
 ]);
 
+/** mmsystem.h packs it to a byte, which at 64 bits shows. */
+const MCI_OPEN_PARMS = struct([['dwCallback', 'uptr'], ['wDeviceID', 'u32'],
+    ['lpstrDeviceType', 'ptr'], ['lpstrElementName', 'ptr'], ['lpstrAlias', 'ptr']], { pack: 1 });
 /** MCI_OPEN, its flags, and the device-type ids MCI_OPEN_TYPE_ID names. */
 const MCI_OPEN = 0x0803;
 const MCI_OPEN_ELEMENT = 0x0200;
@@ -872,13 +876,12 @@ export function createWinmmFunctions(host){
             {
                 return MCIERR_NULL_PARAMETER_BLOCK;
             }
-            /** @param {number} offset */
-            const field = offset=>guest.ptr(parameters + offset);
+            const at = MCI_OPEN_PARMS.at(guest.pointerSize);
             /** @param {number} address @param {number} limit */
             const text = (address, limit)=>guest.text(address, wide, wide ? limit * 2 : limit);
             if ((flags & MCI_OPEN_TYPE) !== 0)
             {
-                const type = field(8);
+                const type = guest.ptr(parameters + at.lpstrDeviceType);
                 if ((flags & MCI_OPEN_TYPE_ID) !== 0)
                 {
                     const id = type & 0xffff;
@@ -889,7 +892,7 @@ export function createWinmmFunctions(host){
             }
             if ((flags & MCI_OPEN_ELEMENT) !== 0)
             {
-                return openFailure(text(field(12), 260));
+                return openFailure(text(guest.ptr(parameters + at.lpstrElementName), 260));
             }
             return MCIERR_MISSING_DEVICE_NAME;
         },

@@ -29,7 +29,7 @@ import {
  */
 const WNDCLASSEXA_LAYOUT = struct([['cbSize', 'u32'], ...WNDCLASS_FIELDS, ['hIconSm', 'handle']]);
 /** MSG. Its `pt` member is a POINT inlined at the end, hence two fields here. */
-const MSG_LAYOUT = struct([['hwnd', 'handle'], ['message', 'u32'], ['wParam', 'uptr'],
+export const MSG_LAYOUT = struct([['hwnd', 'handle'], ['message', 'u32'], ['wParam', 'uptr'],
     ['lParam', 'iptr'], ['time', 'u32'], ['ptX', 'i32'], ['ptY', 'i32']]);
 /**
  * PAINTSTRUCT. The trailing reserved bytes are part of the size a guest

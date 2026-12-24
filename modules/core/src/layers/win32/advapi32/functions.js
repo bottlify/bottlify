@@ -657,7 +657,7 @@ export function createRegistryFunctions(host){
             {
                 return STATUS.BUFFER_TOO_SMALL;
             }
-            if ((buffer >>> 0) === 0)
+            if (buffer === 0)
             {
                 return STATUS.ACCESS_VIOLATION;
             }
@@ -708,7 +708,7 @@ export function createRegistryFunctions(host){
             }
             const made = found ? { key: found, created: false }
                 : hive.create(named.base, named.path);
-            guest.set32(out, allocate(made.key));
+            guest.setPtr(out, allocate(made.key));
             writeDwordIf(disposition,
                 made.created ? REG_CREATED_NEW_KEY : REG_OPENED_EXISTING_KEY);
             return STATUS.SUCCESS;
@@ -852,7 +852,7 @@ export function createRegistryFunctions(host){
         // The REGSAM's KEY_WOW64_* names the view on a 64-bit Windows
         // (`wow64-registry.js`); the run's own hive takes no fourth argument.
         const made = hive.create(key, subKey, keyClass, sam);
-        guest.set32(result, allocate(made.key));
+        guest.setPtr(result, allocate(made.key));
         writeDwordIf(disposition,
             made.created ? REG_CREATED_NEW_KEY : REG_OPENED_EXISTING_KEY);
         return ERROR_SUCCESS;
@@ -1613,7 +1613,7 @@ export function createRegistryFunctions(host){
         {
             return ERROR_INVALID_HANDLE;
         }
-        guest.set32(result, handle);
+        guest.setPtr(result, handle);
         return ERROR_SUCCESS;
     };
 
@@ -1903,7 +1903,7 @@ export function createRegistryFunctions(host){
             importTree(key, tree);
             const handle = allocate(key);
             appKeys.set(handle, path);
-            guest.set32(out, handle);
+            guest.setPtr(out, handle);
             return ERROR_SUCCESS;
         };
         const tree = readHive(path);
@@ -2042,7 +2042,7 @@ export function createRegistryFunctions(host){
             sig: 'LONG RegQueryReflectionKey(HKEY hBase, BOOL *bIsReflectionDisabled)',
             /** @param {number[]} args */
             handler: onKey((/** @type {any} */ _key, /** @type {number[]} */ [, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }

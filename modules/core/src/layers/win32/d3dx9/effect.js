@@ -3700,7 +3700,7 @@ export function createEffects(host, helpers, options = {}){
                 if (release === 0)
                 {
                     host.divergence?.('ID3DXEffect::OnLostDevice', `technique ${t.model.name}`
-                        + ` saved 0x${(block >>> 0).toString(16)}, which is no state block`);
+                        + ` saved 0x${block.toString(16)}, which is no state block`);
                     continue;
                 }
                 await method(thread, block, UNKNOWN_RELEASE, []);

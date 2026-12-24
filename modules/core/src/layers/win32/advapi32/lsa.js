@@ -752,7 +752,7 @@ export function createLsaFunctions(host){
                 for (const [out, text] of /** @type {const} */ ([[user, USER_NAME],
                     [domain, COMPUTER_NAME]]))
                 {
-                    if ((out >>> 0) !== 0)
+                    if (out !== 0)
                     {
                         const block = new Block(2 * width, width);
                         block.string(0, text);

@@ -255,11 +255,11 @@ export function createRenderToSurface(host, textures){
      * @returns {number}
      */
     const create = ([device, width, height, format, depthStencil, depthFormat, out])=>{
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
             guest.set32s(out, [0]);
         }
-        if ((device >>> 0) === 0 || (out >>> 0) === 0 || !host.vtables)
+        if (device === 0 || out === 0 || !host.vtables)
         {
             return D3DERR_INVALIDCALL;
         }
@@ -283,5 +283,5 @@ export function createRenderToSurface(host, textures){
 
     return { create, renderToSurface,
         /** @param {number} pointer */
-        objectAt: pointer=>byPointer.get(pointer >>> 0) ?? null };
+        objectAt: pointer=>byPointer.get(pointer) ?? null };
 }

@@ -18,6 +18,7 @@
 
 import { createRefusals } from '../common/refusal.js';
 import { signed } from '../../../system/signature.js';
+import { RECT, struct } from '../../../system/layout.js';
 
 const E_FAIL = 0x80004005 | 0;
 
@@ -83,8 +84,8 @@ export function aboutBox(app, other, version){
     return { caption, text: lines.join('\r\n') };
 }
 
-/** APPBARDATA: cbSize, hWnd, uCallbackMessage, uEdge, rc, lParam. */
-const APPBARDATA = Object.freeze({ hWnd: 4, uCallbackMessage: 8, uEdge: 12, rc: 16 });
+const APPBARDATA_LAYOUT = struct([['cbSize', 'u32'], ['hWnd', 'handle'],
+    ['uCallbackMessage', 'u32'], ['uEdge', 'u32'], ['rc', RECT], ['lParam', 'iptr']]);
 const ABM_NEW = 0;
 const ABM_REMOVE = 1;
 const ABM_QUERYPOS = 2;
@@ -110,6 +111,7 @@ const ABN_POSCHANGED = 1;
  */
 export function createDesktopFunctions(host){
     const { guest } = host;
+    const APPBARDATA = APPBARDATA_LAYOUT.at(guest.pointerSize);
     const refuse = createRefusals(host);
 
     /**
@@ -222,7 +224,7 @@ export function createDesktopFunctions(host){
         {
             return 0;
         }
-        const window = guest.i32(data + APPBARDATA.hWnd) >>> 0;
+        const window = guest.u32(data + APPBARDATA.hWnd);
         const index = bars.findIndex(bar=>bar.window === window);
         const bar = bars[index];
         /** @returns {[number, number, number, number]} */
@@ -238,7 +240,7 @@ export function createDesktopFunctions(host){
                 {
                     return 0;
                 }
-                bars.push({ window, message: guest.i32(data + APPBARDATA.uCallbackMessage) >>> 0,
+                bars.push({ window, message: guest.u32(data + APPBARDATA.uCallbackMessage),
                     edge: ABE_BOTTOM, space: null });
                 return 1;
             case ABM_REMOVE:
@@ -256,7 +258,7 @@ export function createDesktopFunctions(host){
                 {
                     return 0;
                 }
-                const edge = guest.i32(data + APPBARDATA.uEdge) >>> 0;
+                const edge = guest.u32(data + APPBARDATA.uEdge);
                 const space = clipped(bar, rect());
                 writeRect(space);
                 if (message === ABM_SETPOS)

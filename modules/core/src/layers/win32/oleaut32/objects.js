@@ -306,7 +306,7 @@ class Block {
 
     /** @param {number} at @param {number} address */
     address(at, address){
-        this.u32(at, address >>> 0);
+        this.u32(at, address);
         if (this.width === 8)
         {
             this.u32(at + 4, Math.floor(address / 2 ** 32));

@@ -13,6 +13,7 @@
 
 import { wholeAddress } from '../common/pointers.js';
 import { bothOf } from './text.js';
+import { WNDCLASSA } from '../../../system/layout.js';
 
 const MF_BYPOSITION = 0x400;
 const MF_ENABLED = 0x0;
@@ -333,9 +334,10 @@ export function createUiFunctions(host, { A, W }){
             {
                 return 0;
             }
-            // WNDCLASS: hInstance at 16, lpszClassName at 36.
-            const known = scratch(48, at=>user32(`GetClassInfo${suffix}`,
-                [guest.u32(wndclass + 16), guest.u32(wndclass + 36), at]), 0);
+            const at = WNDCLASSA.at(guest.pointerSize);
+            const known = scratch(at.SIZE, out=>user32(`GetClassInfo${suffix}`,
+                [guest.ptr(wndclass + at.hInstance), guest.ptr(wndclass + at.lpszClassName),
+                    out]), 0);
             return known !== 0 ? 1 : user32(`RegisterClass${suffix}`, [wndclass]);
         }),
 

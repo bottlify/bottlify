@@ -447,7 +447,7 @@ export function createThreadPool(host){
     const instanceOf = instance=>{
         for (const worker of workers.values())
         {
-            if (worker.record === (instance >>> 0) && worker.job)
+            if (worker.record === instance && worker.job)
             {
                 return worker;
             }
@@ -995,7 +995,7 @@ export function createThreadPool(host){
      * @returns {Wait | number}  the wait, or the error that refused it
      */
     const registerWait = (object, callback, context, timeout, flags)=>{
-        if (!host.waitFor || (callback >>> 0) === 0)
+        if (!host.waitFor || callback === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }

@@ -22,6 +22,7 @@ import { guestFields } from '../../../system/port.js';
 import { byteAt, guestInput } from '../kernel32/byte-input.js';
 import { ansiByteOf, ansiUnit } from '../kernel32/locale.js';
 import { readToEnd } from '../common/stream-read.js';
+import { struct } from '../../../system/layout.js';
 
 /** The classes, as riched32 (1.0), riched20 (2.0 and 3.0) and msftedit (4.1) name them. */
 export const RICHEDIT_CLASSES = ['RichEdit', 'RichEdit20A', 'RichEdit20W', 'RICHEDIT50W'];
@@ -75,9 +76,9 @@ const MAX_SET_TEXT = 1 << 22;
 /** The colour a rich edit's background is until EM_SETBKGNDCOLOR: COLOR_WINDOW. */
 const COLOR_WINDOW = 5;
 
-/** EDITSTREAM: the cookie, the error, the callback. */
-const EDITSTREAM_ERROR = 4;
-const EDITSTREAM_CALLBACK = 8;
+/** EDITSTREAM, which richedit.h packs to four bytes. */
+const EDITSTREAM = struct([['dwCookie', 'uptr'], ['dwError', 'u32'], ['pfnCallback', 'ptr']],
+    { pack: 4 });
 /** How much of the stream one call of the callback is offered room for. */
 const STREAM_CHUNK = 4096;
 
@@ -300,22 +301,23 @@ export function createRichEditControls(host, toolkit){
      *     | Promise<import('../common/stream-read.js').StreamBlock | null>}  Null when it failed.
      */
     const readStream = (stream, thread)=>{
-        const callback = guest.u32(stream + EDITSTREAM_CALLBACK);
-        const cookie = guest.u32(stream);
+        const fields = EDITSTREAM.at(guest.pointerSize);
+        const callback = guest.ptr(stream + fields.pfnCallback);
+        const cookie = guest.ptr(stream);
         const { allocate, release, call } = host;
         const count = allocate?.(4) ?? 0;
         if (callback === 0 || count === 0 || !allocate || !call || !release)
         {
             return null;
         }
-        writeU32(stream + EDITSTREAM_ERROR, 0);
+        writeU32(stream + fields.dwError, 0);
         /** @param {number} at @param {number} want */
         const read = (at, want)=>{
             writeU32(count, 0);
             return after(call(callback, [cookie, at, want, count], thread), error=>{
                 if ((error >>> 0) !== 0)
                 {
-                    writeU32(stream + EDITSTREAM_ERROR, error >>> 0);
+                    writeU32(stream + fields.dwError, error >>> 0);
                     return -1;
                 }
                 return Math.min(guest.u32(count), want);

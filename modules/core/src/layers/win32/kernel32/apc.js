@@ -239,7 +239,7 @@ export function createApcs(host){
     const queueUser = args=>{
         const [routine, handle] = args;
         const thread = threadOf(handle);
-        if (!thread || (routine >>> 0) === 0)
+        if (!thread || routine === 0)
         {
             host.setLastError(ERROR_INVALID_HANDLE);
             return 0;
@@ -274,7 +274,7 @@ export function createApcs(host){
         {
             return STATUS_UNSUCCESSFUL;
         }
-        if ((routine >>> 0) !== 0)
+        if (routine !== 0)
         {
             if (reserve)
             {

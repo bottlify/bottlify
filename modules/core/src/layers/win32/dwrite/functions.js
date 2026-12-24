@@ -675,7 +675,7 @@ export function createDwriteFunctions(host){
               + 'UINT32 length)',
         name: 'GetFilePathFromKey', invoke: (_o, args)=>{
             const [key, size, buffer, length] = args;
-            if ((key >>> 0) === 0 || (buffer >>> 0) === 0)
+            if (key === 0 || buffer === 0)
             {
                 return E_INVALIDARG;
             }
@@ -868,7 +868,7 @@ export function createDwriteFunctions(host){
     };
     /** @param {number} pointer @returns {import('./fonts.js').Face | null} */
     const faceAt = pointer=>{
-        const object = (pointer >>> 0) === 0 ? null : host.objectAt(wholeAddress(pointer));
+        const object = pointer === 0 ? null : host.objectAt(wholeAddress(pointer));
         return object?.state?.face ?? null;
     };
     /** DWRITE_FONT_METRICS, 20 bytes. @param {number} at @param {import('./fonts.js').Face} face */
@@ -896,7 +896,7 @@ export function createDwriteFunctions(host){
      * @param {number} out @param {(units: number) => number} [round]
      */
     const putGlyphMetrics = (face, indicesAt, count, out, round = units=>units)=>{
-        if ((indicesAt >>> 0) === 0 || (out >>> 0) === 0)
+        if (indicesAt === 0 || out === 0)
         {
             return E_INVALIDARG;
         }
@@ -1017,7 +1017,7 @@ export function createDwriteFunctions(host){
         name: 'TryGetFontTable', invoke: (o, args)=>{
             const [tag, dataAt, sizeAt, contextAt, existsAt] = args;
             if ((dataAt >>> 0) === 0 || (sizeAt >>> 0) === 0 || (contextAt >>> 0) === 0
-                || (existsAt >>> 0) === 0)
+                || existsAt === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1067,7 +1067,7 @@ export function createDwriteFunctions(host){
               + 'DWRITE_MEASURING_MODE, IDWriteRenderingParams*, DWRITE_RENDERING_MODE*)',
         name: 'GetRecommendedRenderingMode', invoke: (_o, args)=>{
             const [em, ppd, measuring, params, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1094,7 +1094,7 @@ export function createDwriteFunctions(host){
               + 'DWRITE_MATRIX const*, DWRITE_FONT_METRICS*)',
         name: 'GetGdiCompatibleMetrics', invoke: (o, args)=>{
             const [em, ppd, transform, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1262,7 +1262,7 @@ export function createDwriteFunctions(host){
               + 'DWRITE_FONT_STYLE, IDWriteFont**)',
         name: 'GetFirstMatchingFont', invoke: (o, args)=>{
             const [weight, stretch, style, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1311,7 +1311,7 @@ export function createDwriteFunctions(host){
               + 'IDWriteLocalizedStrings**, BOOL *exists)',
         name: 'GetInformationalStrings', invoke: (o, args)=>{
             const [id, out, existsAt] = args;
-            if ((out >>> 0) === 0 || (existsAt >>> 0) === 0)
+            if (out === 0 || existsAt === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1522,7 +1522,7 @@ export function createDwriteFunctions(host){
         { sig: 'HRESULT ConvertFontToLOGFONT(IDWriteFont*, LOGFONTW*, BOOL *isSystemFont)',
             name: 'ConvertFontToLOGFONT', invoke: (_o, args)=>{
                 const [fontPointer, out, systemAt] = args;
-                if ((out >>> 0) === 0 || (systemAt >>> 0) === 0)
+                if (out === 0 || systemAt === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1541,7 +1541,7 @@ export function createDwriteFunctions(host){
         { sig: 'HRESULT ConvertFontFaceToLOGFONT(IDWriteFontFace*, LOGFONTW*)',
             name: 'ConvertFontFaceToLOGFONT', invoke: (_o, args)=>{
                 const [facePointer, out] = args;
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1593,7 +1593,7 @@ export function createDwriteFunctions(host){
         { sig: 'HRESULT CreateBitmapRenderTarget(HDC, UINT32 width, UINT32 height, target**)',
             name: 'CreateBitmapRenderTarget', invoke: (_o, args)=>{
                 const [hdc, width, height, out] = args;
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1686,7 +1686,7 @@ export function createDwriteFunctions(host){
               + 'void const *key, UINT32 size, IDWriteFontCollection**)',
         name: 'CreateCustomFontCollection', invoke: async(o, args)=>{
             const [loader, key, size, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1788,7 +1788,7 @@ export function createDwriteFunctions(host){
               + 'IDWriteFontFile**)',
         name: 'CreateFontFileReference', invoke: async(_o, args)=>{
             const [pathAt, timeAt, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1814,12 +1814,12 @@ export function createDwriteFunctions(host){
               + 'IDWriteFontFileLoader*, IDWriteFontFile**)',
         name: 'CreateCustomFontFileReference', invoke: (o, args)=>{
             const [key, size, loader, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
             guest.setPtr(out, 0);
-            if ((key >>> 0) === 0 || (wholeAddress(loader)) === 0)
+            if (key === 0 || (wholeAddress(loader)) === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1836,7 +1836,7 @@ export function createDwriteFunctions(host){
               + 'IDWriteFontFace**)',
         name: 'CreateFontFace', invoke: async(o, args)=>{
             const [type, count, filesAt, index, simulations, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1911,7 +1911,7 @@ export function createDwriteFunctions(host){
         name: 'CreateCustomRenderingParams',
         invoke: (_o, args)=>{
             const [gamma, contrast, level, geometry, mode, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1978,7 +1978,7 @@ export function createDwriteFunctions(host){
               + 'WCHAR const *locale, BOOL ignoreUserOverride, IDWriteNumberSubstitution**)',
         name: 'CreateNumberSubstitution', invoke: (_o, args)=>{
             const [kind, locale, ignore, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }

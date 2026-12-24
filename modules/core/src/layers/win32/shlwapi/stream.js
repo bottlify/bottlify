@@ -101,6 +101,8 @@ const STREAM_PAGE = 0x1000;
  *
  * @typedef {Object} StreamHost
  * @property {import('../common/guest.js').Guest} guest
+ * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
+ *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }>
  *     | undefined} [library]
  * @property {(object: any, iid: string) => number} [publish]
@@ -155,7 +157,7 @@ export function createStreams(host){
     };
     /** A QWORD answered through an out-parameter the caller may leave NULL. @param {number} address @param {number} value */
     const answerOutQuad = (address, value)=>{
-        if ((address >>> 0) !== 0)
+        if (address !== 0)
         {
             guest.set64(address, value);
         }
@@ -170,7 +172,7 @@ export function createStreams(host){
         {
             throw new Error(`shlwapi: ${library}!${name} is not there to build on`);
         }
-        return /** @type {number} */ (await target.handler(args)) | 0;
+        return /** @type {number} */ (await host.callExport?.(target, args));
     };
     /** @param {string} name @param {number[]} args */
     const kernel32 = (name, args)=>call('KERNEL32.dll', name, args);

@@ -142,7 +142,7 @@ export function createThreadInfoFunctions(host){
      * @param {number} address @param {number} length
      */
     const read = (address, length)=>{
-        if ((address >>> 0) === 0)
+        if (address === 0)
         {
             return null;
         }

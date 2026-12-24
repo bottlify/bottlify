@@ -581,7 +581,7 @@ export function createFonts(host, sprites){
     const create = (device, desc, out)=>{
         const vtables = /** @type {NonNullable<FontHost['vtables']>} */ (host.vtables);
         const object = createComObject(IID_ID3DXFONT, { interfaces: [font],
-            state: { device: device >>> 0, desc, logFont: logFontOf(desc), glyphs: new Map(),
+            state: { device, desc, logFont: logFontOf(desc), glyphs: new Map(),
                 pages: [] } });
         const pointer = vtables.publish(object, IID_ID3DXFONT);
         if (pointer === 0)

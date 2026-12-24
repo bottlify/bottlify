@@ -4700,7 +4700,7 @@ export function createHeapFunctions(host){
             into: [null, null, null, wholeAddress(old)],
         }),
         VirtualQuery: ([address, buffer, length])=>({
-            args: [address, (buffer >>> 0) === 0 ? 0
+            args: [address, buffer === 0 ? 0
                 : { out: Math.min(length >>> 0, MEMORY_BASIC_INFORMATION.SIZE) }, length],
             into: [null, wholeAddress(buffer), null],
         }),

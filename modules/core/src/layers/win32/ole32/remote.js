@@ -53,6 +53,7 @@ import {
     unmarshalRequest, unsupportedAt,
 } from '../oleaut32/marshal.js';
 import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 
 const S_OK = 0;
 const E_NOTIMPL = 0x80004001 | 0;
@@ -97,17 +98,9 @@ const SLOT_ERROR_SET_SOURCE = 4;
 const SLOT_ERROR_SET_HELP_CONTEXT = 7;
 const GUID_BYTES = 16;
 
-/**
- * RPCOLEMESSAGE, as a channel reads and writes it, by the width of a pointer:
- * the reserved pointer first, then the representation, the buffer's pointer,
- * its length and the method, five reserved pointers and the flags.
- */
-const MESSAGES = Object.freeze({
-    4: Object.freeze({ DATA_REPRESENTATION: 4, BUFFER: 8, BUFFER_LENGTH: 12, METHOD: 16,
-        SIZE: 44 }),
-    8: Object.freeze({ DATA_REPRESENTATION: 8, BUFFER: 16, BUFFER_LENGTH: 24, METHOD: 28,
-        SIZE: 80 }),
-});
+/** RPCOLEMESSAGE, as a channel reads and writes it. */
+const RPCOLEMESSAGE = struct([[null, 'ptr'], ['DATA_REPRESENTATION', 'u32'], ['BUFFER', 'ptr'],
+    ['BUFFER_LENGTH', 'u32'], ['METHOD', 'u32'], [null, 'ptr', 5], ['rpcFlags', 'u32']]);
 
 /** Little-endian, ASCII, IEEE: what every buffer here is in. */
 const NDR_LOCAL_DATA_REPRESENTATION = 0x10;
@@ -585,7 +578,7 @@ export function createRemoting(host){
      */
     const width = layoutOf(host.pointerSize);
     const POINTER = width.pointer;
-    const MESSAGE = MESSAGES[POINTER];
+    const MESSAGE = RPCOLEMESSAGE.at(POINTER);
     const catalog = createInterfaceCatalog({ ...host.catalog, pointerSize: POINTER });
     /** An argument to a guest call: a pointer past 4 GiB goes whole. @param {number | bigint} value */
     const guestValue = value=>(typeof value === 'number' && value >= 2 ** 32 ? BigInt(value)

@@ -89,14 +89,14 @@ const CW_USEDEFAULT = 0x80000000;
 
 /**
  * Guest memory as a flat array. The real memory layer hands back views onto the
- * same bytes, so this one does too.
+ * same bytes, so this one does too. The handlers' guest has it at `base`.
  */
-function fakeMemory(size = 0x13000, /** @type {4 | 8} */ width = 4){
+function fakeMemory(size = 0x13000, /** @type {4 | 8} */ width = 4, base = 0){
     const bytes = new Uint8Array(size);
     return {
         bytes,
         /** The handlers' guest, over the same bytes. */
-        guest: guestOver(bytes, width),
+        guest: guestOver(bytes, width, [], 0, base),
         /** @param {number} address @param {number} length */
         // A copy, like the real memory layer: a fake that hands out a window
         // onto its own bytes invents aliasing bugs rather than finding them.
@@ -272,6 +272,7 @@ function paintedHost(fills, presents, clips, scrolls = []){
  * @param {number} [options.processId] The process this user32 is, beside another on the
  *        same directory.
  * @param {4 | 8} [options.pointerSize] 8: a 64-bit process's user32.
+ * @param {number} [options.base] Where the handlers' memory begins.
  * @param {(args: number[], thread: number) => any} [options.waitForObjectsOrInput]
  * @param {(thread: number) => void} [options.inputArrived]
  * @param {(listener: (thread: any) => void) => void} [options.onThreadEnd]
@@ -285,10 +286,10 @@ function setup({
     heap = false, reply, waitForObjects, now, hookReply, threadExists, trace, paint = false,
     caller = { current: THREAD }, queueNow, regionBox, setRegion, later, scrolls = [], directory,
     processId, pointerSize, waitForObjectsOrInput, inputArrived, onThreadEnd, memorySize,
-    windowClass, registerProcedure, timeNow,
+    windowClass, registerProcedure, timeNow, base,
 } = {})
 {
-    const memory = fakeMemory(memorySize, pointerSize);
+    const memory = fakeMemory(memorySize, pointerSize, base);
     const handles = fakeHandles();
     const queue = createMessageQueue({ pointerSize, ...queueNow ? { now: queueNow } : {} });
     /** @type {any[]} */
@@ -5059,6 +5060,20 @@ test('a GetMessage hook is shown every message retrieved, through the MSG it may
         assert.equal(memory.u32(MSG_BUFFER + MSG.wParam), 0x42,
             'the caller sees what the hook left');
     });
+
+test('a GetMessage hook of a 64-bit process is handed its MSG past 4 GiB', ()=>{
+    const base = 0x1_0000_0000;
+    /** @type {number[][]} */
+    const shown = [];
+    const { fns, queue } = setup({ pointerSize: 8, base, hookReply: (entry, args)=>{
+        shown.push(args);
+        return 0;
+    } });
+    fns.SetWindowsHookExA.handler([WH_GETMESSAGE, HOOK_PROC, 0, 1]);
+    queue.post({ hwnd: 0, message: WM_KEYDOWN, wParam: 0x41, lParam: 0x001e0001 });
+    assert.equal(fns.PeekMessageA.handler([base + MSG_BUFFER, 0, 0, 0, PM_REMOVE]), 1);
+    assert.deepEqual(shown, [[0, PM_REMOVE, base + MSG_BUFFER]]);
+});
 
 test('the hook arguments go back when a mouse or activation hook fails', async()=>{
     const error = new Error('failed hook');

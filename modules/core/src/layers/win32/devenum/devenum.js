@@ -619,7 +619,7 @@ export function createDeviceEnumeration(host, store){
      * @param {number} nameAt @param {number} eaten @param {number} out
      */
     const parse = (nameAt, eaten, out)=>{
-        if ((nameAt >>> 0) === 0 || (eaten >>> 0) === 0 || (out >>> 0) === 0)
+        if (nameAt === 0 || eaten === 0 || out === 0)
         {
             return E_POINTER;
         }
