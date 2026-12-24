@@ -85,7 +85,7 @@ import {
     volumeLevelCount,
 } from './validity.js';
 import { createAdditionalChain } from './swapchain.js';
-import { runCommands } from './commands.js';
+import { LEFT_OUT, runCommands } from './commands.js';
 import { commandRefusals } from '../d3d8/commands.js';
 import { validateStages } from '../d3d8/validity.js';
 import { processStreams } from '../d3d8/process.js';
@@ -93,6 +93,7 @@ import { createBufferLocks } from '../d3d8/buffer-locks.js';
 import {
     createIndexRanges, namesRestart, reportDynamicReads, reportProcessorReads,
 } from '../d3d8/drawn.js';
+import { createRingValues, valuesOf } from '../d3d8/ring-values.js';
 import { storageCalls } from '../d3d8/storages.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { fullTarget, viewportState } from '../webgpu/internal/viewport.js';
@@ -1924,7 +1925,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         get renderStates(){
             return renderStates;
         },
-        stageStates: stageStatesFor,
+        stageStatesFor,
+        get stageStates(){
+            return stageStates;
+        },
         textures,
         get transforms(){
             return transforms;
@@ -2625,6 +2629,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
     /** The state a plain device's reset puts back to what a new device has. */
     const resetState = ()=>{
+        ringValues?.reset();
         renderStates = createDefaultRenderStates({
             enableAutoDepthStencil: presentParameters.enableAutoDepthStencil === true,
             maxPointSize: caps.maxPointSize,
@@ -2692,6 +2697,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
 
     const refusedCommand = commandRefusals(report);
+    const ringValues = services.renderedElsewhere === true ? createRingValues(view) : null;
     const device = {
         caps,
         get refCount(){
@@ -2946,6 +2952,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 : null;
         },
 
+        ...ringValues?.calls ?? { stateValues: ()=>valuesOf(view) },
+
         /**
          * The calls a run of the command ring carried, made in order
          * (`commands.js`). The program was told D3D_OK for each when it made
@@ -2961,7 +2969,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             try
             {
                 return runCommands(/** @type {any} */ (device), records, objects,
-                    refusedCommand, from, to);
+                    refusedCommand, from, to, ringValues?.run() ? LEFT_OUT : null);
             }
             finally
             {

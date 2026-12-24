@@ -28,7 +28,7 @@ const RENDERTARGET = 0x1;
  * frames are finished, what an occlusion query counted, and the pixels it
  * drew, read back.
  */
-const ANSWERED = new Set(['diagnostics', 'idle', 'GetData', 'GetRenderTargetData',
+const ANSWERED = new Set(['diagnostics', 'idle', 'stateValues', 'GetData', 'GetRenderTargetData',
     'GetFrontBufferData', 'GetFrontBuffer']);
 
 /** Every method `answeredByRenderer` may say yes to. */

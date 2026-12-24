@@ -345,6 +345,11 @@ flowchart TB
   word, with `xchg`: the engine makes both atomic there. The host reads each length with an
   atomic load before the record, and lets the lock go with an atomic swap. What the routine
   wrote before, the vertices the program wrote before the call included, is then there too.
+  A Direct3D 9 device that records for the graphics worker leaves out of its ring the setters
+  whose values only the worker's device reads (`CommandEntry.knownFrom`): constants, lights,
+  render states, transforms. The first call that needs one on this side - a state block made, a
+  getter the guest's block does not answer - asks the worker for them all, and that device's ring
+  is played whole from then on (`seam/left-out.js`; `d3d9Ring` in the report).
 - **Direct3D 10's command ring.** This version's setters and draws are `void`, so the guest's
   routines (`graphics/seam/d3d10-inguest.js`, written as `@guestCode`) carry every call they
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,

@@ -240,6 +240,11 @@
    "guest -> unverified destination": 4,
    "guest read use": 10
   },
+  "src/layers/graphics/d3d8/ring-values.js": {
+   "block copied (.slice)": 5,
+   "block into a JS array ([...])": 2,
+   "block into block (.set)": 3
+  },
   "src/layers/graphics/d3d8/stateblock.js": {
    "block copied (TypedArray.from)": 2
   },

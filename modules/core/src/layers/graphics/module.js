@@ -2116,6 +2116,9 @@ export function createGraphicsModule(){
                         // Direct3D 10's and 11's rings, flat, where a report drops the
                         // structure above.
                         d3d10Rings: ringLine(seam?.direct3d10),
+                        // Direct3D 9 devices that leave setters out of their rings on the
+                        // engine's thread, and by which call one had to be played whole.
+                        d3d9Ring: seam?.direct3d9 ?? null,
                         // The bytes its resources hold in the bottle where they are drawn; the
                         // recording side's are the cache's `heldByName`.
                         d3d10Held: seam?.direct3d10?.renderer?.held ?? null,

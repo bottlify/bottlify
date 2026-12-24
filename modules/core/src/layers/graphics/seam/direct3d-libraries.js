@@ -590,6 +590,8 @@ export function createDirect3DLibraries(services){
         /** @param {number} least */
         drainRings: least=>(d3d8.made()?.drainRings(least) ?? 0)
             + (d3d9.made()?.drainRings(least) ?? 0),
+        /** What Direct3D 9's devices leave out of their rings (`left-out.js`). */
+        leftOut: ()=>d3d9.made()?.leftOut() ?? null,
         device: ()=>d3d8.made()?.diagnostics() ?? d3d9.made()?.diagnostics()
             ?? d3d7.made()?.diagnostics() ?? null,
         // How the Presents of the version that presented were paced.

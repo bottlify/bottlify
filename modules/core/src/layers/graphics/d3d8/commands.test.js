@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { D3D8_COMMANDS, commandWord, recordWords, wordBase } from './commands.js';
+import { D3D8_COMMANDS, commandSet, commandWord, recordWords, wordBase } from './commands.js';
 
 test('records at the end of a memory of 4 GiB are read as those of any other', ()=>{
     const { buffer } = new WebAssembly.Memory({ initial: 0x10000, maximum: 0x10000, shared: true });
@@ -39,4 +39,37 @@ test('records at the end of a memory of 4 GiB are read as those of any other', (
 test('records on no whole word of their buffer are refused, not read from the word below', ()=>{
     assert.throws(()=>D3D8_COMMANDS.runCommands({}, new Uint8Array(new ArrayBuffer(32), 6, 16), [],
         ()=>{}), /byte 6, on no whole word/);
+});
+
+test('a run leaves out what is known elsewhere, but where an argument has it made, and makes the'
+    + ' last of those the next undoes before any call that is made', ()=>{
+    /** @type {string[]} */
+    let made = [];
+    /** @param {string} name @param {object} [more] */
+    const entry = (name, more)=>({ args: 1, ...more,
+        make: (/** @type {any} */ d, /** @type {any} */ c)=>void made.push(name + c.arg(0)) });
+    const names = ['Known', 'Kept', 'Undone', 'Made'];
+    const set = commandSet(names.map(name=>[name, 1]), {
+        Known: entry('k', { knownFrom: 'twin' }),
+        Kept: entry('b', { knownFrom: 'block', playedWhen: { arg: 0, values: [7, 9] } }),
+        Undone: entry('u', { knownFrom: 'next', binds: 'thing' }), Made: entry('m'),
+    });
+    /** @param {[number, number][]} calls @param {Uint8Array | null} passed */
+    const played = (calls, passed)=>{
+        made = [];
+        const words = new Uint32Array(calls.flatMap(([which, arg])=>[3 + which, 12, arg]));
+        assert.equal(set.runCommands({}, new Uint8Array(words.buffer), [], assert.fail, 0,
+            words.byteLength, passed), calls.length, 'every call counted once');
+        return made.join(' ');
+    };
+    const all = set.leftOut(['twin', 'block', 'next']);
+    assert.deepEqual([...all].slice(3), [1, 3, 2, 0]);
+    assert.deepEqual([...set.leftOut(['block'], ()=>true)].slice(3), [0, 3, 0, 0]);
+    assert.deepEqual([...set.leftOut(['next'], kind=>kind === 'thing')].slice(3), [0, 0, 0, 0]);
+    /** @type {[number, number][]} */
+    const run = [[0, 1], [1, 7], [1, 8], [2, 1], [2, 2], [1, 9], [2, 3], [1, 6], [3, 4], [2, 5]];
+    assert.equal(played(run, all), 'b7 u2 b9 u3 m4');
+    assert.equal(played(run, null), 'k1 b7 b8 u1 u2 b9 u3 b6 m4 u5');
+    assert.throws(()=>commandSet([['Known', 1]], { Known: { ...entry('k', { knownFrom: 'twin' }),
+        objects: [0] } }), /names objects/);
 });

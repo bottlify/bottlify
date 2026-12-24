@@ -139,7 +139,8 @@ export function emptyRecord(){
  *     The device's state, as a block reads and writes it. Every member is
  *     live; the block never keeps one of these.
  * @property {Map<number, number>} renderStates
- * @property {(stage: number) => Map<number, number>} stageStates
+ * @property {(stage: number) => Map<number, number>} stageStatesFor
+ * @property {Map<number, Map<number, number>>} stageStates  those asked for so far
  * @property {Map<number, any>} textures
  * @property {Map<number, Float32Array>} transforms
  * @property {Map<number, { light: any, enabled: boolean }>} lights
@@ -334,12 +335,12 @@ export function captureRecord(record, view, options = {}){
     }
     for (const key of record.stageStates.keys())
     {
-        record.stageStates.set(key, view.stageStates(key >>> 8).get(key & 0xff) ?? 0);
+        record.stageStates.set(key, view.stageStatesFor(key >>> 8).get(key & 0xff) ?? 0);
     }
     for (const key of record.samplerStates.keys())
     {
         record.samplerStates.set(key,
-            view.stageStates(key >>> 8).get(SAMPLER_STATE_KEY[key & 0xff]) ?? 0);
+            view.stageStatesFor(key >>> 8).get(SAMPLER_STATE_KEY[key & 0xff]) ?? 0);
     }
     for (const stage of record.textures.keys())
     {
@@ -426,10 +427,10 @@ export function applyRecord(record, view){
         view.renderStates.set(state, value);
     });
     record.stageStates.forEach((value, key)=>{
-        view.stageStates(key >>> 8).set(key & 0xff, value);
+        view.stageStatesFor(key >>> 8).set(key & 0xff, value);
     });
     record.samplerStates.forEach((value, key)=>{
-        view.stageStates(key >>> 8).set(SAMPLER_STATE_KEY[key & 0xff], value);
+        view.stageStatesFor(key >>> 8).set(SAMPLER_STATE_KEY[key & 0xff], value);
     });
     record.textures.forEach((texture, stage)=>{
         if (texture)
