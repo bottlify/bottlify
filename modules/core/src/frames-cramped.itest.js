@@ -174,7 +174,7 @@ async function run(executable, { ram, cores, quota = 4 * ram }){
             app.on('loss', (/** @type {any} */ event)=>
                 losses.push(`${event.api}: ${event.detail}`));
             const code = await app.run({ timeoutMs: 100_000 }) >>> 0;
-            const { metrics } = app.diagnostics().find((/** @type {any} */ table)=>
+            const { metrics } = (await app.debug.tables()).find((/** @type {any} */ table)=>
                 table.name === 'cpu');
             return { code, losses, frames: metrics.cork.frameBacking };
         }

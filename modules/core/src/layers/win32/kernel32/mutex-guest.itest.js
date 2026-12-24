@@ -114,7 +114,7 @@ async function run(executable, cores){
     try
     {
         const code = await app.run({ timeoutMs: 120_000 });
-        const tables = await app.diagnostics();
+        const tables = await app.debug.tables();
         const bridge = (Array.isArray(tables) ? tables : []).find(table=>table.name === 'bridge');
         /** @param {string} name */
         const crossings = name=>Number((bridge?.metrics?.byFunction ?? [])

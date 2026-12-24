@@ -149,7 +149,7 @@ async function run(){
     try
     {
         assert.equal(await app.run({ timeoutMs: 60000 }), 0, 'the program exits 0');
-        const bridge = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'bridge');
+        const bridge = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'bridge');
         const text = output.join('');
         const view = new DataView(Uint8Array.from({ length: text.length >> 1 },
             (_, i)=>parseInt(text.slice(i * 2, i * 2 + 2), 16)).buffer);
