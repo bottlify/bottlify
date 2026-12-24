@@ -2352,6 +2352,7 @@ export function createWin32Module(){
                 /** @param {import('./user32/messages.js').PostedMessage} message */
                 post: message=>queue.post(message),
                 signalEvent,
+                resetEvent: handle=>void eventSignals.reset(handle),
             }));
 
             // The host's half of a critical section: the queue behind a contended
