@@ -29,6 +29,7 @@ import {
     FORMAT_VIDEO_INFO, FORMAT_WAVE_FORMAT_EX, GUID_NULL, MEDIATYPE_AUDIO, MEDIATYPE_STREAM,
     MEDIATYPE_VIDEO, STATE_STOPPED,
 } from './filter.js';
+import { MEDIASUBTYPE } from './colorspace.js';
 import { VIDEOINFOHEADER } from '../common/media-type.js';
 import { BITMAPINFOHEADER } from '../gdi32/structs.js';
 
@@ -172,10 +173,10 @@ export const audioSubtype = tag=>subtypeOf(tag & 0xffff);
 const RGB_SUBTYPES = /** @type {Record<number, string>} */ ({
     1: '{E436EB78-524F-11CE-9F53-0020AF0BA770}',
     4: '{E436EB79-524F-11CE-9F53-0020AF0BA770}',
-    8: '{E436EB7A-524F-11CE-9F53-0020AF0BA770}',
-    16: '{E436EB7C-524F-11CE-9F53-0020AF0BA770}',
-    24: '{E436EB7D-524F-11CE-9F53-0020AF0BA770}',
-    32: '{E436EB7E-524F-11CE-9F53-0020AF0BA770}',
+    8: MEDIASUBTYPE.RGB8,
+    16: MEDIASUBTYPE.RGB555,
+    24: MEDIASUBTYPE.RGB24,
+    32: MEDIASUBTYPE.RGB32,
 });
 
 /**
@@ -310,27 +311,22 @@ export async function parseWave(read, size){
  *
  * @param {Uint8Array} bitmap  The stream format, a BITMAPINFOHEADER and what follows.
  * @param {number} frameTime   REFERENCE_TIME a frame.
- * @param {number} bitRate
- * @param {number} [sampleSize]  The image's size where absent.
+ * @param {number} sampleSize  AVISTREAMHEADER.dwSampleSize, zero for variable sizes.
  * @returns {import('./filter.js').MediaType}
  */
-function videoType(bitmap, frameTime, bitRate, sampleSize){
+function videoType(bitmap, frameTime, sampleSize){
     const V = VIDEOINFOHEADER;
     const B = BITMAPINFOHEADER;
     const format = new Uint8Array(V.bmiHeader + bitmap.length);
     const view = viewOf(format);
     format.set(bitmap, V.bmiHeader);
     const header = viewOf(bitmap);
-    view.setUint32(V.dwBitRate, bitRate >>> 0, true);
     view.setBigInt64(V.AvgTimePerFrame, BigInt(Math.round(frameTime)), true);
     const compression = header.getUint32(B.biCompression, true);
     const bits = header.getUint16(B.biBitCount, true);
-    // The splitter says nothing of how the frames are compressed: no temporal
-    // compression, a sample the size of the image, as Windows' does.
     return {
         major: MEDIATYPE_VIDEO, sub: videoSubtype(compression, bits),
-        fixed: compression === 0, temporal: false,
-        sampleSize: sampleSize ?? header.getUint32(B.biSizeImage, true),
+        fixed: sampleSize !== 0, temporal: false, sampleSize: sampleSize || 1,
         formatType: FORMAT_VIDEO_INFO, format,
     };
 }
@@ -464,7 +460,7 @@ export async function parseAvi(read, size){
         {
             const frameTime = header.scale * UNITS / header.rate;
             streamOf.push(streams.length);
-            streams.push({ name, type: videoType(header.format, frameTime, 0, header.suggested),
+            streams.push({ name, type: videoType(header.format, frameTime, header.sampleSize),
                 clock: streamClock(TIME_FORMAT_FRAME, header.rate, header.scale, CAPABILITIES),
                 largest: header.suggested });
         }
@@ -1043,20 +1039,27 @@ export function createParsers(base, host){
      * @param {import('./filter.js').Filter} filter @param {ParsedStream} parsed
      * @returns {import('./filter.js').PinSpec}
      */
-    const outputPin = (filter, parsed)=>({
-        name: parsed.name,
-        direction: 'output',
-        types: ()=>[parsed.type],
-        // The stream's own type and no other: a parser converts nothing.
-        accepts: (pin, type)=>type.major === parsed.type.major && type.sub === parsed.type.sub
-            && type.formatType === parsed.type.formatType
-            && type.format.length === parsed.type.format.length
-            && type.format.every((byte, at)=>byte === parsed.type.format[at]),
-        allocator: { buffers: BUFFERS, size: Math.max(1, parsed.largest), align: 1, prefix: 0 },
-        interfaces: [
-            describe(IID_IMEDIA_SEEKING, IMEDIA_SEEKING_SLOTS, seeking(filter, parsed.clock)),
-            describe(IID_IMEDIA_POSITION, IMEDIA_POSITION_SLOTS, position(filter))],
-    });
+    const outputPin = (filter, parsed)=>{
+        const { type } = parsed;
+        // A 32-bit DIB can expose its high byte as alpha or leave it unused.
+        const types = type.sub === MEDIASUBTYPE.RGB32
+            ? [{ ...type, sub: MEDIASUBTYPE.ARGB32 }, type] : [type];
+        return {
+            name: parsed.name,
+            direction: 'output',
+            types: ()=>types,
+            accepts: (pin, wanted)=>wanted.major === type.major
+                && types.some(offered=>offered.sub === wanted.sub)
+                && wanted.formatType === type.formatType
+                && wanted.format.length === type.format.length
+                && wanted.format.every((byte, at)=>byte === type.format[at]),
+            allocator: { buffers: BUFFERS, size: Math.max(1, parsed.largest), align: 1, prefix: 0 },
+            interfaces: [
+                describe(IID_IMEDIA_SEEKING, IMEDIA_SEEKING_SLOTS, seeking(filter, parsed.clock)),
+                describe(IID_IMEDIA_POSITION, IMEDIA_POSITION_SLOTS, position(filter)),
+            ],
+        };
+    };
 
     /**
      * Takes a file's output pins away, each disconnected first.
