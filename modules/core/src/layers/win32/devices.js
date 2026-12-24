@@ -156,5 +156,27 @@ export const SOUND_DEVICE_GUID = '{BD6DD71B-3DEB-4BF1-B3A6-2F5C9A8E7D41}';
  * on it, and it names nothing it could open.
  */
 export const SOUND_DEVICE_INTERFACE = '\\\\?\\bottlify#wave#out';
+/**
+ * The version as NVIDIA counts its drivers, a hundredfold: the file version's last five digits,
+ * 6.14.10.8443 being 84.43 and 8.17.12.7061 being 270.61. 0 for a card whose driver is not known.
+ *
+ * @param {VideoCard} card
+ */
+export const nvidiaRelease = card=>{
+    const { low } = driverVersionWords(card);
+    return (low >>> 16) % 10 * 10000 + (low & 0xffff) % 10000;
+};
+
+/** The first driver that brings its own interface, nvapi.dll: 81.20 (NVAPI's system requirements). */
+const FIRST_RELEASE = 8120;
+
+/**
+ * Whether a machine with this card has nvapi.dll.
+ *
+ * @param {VideoCard} card
+ */
+export const hasNvapi = card=>card.vendorId === PCI_VENDOR_IDS.nvidia
+    && (nvidiaRelease(card) === 0 || nvidiaRelease(card) >= FIRST_RELEASE);
+
 /** The one display's device name: EnumDisplayDevices, CreateDC, DxDiag. */
 export const DISPLAY_DEVICE_NAME = '\\\\.\\DISPLAY1';

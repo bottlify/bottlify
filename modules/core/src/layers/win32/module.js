@@ -36,7 +36,7 @@ import { createCriticalSections } from './kernel32/critical.js';
 import { CRITICAL_SECTION } from './kernel32/lock-code.js';
 import { createLocaleFunctions, decodeAnsi, encodeAnsi } from './kernel32/locale.js';
 import { createGuest } from './common/guest.js';
-import { PCI_VENDOR_IDS, videoCard } from './devices.js';
+import { hasNvapi, videoCard } from './devices.js';
 import { guestEntry } from './msvcrt/guest-code.js';
 import * as kernel32InGuest from './kernel32/inguest.js';
 import { COMPILED as KERNEL32_COMPILED } from './kernel32/inguest.calls.js';
@@ -5203,9 +5203,9 @@ export function createWin32Module(){
                 'cryptnet.dll': ()=>({}),
                 'msasn1.dll': ()=>({}),
 
-                // The display driver's interface, beside an NVIDIA card alone: a program
-                // tells whose card this is by whether the library loads.
-                ...Object.fromEntries((card.vendorId === PCI_VENDOR_IDS.nvidia
+                // The display driver's interface, where the card's driver brings one: a
+                // program tells whose card this is by whether the library loads.
+                ...Object.fromEntries((hasNvapi(card)
                     ? ['nvapi.dll', 'nvapi64.dll'] : []).map(library=>[library,
                     (/** @type {any} */ { createNvapiFunctions })=>createNvapiFunctions({
                         guest, card, divergence: config?.divergence,

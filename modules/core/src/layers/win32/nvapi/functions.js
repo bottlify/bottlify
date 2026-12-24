@@ -13,7 +13,7 @@
  */
 
 import { struct } from '../../../system/layout.js';
-import { VIDEO_ADAPTER_NAME, driverVersionWords } from '../devices.js';
+import { VIDEO_ADAPTER_NAME, nvidiaRelease } from '../devices.js';
 
 const NVAPI_OK = 0;
 const NVAPI_INVALID_ARGUMENT = -5;
@@ -41,17 +41,6 @@ const SLI_STATE_2_SIZE = SLI_STATE_1.SIZE + 4;
 const structVersion = (size, version)=>size | version << 16;
 
 /**
- * The version as NVIDIA counts its drivers, a hundredfold: the file version's last five digits,
- * 6.14.10.8443 being 84.43 and 8.17.12.7061 being 270.61.
- *
- * @param {import('../devices.js').VideoCard} card
- */
-const releaseOf = card=>{
-    const { low } = driverVersionWords(card);
-    return (low >>> 16) % 10 * 10000 + (low & 0xffff) % 10000;
-};
-
-/**
  * @param {Object} host
  * @param {import('../common/guest.js').Guest} host.guest
  * @param {import('../devices.js').VideoCard} host.card  An NVIDIA one.
@@ -64,8 +53,46 @@ export function createNvapiFunctions({ guest, card, addressOf, divergence }){
     /** @param {number} address @param {string} text */
     const shortString = (address, text)=>guest.writeAnsi(address, text.slice(0, SHORT_STRING - 1));
 
+    const release = nvidiaRelease(card);
+    /**
+     * The driver's version, for a card whose driver is known: absent for another, as a program
+     * told version 0 takes it for a driver too old.
+     *
+     * @type {Record<number, [string, (args: number[]) => number]>}
+     */
+    const versions = release === 0 ? {} : {
+        0x2926aaad: ['NvAPI_Status NvAPI_SYS_GetDriverAndBranchVersion(NvU32 *, char *)',
+            ([version, branch])=>{
+                if (version === 0 || branch === 0)
+                {
+                    return NVAPI_INVALID_ARGUMENT;
+                }
+                guest.set32(version, release);
+                shortString(branch, BRANCH);
+                return NVAPI_OK;
+            }],
+        // The display may be none in particular (NVAPI_DEFAULT_HANDLE): there is one driver.
+        0xf951a4d1: ['NvAPI_Status NvAPI_GetDisplayDriverVersion(NvDisplayHandle, void *)',
+            ([, out])=>{
+                if (out === 0)
+                {
+                    return NVAPI_INVALID_ARGUMENT;
+                }
+                const { SIZE } = DISPLAY_DRIVER_VERSION;
+                if (guest.u32(out) !== structVersion(SIZE, 1))
+                {
+                    return NVAPI_INCOMPATIBLE_STRUCT_VERSION;
+                }
+                guest.fill(out + 4, 0, SIZE - 4);
+                guest.set32(out + DISPLAY_DRIVER_VERSION.drvVersion, release);
+                shortString(out + DISPLAY_DRIVER_VERSION.szBuildBranchString, BRANCH);
+                shortString(out + DISPLAY_DRIVER_VERSION.szAdapterString, VIDEO_ADAPTER_NAME);
+                return NVAPI_OK;
+            }],
+    };
     /** By the id nvapi_QueryInterface is asked with. @type {Record<number, [string, (args: number[]) => number]>} */
     const interfaces = {
+        ...versions,
         0x0150e828: ['NvAPI_Status NvAPI_Initialize(void)', ()=>NVAPI_OK],
         0xd22bdd7e: ['NvAPI_Status NvAPI_Unload(void)', ()=>NVAPI_OK],
         0xe5ac921f: ['NvAPI_Status NvAPI_EnumPhysicalGPUs(NvPhysicalGpuHandle *, NvU32 *)',
@@ -89,34 +116,6 @@ export function createNvapiFunctions({ guest, card, addressOf, divergence }){
                     return NVAPI_INVALID_ARGUMENT;
                 }
                 shortString(name, VIDEO_ADAPTER_NAME);
-                return NVAPI_OK;
-            }],
-        0x2926aaad: ['NvAPI_Status NvAPI_SYS_GetDriverAndBranchVersion(NvU32 *, char *)',
-            ([version, branch])=>{
-                if (version === 0 || branch === 0)
-                {
-                    return NVAPI_INVALID_ARGUMENT;
-                }
-                guest.set32(version, releaseOf(card));
-                shortString(branch, BRANCH);
-                return NVAPI_OK;
-            }],
-        // The display may be none in particular (NVAPI_DEFAULT_HANDLE): there is one driver.
-        0xf951a4d1: ['NvAPI_Status NvAPI_GetDisplayDriverVersion(NvDisplayHandle, void *)',
-            ([, out])=>{
-                if (out === 0)
-                {
-                    return NVAPI_INVALID_ARGUMENT;
-                }
-                const { SIZE } = DISPLAY_DRIVER_VERSION;
-                if (guest.u32(out) !== structVersion(SIZE, 1))
-                {
-                    return NVAPI_INCOMPATIBLE_STRUCT_VERSION;
-                }
-                guest.fill(out + 4, 0, SIZE - 4);
-                guest.set32(out + DISPLAY_DRIVER_VERSION.drvVersion, releaseOf(card));
-                shortString(out + DISPLAY_DRIVER_VERSION.szBuildBranchString, BRANCH);
-                shortString(out + DISPLAY_DRIVER_VERSION.szAdapterString, VIDEO_ADAPTER_NAME);
                 return NVAPI_OK;
             }],
         // One GPU draws every frame: one group of one, the same frame after frame.

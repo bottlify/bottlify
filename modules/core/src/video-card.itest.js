@@ -15,6 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
 import { VIDEO_ADAPTER_NAME, VIDEO_CARDS } from './layers/win32/devices.js';
 
 const MB = 1024 * 1024;
@@ -73,19 +74,21 @@ const ASKED = ['ddraw', 'd3d8', 'd3d9', 'file', 'dxgi', 'budget', 'user32', 'set
     'dxdiag'];
 
 /** What nvapi says beside each card: the driver as NVIDIA counts it, and the one GPU's name. */
-const RELEASES = /** @type {Record<string, number>} */ ({ sm1: 6693, sm3: 8443, sm4: 10065,
-    sm5: 27061 });
+const RELEASES = /** @type {Record<string, number>} */ ({ sm3: 8443, sm4: 10065, sm5: 27061 });
 
 /**
  * @param {any} options @param {string[]} wanted  The ids, the version and the megabytes.
+ * @param {number | string | null} [nvapiSays]  Its driver, '-' for one not told; null, no nvapi.
  */
-async function everyoneSays(options, wanted){
-    const release = RELEASES[options.gpuProfile];
+async function everyoneSays(options, wanted,
+    nvapiSays = RELEASES[options.gpuProfile] ?? null)
+{
     for (const [name, asked] of /** @type {[string, string[]][]} */ ([['card', ASKED],
         ['card64', ASKED.filter(who=>who !== 'd3d8')]]))
     {
         const { said, nvapi } = await answers(name, options);
-        assert.equal(nvapi, release ? `nvapi ${release} ${VIDEO_ADAPTER_NAME}` : 'nvapi absent');
+        assert.equal(nvapi, nvapiSays === null ? 'nvapi absent'
+            : `nvapi ${nvapiSays} ${VIDEO_ADAPTER_NAME}`);
         assert.deepEqual(Object.keys(said), asked, name);
         for (const [who, parts] of Object.entries(said))
         {
@@ -107,10 +110,17 @@ for (const [profile, card] of Object.entries(VIDEO_CARDS))
         { timeout: 200000 }, ()=>everyoneSays({ gpuProfile: profile }, wantedOf(card)));
 }
 
-test('shown as the browser\'s, every API gives its vendor, and no device',
-    { timeout: 200000 }, async()=>{
-        await everyoneSays({}, ['0000:0000:00000000:00', '1.0.0.0', '256']);
-    });
+for (const [vendor, id, nvapiSays] of /** @type {[string, string, string | null][]} */ ([
+    ['', '0000', null], ['nvidia', '10de', '-'], ['amd', '1002', null]]))
+{
+    test(`shown as the host's${vendor && `, ${vendor}'s`}, every API gives its vendor alone`,
+        { timeout: 200000 }, async()=>{
+            const gpu = createFakeDevice();
+            await everyoneSays({ device: { device: gpu.device, queue: gpu.queue,
+                screen: gpu.screen, canvas: gpu.canvas, adapter: { vendor } } },
+            [`${id}:0000:00000000:00`, '1.0.0.0', '256'], nvapiSays);
+        });
+}
 
 test('a bottle\'s own memory stands above the card\'s, for every API',
     { timeout: 200000 }, async()=>{

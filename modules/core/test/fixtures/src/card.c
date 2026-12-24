@@ -387,16 +387,24 @@ static void nvapi(void)
     *(DWORD *)block = 140 | 1 << 16;
     if (went("nvapi", ((long (*)(void))query(0x0150e828))() == 0
         && ((long (*)(HANDLE *, DWORD *))query(0xe5ac921f))(gpus, &count) == 0 && count == 1
-        && ((long (*)(DWORD *, char *))query(0x2926aaad))(&release, branch) == 0
-        && ((long (*)(HANDLE, void *))query(0xf951a4d1))(0, block) == 0
-        && ((DWORD *)block)[1] == release
+        /* Both of the driver's versions, or neither. */
+        && (query(0x2926aaad) ? ((long (*)(DWORD *, char *))query(0x2926aaad))(&release, branch) == 0
+            && ((long (*)(HANDLE, void *))query(0xf951a4d1))(0, block) == 0
+            && ((DWORD *)block)[1] == release && release : !query(0xf951a4d1))
         && ((long (*)(void *, DWORD *))query(0x4b708b54))(block, sli) == 0 && sli[2] == 1
         && ((long (*)(HANDLE, char *))query(0xceee8e9f))(gpus[0], (char *)block) == 0
         && ((long (*)(HANDLE, char *))query(0xceee8e9f))(0, (char *)block) == -101
         && !query(0x12345678) && !query(0x12345678)))
     {
         say("nvapi ");
-        number(release, 10, 1);
+        if (release)
+        {
+            number(release, 10, 1);
+        }
+        else
+        {
+            say("-");
+        }
         say(" ");
         say((char *)block);
         say("\r\n");

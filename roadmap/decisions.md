@@ -2010,8 +2010,10 @@ so an 8800 on XP names a Vista driver. `graphics.videoMemory` stands above the c
 A bottle that names no card (`gpuProfile`) is shown one of its graphics' years: the GeForce4 for
 DirectX 7 and 8, the 8800 for 10, the GTX 480 for 11. DirectX 9 and no choice keep the browser's
 card until games have been run with each (`choice.js` `DIRECTX9_CARD`), and so does OpenGL.
-`nvapi.dll` and `nvapi64.dll` are beside an NVIDIA card alone, as its driver brings them: they give
-the driver, the one GPU and its name, and no SLI, and an interface they lack is absent and said.
+`nvapi.dll` and `nvapi64.dll` are beside an NVIDIA card alone, as its driver brings them, from
+release 81.20 on (NVIDIA's own system requirements for them), so not beside the GeForce4: they give
+the driver, the one GPU and its name, and no SLI. An interface they lack is absent and said, the
+driver's version among them for the browser's card, whose driver is not known.
 A card changed under a bottle - by its settings or by a later version of this engine - is another
 card to a program at its next start, as a card exchanged in a machine is: one that kept the old
 answer in its settings asks or sets itself up again. SetupAPI has the new one alone. *2026-12-24.*
