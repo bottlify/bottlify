@@ -7,7 +7,7 @@
 /*
  * Memory a program is given is there: it commits a MiB at a time to what GlobalMemoryStatusEx
  * says can be committed, or till it is refused, writes every page of it, a thread made and ended
- * meanwhile, and reads it all back. With an argument it first takes that many MiB by the heap.
+ * meanwhile, and reads it all back.
  */
 #include "rt.h"
 typedef unsigned long long wide;
