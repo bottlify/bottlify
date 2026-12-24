@@ -86,59 +86,65 @@ export function ropUsesSource(table){
     return ropDependsOn(table, 2);
 }
 
-/**
- * @param {number} table    From `ropTable`.
- * @param {number} pattern
- * @param {number} source
- * @param {number} destination
- * @returns {number}
- */
-export function applyRop(table, pattern, source, destination){
-    const p = pattern >>> 0;
-    const s = source >>> 0;
-    const d = destination >>> 0;
-    let out = 0;
-    // Sum of the minterms the table selects. Each term is the AND of the three
-    // operands or their complements, so the whole word is evaluated at once and
-    // every bit plane gets the same function independently.
-    for (let index = 0; index < 8; index++)
-    {
-        if (((table >>> index) & 1) === 0)
-        {
-            continue;
-        }
-        out |= ((index & 4) !== 0 ? p : ~p)
-            & ((index & 2) !== 0 ? s : ~s)
-            & ((index & 1) !== 0 ? d : ~d);
-    }
-    return out >>> 0;
+/** @param {number} table @returns {boolean} */
+export function ropUsesDestination(table){
+    return ropDependsOn(table, 1);
 }
 
 /**
+ * The operation on one word: its pattern, its source and what is there.
+ *
+ * Each bit of the table selects the AND of the three operands or their complements: spread
+ * over a word, it is a mask, and every bit plane gets the same function at once.
+ *
+ * @param {number} table  From `ropTable`.
+ * @param {number} p @param {number} s @param {number} d
+ * @returns {number} the word, as a signed one
+ */
+export function combineWord(table, p, s, d){
+    return (p & ((s & ((d & -(table >>> 7 & 1)) | (~d & -(table >>> 6 & 1))))
+            | (~s & ((d & -(table >>> 5 & 1)) | (~d & -(table >>> 4 & 1))))))
+        | (~p & ((s & ((d & -(table >>> 3 & 1)) | (~d & -(table >>> 2 & 1))))
+            | (~s & ((d & -(table >>> 1 & 1)) | (~d & -(table & 1))))));
+}
+
+/**
+ * The operation over a run of words, its result where the destination's were. An operand the
+ * table does not look at may be any array. The masks are `combineWord`'s, made once a run.
+ *
+ * @param {number} table  From `ropTable`.
+ * @param {Uint32Array} own  The destination's words.
+ * @param {ArrayLike<number>} patterns @param {ArrayLike<number>} sources
+ * @param {number} from @param {number} to
+ * @param {number} [at]  Where the destination's words stand, past the operands'.
+ */
+export function combineRow(table, own, patterns, sources, from, to, at = 0){
+    const m0 = -(table & 1);
+    const m1 = -(table >>> 1 & 1);
+    const m2 = -(table >>> 2 & 1);
+    const m3 = -(table >>> 3 & 1);
+    const m4 = -(table >>> 4 & 1);
+    const m5 = -(table >>> 5 & 1);
+    const m6 = -(table >>> 6 & 1);
+    const m7 = -(table >>> 7 & 1);
+    for (let i = from; i < to; i++)
+    {
+        const p = patterns[i];
+        const s = sources[i];
+        const d = own[at + i];
+        own[at + i] = (p & ((s & ((d & m7) | (~d & m6))) | (~s & ((d & m5) | (~d & m4)))))
+            | (~p & ((s & ((d & m3) | (~d & m2))) | (~s & ((d & m1) | (~d & m0)))));
+    }
+}
+
+/**
+ * A pen's operation as a table of three operands, the pen in the pattern's place and the source
+ * not looked at.
+ *
  * @param {number} rop2   R2_BLACK through R2_WHITE.
- * @returns {number} the four-bit truth table over (pen, destination)
+ * @returns {number}
  */
 export function rop2Table(rop2){
-    return (rop2 - 1) & 0xf;
-}
-
-/**
- * @param {number} table   From `rop2Table`.
- * @param {number} pen
- * @param {number} destination
- * @returns {number}
- */
-export function applyRop2(table, pen, destination){
-    const p = pen >>> 0;
-    const d = destination >>> 0;
-    let out = 0;
-    for (let index = 0; index < 4; index++)
-    {
-        if (((table >>> index) & 1) === 0)
-        {
-            continue;
-        }
-        out |= ((index & 2) !== 0 ? p : ~p) & ((index & 1) !== 0 ? d : ~d);
-    }
-    return out >>> 0;
+    const two = (rop2 - 1) & 0xf;
+    return (two & 3) * 0x05 | (two >>> 2) * 0x50;
 }
