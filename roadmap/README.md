@@ -5,6 +5,7 @@
 - [One set of frames for a file](file-frames.md) - plan: every view of a file, in any process, over the same pages.
 - [File dialogs a person can answer](file-dialogs.md) - plan: open, save and pick a folder over one dialog on the bottle's volume.
 - [Menus a person can use](menus.md) - plan: a window's menu bar drawn, popup menus shown and tracked, by one layout, one painter and one loop.
+- [The frame is shown where it is drawn](frame-shown-where-drawn.md) - plan: the canvas and the screen on the graphics thread, one presenter in two halves, in five steps.
 - **[`cork-plan.md`](cork-plan.md):** cork's speed taken back, then direct calls, function regions and tiers (a plan).
 - **[`x64.md`](x64.md):** 64-bit programs.
 - **[`d3dx9-effect.md`](d3dx9-effect.md):** how a D3DX effect holds its values at both widths (a plan).
