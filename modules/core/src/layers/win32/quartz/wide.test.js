@@ -167,7 +167,7 @@ const of = (/** @type {string} */ one, /** @type {string[]} */ ...names)=>
 const UNREAD = Object.fromEntries(/** @type {[string, string[]][]} */ ([
     ['looked for among the graph\'s own, by its whole address', of('IFilterGraph2',
         'RemoveFilter pFilter', 'Render ppinOut')],
-    ['no filter is found by name, and no list of files is read', of('IFilterGraph2',
+    ['the graph is empty and no list of files is read', of('IFilterGraph2',
         'FindFilterByName pName', 'RenderFile lpcwstrPlayList')],
     ['known by its whole address, and a buffer is handed out whatever its times',
         of('IMemAllocator', 'ReleaseBuffer pBuffer', 'GetBuffer pStartTime',
