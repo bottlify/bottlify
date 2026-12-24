@@ -28,7 +28,7 @@
  */
 
 import { combineRow, combineWord, ropTable, ropUsesPattern, ropUsesSource } from './rop.js';
-import { blitRows, drawPixel, wordsOf } from './words.js';
+import { blitRows, cutsColours, drawPixel, fiveBits, wordsOf } from './words.js';
 import { TRANSPARENT_PIXEL } from './brush.js';
 import {
     MONOCHROME, colorToPixel, createSurface, intersectRect, isEmptyRect, surfaceBounds,
@@ -673,6 +673,7 @@ export function stretchBlt(options){
             && bitBlt(options);
     }
     const toWord = dest.toWord && wordsOf(dest);
+    const cuts = cutsColours(dest, options.src);
     tookPixels(`stretch: ${declined}; to ${shapeOf(dest)}, from ${shapeOf(options.src)}`);
     return stretchEach(options, (x, y, src, left, top, right, bottom)=>{
         const p = usesPattern && pattern ? pattern(x, y) : 0;
@@ -681,7 +682,8 @@ export function stretchBlt(options){
             return;
         }
         const combined = combine(src, left, top, right, bottom, mode);
-        drawPixel(dest, toWord, table, x, y, p, convert ? convert(combined) : combined);
+        const shown = convert ? convert(combined) : combined;
+        drawPixel(dest, toWord, table, x, y, p, cuts ? fiveBits(shown) : shown);
     });
 }
 
@@ -776,9 +778,11 @@ export function alphaBlend(options){
     const perPixel = options.perPixel === true;
     const convert = options.convert ?? null;
     const dest = options.dest;
+    const looked = dest.bitCount === 4 || dest.bitCount === 8;
     return stretchEach(options, (x, y, src, left, top)=>{
         const read = src.read(left, top);
-        dest.write(x, y, blendPixel(convert ? convert(read) : read, dest.read(x, y), constant,
-            perPixel));
+        const mixed = blendPixel(convert ? convert(read) : read, dest.read(x, y), constant,
+            perPixel);
+        dest.write(x, y, looked ? fiveBits(mixed) : mixed);
     });
 }

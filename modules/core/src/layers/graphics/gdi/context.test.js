@@ -2419,3 +2419,33 @@ test('StretchDIBits counts its whole rectangle in the bounds, whatever pixels it
     drawing.stretchDIBits(HDC, { ...request, xDest: 2, yDest: 3, destWidth: -2, destHeight: -2 });
     assert.deepEqual(context.state.boundingRect, { left: 0, top: 1, right: 6, bottom: 7 });
 });
+
+test('on a one-bit section a pen\'s colour is the entry its background is not', ()=>{
+    // Wine's dib.c on "1": a table of blue and red, a blue the table does not quite have.
+    const { fns, guest } = wiredGdi();
+    const [HEADER, OUT, BITS] = [0x400, 0x500, 0x600];
+    guest.set32s(HEADER, [40, 8, -1, 1 | 1 << 16, 0, 0, 0, 0, 2, 0, 0x000001ff, 0x00ff0000]);
+    const dc = fns.CreateCompatibleDC.handler([0]);
+    fns.SelectObject.handler([dc, fns.CreateDIBSection.handler([dc, HEADER, 0, OUT, 0, 0])]);
+    const bits = guest.u32(OUT) || BITS;
+    /** The row of eight pixels, a line of the colour over it. @param {number} colour */
+    const drawn = colour=>{
+        fns.SelectObject.handler([dc, fns.CreatePen.handler([0, 1, colour])]);
+        fns.PatBlt.handler([dc, 0, 0, 8, 1, 0x42]);
+        guest.set32s(0x700, [2, 0, 6, 0]);
+        fns.Polyline.handler([dc, 0x700, 2]);
+        return guest.u8(bits);
+    };
+    const [BLUE, GREEN, RED] = [0xff0000, 0x00ff00, 0x0000ff];
+    // Black is nearest red, green nearest blue.
+    fns.SetBkColor.handler([dc, 0]);
+    assert.equal(drawn(BLUE), 0);
+    fns.SetBkColor.handler([dc, GREEN]);
+    assert.equal(drawn(BLUE), 0b00111100);
+    assert.equal(drawn(GREEN), 0, 'the background itself');
+    assert.equal(drawn(RED), 0b00111100, 'one the table has');
+    // SetPixel takes the nearest, whatever the background.
+    fns.PatBlt.handler([dc, 0, 0, 8, 1, 0x42]);
+    fns.SetPixel.handler([dc, 0, 0, BLUE]);
+    assert.equal(guest.u8(bits), 0);
+});

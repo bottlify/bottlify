@@ -164,8 +164,11 @@ test('a blit of any table in any depth is each pixel\'s word through the operati
                 const [sx, sy] = which === 0 ? [fromX + viewX, fromY + viewY] : [fromX, fromY];
                 const seen = sx >= 0 && sy >= 0 && sx < WIDTH && sy < HEIGHT;
                 const held = seen ? wordAt(own, source, sx, sy) : 0;
+                const shown = (convert ?? (pixel=>pixel))(/** @type {any} */ (own).read(sx, sy));
+                // Into eight bits a deeper source's colour is cut to five bits a channel first.
+                const cut = kind.bitCount === 8 && own.bitCount > 8;
                 const s = same && !convert ? held : /** @type {any} */ (whole).toWord(
-                    (convert ?? (pixel=>pixel))(/** @type {any} */ (own).read(sx, sy)));
+                    cut ? (shown & 0xf8f8f8) + 0x040404 : shown);
                 setWordAt(whole, expected, toX, toY, slowly(mask && !mask(px, py) ? background
                     : table, /** @type {any} */ (whole).toWord(p), s, wordAt(whole, before, toX,
                     toY)));
