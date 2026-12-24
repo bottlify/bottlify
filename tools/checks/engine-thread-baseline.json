@@ -106,6 +106,7 @@
  "layers/graphics/seam/vtables.js",
  "layers/graphics/webgpu/features.js",
  "layers/graphics/webgpu/internal/bindings.js",
+ "layers/graphics/webgpu/internal/blend-part.js",
  "layers/graphics/webgpu/internal/changed.js",
  "layers/graphics/webgpu/internal/compose.js",
  "layers/graphics/webgpu/internal/depth.js",
