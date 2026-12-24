@@ -121,8 +121,8 @@ test('a file the build cannot make sense of is refused by name', async t=>{
     {
         return;
     }
-    assert.throws(
-        ()=>decoder.open(fileOver(new Uint8Array(4096).fill(0x5a))),
+    await assert.rejects(
+        ()=>decoder.openFile(fileOver(new Uint8Array(4096).fill(0x5a))),
         /not recognised|neither video nor audio/);
 });
 
@@ -136,7 +136,7 @@ test('a file FFmpeg complains of is refused, the complaint taken off its hands',
     const file = wav(new Int16Array(64), 22050);
     const shuffled = file.slice();
     shuffled.set(file.subarray(36), 12);
-    assert.throws(()=>decoder.open(fileOver(shuffled)), /media: the container was not recognised/);
+    await assert.rejects(()=>decoder.openFile(fileOver(shuffled)), /media: the container was not recognised/);
 });
 
 test('an empty file is refused rather than opened', async t=>{
@@ -145,7 +145,7 @@ test('an empty file is refused rather than opened', async t=>{
     {
         return;
     }
-    assert.throws(()=>decoder.open(fileOver(new Uint8Array(0))), /media:/);
+    await assert.rejects(()=>decoder.openFile(fileOver(new Uint8Array(0))), /media:/);
 });
 
 test('a clip reports what it holds, and hands back every sample of it', async t=>{
@@ -155,7 +155,7 @@ test('a clip reports what it holds, and hands back every sample of it', async t=
         return;
     }
     const samples = Int16Array.from({ length: 400 }, (_, i)=>(i * 37) % 4096 - 2048);
-    const clip = decoder.open(fileOver(wav(samples, 8000)));
+    const clip = await decoder.openFile(fileOver(wav(samples, 8000)));
 
     assert.equal(clip.hasAudio, true);
     assert.equal(clip.hasVideo, false);
@@ -199,7 +199,7 @@ test('every film decodes, frame for frame and sample for sample, as the build be
     }
     for (const [name, bytes, film] of await films())
     {
-        assert.deepEqual((await played(decoder.open(fileOver(bytes)))).film, film, name);
+        assert.deepEqual((await played(await decoder.openFile(fileOver(bytes)))).film, film, name);
         for (const piece of [1, 7, 4093])
         {
             const { file } = fetched(bytes, { piece, block: bytes.length });
@@ -340,7 +340,7 @@ test('the decoder holds what it decodes, whatever the size of the film', async t
         new DataView(head.buffer).setUint32(4, total - 8, true);
         new DataView(head.buffer).setUint32(40, total - 44, true);
         let furthest = 0;
-        const clip = decoder.open({ size: total, close(){},
+        const clip = await decoder.openFile({ size: total, close(){},
             read(/** @type {number} */ offset, /** @type {Uint8Array} */ into){
                 const count = Math.min(into.length, total - offset);
                 into.fill(0, 0, count);
@@ -404,7 +404,7 @@ test('a decoded clip is counted, and closeAll lets go of it', async t=>{
     {
         return;
     }
-    const clip = decoder.open(fileOver(wav(new Int16Array(64), 22050)));
+    const clip = await decoder.openFile(fileOver(wav(new Int16Array(64), 22050)));
     assert.equal(decoder.diagnostics().clips, 1);
     clip.decodeAudio();
     assert.ok(clip.audioPending() > 0, 'the samples are waiting to be taken');
@@ -427,7 +427,7 @@ test('with no clip open the decoder holds no memory, and the next film decodes t
         clip.decodeAudio();
         return clip.readAudio();
     };
-    const first = decoder.open(fileOver(bytes));
+    const first = await decoder.openFile(fileOver(bytes));
     const heard = firstSamples(first);
     assert.deepEqual(heard, samples.subarray(0, heard.length));
     const { file } = fetched(bytes, { block: bytes.length });
@@ -441,9 +441,9 @@ test('with no clip open the decoder holds no memory, and the next film decodes t
     second.close();
     assert.equal(heap(), 0, 'nothing is kept after the last close');
 
-    assert.throws(()=>decoder.open(fileOver(new Uint8Array(4096).fill(0x5a))), /media:/);
+    await assert.rejects(()=>decoder.openFile(fileOver(new Uint8Array(4096).fill(0x5a))), /media:/);
     assert.equal(heap(), 0, 'nor after a file refused');
-    const third = decoder.open(fileOver(bytes));
+    const third = await decoder.openFile(fileOver(bytes));
     assert.throws(()=>first.decodeAudio(), /closed clip/);
     assert.throws(()=>first.readAudio(), /closed clip/);
     assert.deepEqual(firstSamples(third), heard);
@@ -493,7 +493,7 @@ test('a synchronous audio sink borrows the decoder block and a failing sink rele
         const file = wav(samples, 22050);
         for (const fail of [true, false])
         {
-            const clip = decoder.open(fileOver(file));
+            const clip = await decoder.openFile(fileOver(file));
             clip.decodeAudio();
             let called = 0;
             const take = ()=>clip.readAudio((/** @type {Int16Array} */ pcm)=>{

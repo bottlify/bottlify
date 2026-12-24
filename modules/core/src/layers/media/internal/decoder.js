@@ -218,21 +218,32 @@ function decoderOver(module){
     let missedAt = 0;
     /** Opens under way, which hold the instance as an open clip does. */
     let opening = 0;
-    const enter = ()=>{
+    /** The instance on its way, one for every open that waits. @type {Promise<void> | null} */
+    let coming = null;
+    /**
+     * Made without holding the thread: the engine may run on a page's own (`?host=thread`),
+     * where a browser refuses to make one of a large module at once.
+     */
+    const make = async()=>{
+        const instance = await WebAssembly.instantiate(module, hostImports(()=>wasm.memory,
+            (source, offset, into, count)=>/** @type {Reading} */ (readings.get(source))
+                .read(offset, view(into, count))));
+        wasm = /** @type {DecoderExports} */ (/** @type {unknown} */ (instance.exports));
+        infoBuffer = wasm.media_alloc(INFO_FIELDS * 4);
+        if (!infoBuffer)
+        {
+            throw new Error('media: the decoder would not give up its first allocation');
+        }
+        live = true;
+    };
+    /** Holds the instance until `leave`, whether this is there by then or throws. */
+    const enter = async()=>{
+        opening++;
         if (!live)
         {
-            const instance = new WebAssembly.Instance(module, hostImports(()=>wasm.memory,
-                (source, offset, into, count)=>/** @type {Reading} */ (readings.get(source))
-                    .read(offset, view(into, count))));
-            wasm = /** @type {DecoderExports} */ (/** @type {unknown} */ (instance.exports));
-            infoBuffer = wasm.media_alloc(INFO_FIELDS * 4);
-            if (!infoBuffer)
-            {
-                throw new Error('media: the decoder would not give up its first allocation');
-            }
-            live = true;
+            coming ??= make().finally(()=>{ coming = null; });
+            await coming;
         }
-        opening++;
     };
     const rest = ()=>{
         if (live && opening === 0 && open.size === 0)
@@ -588,9 +599,102 @@ function decoderOver(module){
         return clip;
     };
 
+    /**
+     * A film over the live instance, its file read twice over: once for its picture and
+     * once for its sound, each with the other discarded.
+     *
+     * A file lays its sound out wherever its muxer chose, and an MPEG
+     * intro was measured with it up to 5 s behind the picture it belongs
+     * to. Read once, in the file's order, the sound could only be reached
+     * by decoding the picture that far ahead; read on its own it is taken
+     * as far ahead as the device needs (`decodeAudio`) while the picture is
+     * decoded only as it is due.
+     *
+     * @param {FilmFile} file @param {Clips} [owner]
+     * @returns {any} the clip
+     */
+    const openLive = (file, owner)=>{
+        if (!Number.isSafeInteger(file.size) || file.size <= 0)
+        {
+            throw new RangeError('media: invalid container size');
+        }
+        let picture = null;
+        let sound = null;
+        try
+        {
+            picture = openKept(file, Keep.VIDEO);
+            sound = openKept(file, Keep.AUDIO);
+        }
+        catch (e){
+            picture?.close();
+            throw e;
+        }
+        if (!picture && !sound)
+        {
+            throw new Error(`media: ${Failure.get(NO_STREAM)}`);
+        }
+        counters.opened++;
+        const shape = picture ?? sound;
+        let closed = false;
+        /** @param {string} what */
+        const alive = what=>{
+            if (closed)
+            {
+                throw new Error(`media: ${what} on a closed clip`);
+            }
+        };
+        const clip = {
+            ...shape,
+            sampleRate: sound?.sampleRate ?? 0,
+            channels: sound?.channels ?? 0,
+            hasVideo: Boolean(picture),
+            hasAudio: Boolean(sound),
+            /**
+             * Advances the picture by one frame.
+             * @returns {"frame" | "wait" | "end"}
+             */
+            decode(){
+                alive('decode');
+                if (!picture)
+                {
+                    return 'end';
+                }
+                const status = picture.decode();
+                clip.width = picture.width;
+                clip.height = picture.height;
+                return status;
+            },
+            /**
+             * Advances the sound alone, by as much as the decoder holds:
+             * take it with `readAudio`.
+             * @returns {"audio" | "wait" | "end"}
+             */
+            decodeAudio(){
+                alive('decodeAudio');
+                return sound ? sound.decode() : 'end';
+            },
+            frame: ()=>picture?.frame() ?? null,
+            audioPending: ()=>sound?.audioPending() ?? 0,
+            /** @param {(samples: Int16Array) => void} [consume] */
+            readAudio: consume=>sound?.readAudio(consume) ?? null,
+            close(){
+                if (closed)
+                {
+                    return;
+                }
+                closed = true;
+                owner?.delete(clip);
+                picture?.close();
+                sound?.close();
+                file.close();
+            },
+        };
+        return clip;
+    };
+
     const decoder = {
         /**
-         * Opens a film's file as `open` does, its missing blocks fetched and
+         * Opens a film (`openLive`), its file's missing blocks fetched and
          * the open begun again: nothing of it was shown yet. The file is the
          * decoder's from here, closed with the clip or where none is made.
          *
@@ -599,15 +703,16 @@ function decoderOver(module){
          * @returns {Promise<any>}
          */
         async openFile(file, owner, check){
-            enter();
             const again = patience();
             try
             {
+                await enter();
+                check?.();
                 for (;;)
                 {
                     try
                     {
-                        return decoder.open(file, owner);
+                        return openLive(file, owner);
                     }
                     catch (e){
                         if (!isMiss(e) || !file.fetch)
@@ -628,104 +733,6 @@ function decoderOver(module){
             {
                 leave();
             }
-        },
-
-        /**
-         * Opens a film, its file read twice over: once for its picture and
-         * once for its sound, each with the other discarded.
-         *
-         * A file lays its sound out wherever its muxer chose, and an MPEG
-         * intro was measured with it up to 5 s behind the picture it belongs
-         * to. Read once, in the file's order, the sound could only be reached
-         * by decoding the picture that far ahead; read on its own it is taken
-         * as far ahead as the device needs (`decodeAudio`) while the picture is
-         * decoded only as it is due.
-         *
-         * @param {FilmFile} file @param {Clips} [owner]
-         * @returns {any} the clip
-         */
-        open(file, owner){
-            if (!Number.isSafeInteger(file.size) || file.size <= 0)
-            {
-                throw new RangeError('media: invalid container size');
-            }
-            let picture = null;
-            let sound = null;
-            enter();
-            try
-            {
-                picture = openKept(file, Keep.VIDEO);
-                sound = openKept(file, Keep.AUDIO);
-            }
-            catch (e){
-                picture?.close();
-                throw e;
-            }
-            finally
-            {
-                leave();
-            }
-            if (!picture && !sound)
-            {
-                throw new Error(`media: ${Failure.get(NO_STREAM)}`);
-            }
-            counters.opened++;
-            const shape = picture ?? sound;
-            let closed = false;
-            /** @param {string} what */
-            const alive = what=>{
-                if (closed)
-                {
-                    throw new Error(`media: ${what} on a closed clip`);
-                }
-            };
-            const clip = {
-                ...shape,
-                sampleRate: sound?.sampleRate ?? 0,
-                channels: sound?.channels ?? 0,
-                hasVideo: Boolean(picture),
-                hasAudio: Boolean(sound),
-                /**
-                 * Advances the picture by one frame.
-                 * @returns {"frame" | "wait" | "end"}
-                 */
-                decode(){
-                    alive('decode');
-                    if (!picture)
-                    {
-                        return 'end';
-                    }
-                    const status = picture.decode();
-                    clip.width = picture.width;
-                    clip.height = picture.height;
-                    return status;
-                },
-                /**
-                 * Advances the sound alone, by as much as the decoder holds:
-                 * take it with `readAudio`.
-                 * @returns {"audio" | "wait" | "end"}
-                 */
-                decodeAudio(){
-                    alive('decodeAudio');
-                    return sound ? sound.decode() : 'end';
-                },
-                frame: ()=>picture?.frame() ?? null,
-                audioPending: ()=>sound?.audioPending() ?? 0,
-                /** @param {(samples: Int16Array) => void} [consume] */
-                readAudio: consume=>sound?.readAudio(consume) ?? null,
-                close(){
-                    if (closed)
-                    {
-                        return;
-                    }
-                    closed = true;
-                    owner?.delete(clip);
-                    picture?.close();
-                    sound?.close();
-                    file.close();
-                },
-            };
-            return clip;
         },
 
         /** Closes every clip still open. */

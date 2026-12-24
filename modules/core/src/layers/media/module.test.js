@@ -209,6 +209,25 @@ test('a URL is dormant until an explicit prepare or first clip, even for concurr
         assert.equal(api.available(), false);
     });
 
+test('a film opens where a module may not be made at once, one decoder for all that wait',
+    async t=>{
+        // A page's own thread, where the engine runs under `?host=thread`.
+        t.mock.method(WebAssembly, 'Instance', function refused(){
+            throw new RangeError('WebAssembly.Instance is disallowed on the main thread');
+        });
+        const made = t.mock.method(WebAssembly, 'instantiate');
+        const api = await mediaModule.create({ wasmBytes: fixture });
+        const opens = [1, 2].map(()=>api.open(fileOver(new Uint8Array(0))));
+        for (const open of opens)
+        {
+            await assert.rejects(open, /invalid container size/, 'past the decoder, to the file');
+        }
+        assert.equal(made.mock.callCount(), 1);
+        await assert.rejects(api.open(fileOver(new Uint8Array(0))), /invalid container size/);
+        assert.equal(made.mock.callCount(), 2, 'let go of with no film open, and made again');
+        await mediaModule.dispose();
+    });
+
 test('an optional decoder can retry network and HTTP failures and use a generic MIME type',
     async t=>{
         let attempts = 0;
