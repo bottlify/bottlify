@@ -14,6 +14,7 @@
  */
 
 import { imageSteps } from '../image.js';
+import { OWN_ROOM, taken } from '../scan-room.js';
 import { isLooped, isStart, isWeak, scanSteps } from '../scan.js';
 
 /** Raised when what a scan finds or how it is kept changes: another version's is not read. */
@@ -33,28 +34,42 @@ const word = (map, at)=>(half(map, at) | half(map, at + 2) << 16) >>> 0;
 
 /**
  * The map of the image a file holds, made a step of a few milliseconds at a time; null where
- * the file is no image or has no code. 'later' is `imageSteps`'.
+ * the file is no image or has no code. 'later' is `imageSteps`', 'room' `scan-room.js`'s,
+ * where the map lies too.
  *
  * @param {Parameters<typeof imageSteps>[0]} read
- * @returns {Generator<'later' | undefined, Uint8Array | null, void>}
+ * @param {import('../scan-room.js').Room} [room]
+ * @returns {Generator<'later' | 'room' | undefined, Uint8Array | null, void>}
  */
-export function *codeMapSteps(read){
-    const image = yield* imageSteps(read);
-    return image === null ? null : packCodeMap(yield* scanSteps(image));
+export function *codeMapSteps(read, room = OWN_ROOM){
+    const image = yield* imageSteps(read, room);
+    if (image === null)
+    {
+        return null;
+    }
+    const scanned = yield* scanSteps(image, room);
+    return writeCodeMap(scanned, yield* taken(room, codeMapBytes(scanned)));
 }
 
-/**
- * What a scan found, as the body.
- *
- * @param {import('../scan.js').ScannedCode} scanned
- * @returns {Uint8Array}
- */
-export function packCodeMap({ blocks, marks }){
+/** @typedef {import('../scan.js').ScannedCode} ScannedCode */
+
+/** The pages of code from the first block's to the last's. @param {ScannedCode} scanned */
+const pagesOf = ({ blocks })=>(blocks.length === 0 ? 0
+    : (blocks[blocks.length - 1] >>> 12) - (blocks[0] >>> 12) + 1);
+
+/** @param {ScannedCode} scanned */
+const codeMapBytes = scanned=>HEAD + pagesOf(scanned) * PAGE + scanned.blocks.length * 2;
+
+/** What a scan found, as the body. @param {ScannedCode} scanned */
+export const packCodeMap = scanned=>writeCodeMap(scanned, new Uint8Array(codeMapBytes(scanned)));
+
+/** @param {ScannedCode} scanned @param {Uint8Array} map  of `codeMapBytes` */
+function writeCodeMap(scanned, map){
+    const { blocks, marks } = scanned;
     const count = blocks.length;
     const first = count === 0 ? 0 : blocks[0] >>> 12;
-    const pages = count === 0 ? 0 : (blocks[count - 1] >>> 12) - first + 1;
-    const map = new Uint8Array(HEAD + pages * PAGE + count * 2);
-    const view = new DataView(map.buffer);
+    const pages = pagesOf(scanned);
+    const view = new DataView(map.buffer, map.byteOffset, map.length);
     view.setUint32(VERSION, CODE_MAP_VERSION, true);
     view.setUint32(FIRST, first, true);
     view.setUint32(PAGES, pages, true);

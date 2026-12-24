@@ -15,6 +15,9 @@
  */
 
 import { decodeScratch, MODE_64 } from './decode/decoder.js';
+import { OWN_ROOM, doneWith, taken, takenWords } from './scan-room.js';
+
+/** @typedef {import('./scan-room.js').Room} Room */
 
 /**
  * An image's code as a scan reads it, every address an offset into the image: `laid` the parts
@@ -41,19 +44,27 @@ const TABLE_MOST = 1024;
 
 /** How many numbers a piece of a row holds, as a shift. */
 const PIECE = 14;
+/** Pieces kept ahead of the rows: more than one instruction can fill, a table's ways and all. */
+const AHEAD = 4;
 
-/** Numbers in a row that grows by a piece: one that doubled held a step for its copy. */
+/** Numbers in a row that grows by a piece of `spare`'s: one that doubled held a step for its
+ * copy. */
 class Numbers {
     /** @type {Int32Array[]} */
     pieces = [];
     count = 0;
+
+    /** @param {Int32Array[]} spare */
+    constructor(spare){
+        this.spare = spare;
+    }
 
     /** @param {number} value */
     push(value){
         const piece = this.count >>> PIECE;
         if (piece === this.pieces.length)
         {
-            this.pieces.push(new Int32Array(1 << PIECE));
+            this.pieces.push(/** @type {Int32Array} */ (this.spare.pop()));
         }
         this.pieces[piece][this.count++ & (1 << PIECE) - 1] = value;
     }
@@ -109,16 +120,16 @@ export function scanCode(image){
 /**
  * The same a step at a time: one function walked, or as much of a pass over all of them.
  *
- * @param {ScannedImage} image
- * @returns {Generator<undefined, ScannedCode, void>}
+ * @param {ScannedImage} image @param {Room} [room]
+ * @returns {Generator<'room' | undefined, ScannedCode, void>}
  */
-export function *scanSteps(image){
+export function *scanSteps(image, room = OWN_ROOM){
     const { laid, base, bits, code } = image;
     const wide = bits === 64;
     const mode = wide ? MODE_64 : undefined;
     const from = code[0]?.[0] ?? 0;
     const to = code[code.length - 1]?.[1] ?? 0;
-    const known = new Uint8Array(to - from);
+    const known = yield* taken(room, to - from);
     /** @param {number} at */
     const isCode = at=>at >= from && at < to && (code.length === 1
         || code.some(([start, end])=>at >= start && at < end));
@@ -131,10 +142,18 @@ export function *scanSteps(image){
     /** Where the image's relocations say a pointer is: a table ends where they do. */
     const relocations = image.relocated ? image.pointers : null;
 
-    const functions = new Numbers();
-    const ways = new Numbers();
+    /** @type {Int32Array[]} */
+    const spare = [];
+    const restock = function *(){
+        while (spare.length < AHEAD)
+        {
+            spare.push(yield* takenWords(room, 1 << PIECE));
+        }
+    };
+    const functions = new Numbers(spare);
+    const ways = new Numbers(spare);
     /** Edges between blocks as pairs, from and to. */
-    const edges = new Numbers();
+    const edges = new Numbers(spare);
     /** @param {number} a @param {number} b */
     const edge = (a, b)=>{
         edges.push(a);
@@ -196,7 +215,7 @@ export function *scanSteps(image){
 
     /**
      * Walks the blocks of the function at `first`, a large one in several steps.
-     * @param {number} first @returns {Generator<undefined, void, void>}
+     * @param {number} first @returns {Generator<'room' | undefined, void, void>}
      */
     const walk = function *(first){
         ways.push(first);
@@ -230,6 +249,10 @@ export function *scanSteps(image){
                 if (++decodes % DECODES === 0)
                 {
                     yield;
+                }
+                if (spare.length < AHEAD)
+                {
+                    yield* restock();
                 }
                 const decoded = decodeScratch(read, at + base, mode);
                 if ('refused' in decoded)
@@ -328,6 +351,7 @@ export function *scanSteps(image){
     let walked = 0;
     for (const at of image.entries)
     {
+        yield* restock();
         start(at);
     }
     for (; walked < functions.count; walked++)
@@ -349,6 +373,7 @@ export function *scanSteps(image){
     }
     // In the code's order: what the first of two walks into, the second is a label of.
     found = START | WEAK;
+    yield* restock();
     for (let i = 0; i < known.length; i++)
     {
         if ((known[i] & (NAMED | DATA | BLOCK | WALKED)) === NAMED)
@@ -365,7 +390,10 @@ export function *scanSteps(image){
             yield;
         }
     }
-    return yield* blocksOf(known, from, edges);
+    // The largest tables make room for the rest: the image's bytes, then the marks on them.
+    laid.parts.forEach(({ bytes })=>doneWith(room, bytes));
+    doneWith(room, image.pointers);
+    return yield* blocksOf(known, from, edges, room);
 }
 
 /** Whether a block's marks say a function starts there. @param {number} marks */
@@ -379,9 +407,9 @@ export const isLooped = marks=>(marks & LOOPED) !== 0;
  * The blocks marked in `known`, and which of them lie on a loop.
  *
  * @param {Uint8Array} known  by byte from `from` on @param {number} from @param {Numbers} edges
- * @returns {Generator<undefined, ScannedCode, void>}
+ * @param {Room} room @returns {Generator<'room' | undefined, ScannedCode, void>}
  */
-function *blocksOf(known, from, edges){
+function *blocksOf(known, from, edges, room){
     let count = 0;
     for (let i = 0; i < known.length; i++)
     {
@@ -391,10 +419,10 @@ function *blocksOf(known, from, edges){
             yield;
         }
     }
-    const blocks = new Int32Array(count);
-    const marks = new Uint8Array(count);
+    const blocks = yield* takenWords(room, count);
+    const marks = yield* taken(room, count);
     /** By block, the block its function starts at: the last start at or before it. */
-    const owner = new Int32Array(count);
+    const owner = yield* takenWords(room, count);
     for (let i = 0, k = 0, last = -1; i < known.length; i++)
     {
         if (known[i] & BLOCK)
@@ -409,8 +437,9 @@ function *blocksOf(known, from, edges){
             yield;
         }
     }
-    const { heads, next, to } = yield* edgesOf(blocks, marks, edges);
-    yield* markLoops({ owner, heads, next, to }, marks);
+    doneWith(room, known);
+    const { heads, next, to } = yield* edgesOf(blocks, marks, edges, room);
+    yield* markLoops({ owner, heads, next, to }, marks, room);
     return { blocks, marks };
 }
 
@@ -442,13 +471,15 @@ function indexOf(blocks, at){
  * The edges as a list a block, by index: `heads` its first plus one, `next` the one after.
  *
  * @param {Int32Array} blocks @param {Uint8Array} marks @param {Numbers} edges
- * @returns {Generator<undefined, { heads: Int32Array, next: Int32Array, to: Int32Array }, void>}
+ * @param {Room} room
+ * @returns {Generator<'room' | undefined,
+ *     { heads: Int32Array, next: Int32Array, to: Int32Array }, void>}
  */
-function *edgesOf(blocks, marks, edges){
+function *edgesOf(blocks, marks, edges, room){
     const { count } = edges;
-    const heads = new Int32Array(blocks.length);
-    const next = new Int32Array(count / 2 + blocks.length + 1);
-    const to = new Int32Array(next.length);
+    const heads = yield* takenWords(room, blocks.length);
+    const next = yield* takenWords(room, count / 2 + blocks.length + 1);
+    const to = yield* takenWords(room, next.length);
     let made = 0;
     /** @param {number} a @param {number} b */
     const add = (a, b)=>{
@@ -469,6 +500,7 @@ function *edgesOf(blocks, marks, edges){
             yield;
         }
     }
+    edges.pieces.forEach(piece=>doneWith(room, piece));
     // A way into a walked run cut it there: the run's end is the later part's, and the
     // earlier goes on into it.
     for (let k = 1; k < blocks.length; k++)
@@ -488,16 +520,17 @@ function *edgesOf(blocks, marks, edges){
  * goes to itself (Tarjan's walk, its stack a row of numbers).
  *
  * @param {{ owner: Int32Array, heads: Int32Array, next: Int32Array, to: Int32Array }} graph
- * @param {Uint8Array} marks
- * @returns {Generator<undefined, void, void>}
+ * @param {Uint8Array} marks @param {Room} room
+ * @returns {Generator<'room' | undefined, void, void>}
  */
-function *markLoops({ owner, heads, next, to }, marks){
+function *markLoops({ owner, heads, next, to }, marks, room){
     const count = owner.length;
-    const order = new Int32Array(count);
-    const low = new Int32Array(count);
-    const cursor = Int32Array.from(heads);
-    const parent = new Int32Array(count).fill(-1);
-    const open = new Int32Array(count);
+    const order = yield* takenWords(room, count);
+    const low = yield* takenWords(room, count);
+    // Each block's next way, taken from its first on: the lists are read once.
+    const cursor = heads;
+    const parent = (yield* takenWords(room, count)).fill(-1);
+    const open = yield* takenWords(room, count);
     let opened = 0;
     let met = 0;
     for (let root = 0; root < count; root++)

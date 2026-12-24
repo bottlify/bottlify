@@ -12,6 +12,10 @@
  * An image cut short or made wrong names less, and is never refused: a scan is a hint.
  */
 
+import { OWN_ROOM, taken, takenWords } from './scan-room.js';
+
+/** @typedef {import('./scan-room.js').Room} Room */
+
 const EXPORTS = 0, RESOURCES = 2, UNWIND = 3, RELOCATIONS = 5;
 const CODE = 0x20000000, DISCARDED = 0x02000000, DATA = 0x40;
 /** A relocation of a whole pointer, 32 bits and 64. */
@@ -91,10 +95,11 @@ export function headOf(head){
  *
  * @param {(offset: number, into: Uint8Array) => boolean} read  the file's bytes at an offset,
  *     zeros past its end, or false
- * @returns {Generator<'later' | undefined, import('./scan.js').ScannedImage | null, void>}
+ * @param {Room} [room]
+ * @returns {Generator<'later' | 'room' | undefined, import('./scan.js').ScannedImage | null, void>}
  */
-export function *imageSteps(read){
-    const headers = new Uint8Array(HEADERS);
+export function *imageSteps(read, room = OWN_ROOM){
+    const headers = yield* taken(room, HEADERS);
     while (!read(0, headers))
     {
         yield 'later';
@@ -111,7 +116,7 @@ export function *imageSteps(read){
     const laid = new Laid();
     for (const { start, stored, offset } of parts)
     {
-        const bytes = new Uint8Array(stored - start);
+        const bytes = yield* taken(room, stored - start);
         for (let at = 0; at < bytes.length; at += PIECE)
         {
             const piece = bytes.subarray(at, at + PIECE);
@@ -123,7 +128,7 @@ export function *imageSteps(read){
         }
         laid.add(start, bytes);
     }
-    return yield* imageOf(head, laid);
+    return yield* imageOf(head, laid, room);
 }
 
 /** @typedef {{ start: number, bytes: Uint8Array, view: DataView }} Part */
@@ -173,9 +178,10 @@ export class Laid {
  * code.
  *
  * @param {NonNullable<ReturnType<typeof headOf>>} head @param {Laid} laid
- * @returns {Generator<undefined, import('./scan.js').ScannedImage | null, void>}
+ * @param {Room} room
+ * @returns {Generator<'room' | undefined, import('./scan.js').ScannedImage | null, void>}
  */
-function *imageOf(head, laid){
+function *imageOf(head, laid, room){
     // Code the file has no bytes of is unpacked as the program runs: nothing is known of it.
     const code = head.sections.filter(one=>one.code && one.stored > one.start);
     if (code.length === 0)
@@ -206,11 +212,11 @@ function *imageOf(head, laid){
         entries.push(laid.word(names + i * 4));
     }
     yield;
-    const places = relocationsIn(laid, head.directory(RELOCATIONS));
+    const places = yield* relocationsIn(laid, head.directory(RELOCATIONS), room);
     yield;
     const relocated = places.length > 0;
     const pointers = relocated ? places
-        : wordsOf(head.sections.filter(one=>one.data), wide ? 8 : 4);
+        : yield* wordsOf(head.sections.filter(one=>one.data), wide ? 8 : 4, room);
     return { laid, base: head.base, bits: head.bits,
         code: code.map(({ start, stored })=>/** @type {[number, number]} */ ([start, stored])),
         entries, pointers, relocated };
@@ -220,13 +226,14 @@ function *imageOf(head, laid){
  * Every word of `step` bytes the file stores in `sections`.
  *
  * @param {{ start: number, stored: number }[]} sections @param {number} step
+ * @param {Room} room @returns {Generator<'room', Int32Array, void>}
  */
-function wordsOf(sections, step){
+function *wordsOf(sections, step, room){
     const runs = sections.map(({ start, stored })=>{
         const first = Math.ceil(start / step) * step;
         return { first, count: Math.max(0, Math.floor((stored - first) / step)) };
     });
-    const places = new Int32Array(runs.reduce((sum, { count })=>sum + count, 0));
+    const places = yield* takenWords(room, runs.reduce((sum, { count })=>sum + count, 0));
     let k = 0;
     for (const { first, count } of runs)
     {
@@ -241,9 +248,10 @@ function wordsOf(sections, step){
 /**
  * The places the image's relocations name as whole pointers, in order.
  *
- * @param {Laid} laid @param {[number, number]} directory
+ * @param {Laid} laid @param {[number, number]} directory @param {Room} room
+ * @returns {Generator<'room', Int32Array, void>}
  */
-function relocationsIn(laid, [start, length]){
+function *relocationsIn(laid, [start, length], room){
     if (start === 0 || !laid.has(start, 8))
     {
         return new Int32Array(0);
@@ -251,8 +259,9 @@ function relocationsIn(laid, [start, length]){
     const { view, bytes, start: from } = laid.last;
     const end = Math.min(bytes.length, start + length - from);
     // Two bytes an entry at most, whatever the blocks say of themselves.
-    const places = new Int32Array(Math.max(0, end - (start - from)) >>> 1);
+    const places = yield* takenWords(room, Math.max(0, end - (start - from)) >>> 1);
     let count = 0;
+    let ordered = true;
     for (let at = start - from; at + 8 <= end;)
     {
         const page = view.getUint32(at, true);
@@ -266,10 +275,13 @@ function relocationsIn(laid, [start, length]){
             const entry = view.getUint16(k, true);
             if (entry >>> 12 === HIGHLOW || entry >>> 12 === DIR64)
             {
-                places[count++] = page + (entry & 0xfff);
+                places[count] = page + (entry & 0xfff);
+                ordered &&= count === 0 || places[count] >= places[count - 1];
+                count++;
             }
         }
         at += block;
     }
-    return places.slice(0, count).sort();
+    const told = places.subarray(0, count);
+    return ordered ? told : told.sort();
 }
