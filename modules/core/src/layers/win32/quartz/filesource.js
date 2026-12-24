@@ -26,6 +26,8 @@ import { utf16z } from '../common/utf16.js';
 
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
+const E_OUTOFMEMORY = 0x8007000e | 0;
+const HRESULT_HANDLE_EOF = 0x80070026 | 0;
 const E_FAIL = 0x80004005 | 0;
 const E_POINTER = 0x80004003 | 0;
 const E_UNEXPECTED = 0x8000ffff | 0;
@@ -161,8 +163,8 @@ export function createFileSource(base, host, files){
      * @property {import('./filter.js').MediaType | null} given
      * @property {string} subtype
      * @property {OpenFile | null} file
-     * @property {{ sample: number, user: number | bigint, answer: number }[]} done
-     *           Requests read and not yet collected by WaitForNext.
+     * @property {(number | bigint)[]} done
+     *           Sample, cookie and result for each uncollected read.
      * @property {boolean} flushing
      * @property {(() => void)[]} waiting
      * @property {number} align   What RequestAllocator settled: a request starts and
@@ -201,8 +203,12 @@ export function createFileSource(base, host, files){
      *
      * @param {OpenFile} file @param {number} sample
      */
-    const fill = async(file, sample, align = 1)=>{
+    const fill = async(file, sample, align = 1, request = false)=>{
         const slot = host.allocate(16);
+        if (!slot)
+        {
+            return E_OUTOFMEMORY;
+        }
         let start;
         let wanted;
         let length;
@@ -224,6 +230,11 @@ export function createFileSource(base, host, files){
             if (start % align !== 0 || wanted % align !== 0)
             {
                 return VFW_E_BADALIGN;
+            }
+            // At EOF there is no operation for WaitForNext to collect.
+            if (request && wanted && start >= file.size)
+            {
+                return HRESULT_HANDLE_EOF;
             }
             length = Math.max(0, Math.min(stop, file.size) - start);
             if (length)
@@ -247,7 +258,12 @@ export function createFileSource(base, host, files){
         }
         const count = length ? await readInto(file, start, length, buffer) : 0;
         const answer = await base.call(sample, SAMPLE.SetActualDataLength, [count]);
-        return (answer | 0) < 0 ? answer | 0 : count === wanted ? S_OK : S_FALSE;
+        if ((answer | 0) < 0)
+        {
+            return answer | 0;
+        }
+        // An asynchronous read completes with the bytes left in the file.
+        return !length || count === (request ? length : wanted) ? S_OK : S_FALSE;
     };
 
     /** @param {import('./filter.js').Pin} pin @returns {SourceState} */
@@ -311,13 +327,14 @@ export function createFileSource(base, host, files){
             {
                 return E_UNEXPECTED;
             }
-            const answer = await fill(source.file, sample, source.align);
-            if (answer === VFW_E_BADALIGN)
+            const answer = await fill(source.file, sample, source.align, true);
+            if (answer === VFW_E_BADALIGN || answer === HRESULT_HANDLE_EOF
+                || answer === E_OUTOFMEMORY)
             {
                 return answer;
             }
             await base.addRef(sample);
-            source.done.push({ sample, user, answer });
+            source.done.push(sample, user, answer);
             source.waiting.shift()?.();
             return S_OK;
         },
@@ -332,18 +349,18 @@ export function createFileSource(base, host, files){
             {
                 await waitForFilter(source.waiting, timeout);
             }
-            const next = source.done.shift();
-            if (!next)
+            if (!source.done.length)
             {
                 guest.setPtr(out, 0);
                 guest.setPtr(user, 0);
                 return source.flushing ? VFW_E_WRONG_STATE : VFW_E_TIMEOUT;
             }
-            // The reference the request took goes with the sample handed back.
-            guest.setPtr(out, next.sample);
-            guest.setIptr(user, next.user);
-            await base.release(next.sample);
-            return source.flushing ? VFW_E_WRONG_STATE : next.answer;
+            const sample = Number(source.done.shift());
+            guest.setPtr(out, sample);
+            guest.setIptr(user, source.done.shift() ?? 0);
+            const answer = Number(source.done.shift());
+            await base.release(sample);
+            return source.flushing ? VFW_E_WRONG_STATE : answer;
         },
         /** HRESULT SyncReadAligned(IMediaSample *pSample) */
         SyncReadAligned: (pin, [sample])=>{
@@ -492,6 +509,11 @@ export function createFileSource(base, host, files){
             const source = filter.state2;
             source.flushing = true;
             wakeFilter(source.waiting);
+            for (let i = 0; i < source.done.length; i += 3)
+            {
+                void base.release(Number(source.done[i]));
+            }
+            source.done.length = 0;
             source.file?.close();
             source.file = null;
         },
