@@ -1232,6 +1232,21 @@ test('a starved thread keeps its boost for boostMs of the processor, or until it
     critical.add('sound', 15);
     assert.equal(critical.turns(3), 'low sound low');
 
+    // Its call into the host answered later is no wait: the rest is its own once it answers.
+    const calls = pair(3);
+    assert.equal(calls.turns(1), 'low');
+    calls.low.awaitingHost = true;
+    assert.equal(calls.turns(2), 'busy busy', 'the processor is not kept for it');
+    calls.low.awaitingHost = false;
+    assert.equal(calls.turns(4), 'low low busy busy');
+    assert.equal(calls.low.boosts, 1);
+    // One that never answers keeps no other from its raise.
+    const silent = pair(3);
+    assert.equal(silent.turns(1), 'low');
+    silent.low.awaitingHost = true;
+    silent.add('lower', -2);
+    assert.equal(silent.turns(13), `${starved} lower lower lower`);
+
     // Two starved together are raised one after the other.
     const two = machine(3);
     two.add('busy', 0);

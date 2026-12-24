@@ -11,9 +11,9 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeLinks,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
-    describeRunCache, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
-    describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch, describeOpenings,
-    describeTakenOff, takenOff,
+    describeRunCache, describeRunPlaces, describeSpoiled, describeStart, describeStoreModules,
+    describeStoresOnCode, describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
+    describeOpenings, describeTakenOff, takenOff,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
@@ -168,6 +168,23 @@ test('the run cache line tells the bodies its disk should have had from those le
     assert.ok(older.includes('its disk 0.0 MiB of no bound (full not measured times'), older);
     assert.ok(older.includes('should have had them: not measured; gone else: not measured'),
         'a Cellar that gives no reasons');
+    assert.ok(older.includes('; disk by space not measured; free in its segments: whole pages'
+        + ' between bodies not measured'), 'nor what is free');
+    const whole = describeRunCache({ ...figures, freeInsideBytes: 3 * MIB, freeEndBytes: MIB,
+        holeBytes: 2 * MIB, memoryBytes: 512 * MIB,
+        touched: { bytes: 344 * MIB, freeBytes: 40 * MIB, most: { atBytes: 344 * MIB,
+            frames: 200 * MIB, cache: 100 * MIB, placed: 30 * MIB, taken: 4 * MIB,
+            free: 10 * MIB } },
+        spacesBack: { texels: { times: 2, bytes: MIB } },
+        spacesWritten: { reads: { times: 0, bytes: 0, unread: 0, unreadBytes: 0 }, late: null,
+            texels: { times: 5, bytes: 4 * MIB, unread: 3, unreadBytes: 2 * MIB } } });
+    assert.ok(whole.includes('; disk by space: late not counted, texels written 5 (4.0 MiB),'
+        + ' gone unread 3 (2.0 MiB), read back 2 (1.0 MiB)'), whole);
+    assert.ok(whole.includes('between bodies 3.0 MiB, past the last 1.0 MiB, in pages a body lies'
+        + ' in 2.0 MiB; the run\'s memory is 512.0 MiB long, touched ever 344.0 MiB'
+        + ' (free of it now 40.0); at 344.0 MiB: the program 200.0, the cache 100.0, the'
+        + ' engine\'s own places 34.0, free 10.0'), whole);
+    assert.ok(older.includes('touched not measured'), older);
 });
 
 test('a run cache that did not answer says so, never a zero', ()=>{
@@ -483,4 +500,12 @@ test('the mappings line says what mapping files held the thread for, and its wai
         + ' to their first access; the thread waited for pages 2 times, 1100 ms in all, the'
         + ' longest 1000 ms, 0 refused');
     assert.equal(describeMappings(null), 'files mapped: not measured');
+});
+
+test('what the run\'s memory holds beside the cache, in how many places, the longest first', ()=>{
+    assert.equal(describeRunPlaces(null), 'placed in the run\'s memory: not measured');
+    assert.equal(describeRunPlaces({ placed: 30 * MIB, touched: 5 * MIB, runs: 2666, ranges: [
+        { bytes: 20 * MIB, touched: 4 * MIB }, { bytes: 65536, touched: 65536 }] }),
+    'placed in the run\'s memory: 30.0 MB, 5.0 MB of it touched, in 2666 places of whole pages;'
+        + ' the longest 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
 });

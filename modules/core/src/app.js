@@ -86,6 +86,7 @@ import { createSystemModules } from './process/system-modules.js';
 import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
 import { joinedScratches, openRunCache } from './process/run-cache.js';
+import { runPlaces } from './process/run-places.js';
 import { createRunAccount } from './layers/cache/account.js';
 import { cacheSpace, ownedSpace } from './layers/cache/module.js';
 import { processesBeside } from './process/beside.js';
@@ -109,7 +110,7 @@ import { layerConfig } from './process/layer-config.js';
 import { processController, runLate, runStopped } from './process/controller.js';
 import {
     LIBRARY_ALIGN, RT_MANIFEST, exportTables, imageLies, libraryCandidates, moduleKeyOf,
-    openImageFile, pathDirectories, placeLibrary, startDirectoryOf,
+    openImageFile, pathDirectories, placeLibrary, runtimesOf, startDirectoryOf,
 } from './process/libraries.js';
 import { resourceOfImage } from './layers/loader/internal/resources.js';
 import { takeId } from './layers/kernel/internal/processes.js';
@@ -2499,10 +2500,28 @@ async function buildApp(options){
     const allLibraries = merged([win32.libraries(), graphics.libraries?.() ?? {},
         audio.libraries?.() ?? {}, input.libraries?.() ?? {},
         core.api('media').libraries?.() ?? {}]);
+    // The directories Windows looks in for a program's imports past its own
+    // and the system's: the current one, and the PATH it starts with - its
+    // parent's, or for a session's first program the one the registry builds.
+    const searchedLast = { currentDirectory: filesystem.currentDirectory(),
+        path: pathDirectories(Object.entries(options.environment ?? win32.environment?.() ?? {})
+            .find(([variable])=>variable.toUpperCase() === 'PATH')?.[1]) };
+    // A runtime the bottle carries has no table here at all, so whatever asks
+    // for it finds the file.
+    const runtimes = runtimesOf(
+        /** @type {() => import('./layers/win32/module.js').RuntimePair[]} */ (
+            win32.runtimePairs)?.() ?? [],
+        name=>libraryCandidates(name, options.imagePath ?? 'C:\\app.exe',
+            searchedLast.currentDirectory, { path: searchedLast.path }).some(standsAt));
+    for (const name of runtimes.files)
+    {
+        delete allLibraries[name];
+    }
     /**
      * The names answered from this engine's table even beside a file the
-     * program brought: the KnownDLLs, and the redistributable runtimes the
-     * layers stand in for (`answeredByEngine`).
+     * program brought: the KnownDLLs, the redistributable runtimes the layers
+     * stand in for (`answeredByEngine`), and a Visual C++ runtime's file passed
+     * over (`runtimesOf`).
      *
      * Everything else this engine provides -- `d3dx9_*`, `d3d9`, `ddraw`,
      * `dinput8`, `comctl32`, `version` -- is put aside when the program brought
@@ -2516,6 +2535,7 @@ async function buildApp(options){
             ...(/** @type {() => string[]} */ (win32.runtimes)?.() ?? []),
             ...(/** @type {() => string[]} */ (audio.runtimes)?.() ?? []),
             ...(/** @type {() => string[]} */ (core.api('media').runtimes)?.() ?? []),
+            ...runtimes.passed,
         ]);
     /**
      * The spans `claim` took from the heap's arena, by base, with the region
@@ -2813,12 +2833,7 @@ async function buildApp(options){
         },
         isKnownDll,
         redirect: (/** @type {string} */ name)=>activation?.redirect(name) ?? null,
-        // Where else Windows looks for a program's imports: its current
-        // directory and the PATH it starts with - its parent's, or for a
-        // session's first program the one the registry builds.
-        currentDirectory: filesystem.currentDirectory(),
-        path: pathDirectories(Object.entries(options.environment ?? win32.environment?.() ?? {})
-            .find(([variable])=>variable.toUpperCase() === 'PATH')?.[1]),
+        ...searchedLast,
         modules,
         // Straight after the system modules, which is the first address nothing
         // else has claimed, and up to the pool of thread stacks.
@@ -3754,7 +3769,7 @@ export async function runMemoryOf(options){
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
     const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
     const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
-        diskRoom: disk ? undefined : 0 });
+        diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
 }
@@ -4161,6 +4176,10 @@ async function startApp(options, onFailure){
         runFolder: ()=>openRunFolderOf(options, events),
         account: options.memoryBudget?.machine,
         onLoss: detail=>events.emit('loss', { api: 'cache', detail }),
+        ...options.watchLeft ? { watchLeft: write=>console.error('cache: a room of'
+            + ` ${write.name} was written after it was given back, ${write.ms} ms before at the`
+            + ` most: ${write.length} bytes from its byte ${write.at}, found at a ${write.seen}: ${
+                write.bytes.map(byte=>byte.toString(16)).join(' ')}`) } : {},
         // The person is told there is no room, once; the store lets its least
         // recently used packs go for what comes next (Cellar), and what is
         // kept of the layouts before it and of other bundles' translations
@@ -5050,6 +5069,17 @@ async function startApp(options, onFailure){
          */
         runCache: ()=>runCache?.figures()
             ?? `${NOT_MEASURED}: the run's cache is kept where the run is, not here`,
+        /**
+         * What the run cache's memory is held for now, by space: kept, or last read how long
+         * ago. A walk of every body, so no part of `runCache`: for a look at a run in play.
+         */
+        runCacheHeldFor: ()=>runCache?.heldFor()
+            ?? `${NOT_MEASURED}: the run's cache is kept where the run is, not here`,
+        /**
+         * What the run's memory holds beside the frames and the cache, each range and how much
+         * of it was ever written (`run-places.js`). A read of every byte of them.
+         */
+        runPlaces: ()=>runPlaces(run),
         /**
          * The compiled modules this thread keeps alive for the run's processes
          * (`withHeldModules`), including how many it dropped on a runtime's

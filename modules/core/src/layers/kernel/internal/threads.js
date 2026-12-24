@@ -1135,6 +1135,9 @@ export function createScheduler(options){
     const boostMs = options.boostMs ?? 0;
     /** The starved thread whose boost lasts still, one at a time. @type {any} */
     let raised = null;
+    /** The processor's ms the raised had, and their raises by end: used up, ended as it waited, or
+     * by another's raise while the host still owed an answer. */
+    const raises = { ms: 0, used: 0, waited: 0, replaced: 0 };
     /**
      * What a thread ranks at time `at`: starved, raised since, or its priority.
      * @param {any} thread @param {number} at
@@ -1144,7 +1147,7 @@ export function createScheduler(options){
         {
             return RAISED;
         }
-        return (raised === null || thread.takesTurn)
+        return (raised === null || isAway(raised) || thread.takesTurn)
             && at - threadFields.numbers(thread)[READY_SINCE] >= starvation
             ? STARVED : absolutePriority(thread.priority);
     };
@@ -1172,10 +1175,13 @@ export function createScheduler(options){
         // starvation bound outranks everyone for this one turn, so a busy
         // high-priority thread can never hold the machine for ever.
         let next = candidates[0];
-        // A boost ends with a wait, of whatever kind.
-        if (raised !== null && !isReady(raised))
+        // A boost ends with a wait, of whatever kind. A call its host answers later is none:
+        // on Windows it is the thread's own time in the kernel.
+        if (raised !== null
+            && (raised.state !== ThreadState.READY || raised.suspendCount > 0))
         {
             raised = null;
+            raises.waited++;
         }
         if (candidates.length > 1)
         {
@@ -1242,6 +1248,7 @@ export function createScheduler(options){
                 boosts++;
                 if (boostMs > 0 && !next.takesTurn)
                 {
+                    raises.replaced += raised === null ? 0 : 1;
                     raised = next;
                     times[BOOST_LEFT] = boostMs;
                 }
@@ -2774,8 +2781,10 @@ export function createScheduler(options){
                 : row[RATE] * 0.75 + instructions / held * 0.25;
             times[PER_MS] = row[RATE];
         }
+        raises.ms += next === raised ? held : 0;
         if (next === raised && (times[BOOST_LEFT] -= held) <= 0)
         {
+            raises.used++;
             raised = null;
         }
         account(next, instructions, from, cpu.eip(), asked);
@@ -4315,6 +4324,7 @@ export function createScheduler(options){
                 boosts,
                 preemptions,
                 hostTurns: { ...hostTurns },
+                raises: { ...raises },
                 // Slices given to the process's other executors, and the most
                 // that ran at once: zero and zero where it has one.
                 executorSlices,

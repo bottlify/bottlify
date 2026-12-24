@@ -645,6 +645,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {(node: any, kind: any) => any} [section]  a node of its own for a section
  * @property {(name: string) => LibraryReader | null} [borrowLibrary]
  * @property {(node: any) => number | null} [standInSize]
+ * @property {(node: any) => number | undefined} [sizeOf]  an open file's size now, by its node
+ *           rather than its name; undefined where the volume has none
  * @property {(path: string) => boolean} remove
  * @property {(path: string, modified: number) => boolean} [setModified]
  * @property {(path: string) => boolean} mkdir
@@ -731,6 +733,7 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {() => string[]} [drives]  the drive letters, for the mount manager
  * @property {(letter: string) => any} [volume]  a drive's volume, its `kind` read
  * @property {{ open: (type: string, object: any, access?: number | null) => number,
+ *              room: () => void,
  *              resolve: (handle: number, type?: string) => any,
  *              access?: (handle: number) => number | null,
  *              setFlags: (handle: number, mask: number, flags: number) => boolean,
@@ -1039,6 +1042,12 @@ export function withSystemLibraries(real, libraries, where = {}){
             return held ? held.image?.length ?? where.sizeOf?.(held.name) ?? SYSTEM_LIBRARY_SIZE
                 : null;
         },
+        ...real.sizeOf ? {
+            /** @param {any} node */
+            sizeOf(node){
+                return this.standInSize(node) ?? real.sizeOf?.(node);
+            },
+        } : {},
         /** @param {any} node @param {number} offset @param {number} length */
         read: (node, offset, length)=>{
             const held = opened.get(node);
@@ -1736,15 +1745,16 @@ export function createFileFunctions(host){
     const streams = [nulStream, ...host.streams ?? []];
 
     /**
-     * The size the filesystem currently reports for an open file. Taken by path
+     * The size the filesystem currently reports for an open file. Asked each time
      * rather than remembered, because a second handle onto the same file, or a
      * SetEndOfFile through one of them, changes it under us. A volume with no
      * size for a file still open is a loss: the call goes on as with an empty file.
      *
-     * @param {{ path: string }} file
+     * @param {{ path: string, node?: any }} file
      */
     const sizeOf = file=>{
-        const size = files.stat(file.path)?.size;
+        const size = file.node && files.sizeOf ? files.sizeOf(file.node)
+            : files.stat(file.path)?.size;
         if (size === undefined)
         {
             host.divergence?.('file size', `${file.path}: the volume has no size for the open file`,
@@ -1994,7 +2004,7 @@ export function createFileFunctions(host){
      * @param {number} [failed]  what the function returns when it fails
      */
     const oneName = (sig, body, failed = 0)=>({
-        ansi: { sig, handler: (/** @type {number[]} */ args)=>{
+        ansi: { sig, noRoom: failed, handler: (/** @type {number[]} */ args)=>{
             try
             {
                 return body(args, ANSI_ONE_NAME);
@@ -2007,7 +2017,8 @@ export function createFileFunctions(host){
                 return fail(ERROR_FILENAME_EXCED_RANGE, failed);
             }
         } },
-        wide: { sig, handler: (/** @type {number[]} */ args)=>body(args, WIDE) },
+        wide: { sig, noRoom: failed,
+            handler: (/** @type {number[]} */ args)=>body(args, WIDE) },
     });
 
     const deleteFile = oneName('BOOL DeleteFile(LPCSTR)', ([name], text)=>{
@@ -3332,6 +3343,7 @@ export function createFileFunctions(host){
             {
                 return { error: ERROR_FILE_EXISTS };
             }
+            host.handles.room();
             const hold = holdFolder(path, rights | (deleteOnClose ? DELETE : 0), share);
             if (!hold)
             {
@@ -3389,6 +3401,8 @@ export function createFileFunctions(host){
         let node;
         try
         {
+            // Before the file is made or emptied: with no handle to give, it is as it was.
+            host.handles.room();
             node = files.open(path, { read: terms.read, write, ...mode,
                 shareRead: terms.shareRead, shareWrite: terms.shareWrite,
                 delete: terms.delete, shareDelete: terms.shareDelete });
@@ -6465,6 +6479,7 @@ export function createFileFunctions(host){
         SetFilePointer: {
             sig: 'DWORD SetFilePointer(HANDLE, LONG lDistanceToMove, PLONG lpDistanceToMoveHigh, '
                 + 'DWORD dwMoveMethod)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, distance, highPointer, method])=>{
                 const file = object(handle, 'file');
@@ -6579,6 +6594,7 @@ export function createFileFunctions(host){
          */
         GetFileSize: {
             sig: 'DWORD GetFileSize(HANDLE, LPDWORD lpFileSizeHigh)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, highPointer])=>{
                 const file = object(handle, 'file');

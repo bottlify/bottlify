@@ -92,6 +92,7 @@ too).
 | `--concurrency N` | the engine's | processes at once, each child in a worker of its own |
 | `--memory MB` | 2048 | the machine's memory as the launcher's setting gives it, so a run meets a player's address space |
 | `--machine-memory MB` | 0 | every process of the run together (`machineMemory`); 0 bounds each process by `--memory` alone |
+| `--watch-left` | off | the rooms of the run's cache and the pages of its memory filled with a pattern as they are given back and looked at as they are taken again: a write between is printed as it is found, and in the report, with whose the room was (`watchLeft`) |
 | `--disc FILE` | none | a disc image mounted as D: for the run, as the disc a program was installed from stays in the drive |
 | `--type text,after` | off | text typed into whatever has the focus, a character a presented frame from `after`, each a key press with its character. Repeatable |
 | `--paste text,after` | off | text put on the clipboard and pasted with Control-V at `after`. Repeatable |
@@ -559,6 +560,26 @@ each one's name is kept in `localStorage` before it runs and the reloaded page m
 and goes on. On iOS 27 (Safari 27.0.1) every tail call into another instance crashed and real
 cork with the workaround ran (WebKit PR 76671); run it again when an iOS release carries the
 fix, before the workaround goes.
+
+## `../webkit-probe/buffer-order.html`: does a write after a submit change what that submit draws
+
+Any static server over `tools/run/webkit-probe/` (`?rounds=N`, 60 by default). WebGPU's queue works in
+order, so the engine uses a buffer again as soon as the frame that read it is submitted, and does
+not wait for the GPU. The page draws 256 costly cells, writes their buffer dark at once in each way
+the engine does, and counts the frames with a dark cell, on the page and in a worker. The two
+rows named CHECK say whether it can answer: the first is bad in every frame, the second in none.
+Any other bad frame is the browser's, and its first dark cell says how far the GPU had come.
+
+## `../webkit-probe/index-order.html`: do draws by index go missing as their buffer is written
+
+One file, opened as it is or served (`?frames=N`, 600 by default). 400 draws by index a frame, the
+index buffer written between the encoding and the submit, before the encoding, or a new one each
+frame; every frame read back, its missing draws counted and its time beside them, on the page and
+in a worker. The two rows named CHECK say whether it can answer. WebGPU allows each of these orders,
+so a missing draw in any other row is the browser's. Safari 26.6.2 is WRONG in d and in e, a larger
+mesh written over a smaller one's indices after it is encoded, and right in e2, the same written
+before; Chrome 159 is right in all. The engine writes before it encodes for that (A331), and may
+stop once Safari is right in e.
 
 ## `../webkit-probe/storage.html`: what the origin keeps in a browser with no devtools
 

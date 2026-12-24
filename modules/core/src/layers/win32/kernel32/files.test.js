@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { RoomRefused } from '@bottlify/cellar';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NO_HEAP, guestOver } from '../common/guest.fixture.js';
@@ -398,6 +399,26 @@ test('CREATE_NEW refuses a file that is already there', ()=>{
     assert.equal(handle, INVALID_HANDLE_VALUE);
     assert.equal(error.code, ERROR_FILE_EXISTS);
     assert.equal(files.text('C:\\GAME\\SAVE.DAT'), 'old', 'and leaves it alone');
+});
+
+test('a file is not made or emptied where there is no memory for its handle', ()=>{
+    const { files, fns, at, handles } = setup();
+    /** @type {any[]} */
+    const opened = [];
+    const { open } = files;
+    files.open = (/** @type {any[]} */ ...args)=>{
+        opened.push(args[0]);
+        return /** @type {any} */ (open)(...args);
+    };
+    handles.room = ()=>{
+        throw new RoomRefused('no page', 'none');
+    };
+    for (const path of ['C:\\GAME\\SAVE.DAT', 'C:\\GAME\\NEW.DAT'])
+    {
+        assert.equal(fns.CreateFileA.handler(
+            [at(NAME, path), GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0]), INVALID_HANDLE_VALUE);
+    }
+    assert.deepEqual(opened, []);
 });
 
 test('CREATE_ALWAYS succeeds on an existing file and says so through the error', ()=>{

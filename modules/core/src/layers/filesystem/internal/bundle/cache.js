@@ -39,12 +39,13 @@ import { BLOCK_DIRECTORY, blockPrefixOf } from './saved.js';
  * The run's cache as a bundle's blocks are kept in it: its reader; whether
  * what it keeps is the next run's (`persistent`); what writes it out with an
  * index naming it, every few seconds at most (`persist`); what is held under
- * a prefix (`under`); and why its disk refused a body for room, once it has
- * (`full`).
+ * a prefix (`under`); why its disk refused a body for room, once it has
+ * (`full`); and a body that stays, in memory or on the disk (`need`).
  *
  * @typedef {{ reader: import('@bottlify/cellar').Reader, persistent: boolean, disk?: boolean,
  *     persist: () => void, under: (prefix: string) => { bodies: number, bytes: number,
- *     hotBytes: number, placedBytes: number }, full: () => string | null }} BlocksHome
+ *     hotBytes: number, placedBytes: number }, full: () => string | null,
+ *     need: (name: string) => void, needNoMore: (name: string) => void }} BlocksHome
  */
 
 /**
@@ -211,14 +212,6 @@ export function createBlockCache(options){
          */
         room: (index, length, asked)=>blocks.reserve(nameOf(index), length, flags, asked),
 
-        /**
-         * Wait only while a producer holds the name. Abandoning a reservation
-         * wakes the reader just as committing it does.
-         *
-         * @param {number} index
-         */
-        made: index=>blocks.madeAsync(nameOf(index), Infinity),
-
         /** The block written into its `room` made readable; false where it came too late. @param {number} index */
         commit: index=>blocks.commit(nameOf(index)),
 
@@ -317,7 +310,6 @@ export function createBlockCache(options){
  * @property {<T>(index: number, read: (body: Uint8Array) => T) => T | undefined} with
  * @property {(index: number, length: number, options?: { urgent?: boolean })
  *     => Uint8Array | null} room
- * @property {(index: number) => ReturnType<import('@bottlify/cellar').Reader['madeAsync']>} made
  * @property {(index: number) => boolean} commit
  * @property {(index: number) => void} abandon
  * @property {(index: number, packed: number, options?: { urgent?: boolean })

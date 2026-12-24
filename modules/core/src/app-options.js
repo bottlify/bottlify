@@ -426,6 +426,11 @@
  *           access (a worker); `false` keeps it all in memory: past the
  *           cache's budget what the program writes stays in the tab's memory;
  *           `{ root }` a directory handle of the caller's.
+ * @property {boolean} [watchLeft]
+ *           For a hunt: the rooms of the run's cache and the pages of its memory filled with a
+ *           pattern as they are given back and looked at as they are taken again, on every
+ *           thread. A write between, by who kept a view, is said on the console with whose the
+ *           room was. Slower: each is written and read once more.
  * @property {string} [id]           Names the session when storage does not.
  * @property {{ path: string, bytes: Uint8Array }[]} [files]
  *           The person's own edits to the title's files, laid over the

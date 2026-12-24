@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import {
     ARGUMENT_WORDS, byteRunNames, byteRunWidth, createOpengl, declarationOf,
 } from './exports.js';
+import { RoomRefused } from '@bottlify/cellar';
 import { GL, PFD, WGL } from './constants.js';
 import { PIXELFORMATDESCRIPTOR, PIXEL_FORMATS, encodePixelFormat } from './pixelformat.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -297,6 +298,22 @@ test('wglGetProcAddress reads a name that ends just short of the end of its memo
     const at = end - 8 - name.length;
     box.writeMemory(at, name);
     assert.equal(table.wglGetProcAddress.handler([at]), 0x7000_0000);
+});
+
+test('a context there is no memory for does not become current', t=>{
+    const { table, box } = library();
+    const request = 0x1000;
+    box.writeMemory(request, encodePixelFormat(PIXEL_FORMATS[0]));
+    assert.equal(table.wglSetPixelFormat.handler([0x900d, 1, request]), 1);
+    const context = table.wglCreateContext.handler([0x900d]);
+    const none = t.mock.method(glRun, 'place', ()=>{
+        throw new RoomRefused('no page', 'none');
+    });
+    assert.throws(()=>table.wglMakeCurrent.handler([0x900d, context]), RoomRefused);
+    assert.equal(table.wglGetCurrentContext.handler([]), 0);
+    none.mock.restore();
+    assert.equal(table.wglMakeCurrent.handler([0x900d, context]), 1);
+    assert.equal(table.wglGetCurrentContext.handler([]), context);
 });
 
 test('the whole path: choose a format, make a context, clear, swap', ()=>{

@@ -19,7 +19,7 @@
  */
 
 import { MSVCRT_STYLE, PRINT_STYLE, formatToString, guestAccess, sequentialArguments,
-    varargsSlots } from './format.js';
+    varargsSlots, variadicSlots } from './format.js';
 import { createStringFunctions } from './strings.js';
 import { createSecureFunctions } from './secure.js';
 import { INVALID_PARAMETERS, createInvalidParameterWatch } from './invalid-parameter.js';
@@ -83,6 +83,9 @@ const RAND_MAX = 0x7fff;
 
 /** `_TRUNCATE`: a count that asks for as much as fits. */
 const TRUNCATE = 0xffffffff;
+
+/** The key the 2005 runtime's own printers are carried under: msvcrt.dll has none of them. */
+export const LATER_PRINTERS = Symbol('later printers');
 
 /** `_set_output_format`'s one flag. */
 const TWO_DIGIT_EXPONENT = 1;
@@ -563,6 +566,36 @@ export function createMsvcrtFunctions(host){
     };
 
     /**
+     * `_vsnprintf_s` and its kin: at most `count` characters and a terminator in
+     * a buffer of `size`; cut short, -1 with what fit kept under _TRUNCATE or a
+     * count the buffer holds. A count the buffer cannot hold for a text that does
+     * not fit empties the buffer with ERANGE; no buffer, size or format is EINVAL.
+     *
+     * @param {1 | 2} unit  The bytes of a character.
+     * @param {number} buffer @param {number} size @param {number} count @param {number} format
+     * @param {() => number[]} values
+     */
+    const cutPrint = (unit, buffer, size, count, format, values)=>{
+        const room = size >>> 0;
+        if (wholeAddress(buffer) === 0 || room === 0 || wholeAddress(format) === 0)
+        {
+            errno(EINVAL);
+            return -1;
+        }
+        const text = (unit === 1 ? narrowText : wideText)(format, values());
+        const truncate = (count >>> 0) === TRUNCATE;
+        const limit = truncate ? room - 1 : Math.min(count >>> 0, room - 1);
+        if (!truncate && (count >>> 0) > room - 1 && text.length > room - 1)
+        {
+            guest.fill(wholeAddress(buffer), 0, unit);
+            errno(ERANGE);
+            return -1;
+        }
+        (unit === 1 ? ansi : utf16).write(buffer, text.slice(0, limit));
+        return text.length > limit ? -1 : text.length;
+    };
+
+    /**
      * Where the runtime would report a fatal error. Nothing here reports one,
      * so the mode is only ever handed back to whoever set it.
      */
@@ -653,6 +686,38 @@ export function createMsvcrtFunctions(host){
                 utf16.write(buffer, text);
                 return text.length;
             },
+        }));
+
+    /**
+     * The text whole and its length; when it does not fit, the buffer
+     * emptied, -1 and ERANGE. No buffer, size or format is EINVAL.
+     *
+     * @param {number} buffer @param {number} size @param {number} format
+     * @param {() => number[]} values
+     */
+    const boundedWide = (buffer, size, format, values)=>{
+        const room = size >>> 0;
+        if (wholeAddress(buffer) === 0 || room === 0 || wholeAddress(format) === 0)
+        {
+            errno(EINVAL);
+            return -1;
+        }
+        const text = wideText(format, values());
+        if (text.length + 1 > room)
+        {
+            guest.set16(buffer, 0);
+            errno(ERANGE);
+            return -1;
+        }
+        utf16.write(buffer, text);
+        return text.length;
+    };
+    const vswprintf_s = signed(
+        'int vswprintf_s(wchar_t *buffer, size_t size, const wchar_t *format, va_list args)',
+        guestEntry(inGuestPrint.vswprintf_s, PRINT_CODE.vswprintf_s, host, {
+            /** @param {number[]} args */
+            handler: ([buffer, size, format, list])=>
+                boundedWide(buffer, size, format, ()=>varargsAt(list)),
         }));
 
     /**
@@ -1023,38 +1088,13 @@ export function createMsvcrtFunctions(host){
                     return wideText(format, varargsAt(list)).length;
                 },
             })),
-        /**
-         * At most `count` characters and a terminator in a buffer of `size`;
-         * cut short, -1 with what fit kept under _TRUNCATE or a count the
-         * buffer holds. A count the buffer cannot hold for a text that does
-         * not fit empties the buffer with ERANGE; no buffer, size or format
-         * is EINVAL -- as _vsnprintf_s, in wide characters.
-         */
         _vsnwprintf_s: {
             sig: 'int _vsnwprintf_s(wchar_t *buffer, size_t size, size_t count, '
                 + 'const wchar_t *format, va_list args)',
             convention: 'cdecl',
             /** @param {number[]} args */
-            handler: ([buffer, size, count, format, list])=>{
-                const room = size >>> 0;
-                if (wholeAddress(buffer) === 0 || room === 0 || wholeAddress(format) === 0)
-                {
-                    errno(EINVAL);
-                    return -1;
-                }
-                const text = wideText(format, varargsAt(list));
-                const truncate = (count >>> 0) === TRUNCATE;
-                const limit = truncate ? room - 1 : Math.min(count >>> 0, room - 1);
-                if (!truncate && (count >>> 0) > room - 1 && text.length > room - 1)
-                {
-                    guest.set16(wholeAddress(buffer), 0);
-                    errno(ERANGE);
-                    return -1;
-                }
-                const kept = text.slice(0, limit);
-                utf16.write(buffer, kept);
-                return text.length > limit ? -1 : text.length;
-            },
+            handler: ([buffer, size, count, format, list])=>
+                cutPrint(2, buffer, size, count, format, ()=>varargsAt(list)),
         },
 
         /** vsprintf_s with the arguments named by position: `%2$s %1$d`. */
@@ -1245,6 +1285,31 @@ export function createMsvcrtFunctions(host){
             [IOINFO_EXPORT]: (/** @type {import('./io.js').IoinfoLayout} */ layout)=>
                 ioinfoExport(descriptors, layout),
         } : {},
+        // The secure printers the 2005 runtime added over msvcrt.dll's, each `...`
+        // form the body of its `va_list` one over the caller's own slots.
+        [LATER_PRINTERS]: {
+            _vsnprintf_s: signed(
+                'int _vsnprintf_s(char *buffer, size_t size, size_t count, '
+                    + 'const char *format, va_list args)',
+                guestEntry(inGuestPrint._vsnprintf_s, PRINT_CODE._vsnprintf_s, host, {
+                    /** @param {number[]} args */
+                    handler: ([buffer, size, count, format, list])=>
+                        cutPrint(1, buffer, size, count, format, ()=>varargsAt(list)),
+                })),
+            _snprintf_s: variadic(
+                'int _snprintf_s(char *buffer, size_t size, size_t count, const char *format, ...)',
+                args=>cutPrint(1, args[0], args[1], args[2], args[3],
+                    ()=>variadicSlots(args, 4))),
+            _snwprintf_s: variadic(
+                'int _snwprintf_s(wchar_t *buffer, size_t size, size_t count, '
+                    + 'const wchar_t *format, ...)',
+                args=>cutPrint(2, args[0], args[1], args[2], args[3],
+                    ()=>variadicSlots(args, 4))),
+            vswprintf_s,
+            swprintf_s: variadicEntry(3, vswprintf_s, variadic(
+                'int swprintf_s(wchar_t *buffer, size_t size, const wchar_t *format, ...)',
+                args=>boundedWide(args[0], args[1], args[2], ()=>variadicSlots(args, 3)))),
+        },
         [PRINT_STYLE]: {
             /**
              * @template T

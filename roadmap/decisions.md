@@ -1236,9 +1236,6 @@ draws. *2026-11-07.*
 buffer's bytes when they change: textureSize is exact up to 8192 texels and counts whole rows
 past them, and what transform feedback wrote on the device is not seen (A129). *2026-11-07.*
 
-**A152. Temporary: an assembly program reads a swizzled texture unswizzled,** and says so each
-time. *2026-11-07.*
-
 **A153. GL_MAX_RECTANGLE_TEXTURE_SIZE is GL_MAX_TEXTURE_SIZE (2048), and
 GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT is 4:** nothing here needs a coarser boundary. *2026-11-07.*
 
@@ -2128,7 +2125,7 @@ locales among them are objects whose layout and virtual tables a program's own i
 reads, and a partial table in front of a program's copy left F.E.A.R.'s imports unbound. The
 engine's `std::string` (MSVCP80/71) answers only a program that brought no copy (PhysX in
 Mafia II) and grows by what the bundles import. MSVCR71 likewise, until its exports are
-checked against the real list. *2026-10-15.*
+checked against the real list. *2026-10-15.* The other years' runtimes: A330.
 
 **The machine has a page file, as large as its memory.** `GlobalMemoryStatus(Ex)` answers a
 commit limit of memory and a system-managed page file the size of memory, as Windows 7 is set up
@@ -3059,10 +3056,12 @@ bundle, so the call waits for the block where it stands, answering its link mean
 temporary is a process on the bundle's own thread (`concurrency` 1) with a bundle that has to be
 waited for (one on this device is read before `bringNow` returns): its fetch runs on the event
 loop a host call holds, so every block the image needs is fetched before its frames are mapped
-(`imageLies`), and a block let go of since that such a call meets is a loss and the access's
-fault. A file whose blocks do not all stay, or one the program wrote, is written where it is
+(`imageLies`), and they stay while it is mapped: on the run's disk, or in memory where there is
+none or it takes no more (Cellar's `need`), so memory that is not there is refused to the program
+as it asks for it. A view of a data file holds none of its blocks: one let go of that a host call
+meets is a loss and the access's fault. A file whose blocks do not all stay, or one the program wrote, is written where it is
 mapped. It goes once the bundle's fetch runs on a thread of its own in that configuration too.
-*2026-12-10, narrowed 2026-12-12 twice and 2026-12-21.*
+*2026-12-10, narrowed 2026-12-12 twice, 2026-12-21 and 2026-12-24.*
 
 **A298. A thread resumed in two turns and suspended again before each ended takes the processor at
 its next resume.** A turn is counted in retired instructions (`threads.js`), so a thread that
@@ -3182,7 +3181,8 @@ after each round instead (A324). *2026-12-23.*
 
 **A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
 for four seconds of guest time and passed over outranks everything for its next turn, then stays
-level with time-critical threads until it waits or the 62.5 ms are used; one thread at a time. One
+level with time-critical threads until it waits or the 62.5 ms are used; one thread at a time. A
+call its host answers later is no wait: the rest is its own once it answers. One
 turn is a quarter of a millisecond, so a thread that held a lock the main thread polled with
 `Sleep(0)`, a priority above it, did not finish 16 million instructions in 50 s; now it does in
 4.1 s, 147 million in 8.1 s. Microsoft's
@@ -3434,3 +3434,27 @@ an affinity mask binds gets its own at once, `cpu.eager` opens all as before, an
 A326's. A thread that spins without a call into the host cannot be told from one that computes: it
 may have one opened for nothing, and the report names it. The share and the count of windows
 (`NEED_RULE`) are chosen and not measured yet. *2026-12-24.*
+
+**A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
+have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
+so each answers zero with ERROR_NOT_SUPPORTED, the documented answer of a machine without it and
+Windows 11's to every call, and says so. The names cannot be left out: Visual C++ 2013's
+Concurrency Runtime looks one up on Windows 7 and later and throws when it is missing, though it
+schedules on ordinary threads. A 32-bit kernel32 has none of them. *2026-12-24.*
+
+**A330. A bottle's own Visual C++ runtime goes before the engine's, for the whole process.** On
+Windows an installed runtime answers; ours is for a bottle that has none. It is one choice a
+pair, made by the C runtime's file as the process starts and the same for a library loaded later:
+a C++ library allocates and throws through the C runtime under it, and two of those are two heaps.
+The exceptions, each with its reason. `MSVCR80.dll` stays ours, its calls being guest code.
+`MSVCP120.dll` without `MSVCR120.dll` is passed over: it imports 63 names ours does not have,
+where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. D3DX stays as it is,
+the engine's before a copy in `system32`: two of it in a process share no format. A file put in
+place while a process runs counts from the next one. *2026-12-24.*
+
+**A331. In Safari, draws by indices the GPU itself wrote earlier in the same frame may be missing.**
+Safari 26.6.2 holds indices written between a draw's encoding and its submit to what an earlier
+frame's draw of the same range was proven against, and drops the draws of that buffer without a word
+(`tools/run/webkit-probe/index-order.html`). What a program writes goes to the GPU before a frame's
+first draw is encoded; what a Direct3D 11 view writes into an index buffer keeps its place among the
+frame's calls, and is not covered. No program that does so has been looked for. *2026-12-24.*

@@ -69,6 +69,8 @@ const LONG_WORD = 8;
  * @property {string} name
  * @property {number} [argBytes]            Counting the interface pointer.
  * @property {string} [sig]  The signature that declares the call (`shapeOf`); without `this`.
+ * @property {number} [noRoom]  What it answers when there is no memory for it, where its
+ *     result's type does not tell.
  * @property {Function} [invoke]          Called as (object, args) with `this` removed.
  * @property {((builder: GuestSlotBuilder) => number) & { wide?: boolean }} [guest]
  *           Guest code for the slot instead of a trap: given the method's own
@@ -407,6 +409,8 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 const fn = {
                     convention: Convention.STDCALL,
                     ...declared,
+                    sig: method.sig,
+                    noRoom: method.noRoom,
                     undeclared: !isDeclared(method),
                     // An HRESULT is the whole answer; nothing here sets the
                     // thread's error, so the trace need not read it.
