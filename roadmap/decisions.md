@@ -3398,3 +3398,9 @@ length: Doom 3 in 512 MiB, two runs each, held 2,797 and 2,908 MB in the second 
 and 2,303 and 2,312 as it grew (Safari 26.6.2, M1). V8 pays for written pages alone and has such a
 bottle in one run from 512 MiB. It goes once the two ways are measured there with frames a second,
 or the run's memory need not be as long as its places. *2026-12-24.*
+
+**A341. In JavaScriptCore a bottle is 512 MiB unless the page asks for more; elsewhere 1 GiB.** Safari
+pays for a memory's length and not for what of it is written: with 1 GiB Doom 3's tab held 2,791 MB in
+the second minute and 3,019 at most, with 512 MiB 2,253 and 2,525, at 54 and 51 frames a second (Safari
+26.6.2, M1, one run each); 410 MB of the larger were pages we never gave out. A program that commits
+more than 512 MiB has the page file there, or a page that sets `memorySize`. *2026-12-24.*

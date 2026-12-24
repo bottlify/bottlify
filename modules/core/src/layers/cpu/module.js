@@ -6,7 +6,7 @@
 
 import { createCorkHost, loadHostEngine } from './internal/cork-host.js';
 import { packStretch, stretchRecorder } from './internal/stretch.js';
-import { DEFAULT_INITIAL_STACK, DEFAULT_MEMORY_SIZE, DEFAULT_THUNK_BASE,
+import { DEFAULT_INITIAL_STACK, DEFAULT_THUNK_BASE, defaultMemorySize,
     DEFAULT_THUNK_CAPACITY, MAX_EXECUTORS, processorsFor } from './machine.js';
 import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
@@ -741,7 +741,7 @@ export function createCpuModule(){
                 // are megabytes each, and the memory itself, since a title loads
                 // its textures, models and sound into the heap and asks for
                 // hundreds of megabytes of it.
-                memorySize: config?.memorySize ?? DEFAULT_MEMORY_SIZE,
+                memorySize: config?.memorySize ?? defaultMemorySize(),
                 // What the guest may be given of it in all: the program's RAM
                 // (`CorkHostConfig.ramLimit`).
                 ramLimit: config?.ramLimit,

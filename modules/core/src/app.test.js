@@ -24,6 +24,7 @@ import {
     withCpuSetup, withoutFaultingTailCalls, tailCallsFault, mobileOrSafari, automaticCores,
     translatorsBeside,
 } from './app.js';
+import { defaultMemorySize } from './layers/cpu/machine.js';
 import {
     createGuestView, createKernelGl, resolveOpenglEntry,
 } from './process/sidecar.js';
@@ -2683,8 +2684,11 @@ test('the bottles whose places reach all a program addresses are flat up to 4 Gi
         [2 ** 31, 2 ** 31, 2 ** 31, 0]);
 });
 
-test('an engine that pays for a memory\'s length has no small bottle\'s made whole for speed', ()=>{
+test('an engine that pays for a memory\'s length has a small bottle unasked,'
+    + ' and none made whole for speed', ()=>{
     const MIB = 2 ** 20;
+    assert.deepEqual([true, false].map(defaultMemorySize), [512 * MIB, 1024 * MIB]);
+    assert.equal(defaultMemorySize(), 1024 * MIB, 'node is V8');
     assert.deepEqual([512 * MIB, 639 * MIB, 640 * MIB].map(hot=>flatBytesOf(hot, true)),
         [0, 0, 2 ** 31]);
     assert.equal(flatBytesOf(512 * MIB, false), 2 ** 31);
