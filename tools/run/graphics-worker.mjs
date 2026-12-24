@@ -95,7 +95,7 @@ const code = await app.run({ timeoutMs: 600_000 });
 const wallMs = performance.now() - began;
 const mainAfter = process.threadCpuUsage();
 const workerAfter = await workerCpu();
-const graphics = app.diagnostics().find((/** @type {any} */ entry)=>entry.name === 'graphics')
+const graphics = app.debug.tables().find((/** @type {any} */ entry)=>entry.name === 'graphics')
     ?.metrics?.worker;
 console.log(JSON.stringify({
     root, code, frames, draws, queries, divergences: divergences.slice(0, 3),

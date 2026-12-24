@@ -225,7 +225,7 @@ const app = await createApp({ executable: new Uint8Array(await readFile(exe)),
 const output = [];
 app.attachLog((_, text)=>output.push(text));
 const code = await app.run({ timeoutMs: 150_000 });
-const cpu = (await app.diagnostics()).find(one=>one.name === 'cpu');
+const cpu = (await app.debug.tables()).find(one=>one.name === 'cpu');
 console.log(JSON.stringify({ code, output: output.join(''), regions: cpu.metrics.cork.regions,
     widths: [...widths] }));
 await app.dispose();

@@ -266,7 +266,7 @@ async function run(request){
         for (let quiet = 0, tries = 0; quiet < 2 && tries < 50; tries++)
         {
             await new Promise(resolve=>setTimeout(resolve, 150));
-            const now = app.diagnostics().find((/** @type {any} */ entry)=>entry.name
+            const now = app.debug.tables().find((/** @type {any} */ entry)=>entry.name
                 === 'graphics')?.metrics?.backend?.counters?.frames ?? 0;
             quiet = now === frames ? quiet + 1 : 0;
             frames = now;
@@ -284,7 +284,7 @@ async function run(request){
         result.colours = census(image);
     }
 
-    const diagnostics = app.diagnostics();
+    const diagnostics = app.debug.tables();
     /** @param {string} name */
     const metrics = name=>diagnostics.find((/** @type {any} */ entry)=>entry.name === name)
         ?.metrics ?? null;

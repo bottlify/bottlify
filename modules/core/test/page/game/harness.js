@@ -953,7 +953,7 @@ function seriesRow(app, count, at){
         host += frame.byKind.host + frame.sampled.host;
         guest += frame.byKind.guest + frame.sampled.guest;
     }
-    const layers = Object.fromEntries(app.diagnostics()
+    const layers = Object.fromEntries(app.debug.tables()
         .map((/** @type {any} */ layer)=>[layer.name, layer.metrics ?? {}]));
     const counters = layers.graphics?.backend?.counters ?? {};
     const per = frames.length > 0 ? 1 / frames.length : 0;
@@ -1037,7 +1037,7 @@ export function presentFrame(app, request, state, frame){
         // log's averages cover: what those frames retired, left for the host
         // by and transferred through, a frame.
         const counters = ()=>{
-            const cpu = app.diagnostics().find((/** @type {any} */ one)=>one.name === 'cpu');
+            const cpu = app.debug.tables().find((/** @type {any} */ one)=>one.name === 'cpu');
             const cork = cpu?.metrics?.cork;
             return cork ? { retired: cork.retired, transfers: cork.transfers, exits: cork.exits }
                 : null;
@@ -1048,7 +1048,7 @@ export function presentFrame(app, request, state, frame){
         }
         if (!state.steady && state.sinceStall === request.steadyFrames)
         {
-            const diagnostics = app.diagnostics();
+            const diagnostics = app.debug.tables();
             const log = diagnostics.find((/** @type {any} */ one)=>one.name === 'log');
             const { averageFrameMs, averageGuestMs, averageHostMs } = log?.metrics ?? {};
             state.steady = { frames: request.steadyFrames, averageFrameMs, averageGuestMs,
@@ -1771,7 +1771,7 @@ export function createHarness(canvas, how = {}){
                 return JSON.stringify({ ready: false });
             }
             const seen = running.log.profile(8);
-            const layers = Object.fromEntries(running.diagnostics()
+            const layers = Object.fromEntries(running.debug.tables()
                 .map((/** @type {any} */ layer)=>[layer.name, layer.metrics ?? {}]));
             return JSON.stringify({
                 ready: true,
@@ -2122,7 +2122,7 @@ export function createHarness(canvas, how = {}){
 
         /** @type {any} */
         const result = { ok: false, gpu: true, adapter: handle.adapter };
-        const loaded = app.diagnostics()
+        const loaded = app.debug.tables()
             .find((/** @type {any} */ layer)=>layer.name === 'loader');
         result.unresolved = loaded?.metrics?.unresolved ?? app.image?.unresolved ?? [];
 
@@ -2137,7 +2137,7 @@ export function createHarness(canvas, how = {}){
 
         const started = performance.now();
         // The process a report is of may be another than the facade's: each is asked.
-        const askAll = async()=>[app.diagnostics(),
+        const askAll = async()=>[app.debug.tables(),
             ...(await app.standing().catch(()=>[])).map((/** @type {any} */ one)=>
                 one.diagnostics)];
         // An executor cut off in a slice by the run's time answers nothing after it. Its regions
@@ -2233,12 +2233,12 @@ export function createHarness(canvas, how = {}){
 
         // A first ask, and a moment for the answers, so what is read is of the run's end; then
         // until every executor has answered.
-        app.diagnostics();
+        app.debug.tables();
         await app.standing().catch(()=>[]);
         await new Promise(resolve=>setTimeout(resolve, 500));
         // A failed look at the processes is said below, where it is read.
         await executorsAnswered(askAll);
-        const facadeLayers = app.diagnostics();
+        const facadeLayers = app.debug.tables();
         const facadeFrames = facadeLayers.find((/** @type {any} */ entry)=>entry.name === 'log')
             ?.metrics?.frames ?? 0;
         // A failed look at the processes is said in the report, not turned into

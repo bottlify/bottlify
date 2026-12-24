@@ -13,12 +13,12 @@
 
 /**
  * Module's answer to a diagnostics request.
- *
  * @typedef {Object} ModuleDiagnostics
  * @property {string} name       Module name.
  * @property {string} version    Module version.
  * @property {"created"|"ready"|"disposed"} status Current module state.
- * @property {Object<string, any>} [metrics] Arbitrary module metrics.
+ * @property {Object<string, any>} [metrics] What it counts; no walk of what grows.
+ * @property {() => Object<string, any>} [whole] The metrics that take a walk, for a report.
  * @property {string[]} [issues] Detected problems; empty means all good.
  */
 
@@ -63,8 +63,8 @@
  * @typedef {Object} CoreInstance
  * @property {BottlifyModule[]} modules  Modules included in the build (creation order).
  * @property {(name: string) => ModuleApi} api  Public API of a module by name.
- * @property {(only?: string | null) => ModuleDiagnostics[]} diagnostics  Diagnostics of all
- *           modules, or of the one named.
+ * @property {(only?: string | null, whole?: boolean) => ModuleDiagnostics[]} diagnostics
+ *           Diagnostics of all modules, or of the one named; `whole`, with what takes a walk.
  * @property {() => Promise<void>} dispose  Stop all modules in reverse order, once: a call
  *           while it runs or after waits for the same teardown.
  */
