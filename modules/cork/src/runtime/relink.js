@@ -346,8 +346,10 @@ export function createRelink(state){
         || rt.corkRetired - rt.modulePublishedAt >= settings.relinkQuiet;
     /** Whether a relink waits for a translator alone. */
     const relinkDue = ()=>relinkQueue !== null || relinkGathered() && relinkQuiet();
-    /** Whether a region waits to be formed again with its calls' callees. */
-    const reformDue = ()=>callsDue.size > 0 || reformsWanted.size > 0;
+    /** Whether a region waits to be formed again with its calls' callees, and need not wait
+     * longer. */
+    const reformDue = ()=>callsDue.size > 0
+        || reformsWanted.size > 0 && rt.corkRetired >= reformsRipe;
 
     /**
      * Where another executor's relink is in the store, what it covers here moves to it now,
@@ -745,6 +747,8 @@ export function createRelink(state){
     // taken in - every call of it left the region (vcall: 569 k transfers in place of 74,
     // by the order the workloads ran in).
     const REFORMS = 3;
+    /** The blocks up to which a region is formed again only for a call to be sampled no more. */
+    const QUIET_BLOCKS = 16;
     // Readings a call's samples are kept for unless it is due by then: a
     // region formed again is built, compiled and run on the baseline tier
     // again, which only a call hot now pays back, not one that gathers its
@@ -839,6 +843,8 @@ export function createRelink(state){
      *     added: Map<number, number[]>, quiet: Set<number> }>}
      */
     const reformsWanted = new Map();
+    /** When the first of them may be formed (`reformAfter`), by what was retired. */
+    let reformsRipe = 0;
 
     /**
      * The callees a region could not take, by call, with why: kept by it and the one that
@@ -921,14 +927,26 @@ export function createRelink(state){
      */
     const reformStep = store=>{
         // A part left from the last batch is due even without new samples.
-        if (callsDue.size === 0 && reformsWanted.size === 0)
+        if (!reformDue())
         {
             return false;
         }
         const wanted = reformsWanted;
+        // When a region is to be formed again: never for a call to be quiet alone, unless it is
+        // small - every other forming again of Doom 3's was for no more than that.
+        const ripeAt = (/** @type {RegionRecord} */ record)=>{
+            const gains = settings.reformWait === 0 || (record.blocks ?? 0) <= QUIET_BLOCKS
+                || (wanted.get(record)?.added.size ?? 0) > 0;
+            return gains ? record.reformAfter ?? 0 : Infinity;
+        };
+        const ripe = (/** @type {RegionRecord} */ record)=>rt.corkRetired >= ripeAt(record);
+        let ready = 0;
+        wanted.forEach((_, record)=>{
+            ready += ripe(record) ? 1 : 0;
+        });
         for (const site of callsDue)
         {
-            if (wanted.size >= settings.batchRegions)
+            if (ready >= settings.batchRegions)
             {
                 break;
             }
@@ -999,8 +1017,11 @@ export function createRelink(state){
                     // gives them: which were sampled first is the readings'.
                     one.targets.set(site, [...had, ...added].sort((a, b)=>a - b));
                     one.added.set(site, added);
+                    one.quiet.delete(site);
                 }
+                const before = wanted.has(record) && ripe(record);
                 wanted.set(record, one);
+                ready += !before && ripe(record) ? 1 : 0;
                 placed = true;
             }
             if (!placed)
@@ -1032,18 +1053,21 @@ export function createRelink(state){
         // step. Formed in one call, a batch of them held the thread for thirty milliseconds.
         const until = !apart && rt.holding() ? performance.now() + rt.creditNow() : Infinity;
         let tried = 0;
+        reformsRipe = Infinity;
         for (const [record, { targets, added, quiet }] of wanted)
         {
-            if (tried > 0 && performance.now() >= until)
+            if (!regions.has(record))
             {
-                break;
+                wanted.delete(record);
+                continue;
+            }
+            if (!ripe(record) || tried > 0 && performance.now() >= until)
+            {
+                reformsRipe = Math.min(reformsRipe, ripeAt(record));
+                continue;
             }
             tried++;
             wanted.delete(record);
-            if (!regions.has(record))
-            {
-                continue;
-            }
             const one = formedAnew(record, { targets: [...targets], added: [...added],
                 worth: quiet.size > 0, stops: record.stops, bases: record.bases },
             { copies: record.copies === true, sites: [...added.keys(), ...quiet],
