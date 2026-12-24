@@ -14,7 +14,7 @@
 
 import { bufferReaching } from '@bottlify/cellar';
 import { tellOpen } from '../../../system/link-tell.js';
-import { handPictures } from './pictures.js';
+import { bitmapMaker, handPictures } from './pictures.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
 
 /** @typedef {import('@bottlify/cellar').Link} Link */
@@ -61,17 +61,20 @@ export async function surfacesThere(run, link, source){
 /**
  * The first process's display and the screen there, as the presenter's half beside it calls them.
  *
- * @param {RunMemory} run @param {Link} link @param {number} source
+ * @param {RunMemory} run @param {any} worker @param {Link} link @param {number} source
  * @param {import('../../../system/placed-windows.js').PlacedWindows | null} windows
  * @param {() => number} count  the frames shown so far
  * @param {import('../../cache/scratch.js').Hold | null} hold
- * @param {(detail: string) => void} lost
+ * @param {(detail: string) => void} lost @param {any} [device]  this thread's own
+ * @param {(width: number, height: number) => any} [canvas]
  */
-export async function displayThere(run, link, source, windows, count, hold, lost){
+export async function displayThere(run, worker, link, source, windows, count, hold, lost, device,
+    canvas = (width, height)=>new OffscreenCanvas(width, height))
+{
     const { at } = await surfacesThere(run, link, source);
     await link.call('graphics', 'windows', [windows?.at ?? -1]);
     const pictures = handPictures(run.memory, at, hold, lost);
-    let drewHere = false;
+    const toBitmap = bitmapMaker(canvas);
     /** @param {string} method @param {any[]} args */
     const tell = (method, args)=>tellOpen(link, 'graphics', method, args);
     return {
@@ -85,14 +88,15 @@ export async function displayThere(run, link, source, windows, count, hold, lost
         screen: {
             keeps: true,
             appliesGamma: true,
-            // Two devices share no texture: a frame of this thread's has no way there.
-            show(){
-                if (!drewHere)
-                {
-                    drewHere = true;
-                    lost('a frame drawn on the engine\'s thread is not shown: the canvas is the'
-                        + ' graphics worker\'s');
-                }
+            /**
+             * A frame of this thread's own device (Vulkan's): two devices share no texture.
+             *
+             * @param {{ surface: any, frameIndex: number, source?: number }} frame
+             */
+            show({ surface, frameIndex, source: from = source }){
+                const bitmap = toBitmap(device, surface);
+                worker.postMessage({ type: 'picture', bitmap, frameIndex, format: surface.format,
+                    source: from }, [bitmap]);
             },
             /**
              * @param {number} of @param {{ width: number, height: number }} desktop

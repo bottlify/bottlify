@@ -109,6 +109,7 @@ import { createParts } from '../../../system/parts.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
 import { LinkClosed, bufferReaching, linkMemoryAt, openRing } from '@bottlify/cellar';
 import { tellOpen } from '../../../system/link-tell.js';
+import { bitmapMaker } from './pictures.js';
 import { screenHere } from './screen-here.js';
 import { linkSide } from '../../../system/run-link.js';
 
@@ -183,10 +184,7 @@ export function serveGraphics(scope, deps){
     let opened = null;
     /** Where frames go: back to the program's thread as pictures, or nowhere. */
     let frames = 'none';
-    /** @type {any} */
-    let screen = null;
-    /** @type {string | null} */
-    let configured = null;
+    const toBitmap = bitmapMaker(canvas);
     const { lose, watch: onDeviceLost } = deviceLoss();
     /**
      * @typedef {{ memory: (memory: Uint8Array | null, number: number) => void }} RootControl
@@ -620,23 +618,7 @@ export function serveGraphics(scope, deps){
             readPixels(surface, surface.frameIndex, serial);
             return;
         }
-        if (!screen || screen.canvas.width !== surface.width
-            || screen.canvas.height !== surface.height)
-        {
-            screen = canvas(surface.width, surface.height).getContext('webgpu');
-            configured = null;
-        }
-        if (configured !== surface.format)
-        {
-            screen.configure({ device, format: surface.format, usage: COPY_DST,
-                alphaMode: 'opaque' });
-            configured = surface.format;
-        }
-        const encoder = device.createCommandEncoder();
-        encoder.copyTextureToTexture({ texture: surface.texture },
-            { texture: screen.getCurrentTexture() }, [surface.width, surface.height]);
-        device.queue.submit([encoder.finish()]);
-        const bitmap = screen.canvas.transferToImageBitmap();
+        const bitmap = toBitmap(device, surface);
         shownBy?.sent(serial, sharedNow(), surface.presentedAt, back);
         scope.postMessage({ type: 'frame', bitmap, frameIndex: surface.frameIndex,
             format: surface.format, dropped, source: surface.source, serial }, [bitmap]);

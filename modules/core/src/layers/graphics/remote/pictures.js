@@ -160,6 +160,38 @@ export function processDisplay(run, device, presentTo){
 }
 
 /**
+ * What makes a frame of this thread's device a bitmap: the one form in which a picture passes to a
+ * device of another thread without its bytes being read back.
+ *
+ * @param {(width: number, height: number) => any} canvas
+ * @returns {(device: any, surface: { texture: any, width: number, height: number,
+ *     format: string }) => any}
+ */
+export function bitmapMaker(canvas){
+    /** @type {any} */
+    let screen = null;
+    /** @type {string | null} */
+    let configured = null;
+    return (device, { texture, width, height, format })=>{
+        if (!screen || screen.canvas.width !== width || screen.canvas.height !== height)
+        {
+            screen = canvas(width, height).getContext('webgpu');
+            configured = null;
+        }
+        if (configured !== format)
+        {
+            screen.configure({ device, format, usage: USAGE.COPY_DST, alphaMode: 'opaque' });
+            configured = format;
+        }
+        const encoder = device.createCommandEncoder();
+        encoder.copyTextureToTexture({ texture }, { texture: screen.getCurrentTexture() },
+            [width, height]);
+        device.queue.submit([encoder.finish()]);
+        return screen.canvas.transferToImageBitmap();
+    };
+}
+
+/**
  * Pictures handed to the thread that shows them: each written into memory held in the run's cache
  * (`hold`), read in place there, and let go of once that thread says it took it (`shown.js`),
  * looked at with the next one. One in flight is held under the lowest free `frame/<n>`, so they

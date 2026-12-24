@@ -30,17 +30,21 @@ import { SHOWN_BYTES, openShown } from './shown.js';
  *     `scope` the worker's, whose message brings the canvas; `tell`, to the engine's `screen`
  */
 export function screenHere({ scope, opened, tell, clockAt }){
+    /** @type {(canvas: any) => void} */
+    let give;
     /** @type {Promise<any>} */
     const canvas = new Promise(resolve=>{
-        /** @param {any} event */
-        const take = event=>{
-            if (event.data?.type === 'canvas')
-            {
-                scope.removeEventListener('message', take);
-                resolve(event.data.canvas);
-            }
-        };
-        scope.addEventListener?.('message', take);
+        give = resolve;
+    });
+    scope.addEventListener?.('message', (/** @type {any} */ { data })=>{
+        if (data?.type === 'canvas')
+        {
+            give(data.canvas);
+        }
+        else if (data?.type === 'picture')
+        {
+            displays.get(data.source)?.pictures.present(data);
+        }
     });
     /** @type {ReturnType<typeof createRunScreen> | null} */
     let screen = null;

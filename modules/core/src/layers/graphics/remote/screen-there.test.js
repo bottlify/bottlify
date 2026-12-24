@@ -5,10 +5,10 @@
  */
 
 /**
- * The gate of the screen on the graphics thread: seeded programs of three processes, their
- * surfaces, played frames, windows, windows over a picture, ramps and ends, with the run's screen
- * on this thread and with it across the link. The canvas is the same pixel for pixel after every
- * step.
+ * The gate of the screen on the graphics thread: seeded programs of three processes - surfaces,
+ * frames played there and drawn here, windows, windows over a picture, ramps, ends - with the
+ * run's screen on this thread and with it across the link. The canvas is the same pixel for pixel
+ * after every step.
  */
 
 import { test } from 'node:test';
@@ -26,6 +26,24 @@ import { displayThere, giveCanvas } from './screen-there.js';
 const random = state=>n=>{
     state = (Math.imul(state, 1664525) + 1013904223) | 0;
     return (state >>> 16) % n;
+};
+
+/**
+ * A canvas whose bitmaps hold their pixels, and a queue that copies them in.
+ *
+ * @param {ReturnType<typeof createFakeDevice>} gpu
+ */
+const bitmapCanvas = gpu=>{
+    /** @type {any} */ (gpu.queue).copyExternalImageToTexture = (/** @type {any} */ { source },
+        /** @type {any} */ { texture })=>texture.bytes.set(source.bytes);
+    return (/** @type {number} */ width, /** @type {number} */ height)=>{
+        const texture = gpu.device.createTexture({ label: 'bitmap', size: { width, height },
+            format: 'bgra8unorm', usage: 0x17 });
+        const canvas = { width, height, getContext: ()=>({ canvas, configure(){},
+            getCurrentTexture: ()=>texture }),
+        transferToImageBitmap: ()=>({ width, height, bytes: texture.bytes.slice(), close(){} }) };
+        return canvas;
+    };
 };
 
 /** @param {any} memory */
@@ -69,13 +87,13 @@ async function arm(there){
             tell: (/** @type {string} */ _to, /** @type {string} */ method,
                 /** @type {any[]} */ args)=>void played.answers[method](...structuredClone(args)),
         });
-        await giveCanvas({ postMessage: (/** @type {any} */ data)=>
-            listeners.forEach(take=>take({ data })) }, { link, handlers },
-        gpu.canvas, null,
-        { shown(){}, failed: message=>losses.push(message) });
+        const worker = { postMessage: (/** @type {any} */ data)=>
+            listeners.forEach(take=>take({ data })) };
+        await giveCanvas(worker, { link, handlers }, gpu.canvas, null,
+            { shown(){}, failed: message=>losses.push(message) });
         presenter = createPresenter({
-            display: await displayThere(run, link, 1, placed, ()=>0, holdIn(run),
-                detail=>losses.push(detail)) });
+            display: await displayThere(run, worker, link, 1, placed, ()=>0, holdIn(run),
+                detail=>losses.push(detail), gpu.device, bitmapCanvas(gpu)) });
     }
     else
     {
@@ -116,16 +134,20 @@ async function play(seed, there){
     const ramp = k=>({ red: Uint16Array.from({ length: 256 }, (_, i)=>(k ? 255 - i : i) * 257),
         green: Uint16Array.from({ length: 256 }, (_, i)=>(k ? i >> 1 : i) * 257),
         blue: Uint16Array.from({ length: 256 }, (_, i)=>i * (256 + k)) });
+    /** @param {number} source */
+    const pictureOf = source=>{
+        const [width, height] = [[16, 8], [16, 8], [12, 10]][next(3)];
+        const texture = gpu.device.createTexture({ label: 'back buffer',
+            size: { width, height }, format: 'bgra8unorm', usage: 0x17 });
+        texture.bytes.fill(next(256));
+        return { surface: { texture, width, height, format: 'bgra8unorm', label: 'frame' },
+            frameIndex: 1, source };
+    };
     const steps = {
         surface: ()=>view.present(surface()),
-        frame(){
-            const [width, height] = [[16, 8], [16, 8], [12, 10]][next(3)];
-            const texture = gpu.device.createTexture({ label: 'back buffer',
-                size: { width, height }, format: 'bgra8unorm', usage: 0x17 });
-            texture.bytes.fill(next(256));
-            frame({ surface: { texture, width, height, format: 'bgra8unorm', label: 'frame' },
-                frameIndex: 1, source: 1 + next(3) });
-        },
+        frame: ()=>frame(pictureOf(1 + next(3))),
+        // Vulkan's, whose device is this thread's.
+        drawnHere: ()=>presenter.show(pictureOf(1)),
         overlay(){
             const rects = Array.from({ length: next(3) }, ()=>{
                 const left = next(12);
@@ -154,7 +176,7 @@ async function play(seed, there){
         forget: ()=>presenter.forget(1 + next(3)),
     };
     const often = /** @type {(keyof typeof steps)[]} */ (['surface', 'surface', 'frame', 'frame',
-        'frame', 'overlay', 'overlay', 'gamma', 'windows', 'windows', 'forget']);
+        'frame', 'drawnHere', 'overlay', 'overlay', 'gamma', 'windows', 'windows', 'forget']);
     /** @type {{ step: string, size: string, ramped: string, picture: string }[]} */
     const seen = [];
     let passes = 0;
