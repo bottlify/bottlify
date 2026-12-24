@@ -1323,13 +1323,10 @@ export function createGraphicsModule(){
             };
 
             /**
-             * The windows over a GPU's picture that has the screen, from the
-             * desktop composed, laid over it by the presenter: the picture has
-             * no guest bytes to compose the desktop onto, and the message box a
-             * program put up over its full-screen picture - the one that says
-             * why it ended - was not seen.
-             *
-             * Made at the turn's end, once: a draw says it is shown as it begins.
+             * The windows over a GPU's picture that has the screen, from the desktop composed,
+             * laid over it by the presenter: a message box over a full-screen picture, which has
+             * no guest bytes to compose the desktop onto. Made at the turn's end, once: a draw
+             * says it is shown as it begins.
              *
              * @param {number} holder  The window whose picture has the screen.
              */
@@ -1356,7 +1353,7 @@ export function createGraphicsModule(){
             let veiled = null;
             const unveil = ()=>{
                 veiled &&= 0;
-                state.shown.overlay(null, []);
+                state.shown.overlay(null);
             };
 
             /**
