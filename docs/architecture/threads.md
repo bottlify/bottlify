@@ -272,8 +272,9 @@ its memory), whether it said goodbye or failed.
 
 JavaScriptCore counts a shared memory's whole length as alive on every thread that holds it, and
 lets about as much garbage stand before it collects. So on that engine alone
-the engine's thread, the executors', the graphics worker's and the translators ask for a collection
-themselves (`collectMs`, [`gc-nudge.js`](../../modules/core/src/layers/cpu/internal/gc-nudge.js)).
+the run's memory grows in steps (`bottleStep`), as each older length still held counts again, and
+the engine's thread, the executors', the graphics worker's and the translators ask for a
+collection themselves (`collectMs`, [`gc-nudge.js`](../../modules/core/src/layers/cpu/internal/gc-nudge.js)).
 
 A process thread seldom asks the volume: every change to a drive moves that drive's word in the
 run's memory (one word per drive letter), and what a process thread read of a drive - its sizes,
