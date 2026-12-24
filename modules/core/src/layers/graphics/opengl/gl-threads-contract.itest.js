@@ -519,6 +519,7 @@ const pair = (processor, mode)=>{
             presentTo: ()=>{}, now: ()=>0 }) : null;
         const opengl = createOpengl({
             run: glRun,
+            verifyBlock: true,
             guest: portThrough((at, length)=>host.readPhysical(at >>> 0, length),
                 (at, bytes)=>host.writePhysical(at >>> 0, bytes)),
             holds: roomy.api.hold,
@@ -1532,6 +1533,7 @@ async function play(steps, shared, mode, turn = null){
     }
     return { wrong, taken, trapped, turned, stops: processor.stops, draws: ring.reads.length,
         reads: ring.reads,
+        stores: ring.opengl.diagnostics().storesAsked,
         named: /** @type {Record<string, number>} */ (ring.opengl.diagnostics().ringIndices),
         presented: ring.presented.length };
 }
@@ -1713,6 +1715,39 @@ for (const mode of /** @type {const} */ (['device', 'worker']))
         assert.ok(outcome.named.kept > 0 && outcome.named.handed > 0, 'by their address too');
     });
 }
+
+/**
+ * Indices rewritten in the ring, then a draw by them of vertices in the program's memory: the
+ * routine leaves the draw to the host, which has to know which vertices they reach to lend
+ * them, while the bytes of the buffer are the worker's.
+ */
+test('indices rewritten in the ring reach the vertices they name at the next draw', async()=>{
+    /** @param {string} name @param {number[]} args @param {Uint8Array} [data] @returns {Step} */
+    const ring = (name, args, data)=>({ on: 0, ring: name, args, budget: WHOLE, data });
+    const words = (/** @type {number[]} */ list)=>new Uint8Array(Uint16Array.from(list).buffer);
+    /** @type {Step[]} */
+    const steps = [
+        ring('glBindBufferARB', [GL.ELEMENT_ARRAY_BUFFER, 2]),
+        ring('glBufferDataARB', [GL.ELEMENT_ARRAY_BUFFER, 12, DATA[0], GL.DYNAMIC_DRAW],
+            words([0, 1, 2, 0, 1, 2])),
+        ring('glBindBufferARB', [GL.ARRAY_BUFFER, 0]),
+        ring('glVertexPointer', [2, GL.FLOAT, VERTEX_BYTES, ARRAYS[0]]),
+        ring('glEnableClientState', [GL.VERTEX_ARRAY]),
+    ];
+    // Each further along the vertices than the last: a bound of the one before lends too few.
+    for (let first = 3; first < VERTICES - 3; first += 2)
+    {
+        steps.push(ring('glBufferSubDataARB', [GL.ELEMENT_ARRAY_BUFFER, 6, 6, DATA[0]],
+            words([first, first + 1, first + 2])),
+        ring('glDrawElements', [GL.TRIANGLES, 6, GL.UNSIGNED_SHORT, 0]));
+    }
+    steps.push({ on: 0, host: 'wglSwapBuffers', args: [HDCS[0]] });
+    const outcome = await play(steps, false, 'worker');
+    assert.deepEqual(outcome.wrong, []);
+    assert.ok(outcome.trapped > 0, 'the host made the draws');
+    // Fetched once, and kept as the ring rewrites it from then on.
+    assert.deepEqual(outcome.stores, { glDrawElements: 1 });
+});
 
 /**
  * A draw before glBufferData must still read the old bytes at submission.

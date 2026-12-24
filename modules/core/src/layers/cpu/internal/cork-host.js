@@ -5864,6 +5864,17 @@ export function createCorkHost(config){
         tscAnswered = answer;
     };
     /**
+     * The time-stamp counter in milliseconds of the guest's clock, read by the engine as an
+     * `rdtsc` reads it: past every count any thread of the program was told before. Into
+     * `into[at]`: answered, it would be an object made at every read.
+     *
+     * @param {Float64Array} into @param {number} at
+     */
+    host.readTimeStamp = (into, at)=>{
+        countTsc();
+        into[at] = moved[LAST_TSC] / TICKS_PER_MS;
+    };
+    /**
      * Where the guest's memory counts the milliseconds of that clock, for every executor.
      *
      * @param {{ words: Int32Array, at: number[] }} at

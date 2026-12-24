@@ -28,6 +28,31 @@ runners are in [`run/README.md`](run/README.md), the live switches in
 
 ## Questions
 
+### What garbage does a program that loads make, by function and thread: at the start, and for each megabyte read, unpacked, translated and uploaded?
+
+[`run/load-garbage.mjs`](run/load-garbage.mjs): `node tools/run/load-garbage.mjs [--megabytes 48] [--top 15] [--interval 8192] [--json]`
+
+```
+loads of 12 and 48 steps, a MB read and a MB viewed each: 3.8 and 6.9 s, 772 and 3066 regions, 48 MB of the bund
+
+engine: 1963.1 KB a step, 138.13 MB to start
+  KB a step
+    168.8  (no JS caller)  by (V8 API)
+    136.0  handler modules/core/src/layers/win32/kernel32/files.js:5974  by next
+     82.2  applyBuilt modules/cork/src/runtime/publish.js:140  by next
+     69.4  copied modules/cork/src/runtime/summary.js:528
+     64.6  fileNameOf modules/core/src/layers/cpu/internal/translation-store.js:871  by toString
+     63.4  regionOfSummary modules/cork/src/runtime/summary.js:503  by slice
+...
+  MB to start
+    8.02   paramsOf modules/core/src/system/signature.js:81  by exec
+    7.26   pointerWords modules/core/src/system/signature.js:349  by next
+    6.17   returnsPointer modules/core/src/system/signature.js:291
+    4.81   shape modules/core/src/layers/bridge/internal/dispatch.js:1858  by values
+```
+
+From `The default run on dev e5d3f1aa5 with Cellar 782db88, Node 24.22.3 x64, 4 cores with tests running beside it, 2026-12-24; cut to its first lines`. A step is a MB read from a bundle (half by 64 KB, half by 4 KB) and a MB of a mapped file looked at, unpacked by the program, 64 routines met for the first time, a 1 MB texture and a frame. Two loads, one four times the other, each in a process of its own: a step is the slope between them, the start what is left. So a start's figure takes in the first compiling of the code, and a site of a few KB a step is within the noise: three runs gave the engine 2012 to 2066 KB a step, its sites within a tenth or two. `(no JS caller)` is the VM's own work: scripts read at the start, wasm modules made after. The GPU and the graphics worker's port are stand-ins and left out, and so are node's own web streams, zlib and files, which are JS there and not in a browser.
+
 ### Does a title run in a browser, and what did the run do?
 
 [`run/game.mjs`](run/game.mjs): `npm run cdp:game -- <bundle-id> [flags]  (flags: tools/run/README.md)`
@@ -279,12 +304,12 @@ ok   vc80-crt: LoadLibrary, no manifest at all; the runtime beside the program -
 
 From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a runtime and a deployment layout: what Windows does and what the engine did; DIFF marks a row where they part, "by decision" one the engine answers itself on purpose.
 
-### What does a phone's browser keep, and which wasm tail call takes its page down?
+### What does a phone's browser keep, which wasm tail call takes its page down, and do draws go wrong as the buffers they read are written about their submit?
 
-[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html or storage.html from the launcher on the phone`
+[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html or index-order.html from the launcher on the phone`
 
 Needs the shared browser, a GPU or a phone: no sample yet from this
-machine's data. Run `open tools/run/webkit-probe/tail-calls.html or storage.html from the launcher on the phone` and put what it prints here.
+machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html or index-order.html from the launcher on the phone` and put what it prints here.
 
 ### At which quantum does a race between a program's threads show - every time, so it can be hunted?
 
@@ -1297,7 +1322,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 ### `run/`
 
 - [`run/test-stages.mjs`](run/test-stages.mjs) - Do the tests pass - each package's, by stage, as `npm test` and CI run them - how far is the run, which file is running now, and which tests are longer than 30 s? One silent past the limit is ended and said as failed. (`node tools/run/test-stages.mjs [lint] [unit] [integration] [core] [cork] [networking] [installer] [tools] [<folder or test file> ...] [--limit 180]  (state: tools/run/reports/test-progress.txt)`)
-- [`run/copy-guard.mjs`](run/copy-guard.mjs) - Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default. (`node tools/run/copy-guard.mjs [--out FILE] [test files or globs ...]  (list: tools/run/reports/copy-guard.txt)`)
+- [`run/copy-guard.mjs`](run/copy-guard.mjs) - Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default. Figures for sites of few large copies from before 2a74fe980 are not to be cited: one copy could be counted as 256. (`node tools/run/copy-guard.mjs [--out FILE] [test files or globs ...]  (list: tools/run/reports/copy-guard.txt)`)
 
 ### `translator/`
 
@@ -1322,6 +1347,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`gates/high-address-gate.mjs`](gates/high-address-gate.mjs) - Does a frame leave the same garbage in Chromium wherever the program's memory lies, below 1 GB or above it? (`npm run cdp:high`)
 - [`gates/gl-lighting-gate.mjs`](gates/gl-lighting-gate.mjs) - Does the GPU light a fixed-function OpenGL vertex as the CPU does? (`npm run cdp:lighting`)
 - [`gates/gl-stages-gate.mjs`](gates/gl-stages-gate.mjs) - Do the fixed stages act beside an OpenGL program as the specification has them? (`npm run cdp:stages`)
+- [`gates/gl-texel-gate.mjs`](gates/gl-texel-gate.mjs) - Does a program read out of an OpenGL texture what its format holds, by BC, by ASTC and decoded? (`npm run cdp:texels`)
 - [`gates/spirv-gate.mjs`](gates/spirv-gate.mjs) - Does OpenGL's SPIR-V path compute what its GLSL source does? (`npm run cdp:spirv`)
 
 ### `checks/`
@@ -1446,7 +1472,11 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/server.mjs`](lib/server.mjs) - A static server for the pages, the sources and a bundle
 - [`lib/connect.mjs`](lib/connect.mjs) - Attach to the shared browser and the launcher tab, for live.mjs
 - [`lib/profile.mjs`](lib/profile.mjs) - Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs
-- [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, which make buffers at all, and which send a message by structured clone, by bytes and count, for game.mjs --copies and --allocations
+- [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, which make buffers at all, and which send a message by structured clone, by bytes and count, and by the frame in a window of play, for game.mjs --copies, --copies-from and --allocations
+- [`lib/indices-past.mjs`](lib/indices-past.mjs) - How many draws by index of a capture reach past their vertices, and how many good ones Safari drops after them (`graphics-replay.mjs --indices`)
+- [`lib/gpu-trace.mjs`](lib/gpu-trace.mjs) - What the browser's GPU process did over some seconds, by thread and by Dawn's names, and its main thread's longest tasks (`game.mjs --gpu-trace FROM,TO`)
+- [`lib/tab-account.mjs`](lib/tab-account.mjs) - Put a tab's whole memory in one table that adds up to its footprint: the bottle by who has room in it, both threads' heaps by section, the unnamed rest last
+- [`lib/take-tab.mjs`](lib/take-tab.mjs) - Take that table from a run going on (`game.mjs --tab S`)
 - [`lib/memory-dump.mjs`](lib/memory-dump.mjs) - What each browser process holds by allocator (malloc, PartitionAlloc, V8 by isolate, Blink GC, the GPU's) and, on macOS, by page tag, span and owner (regions with vmmap's protections), the page's isolates measured in play and collected, for game.mjs --memory-dump and its /memory order
 - [`lib/native-heap.mjs`](lib/native-heap.mjs) - A renderer's native heap sampled over CDP (Memory.startSampling), its frames named from breakpad .sym files and atos, and the live bytes by the first frame that is not an allocator, for game.mjs --native-heap and tools/read/native-heap.mjs
 - [`lib/electron-sym/chromium-sym.mjs`](lib/electron-sym/chromium-sym.mjs) - A Chrome-compatible launcher (CDP_TEST_CHROME) for the Electron build whose symbols are public: an Electron app that opens pages in windows (hidden under --headless) and a CDP proxy that adds Target.createTarget; where.mjs says where tools/run/electron-sym.mjs put it
@@ -1464,6 +1494,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/make-pe.mjs`](fixtures/make-pe.mjs) - Build PE programs for the packages' tests
 - [`fixtures/width-code.mjs`](fixtures/width-code.mjs) - Write the instructions of a program of either width: a value into a register, a call, an instruction on memory (under `call-program.mjs` and `width-program.mjs`)
 - [`fixtures/width-program.mjs`](fixtures/width-program.mjs) - Build a seeded program of either width whose every answer folds, in order, into its exit code, and run it counting the calls that crossed (`call-program.mjs` is for what the system hands a program's own routines)
+- [`fixtures/once-programs.mjs`](fixtures/once-programs.mjs) - Programs that show one picture through one drawing API (OpenGL, Direct3D 7, 8, 9, 11, DirectDraw 7) in a window that owes a paint, then sleep, or let the API go and draw there with GDI
 - [`fixtures/vulkan-program.mjs`](fixtures/vulkan-program.mjs) - A Vulkan program from its instance to the shown frame: a swapchain, a render pass that clears to each colour in turn, the last left standing
 - [`fixtures/gdi-frames-program.mjs`](fixtures/gdi-frames-program.mjs) - A program that draws as a 2D game does, a whole picture put on its window by SetDIBitsToDevice for ever, for the garbage gate
 - [`fixtures/tone-program.mjs`](fixtures/tone-program.mjs) - Programs that play a tone of a known pitch and length through WASAPI, waveOut and DirectSound, for the sound delivery test
@@ -1472,6 +1503,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/managed-exe.mjs`](fixtures/managed-exe.mjs) - A managed (.NET) program image for the packages' tests
 - [`fixtures/d3d9-program.mjs`](fixtures/d3d9-program.mjs) - A Direct3D 9 test program
 - [`fixtures/d3d9-frames-program.mjs`](fixtures/d3d9-frames-program.mjs) - A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport (`node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]`)
+- [`fixtures/d3d9-scene-program.mjs`](fixtures/d3d9-scene-program.mjs) - A Direct3D 9 program shaped like a game's scene: draws by shader out of dynamic and managed buffers, textures with levels of detail, constants, a blend by a colour, a stencil, a scissor and an occlusion query, in a pass into a texture and one onto the screen, for what the graphics worker allocates a frame (`node tools/fixtures/d3d9-scene-program.mjs OUT.exe [FRAMES] [DRAWS] [RESERVE_MB]`)
 - [`fixtures/d3d11-frames-program.mjs`](fixtures/d3d11-frames-program.mjs) - A Direct3D 11 program of either width shaped like a game's frame: draws that map and update constants, polled occlusion queries, the pipeline read back by the getters and a present a frame, for counting what each of its calls costs in crossings (`node tools/fixtures/d3d11-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [SAVES] [64]`)
 - [`fixtures/d3d8-frames-program.mjs`](fixtures/d3d8-frames-program.mjs) - A Direct3D 8 program shaped like a game's frame: a dynamic vertex buffer filled, transforms, states, textures and draws from a buffer and from memory, then a present (`node tools/fixtures/d3d8-frames-program.mjs OUT.exe [FRAMES] [DRAWS]`)
 - [`fixtures/gl-frames-program.mjs`](fixtures/gl-frames-program.mjs) - An OpenGL 1.x program shaped like a game's frame: a matrix, a colour, a texture, an immediate-mode triangle and a client-array draw a draw, then SwapBuffers (`node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [vsync]`)
@@ -1484,6 +1516,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/gl-program.mjs`](fixtures/gl-program.mjs) - The pieces of an OpenGL test program
 - [`fixtures/file-rounds-program.mjs`](fixtures/file-rounds-program.mjs) - A program that reads a file by 4 KB into its heap and writes each piece to another, for ever
 - [`fixtures/input-program.mjs`](fixtures/input-program.mjs) - A program that reads a buffered DirectInput keyboard and mouse and the clocks for ever, as a game does each frame
+- [`fixtures/load-program.mjs`](fixtures/load-program.mjs) - A program that loads as a game does, a megabyte a step, and ends: files read by pieces and by views, unpacked, new code run hot, textures uploaded
 - [`fixtures/gl-glsl-program.mjs`](fixtures/gl-glsl-program.mjs) - An OpenGL 2.0 GLSL test program (also triangle.mjs --glsl)
 - [`fixtures/spawn-program.mjs`](fixtures/spawn-program.mjs) - A parent-process test program
 - [`fixtures/fake-graphics-worker.mjs`](fixtures/fake-graphics-worker.mjs) - A graphics worker over the fake GPU, for tests

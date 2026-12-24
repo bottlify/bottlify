@@ -10,6 +10,7 @@
       "/sandbox/src/*": ["../modules/core/src/*"],
       "/sandbox/drawing-device.mjs": ["./gates/drawing-device.mjs"],
       "/sandbox/gl-stages-draw.mjs": ["./gates/gl-stages-draw.mjs"],
+      "/sandbox/gl-texel-draw.mjs": ["./gates/gl-texel-draw.mjs"],
       "/cork/*": ["../modules/cork/*"]
     }
   },

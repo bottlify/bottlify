@@ -58,10 +58,12 @@ test('a thread asks for collections on JavaScriptCore alone: by its period, by a
         held++;
         return { unref: ()=>held-- };
     };
-    const look = (/** @type {number} */ ms)=>{
+    /** What a look `ms` on asked with: how many buffers. @param {number} ms */
+    const look = ms=>{
+        const before = made.length;
         clock += ms;
         timers[0].work();
-        return made.length / 4;
+        return made.length - before;
     };
     performance.now = ()=>clock;
     // Of a length a test may make: what is asked for is seen by its being let go.
@@ -87,49 +89,48 @@ test('a thread asks for collections on JavaScriptCore alone: by its period, by a
         assert.deepEqual(timers.map(({ ms })=>ms), [2000]);
         assert.equal(held, 0, 'and it holds no process');
         let besides = 0;
-        const runtime = { collectTranslators: ()=>{
+        /** @type {number[]} */
+        const rows = [];
+        const runtime = { collectTranslators: (/** @type {number} */ times)=>{
             besides++;
+            rows.push(times);
         } };
         askedBeside(runtime);
         assert.equal(look(2000), 0);
-        assert.equal(look(8000), 1);
+        assert.equal(look(8000), 1, 'one in play');
         assert.equal(besides, 1);
-        assert.ok(made.every(({ byteLength })=>byteLength === 0), 'let go at once');
         // A little code is no load, a megabyte is, and so is a run's worth of it let go.
         madeCode(1000);
-        assert.equal(look(2000), 1);
+        assert.equal(look(2000), 0);
         madeCode(1 << 20);
-        assert.equal(look(2000), 2);
-        assert.equal(look(2000), 2);
+        assert.equal(look(2000), 4, 'a row in a load');
+        assert.equal(look(2000), 0);
         releasedCode(33 << 20);
-        assert.equal(made.length, 8, 'no nudge of its own beside the asks');
-        assert.equal(look(2000), 3);
-        // One that draws: after the next frame, or at once where none was shown meanwhile.
+        assert.equal(made.length, 5, 'no nudge of its own beside the asks');
+        // One that took as long as a collection does ends the row.
+        slow = 1.5;
+        assert.equal(look(2000), 1);
+        slow = 0;
+        // One that draws: one after the next frame, or a row at once where none was shown.
         collectOften(10_000, { framed: true, needed: true, every });
         frameShown();
-        assert.equal(look(10_000), 3);
+        assert.equal(look(10_000), 0);
+        const before = made.length;
         frameShown();
-        assert.equal(made.length, 16);
-        look(2000);
-        assert.equal(look(10_000), 5);
+        frameShown();
+        assert.equal(made.length - before, 1);
+        assert.equal(look(2000), 0);
+        assert.equal(look(10_000), 4);
+        assert.ok(made.every(({ byteLength })=>byteLength === 0), 'each let go at once');
         refuses = true;
         look(10_000);
         assert.equal(besides, 6);
-        // One that took as long as a collection does is the last of its ask.
-        refuses = false;
-        slow = 1.5;
-        const before = made.length;
-        look(10_000);
-        assert.equal(made.length - before, 1);
-        slow = 0;
-        refuses = true;
-        const { asked, refused } = collectionsAsked();
-        assert.deepEqual({ asked, refused }, { asked: 6, refused: 1 });
+        assert.deepEqual(rows, [1, 4, 4, 1, 4, 4]);
+        assert.deepEqual(collectionsAsked(), { everyMs: 10_000, refused: 1,
+            load: { asked: 3, ms: 1.5, longestMs: 1.5 }, play: { asked: 2, ms: 0, longestMs: 0 } });
         collectOften(0, { needed: true, every });
         refuses = false;
-        const last = made.length;
-        look(60_000);
-        assert.equal(made.length, last, 'the period set to 0 ends it');
+        assert.equal(look(60_000), 0, 'the period set to 0 ends it');
     }
     finally
     {

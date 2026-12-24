@@ -228,7 +228,7 @@ test('overlapping retained depth reads have separate scratch until release or di
             }
             const room = testScratch(name);
             live++;
-            return { bytes: room.bytes, release: ()=>{
+            return { bytes: room.bytes, shown: room.shown, release: ()=>{
                 room.release();
                 live--;
             } };

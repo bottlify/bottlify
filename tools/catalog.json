@@ -2,6 +2,20 @@
  "about": "Every tool under tools/: its category (the folder it lives in), the question it answers, how it is run and its tests. An instrument carries a real output sample from this machine and how to read it; tools/README.md is written from this file by tools/checks/check-catalog.mjs --write, and check:boundaries holds the two to each other and to the tree.",
  "tools": [
   {
+   "path": "tools/run/load-garbage.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What garbage does a program that loads make, by function and thread: at the start, and for each megabyte read, unpacked, translated and uploaded?",
+   "command": "node tools/run/load-garbage.mjs [--megabytes 48] [--top 15] [--interval 8192] [--json]",
+   "tests": [
+    "tools/run/load-garbage.test.js"
+   ],
+   "sample": "loads of 12 and 48 steps, a MB read and a MB viewed each: 3.8 and 6.9 s, 772 and 3066 regions, 48 MB of the bund\n\nengine: 1963.1 KB a step, 138.13 MB to start\n  KB a step\n    168.8  (no JS caller)  by (V8 API)\n    136.0  handler modules/core/src/layers/win32/kernel32/files.js:5974  by next\n     82.2  applyBuilt modules/cork/src/runtime/publish.js:140  by next\n     69.4  copied modules/cork/src/runtime/summary.js:528\n     64.6  fileNameOf modules/core/src/layers/cpu/internal/translation-store.js:871  by toString\n     63.4  regionOfSummary modules/cork/src/runtime/summary.js:503  by slice\n...\n  MB to start\n    8.02   paramsOf modules/core/src/system/signature.js:81  by exec\n    7.26   pointerWords modules/core/src/system/signature.js:349  by next\n    6.17   returnsPointer modules/core/src/system/signature.js:291\n    4.81   shape modules/core/src/layers/bridge/internal/dispatch.js:1858  by values",
+   "source": "The default run on dev e5d3f1aa5 with Cellar 782db88, Node 24.22.3 x64, 4 cores with tests running beside it, 2026-12-24; cut to its first lines",
+   "read": "A step is a MB read from a bundle (half by 64 KB, half by 4 KB) and a MB of a mapped file looked at, unpacked by the program, 64 routines met for the first time, a 1 MB texture and a frame. Two loads, one four times the other, each in a process of its own: a step is the slope between them, the start what is left. So a start's figure takes in the first compiling of the code, and a site of a few KB a step is within the noise: three runs gave the engine 2012 to 2066 KB a step, its sites within a tenth or two. `(no JS caller)` is the VM's own work: scripts read at the start, wasm modules made after. The GPU and the graphics worker's port are stand-ins and left out, and so are node's own web streams, zlib and files, which are JS there and not in a browser."
+  },
+  {
    "path": "tools/run/game.mjs",
    "category": "run",
    "browser": true,
@@ -261,8 +275,8 @@
    "path": "tools/run/webkit-probe/tail-calls.html",
    "category": "run",
    "browser": true,
-   "question": "What does a phone's browser keep, and which wasm tail call takes its page down?",
-   "command": "open tools/run/webkit-probe/tail-calls.html or storage.html from the launcher on the phone",
+   "question": "What does a phone's browser keep, which wasm tail call takes its page down, and do draws go wrong as the buffers they read are written about their submit?",
+   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html or index-order.html from the launcher on the phone",
    "tests": [],
    "parts": [
     "tools/run/webkit-probe/"
@@ -1101,6 +1115,18 @@
    ]
   },
   {
+   "path": "tools/gates/gl-texel-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does a program read out of an OpenGL texture what its format holds, by BC, by ASTC and decoded?",
+   "command": "npm run cdp:texels",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-texel-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/spirv-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -1277,7 +1303,7 @@
    "category": "run",
    "kind": "gate",
    "browser": false,
-   "question": "Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default.",
+   "question": "Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default. Figures for sites of few large copies from before 2a74fe980 are not to be cited: one copy could be counted as 256.",
    "command": "node tools/run/copy-guard.mjs [--out FILE] [test files or globs ...]  (list: tools/run/reports/copy-guard.txt)",
    "tests": [
     "tools/run/copy-guard.test.js"
@@ -2383,14 +2409,56 @@
    "category": "lib",
    "kind": "library",
    "browser": false,
-   "question": "Which lines copy the guest's memory into buffers of their own, which make buffers at all, and which send a message by structured clone, by bytes and count, for game.mjs --copies and --allocations",
+   "question": "Which lines copy the guest's memory into buffers of their own, which make buffers at all, and which send a message by structured clone, by bytes and count, and by the frame in a window of play, for game.mjs --copies, --copies-from and --allocations",
    "command": "",
    "tests": [
     "tools/lib/copy-probe.test.js"
    ],
    "sample": "copies of the guest memory and buffers made, by worker and the line that made them:\n  worker.js (70908E): 492403 copies and buffers made, 2592.2 MB in 406 s, 204 sites\n     598.80 MB      781 x  made Uint8Array          room (.../layers/cpu/internal/record-frame.js:244:27) <- inflateRaw (...record-frame.js:376:13) <- unframe (...record-frame.js:92:20)\n     451.75 MB     2900 x  set-in                   pour (.../bundle-fetch.js:70:27) <- .../bundle-fetch.js:117:9 <- .../process/bundle-mount.js:75:17\n  graphics.worker.js (A76645): 200408 copies and buffers made, 741.2 MB in 406 s, 62 sites\n     170.80 MB     1327 x  made Uint8Array          copyOf (.../graphics/remote/replay.js:3126:21) <- window (...replay.js:3398:20) <- guestBytes (.../opengl/context-textures.js:1236:22)",
    "source": "tools/run/reports/game-2026-12-04T19-25-51-403Z.txt (Doom 3 demo, launcher-config stand, --allocations, 400 s; lines shortened)",
-   "read": "One block per worker, its sites by bytes: `made <how>` is a buffer made, `set-in`/`set-out`/`slice`/`from` a copy into or out of shared memory. A worker the probe could not enter is listed as not measured. Under 1 KiB, buffers made are counted by kind without a site. `posted <type>` is a message handed to postMessage to clone, by its `type` and its sender: the bytes of its values, estimated, without what it transfers or shares."
+   "read": "One block per worker, its sites by bytes: `made <how>` is a buffer made, `set-in`/`set-out`/`slice`/`from` a copy into or out of shared memory, `set-within`/`within` one from place to place in it. With `--copies-from SECONDS` only what came after is counted, and each site has its KiB a frame; with `--copies-same` also how many of its copies found the same bytes already there, which says something of a mirror or a buffer filled again and nothing of a ring, whose place is another's of the lap before; `posted result` is the test page's own report. A copy made by a loop of single values, by the program's own code or by the GPU's queue is not seen. A worker the probe could not enter is listed as not measured. Under 1 KiB, buffers made are counted by kind without a site. `posted <type>` is a message handed to postMessage to clone, by its `type` and its sender: the bytes of its values, estimated, without what it transfers or shares."
+   },
+   {
+    "path": "tools/lib/indices-past.mjs",
+    "category": "lib",
+    "kind": "library",
+    "browser": false,
+    "question": "How many draws by index of a capture reach past their vertices, and how many good ones Safari drops after them (`graphics-replay.mjs --indices`)",
+    "command": "",
+    "tests": [
+     "tools/lib/indices-past.test.js"
+    ]
+  },
+  {
+   "path": "tools/lib/gpu-trace.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "What the browser's GPU process did over some seconds, by thread and by Dawn's names, and its main thread's longest tasks (`game.mjs --gpu-trace FROM,TO`)",
+   "command": "",
+   "tests": [
+    "tools/lib/gpu-trace.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/tab-account.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Put a tab's whole memory in one table that adds up to its footprint: the bottle by who has room in it, both threads' heaps by section, the unnamed rest last",
+   "command": "",
+   "tests": [
+    "tools/lib/tab-account.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/take-tab.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Take that table from a run going on (`game.mjs --tab S`)",
+   "command": "",
+   "tests": []
   },
   {
    "path": "tools/lib/memory-dump.mjs",
@@ -2545,6 +2613,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/once-programs.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Programs that show one picture through one drawing API (OpenGL, Direct3D 7, 8, 9, 11, DirectDraw 7) in a window that owes a paint, then sleep, or let the API go and draw there with GDI",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/vulkan-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
@@ -2614,6 +2691,15 @@
    "browser": false,
    "question": "A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport",
    "command": "node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/d3d9-scene-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 9 program shaped like a game's scene: draws by shader out of dynamic and managed buffers, textures with levels of detail, constants, a blend by a colour, a stencil, a scissor and an occlusion query, in a pass into a texture and one onto the screen, for what the graphics worker allocates a frame",
+   "command": "node tools/fixtures/d3d9-scene-program.mjs OUT.exe [FRAMES] [DRAWS] [RESERVE_MB]",
    "tests": []
   },
   {
@@ -2727,6 +2813,15 @@
    "tests": [],
    "path": "tools/fixtures/input-program.mjs",
    "question": "A program that reads a buffered DirectInput keyboard and mouse and the clocks for ever, as a game does each frame"
+  },
+  {
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "command": "",
+   "tests": [],
+   "path": "tools/fixtures/load-program.mjs",
+   "question": "A program that loads as a game does, a megabyte a step, and ends: files read by pieces and by views, unpacked, new code run hot, textures uploaded"
   },
   {
    "path": "tools/fixtures/gl-glsl-program.mjs",

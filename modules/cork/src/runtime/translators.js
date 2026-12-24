@@ -623,13 +623,14 @@ export function createTranslators(state){
         openTranslator,
         detachTranslator,
         closeTranslators,
-        /** Has every translator ask its engine for a collection (`translator.worker.js`). */
-        collectTranslators(){
+        /** Has every translator ask its engine for a collection, `times` in a row.
+         * @param {number} times */
+        collectTranslators(times){
             for (const one of translators)
             {
                 if (one.ready)
                 {
-                    one.adapter.post({ collect: true }, []);
+                    one.adapter.post({ collect: times }, []);
                 }
             }
         },

@@ -60,8 +60,9 @@ const CODE_NUDGE = Object.freeze({ afterBytes: 32 * 1024 * 1024, bytes: 64 * 102
  * lets about as much garbage stand before it collects: in Safari 26.6 a worker beside a bottle
  * of 512 MB grew to 960 MB in a minute, and stood at 44 asking once a second. What asks is an
  * untouched buffer, let go at once: one the collection still finds is counted alive as well.
- * Up to `times` in a row, till one took as long as only a collection does (`collectedMs`): one
- * is small beside a bottle counted at each length it has had.
+ * In a load up to `times` in a row, till one took as long as only a collection does
+ * (`collectedMs`), as one is small beside a bottle counted at each length it has had. In play
+ * one, that no frame waits for more.
  * `loadMs` between two asks while code is made (`loadBytes` of wasm since the last).
  */
 const ASK = Object.freeze({ bytes: 2 ** 31 - 65536, times: 4, collectedMs: 1, loadMs: 2000,
@@ -69,9 +70,11 @@ const ASK = Object.freeze({ bytes: 2 ** 31 - 65536, times: 4, collectedMs: 1, lo
 
 /** This thread's asking: its period (0: never asks), what it waits on and what it cost. */
 const often = { everyMs: 0, at: 0, gathered: 0, framed: false, frames: 0, due: false,
-    /** @type {unknown} */ timer: null, asked: 0, refused: 0, ms: 0, longestMs: 0 };
+    /** @type {unknown} */ timer: null, refused: 0,
+    load: { asked: 0, ms: 0, longestMs: 0 }, play: { asked: 0, ms: 0, longestMs: 0 } };
 /** The runtimes of this thread, whose translators are asked with it: held weakly, as one that
- * ended is nobody's to tell of. @type {Set<WeakRef<{ collectTranslators?: () => void }>>} */
+ * ended is nobody's to tell of.
+ * @type {Set<WeakRef<{ collectTranslators?: (times: number) => void }>>} */
 const beside = new Set();
 
 /** What this thread let go since its last nudge, and the nudges made for it. */
@@ -112,14 +115,19 @@ export function releasedCode(bytes){
 /** The nudges this thread made for code let go. */
 export const codeNudgesMade = ()=>codeNudges;
 
-/** Asks JavaScriptCore for a collection now, the thread's translators with it. */
-function askNow(){
+/**
+ * Asks JavaScriptCore for a collection now, the thread's translators with it.
+ * @param {'load' | 'play'} when
+ */
+function askNow(when){
+    const counts = often[when];
+    const times = when === 'load' ? ASK.times : 1;
     const from = performance.now();
     Object.assign(often, { at: from, gathered: 0, due: false });
     try
     {
         let made = from;
-        for (let time = 0; time < ASK.times; time++)
+        for (let time = 0; time < times; time++)
         {
             /** @type {any} */ (new ArrayBuffer(ASK.bytes)).transfer(0);
             const now = performance.now();
@@ -129,14 +137,14 @@ function askNow(){
             }
             made = now;
         }
-        often.asked++;
+        counts.asked++;
     }
     catch {
         often.refused++;
     }
     const took = performance.now() - from;
-    often.ms += took;
-    often.longestMs = Math.max(often.longestMs, took);
+    counts.ms += took;
+    counts.longestMs = Math.max(counts.longestMs, took);
     for (const one of beside)
     {
         const runtime = one.deref();
@@ -146,7 +154,7 @@ function askNow(){
         }
         else
         {
-            runtime.collectTranslators?.();
+            runtime.collectTranslators?.(times);
         }
     }
 }
@@ -155,18 +163,20 @@ function askNow(){
 function lookOften(){
     const drew = often.framed && often.frames > 0;
     often.frames = 0;
-    if (often.everyMs === 0 || (often.gathered < ASK.loadBytes
+    // Code being made is a load, and so is a thread that draws and showed nothing meanwhile.
+    const loads = often.gathered >= ASK.loadBytes;
+    if (often.everyMs === 0 || (!loads
         && performance.now() - often.at < often.everyMs))
     {
         return;
     }
-    // A thread that draws asks after its next frame, or now where it showed none meanwhile.
+    // A thread that draws asks after its next frame.
     if (drew)
     {
         often.due = true;
         return;
     }
-    askNow();
+    askNow(loads || often.framed ? 'load' : 'play');
 }
 
 /**
@@ -203,7 +213,7 @@ export function frameShown(){
     often.frames++;
     if (often.due)
     {
-        askNow();
+        askNow('play');
     }
 }
 
@@ -214,13 +224,16 @@ export function madeCode(bytes){
 
 /**
  * Has `runtime`'s translators asked with each of this thread's asks.
- * @param {{ collectTranslators?: () => void }} runtime
+ * @param {{ collectTranslators?: (times: number) => void }} runtime
  */
 export function askedBeside(runtime){
     beside.add(new WeakRef(runtime));
 }
 
-/** How often this thread asked, and how long it stood for it. */
-export const collectionsAsked = ()=>({ everyMs: often.everyMs, asked: often.asked,
-    refused: often.refused, ms: Math.round(often.ms * 10) / 10,
-    longestMs: Math.round(often.longestMs * 10) / 10 });
+/** How often this thread asked, and how long it stood for it, in loads and in play. */
+export const collectionsAsked = ()=>{
+    const said = (/** @type {typeof often.load} */ { asked, ms, longestMs })=>({ asked,
+        ms: Math.round(ms * 10) / 10, longestMs: Math.round(longestMs * 10) / 10 });
+    return { everyMs: often.everyMs, refused: often.refused, load: said(often.load),
+        play: said(often.play) };
+};

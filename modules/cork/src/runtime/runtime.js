@@ -591,8 +591,13 @@ export function createCorkRuntime(env){
         executorGone: index=>codeShared?.forgetModules(index),
         /** Between slices only. */
         letGoModules: rt.letGoModules,
-        /** The runtime's end: nothing of it runs after, and what it shared is given back. */
+        /**
+         * The runtime's end: nothing of it runs after, and what it shared is given back. What its
+         * translators or a compile still owe is dropped: its tables may be another's by then.
+         */
         releaseModules(){
+            closeTranslators();
+            codeShared?.releaseRelink();
             endStore();
             rt.releaseModules();
             entries.release();

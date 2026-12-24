@@ -943,8 +943,8 @@ export function engineContractProblem(engineModule, url){
  *     by the host's pool: it takes batches of its own once it has answered its first message.
  * @property {(adapter: TranslatorPort) => void} [detachTranslator]  The same worker asked
  *     back: it takes no batch from then on, and goes once the one it holds is answered.
- * @property {() => void} [collectTranslators]  Has every translator ask its engine for a
- *     collection (`gc-nudge.js` `collectOften`).
+ * @property {(times: number) => void} [collectTranslators]  Has every translator ask its engine
+ *     for a collection (`gc-nudge.js` `collectOften`).
  * @property {() => number} [translatedHere]  The milliseconds emitted on the
  *     machine's own thread, ever, and the times work waited for a worker instead: a pool
  *     reads a rise as a process that wants one

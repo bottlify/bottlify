@@ -6,9 +6,9 @@
 
 /**
  * The UCRT's classifiers in the guest (`_dclass`, `_fdclass`, `_dtest`,
- * `_fdtest`, `_dsign`, `_fdsign`): their x86 and x86-64 against their
- * JavaScript, and each class the one C names for the kind of value, over
- * zeros, denormals, normals, infinities and NaNs of both signs, signalling
+ * `_fdtest`, `_dsign`, `_fdsign`) and comparers (`_dpcomp`, `_fdpcomp`): their
+ * x86 and x86-64 against their JavaScript, and each answer the one C names,
+ * over zeros, denormals, normals, infinities and NaNs of both signs, signalling
  * ones among them.
  */
 
@@ -64,5 +64,35 @@ test('_fdclass, _fdtest and _fdsign: the class and the sign of every kind of flo
             `_fdclass of ${bits.toString(16)}`);
         assert.equal(same('_fdtest', { stack: [DATA], memory }).eax, kind);
         assert.equal(same('_fdsign', { stack: [bits] }).eax, bits >>> 31 === 1 ? 0x8000 : 0);
+    }
+});
+
+/** _FP_LT, _FP_EQ and _FP_GT, and 0 where either is a NaN. */
+const LESS = 1;
+const EQUAL = 2;
+const GREATER = 4;
+const UNORDERED = 0;
+
+test('_dpcomp and _fdpcomp: what isless and its kin read, for every pair of kinds', ()=>{
+    // In order, -0 and 0 equal; the NaNs, a signalling one too, apart.
+    const ordered = [-Infinity, -2, -1, -0, 0, 1, 1.5, Infinity];
+    const doubles = [...ordered.map(value=>({ value, words: doubleWords(value) })),
+        ...[[0, 0x7ff80000], [1, 0x7ff00000], [0, 0xfff80000]].map(words=>({ value: NaN, words }))];
+    const floats = [...ordered.map(value=>({ value,
+        words: [new Uint32Array(Float32Array.of(value).buffer)[0]] })),
+    ...[0x7fc00000, 0x7f800001, 0xffc00000].map(bits=>({ value: NaN, words: [bits] }))];
+    for (const [name, values] of /** @type {const} */ ([['_dpcomp', doubles],
+        ['_fdpcomp', floats]]))
+    {
+        for (const x of values)
+        {
+            for (const y of values)
+            {
+                const expected = Number.isNaN(x.value) || Number.isNaN(y.value) ? UNORDERED
+                    : x.value < y.value ? LESS : x.value > y.value ? GREATER : EQUAL;
+                assert.equal(same(name, { stack: [...x.words, ...y.words] }).eax, expected,
+                    `${name}(${x.words}, ${y.words})`);
+            }
+        }
     }
 });

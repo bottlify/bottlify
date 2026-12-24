@@ -66,7 +66,8 @@ if (OUT && !(/** @type {any} */ (globalThis))[GUEST])
         + '|^at (?:async )?(?:\\S+\\.)?(?:copyIn|copyAround|writePhysical|readPhysical) '
         // The engine's own data write and byte read, which every memory write
         // and read reaches: the site is who asked for them.
-        + '|^at (?:\\S+\\.)?(?:writeData|fillData|readBytes) '
+        + '|^at (?:\\S+\\.)?(?:writeData|fillData|readBytes|writeBlock|framePieces'
+        + '|copyPiece|fillPiece|outsideEngine|guarded) (?:\\[as \\w+\\] )?'
         + '\\(.*cpu.(?:module|internal.cork-host)\\.js:');
     Error.stackTraceLimit = Math.max(Error.stackTraceLimit, 40);
     const OURS = /[/\\]modules[/\\](?:core|cork)[/\\]src[/\\]/;
@@ -96,20 +97,22 @@ if (OUT && !(/** @type {any} */ (globalThis))[GUEST])
         return null;
     };
 
-    /** Notes taken so far: past the first ones, a stack is read for one in SAMPLE. */
+    /** Small copies noted so far: past the first ones, a stack is read for one in SAMPLE. */
     let noted = 0;
     const FIRST = 4096;
     const SAMPLE = 256;
+    const LARGE = 4096;
     /** @param {string} kind @param {number} bytes */
     const note = (kind, bytes)=>{
-        // A stack per copy made a hot site's test ten times slower: every site seen
-        // fewer than FIRST times is counted whole, a hot one by samples, scaled.
-        noted++;
-        if (noted > FIRST && noted % SAMPLE !== 0)
+        // A stack per copy made a hot site's test ten times slower: past the thread's first
+        // small copies one in SAMPLE is counted, scaled. A large one is always counted whole:
+        // one of 1 MiB met by a sample was said as 256.
+        const whole = bytes >= LARGE || ++noted <= FIRST;
+        if (!whole && noted % SAMPLE !== 0)
         {
             return;
         }
-        const weight = noted > FIRST ? SAMPLE : 1;
+        const weight = whole ? 1 : SAMPLE;
         bytes *= weight;
         const site = siteOf();
         if (site === null)
