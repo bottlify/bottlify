@@ -374,6 +374,18 @@ export function describeFootprint(looks){
 }
 
 /**
+ * What the watch of memory given back looked at (`--watch-left`) and found written since.
+ *
+ * @param {{ rooms: any, pages: any }} watched
+ */
+export function describeWatchedLeft({ rooms, pages }){
+    const said = (/** @type {string} */ what, /** @type {any} */ one)=>(one
+        ? `${one.given} ${what} given back, ${one.looked} looks, ${one.found} written after`
+        : `${what} NOT WATCHED`);
+    return `memory given back: ${said('rooms of the cache', rooms)}; ${said('pages', pages)}`;
+}
+
+/**
  * What the run's memory holds beside the cache and the programs' frames (`runPlaces`).
  *
  * @param {any} places

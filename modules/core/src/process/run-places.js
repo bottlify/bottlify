@@ -48,9 +48,11 @@ function touchedIn(buffer, at, bytes){
  *
  * @param {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'pages' | 'figures'>} run
  * @returns {{ free: number, frames: number, cache: number, taken: number, placed: number,
- *     touched: number, runs: number, ranges: PlacedRange[] }}
+ *     touched: number, runs: number, ranges: PlacedRange[],
+ *     watched?: { given: number, looked: number, found: number } }}
  */
 export function runPlaces({ memory, pages, figures }){
+    const { places, pages: pagesNow } = figures();
     const held = { free: 0, frames: 0, cache: 0, taken: 0, placed: 0 };
     /** @type {{ at: number, bytes: number, by: string, id: number }[]} */
     const ranges = [];
@@ -81,6 +83,7 @@ export function runPlaces({ memory, pages, figures }){
             : byMib.reduce((sum, one)=>sum + one, 0), ...byMib === null ? {} : { byMib } };
     });
     return { ...held, touched: placed.reduce((sum, one)=>sum + one.touched, 0),
-        runs: figures().places.runs,
+        runs: places.runs,
+        ...pagesNow.watched ? { watched: pagesNow.watched } : {},
         ranges: placed.sort((a, b)=>b.bytes - a.bytes) };
 }
