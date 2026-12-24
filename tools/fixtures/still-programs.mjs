@@ -107,7 +107,11 @@ const direct3d8 = ({ after, imports = {}, data = {}, variables = [] })=>callProg
 const DRAWN = [{ x: 5, y: 5, rgb: LAST }, { x: 630, y: 200, rgb: LAST },
     { x: 500, y: 90, rgb: PATCH }];
 
-const openGl = ()=>callProgram({
+/** A program that ends stays so long: at once, it is gone before a busy machine drew it. */
+const BRIEFLY = 3000;
+
+/** @param {number} asleep  the milliseconds it stays once drawn */
+const openGl = asleep=>callProgram({
     bits: 32,
     imports: {
         'KERNEL32.dll': ['Sleep'],
@@ -158,7 +162,7 @@ const openGl = ()=>callProgram({
             p.call('glEnd');
             p.call('SwapBuffers', { of: 'dc' });
         }
-        p.call('Sleep', FOREVER);
+        p.call('Sleep', asleep);
     },
 });
 
@@ -172,7 +176,7 @@ const stay = p=>p.call('Sleep', FOREVER);
  */
 export const STILL = {
     d3d8: { program: ()=>direct3d8({ after: stay }), samples: DRAWN },
-    gl: { program: openGl, samples: DRAWN },
+    gl: { program: ()=>openGl(FOREVER), samples: DRAWN },
     // A window GDI draws, over the picture a device has the screen with.
     'window-over': {
         program: ()=>direct3d8({
@@ -197,7 +201,7 @@ export const STILL = {
         samples: [...DRAWN, { x: 100, y: 80, rgb: OVER }, { x: 299, y: 199, rgb: OVER },
             { x: 99, y: 79, rgb: LAST }, { x: 300, y: 200, rgb: LAST }],
     },
-    // At once, it would be gone before its frames are played.
-    ends: { program: ()=>direct3d8({ after: p=>p.call('Sleep', 1000) }), samples: DRAWN,
+    ends: { program: ()=>direct3d8({ after: p=>p.call('Sleep', BRIEFLY) }), samples: DRAWN,
         ends: true },
+    'gl-ends': { program: ()=>openGl(BRIEFLY), samples: DRAWN, ends: true },
 };

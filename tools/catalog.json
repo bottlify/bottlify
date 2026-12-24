@@ -250,14 +250,14 @@
    "category": "read",
    "browser": false,
    "question": "What does a worker's heap hold at a moment, what owns it (what would be freed with each owner), what grew between two moments, and what keeps a kind alive - not what was allocated?",
-   "command": "node tools/read/heap-held.mjs <file.heapsnapshot> [--held PATTERN] [--top N] [--tree MB] [--diff <earlier.heapsnapshot>] (game.mjs --heap-snapshot S[,S...] writes the engine worker's; --cpu-profile N --control PORT then /snapshot every worker's)",
+   "command": "node tools/read/heap-held.mjs <file.heapsnapshot> [--held PATTERN] [--top N] [--tree MB] [--diff <earlier.heapsnapshot>] [--path PATTERN] (game.mjs --heap-snapshot S[,S...] writes the engine worker's; --cpu-profile N --control PORT then /snapshot every worker's)",
    "tests": [
     "tools/read/heap-held.test.js"
    ],
    "kind": "instrument",
    "sample": "game-2026-12-18T04-45-24-741Z-engine-255s.heapsnapshot: 2585824 objects, 738.18 MB shallow\nby kind (shallow MB, count):\n    633.08    148915  native\n     23.62    170901  array\n     13.71    621306  string\n     13.36      9271  code:InstructionStream\n      6.49     12062  code:BytecodeArray\ntop-level owners by kind (retained MB, count):\n    602.65     21091  native\n     20.68      3301  object:system / Context / scope\n      5.95         1  {textures,lists,buffers,programs,glsl}\n      5.71        70  object:Map\n      5.51      2029  code:Code\nowners (retained MB, the edge that first holds each: its kind), from 3.5 MB:\n    738.18  : synthetic\n    738.18    : synthetic\n    506.00      backing_store: native\n      5.95      9: {textures,lists,buffers,programs,glsl}\n      5.56        textures: {objects,reserved,reserve,reserveRange,define}\n      5.56          objects: object:Map\n      5.56            table: array\n      5.16      keep: closure:keep\n      5.14        context: object:system / Context / scope @1525905\n      4.44          watched: object:Map\n      4.44            table: array\n      3.94      entries: {add,entryOf,isSpecialised,noteStart,isBlocked}\n      3.92        context: object:system / Context / scope @2472219\n      3.65      1 / part of key (BlockState @1001095) -> value (Map @1001097) pair in WeakMap (table @1000215): object:Map\n      3.65        table: array\n      3.54      context: object:system / Context / scope @648181\n      3.52        traced: object:Map\n      3.52          table: array\ngrown since the earlier snapshot (shallow MB, count):\n     -5.52       800  native\n      1.24      4513  array\n      0.20      3429  object:Float64Array\n      0.19        90  code:InstructionStream\n      0.17      3442  object:ArrayBuffer\nheld {watch,from,length}: 17618 (0.40 MB shallow), by what keeps them:\n    17617  table<object:Map watched<object:system / Context / scope @1525905 context<closure:keyOf keyOf<object:system / Context / scope @1525905 context<closure:keyOf keyOf<object:system / Context / scope @1525905\n        1  transition_info<code:AllocationSite value<code:FeedbackCell value<code:FeedbackCell value<code:FeedbackCell feedback_cell<closure: constructor<object shape",
    "source": "node tools/read/heap-held.mjs <engine-255s> --top 5 --tree 3.5 --diff <engine-190s> --held '^\\{watch,from,length\\}$' on two snapshots of the Doom 3 demo's engine worker in its level (bundle 3f84befac918afe335547b36, game.mjs --route --worker --graphics-worker --coi --memory 512 --heap-snapshot 190,255, dev 6c57f934d, Chrome headless on an 8 GB Mac, 2026-12-18)",
-   "read": "\"by kind\" is shallow bytes by class or a plain object's first keys (V8's own code by its kind, `code:BytecodeArray`); \"native\" is array buffers and wasm memory, not the JS heap, so the JS heap is the total less it. \"top-level owners\" adds up, by kind, what the roots alone hold and all it keeps; \"owners\" is the dominator tree from the roots down to owners retaining the threshold, each by the edge that first holds it (a context's variable, an object's property): here the GL model's textures, the GL ranges' write watches (`watched`), cork's entry hash. \"grown\" is by kind against the earlier snapshot: what keeps growing in play. Each \"held\" block is one kind the pattern names, by the chain of edges that keeps it (the nearest owner first)."
+   "read": "\"by kind\" is shallow bytes by class or a plain object's first keys (V8's own code by its kind, `code:BytecodeArray`); \"native\" is array buffers and wasm memory, not the JS heap, so the JS heap is the total less it. \"top-level owners\" adds up, by kind, what the roots alone hold and all it keeps; \"owners\" is the dominator tree from the roots down to owners retaining the threshold, each by the edge that first holds it (a context's variable, an object's property): here the GL model's textures, the GL ranges' write watches (`watched`), cork's entry hash. \"grown\" is by kind against the earlier snapshot: what keeps growing in play. Each \"held\" block is one kind the pattern names, by the chain of edges that keeps it (the nearest owner first). `--path '^Memory$'` prints instead the shortest way from the roots to each object of that name, a run's memory by this one: a memory of a run that is over is held by the last step that is not V8's."
   },
   {
    "path": "tools/read/heap-sites.mjs",
@@ -1924,6 +1924,26 @@
    "kind": "library",
    "browser": false,
    "question": "Programs that run one path of the engine and never end, for a measure of a settled run",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/lib/heap-paths.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The shortest way from the roots of a heap snapshot to each object of a name (`heap-held.mjs --path`, the player's gate)",
+   "command": "",
+   "tests": [
+    "tools/lib/heap-paths.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/heap-snapshot.fixture.mjs",
+   "category": "lib",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A heap snapshot in V8's layout, of a list of nodes and edges, for the tests of what reads one",
    "command": "",
    "tests": []
   },
