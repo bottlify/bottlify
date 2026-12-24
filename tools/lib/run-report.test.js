@@ -10,7 +10,8 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeStart, describeCodeMarks,
-    describeStoresOnCode, describeTabMemory, describeWriteWatch, liveWriteWatch,
+    describeStoresOnCode, describeSpoiled, describeTabMemory,
+    describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
@@ -27,6 +28,15 @@ test('the run cache line carries the budget, what the keeper holds now and at mo
     {
         assert.ok(line.includes(part), `${part} in ${line}`);
     }
+});
+
+test('a memory dump taken beside a profile or after a snapshot is said to be spoiled', ()=>{
+    const alone = { memoryDumps: [18], cpuProfile: 0, heapSnapshots: [] };
+    assert.equal(describeSpoiled(alone), null);
+    assert.equal(describeSpoiled({ ...alone, heapSnapshots: [30] }), null, 'taken after it');
+    assert.equal(describeSpoiled({ ...alone, memoryDumps: [], cpuProfile: 5 }), null);
+    assert.match(String(describeSpoiled({ ...alone, cpuProfile: 5, heapSnapshots: [10] })),
+        /--cpu-profile and --heap-snapshot beside it/);
 });
 
 test('the tab memory line says it is an estimate and what measures the tab', ()=>{
