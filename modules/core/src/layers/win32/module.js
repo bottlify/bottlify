@@ -105,7 +105,7 @@ import {
     HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
     MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ,
 } from './advapi32/registry.js';
-import { shellFolderDirectories, shellFolders } from './common/known-folders.js';
+import { folderByCsidl, shellFolderDirectories, shellFolders } from './common/known-folders.js';
 import { createGdiFunctions } from './gdi32/functions.js';
 import { createSteamStart } from './steamclient/steam-start.js';
 import { STEAM_PATH, announceSteamClient, steamClientDll, steamLaunchEnvironment }
@@ -3381,6 +3381,16 @@ export function createWin32Module(){
             lazyLibraries.serve('gameux.dll', ({ registerGameExplorerClass })=>
                 registerGameExplorerClass({ registry: com, guest, hive, imageAt,
                     divergence: config?.divergence }));
+
+            // The shell's folders, as a script or a setup asks Shell.Application for them.
+            lazyLibraries.serve('shell32 automation', ({ registerShellAutomation })=>
+                registerShellAutomation({ ...scriptHost,
+                    volume: Object.assign(Object.create(volume),
+                        { drives: ()=>filesystem.drives() }),
+                    folderOf: csidl=>folders[/** @type {keyof typeof folders} */ (
+                        folderByCsidl(csidl)?.name)] ?? null,
+                    execute: (args, thread)=>bridge.answering(thread, ()=>
+                        libraries['SHELL32.dll'].ShellExecuteW.handler(args)) }));
 
             // One way of starting a program, behind three spellings of asking for
             // one: kernel32's CreateProcess and WinExec, and the shell's launch. A

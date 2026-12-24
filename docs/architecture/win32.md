@@ -427,6 +427,9 @@ flowchart TD
   copies back. A module keeps no copy of its file for its resources or its TLS directory: both are
   read where it lies in guest memory, as Windows reads them, and a DLL's file and mapped image are
   let go once it is bound.
+- **Shell.Application** (`shell32/automation.js`) reads the volume's folders, what is in them and
+  where their shortcuts lead, saves a shortcut changed, and starts a program; Explorer's windows,
+  verbs, services and a file's date and type are declared members that answer E_NOTIMPL, said.
 - **DirectX's redistributables** (`d3dx9_*` and the rest) are not part of the engine: a game brings
   them, through its installer's DirectX setup, which puts them in `C:\WINDOWS\system32\`, or as DLLs
   beside its `.exe`. A copy beside the `.exe` is loaded as the real DLL; for every other the
