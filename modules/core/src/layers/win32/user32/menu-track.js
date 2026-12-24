@@ -111,13 +111,14 @@ export const POPUP_CLASS = '#32768';
 /**
  * What the loop needs of the window manager: `controls`, the system controls' host; `take`, the
  * next message as GetMessage takes it, or nothing yet; `bar`, a window's bar on the screen;
- * `laidOut`, told how a popup is shown, for whoever asks once it is not.
+ * `laidOut`, told how a popup is shown, for whoever asks once it is not; `lineHeight`, the system
+ * font's, which an item the program measures begins with.
  */
 
 /**
  * @typedef {{ host: any, controls: any, toolkit: any, live: (hwnd: number) => any,
  *     menuOf: (handle: number) => any, submenuOf: (item: any) => any, bar: BarOf,
- *     laidOut: (menu: any, layout: Layout) => void,
+ *     laidOut: (menu: any, layout: Layout) => void, lineHeight: () => number,
  *     take: (thread: unknown) => any, threadId: (thread: unknown) => number | null,
  *     filter: (message: any, code: number, thread: unknown) => any, deliver: Function,
  *     translate: Function, repaintBar: (record: any) => unknown }} TrackingHost
@@ -259,7 +260,7 @@ export function createMenuTracking(given){
                 if (((item.type ?? 0) & 0x0100) !== 0)
                 {
                     sizes.set(item, await measureItem(controls, owner.hwnd, { id: 0 },
-                        { type: ODT_MENU, item: item.id, width: 0, height: 18,
+                        { type: ODT_MENU, item: item.id, width: 0, height: given.lineHeight(),
                             data: item.data ?? 0 }, thread));
                 }
                 else if ((item.bitmap ?? 0) !== 0)

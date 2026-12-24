@@ -181,6 +181,8 @@ const SC_KEYMENU = 0xf100;
 const VK_MENU = 0x12;
 const VK_F10 = 0x79;
 const SPACE = 0x20;
+/** The system font's height, GetDialogBaseUnits' high word. */
+const SYSTEM_LINE = 16;
 /** The keys that open a window's menu when let go alone. */
 const MENU_KEYS = new Set([VK_MENU, VK_F10]);
 /** SW_RESTORE: back from minimised or maximised. */
@@ -7215,6 +7217,7 @@ export function createWindowFunctions(host){
         menuOf: handle=>menus.menuOf(handle),
         submenuOf: item=>menus.submenuOf(item),
         laidOut: (menu, layout)=>menus.laidOut(menu, layout),
+        lineHeight: ()=>host.draw?.baseUnits?.()?.height ?? SYSTEM_LINE,
         take: thread=>andThen(receiveSent(thread),
             ()=>takeThrough({ hwnd: ANY_WINDOW, first: 0, last: 0, remove: true }, thread)),
         // Each message is shown to the filter hooks as a MSG.
