@@ -287,7 +287,7 @@ ok   vc80-crt: LoadLibrary, no manifest at all; the runtime beside the program -
 
 From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a runtime and a deployment layout: what Windows does and what the engine did; DIFF marks a row where they part, "by decision" one the engine answers itself on purpose.
 
-### What does a phone's browser keep, which wasm tail call takes its page down, and do draws go wrong as the buffers they read are written about their submit?
+### What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, and does a WebAssembly memory cost its length or what is written of it (memory-length.html, any browser, opened as a file)?
 
 [`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html or index-order.html from the launcher on the phone`
 

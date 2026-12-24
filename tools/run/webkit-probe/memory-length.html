@@ -1,0 +1,74 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+
+  Whether a browser pays for a WebAssembly memory's length or only for what of it is written: no
+  engine of ours, one button a step. Opened as a file it has a plain memory, on a page served
+  isolated a shared one, as the engine's.
+-->
+<meta charset="utf-8">
+<title>memory length</title>
+<style>
+    body { font: 16px/1.5 system-ui; max-width: 44em; margin: 2em auto; }
+    button { font: inherit; margin: .2em; }
+</style>
+<h1>Does the length of a memory cost anything?</h1>
+<ol>
+    <li>Close the other tabs. In Chrome press Shift+Esc: its task manager. Find this tab's
+        "Memory footprint" (in Safari: Activity Monitor, this page's process).</li>
+    <li>Press the buttons in order. After each wait five seconds and write the number down.</li>
+</ol>
+<p>
+    <button data-step="grow">1. Grow to 1024 MB, write nothing</button>
+    <button data-step="read">2. Read one byte of every page</button>
+    <button data-step="write">3. Write 256 MB of it</button>
+</p>
+<pre id="said"></pre>
+<script type="module">
+const MIB = 2 ** 20;
+const PAGE = 4096;
+const shared = globalThis.crossOriginIsolated === true;
+const memory = new WebAssembly.Memory({ initial: 1, maximum: 16384, shared });
+const said = document.getElementById('said');
+/** @param {string} text */
+const say = text=>{
+    said.textContent += `${text}\n`;
+};
+const steps = {
+    grow(){
+        // By 16 MB, as the engine's grows.
+        while (memory.buffer.byteLength < 1024 * MIB)
+        {
+            memory.grow(Math.min(256, (1024 * MIB - memory.buffer.byteLength) / 65536));
+        }
+        say(`grown to ${memory.buffer.byteLength / MIB} MB, nothing written: footprint ______`);
+    },
+    read(){
+        const bytes = new Uint8Array(memory.buffer);
+        let sum = 0;
+        for (let at = 0; at < bytes.length; at += PAGE)
+        {
+            sum += bytes[at];
+        }
+        say(`every page read (${sum}): footprint ______`);
+    },
+    write(){
+        const bytes = new Uint8Array(memory.buffer);
+        for (let at = 0; at < 256 * MIB; at += PAGE)
+        {
+            bytes[at] = 1;
+        }
+        say('256 MB written: footprint ______');
+    },
+};
+for (const button of document.querySelectorAll('button'))
+{
+    button.addEventListener('click', ()=>{
+        button.disabled = true;
+        steps[button.dataset.step]();
+    });
+}
+say(`${navigator.userAgent}\n${shared ? 'a shared' : 'a plain'} memory of 64 KB: footprint ______`);
+</script>
