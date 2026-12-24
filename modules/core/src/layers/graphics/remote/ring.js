@@ -231,10 +231,12 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
     const ended = e=>{
         if (!(e instanceof RingClosed) && !closed)
         {
-            // The ring stays open for why (`fail`): closed here, the reader learned only that.
+            // The ring stays open: a reply refused room may go later, and why this side fails
+            // has to be read.
             if (replies)
             {
                 writer.drop();
+                abandon();
             }
             throw e;
         }
@@ -256,6 +258,8 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
     /** @type {ByteRange | null} */
     let pending = null;
     let prefix = 0;
+    /** The bytes the reply that last asked the run for memory had come to. */
+    let refused = 0;
     /** @type {ByteRange[]} */
     const queue = [];
     /** @type {Promise<void> | null} */
@@ -275,6 +279,7 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
         const needed = pending.used + length;
         if (needed > pending.bytes.length)
         {
+            refused = prefix + needed + TAIL;
             pending.reserve(Math.max(128, needed + TAIL, pending.used * 2));
         }
         sink.bytes = pending.bytes;
@@ -439,6 +444,7 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
         if (pending)
         {
             queue.push(pending);
+            writer.sent();
             pending = null;
             sink.bytes = ring.bytes;
             flushing ??= flush();
@@ -451,6 +457,7 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
         catch (e){
             ended(e);
         }
+        writer.sent();
         figures.records++;
         if (record.parts() > 1)
         {
@@ -470,6 +477,36 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
     return {
         /** The writer a batch or a value is written with, in place in the ring. */
         writer,
+        /**
+         * Whether a reply refused room may be written again: one the ring holds whole once the
+         * reader made room, a longer one only where the run has memory for it, asked for here,
+         * as each try leaves a cut record behind.
+         */
+        roomAgain(){
+            if (refused <= ring.maxRecord || !replies)
+            {
+                return true;
+            }
+            const probe = new ByteRange(replies);
+            try
+            {
+                probe.reserve(refused);
+                return true;
+            }
+            catch (e){
+                if (!roomDenied(e))
+                {
+                    throw e;
+                }
+                return false;
+            }
+            finally
+            {
+                probe.dispose();
+            }
+        },
+        /** Whether the reply refused last is longer than the ring holds whole. */
+        refusedLong: ()=>refused > ring.maxRecord,
         /** Whether the last reply is still awaiting publication. */
         deferred: ()=>queue.length > 0,
 
@@ -593,8 +630,8 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
  */
 
 /** How long a record waits for a place to be gathered in, and how often it is asked for. */
-const GATHER_ROOM_MS = 10_000;
-const GATHER_LOOK_MS = 10;
+export const GATHER_ROOM_MS = 10_000;
+export const GATHER_LOOK_MS = 10;
 
 /**
  * The reading side of a ring. `take` is handed each record's kind, buffer, place,

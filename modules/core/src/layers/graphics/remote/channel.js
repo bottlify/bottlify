@@ -47,12 +47,14 @@
  *                      { type: 'failed', message }     a call could not be played
  */
 
-import { bufferReaching, deadlineOf } from '@bottlify/cellar';
+import { NoRoom, bufferReaching, deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
 import { OP, WAIT, createReader, createSite, readWriteBack } from './wire.js';
 import { createLender } from './lending.js';
 import { grantWrites, requestWrites } from './read-back.js';
-import { FRAME, KIND, LAST_FRAME_COLUMNS, SAMPLE_WORDS, openRingIn, openRingOut } from './ring.js';
+import { FRAME, GATHER_LOOK_MS, GATHER_ROOM_MS, KIND, LAST_FRAME_COLUMNS, SAMPLE_WORDS, openRingIn,
+    openRingOut } from './ring.js';
+import { refusedRoom } from '../internal/lost-rooms.js';
 
 /** What a value said back is written with: nothing in it is a device's object. */
 const NO_REF = ()=>undefined;
@@ -1261,9 +1263,95 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             return;
         }
         failed = true;
+        owed.length = 0;
         // Only the played side has the stack of the failing call.
         say.fail({ type: 'failed', message: error instanceof Error
             ? `${error.message}\n${error.stack ?? ''}` : String(error) }, shared());
+    };
+    /**
+     * What there was no memory of the run's to keep for a program that does not read, each written
+     * again in its order. What the ring holds whole waits for the program alone; a longer one for
+     * memory too, `since` when, and not for ever. `lose`: what it is, where the program can do
+     * without it.
+     *
+     * @type {{ write: () => void, lose: string, since: number, why: unknown }[]}
+     */
+    const owed = [];
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let looking;
+    /**
+     * @param {typeof owed[number]} one
+     * @returns {boolean}  whether it is over: written, lost, or the root failed by it
+     */
+    const wrote = one=>{
+        try
+        {
+            one.write();
+            return true;
+        }
+        catch (e){
+            if (!refusedRoom(e))
+            {
+                fail(e);
+                return true;
+            }
+            if (!one.lose)
+            {
+                one.since = say.refusedLong() ? Math.min(one.since, shared()) : Infinity;
+                one.why = e;
+                return tooLate(one);
+            }
+            const detail = `${one.lose} is lost: the bottle has no memory for it`;
+            one.write = ()=>{
+                say.writer.value({ type: 'divergence', api: 'graphics', severity: 'loss', detail },
+                    NO_REF);
+                say.publish(KIND.VALUE, shared());
+            };
+            one.lose = '';
+            return wrote(one);
+        }
+    };
+    /**
+     * Whether the root fails, `one` having waited for memory too long.
+     *
+     * @param {typeof owed[number]} one
+     */
+    const tooLate = one=>{
+        if (shared() - one.since < GATHER_ROOM_MS)
+        {
+            return false;
+        }
+        fail(one.why);
+        return true;
+    };
+    const payOwed = ()=>{
+        looking = undefined;
+        while (owed.length > 0 && !say.closed())
+        {
+            const over = owed[0].since === Infinity || say.roomAgain() ? wrote(owed[0])
+                : tooLate(owed[0]);
+            if (!over)
+            {
+                looking = setTimeout(payOwed, GATHER_LOOK_MS);
+                return;
+            }
+            owed.shift();
+        }
+        owed.length = 0;
+    };
+    /**
+     * Writes one reply, or owes it.
+     *
+     * @param {() => void} write  may run again, its record given up whole
+     * @param {string} [lose]  what it is, where the program can do without it
+     */
+    const tell = (write, lose = '')=>{
+        const one = { write, lose, since: Infinity, why: null };
+        if (owed.length > 0 || !wrote(one))
+        {
+            owed.push(one);
+            looking ??= setTimeout(payOwed, GATHER_LOOK_MS);
+        }
     };
     /**
      * Each kind of message's place on the wire: one with the keys it had the
@@ -1279,22 +1367,17 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         {
             return;
         }
-        const kind = String(message?.type);
-        let site = sites.get(kind);
-        if (!site)
-        {
-            site = createSite();
-            sites.set(kind, site);
-        }
-        try
-        {
+        tell(()=>{
+            const kind = String(message?.type);
+            let site = sites.get(kind);
+            if (!site)
+            {
+                site = createSite();
+                sites.set(kind, site);
+            }
             say.writer.value(message, NO_REF, 0, site);
-        }
-        catch (e){
-            fail(e);
-            return;
-        }
-        say.publish(KIND.VALUE, shared());
+            say.publish(KIND.VALUE, shared());
+        }, message?.type === 'diagnostics' ? 'the graphics worker\'s part of a report' : '');
     };
     const direct = rings.write ? requestWrites(rings.write, (request, address, length)=>{
         post({ type: 'place', request, address, length, worker: run?.identity?.id ?? 0 });
@@ -1337,10 +1420,10 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         {
             return;
         }
-        const writer = say.writer;
-        try
-        {
-            writer.u32(++presented);
+        const number = ++presented;
+        tell(()=>{
+            const { writer } = say;
+            writer.u32(number);
             const held = holding();
             writer.u32((measured ? times ? 3 : 1 : 0) | (held ? 4 : 0));
             if (measured)
@@ -1374,10 +1457,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
                 }
             }
             say.publish(KIND.PRESENT, shared());
-        }
-        catch (e){
-            fail(e);
-        }
+        });
     };
     const complete = ()=>{
         if (--outstanding === 0)
@@ -1564,10 +1644,24 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             {
                 return;
             }
-            if (!say.closed())
+            try
             {
+                if (owed.length > 0)
+                {
+                    throw new NoRoom('a read back', bytes.length, 'not-ready');
+                }
                 say.writer.writeBack(address, bytes);
                 say.publish(KIND.WRITE_BACK, shared());
+            }
+            catch (e){
+                if (!refusedRoom(e))
+                {
+                    throw e;
+                }
+                // Its bytes are the GPU's, mapped for this call alone.
+                post({ type: 'divergence', api: 'graphics', severity: 'loss',
+                    detail: `${bytes.length} bytes read back are lost: the bottle has no memory`
+                        + ' to keep them until the program reads' });
             }
         },
 
@@ -1606,6 +1700,8 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
 
         /** Ends both rings. @param {() => void} [returned] */
         close(returned){
+            clearTimeout(looking);
+            owed.length = 0;
             let sides = 2;
             const released = ()=>{
                 if (!--sides)

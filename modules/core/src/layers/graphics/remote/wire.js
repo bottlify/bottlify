@@ -137,6 +137,11 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
     /** @type {Map<string, number>} */
     const strings = new Map();
     let shapes = 0;
+    /** What the record being written teaches its reader, unlearnt where it is given up: the
+     * strings and shapes numbered before it, and the places it gave a shape. @type {Site[]} */
+    const taught = [];
+    let stringsBefore = 0;
+    let shapesBefore = 0;
 
     /** Where the batch's end is, counted from its start. */
     const length = ()=>done + at - from;
@@ -525,6 +530,7 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             site.leaves = leaves;
             site.keys = keys;
             site.id = shapes++;
+            taught.push(site);
         }
         return false;
     };
@@ -657,7 +663,8 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
         size: length,
         /**
          * The batch written told whole to the record, which is left begun for its sender to
-         * end (`ring.js`): its length. The next write begins another.
+         * end (`ring.js`): its length. The next write begins another, once this one is `sent`
+         * or given up (`drop`).
          *
          * @returns {number}
          */
@@ -667,6 +674,12 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             begun = false;
             done = 0;
             return written;
+        },
+        /** The record is out, its reader will know what it taught. */
+        sent(){
+            taught.length = 0;
+            stringsBefore = strings.size;
+            shapesBefore = shapes;
         },
         /**
          * The batch given up: where its sender abandoned the record, or found the ring closed.
@@ -679,6 +692,16 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             }
             begun = false;
             from = at = end = done = 0;
+            // The reader never saw it, so it knows no string or shape numbered in it.
+            if (strings.size > stringsBefore)
+            {
+                [...strings.keys()].slice(stringsBefore).forEach(text=>strings.delete(text));
+            }
+            taught.forEach(site=>{
+                site.keys = null;
+            });
+            taught.length = 0;
+            shapes = shapesBefore;
         },
     };
     return writer;
