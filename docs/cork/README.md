@@ -38,6 +38,9 @@ and in Node.
   plain, in the order the host keeps ([limits](../core/limits/processes.md)).
 - Exact faults. A division by zero, an unknown instruction or a write to a closed page stops right
   at that instruction, with the registers a real processor would have.
+- The trap flag, where the host steps by it, as Bottlify does. A `popf` or `iret` that sets TF is
+  the interpreter's; the host then runs an instruction at a time and raises the debug exception,
+  vector 1, after each. Translated code never runs with TF set, and looks for it at `popf` alone.
 
 ## What it does not run
 
