@@ -1618,6 +1618,18 @@
    ]
   },
   {
+   "path": "tools/checks/check-cellar-commit.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does this tree stand with the commit of Cellar it needs (tools/checks/cellar-commit.json), or were its tests run over another?",
+   "command": "node tools/checks/check-cellar-commit.mjs",
+   "tests": [],
+   "parts": [
+    "tools/checks/cellar-commit.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-cork-settings.mjs",
    "category": "checks",
    "kind": "check",
@@ -1943,6 +1955,17 @@
    ],
    "parts": [
     "tools/lib/qemu-count.c"
+   ]
+  },
+  {
+   "path": "tools/lib/cellar-commit.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "How does the Cellar in node_modules stand to the commit this tree needs: right, wrong, or not measured?",
+   "command": "",
+   "tests": [
+    "tools/lib/cellar-commit.test.js"
    ]
   },
   {
