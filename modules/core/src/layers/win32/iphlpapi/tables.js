@@ -264,12 +264,12 @@ export function createIphlpapiTables(host, model){
         {
             return ERROR_INVALID_PARAMETER;
         }
-        if (table === 0 || readU32(wholeAddress(size)) < bytes.length)
+        if (table === 0 || readU32(size) < bytes.length)
         {
-            writeU32(wholeAddress(size), bytes.length);
+            writeU32(size, bytes.length);
             return ERROR_INSUFFICIENT_BUFFER;
         }
-        guest.setBytes(wholeAddress(table), bytes);
+        guest.setBytes(table, bytes);
         return NO_ERROR;
     };
 
@@ -526,7 +526,7 @@ export function createIphlpapiTables(host, model){
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [family, callback, , initial, handle])=>{
                 if (callback === 0 || handle === 0
-                    || ![AF_UNSPEC, AF_INET, AF_INET6].includes(family >>> 0))
+                    || ![AF_UNSPEC, AF_INET, AF_INET6].includes(family))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -557,8 +557,7 @@ export function createIphlpapiTables(host, model){
      *     none and why; a timeout leaves its status in the reply
      */
     const echo = (destination, data, size, to, replySize)=>{
-        const reply = wholeAddress(to);
-        if (reply === 0 || replySize < REPLY.SIZE)
+        if (to === 0 || replySize < REPLY.SIZE)
         {
             return { replies: 0, error: ERROR_INVALID_PARAMETER };
         }
@@ -583,17 +582,17 @@ export function createIphlpapiTables(host, model){
                     'an echo beyond this machine times out: the network carries no ICMP');
             }
             port.set32(REPLY.Status, IP_REQ_TIMED_OUT);
-            guest.setBytes(reply, bytes);
+            guest.setBytes(to, bytes);
             return { replies: 0, error: IP_REQ_TIMED_OUT };
         }
         port.set32(REPLY.Status, IP_SUCCESS);
         port.set16(REPLY.DataSize, size);
-        port.setPtr(REPLY.Data, reply + REPLY.SIZE);
+        port.setPtr(REPLY.Data, to + REPLY.SIZE);
         port.set8(REPLY.Options + OPTION_INFORMATION.offsetOf('Ttl'), 128);
-        guest.setBytes(reply, bytes);
+        guest.setBytes(to, bytes);
         if (size > 0 && data !== 0)
         {
-            guest.copy(reply + REPLY.SIZE, wholeAddress(data), size);
+            guest.copy(to + REPLY.SIZE, data, size);
         }
         return { replies: 1, error: 0 };
     };
@@ -617,11 +616,11 @@ export function createIphlpapiTables(host, model){
     const overlapped = (event, outcome)=>{
         const refused = outcome.error === ERROR_INVALID_PARAMETER
             || outcome.error === ERROR_INVALID_NETNAME || outcome.error === IP_BUF_TOO_SMALL;
-        if ((event >>> 0) === 0 || refused)
+        if (event === 0 || refused)
         {
             return answered(outcome);
         }
-        host.signalEvent?.(event >>> 0);
+        host.signalEvent?.(event);
         host.setLastError?.(ERROR_IO_PENDING);
         return 0;
     };
@@ -660,16 +659,16 @@ export function createIphlpapiTables(host, model){
             /** @param {number[]} args */
             handler: ([out, size, order, family, tableClass])=>{
                 const kind = wholeAddress(tableClass);
-                if (wholeAddress(size) === 0 || kind > 8
-                    || ((family >>> 0) !== AF_INET && (family >>> 0) !== AF_INET6))
+                if (size === 0 || kind > 8
+                    || (family !== AF_INET && family !== AF_INET6))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
                 // BASIC_LISTENER, BASIC_CONNECTIONS, BASIC_ALL, then the same
                 // three with the owner's id and with its module.
                 const which = kind % 3;
-                const rows = (family >>> 0) === AF_INET6 ? []
-                    : tcpRows((order | 0) !== 0).filter(row=>which === 2
+                const rows = family === AF_INET6 ? []
+                    : tcpRows(order !== 0).filter(row=>which === 2
                         || (which === 0) === (row.state === TCP_LISTEN));
                 const width = kind < 3 ? 20 : kind < 6 ? 24 : 160;
                 const head = kind < 6 ? 4 : 8;
@@ -694,12 +693,12 @@ export function createIphlpapiTables(host, model){
             /** @param {number[]} args */
             handler: ([out, size, order, family, tableClass])=>{
                 const kind = wholeAddress(tableClass);
-                if (wholeAddress(size) === 0 || kind > 2
-                    || ((family >>> 0) !== AF_INET && (family >>> 0) !== AF_INET6))
+                if (size === 0 || kind > 2
+                    || (family !== AF_INET && family !== AF_INET6))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const rows = (family >>> 0) === AF_INET6 ? [] : udpRows((order | 0) !== 0);
+                const rows = family === AF_INET6 ? [] : udpRows(order !== 0);
                 const width = kind === 0 ? 8 : kind === 1 ? 12 : 160;
                 const head = kind < 2 ? 4 : 8;
                 const pid = host.processId?.() ?? 0;
@@ -719,12 +718,12 @@ export function createIphlpapiTables(host, model){
                 + 'PMIB_IPINTERFACE_TABLE *Table)',
             /** @param {number[]} args */
             handler: ([family, out])=>{
-                if (wholeAddress(out) === 0 || ![AF_UNSPEC, AF_INET,
-                    AF_INET6].includes(family >>> 0))
+                if (out === 0 || ![AF_UNSPEC, AF_INET,
+                    AF_INET6].includes(family))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const rows = family4(family >>> 0) ? interfaces() : [];
+                const rows = family4(family) ? interfaces() : [];
                 return allocated(out, table(rows, IP_INTERFACE_ROW.SIZE, TABLE2_HEAD,
                     (view, at, one)=>new Uint8Array(view.buffer).set(ipInterfaceRow(one), at)));
             },
@@ -756,11 +755,11 @@ export function createIphlpapiTables(host, model){
             sig: 'NETIOAPI_API CancelMibChangeNotify2(HANDLE NotificationHandle)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                if (!notifications.delete(handle >>> 0))
+                if (!notifications.delete(handle))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                host.handles?.close?.(handle >>> 0);
+                host.handles?.close?.(handle);
                 return NO_ERROR;
             },
         },
@@ -779,30 +778,28 @@ export function createIphlpapiTables(host, model){
                 + 'PSOCKADDR_IN6_PAIR *SortedAddressPairList, ULONG *SortedAddressPairCount)',
             /** @param {number[]} args */
             handler: ([sources, sourceCount, destinations, count, , out, outCount])=>{
-                const n = count >>> 0;
-                if (wholeAddress(sources) !== 0 || (sourceCount >>> 0) !== 0)
+                if (sources !== 0 || sourceCount !== 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                if (wholeAddress(destinations) === 0 || n === 0 || wholeAddress(out) === 0
-                    || wholeAddress(outCount) === 0 || n > 500)
+                if (destinations === 0 || count === 0 || out === 0
+                    || outCount === 0 || count > 500)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const pairs = n * PAIR.SIZE;
-                const start = wholeAddress(destinations);
-                guest.assertRange?.(start, n * SOCKADDR_IN6, 'read');
-                const size = pairs + n * 2 * SOCKADDR_IN6;
+                const pairs = count * PAIR.SIZE;
+                guest.assertRange?.(destinations, count * SOCKADDR_IN6, 'read');
+                const size = pairs + count * 2 * SOCKADDR_IN6;
                 const at = host.allocate?.(size) ?? 0;
                 if (at === 0)
                 {
                     return ERROR_NOT_ENOUGH_MEMORY;
                 }
-                for (let i = 0; i < n; i++)
+                for (let i = 0; i < count; i++)
                 {
                     const sourceAt = at + pairs + i * 2 * SOCKADDR_IN6;
                     const destinationAt = sourceAt + SOCKADDR_IN6;
-                    guest.copy(destinationAt, start + i * SOCKADDR_IN6, SOCKADDR_IN6, true);
+                    guest.copy(destinationAt, destinations + i * SOCKADDR_IN6, SOCKADDR_IN6, true);
                     guest.fill(sourceAt, 0, SOCKADDR_IN6);
                     guest.set16(sourceAt, AF_INET6);
                     const mapped = readU32(destinationAt + 8) === 0
@@ -820,7 +817,7 @@ export function createIphlpapiTables(host, model){
                     guest.setPtr(at + i * PAIR.SIZE + PAIR.DestinationAddress, destinationAt);
                 }
                 guest.setPtr(out, at);
-                writeU32(wholeAddress(outCount), n);
+                writeU32(outCount, count);
                 return NO_ERROR;
             },
         },
@@ -830,7 +827,7 @@ export function createIphlpapiTables(host, model){
             /** @param {number[]} args */
             handler: ([out, size, order])=>{
                 const rows = interfaces().map(one=>one.index);
-                if ((order | 0) !== 0)
+                if (order !== 0)
                 {
                     rows.sort((a, b)=>a - b);
                 }
@@ -845,7 +842,7 @@ export function createIphlpapiTables(host, model){
             sig: 'NETIOAPI_API GetIfTable2Ex(MIB_IF_TABLE_LEVEL Level, PMIB_IF_TABLE2 *Table)',
             /** @param {number[]} args */
             handler: ([level, out])=>{
-                if (wholeAddress(out) === 0 || (level >>> 0) > 2)
+                if (out === 0 || (level >>> 0) > 2)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -860,7 +857,7 @@ export function createIphlpapiTables(host, model){
             sig: 'DWORD GetIpForwardTable(PMIB_IPFORWARDTABLE pIpForwardTable, PULONG pdwSize, '
                 + 'BOOL bOrder)',
             /** @param {number[]} args */
-            handler: ([out, size, order])=>sized(out, size, forwardTable((order | 0) !== 0)),
+            handler: ([out, size, order])=>sized(out, size, forwardTable(order !== 0)),
         },
 
         GetIpForwardTable2: {
@@ -868,12 +865,12 @@ export function createIphlpapiTables(host, model){
                 + 'PMIB_IPFORWARD_TABLE2 *Table)',
             /** @param {number[]} args */
             handler: ([family, out])=>{
-                if (wholeAddress(out) === 0 || ![AF_UNSPEC, AF_INET,
-                    AF_INET6].includes(family >>> 0))
+                if (out === 0 || ![AF_UNSPEC, AF_INET,
+                    AF_INET6].includes(family))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const rows = family4(family >>> 0) ? routes() : [];
+                const rows = family4(family) ? routes() : [];
                 return allocated(out, table(rows, FORWARD_ROW2.SIZE, TABLE2_HEAD, forwardRow2));
             },
         },
@@ -883,11 +880,11 @@ export function createIphlpapiTables(host, model){
             /** @param {number[]} args */
             handler: ([out, size, order])=>{
                 const rows = neighbours();
-                if ((order | 0) !== 0)
+                if (order !== 0)
                 {
                     rows.sort((a, b)=>a.address - b.address);
                 }
-                if (wholeAddress(size) !== 0 && rows.length === 0)
+                if (size !== 0 && rows.length === 0)
                 {
                     return ERROR_NO_DATA;
                 }
@@ -905,12 +902,12 @@ export function createIphlpapiTables(host, model){
             sig: 'NETIOAPI_API GetIpNetTable2(ADDRESS_FAMILY Family, PMIB_IPNET_TABLE2 *Table)',
             /** @param {number[]} args */
             handler: ([family, out])=>{
-                if (wholeAddress(out) === 0 || ![AF_UNSPEC, AF_INET,
-                    AF_INET6].includes(family >>> 0))
+                if (out === 0 || ![AF_UNSPEC, AF_INET,
+                    AF_INET6].includes(family))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const rows = family4(family >>> 0) ? neighbours() : [];
+                const rows = family4(family) ? neighbours() : [];
                 return allocated(out, table(rows, NET_ROW2.SIZE, TABLE2_HEAD, (view, at, row)=>{
                     sockaddrInet(view, at, row.address);
                     view.setUint32(at + NET_ROW2.INDEX, row.index, true);
@@ -928,7 +925,7 @@ export function createIphlpapiTables(host, model){
             sig: 'DWORD GetTcpTable(PMIB_TCPTABLE TcpTable, PULONG SizePointer, BOOL Order)',
             /** @param {number[]} args */
             handler: ([out, size, order])=>sized(out, size,
-                table(tcpRows((order | 0) !== 0), 20, 4, (view, at, row)=>{
+                table(tcpRows(order !== 0), 20, 4, (view, at, row)=>{
                     view.setUint32(at, row.state, true);
                     view.setUint32(at + 4, row.local.host, false);
                     view.setUint16(at + 8, row.local.port, false);
@@ -941,7 +938,7 @@ export function createIphlpapiTables(host, model){
             sig: 'DWORD GetUdpTable(PMIB_UDPTABLE UdpTable, PULONG SizePointer, BOOL Order)',
             /** @param {number[]} args */
             handler: ([out, size, order])=>sized(out, size,
-                table(udpRows((order | 0) !== 0), 8, 4, (view, at, local)=>{
+                table(udpRows(order !== 0), 8, 4, (view, at, local)=>{
                     view.setUint32(at, local.host, false);
                     view.setUint16(at + 4, local.port, false);
                 })),
@@ -956,7 +953,7 @@ export function createIphlpapiTables(host, model){
             sig: 'DWORD SetTcpEntry(PMIB_TCPROW pTcpRow)',
             /** @param {number[]} args */
             handler: ([row])=>{
-                if (wholeAddress(row) === 0 || readU32(wholeAddress(row)) !== TCP_DELETE_TCB)
+                if (row === 0 || readU32(row) !== TCP_DELETE_TCB)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -969,7 +966,7 @@ export function createIphlpapiTables(host, model){
             sig: 'ULONG GetIpStatistics(PMIB_IPSTATS Statistics)',
             /** @param {number[]} args */
             handler: ([out])=>(out === 0 ? ERROR_INVALID_PARAMETER
-                : (guest.setBytes(wholeAddress(out), ipStats()), NO_ERROR)),
+                : (guest.setBytes(out, ipStats()), NO_ERROR)),
         },
         GetIpStatisticsEx: {
             sig: 'ULONG GetIpStatisticsEx(PMIB_IPSTATS Statistics, ULONG Family)',
@@ -980,7 +977,7 @@ export function createIphlpapiTables(host, model){
             sig: 'ULONG GetTcpStatistics(PMIB_TCPSTATS Statistics)',
             /** @param {number[]} args */
             handler: ([out])=>(out === 0 ? ERROR_INVALID_PARAMETER
-                : (guest.setBytes(wholeAddress(out), tcpStats()), NO_ERROR)),
+                : (guest.setBytes(out, tcpStats()), NO_ERROR)),
         },
         GetTcpStatisticsEx: {
             sig: 'ULONG GetTcpStatisticsEx(PMIB_TCPSTATS Statistics, ULONG Family)',
@@ -991,7 +988,7 @@ export function createIphlpapiTables(host, model){
             sig: 'ULONG GetUdpStatistics(PMIB_UDPSTATS Stats)',
             /** @param {number[]} args */
             handler: ([out])=>(out === 0 ? ERROR_INVALID_PARAMETER
-                : (guest.setBytes(wholeAddress(out), udpStats()), NO_ERROR)),
+                : (guest.setBytes(out, udpStats()), NO_ERROR)),
         },
         GetUdpStatisticsEx: {
             sig: 'ULONG GetUdpStatisticsEx(PMIB_UDPSTATS Statistics, ULONG Family)',
@@ -1003,7 +1000,7 @@ export function createIphlpapiTables(host, model){
             sig: 'ULONG GetIcmpStatistics(PMIB_ICMP Statistics)',
             /** @param {number[]} args */
             handler: ([out])=>(out === 0 ? ERROR_INVALID_PARAMETER
-                : (guest.fill(wholeAddress(out), 0, 2 * 13 * 4), NO_ERROR)),
+                : (guest.fill(out, 0, 2 * 13 * 4), NO_ERROR)),
         },
         /** MIB_ICMP_EX: messages, errors and 256 type counts, in then out. */
         GetIcmpStatisticsEx: {
@@ -1025,18 +1022,18 @@ export function createIphlpapiTables(host, model){
                 bytes.set(ansiBytes((host.hostName?.() ?? 'BOTTLIFY').slice(0, 131)),
                     FIXED.HostName);
                 port.set32(FIXED.NodeType, BROADCAST_NODETYPE);
-                if (wholeAddress(size) === 0)
+                if (size === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                if (wholeAddress(out) === 0 || readU32(wholeAddress(size)) < bytes.length)
+                if (out === 0 || readU32(size) < bytes.length)
                 {
-                    writeU32(wholeAddress(size), bytes.length);
+                    writeU32(size, bytes.length);
                     return 111;
                 }
                 // The current server is the list's own entry, as Windows points at it.
-                port.setPtr(FIXED.CurrentDnsServer, wholeAddress(out) + FIXED.DnsServerList);
-                guest.setBytes(wholeAddress(out), bytes);
+                port.setPtr(FIXED.CurrentDnsServer, out + FIXED.DnsServerList);
+                guest.setBytes(out, bytes);
                 return NO_ERROR;
             },
         },
@@ -1050,11 +1047,11 @@ export function createIphlpapiTables(host, model){
                 + 'PULONG pOutBufLen)',
             /** @param {number[]} args */
             handler: ([index, out, size])=>{
-                if (wholeAddress(size) === 0)
+                if (size === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const one = byIndex(index >>> 0);
+                const one = byIndex(index);
                 if (!one)
                 {
                     return ERROR_INVALID_PARAMETER;
@@ -1062,12 +1059,12 @@ export function createIphlpapiTables(host, model){
                 const bytes = new Uint8Array(PER_ADAPTER.SIZE);
                 bufferPort(bytes, pointerSize).set32(PER_ADAPTER.AutoconfigEnabled,
                     one.type === MIB_IF_TYPE_LOOPBACK ? 0 : 1);
-                if (wholeAddress(out) === 0 || readU32(wholeAddress(size)) < bytes.length)
+                if (out === 0 || readU32(size) < bytes.length)
                 {
-                    writeU32(wholeAddress(size), bytes.length);
+                    writeU32(size, bytes.length);
                     return 111;
                 }
-                guest.setBytes(wholeAddress(out), bytes);
+                guest.setBytes(out, bytes);
                 return NO_ERROR;
             },
         },
@@ -1076,17 +1073,17 @@ export function createIphlpapiTables(host, model){
             sig: 'DWORD GetAdapterIndex(LPWSTR AdapterName, PULONG IfIndex)',
             /** @param {number[]} args */
             handler: ([name, out])=>{
-                if (wholeAddress(name) === 0 || wholeAddress(out) === 0)
+                if (name === 0 || out === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const wanted = guest.wstr(wholeAddress(name), 1024).toUpperCase();
+                const wanted = guest.wstr(name, 1024).toUpperCase();
                 const one = interfaces().find(each=>`\\DEVICE\\TCPIP_${each.guid}` === wanted);
                 if (!one)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                writeU32(wholeAddress(out), one.index);
+                writeU32(out, one.index);
                 return NO_ERROR;
             },
         },
@@ -1096,7 +1093,7 @@ export function createIphlpapiTables(host, model){
                 + 'PMIB_IPFORWARDROW pBestRoute)',
             /** @param {number[]} args */
             handler: ([destination, , out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -1105,7 +1102,7 @@ export function createIphlpapiTables(host, model){
                 {
                     return ERROR_NETWORK_UNREACHABLE;
                 }
-                guest.setBytes(wholeAddress(out), forwardRow(route));
+                guest.setBytes(out, forwardRow(route));
                 return NO_ERROR;
             },
         },
@@ -1114,24 +1111,23 @@ export function createIphlpapiTables(host, model){
             sig: 'DWORD GetBestInterfaceEx(struct sockaddr *pDestAddr, PDWORD pdwBestIfIndex)',
             /** @param {number[]} args */
             handler: ([address, out])=>{
-                if (wholeAddress(address) === 0 || wholeAddress(out) === 0)
+                if (address === 0 || out === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const input = wholeAddress(address);
-                verifyGuestRange(guest, input, 8);
-                const family = guest.u16(input);
+                verifyGuestRange(guest, address, 8);
+                const family = guest.u16(address);
                 if (family !== AF_INET)
                 {
                     return family === AF_INET6
                         ? ERROR_NETWORK_UNREACHABLE : ERROR_INVALID_PARAMETER;
                 }
-                const route = bestRoute(fromIpAddr(readU32(input + 4)));
+                const route = bestRoute(fromIpAddr(readU32(address + 4)));
                 if (!route)
                 {
                     return ERROR_NETWORK_UNREACHABLE;
                 }
-                writeU32(wholeAddress(out), route.index);
+                writeU32(out, route.index);
                 return NO_ERROR;
             },
         },
@@ -1143,30 +1139,29 @@ export function createIphlpapiTables(host, model){
                 + 'PMIB_IPFORWARD_ROW2 BestRoute, SOCKADDR_INET *BestSourceAddress)',
             /** @param {number[]} args */
             handler: ([, , , destination, , out, source])=>{
-                if (wholeAddress(destination) === 0 || wholeAddress(out) === 0
-                    || wholeAddress(source) === 0)
+                if (destination === 0 || out === 0
+                    || source === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const input = wholeAddress(destination);
-                verifyGuestRange(guest, input, 8);
-                const family = guest.u16(input);
+                verifyGuestRange(guest, destination, 8);
+                const family = guest.u16(destination);
                 if (family !== AF_INET)
                 {
                     return ERROR_NETWORK_UNREACHABLE;
                 }
-                const route = bestRoute(fromIpAddr(readU32(input + 4)));
+                const route = bestRoute(fromIpAddr(readU32(destination + 4)));
                 if (!route)
                 {
                     return ERROR_NETWORK_UNREACHABLE;
                 }
                 const row = new Uint8Array(FORWARD_ROW2.SIZE);
                 forwardRow2(new DataView(row.buffer), 0, route);
-                guest.setBytes(wholeAddress(out), row);
+                guest.setBytes(out, row);
                 const best = new Uint8Array(SOCKADDR_INET);
                 sockaddrInet(new DataView(best.buffer), 0,
                     /** @type {InterfaceModel} */ (byIndex(route.index)).address ?? 0);
-                guest.setBytes(wholeAddress(source), best);
+                guest.setBytes(source, best);
                 return NO_ERROR;
             },
         },
@@ -1175,22 +1170,22 @@ export function createIphlpapiTables(host, model){
             sig: 'NETIOAPI_API GetIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row)',
             /** @param {number[]} args */
             handler: ([row])=>{
-                if (wholeAddress(row) === 0)
+                if (row === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const family = readU32(wholeAddress(row) + IP_INTERFACE_ROW.FAMILY) & 0xffff;
+                const family = readU32(row + IP_INTERFACE_ROW.FAMILY) & 0xffff;
                 if (family !== AF_INET && family !== AF_INET6)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const one = namedBy(wholeAddress(row), IP_INTERFACE_ROW.LUID,
+                const one = namedBy(row, IP_INTERFACE_ROW.LUID,
                     IP_INTERFACE_ROW.INDEX);
                 if (!one || family === AF_INET6)
                 {
                     return ERROR_NOT_FOUND;
                 }
-                guest.setBytes(wholeAddress(row), ipInterfaceRow(one));
+                guest.setBytes(row, ipInterfaceRow(one));
                 return NO_ERROR;
             },
         },
@@ -1199,29 +1194,28 @@ export function createIphlpapiTables(host, model){
             sig: 'NETIOAPI_API GetUnicastIpAddressEntry(PMIB_UNICASTIPADDRESS_ROW Row)',
             /** @param {number[]} args */
             handler: ([row])=>{
-                if (wholeAddress(row) === 0)
+                if (row === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const input = wholeAddress(row);
-                verifyGuestRange(guest, input, 8);
-                const family = guest.u16(input);
+                verifyGuestRange(guest, row, 8);
+                const family = guest.u16(row);
                 if (family !== AF_INET && family !== AF_INET6)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const one = namedBy(wholeAddress(row), UNICAST_ROW.LUID, UNICAST_ROW.INDEX);
+                const one = namedBy(row, UNICAST_ROW.LUID, UNICAST_ROW.INDEX);
                 if (!one)
                 {
                     return ERROR_FILE_NOT_FOUND;
                 }
-                if (family === AF_INET6 || one.address !== fromIpAddr(readU32(input + 4)))
+                if (family === AF_INET6 || one.address !== fromIpAddr(readU32(row + 4)))
                 {
                     return ERROR_NOT_FOUND;
                 }
                 const bytes = new Uint8Array(UNICAST_ROW.SIZE);
                 unicastRow(new DataView(bytes.buffer), 0, one);
-                guest.setBytes(wholeAddress(row), bytes);
+                guest.setBytes(row, bytes);
                 return NO_ERROR;
             },
         },
@@ -1231,12 +1225,12 @@ export function createIphlpapiTables(host, model){
                 + 'PMIB_UNICASTIPADDRESS_TABLE *Table)',
             /** @param {number[]} args */
             handler: ([family, out])=>{
-                if (wholeAddress(out) === 0 || ![AF_UNSPEC, AF_INET,
-                    AF_INET6].includes(family >>> 0))
+                if (out === 0 || ![AF_UNSPEC, AF_INET,
+                    AF_INET6].includes(family))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const rows = family4(family >>> 0) ? addressed() : [];
+                const rows = family4(family) ? addressed() : [];
                 return allocated(out, table(rows, UNICAST_ROW.SIZE, TABLE2_HEAD, unicastRow));
             },
         },
@@ -1246,12 +1240,12 @@ export function createIphlpapiTables(host, model){
                 + 'PNET_LUID InterfaceLuid)',
             /** @param {number[]} args */
             handler: ([index, luid])=>{
-                if (wholeAddress(luid) === 0)
+                if (luid === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const one = byIndex(index >>> 0);
-                writeLuid(wholeAddress(luid), one ? luidOf(one) : 0n);
+                const one = byIndex(index);
+                writeLuid(luid, one ? luidOf(one) : 0n);
                 return one ? NO_ERROR : ERROR_FILE_NOT_FOUND;
             },
         },
@@ -1261,12 +1255,12 @@ export function createIphlpapiTables(host, model){
                 + 'PNET_IFINDEX InterfaceIndex)',
             /** @param {number[]} args */
             handler: ([luid, index])=>{
-                if (wholeAddress(luid) === 0 || wholeAddress(index) === 0)
+                if (luid === 0 || index === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const one = byLuid(readLuid(wholeAddress(luid)));
-                writeU32(wholeAddress(index), one ? one.index : 0);
+                const one = byLuid(readLuid(luid));
+                writeU32(index, one ? one.index : 0);
                 return one ? NO_ERROR : ERROR_FILE_NOT_FOUND;
             },
         },
@@ -1276,12 +1270,12 @@ export function createIphlpapiTables(host, model){
                 + 'GUID *InterfaceGuid)',
             /** @param {number[]} args */
             handler: ([luid, guid])=>{
-                if (wholeAddress(luid) === 0 || wholeAddress(guid) === 0)
+                if (luid === 0 || guid === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const one = byLuid(readLuid(wholeAddress(luid)));
-                guest.setBytes(wholeAddress(guid),
+                const one = byLuid(readLuid(luid));
+                guest.setBytes(guid,
                     one ? guidBytes(one.guid) : new Uint8Array(16));
                 return one ? NO_ERROR : ERROR_FILE_NOT_FOUND;
             },
@@ -1330,11 +1324,11 @@ export function createIphlpapiTables(host, model){
             sig: 'NET_IFINDEX if_nametoindex(PCSTR InterfaceName)',
             /** @param {number[]} args */
             handler: ([name])=>{
-                if (wholeAddress(name) === 0)
+                if (name === 0)
                 {
                     return 0;
                 }
-                const wanted = guest.cstr(wholeAddress(name), 256);
+                const wanted = guest.cstr(name, 256);
                 return interfaces().find(one=>nameOf(one) === wanted)?.index ?? 0;
             },
         },
@@ -1343,13 +1337,13 @@ export function createIphlpapiTables(host, model){
             sig: 'PCHAR if_indextoname(NET_IFINDEX InterfaceIndex, PCHAR InterfaceName)',
             /** @param {number[]} args */
             handler: ([index, name])=>{
-                const one = byIndex(index >>> 0);
-                if (!one || wholeAddress(name) === 0)
+                const one = byIndex(index);
+                if (!one || name === 0)
                 {
                     return 0;
                 }
-                guest.setBytes(wholeAddress(name), ansiBytes(nameOf(one)));
-                return wholeAddress(name);
+                guest.setBytes(name, ansiBytes(nameOf(one)));
+                return name;
             },
         },
 
@@ -1357,17 +1351,17 @@ export function createIphlpapiTables(host, model){
             sig: 'NETIO_STATUS ConvertLengthToIpv4Mask(ULONG MaskLength, PULONG Mask)',
             /** @param {number[]} args */
             handler: ([length, mask])=>{
-                if ((length >>> 0) > 32)
+                if (length > 32)
                 {
-                    if (wholeAddress(mask) !== 0)
+                    if (mask !== 0)
                     {
-                        writeU32(wholeAddress(mask), INADDR_NONE);
+                        writeU32(mask, INADDR_NONE);
                     }
                     return ERROR_INVALID_PARAMETER;
                 }
                 const bytes = new Uint8Array(4);
-                new DataView(bytes.buffer).setUint32(0, maskOf(length >>> 0), false);
-                guest.setBytes(wholeAddress(mask), bytes);
+                new DataView(bytes.buffer).setUint32(0, maskOf(length), false);
+                guest.setBytes(mask, bytes);
                 return NO_ERROR;
             },
         },
@@ -1387,13 +1381,13 @@ export function createIphlpapiTables(host, model){
             sig: 'DWORD ConvertStringToGuidW(PCWSTR String, GUID *Guid)',
             /** @param {number[]} args */
             handler: ([text, guid])=>{
-                const value = wholeAddress(text) === 0 ? '' : guest.wstr(wholeAddress(text), 128);
+                const value = text === 0 ? '' : guest.wstr(text, 128);
                 if (!/^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i
                     .test(value))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                guest.setBytes(wholeAddress(guid), guidBytes(value));
+                guest.setBytes(guid, guidBytes(value));
                 return NO_ERROR;
             },
         },
@@ -1433,11 +1427,11 @@ export function createIphlpapiTables(host, model){
             sig: 'BOOL IcmpCloseHandle(HANDLE IcmpHandle)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                if (!echoHandles.delete(handle >>> 0))
+                if (!echoHandles.delete(handle))
                 {
                     return 0;
                 }
-                host.handles?.close?.(handle >>> 0);
+                host.handles?.close?.(handle);
                 return 1;
             },
         },
@@ -1448,9 +1442,9 @@ export function createIphlpapiTables(host, model){
                 + 'LPVOID ReplyBuffer, DWORD ReplySize, DWORD Timeout)',
             /** @param {number[]} args */
             handler: ([handle, destination, data, size, , reply, replySize])=>(
-                echoHandles.has(handle >>> 0)
+                echoHandles.has(handle)
                     ? answered(echo(fromIpAddr(destination), data, size & 0xffff, reply,
-                        replySize >>> 0))
+                        replySize))
                     : badHandle()),
         },
 
@@ -1462,9 +1456,9 @@ export function createIphlpapiTables(host, model){
                 + 'LPVOID ReplyBuffer, DWORD ReplySize, DWORD Timeout)',
             /** @param {number[]} args */
             handler: ([handle, event, , , destination, data, size, , reply, replySize])=>(
-                echoHandles.has(handle >>> 0)
+                echoHandles.has(handle)
                     ? overlapped(event, echo(fromIpAddr(destination), data, size & 0xffff, reply,
-                        replySize >>> 0))
+                        replySize))
                     : badHandle()),
         },
 
@@ -1477,9 +1471,9 @@ export function createIphlpapiTables(host, model){
                 + 'DWORD Timeout)',
             /** @param {number[]} args */
             handler: ([handle, event, , , , destination, data, size, , reply, replySize])=>(
-                echoHandles.has(handle >>> 0)
+                echoHandles.has(handle)
                     ? overlapped(event, echo(fromIpAddr(destination), data, size & 0xffff, reply,
-                        replySize >>> 0))
+                        replySize))
                     : badHandle()),
         },
 
@@ -1498,9 +1492,9 @@ export function createIphlpapiTables(host, model){
             sig: 'DWORD IcmpParseReplies(LPVOID ReplyBuffer, DWORD ReplySize)',
             /** @param {number[]} args */
             handler: ([reply])=>{
-                const count = wholeAddress(reply) !== 0 && readU32(wholeAddress(reply)
+                const count = reply !== 0 && readU32(reply
                     + 4) === IP_SUCCESS
-                    && readU32(wholeAddress(reply)) !== 0 ? 1 : 0;
+                    && readU32(reply) !== 0 ? 1 : 0;
                 host.setLastError?.(count === 0 ? IP_REQ_TIMED_OUT : 0);
                 return count;
             },
@@ -1521,7 +1515,7 @@ export function createIphlpapiTables(host, model){
             sig: 'DWORD GetOwnerModuleFromTcpEntry(PMIB_TCPROW_OWNER_MODULE pTcpEntry, '
                 + 'TCPIP_OWNER_MODULE_INFO_CLASS Class, PVOID pBuffer, PDWORD pdwSize)',
             /** @param {number[]} args */
-            handler: ([entry, , , size])=>(wholeAddress(entry) === 0 || wholeAddress(size) === 0
+            handler: ([entry, , , size])=>(entry === 0 || size === 0
                 ? ERROR_INVALID_PARAMETER : ERROR_NOT_FOUND),
         },
         GetOwnerModuleFromTcp6Entry: {
@@ -1540,15 +1534,15 @@ export function createIphlpapiTables(host, model){
      * @param {number} out @param {number} family @param {() => Uint8Array} make
      */
     function statsEx(out, family, make){
-        if (out === 0 || ((family >>> 0) !== AF_INET && (family >>> 0) !== AF_INET6))
+        if (out === 0 || (family !== AF_INET && family !== AF_INET6))
         {
             return ERROR_INVALID_PARAMETER;
         }
-        if ((family >>> 0) === AF_INET6)
+        if (family === AF_INET6)
         {
             return ERROR_NOT_SUPPORTED;
         }
-        guest.setBytes(wholeAddress(out), make());
+        guest.setBytes(out, make());
         return NO_ERROR;
     }
 
@@ -1561,21 +1555,21 @@ export function createIphlpapiTables(host, model){
      * @param {boolean} wide @param {(one: InterfaceModel) => string} textOf
      */
     function luidToText(luid, out, length, wide, textOf){
-        if (luid === 0 || out === 0 || (length >>> 0) === 0)
+        if (luid === 0 || out === 0 || length === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
-        const one = byLuid(readLuid(wholeAddress(luid)));
+        const one = byLuid(readLuid(luid));
         if (!one)
         {
             return ERROR_FILE_NOT_FOUND;
         }
         const text = textOf(one);
-        if (text.length + 1 > (length >>> 0))
+        if (text.length + 1 > length)
         {
             return ERROR_NOT_ENOUGH_MEMORY;
         }
-        guest.setBytes(wholeAddress(out), wide ? utf16z(text) : ansiBytes(text));
+        guest.setBytes(out, wide ? utf16z(text) : ansiBytes(text));
         return NO_ERROR;
     }
 
@@ -1590,9 +1584,9 @@ export function createIphlpapiTables(host, model){
         {
             return ERROR_INVALID_PARAMETER;
         }
-        const wanted = guest.text(wholeAddress(text), wide, wide ? 514 : 257);
+        const wanted = guest.text(text, wide, wide ? 514 : 257);
         const one = interfaces().find(each=>textOf(each).toLowerCase() === wanted.toLowerCase());
-        writeLuid(luid >>> 0, one ? luidOf(one) : 0n);
+        writeLuid(luid, one ? luidOf(one) : 0n);
         return one ? NO_ERROR : ERROR_INVALID_PARAMETER;
     }
 
