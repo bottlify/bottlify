@@ -67,7 +67,8 @@
      "turn cellar/src/bell.js": 225
     },
     "numbers": 850,
-    "waits": 1.32
+    "waits": 1.32,
+    "numbersWaits": 1.36
    }
   },
   "sound-heard": {
@@ -86,7 +87,8 @@
      "woken cellar/src/bell.js": 51.3
     },
     "numbers": 906,
-    "waits": 1.3
+    "waits": 1.3,
+    "numbersWaits": 1.49
    },
    "audio": {
     "sites": {
@@ -112,7 +114,8 @@
      "woken cellar/src/bell.js": 45.8
     },
     "numbers": 1390,
-    "waits": 1.26
+    "waits": 1.26,
+    "numbersWaits": 1.45
    },
    "audio": {
     "sites": {
@@ -148,7 +151,8 @@
      "woken cellar/src/bell.js": 418
     },
     "numbers": 3300,
-    "waits": 3.59
+    "waits": 3.59,
+    "numbersWaits": 3.68
    },
    "audio": {
     "sites": {
@@ -178,7 +182,8 @@
      "woken cellar/src/bell.js": 98.1
     },
     "numbers": 1760,
-    "waits": 1.8
+    "waits": 1.8,
+    "numbersWaits": 1.82
    },
    "audio": {
     "sites": {
@@ -310,7 +315,8 @@
      "windowView modules/core/src/layers/graphics/gdi/screen.js": 501
     },
     "numbers": 1930,
-    "waits": 0.249
+    "waits": 0.249,
+    "numbersWaits": 0.333
    },
    "graphics": {
     "sites": {},
@@ -454,7 +460,8 @@
      "wordsOf modules/core/src/layers/graphics/gdi/words.js": 64.1
     },
     "numbers": 1800,
-    "waits": 0.218
+    "waits": 0.218,
+    "numbersWaits": 0.333
    },
    "graphics": {
     "sites": {
@@ -487,7 +494,8 @@
      "woken cellar/src/bell.js": 10.6
     },
     "numbers": 1300,
-    "waits": 3.22
+    "waits": 3.22,
+    "numbersWaits": 2.61
    },
    "graphics": {
     "sites": {
@@ -534,7 +542,8 @@
      "woken cellar/src/bell.js": 10.6
     },
     "numbers": 747,
-    "waits": 4.5
+    "waits": 4.5,
+    "numbersWaits": 4.41
    },
    "graphics": {
     "sites": {
@@ -579,7 +588,8 @@
      "woken cellar/src/bell.js": 6.36
     },
     "numbers": 649,
-    "waits": 4.39
+    "waits": 4.39,
+    "numbersWaits": 4.44
    },
    "graphics": {
     "sites": {
