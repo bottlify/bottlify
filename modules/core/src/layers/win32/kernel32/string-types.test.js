@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runTables } from '../common/run-tables.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { bytesAllocatedBy } from '../../graphics/opengl/allocation.fixture.js';
 import { CT_CTYPE1, CT_CTYPE2, CT_CTYPE3, stringTypes } from './string-types.js';
 
 const types = stringTypes(runTables(roomy.api.space('tables', { idle: 'stay' })));
@@ -66,4 +67,14 @@ test('CT_CTYPE2 is the bidirectional class', ()=>{
 test('an info type that is none of the three is refused', ()=>{
     assert.equal(stringType(3, 0x41), null);
     assert.equal(stringType(8, 0x41), null);
+});
+
+test('a table is made without a string of each character', async()=>{
+    // One a character and a search of it for each property: 1.6 MB here, 17 in Chrome.
+    const tables = { table: (/** @type {string} */ name, /** @type {any} */ type,
+        /** @type {() => Uint16Array} */ make)=>(
+        { read: (/** @type {(table: Uint16Array) => any} */ use)=>use(make()) }) };
+    const fresh = stringTypes(/** @type {any} */ (tables));
+    const made = await bytesAllocatedBy(()=>fresh(CT_CTYPE1, 'a'), { interval: 4096 });
+    assert.ok(made < 5e5, `${made} bytes`);
 });

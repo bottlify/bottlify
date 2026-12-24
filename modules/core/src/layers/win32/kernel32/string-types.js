@@ -60,33 +60,83 @@ const C3_HIGHSURROGATE = 0x0800;
 const C3_LOWSURROGATE = 0x1000;
 const C3_ALPHA = 0x8000;
 
-/** @param {string} pattern */
-const is = pattern=>{
-    const expression = new RegExp(`^${pattern}$`, 'u');
-    return (/** @type {string} */ character)=>expression.test(character);
-};
+/**
+ * The Unicode properties the types are made of, each a bit in a unit's word of `propertiesOf`.
+ * @type {string[]}
+ */
+const PATTERNS = [];
+/** @param {string} pattern  a class or an escape @returns {number} its bit */
+const property = pattern=>1 << PATTERNS.push(pattern) - 1;
 
-const unassigned = is('\\p{Cn}');
-const uppercase = is('\\p{Lu}');
-const lowercase = is('\\p{Ll}');
-const titlecase = is('\\p{Lt}');
-const letterLike = is('[\\p{Lm}\\p{Lo}\\p{Nl}]');
-const decimal = is('\\p{Nd}');
-const whiteSpace = is('\\p{White_Space}');
-const separatorSpace = is('\\p{Zs}');
-const control = is('[\\p{Cc}\\p{Cf}]');
-const punctuation = is('\\p{P}');
-const symbolOrNumber = is('[\\p{S}\\p{No}]');
-const symbol = is('\\p{S}');
-const nonspacing = is('[\\p{Mn}\\p{Me}]');
-const diacritic = is('\\p{Diacritic}');
-const katakana = is('\\p{Script=Katakana}');
-const hiragana = is('\\p{Script=Hiragana}');
-const ideograph = is('\\p{Ideographic}');
-const alphabetic = is('\\p{Alphabetic}');
-const rightToLeft = is('[\\p{Script=Hebrew}\\p{Script=Arabic}\\p{Script=Syriac}\\p{Script=Thaana}'
-    + '\\p{Script=Nko}]');
-const leftToRight = is('[\\p{L}\\p{Mc}]');
+const UNASSIGNED = property('\\p{Cn}');
+const UPPERCASE = property('\\p{Lu}');
+const LOWERCASE = property('\\p{Ll}');
+const TITLECASE = property('\\p{Lt}');
+const LETTER_LIKE = property('[\\p{Lm}\\p{Lo}\\p{Nl}]');
+const DECIMAL = property('\\p{Nd}');
+const WHITE_SPACE = property('\\p{White_Space}');
+const SEPARATOR_SPACE = property('\\p{Zs}');
+const CONTROL = property('[\\p{Cc}\\p{Cf}]');
+const PUNCTUATION = property('\\p{P}');
+const SYMBOL_OR_NUMBER = property('[\\p{S}\\p{No}]');
+const SYMBOL = property('\\p{S}');
+const NONSPACING = property('[\\p{Mn}\\p{Me}]');
+const DIACRITIC = property('\\p{Diacritic}');
+const KATAKANA = property('\\p{Script=Katakana}');
+const HIRAGANA = property('\\p{Script=Hiragana}');
+const IDEOGRAPH = property('\\p{Ideographic}');
+const ALPHABETIC = property('\\p{Alphabetic}');
+const RIGHT_TO_LEFT = property('[\\p{Script=Hebrew}\\p{Script=Arabic}\\p{Script=Syriac}'
+    + '\\p{Script=Thaana}\\p{Script=Nko}]');
+const LEFT_TO_RIGHT = property('[\\p{L}\\p{Mc}]');
+
+/** Surrogates: half a character each, and all alike to every property. */
+const SURROGATES = 0xd800;
+const PAST_SURROGATES = 0xe000;
+
+/**
+ * Every UTF-16 unit's properties, of those in `needs`. One text of all the units is searched for
+ * each property's runs: asked one by one they were 65,536 strings and a dozen searches of each,
+ * 17 MB of garbage in Chrome.
+ *
+ * @param {number} needs
+ */
+function propertiesOf(needs){
+    const units = new Uint16Array(0x10000);
+    for (let code = 0; code < units.length; code++)
+    {
+        // Out of the text: the last high one and the first low one would be a character.
+        units[code] = code >= SURROGATES && code < PAST_SURROGATES ? 0 : code;
+    }
+    const text = new TextDecoder('utf-16le', { ignoreBOM: true }).decode(units);
+    const found = new Uint32Array(units.length);
+    for (let bit = 0; bit < PATTERNS.length; bit++)
+    {
+        if ((needs >>> bit & 1) === 0)
+        {
+            continue;
+        }
+        const has = new RegExp(PATTERNS[bit], 'gu');
+        const lacks = new RegExp(`(?!${PATTERNS[bit]})[^]`, 'gu');
+        while (has.test(text))
+        {
+            const first = has.lastIndex - 1;
+            lacks.lastIndex = first;
+            const last = lacks.test(text) ? lacks.lastIndex - 1 : text.length;
+            for (let code = first; code < last; code++)
+            {
+                found[code] |= 1 << bit;
+            }
+            has.lastIndex = last;
+        }
+        const half = new RegExp(PATTERNS[bit], 'u').test('\ud800') ? 1 << bit : 0;
+        for (let code = SURROGATES; code < PAST_SURROGATES; code++)
+        {
+            found[code] = found[code] & ~(1 << bit) | half;
+        }
+    }
+    return found;
+}
 
 /**
  * Windows' table where it is not the category: modifier letters among the
@@ -101,30 +151,30 @@ const C1_EXCEPTIONS = [
     [0x1885, 0x1886, C1_ALPHA],
 ];
 
-/** @param {number} code @param {string} character */
-const ctype1 = (code, character)=>{
-    if (unassigned(character))
+/** @param {number} code @param {number} its  its properties */
+const ctype1 = (code, its)=>{
+    if ((its & UNASSIGNED) !== 0)
     {
         return 0;
     }
     let type = C1_DEFINED;
-    if (uppercase(character))
+    if ((its & UPPERCASE) !== 0)
     {
         type |= C1_UPPER | C1_ALPHA;
     }
-    else if (lowercase(character))
+    else if ((its & LOWERCASE) !== 0)
     {
         type |= C1_LOWER | C1_ALPHA;
     }
-    else if (titlecase(character))
+    else if ((its & TITLECASE) !== 0)
     {
         type |= C1_UPPER | C1_LOWER | C1_ALPHA;
     }
-    else if (letterLike(character))
+    else if ((its & LETTER_LIKE) !== 0)
     {
         type |= C1_ALPHA;
     }
-    if (decimal(character))
+    if ((its & DECIMAL) !== 0)
     {
         type |= C1_DIGIT;
     }
@@ -133,26 +183,26 @@ const ctype1 = (code, character)=>{
     {
         type |= C1_XDIGIT;
     }
-    if (whiteSpace(character))
+    if ((its & WHITE_SPACE) !== 0)
     {
         type |= C1_SPACE;
     }
-    if (code === 0x09 || code === 0xfeff || separatorSpace(character))
+    if (code === 0x09 || code === 0xfeff || (its & SEPARATOR_SPACE) !== 0)
     {
         type |= C1_BLANK;
     }
-    if (control(character))
+    if ((its & CONTROL) !== 0)
     {
         type |= C1_CNTRL;
     }
-    if (punctuation(character))
+    if ((its & PUNCTUATION) !== 0)
     {
         type |= C1_PUNCT;
     }
     // In the first 256 the symbols, the other numbers and the soft hyphen
     // are punctuation too, as the C runtime of the era classed them; the
     // superscript digits are digits besides.
-    if (code < 0x100 && (symbolOrNumber(character) || code === 0xad))
+    if (code < 0x100 && ((its & SYMBOL_OR_NUMBER) !== 0 || code === 0xad))
     {
         type |= C1_PUNCT;
         if (code === 0xb2 || code === 0xb3 || code === 0xb9)
@@ -170,9 +220,9 @@ const ctype1 = (code, character)=>{
     return type;
 };
 
-/** @param {number} code @param {string} character */
-const ctype2 = (code, character)=>{
-    if (unassigned(character))
+/** @param {number} code @param {number} its  its properties */
+const ctype2 = (code, its)=>{
+    if ((its & UNASSIGNED) !== 0)
     {
         return C2_NOTAPPLICABLE;
     }
@@ -207,23 +257,23 @@ const ctype2 = (code, character)=>{
     {
         return C2_SEGMENTSEPARATOR;
     }
-    if (code === 0x0c || separatorSpace(character) || code === 0x2028)
+    if (code === 0x0c || (its & SEPARATOR_SPACE) !== 0 || code === 0x2028)
     {
         return C2_WHITESPACE;
     }
-    if (rightToLeft(character) && !nonspacing(character))
+    if ((its & RIGHT_TO_LEFT) !== 0 && (its & NONSPACING) === 0)
     {
         return C2_RIGHTTOLEFT;
     }
-    if (leftToRight(character))
+    if ((its & LEFT_TO_RIGHT) !== 0)
     {
         return C2_LEFTTORIGHT;
     }
     return C2_OTHERNEUTRAL;
 };
 
-/** @param {number} code @param {string} character */
-const ctype3 = (code, character)=>{
+/** @param {number} code @param {number} its  its properties */
+const ctype3 = (code, its)=>{
     if (code >= 0xd800 && code <= 0xdbff)
     {
         return C3_HIGHSURROGATE;
@@ -232,32 +282,32 @@ const ctype3 = (code, character)=>{
     {
         return C3_LOWSURROGATE;
     }
-    if (unassigned(character))
+    if ((its & UNASSIGNED) !== 0)
     {
         return 0;
     }
     let type = 0;
-    if (nonspacing(character))
+    if ((its & NONSPACING) !== 0)
     {
         type |= C3_NONSPACING;
     }
-    if (diacritic(character))
+    if ((its & DIACRITIC) !== 0)
     {
         type |= C3_DIACRITIC;
     }
-    if (symbol(character))
+    if ((its & SYMBOL) !== 0)
     {
         type |= C3_SYMBOL;
     }
-    if (katakana(character))
+    if ((its & KATAKANA) !== 0)
     {
         type |= C3_KATAKANA;
     }
-    if (hiragana(character))
+    if ((its & HIRAGANA) !== 0)
     {
         type |= C3_HIRAGANA;
     }
-    if (ideograph(character))
+    if ((its & IDEOGRAPH) !== 0)
     {
         type |= C3_IDEOGRAPH;
     }
@@ -265,7 +315,7 @@ const ctype3 = (code, character)=>{
     {
         type |= C3_KASHIDA;
     }
-    if (alphabetic(character))
+    if ((its & ALPHABETIC) !== 0)
     {
         type |= C3_ALPHA;
     }
@@ -275,7 +325,7 @@ const ctype3 = (code, character)=>{
         type |= C3_HALFWIDTH;
     }
     else if ((code >= 0xff01 && code <= 0xff60) || (code >= 0xffe0 && code <= 0xffe6)
-        || (code >= 0x3000 && code <= 0x30ff) || ideograph(character)
+        || (code >= 0x3000 && code <= 0x30ff) || (its & IDEOGRAPH) !== 0
         || (code >= 0xac00 && code <= 0xd7a3))
     {
         type |= C3_FULLWIDTH;
@@ -283,7 +333,17 @@ const ctype3 = (code, character)=>{
     return type;
 };
 
-const derive = { [CT_CTYPE1]: ctype1, [CT_CTYPE2]: ctype2, [CT_CTYPE3]: ctype3 };
+/** Each type and the properties it reads. */
+const derive = {
+    [CT_CTYPE1]: { type: ctype1,
+        needs: UNASSIGNED | UPPERCASE | LOWERCASE | TITLECASE | LETTER_LIKE | DECIMAL
+            | WHITE_SPACE | SEPARATOR_SPACE | CONTROL | PUNCTUATION | SYMBOL_OR_NUMBER },
+    [CT_CTYPE2]: { type: ctype2,
+        needs: UNASSIGNED | SEPARATOR_SPACE | NONSPACING | RIGHT_TO_LEFT | LEFT_TO_RIGHT },
+    [CT_CTYPE3]: { type: ctype3,
+        needs: UNASSIGNED | SYMBOL | NONSPACING | DIACRITIC | KATAKANA | HIRAGANA | IDEOGRAPH
+            | ALPHABETIC },
+};
 
 /** Whether GetStringType takes `infoType`: one of the three, exactly. @param {number} infoType */
 export const isStringType = infoType=>infoType === CT_CTYPE1 || infoType === CT_CTYPE2
@@ -297,10 +357,11 @@ export const isStringType = infoType=>infoType === CT_CTYPE1 || infoType === CT_
  */
 const tableOf = infoType=>{
     const table = new Uint16Array(0x10000);
-    const type = derive[infoType];
+    const { type, needs } = derive[infoType];
+    const properties = propertiesOf(needs);
     for (let code = 0; code < 0x10000; code++)
     {
-        table[code] = type(code, String.fromCharCode(code));
+        table[code] = type(code, properties[code]);
     }
     return table;
 };
