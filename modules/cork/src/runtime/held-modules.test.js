@@ -176,6 +176,10 @@ test('a relink puts the regions entered lately in one module and the rest in sma
             await until(m, ()=>diagnostics(m).relinkWave.regions > 0);
             const { from, most, after, ...left } = diagnostics(m).relinkWave;
             assert.deepEqual(left, { regions: 8, modules: 4, mixed: 2 });
+            const alive = diagnostics(m).relinkAlive;
+            // The old modules and the new, some of which nobody runs in by then.
+            assert.ok(alive.most > alive.from && alive.held < alive.most && alive.from > 0,
+                JSON.stringify(alive));
             const { bytes, idleBytes, ...took } = d.relinkTook;
             assert.deepEqual(took, { modules: 4, regions: 8, idleRegions: 6, idleModules: 2 });
             assert.ok(idleBytes > 0 && idleBytes < bytes, `${idleBytes} ${bytes}`);
@@ -515,6 +519,41 @@ for (const [where, config] of RUNTIMES)
         assert.ok(lives.functions > heldFunctions, 'the batches the relink replaced were counted');
     });
 }
+
+test('a relink waits for what its modules replaced to be collected, and for no collection that does'
+    + ' not come', async t=>{
+    setFlagsFromString('--expose-gc');
+    const gc = /** @type {() => void} */ (runInNewContext('gc'));
+    let now = 0;
+    /** @param {object} config */
+    const relinked = async config=>{
+        const m = machine({ batchRegions: 2, maxBatchRegions: 2, relinkAfter: 16, relinkRegions: 4,
+            relinkCold: 4, relinkQuiet: 0, ...config }, ()=>now);
+        t.after(()=>m.runtime.flush());
+        const starts = Array.from({ length: 32 }, (_, i)=>0x2000 + i * 0x1000);
+        starts.forEach((at, i)=>{
+            m.write(at, piece(i, 50, 3).code);
+            m.runtime.noteHot(at, 0, 2);
+        });
+        await until(m, ()=>{
+            now += 100;
+            return diagnostics(m).relinked >= 32;
+        });
+        gc();
+        await turn();
+        await until(m, ()=>diagnostics(m).relinkAlive.most > 0);
+        const { relinkAlive: { most, held }, relinkCollects } = diagnostics(m);
+        return { dead: most - held, collects: relinkCollects };
+    };
+    const never = await relinked({});
+    assert.deepEqual(never.collects, { asked: 0, late: 0, ms: 0, longestMs: 0 });
+    const relinkDead = Math.round(never.dead / 4);
+    const asked = await relinked({ relinkDead, collect: gc });
+    assert.ok(asked.collects.asked > 1 && asked.collects.late === 0, JSON.stringify(asked));
+    assert.ok(asked.dead < never.dead / 2, `${asked.dead} dead at the most, ${never.dead} before`);
+    const deaf = await relinked({ relinkDead, collect: ()=>{} });
+    assert.deepEqual([deaf.collects.asked, deaf.collects.late], [1, 1], 'given up on once');
+});
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {

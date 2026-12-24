@@ -403,6 +403,7 @@ async function measure(bits, executors, options, compiles){
                 aliveBytes: d.moduleLives.bytes - d.moduleLives.bytesCollected,
                 made: d.moduleLives.functions, madeBytes: d.moduleLives.bytes,
                 modules: d.moduleLives.compiled, relinks: d.relinks, adoptions: d.adoptions,
+                relinkAlive: d.relinkAlive,
                 inBatches: d.heldKinds.batch.regions, relinkHow: d.relinkHow,
                 evictedCold: d.evictedCold };
         }) });

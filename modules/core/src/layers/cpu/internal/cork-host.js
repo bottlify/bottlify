@@ -37,7 +37,7 @@ import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
 import { exceptionName, hostFault } from './faults.js';
-import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
+import { collectSoon, releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
@@ -3188,6 +3188,7 @@ export function createCorkHost(config){
             ...(runMemory === undefined ? {} : { run: runMemory }),
             // Code it lets go brings this thread's full collection forward.
             letGo: releasedCode,
+            collect: collectSoon,
             ...(cacheBytes === undefined ? {} : { cacheBytes }),
             charge: translationCharge,
             sharedCharge,

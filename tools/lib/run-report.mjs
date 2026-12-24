@@ -117,6 +117,21 @@ export function describeRelinkWave({ relinkWave: wave }){
 }
 
 /**
+ * The relink over which compiled modules not collected yet grew the most, and how much of that was
+ * dead: replaced, and waiting for the engine's collection.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeRelinkAlive({ relinkAlive: alive }){
+    return alive ? `modules alive over the relink they grew the most in: ${mib(alive.from)} MiB of`
+        + ` wasm as it began, ${mib(alive.most)} at the most, ${mib(alive.most - alive.held)} of it`
+        + ` replaced and not collected, ${mib(alive.after)} after`
+        : `modules alive over a relink: ${alive === null ? 'none was made, or the engine does not'
+            + ' tell' : 'not measured'}`;
+}
+
+/**
  * What the relinks took over in all, and how much of it the program had not entered lately: code
  * a move makes no faster.
  *
