@@ -1326,14 +1326,7 @@ export function createRenderer(services){
             maker: isShared(desc) ? services.backend : backend,
             holders: 0,
         };
-        // What a program maps has its bytes from the start, or is not made. The rest may never be
-        // looked at: a render target's stay with the GPU.
-        if (desc.CPUAccessFlags !== 0 || desc.Usage === D3D10_USAGE.DYNAMIC
-            || desc.Usage === D3D10_USAGE.STAGING)
-        {
-            void backing.bytes;
-        }
-        else if (services.side === 'recorded'
+        if (services.side === 'recorded' && !mappable(resource)
             && resource.dimension !== D3D10_RESOURCE_DIMENSION.BUFFER)
         {
             backing.unkept = true;
@@ -4034,7 +4027,8 @@ export function createRenderer(services){
         const waiting = {
             promise, sequence: recordedCount + 1, delivered: false,
             arrive(){
-                if (to.guest)
+                // Without room for them no bytes came: the guest's stay.
+                if (to.guest && to.looked)
                 {
                     to.hostNewer = true;
                 }
@@ -4070,7 +4064,7 @@ export function createRenderer(services){
                 return;
             }
             waiting.delivered = true;
-            if (image)
+            if (image && hasBytes(destination, 'a read back'))
             {
                 const into = subresourceBytes(destination, destinationSubresource);
                 for (let row = 0; row < size.height; row++)
@@ -4080,7 +4074,7 @@ export function createRenderer(services){
                         slice * into.depthPitch + (at.y + row) * into.rowPitch + at.x * texel);
                 }
             }
-            else
+            else if (!image)
             {
                 diverge('a read back that did not arrive leaves the staging resource as it'
                     + ' was');
@@ -4328,11 +4322,11 @@ export function createRenderer(services){
                     return;
                 }
                 waiting.delivered = true;
-                if (results)
+                if (results && hasBytes(destination, 'a read back'))
                 {
                     to.bytes.set(results[0], offset);
                 }
-                else
+                else if (!results)
                 {
                     diverge('a read back that did not arrive leaves the staging buffer as it was');
                 }
@@ -5142,6 +5136,12 @@ export function createRenderer(services){
             {
                 this.retain(resource, resource);
             }
+            // What a program maps has its bytes from the start, or is not made. The rest may never
+            // be looked at: a render target's stay with the GPU.
+            if (mappable(resource))
+            {
+                void backing.bytes;
+            }
             if (!initialData)
             {
                 return;
@@ -5179,9 +5179,14 @@ export function createRenderer(services){
         /**
          * @param {any} resource
          * @param {number} subresource
-         * @returns {{ data: Uint8Array, rowPitch: number, depthPitch: number }}
+         * @returns {{ data: Uint8Array, rowPitch: number, depthPitch: number } | null}
+         *     none where there is no room for its bytes
          */
         map(resource, subresource){
+            if (!hasBytes(resource, 'Map'))
+            {
+                return null;
+            }
             const held = subresourceBytes(resource, subresource);
             const backing = backingOf(resource);
             if (backing.guestReleased && !backing.guest)
@@ -5207,6 +5212,10 @@ export function createRenderer(services){
             if (!backing.guest)
             {
                 upload(resource, subresource, flags);
+                return;
+            }
+            if (!hasBytes(resource, 'Unmap'))
+            {
                 return;
             }
             const held = subresourceBytes(resource, subresource);
