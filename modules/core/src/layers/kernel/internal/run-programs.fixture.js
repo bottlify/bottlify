@@ -1,0 +1,160 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { oneExecutorCpu } from './cpu.fixture.js';
+import { createSwitcher } from './switch.js';
+import { ThreadState } from './thread-state.js';
+
+/** Relative priorities a program sets, the two pinned ones among them. */
+const PRIORITIES = [-15, -2, -1, 0, 0, 0, 1, 2, 15];
+const MASKS = [undefined, 1, 2, 3, 4, 6];
+
+/**
+ * A seeded program of threads made, ended, blocked, woken, suspended, held in host calls, given
+ * priorities and processors, both in their slices and between them, on a virtual clock.
+ *
+ * @param {(options: any) => any} schedule  makes the scheduler
+ * @param {() => number} draw  numbers from 0 to 1, by a seed
+ * @param {{ executors: number, ends: boolean, timed: boolean, turns?: number }} how  `ends`:
+ *     threads end; `timed`: quanta are host time, as in a run, not instructions alone
+ * @returns {{ picks: string[], did: Record<string, number>, sched: any }}  whose slice each was,
+ *     where, and how many could run at it; and how often each thing was done
+ */
+export function runProgram(schedule, draw, { executors, ends, timed, turns = 400 }){
+    const below = (/** @type {number} */ n)=>Math.floor(draw() * n);
+    let wall = 0;
+    /** @type {string[]} */
+    const picks = [];
+    /** @type {Record<string, number>} */
+    const did = {};
+    /** @type {any[]} */
+    const made = [];
+    /** Each other executor's slice: until when, and whose. */
+    const slices = Array.from({ length: executors - 1 }, ()=>({ end: Infinity,
+        thread: /** @type {any} */ (null) }));
+    const remotes = slices.map((slice, at)=>({ index: at + 1, busy: ()=>slice.end !== Infinity,
+        ending: ()=>false, retiredSoFar: ()=>0,
+        start: ()=>{
+            slice.end = wall + 0.25 * (1 + below(6));
+            slice.thread = made.find(thread=>thread.state === ThreadState.RUNNING
+                && thread !== sched.current() && !slices.some(other=>other !== slice
+                    && other.end !== Infinity && other.thread === thread));
+            picks.push(`e${at + 1} ${slice.thread.name}`);
+        },
+        step: ()=>{
+            if (wall < slice.end)
+            {
+                // A look takes time: a turn that only looks comes to the slice's end.
+                wall += 1 / 64;
+                return null;
+            }
+            slice.end = Infinity;
+            return { instructions: 1 + below(5000), fault: null };
+        } }));
+    const bell = { rung: ()=>0, goOn(){}, hold(){},
+        wait: (/** @type {number} */ seen, /** @type {number} */ ms)=>{
+            wall = Math.min(wall + ms, ...slices.map(slice=>slice.end));
+        } };
+    const make = ()=>{
+        const thread = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000,
+            name: `t${made.length}` });
+        made.push(thread);
+        return thread;
+    };
+    /** Something done to a thread, by the program or by the host. @param {any} self  who runs */
+    const act = self=>{
+        const live = made.filter(thread=>thread.state !== ThreadState.TERMINATED);
+        const thread = below(3) === 0 && self ? self : live[below(live.length)];
+        const what = ['block', 'block', 'wake', 'wake', 'wake', 'suspend', 'resume', 'resume',
+            'priority', 'mask', 'host', 'answer', 'answer', 'end', 'make', 'freeze', 'thaw',
+        ][below(17)];
+        const draws = [below(PRIORITIES.length), below(MASKS.length), below(4), below(8)];
+        if (thread === undefined)
+        {
+            make();
+            return;
+        }
+        // A thread waits by its own call alone; one that is held or stopped makes none.
+        const calls = thread === self && thread.state === ThreadState.RUNNING;
+        did[what] = (did[what] ?? 0) + 1;
+        if (what === 'block' && calls && !thread.awaitingHost)
+        {
+            sched.block(thread, 'a wait', draws[2] === 0 ? undefined
+                : { deadline: wall + draws[3] / 2, yields: draws[2] === 1 });
+        }
+        else if (what === 'wake')
+        {
+            sched.wake(thread);
+        }
+        else if (what === 'suspend' || what === 'resume' || what === 'freeze' || what === 'thaw')
+        {
+            sched[what](thread);
+        }
+        else if (what === 'priority')
+        {
+            thread.priority = PRIORITIES[draws[0]];
+        }
+        else if (what === 'mask' && executors > 1)
+        {
+            thread.affinityMask = MASKS[draws[1]];
+        }
+        else if (what === 'host' && calls)
+        {
+            thread.awaitingHost = true;
+        }
+        else if (what === 'answer')
+        {
+            thread.awaitingHost = false;
+        }
+        else if (what === 'end' && ends && live.length > 3)
+        {
+            sched.terminate(thread, 0);
+        }
+        else if (what === 'make' && live.length < 12)
+        {
+            make();
+        }
+    };
+    /** @type {any} */
+    const cpu = { ...oneExecutorCpu, captureContext: ()=>({ saved: true }), restoreContext(){},
+        newContext: (/** @type {any} */ { entry, stackTop })=>({ eip: entry, esp: stackTop }),
+        processors: ()=>executors,
+        runSlice: (/** @type {number} */ asked)=>{
+            const self = sched.current();
+            picks.push(`e0 ${self.name} of ${sched.readyCount()} ${sched.threadReady()}`);
+            wall += 0.125 * (1 + below(16));
+            for (let acts = below(4); acts > 0 && sched.current() === self; acts--)
+            {
+                act(self);
+            }
+            return 1 + below(asked);
+        },
+        ...executors > 1 && { executors: ()=>remotes, executorBell: ()=>bell,
+            onExecutor: (/** @type {number} */ index, /** @type {() => void} */ run)=>run() } };
+    const sched = schedule({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+        starvation: 40, wall: ()=>wall, now: ()=>wall, readyChanged(){},
+        ...timed && { turnMs: 0.25, quantumMs: 3, leadMs: 5, boostMs: 20 },
+        skipTo: (/** @type {number} */ deadline)=>{
+            const skipped = Math.max(0, deadline - wall);
+            wall += skipped;
+            return skipped;
+        } });
+    for (let at = 0; at < 6; at++)
+    {
+        make();
+    }
+    for (let turn = 0; turn < turns; turn++)
+    {
+        const { ran } = sched.runOnce();
+        picks.push(`turn ${ran?.name ?? '-'}`);
+        for (let acts = ran === null ? 3 : below(2); acts > 0; acts--)
+        {
+            act(null);
+        }
+        wall += 0.125;
+    }
+    return { picks, did, sched };
+}

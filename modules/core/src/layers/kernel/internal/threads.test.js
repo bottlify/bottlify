@@ -3237,7 +3237,7 @@ test('thread identity, wait and exit state occupy a private Cellar row until tea
     const slots = openTable({ buffer, at: place.mock.calls[0].result,
         slots: true, local: true, rows: 32, columns: ['state', 'entry', 'tebAddress', 'stackTop',
             'stackBase', 'stackLimit', 'priority', 'suspendCount', 'frozen', 'exitCode', 'waitId',
-            'awaitingHost', 'answeredElsewhere'] });
+            'awaitingHost', 'answeredElsewhere', 'affinityMask'] });
     const row = slots.slot(slots.owned(first.id)[0]);
     assert.equal(first.stackLimit, undefined);
     assert.equal(first.exitCode, null);
