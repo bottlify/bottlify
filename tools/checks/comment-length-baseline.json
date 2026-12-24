@@ -648,7 +648,7 @@
  "modules/core/src/layers/win32/kernel32/pool-types.js": 4,
  "modules/core/src/layers/win32/kernel32/pool.js": 4,
  "modules/core/src/layers/win32/kernel32/process-memory.js": 3,
- "modules/core/src/layers/win32/kernel32/process-policy.js": 4,
+ "modules/core/src/layers/win32/kernel32/process-policy.js": 3,
  "modules/core/src/layers/win32/kernel32/process.js": 8,
  "modules/core/src/layers/win32/kernel32/processor.js": 1,
  "modules/core/src/layers/win32/kernel32/profile.js": 3,
