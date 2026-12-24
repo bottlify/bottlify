@@ -330,37 +330,95 @@ test('the quantum bounds a turn', ()=>{
     assert.equal(sched.runOnce().instructions, 5000, 'the slice is capped by the quantum');
 });
 
-test('a thread no other is ready beside gets a longer turn, until a deadline comes near', ()=>{
-    let clock = 0;
-    const cpu = fakeCpu(1_000_000);
+/**
+ * A thread `a` alone beside a blocked `b`, its code retiring `perMs` a host ms, in pieces of a
+ * quarter of a ms: each turn's pieces, and what the looks between them do.
+ * @param {any} [how]
+ */
+function aloneHere(how){
+    let wall = 0;
+    /** @type {number[]} */
+    const pieces = [];
+    const on = { during: ()=>{}, look: ()=>{}, answering: false, looks: 0, perMs: 1_000_000,
+        eip: 0 };
+    const cpu = { ...fakeCpu(Infinity), stopped: false, eip: ()=>on.eip };
+    cpu.stop = ()=>{
+        cpu.stopped = true;
+    };
+    cpu.runSlice = max=>{
+        cpu.stopped = false;
+        on.during();
+        const ran = cpu.stopped ? 10 : max;
+        wall += ran / on.perMs;
+        pieces.push(ran);
+        return ran;
+    };
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
-        soloQuantum: 40_000, now: ()=>clock });
+        pieceMost: 1_000_000, turnMs: 0.25, soloMs: 2, wall: ()=>wall, now: ()=>wall,
+        hostAnswering: ()=>on.answering, lookAside: ()=>{
+            on.looks++;
+            on.look();
+        }, ...how });
     const a = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
     const b = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'b' });
-    sched.block(b, 'an event nobody sets');
+    sched.block(b, 'an event');
+    return { sched, a, b, on, now: ()=>wall, turn: ()=>{
+        pieces.length = 0;
+        const from = wall;
+        const { ran, instructions } = sched.runOnce();
+        return { ran, instructions, ms: wall - from, pieces: [...pieces] };
+    } };
+}
 
-    assert.equal(sched.runOnce().instructions, 40_000, 'alone: the solo quantum');
-    assert.equal(sched.runOnce().instructions, 40_000);
-    sched.wake(b);
-    assert.equal(sched.runOnce().instructions, 5000, 'b ready beside it: the quantum');
-    assert.equal(sched.runOnce().instructions, 5000);
+test('a thread no other is ready beside runs on in one turn, looked at between its pieces', ()=>{
+    const { sched, a, b, on, now, turn } = aloneHere();
+    // The first turn has no rate yet: a quantum first, then quarters of a ms.
+    turn();
+    on.looks = 0;
+    const whole = turn();
+    assert.equal(whole.ran, a);
+    assert.deepEqual(whole.pieces, Array(8).fill(250_000), 'two ms in quarters');
+    assert.equal(whole.instructions, 2_000_000, 'all of them the turn\'s');
+    assert.equal(on.looks, 7, 'a look between each two');
+    assert.equal(sched.diagnostics().overruns, 0, 'and none is an overrun');
 
-    // b waits with a deadline 10 ms off: a turn of a's keeps the quantum, so
-    // the wait ends when it would have; 100 ms off, a's turn is a solo one.
-    sched.block(b, 'a timed wait', { deadline: 10 });
-    assert.equal(sched.runOnce().ran, a);
-    assert.equal(sched.runOnce().instructions, 5000, 'a deadline near: the quantum');
-    clock = 20;
-    sched.runOnce();
-    assert.equal(b.state, ThreadState.READY, 'the wait ended at its deadline');
-    sched.block(b, 'a long timed wait', { deadline: 120 });
-    sched.runOnce();
-    assert.equal(sched.runOnce().instructions, 40_000, 'a deadline far off: the solo quantum');
-    assert.equal(sched.diagnostics().overruns, 0, 'a solo turn is not an overrun');
+    // Its deadline comes in the middle: the turn ends there, no later than a quantum's would.
+    sched.block(b, 'a timed wait', { deadline: now() + 1.1 });
+    const short = turn();
+    assert.ok(short.ms >= 1.1 && short.ms < 1.11, `${short.ms} ms to the deadline`);
+    assert.equal(turn().ran, b, 'and the wait has ended');
+    sched.block(b, 'an event');
+
+    // One the look between two pieces makes ready does not wait for the rest.
+    on.look = ()=>sched.wake(b);
+    assert.equal(turn().pieces.length, 1);
+    on.look = ()=>{};
+    sched.block(b, 'an event');
+
+    // A call on the host is answered by the event loop: turns are as short as they were.
+    on.answering = true;
+    assert.equal(turn().pieces.length, 1);
+    on.answering = false;
+
+    // A quantum named fixes every turn.
+    const fixed = aloneHere({ turnMs: undefined });
+    fixed.turn();
+    assert.deepEqual(fixed.turn().pieces, [5000]);
+});
+
+test('a turn that runs on credits each page with the pieces that began there', ()=>{
+    const { sched, on, turn } = aloneHere();
+    turn();
+    const before = sched.pages()['0x0'];
+    on.during = ()=>{
+        on.eip = 0x810000;
+    };
+    turn();
+    assert.deepEqual(sched.pages(), { '0x0': before + 250_000, '0x810000': 1_750_000 });
 });
 
 test('among ready threads a turn lasts turnMs at the executor\'s rate: no less than a quantum,'
-    + ' no more than a solo turn, and a quantum with a deadline near', ()=>{
+    + ' no more than ten, and a quantum with a deadline near', ()=>{
     let wall = 0;
     let clock = 0;
     // Instructions the fake executor retires a host ms: fast code, then slow.
@@ -371,7 +429,7 @@ test('among ready threads a turn lasts turnMs at the executor\'s rate: no less t
         return max;
     };
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
-        soloQuantum: 1_000_000, turnMs: 0.25, wall: ()=>wall, now: ()=>clock });
+        pieceMost: 1_000_000, turnMs: 0.25, wall: ()=>wall, now: ()=>clock });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
     const b = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'b' });
 
@@ -388,7 +446,7 @@ test('among ready threads a turn lasts turnMs at the executor\'s rate: no less t
     {
         sched.runOnce();
     }
-    assert.equal(sched.runOnce().instructions, 1_000_000, 'never above a solo turn');
+    assert.equal(sched.runOnce().instructions, 1_000_000, 'never above the most of a piece');
 
     // b waits with a deadline half a ms off: the turns beside it keep the
     // quantum, so the wait ends when it would have.
@@ -511,7 +569,7 @@ test('a thread woken during a turn that runs past a quantum ends it, as a woken 
         const cpu = fakeCpu(Infinity);
         /** @type {any} */
         const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
-            soloQuantum: 1_000_000, turnMs, wall: ()=>wall });
+            pieceMost: 1_000_000, turnMs, wall: ()=>wall });
         cpu.runSlice = max=>{
             wall += max / 3_000_000;
             if (waiting !== null)
@@ -551,7 +609,7 @@ test('a turn\'s instructions are what its own thread retires in turnMs, whatever
         return max;
     };
     sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
-        soloQuantum: 1_000_000, turnMs: 0.25, wall: ()=>wall });
+        pieceMost: 1_000_000, turnMs: 0.25, wall: ()=>wall });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'loader' });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'poller' });
     for (let turn = 0; turn < 10; turn++)
@@ -602,7 +660,7 @@ test('a turn that calls the host ends at a deadline, and sizes the next by its o
             return state.done;
         } };
     sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
-        soloQuantum: 1_000_000, turnMs: 0.25, wall: ()=>wall, now: ()=>wall });
+        pieceMost: 1_000_000, turnMs: 0.25, wall: ()=>wall, now: ()=>wall });
     const loader = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'loader' });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'renderer' });
     const sound = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xc000, name: 'sound' });
@@ -816,10 +874,7 @@ test('a slice the engine ran past is counted, not assumed away', ()=>{
         },
         eip: ()=>eip,
     };
-    // Alone, the thread is given a solo turn: here the same bound, the overrun
-    // counted against what was asked.
-    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
-        soloQuantum: 1000 });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000 });
     sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
 
     sched.runOnce();
@@ -1582,26 +1637,21 @@ test('a thread of higher priority woken by the running one takes the processor a
     assert.equal(sched.diagnostics().preemptions, 1);
 });
 
-test('a thread woken at the same priority or lower waits for the slice to end', ()=>{
+test('a thread woken at the same priority or lower waits for a quantum\'s end, and ends a turn'
+    + ' that runs on past one', ()=>{
     for (const priority of [0, -1])
     {
-        /** @type {any} */
-        let other = null;
-        /** @type {any} */
-        let sched = null;
-        const cpu = wakingCpu(()=>sched.wake(other));
-        sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
-        const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
-        other = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'other' });
-        other.priority = priority;
-        sched.block(other, 'an event');
-
-        // main was alone when the slice began: a solo turn, which the thread
-        // woken during it waits out as it would a quantum.
-        const first = sched.runOnce();
-        assert.equal(first.ran, main);
-        assert.equal(first.instructions, 50_000, `priority ${priority}: the whole turn`);
-        assert.equal(cpu.stops, 0);
+        for (const soloMs of [0, 2])
+        {
+            const { sched, b, on, turn } = aloneHere({ soloMs,
+                turnMs: soloMs === 0 ? undefined : 0.25 });
+            b.priority = priority;
+            turn();
+            on.during = ()=>sched.wake(b);
+            const { pieces } = turn();
+            assert.deepEqual(pieces, soloMs === 0 ? [5000] : [10],
+                `priority ${priority}, ${soloMs} ms: ${pieces}`);
+        }
     }
 });
 
@@ -1815,7 +1865,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000 }){
         onExecutor: (/** @type {number} */ index, /** @type {() => void} */ run)=>run() };
     /** @type {any} */
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
-        soloQuantum: 1_000_000, turnMs: 0.25, quantumMs: 5, boostMs: 62.5,
+        pieceMost: 1_000_000, turnMs: 0.25, quantumMs: 5, boostMs: 62.5,
         wall: ()=>wall, now: ()=>wall,
         // Nothing to run anywhere: the clock goes to the next deadline.
         skipTo: (/** @type {number} */ deadline)=>{
@@ -2350,7 +2400,7 @@ test('another executor\'s call the host answers later, answered inside a turn he
     + ' turn', ()=>{
     // The answer's promise settles only once this executor is back in its event
     // loop: a thread loading a library on the other executor waited for the
-    // whole solo turn of a main thread spinning on its exit code, a million
+    // whole turn of a main thread spinning on its exit code, a million
     // instructions per call (590 ms a round where 2 do).
     /** @param {boolean} held @returns {number} the stops asked of this executor's turn */
     const turn = held=>{
@@ -2736,11 +2786,12 @@ test('no turn runs past the soonest deadline at the executor\'s rate: the wait d
         return max;
     };
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
-        soloQuantum: 40_000, wall: ()=>wall, now: ()=>clock });
+        pieceMost: 40_000, turnMs: 40, wall: ()=>wall, now: ()=>clock });
     const a = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
     const timer = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'timer' });
     sched.block(timer, 'an event nobody sets');
-    assert.equal(sched.runOnce().instructions, 40_000, 'alone and no deadline: a solo turn');
+    sched.runOnce();
+    assert.equal(sched.runOnce().instructions, 40_000, 'no deadline: the whole of its turn');
     sched.block(timer, 'a timed wait', { deadline: clock + 3 });
     const turn = sched.runOnce();
     assert.equal(turn.ran, a);

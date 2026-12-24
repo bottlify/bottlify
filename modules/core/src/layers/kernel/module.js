@@ -39,6 +39,14 @@ const QUANTUM_MS = 3;
 const LEAD_MS = 5;
 
 /**
+ * Host ms a thread nobody is ready beside runs on for before the run loop has its look: the sound
+ * is pumped, the film moved and the event loop reached so much later at most, against a sound ring
+ * of 200 ms. A turn for each piece of `TURN_MS`, Doom 3's play had some 2000 a second, nine in ten
+ * with nobody to run instead.
+ */
+const SOLO_MS = 1;
+
+/**
  * Host ms of the processor a starved thread is raised for: two quanta of a Windows client, two
  * clock ticks of 15.625 ms each (`roadmap/decisions.md` A305).
  */
@@ -250,7 +258,8 @@ export function createKernelModule(){
              *          mixedParks: string[],
              *          refreshClock: (() => void) | undefined,
              *          othersRunning: (() => boolean) | undefined,
-             *          hostAnswering: (() => boolean) | undefined, readyWord: number,
+             *          hostAnswering: (() => boolean) | undefined,
+             *          lookAside: (() => void) | undefined, readyWord: number,
              *          words: any, mirror: any,
              *          readWord: ((address: number) => number) | null,
              *          unwake: (() => void) | null }}
@@ -269,6 +278,7 @@ export function createKernelModule(){
                 refreshClock: undefined,
                 othersRunning: undefined,
                 hostAnswering: undefined,
+                lookAside: undefined,
                 // The guest word the scheduler keeps its ready count in (`mirrorReady`).
                 readyWord: 0,
                 // The words of the process's events, mutexes and semaphores (`sync-words.js`).
@@ -400,6 +410,8 @@ export function createKernelModule(){
                 quantumMs: config?.quantum === undefined ? QUANTUM_MS : undefined,
                 leadMs: config?.quantum === undefined ? LEAD_MS : undefined,
                 boostMs: config?.quantum === undefined ? BOOST_MS : undefined,
+                soloMs: config?.quantum === undefined ? SOLO_MS : undefined,
+                lookAside: ()=>state.lookAside?.(),
                 // Where a process of several executors runs its ready threads:
                 // spread, unless a debugging run concentrates them.
                 placement: config?.placement === 'concentrate' ? 'concentrate' : null,
@@ -843,6 +855,15 @@ export function createKernelModule(){
                  */
                 hostAnsweringWith(answering){
                     state.hostAnswering = answering;
+                },
+                /**
+                 * What the run loop answers between turns for threads that wait on this one, for
+                 * a turn that runs on to answer too.
+                 *
+                 * @param {() => void} look
+                 */
+                lookAsideWith(look){
+                    state.lookAside = look;
                 },
                 threadCount: ()=>live() ? state.scheduler.count() : 0,
                 /** @param {'walk'} [mode]  synchronous read without a snapshot */

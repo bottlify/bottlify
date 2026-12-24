@@ -243,10 +243,10 @@ for the access keeps testing one window for several (`closedReached`).
 - **Counting instructions.** Each block subtracts its instruction count from a budget on the way
   out, and the budget is checked on backward jumps. Translated code is given the turn's whole
   budget; another executor's call ends it early at a back edge. How long a turn is (the 100,000-instruction quantum,
-  a quarter of a millisecond among ready threads, about 750,000 for fast translated code, and a
-  solo turn of ten quanta) is in [`core/configuration.md`](../core/configuration.md#kernel). While
-  other executors run threads, a solo turn comes only where their calls interrupt the process's
-  slice.
+  a quarter of a millisecond, about 750,000 for fast translated code, and several such pieces for a
+  thread nobody is ready beside) is in
+  [`core/configuration.md`](../core/configuration.md#kernel). While other executors run threads, one
+  runs on so only where their calls interrupt the process's slice.
 - **Two interpreters.** The first 8192 units of a process's work (instructions, plus 128 for each new
   jump target) run on the JS interpreter, the rest on the wasm interpreter.
 - **Memory and self-modifying code.** Every access goes through the frame table
