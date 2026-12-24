@@ -7,7 +7,7 @@
 import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMsvcrtFunctions } from './functions.js';
+import { createMsvcrtFunctions, LATER_PRINTERS } from './functions.js';
 import { INVALID_PARAMETERS, createInvalidParameterRuntime, watchedExports }
     from './invalid-parameter.js';
 import { doubleSlots, fakeMemory, fakeVolume } from './harness.test.js';
@@ -15,7 +15,7 @@ import { guestThrough, guestWindow } from './guest-window.fixture.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { declaredTable, longCall } from '../common/long-call.fixture.js';
 import { COMPILED } from './inguest.x86.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { argBytesOf, declarationOf } from '../../../system/signature.js';
 
 /**
  * A stand-in for guest memory, with the same contract as the real one.
@@ -755,7 +755,8 @@ test('every function is cdecl and declares the stack its arguments occupy', ()=>
         const expected = /@@[AEIMQU][AB]E/.test(name) ? 'thiscall' : 'cdecl';
         const entry = /** @type {any} */ (fn);
         assert.equal(entry.convention, expected, `${name} is ${expected}`);
-        assert.equal(argBytesOf(entry) % 4, 0, `${name} takes whole DWORDs`);
+        assert.equal(argBytesOf(entry, { name, thiscall: expected === 'thiscall' }) % 4, 0,
+            `${name} takes whole DWORDs`);
     }
 
     assert.equal(argBytesOf(fns.strlen), 4);
@@ -1180,6 +1181,29 @@ test('every function the runtime exports is cdecl, a C++ member\'s thiscall asid
     assert.deepEqual(wrong, []);
 });
 
+test('code in the guest declares the call its signature does', ()=>{
+    const fns = /** @type {Record<string, any>} */ (createMsvcrtFunctions({
+        ...fakeMemory(), guest: guestWindow(new Uint8Array(0x1000), { pointerSize: 8 }),
+        write: ()=>{}, callGuest: async()=>0, setRegisters: ()=>{},
+        fpu: /** @type {any} */ ({ setResult: ()=>{} }),
+    }));
+    // A variadic's own count aside, what the compiled function's types say of its arguments.
+    const coded = Object.entries(fns).filter(([, entry])=>entry.code && entry.sig
+        && !entry.sig.includes('...'));
+    assert.ok(coded.length > 150, `${coded.length} functions`);
+    for (const [name, entry] of coded)
+    {
+        const declared = /** @type {Record<string, any>} */ (declarationOf(entry.sig));
+        for (const field of ['argBytes', 'floats', 'quadwords', 'addresses'])
+        {
+            if (entry[field] !== undefined)
+            {
+                assert.deepEqual(entry[field], declared[field], `${name}'s ${field}`);
+            }
+        }
+    }
+});
+
 test('at 64 bits past 4 GiB: a printer\'s buffer whose low dword is zero is a buffer, and its'
     + ' format is read where it lies', ()=>{
     // A wide window's block at 0x100000000: its low dword alone is null.
@@ -1256,4 +1280,38 @@ test('at 64 bits past 4 GiB: what a helper makes or an alias names takes its poi
     assert.equal(await longCall(fns.$I10_OUTPUT, [0, 0x80000000, 0x3fff, 4, 0, base + 0x80]),
         1n);
     assert.equal(guest.cstr(base + 0x84, 16), '1', 'its digits, where the record is');
+});
+
+test('the 2005 runtime\'s printers: each `...` form writes and answers as its va_list form', ()=>{
+    const { fns, host } = setup();
+    const later = /** @type {any} */ (fns)[LATER_PRINTERS];
+    const view = new DataView(host.bytes.buffer);
+    const [FORMAT, WIDE, LIST, OUT] = [0x100, 0x120, 0x180, 0x200];
+    [...'<%d>\0'].forEach((c, at)=>{
+        view.setUint8(FORMAT + at, c.charCodeAt(0));
+        view.setUint16(WIDE + at * 2, c.charCodeAt(0), true);
+    });
+    view.setUint32(LIST, 12345, true);
+    /** @param {string} name @param {number[]} args */
+    const run = (name, args)=>{
+        host.bytes.fill(0x7f, OUT, OUT + 32);
+        const answer = (name in later ? later : fns)[name].handler(args) | 0;
+        return [answer, ...host.bytes.subarray(OUT, OUT + 32)];
+    };
+    const seen = new Set();
+    for (const size of [0, 1, 4, 7, 8, 9])
+    {
+        for (const count of [0, 3, 6, 7, 8, 20, 0xffffffff])
+        {
+            const narrow = run('_snprintf_s', [OUT, size, count, FORMAT, 12345]);
+            assert.deepEqual(narrow, run('_vsnprintf_s', [OUT, size, count, FORMAT, LIST]));
+            assert.deepEqual(run('_snwprintf_s', [OUT, size, count, WIDE, 12345]),
+                run('_vsnwprintf_s', [OUT, size, count, WIDE, LIST]));
+            seen.add(narrow.join());
+        }
+        assert.deepEqual(run('swprintf_s', [OUT, size, WIDE, 12345]),
+            run('vswprintf_s', [OUT, size, WIDE, LIST]));
+    }
+    // Whole, cut to a count, cut to the buffer, emptied, refused: all met.
+    assert.ok(seen.size >= 5, `${seen.size} different endings`);
 });

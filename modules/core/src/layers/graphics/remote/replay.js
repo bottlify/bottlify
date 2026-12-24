@@ -2045,6 +2045,19 @@ export function createRecording(options){
         : answerOf(method.apply(target, args.map(arg=>unwrap(arg)))));
 
     /**
+     * Tells a target that the pixels asked for did not come. Apart from `make`, where a closure
+     * over the target has every call make a context for it.
+     *
+     * @param {any} target @returns {(reply: { answer: any }) => void}
+     */
+    const pixelsHeard = target=>({ answer })=>{
+        if (answer !== 0)
+        {
+            target.pixelsLost();
+        }
+    };
+
+    /**
      * A method of the device's objects as the caller calls it on a proxy: made on
      * the object, recorded and sent. One for every object that has the method: made for
      * each, the closures were kilobytes a surface, and a program has them by the ten thousand.
@@ -2547,12 +2560,7 @@ export function createRecording(options){
                 return S_FALSE;
             }
             const reply = /** @type {PlayedAnswer | Promise<PlayedAnswer>} */ (
-                ask(name, target.pixelsLost ? ({ answer })=>{
-                    if (answer !== 0)
-                    {
-                        target.pixelsLost();
-                    }
-                } : undefined));
+                ask(name, target.pixelsLost ? pixelsHeard(target) : undefined));
             return reply instanceof Promise ? tookLater(reply, args.slice())
                 : took(args, reply);
         };

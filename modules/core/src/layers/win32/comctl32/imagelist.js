@@ -979,7 +979,6 @@ export function createImageLists(host){
      * @param {'LoadImageA' | 'LoadImageW'} loader
      */
     const loadImage = loader=>({
-        argBytes: 28,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [instance, name, cx, grow, key, type, flags])=>{
             if ((type >>> 0) !== IMAGE_BITMAP)

@@ -24,6 +24,7 @@
  */
 
 import { fnv1aKey } from '../../../../system/hash.js';
+import { Use } from '../../../cache/scratch.js';
 import { UniformBlock } from './kept-block.js';
 import { ObjectCache, generationOf } from './object-cache.js';
 
@@ -302,6 +303,8 @@ function sameWords(stored, words, count){
 
 /** Uniform buffer offsets and sizes are quantised to this in WebGPU. */
 const UNIFORM_ALIGNMENT = 256;
+/** @param {number} size */
+const alignTo = size=>Math.ceil(size / UNIFORM_ALIGNMENT) * UNIFORM_ALIGNMENT;
 
 /**
  * @typedef {ReturnType<ReturnType<typeof createUniformPool>['recording']>} UniformRecording
@@ -310,7 +313,8 @@ const UNIFORM_ALIGNMENT = 256;
 /**
  * @typedef {{ buffer: any, floats: Float32Array, bytes: Uint8Array, holders: number,
  *     generation: number,
- *     room: import('../../../cache/scratch.js').Scratch, busy: boolean }} UniformPage
+ *     room: import('../../../cache/scratch.js').Scratch, busy: boolean,
+ *     use: Use }} UniformPage  `use`: of the frames of late, the most of it one took
  */
 
 /** A queued command keeps the GPU address even when another recording fills the ring. */
@@ -364,7 +368,8 @@ export class UniformSlot {
  * @param {() => import('../../../cache/scratch.js').Scratch} [options.nextPage]
  */
 export function createUniformPool(options){
-    let capacity = options.capacity === undefined ? 1 << 22 : options.capacity;
+    const least = options.capacity === undefined ? 1 << 22 : options.capacity;
+    let capacity = least;
     let cursor = 0;
     // The pool's counts, as an object's fields: a count in a closure's variable was a
     // number made at every step once past 2^30, which the bytes laid in a long run are.
@@ -418,6 +423,7 @@ export function createUniformPool(options){
     /** @param {number} size */
     const make = size=>{
         flush();
+        ring && page.use.took(frameUsed);
         let free = null;
         for (let k = 0; k < pages.length && free === null; k++)
         {
@@ -451,7 +457,7 @@ export function createUniformPool(options){
             const buffer = options.device.createBuffer({
                 label: `uniforms#${counts.created++}`, size, usage: options.usage,
             });
-            page = { buffer, room, holders: 0, busy: false, generation: 1,
+            page = { buffer, room, holders: 0, busy: false, generation: 1, use: new Use(),
                 floats: new Float32Array(staging.buffer, staging.byteOffset, size >>> 2),
                 bytes: staging };
             pages.push(page);
@@ -464,7 +470,7 @@ export function createUniformPool(options){
 
     /** @param {number} size */
     const reserve = size=>{
-        const needed = Math.ceil(size / UNIFORM_ALIGNMENT) * UNIFORM_ALIGNMENT;
+        const needed = alignTo(size);
         const tail = cursor + needed > capacity ? capacity - cursor : 0;
         if (ring && cursor + needed > capacity && page.holders)
         {
@@ -674,6 +680,34 @@ export function createUniformPool(options){
         /** Writes what was laid since the last write; before every submit. */
         flush,
 
+        /**
+         * A frame was shown, and submitted: the pages no recording holds that are far larger
+         * than their use of late go, the ring made anew for it at the next block.
+         */
+        shown(){
+            for (let at = pages.length - 1; at >= 0; at--)
+            {
+                const one = pages[at];
+                const most = one.use.settled(one.bytes.byteLength);
+                const isRing = one.buffer === ring;
+                if (most < 0 || one.holders || one.busy
+                    || (isRing && (pendingTo > pendingFrom || one.bytes.byteLength <= least)))
+                {
+                    continue;
+                }
+                pages.splice(at, 1);
+                one.generation++;
+                one.room.release();
+                one.buffer.destroy();
+                if (isRing)
+                {
+                    ring = null;
+                    capacity = Math.max(least, alignTo(most));
+                    frameUsed = cursor = pendingFrom = pendingTo = 0;
+                }
+            }
+        },
+
         /** The frame is submitted: the next may wrap onto its blocks. */
         endFrame(){
             for (let index = 0; index < pages.length; index++)
@@ -681,6 +715,7 @@ export function createUniformPool(options){
                 pages[index].busy = false;
             }
             releaseOutgrown();
+            ring && page.use.took(frameUsed);
             frameUsed = 0;
             laying++;
         },

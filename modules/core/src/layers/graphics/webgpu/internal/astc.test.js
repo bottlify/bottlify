@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dxt1ToAstc, dxt1Transcodes } from './astc.js';
+import { dxt1ToAstc, hasFourthColour } from './astc.js';
 import { decodeS3tc } from '../../../media/internal/s3tc.js';
 
 /**
@@ -299,7 +299,7 @@ test('an image of many blocks keeps their order, a partial block whole', ()=>{
     assert.equal(dxt1ToAstc(bytes.subarray(0, 40), width, height), null, 'too few bytes');
 });
 
-test('whether an image transcodes is read without transcoding it, and agrees', ()=>{
+test('blocks with no texel of a fourth colour are those that transcode', ()=>{
     const next = random(4);
     for (let round = 0; round < 2000; round++)
     {
@@ -308,7 +308,6 @@ test('whether an image transcodes is read without transcoding it, and agrees', (
         {
             bytes[index] = next() & 0xff;
         }
-        assert.equal(dxt1Transcodes(bytes, 8, 8), dxt1ToAstc(bytes, 8, 8) !== null);
+        assert.equal(hasFourthColour(bytes), dxt1ToAstc(bytes, 8, 8) === null);
     }
-    assert.equal(dxt1Transcodes(new Uint8Array(8), 8, 8), false, 'too few bytes');
 });

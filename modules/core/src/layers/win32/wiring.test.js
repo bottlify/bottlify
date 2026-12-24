@@ -273,6 +273,25 @@ test('an mmio buffer comes from the program\'s heap', async()=>{
     await win32Module.dispose();
 });
 
+test('the last error of a call answered after a wait is its caller\'s', async()=>{
+    // The call's own thread waits; another has the processor by the time it is answered.
+    const [waited, runs] = [{ id: 1 }, { id: 2 }];
+    /** @type {any} */
+    let answered = null;
+    const { libraries } = await build({
+        kernel: { currentThread: ()=>runs },
+        bridge: { callerThread: ()=>answered },
+    });
+    const { SetLastError, GetLastError } = libraries['KERNEL32.dll'];
+    SetLastError.handler([5]);
+    answered = waited;
+    SetLastError.handler([2000]);
+    assert.equal(GetLastError.handler([]), 2000);
+    answered = null;
+    assert.equal(GetLastError.handler([]), 5, 'the other thread keeps its own');
+    await win32Module.dispose();
+});
+
 test('the synchronisation calls leave their failures as the thread\'s last error', async()=>{
     // A suspend the kernel refuses (the count is at its maximum) and a one-time
     // initialisation begun with flags that cannot go together each answer
@@ -339,6 +358,7 @@ test('msvcrt\'s descriptors and kernel32\'s file handles are handles in one tabl
             next += 4;
             return next - 4;
         },
+        room: ()=>{},
         /** @param {number} handle @param {string} [type] */
         resolve(handle, type){
             const entry = entries.get(handle);
@@ -784,6 +804,7 @@ function handleTable(){
             next += 4;
             return next - 4;
         },
+        room: ()=>{},
         /** @param {number} handle @param {string} [type] */
         resolve(handle, type){
             const entry = entries.get(handle);

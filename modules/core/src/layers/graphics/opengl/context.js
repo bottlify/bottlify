@@ -1006,6 +1006,14 @@ export function createGlContext(options = {}){
         },
 
         /**
+         * Room for what the context's calls would ask for later, or the refusal: most of
+         * them answer nothing, and wglMakeCurrent can say no.
+         */
+        prepare(){
+            matricesOf();
+        },
+
+        /**
          * Shares the objects of another context's group from here on: the
          * group is named by the context that holds it, so that a recorded
          * call carries a context rather than the group's every object.

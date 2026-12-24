@@ -760,6 +760,24 @@ test('ConvertSidToStringSid writes S-1-authority-subauthorities in a block, narr
     assert.equal(bytes[wide + 25], 0);
 });
 
+test('in a 64-bit process the conversions answer a pointer eight bytes wide', ()=>{
+    const { bytes, fns, dword } = setup({ pointerSize: 8 });
+    const TEXT = 0x400;
+    bytes.set([1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0], SID);
+    /** @param {string} name @param {string} [text] @param {number[]} [rest] */
+    const highHalf = (name, text, rest = [])=>{
+        bytes.set([...`${text}\0`].map(character=>character.charCodeAt(0)), TEXT);
+        bytes.fill(0xff, OUT, OUT + 8);
+        assert.equal(/** @type {Record<string, any>} */ (fns)[name].handler(
+            [text === undefined ? SID : TEXT, ...rest, OUT, 0]), 1);
+        assert.notEqual(dword(OUT), 0xffffffff, name);
+        return dword(OUT + 4);
+    };
+    assert.equal(highHalf('ConvertSidToStringSidA'), 0);
+    assert.equal(highHalf('ConvertStringSidToSidA', 'S-1-5-32-544'), 0);
+    assert.equal(highHalf('ConvertStringSecurityDescriptorToSecurityDescriptorA', 'O:BA', [1]), 0);
+});
+
 test('ConvertSidToStringSid refuses no SID and one that is not a SID', ()=>{
     const { bytes, errors, fns } = setup();
     assert.equal(fns.ConvertSidToStringSidW.handler([0, OUT]), 0);

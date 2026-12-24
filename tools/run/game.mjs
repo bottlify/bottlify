@@ -36,6 +36,7 @@
  *                                  [--heap-walk [SECONDS]]
  *                                  [--allocations]
  *                                  [--memory-dump S[,S...]] [--memory-pressure] [--tab S]
+ *                                  [--gpu-trace FROM,TO]
  *                                  [--export-translations FILE]
  *                                  [--watch SECONDS] [--press LABEL|LABEL... [--press-settle MS]]
  *                                  [--route] [--shots-every SECONDS] [--dump-at SECONDS]
@@ -72,6 +73,7 @@ import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
     from '../lib/memory-dump.mjs';
 import { takeTab } from '../lib/take-tab.mjs';
+import { gpuTraceLines, takeGpuTrace } from '../lib/gpu-trace.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
@@ -402,6 +404,9 @@ function parse(argv){
         // At this second the whole tab in one table that adds up: the dump, the bottle by who has
         // room in it, both threads' heaps by module, what is left unnamed (`tab-account.mjs`).
         tab: number('--tab', 0),
+        // From this second to that, what the browser's GPU process did (`gpu-trace.mjs`).
+        gpuTrace: argv.includes('--gpu-trace')
+            ? argv[argv.indexOf('--gpu-trace') + 1].split(',').map(Number) : null,
         // At SECONDS into the run, the renderer's live malloc and PartitionAlloc by the
         // native code that holds it, sampled from the page's load (`native-heap.mjs`); its
         // frames have names in the Electron build of tools/run/electron-sym.mjs.
@@ -1823,6 +1828,10 @@ function describe(result, context, calls, symbols){
             say(`      heaviest buffer kinds: ${gpuHeld.heaviestBufferKinds.join(', ') || 'none'}`);
             const kinds = gpuHeld.heaviestTextureKinds.join(', ') || 'none';
             say(`      heaviest texture kinds: ${kinds}`);
+            // Those that waited say how many a load asked for in one go.
+            say(`      shader modules: ${gpuHeld.shaders ? `${gpuHeld.shaders.builds} made,`
+                + ` ${gpuHeld.shaders.reused} asked for again, at most`
+                + ` ${gpuHeld.shaders.waitedMost} waiting their turn` : 'not measured'}`);
             // A held count that only grows is groups kept over objects the program let go of.
             const groups = gpuHeld.bindGroups;
             say(groups ? `      bind groups: made ${groups.created}, found again ${groups.reused},`
@@ -1858,6 +1867,19 @@ function describe(result, context, calls, symbols){
                 : 'not measured'}; pipelines built: fixed-function`
                 + ` ${device.fixedPipelines?.built ?? 'not measured'}, shader programs`
                 + ` ${device.programs?.built ?? 'not measured'}`);
+            // Whether a shader's text could be compiled as the program makes the shader.
+            for (const [kind, use] of Object.entries(device.shaderUse ?? {}))
+            {
+                say(`      ${kind} shaders: ${device.shadersMade?.[kind] ?? 'not measured'} made,`
+                    + ` ${use.drawn} drawn with, in ${use.texts} texts, at most ${use.most} of one;`
+                    + ` first drawn ${use.leadMs === null ? 'not measured'
+                        : `${Math.round(use.leadMs)} ms`} after its making in the middle,`
+                    + ` ${use.within100} within 100 ms; ${use.firstKinds} kinds of first text`);
+                for (const [tag, count] of use.first)
+                {
+                    say(`        ${count} first as ${tag}`);
+                }
+            }
             const verified = device.verifyDynamic;
             if (verified)
             {
@@ -2257,6 +2279,15 @@ function describe(result, context, calls, symbols){
     {
         say('engine heap snapshots (read with tools/read/heap-held.mjs):');
         for (const line of result.heapSnapshots)
+        {
+            say(`  ${line}`);
+        }
+    }
+    if (result.gpuTrace)
+    {
+        say('');
+        say(`the browser's GPU process from ${result.gpuTrace.span.join(' to ')} s:`);
+        for (const line of result.gpuTrace.lines)
         {
             say(`  ${line}`);
         }
@@ -2738,6 +2769,19 @@ export async function game(options){
         // One dump at a time: each collects every isolate, and two at once would mix.
         let dumping = Promise.resolve();
         /** @type {Promise<string[] | string> | null} */
+        let gpuTraced = null;
+        const [traceFrom, traceTo] = options.gpuTrace ?? [0, 0];
+        const gpuTimer = traceTo > traceFrom ? setTimeout(()=>{
+            const path = memoryTrace().replace(/-memory\.json$/, '-gpu.json');
+            // In the dumps' turn: the browser takes one trace at a time.
+            const taken = dumping.then(()=>takeGpuTrace(/** @type {CdpEndpoint} */ (cdp),
+                (traceTo - traceFrom) * 1000, path))
+                .then(events=>[...gpuTraceLines(events), `the trace: ${path}`])
+                .catch(e=>`not measured: ${e?.message ?? e}`);
+            dumping = taken.then(()=>undefined);
+            gpuTraced = taken;
+        }, traceFrom * 1000) : null;
+        /** @type {Promise<string[] | string> | null} */
         let tabTaken = null;
         const tabTimer = options.tab > 0 ? setTimeout(()=>{
             const taken = dumping.then(()=>takeTab({ cdp: /** @type {CdpEndpoint} */ (cdp),
@@ -3148,6 +3192,12 @@ export async function game(options){
                 result.heapSnapshots = await Promise.all(heapSnapshots);
             }
             memoryTimers.forEach(clearTimeout);
+            if (options.gpuTrace)
+            {
+                clearTimeout(gpuTimer ?? undefined);
+                const traced = await (gpuTraced ?? 'not measured: the run ended first');
+                result.gpuTrace = { span: options.gpuTrace, lines: [traced].flat() };
+            }
             if (tabTimer !== null)
             {
                 clearTimeout(tabTimer);
@@ -3452,6 +3502,21 @@ the run as it stands: ${path}`;
                     regions: result.cork.regionBytes }));
             delete result.cork.blockCounts;
             delete result.cork.regionBytes;
+        }
+        // Every executor's live regions (`regionRows` in --cork-config), for
+        // tools/translator/two-writers.mjs.
+        if (result.cork?.regionRows)
+        {
+            const path = join(REPORTS_DIR, `game-${stamp}-regions.json`);
+            const rows = [{ index: 0, cork: result.cork }, ...result.executors?.remotes ?? []]
+                .filter(({ cork })=>cork?.regionRows)
+                .map(({ index, cork, answeredMsAgo, closed })=>{
+                    const { regionRows, heldDigests } = cork;
+                    delete cork.regionRows;
+                    return { index, answeredMsAgo, closed, cork: { regionRows, heldDigests } };
+                });
+            writeFileSync(path, JSON.stringify(rows));
+            console.log(`regions of executors ${rows.map(({ index })=>index).join(', ')}: ${path}`);
         }
 
         // The graphics layer's whole account as JSON beside the report: the

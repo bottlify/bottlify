@@ -216,8 +216,8 @@ const FOPEN_MODES = new Map([
  * @property {Record<string, any>} crt  msvcrt's table: new and delete, malloc and free,
  *           and the FILE functions a filebuf reads and writes through.
  * @property {Msvcp60Host} host
- * @property {(argBytes: number, handler: (args: number[]) => any) => any} thiscall
- * @property {(argBytes: number, handler: (args: number[]) => any) => any} cdecl
+ * @property {(handler: (args: number[]) => any) => any} thiscall
+ * @property {(handler: (args: number[]) => any) => any} cdecl
  * @property {(name: string, message: string) => never} raise
  * @property {Record<number, StringMembers>} strings  By element size.
  * @property {(size: number) => number} allocate
@@ -691,75 +691,75 @@ export function createStreams(context){
     let nextIndex = 0;
 
     Object.assign(table, {
-        [`?rdstate@${iosBase}QBEHXZ`]: thiscall(4, ([ios])=>u32(ios + IOS.STATE)),
-        [`?good@${iosBase}QBE_NXZ`]: thiscall(4, ([ios])=>(good(ios) ? 1 : 0)),
-        [`?eof@${iosBase}QBE_NXZ`]: thiscall(4, ([ios])=>(u32(ios + IOS.STATE) & EOFBIT ? 1 : 0)),
-        [`?fail@${iosBase}QBE_NXZ`]: thiscall(4, ([ios])=>
+        [`?rdstate@${iosBase}QBEHXZ`]: thiscall(([ios])=>u32(ios + IOS.STATE)),
+        [`?good@${iosBase}QBE_NXZ`]: thiscall(([ios])=>(good(ios) ? 1 : 0)),
+        [`?eof@${iosBase}QBE_NXZ`]: thiscall(([ios])=>(u32(ios + IOS.STATE) & EOFBIT ? 1 : 0)),
+        [`?fail@${iosBase}QBE_NXZ`]: thiscall(([ios])=>
             ((u32(ios + IOS.STATE) & (FAILBIT | BADBIT)) !== 0 ? 1 : 0)),
-        [`?bad@${iosBase}QBE_NXZ`]: thiscall(4, ([ios])=>(u32(ios + IOS.STATE) & BADBIT ? 1 : 0)),
-        [`??7${iosBase}QBE_NXZ`]: thiscall(4, ([ios])=>
+        [`?bad@${iosBase}QBE_NXZ`]: thiscall(([ios])=>(u32(ios + IOS.STATE) & BADBIT ? 1 : 0)),
+        [`??7${iosBase}QBE_NXZ`]: thiscall(([ios])=>
             ((u32(ios + IOS.STATE) & (FAILBIT | BADBIT)) !== 0 ? 1 : 0)),
-        [`??B${iosBase}QBEPAXXZ`]: thiscall(4, ([ios])=>
+        [`??B${iosBase}QBEPAXXZ`]: thiscall(([ios])=>
             ((u32(ios + IOS.STATE) & (FAILBIT | BADBIT)) !== 0 ? 0 : ios)),
-        [`?clear@${iosBase}QAEXH_N@Z`]: thiscall(12, ([ios, state])=>(setState(ios, state), 0)),
-        [`?clear@${iosBase}QAEXF@Z`]: thiscall(8, ([ios, state])=>
+        [`?clear@${iosBase}QAEXH_N@Z`]: thiscall(([ios, state])=>(setState(ios, state), 0)),
+        [`?clear@${iosBase}QAEXF@Z`]: thiscall(([ios, state])=>
             (setState(ios, state & 0xffff), 0)),
-        [`?setstate@${iosBase}QAEXH_N@Z`]: thiscall(12, ([ios, bits])=>(addState(ios, bits), 0)),
-        [`?setstate@${iosBase}QAEXF@Z`]: thiscall(8, ([ios, bits])=>
+        [`?setstate@${iosBase}QAEXH_N@Z`]: thiscall(([ios, bits])=>(addState(ios, bits), 0)),
+        [`?setstate@${iosBase}QAEXF@Z`]: thiscall(([ios, bits])=>
             (addState(ios, bits & 0xffff), 0)),
-        [`?exceptions@${iosBase}QBEHXZ`]: thiscall(4, ([ios])=>u32(ios + IOS.EXCEPT)),
-        [`?exceptions@${iosBase}QAEXH@Z`]: thiscall(8, ([ios, mask])=>{
+        [`?exceptions@${iosBase}QBEHXZ`]: thiscall(([ios])=>u32(ios + IOS.EXCEPT)),
+        [`?exceptions@${iosBase}QAEXH@Z`]: thiscall(([ios, mask])=>{
             setU32(ios + IOS.EXCEPT, mask & 0x17);
             setState(ios, u32(ios + IOS.STATE));
             return 0;
         }),
-        [`?exceptions@${iosBase}QAEXF@Z`]: thiscall(8, ([ios, mask])=>{
+        [`?exceptions@${iosBase}QAEXF@Z`]: thiscall(([ios, mask])=>{
             setU32(ios + IOS.EXCEPT, mask & 0x17);
             setState(ios, u32(ios + IOS.STATE));
             return 0;
         }),
-        [`?flags@${iosBase}QBEHXZ`]: thiscall(4, ([ios])=>u32(ios + IOS.FMTFL)),
-        [`?flags@${iosBase}QAEHH@Z`]: thiscall(8, ([ios, flags])=>{
+        [`?flags@${iosBase}QBEHXZ`]: thiscall(([ios])=>u32(ios + IOS.FMTFL)),
+        [`?flags@${iosBase}QAEHH@Z`]: thiscall(([ios, flags])=>{
             const old = u32(ios + IOS.FMTFL);
             setU32(ios + IOS.FMTFL, flags & 0xffff);
             return old;
         }),
-        [`?setf@${iosBase}QAEHH@Z`]: thiscall(8, ([ios, flags])=>{
+        [`?setf@${iosBase}QAEHH@Z`]: thiscall(([ios, flags])=>{
             const old = u32(ios + IOS.FMTFL);
             setU32(ios + IOS.FMTFL, (old | flags) & 0xffff);
             return old;
         }),
-        [`?setf@${iosBase}QAEHHH@Z`]: thiscall(12, ([ios, flags, mask])=>{
+        [`?setf@${iosBase}QAEHHH@Z`]: thiscall(([ios, flags, mask])=>{
             const old = u32(ios + IOS.FMTFL);
             setU32(ios + IOS.FMTFL, (old & ~mask | flags & mask) & 0xffff);
             return old;
         }),
-        [`?unsetf@${iosBase}QAEXH@Z`]: thiscall(8, ([ios, mask])=>{
+        [`?unsetf@${iosBase}QAEXH@Z`]: thiscall(([ios, mask])=>{
             setU32(ios + IOS.FMTFL, u32(ios + IOS.FMTFL) & ~mask);
             return 0;
         }),
-        [`?precision@${iosBase}QBEHXZ`]: thiscall(4, ([ios])=>u32(ios + IOS.PREC)),
-        [`?precision@${iosBase}QAEHH@Z`]: thiscall(8, ([ios, prec])=>{
+        [`?precision@${iosBase}QBEHXZ`]: thiscall(([ios])=>u32(ios + IOS.PREC)),
+        [`?precision@${iosBase}QAEHH@Z`]: thiscall(([ios, prec])=>{
             const old = u32(ios + IOS.PREC);
             setU32(ios + IOS.PREC, prec);
             return old;
         }),
-        [`?width@${iosBase}QBEHXZ`]: thiscall(4, ([ios])=>u32(ios + IOS.WIDE)),
-        [`?width@${iosBase}QAEHH@Z`]: thiscall(8, ([ios, width])=>{
+        [`?width@${iosBase}QBEHXZ`]: thiscall(([ios])=>u32(ios + IOS.WIDE)),
+        [`?width@${iosBase}QAEHH@Z`]: thiscall(([ios, width])=>{
             const old = u32(ios + IOS.WIDE);
             setU32(ios + IOS.WIDE, width);
             return old;
         }),
-        [`?getloc@${iosBase}QBE?AVlocale@2@XZ`]: thiscall(8, ([ios, out])=>{
+        [`?getloc@${iosBase}QBE?AVlocale@2@XZ`]: thiscall(([ios, out])=>{
             setU32(out, incref(u32(ios + IOS.LOC)));
             return out;
         }),
-        [`?imbue@${iosBase}QAE?AVlocale@2@ABV32@@Z`]: thiscall(12, ([ios, out, locale])=>{
+        [`?imbue@${iosBase}QAE?AVlocale@2@ABV32@@Z`]: thiscall(([ios, out, locale])=>{
             setU32(out, u32(ios + IOS.LOC));
             setU32(ios + IOS.LOC, incref(u32(locale)));
             return out;
         }),
-        [`?copyfmt@${iosBase}QAEAAV12@ABV12@@Z`]: thiscall(8, ([ios, other])=>{
+        [`?copyfmt@${iosBase}QAEAAV12@ABV12@@Z`]: thiscall(([ios, other])=>{
             if (ios !== other)
             {
                 for (const field of [IOS.EXCEPT, IOS.FMTFL, IOS.PREC, IOS.WIDE])
@@ -773,22 +773,22 @@ export function createStreams(context){
             }
             return ios;
         }),
-        [`?iword@${iosBase}QAEAAJH@Z`]: thiscall(8, ([ios, index])=>cellOf(ios, index | 0) + 8),
-        [`?pword@${iosBase}QAEAAPAXH@Z`]: thiscall(8, ([ios, index])=>cellOf(ios, index | 0) + 12),
-        [`?xalloc@${iosBase}SAHXZ`]: cdecl(0, ()=>nextIndex++),
-        [`?_Init@${iosBase}IAEXXZ`]: thiscall(4, ([ios])=>(initIosBase(ios), 0)),
-        [`?_Tidy@${iosBase}AAEXXZ`]: thiscall(4, ([ios])=>(tidyIosBase(ios), 0)),
-        [`??0${iosBase}IAE@XZ`]: thiscall(4, ([ios])=>{
+        [`?iword@${iosBase}QAEAAJH@Z`]: thiscall(([ios, index])=>cellOf(ios, index | 0) + 8),
+        [`?pword@${iosBase}QAEAAPAXH@Z`]: thiscall(([ios, index])=>cellOf(ios, index | 0) + 12),
+        [`?xalloc@${iosBase}SAHXZ`]: cdecl(()=>nextIndex++),
+        [`?_Init@${iosBase}IAEXXZ`]: thiscall(([ios])=>(initIosBase(ios), 0)),
+        [`?_Tidy@${iosBase}AAEXXZ`]: thiscall(([ios])=>(tidyIosBase(ios), 0)),
+        [`??0${iosBase}IAE@XZ`]: thiscall(([ios])=>{
             setU32(ios, host.addressOf(`??_7${iosBase}6B@`));
             return ios;
         }),
-        [`??1${iosBase}UAE@XZ`]: thiscall(4, ([ios])=>{
+        [`??1${iosBase}UAE@XZ`]: thiscall(([ios])=>{
             tidyIosBase(ios);
             decref(u32(ios + IOS.LOC));
             setU32(ios + IOS.LOC, 0);
             return 0;
         }),
-        [`??_E${iosBase}UAEPAXI@Z`]: thiscall(8, ([ios, flags])=>{
+        [`??_E${iosBase}UAEPAXI@Z`]: thiscall(([ios, flags])=>{
             tidyIosBase(ios);
             decref(u32(ios + IOS.LOC));
             if (flags & 1)
@@ -799,30 +799,30 @@ export function createStreams(context){
         }),
         [`??_7${iosBase}6B@`]: { data: ()=>new Uint8Array(4),
             pointers: [{ at: 0, to: `??_E${iosBase}UAEPAXI@Z` }] },
-        [`?sync_with_stdio@${iosBase}SA_N_N@Z`]: cdecl(4, ()=>1),
+        [`?sync_with_stdio@${iosBase}SA_N_N@Z`]: cdecl(()=>1),
     });
 
     // locale and facet.
     const LOCALE = 'locale@std@@';
     const facet = `facet@${LOCALE}`;
     Object.assign(table, {
-        [`??0${LOCALE}QAE@XZ`]: thiscall(4, ([self])=>(setU32(self, incref(globalImp())), self)),
-        [`??0${LOCALE}QAE@ABV01@@Z`]: thiscall(8, ([self, other])=>
+        [`??0${LOCALE}QAE@XZ`]: thiscall(([self])=>(setU32(self, incref(globalImp())), self)),
+        [`??0${LOCALE}QAE@ABV01@@Z`]: thiscall(([self, other])=>
             (setU32(self, incref(u32(other))), self)),
-        [`??0${LOCALE}QAE@PBDH@Z`]: thiscall(12, ([self, name])=>
+        [`??0${LOCALE}QAE@PBDH@Z`]: thiscall(([self, name])=>
             (setU32(self, locimpNamed(cString(name))), self)),
         // A locale made of another and a name for some categories: what
         // numbers read of it is the named one's.
-        [`??0${LOCALE}QAE@ABV01@PBDH@Z`]: thiscall(16, ([self, , name])=>
+        [`??0${LOCALE}QAE@ABV01@PBDH@Z`]: thiscall(([self, , name])=>
             (setU32(self, locimpNamed(cString(name))), self)),
-        [`??0${LOCALE}QAE@ABV01@0H@Z`]: thiscall(16, ([self, , other])=>
+        [`??0${LOCALE}QAE@ABV01@0H@Z`]: thiscall(([self, , other])=>
             (setU32(self, incref(u32(other))), self)),
-        [`??0${LOCALE}QAE@W4_Uninitialized@1@@Z`]: thiscall(8, ([self])=>self),
-        [`??1${LOCALE}QAE@XZ`]: thiscall(4, ([self])=>{
+        [`??0${LOCALE}QAE@W4_Uninitialized@1@@Z`]: thiscall(([self])=>self),
+        [`??1${LOCALE}QAE@XZ`]: thiscall(([self])=>{
             decref(u32(self));
             return 0;
         }),
-        [`??4${LOCALE}QAEAAV01@ABV01@@Z`]: thiscall(8, ([self, other])=>{
+        [`??4${LOCALE}QAEAAV01@ABV01@@Z`]: thiscall(([self, other])=>{
             if (u32(self) !== u32(other))
             {
                 const imp = incref(u32(other));
@@ -831,20 +831,20 @@ export function createStreams(context){
             }
             return self;
         }),
-        [`??8${LOCALE}QBE_NABV01@@Z`]: thiscall(8, ([self, other])=>
+        [`??8${LOCALE}QBE_NABV01@@Z`]: thiscall(([self, other])=>
             (sameLocale(self, other) ? 1 : 0)),
-        [`??9${LOCALE}QBE_NABV01@@Z`]: thiscall(8, ([self, other])=>
+        [`??9${LOCALE}QBE_NABV01@@Z`]: thiscall(([self, other])=>
             (sameLocale(self, other) ? 0 : 1)),
         [`?name@${LOCALE}QBE?AV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@XZ`]:
-            thiscall(8, ([self, out])=>{
+            thiscall(([self, out])=>{
                 const imp = u32(self);
                 strings[1].tidy(out);
                 strings[1].assignElements(out, utf8.encode(
                     imp === 0 ? '' : cString(u32(imp + LOCIMP.NAME))));
                 return out;
             }),
-        [`?classic@${LOCALE}SAABV12@XZ`]: cdecl(0, ()=>host.addressOf(CLASSIC_LOCALE)),
-        [`?global@${LOCALE}SA?AV12@ABV12@@Z`]: cdecl(8, ([out, other])=>{
+        [`?classic@${LOCALE}SAABV12@XZ`]: cdecl(()=>host.addressOf(CLASSIC_LOCALE)),
+        [`?global@${LOCALE}SA?AV12@ABV12@@Z`]: cdecl(([out, other])=>{
             setU32(out, globalImp());
             global = incref(u32(other));
             setU32(host.addressOf(`?_Global@_Locimp@${LOCALE}0PAV123@A`), global);
@@ -868,16 +868,16 @@ export function createStreams(context){
             pointers: [{ at: 0, to: CLASSIC_LOCIMP }] },
         [`?_Global@_Locimp@${LOCALE}0PAV123@A`]: { data: ()=>new Uint8Array(4),
             pointers: [{ at: 0, to: CLASSIC_LOCIMP }] },
-        [`?_Iscloc@${LOCALE}QBE_NXZ`]: thiscall(4, ([self])=>(u32(self) === classicImp() ? 1 : 0)),
-        [`??0${facet}IAE@I@Z`]: thiscall(8, ([self, refs])=>{
+        [`?_Iscloc@${LOCALE}QBE_NXZ`]: thiscall(([self])=>(u32(self) === classicImp() ? 1 : 0)),
+        [`??0${facet}IAE@I@Z`]: thiscall(([self, refs])=>{
             setU32(self, host.addressOf(`??_7${facet}6B@`));
             setU32(self + 4, refs);
             return self;
         }),
-        [`??1${facet}UAE@XZ`]: thiscall(4, ()=>0),
-        [`?_Incref@${facet}QAEXXZ`]: thiscall(4, ([self])=>
+        [`??1${facet}UAE@XZ`]: thiscall(()=>0),
+        [`?_Incref@${facet}QAEXXZ`]: thiscall(([self])=>
             (setU32(self + 4, u32(self + 4) + 1), 0)),
-        [`?_Decref@${facet}QAEPAV123@XZ`]: thiscall(4, ([self])=>{
+        [`?_Decref@${facet}QAEPAV123@XZ`]: thiscall(([self])=>{
             const refs = u32(self + 4);
             if (refs > 0)
             {
@@ -885,10 +885,10 @@ export function createStreams(context){
             }
             return refs <= 1 ? self : 0;
         }),
-        [`?_Getcat@${facet}SAIXZ`]: cdecl(0, ()=>0xffffffff),
+        [`?_Getcat@${facet}SAIXZ`]: cdecl(()=>0xffffffff),
         // A facet's deleting destructor, its vtable's only slot: a locale's
         // implementation is one too, with its name to give back.
-        [`??_E${facet}UAEPAXI@Z`]: thiscall(8, ([self, flags])=>{
+        [`??_E${facet}UAEPAXI@Z`]: thiscall(([self, flags])=>{
             if (self === classicImp())
             {
                 return self;
@@ -975,17 +975,17 @@ export function createStreams(context){
             return answer;
         };
         Object.assign(out, {
-            [`??0${IOSC}IAE@XZ`]: thiscall(4, ([ios])=>{
+            [`??0${IOSC}IAE@XZ`]: thiscall(([ios])=>{
                 setU32(ios, host.addressOf(`??_7${IOSC}6B@`));
                 return ios;
             }),
-            [`??0${IOSC}QAE@PAV?$basic_streambuf@${T}@1@@Z`]: thiscall(8, ([ios, buffer])=>{
+            [`??0${IOSC}QAE@PAV?$basic_streambuf@${T}@1@@Z`]: thiscall(([ios, buffer])=>{
                 setU32(ios, host.addressOf(`??_7${IOSC}6B@`));
                 initIos(ios, buffer);
                 return ios;
             }),
-            [`??1${IOSC}UAE@XZ`]: thiscall(4, ([ios])=>(destroyIos(ios), 0)),
-            [`??_E${IOSC}UAEPAXI@Z`]: thiscall(8, ([ios, flags])=>{
+            [`??1${IOSC}UAE@XZ`]: thiscall(([ios])=>(destroyIos(ios), 0)),
+            [`??_E${IOSC}UAEPAXI@Z`]: thiscall(([ios, flags])=>{
                 destroyIos(ios);
                 if (flags & 1)
                 {
@@ -995,47 +995,46 @@ export function createStreams(context){
             }),
             [`??_7${IOSC}6B@`]: { data: ()=>new Uint8Array(4),
                 pointers: [{ at: 0, to: `??_E${IOSC}UAEPAXI@Z` }] },
-            [`?init@${IOSC}IAEXPAV?$basic_streambuf@${T}@2@_N@Z`]: thiscall(12, ([ios, buffer])=>
+            [`?init@${IOSC}IAEXPAV?$basic_streambuf@${T}@2@_N@Z`]: thiscall(([ios, buffer])=>
                 (initIos(ios, buffer), 0)),
-            [`?rdbuf@${IOSC}QBEPAV?$basic_streambuf@${T}@2@XZ`]: thiscall(4, ([ios])=>
+            [`?rdbuf@${IOSC}QBEPAV?$basic_streambuf@${T}@2@XZ`]: thiscall(([ios])=>
                 u32(ios + IOS.BUF)),
-            [`?rdbuf@${IOSC}QAEPAV?$basic_streambuf@${T}@2@PAV32@@Z`]: thiscall(8,
-                ([ios, buffer])=>{
-                    const old = u32(ios + IOS.BUF);
-                    setU32(ios + IOS.BUF, buffer);
-                    setState(ios, buffer === 0 ? BADBIT : GOODBIT);
-                    return old;
-                }),
-            [`?tie@${IOSC}QBEPAV?$basic_ostream@${T}@2@XZ`]: thiscall(4, ([ios])=>
+            [`?rdbuf@${IOSC}QAEPAV?$basic_streambuf@${T}@2@PAV32@@Z`]: thiscall(([ios, buffer])=>{
+                const old = u32(ios + IOS.BUF);
+                setU32(ios + IOS.BUF, buffer);
+                setState(ios, buffer === 0 ? BADBIT : GOODBIT);
+                return old;
+            }),
+            [`?tie@${IOSC}QBEPAV?$basic_ostream@${T}@2@XZ`]: thiscall(([ios])=>
                 u32(ios + IOS.TIE)),
-            [`?tie@${IOSC}QAEPAV?$basic_ostream@${T}@2@PAV32@@Z`]: thiscall(8, ([ios, stream])=>{
+            [`?tie@${IOSC}QAEPAV?$basic_ostream@${T}@2@PAV32@@Z`]: thiscall(([ios, stream])=>{
                 const old = u32(ios + IOS.TIE);
                 setU32(ios + IOS.TIE, stream);
                 return old;
             }),
-            [`?fill@${IOSC}QBE${E}XZ`]: thiscall(4, ([ios])=>fill(ios)),
-            [`?fill@${IOSC}QAE${E}${E}@Z`]: thiscall(8, ([ios, c])=>{
+            [`?fill@${IOSC}QBE${E}XZ`]: thiscall(([ios])=>fill(ios)),
+            [`?fill@${IOSC}QAE${E}${E}@Z`]: thiscall(([ios, c])=>{
                 const old = fill(ios);
                 setU32(ios + IOS.FILL, e.of(c));
                 return old;
             }),
-            [`?imbue@${IOSC}QAE?AVlocale@2@ABV32@@Z`]: thiscall(12, ([ios, answer, locale])=>
+            [`?imbue@${IOSC}QAE?AVlocale@2@ABV32@@Z`]: thiscall(([ios, answer, locale])=>
                 imbue(ios, answer, locale)),
-            [`?clear@${IOSC}QAEXH_N@Z`]: thiscall(12, ([ios, state])=>
+            [`?clear@${IOSC}QAEXH_N@Z`]: thiscall(([ios, state])=>
                 (setState(ios, u32(ios + IOS.BUF) === 0 ? state | BADBIT : state), 0)),
-            [`?clear@${IOSC}QAEXF@Z`]: thiscall(8, ([ios, state])=>
+            [`?clear@${IOSC}QAEXF@Z`]: thiscall(([ios, state])=>
                 (setState(ios, u32(ios + IOS.BUF) === 0 ? state | BADBIT : state & 0xffff), 0)),
-            [`?setstate@${IOSC}QAEXH_N@Z`]: thiscall(12, ([ios, bits])=>(addState(ios, bits), 0)),
-            [`?setstate@${IOSC}QAEXF@Z`]: thiscall(8, ([ios, bits])=>
+            [`?setstate@${IOSC}QAEXH_N@Z`]: thiscall(([ios, bits])=>(addState(ios, bits), 0)),
+            [`?setstate@${IOSC}QAEXF@Z`]: thiscall(([ios, bits])=>
                 (addState(ios, bits & 0xffff), 0)),
-            [`?copyfmt@${IOSC}QAEAAV12@ABV12@@Z`]: thiscall(8, ([ios, other])=>{
+            [`?copyfmt@${IOSC}QAEAAV12@ABV12@@Z`]: thiscall(([ios, other])=>{
                 table[`?copyfmt@${iosBase}QAEAAV12@ABV12@@Z`].handler([ios, other]);
                 setU32(ios + IOS.TIE, u32(other + IOS.TIE));
                 setU32(ios + IOS.FILL, u32(other + IOS.FILL));
                 return ios;
             }),
-            [`?widen@${IOSC}QBE${E}D@Z`]: thiscall(8, ([, c])=>c & 0xff),
-            [`?narrow@${IOSC}QBED${E}D@Z`]: thiscall(12, ([, c, otherwise])=>
+            [`?widen@${IOSC}QBE${E}D@Z`]: thiscall(([, c])=>c & 0xff),
+            [`?narrow@${IOSC}QBED${E}D@Z`]: thiscall(([, c, otherwise])=>
                 (e.of(c) > 0xff ? otherwise & 0xff : c & 0xff)),
         });
 
@@ -1079,9 +1078,11 @@ export function createStreams(context){
             sync: ()=>0,
             imbue: ()=>0,
         };
-        /** Each virtual's argument bytes, `this` and a result's address counted. */
-        const VIRTUAL_BYTES = { overflow: 8, pbackfail: 8, showmanyc: 4, underflow: 4, uflow: 4,
-            xsgetn: 12, xsputn: 12, seekoff: 20, seekpos: 36, setbuf: 12, sync: 4, imbue: 8 };
+        /**
+         * seekpos's argument bytes, `this` and the result's address counted: its fpos is a class
+         * passed by value, whose size its name does not hold.
+         */
+        const SEEKPOS_BYTES = 36;
         /** Each virtual's decorated tail after the class. */
         const VIRTUAL_TAILS = {
             overflow: `MAE${I}${I}@Z`, pbackfail: `MAE${I}${I}@Z`, showmanyc: 'MAEHXZ',
@@ -1099,7 +1100,7 @@ export function createStreams(context){
          */
         const bufferClass = (cls, vtable, own, setbufTail, destroy)=>{
             const names = [`??_E${cls}UAEPAXI@Z`];
-            out[names[0]] = thiscall(8, ([buffer, flags])=>{
+            out[names[0]] = thiscall(([buffer, flags])=>{
                 destroy(buffer);
                 if (flags & 1)
                 {
@@ -1119,8 +1120,8 @@ export function createStreams(context){
                 {
                     const call = /** @type {(b: number, ...args: number[]) => number} */ (handler);
                     virtualExports[unit].push({ name: exported, handler: call });
-                    out[exported] = thiscall(VIRTUAL_BYTES[/** @type {keyof typeof VIRTUAL_BYTES} */ (name)],
-                        args=>call(args[0], ...args.slice(1)));
+                    out[exported] = { ...thiscall(args=>call(args[0], ...args.slice(1))),
+                        ...name === 'seekpos' ? { argBytes: SEEKPOS_BYTES } : {} };
                 }
             }
             out[vtable] = { data: ()=>new Uint8Array(4 * names.length),
@@ -1129,57 +1130,57 @@ export function createStreams(context){
         bufferClass(SBC, `??_7${SBC}6B@`, baseVirtuals, `MAEPAV12@PA${E}H@Z`, destroyBuffer);
 
         const sbPublic = {
-            sgetc: [4, `QAE${I}XZ`, (/** @type {number[]} */ [x])=>b.sgetc(x)],
-            sbumpc: [4, `QAE${I}XZ`, (/** @type {number[]} */ [x])=>b.sbumpc(x)],
-            snextc: [4, `QAE${I}XZ`, (/** @type {number[]} */ [x])=>b.snextc(x)],
-            sputc: [8, `QAE${I}${E}@Z`, (/** @type {number[]} */ [x, c])=>b.sputc(x, c)],
-            sputbackc: [8, `QAE${I}${E}@Z`, (/** @type {number[]} */ [x, c])=>b.sputbackc(x, c)],
-            sungetc: [4, `QAE${I}XZ`, (/** @type {number[]} */ [x])=>b.sungetc(x)],
-            stossc: [4, 'QAEXXZ', (/** @type {number[]} */ [x])=>(b.sbumpc(x), 0)],
-            sgetn: [12, `QAEHPA${E}H@Z`, (/** @type {number[]} */ [x, to, n])=>
+            sgetc: [`QAE${I}XZ`, (/** @type {number[]} */ [x])=>b.sgetc(x)],
+            sbumpc: [`QAE${I}XZ`, (/** @type {number[]} */ [x])=>b.sbumpc(x)],
+            snextc: [`QAE${I}XZ`, (/** @type {number[]} */ [x])=>b.snextc(x)],
+            sputc: [`QAE${I}${E}@Z`, (/** @type {number[]} */ [x, c])=>b.sputc(x, c)],
+            sputbackc: [`QAE${I}${E}@Z`, (/** @type {number[]} */ [x, c])=>b.sputbackc(x, c)],
+            sungetc: [`QAE${I}XZ`, (/** @type {number[]} */ [x])=>b.sungetc(x)],
+            stossc: ['QAEXXZ', (/** @type {number[]} */ [x])=>(b.sbumpc(x), 0)],
+            sgetn: [`QAEHPA${E}H@Z`, (/** @type {number[]} */ [x, to, n])=>
                 b.virt(x, 'xsgetn', [to, n], 0)],
-            sputn: [12, `QAEHPB${E}H@Z`, (/** @type {number[]} */ [x, from, n])=>
+            sputn: [`QAEHPB${E}H@Z`, (/** @type {number[]} */ [x, from, n])=>
                 b.virt(x, 'xsputn', [from, n], 0)],
-            in_avail: [4, 'QAEHXZ', (/** @type {number[]} */ [x])=>(b.gptr(x) !== 0 && b.gcount(x) > 0
+            in_avail: ['QAEHXZ', (/** @type {number[]} */ [x])=>(b.gptr(x) !== 0 && b.gcount(x) > 0
                 ? b.gcount(x) : b.virt(x, 'showmanyc', [], 0))],
-            pubsync: [4, 'QAEHXZ', (/** @type {number[]} */ [x])=>b.pubsync(x)],
-            eback: [4, `IBEPA${E}XZ`, (/** @type {number[]} */ [x])=>b.eback(x)],
-            gptr: [4, `IBEPA${E}XZ`, (/** @type {number[]} */ [x])=>b.gptr(x)],
-            egptr: [4, `IBEPA${E}XZ`, (/** @type {number[]} */ [x])=>b.egptr(x)],
-            pbase: [4, `IBEPA${E}XZ`, (/** @type {number[]} */ [x])=>b.pbase(x)],
-            pptr: [4, `IBEPA${E}XZ`, (/** @type {number[]} */ [x])=>b.pptr(x)],
-            epptr: [4, `IBEPA${E}XZ`, (/** @type {number[]} */ [x])=>b.epptr(x)],
-            gbump: [8, 'IAEXH@Z', (/** @type {number[]} */ [x, n])=>(b.gbump(x, n | 0), 0)],
-            pbump: [8, 'IAEXH@Z', (/** @type {number[]} */ [x, n])=>(b.pbump(x, n | 0), 0)],
-            _Gninc: [4, `IAEPA${E}XZ`, (/** @type {number[]} */ [x])=>{
+            pubsync: ['QAEHXZ', (/** @type {number[]} */ [x])=>b.pubsync(x)],
+            eback: [`IBEPA${E}XZ`, (/** @type {number[]} */ [x])=>b.eback(x)],
+            gptr: [`IBEPA${E}XZ`, (/** @type {number[]} */ [x])=>b.gptr(x)],
+            egptr: [`IBEPA${E}XZ`, (/** @type {number[]} */ [x])=>b.egptr(x)],
+            pbase: [`IBEPA${E}XZ`, (/** @type {number[]} */ [x])=>b.pbase(x)],
+            pptr: [`IBEPA${E}XZ`, (/** @type {number[]} */ [x])=>b.pptr(x)],
+            epptr: [`IBEPA${E}XZ`, (/** @type {number[]} */ [x])=>b.epptr(x)],
+            gbump: ['IAEXH@Z', (/** @type {number[]} */ [x, n])=>(b.gbump(x, n | 0), 0)],
+            pbump: ['IAEXH@Z', (/** @type {number[]} */ [x, n])=>(b.pbump(x, n | 0), 0)],
+            _Gninc: [`IAEPA${E}XZ`, (/** @type {number[]} */ [x])=>{
                 const at = b.gptr(x);
                 b.gbump(x, 1);
                 return at;
             }],
-            _Gndec: [4, `IAEPA${E}XZ`, (/** @type {number[]} */ [x])=>{
+            _Gndec: [`IAEPA${E}XZ`, (/** @type {number[]} */ [x])=>{
                 b.gbump(x, -1);
                 return b.gptr(x);
             }],
-            _Pninc: [4, `IAEPA${E}XZ`, (/** @type {number[]} */ [x])=>{
+            _Pninc: [`IAEPA${E}XZ`, (/** @type {number[]} */ [x])=>{
                 const at = b.pptr(x);
                 b.pbump(x, 1);
                 return at;
             }],
         };
-        for (const [name, [bytes, tail, handler]] of Object.entries(sbPublic))
+        for (const [name, [tail, handler]] of Object.entries(sbPublic))
         {
-            out[`?${name}@${SBC}${tail}`] = thiscall(/** @type {number} */ (bytes),
+            out[`?${name}@${SBC}${tail}`] = thiscall(
                 /** @type {(args: number[]) => any} */ (handler));
         }
         Object.assign(out, {
-            [`?setg@${SBC}IAEXPA${E}00@Z`]: thiscall(16, ([x, first, next, last])=>
+            [`?setg@${SBC}IAEXPA${E}00@Z`]: thiscall(([x, first, next, last])=>
                 (b.setg(x, first, next, last), 0)),
-            [`?setp@${SBC}IAEXPA${E}0@Z`]: thiscall(12, ([x, first, last])=>
+            [`?setp@${SBC}IAEXPA${E}0@Z`]: thiscall(([x, first, last])=>
                 (b.setp(x, first, first, last), 0)),
-            [`?setp@${SBC}IAEXPA${E}00@Z`]: thiscall(16, ([x, first, next, last])=>
+            [`?setp@${SBC}IAEXPA${E}00@Z`]: thiscall(([x, first, next, last])=>
                 (b.setp(x, first, next, last), 0)),
-            [`?_Init@${SBC}IAEXXZ`]: thiscall(4, ([x])=>(b.init(x), 0)),
-            [`?_Init@${SBC}IAEXPAPA${E}0PAH001@Z`]: thiscall(28,
+            [`?_Init@${SBC}IAEXXZ`]: thiscall(([x])=>(b.init(x), 0)),
+            [`?_Init@${SBC}IAEXPAPA${E}0PAH001@Z`]: thiscall(
                 ([x, gfirst, gnext, gcount, pfirst, pnext, pcount])=>{
                     setU32(x + SB.PRBUF, gfirst);
                     setU32(x + SB.PRPOS, gnext);
@@ -1189,35 +1190,35 @@ export function createStreams(context){
                     setU32(x + SB.PWSIZE, pcount);
                     return 0;
                 }),
-            [`??0${SBC}IAE@XZ`]: thiscall(4, ([x])=>(constructBuffer(x, `??_7${SBC}6B@`), x)),
-            [`??0${SBC}IAE@W4_Uninitialized@1@@Z`]: thiscall(8, ([x])=>x),
-            [`??1${SBC}UAE@XZ`]: thiscall(4, ([x])=>(destroyBuffer(x), 0)),
-            [`?getloc@${SBC}QAE?AVlocale@2@XZ`]: thiscall(8, ([x, answer])=>
+            [`??0${SBC}IAE@XZ`]: thiscall(([x])=>(constructBuffer(x, `??_7${SBC}6B@`), x)),
+            [`??0${SBC}IAE@W4_Uninitialized@1@@Z`]: thiscall(([x])=>x),
+            [`??1${SBC}UAE@XZ`]: thiscall(([x])=>(destroyBuffer(x), 0)),
+            [`?getloc@${SBC}QAE?AVlocale@2@XZ`]: thiscall(([x, answer])=>
                 (setU32(answer, incref(u32(x + SB.LOC))), answer)),
-            [`?pubimbue@${SBC}QAE?AVlocale@2@ABV32@@Z`]: thiscall(12, ([x, answer, locale])=>{
+            [`?pubimbue@${SBC}QAE?AVlocale@2@ABV32@@Z`]: thiscall(([x, answer, locale])=>{
                 b.virt(x, 'imbue', [locale], 0);
                 setU32(answer, u32(x + SB.LOC));
                 setU32(x + SB.LOC, incref(u32(locale)));
                 return answer;
             }),
-            [`?pubseekoff@${SBC}QAE${FPOSN}JW4seekdir@ios_base@2@H@Z`]: thiscall(20,
+            [`?pubseekoff@${SBC}QAE${FPOSN}JW4seekdir@ios_base@2@H@Z`]: thiscall(
                 ([x, answer, off, way, which])=>{
                     const at = b.pubseekoff(x, off | 0, way, which);
                     return writeFpos(answer, at.off, at.pos);
                 }),
-            [`?pubseekoff@${SBC}QAE${FPOSN}JFF@Z`]: thiscall(20, ([x, answer, off, way, which])=>{
+            [`?pubseekoff@${SBC}QAE${FPOSN}JFF@Z`]: thiscall(([x, answer, off, way, which])=>{
                 const at = b.pubseekoff(x, off | 0, way & 0xffff, which & 0xffff);
                 return writeFpos(answer, at.off, at.pos);
             }),
-            [`?pubseekpos@${SBC}QAE${FPOSN}V32@H@Z`]: thiscall(36, ([x, answer, ...rest])=>{
+            [`?pubseekpos@${SBC}QAE${FPOSN}V32@H@Z`]: { ...thiscall(([x, answer, ...rest])=>{
                 const at = b.pubseekpos(x, fposOf(rest), rest[6]);
                 return writeFpos(answer, at.off, at.pos);
-            }),
-            [`?pubseekpos@${SBC}QAE${FPOSN}V32@F@Z`]: thiscall(36, ([x, answer, ...rest])=>{
+            }), argBytes: 36 },
+            [`?pubseekpos@${SBC}QAE${FPOSN}V32@F@Z`]: { ...thiscall(([x, answer, ...rest])=>{
                 const at = b.pubseekpos(x, fposOf(rest), rest[6] & 0xffff);
                 return writeFpos(answer, at.off, at.pos);
-            }),
-            [`?pubsetbuf@${SBC}QAEPAV12@PA${E}H@Z`]: thiscall(12, ([x, at, n])=>
+            }), argBytes: 36 },
+            [`?pubsetbuf@${SBC}QAEPAV12@PA${E}H@Z`]: thiscall(([x, at, n])=>
                 b.virt(x, 'setbuf', [at, n], 0)),
         });
 
@@ -1460,21 +1461,21 @@ export function createStreams(context){
             return 0;
         };
         Object.assign(out, {
-            [`??0${STRBC}QAE@H@Z`]: thiscall(8, ([x, mode])=>
+            [`??0${STRBC}QAE@H@Z`]: thiscall(([x, mode])=>
                 constructString(x, new Uint8Array(0), mode)),
-            [`??0${STRBC}QAE@ABV${STRING}1@H@Z`]: thiscall(12, ([x, text, mode])=>
+            [`??0${STRBC}QAE@ABV${STRING}1@H@Z`]: thiscall(([x, text, mode])=>
                 constructString(x, strings[unit].whole(text), mode)),
-            [`??1${STRBC}UAE@XZ`]: thiscall(4, ([x])=>(destroyString(x), 0)),
-            [`?str@${STRBC}QBE?AV${STRING}2@XZ`]: thiscall(8, ([x, answer])=>strOf(x, answer)),
-            [`?str@${STRBC}QAEXABV${STRING}2@@Z`]: thiscall(8, ([x, text])=>setStr(x, text)),
-            [`?_Init@${STRBC}IAEXPB${E}IH@Z`]: thiscall(16, ([x, at, count, state])=>{
+            [`??1${STRBC}UAE@XZ`]: thiscall(([x])=>(destroyString(x), 0)),
+            [`?str@${STRBC}QBE?AV${STRING}2@XZ`]: thiscall(([x, answer])=>strOf(x, answer)),
+            [`?str@${STRBC}QAEXABV${STRING}2@@Z`]: thiscall(([x, text])=>setStr(x, text)),
+            [`?_Init@${STRBC}IAEXPB${E}IH@Z`]: thiscall(([x, at, count, state])=>{
                 // A copy: the buffer it is put in is allocated after it is read.
                 initString(x, (count >>> 0) === 0 ? new Uint8Array(0)
                     : guest.snapshot(at, (count >>> 0) * unit), state);
                 return 0;
             }),
-            [`?_Tidy@${STRBC}IAEXXZ`]: thiscall(4, ([x])=>(tidyString(x), 0)),
-            [`?_Mode@${STRBC}AAEHH@Z`]: thiscall(8, ([, mode])=>stateOf(mode)),
+            [`?_Tidy@${STRBC}IAEXXZ`]: thiscall(([x])=>(tidyString(x), 0)),
+            [`?_Mode@${STRBC}AAEHH@Z`]: thiscall(([, mode])=>stateOf(mode)),
         });
 
         // ---- basic_filebuf -----------------------------------------------------
@@ -1680,18 +1681,18 @@ export function createStreams(context){
             return x;
         };
         Object.assign(out, {
-            [`??0${FBC}QAE@PAU_iobuf@@@Z`]: thiscall(8, ([x, fp])=>constructFile(x, fp)),
-            [`??0${FBC}QAE@W4_Uninitialized@1@@Z`]: thiscall(8, ([x])=>x),
-            [`??1${FBC}UAE@XZ`]: thiscall(4, ([x])=>(destroyFile(x), 0)),
-            [`?open@${FBC}QAEPAV12@PBDH@Z`]: thiscall(12, ([x, name, mode])=>
+            [`??0${FBC}QAE@PAU_iobuf@@@Z`]: thiscall(([x, fp])=>constructFile(x, fp)),
+            [`??0${FBC}QAE@W4_Uninitialized@1@@Z`]: thiscall(([x])=>x),
+            [`??1${FBC}UAE@XZ`]: thiscall(([x])=>(destroyFile(x), 0)),
+            [`?open@${FBC}QAEPAV12@PBDH@Z`]: thiscall(([x, name, mode])=>
                 openFile(x, name, mode)),
-            [`?open@${FBC}QAEPAV12@PBDF@Z`]: thiscall(12, ([x, name, mode])=>
+            [`?open@${FBC}QAEPAV12@PBDF@Z`]: thiscall(([x, name, mode])=>
                 openFile(x, name, mode)),
-            [`?close@${FBC}QAEPAV12@XZ`]: thiscall(4, ([x])=>closeFile(x)),
-            [`?is_open@${FBC}QBE_NXZ`]: thiscall(4, ([x])=>(fileOf(x) !== 0 ? 1 : 0)),
-            [`?_Init@${FBC}IAEXPAU_iobuf@@W4_Initfl@12@@Z`]: thiscall(12, ([x, fp, how])=>
+            [`?close@${FBC}QAEPAV12@XZ`]: thiscall(([x])=>closeFile(x)),
+            [`?is_open@${FBC}QBE_NXZ`]: thiscall(([x])=>(fileOf(x) !== 0 ? 1 : 0)),
+            [`?_Init@${FBC}IAEXPAU_iobuf@@W4_Initfl@12@@Z`]: thiscall(([x, fp, how])=>
                 (initFile(x, fp, how === 1), 0)),
-            [`?_Initcvt@${FBC}IAEXXZ`]: thiscall(4, ()=>0),
+            [`?_Initcvt@${FBC}IAEXXZ`]: thiscall(()=>0),
         });
 
         // ---- istream and ostream ------------------------------------------------
@@ -2226,12 +2227,12 @@ export function createStreams(context){
         };
 
         const istream = {
-            ipfx: [8, '_N_N@Z', (/** @type {number[]} */ [p, noskip])=>
+            ipfx: ['_N_N@Z', (/** @type {number[]} */ [p, noskip])=>
                 (ipfx(p, (noskip & 0xff) !== 0) ? 1 : 0), 'QAE'],
-            isfx: [4, 'XXZ', ()=>0, 'QAE'],
-            gcount: [4, 'HXZ', (/** @type {number[]} */ [p])=>u32(p + 4), 'QBE'],
-            get: [4, `${I}XZ`, (/** @type {number[]} */ [p])=>getOne(p), 'QAE'],
-            peek: [4, `${I}XZ`, (/** @type {number[]} */ [p])=>{
+            isfx: ['XXZ', ()=>0, 'QAE'],
+            gcount: ['HXZ', (/** @type {number[]} */ [p])=>u32(p + 4), 'QBE'],
+            get: [`${I}XZ`, (/** @type {number[]} */ [p])=>getOne(p), 'QAE'],
+            peek: [`${I}XZ`, (/** @type {number[]} */ [p])=>{
                 const ios = iosOf(p);
                 setCount(p, 0);
                 if (!ipfx(p, true))
@@ -2245,7 +2246,7 @@ export function createStreams(context){
                 }
                 return c;
             }, 'QAE'],
-            sync: [4, 'HXZ', (/** @type {number[]} */ [p])=>{
+            sync: ['HXZ', (/** @type {number[]} */ [p])=>{
                 const ios = iosOf(p);
                 const buffer = bufOf(ios);
                 if (buffer === 0)
@@ -2260,9 +2261,9 @@ export function createStreams(context){
                 return 0;
             }, 'QAE'],
         };
-        for (const [name, [bytes, tail, handler, access]] of Object.entries(istream))
+        for (const [name, [tail, handler, access]] of Object.entries(istream))
         {
-            out[`?${name}@${ISC}${access}${tail}`] = thiscall(/** @type {number} */ (bytes),
+            out[`?${name}@${ISC}${access}${tail}`] = thiscall(
                 /** @type {(args: number[]) => any} */ (handler));
         }
 
@@ -2337,9 +2338,9 @@ export function createStreams(context){
         };
 
         Object.assign(out, {
-            [`?ignore@${ISC}QAEAAV12@H${I}@Z`]: thiscall(12, ([p, count, delim])=>
+            [`?ignore@${ISC}QAEAAV12@H${I}@Z`]: thiscall(([p, count, delim])=>
                 ignore(p, count, delim)),
-            [`?get@${ISC}QAEAAV12@AA${E}@Z`]: thiscall(8, ([p, to])=>{
+            [`?get@${ISC}QAEAAV12@AA${E}@Z`]: thiscall(([p, to])=>{
                 const c = getOne(p);
                 if (!e.isEof(c))
                 {
@@ -2347,17 +2348,17 @@ export function createStreams(context){
                 }
                 return p;
             }),
-            [`?get@${ISC}QAEAAV12@PA${E}H@Z`]: thiscall(12, ([p, to, count])=>
+            [`?get@${ISC}QAEAAV12@PA${E}H@Z`]: thiscall(([p, to, count])=>
                 getInto(p, to, count | 0, 0x0a, false)),
-            [`?get@${ISC}QAEAAV12@PA${E}H${E}@Z`]: thiscall(16, ([p, to, count, delim])=>
+            [`?get@${ISC}QAEAAV12@PA${E}H${E}@Z`]: thiscall(([p, to, count, delim])=>
                 getInto(p, to, count | 0, delim, false)),
-            [`?getline@${ISC}QAEAAV12@PA${E}H@Z`]: thiscall(12, ([p, to, count])=>
+            [`?getline@${ISC}QAEAAV12@PA${E}H@Z`]: thiscall(([p, to, count])=>
                 getInto(p, to, count | 0, 0x0a, true)),
-            [`?getline@${ISC}QAEAAV12@PA${E}H${E}@Z`]: thiscall(16, ([p, to, count, delim])=>
+            [`?getline@${ISC}QAEAAV12@PA${E}H${E}@Z`]: thiscall(([p, to, count, delim])=>
                 getInto(p, to, count | 0, delim, true)),
-            [`?read@${ISC}QAEAAV12@PA${E}H@Z`]: thiscall(12, ([p, to, count])=>
+            [`?read@${ISC}QAEAAV12@PA${E}H@Z`]: thiscall(([p, to, count])=>
                 readInto(p, to, count | 0)),
-            [`?readsome@${ISC}QAEHPA${E}H@Z`]: thiscall(12, ([p, to, count])=>{
+            [`?readsome@${ISC}QAEHPA${E}H@Z`]: thiscall(([p, to, count])=>{
                 const ios = iosOf(p);
                 const buffer = bufOf(ios);
                 const available = buffer === 0 ? -1 : b.gptr(buffer) !== 0 && b.gcount(buffer) > 0
@@ -2370,7 +2371,7 @@ export function createStreams(context){
                 readInto(p, to, Math.min(available, count | 0));
                 return u32(p + 4);
             }),
-            [`?putback@${ISC}QAEAAV12@${E}@Z`]: thiscall(8, ([p, c])=>{
+            [`?putback@${ISC}QAEAAV12@${E}@Z`]: thiscall(([p, c])=>{
                 const ios = iosOf(p);
                 setCount(p, 0);
                 if (ipfx(p, true) && e.isEof(b.sputbackc(bufOf(ios), c)))
@@ -2379,7 +2380,7 @@ export function createStreams(context){
                 }
                 return p;
             }),
-            [`?unget@${ISC}QAEAAV12@XZ`]: thiscall(4, ([p])=>{
+            [`?unget@${ISC}QAEAAV12@XZ`]: thiscall(([p])=>{
                 const ios = iosOf(p);
                 setCount(p, 0);
                 if (ipfx(p, true) && e.isEof(b.sungetc(bufOf(ios))))
@@ -2388,12 +2389,12 @@ export function createStreams(context){
                 }
                 return p;
             }),
-            [`?seekg@${ISC}QAEAAV12@JW4seekdir@ios_base@2@@Z`]: thiscall(12, ([p, off, way])=>
+            [`?seekg@${ISC}QAEAAV12@JW4seekdir@ios_base@2@@Z`]: thiscall(([p, off, way])=>
                 seekStream(p, buffer=>b.pubseekoff(buffer, off | 0, way, IN))),
-            [`?seekg@${ISC}QAEAAV12@V?$fpos@H@2@@Z`]: thiscall(28, ([p, ...rest])=>
-                seekStream(p, buffer=>b.pubseekpos(buffer, fposOf(rest), IN))),
-            [`?tellg@${ISC}QAE${FPOSN}XZ`]: thiscall(8, ([p, answer])=>tell(p, answer, IN)),
-            [`??5${ISC}QAEAAV01@PAV?$basic_streambuf@${T}@1@@Z`]: thiscall(8, ([p, to])=>{
+            [`?seekg@${ISC}QAEAAV12@V?$fpos@H@2@@Z`]: { ...thiscall(([p, ...rest])=>
+                seekStream(p, buffer=>b.pubseekpos(buffer, fposOf(rest), IN))), argBytes: 28 },
+            [`?tellg@${ISC}QAE${FPOSN}XZ`]: thiscall(([p, answer])=>tell(p, answer, IN)),
+            [`??5${ISC}QAEAAV01@PAV?$basic_streambuf@${T}@1@@Z`]: thiscall(([p, to])=>{
                 const ios = iosOf(p);
                 let n = 0;
                 if (ipfx(p, false) && to !== 0)
@@ -2418,14 +2419,14 @@ export function createStreams(context){
             ['PAX', 'pointer'], ['_J', 'int64'], ['_K', 'uint64'], ['_N', 'bool']];
         for (const [code, type] of readers)
         {
-            out[`??5${ISC}QAEAAV01@AA${code}@Z`] = thiscall(8, ([p, to])=>readNumber(p, to, type));
+            out[`??5${ISC}QAEAAV01@AA${code}@Z`] = thiscall(([p, to])=>readNumber(p, to, type));
         }
 
         const ostream = {
-            opfx: [4, 'QAE_NXZ', (/** @type {number[]} */ [p])=>(opfx(p) ? 1 : 0)],
-            osfx: [4, 'QAEXXZ', (/** @type {number[]} */ [p])=>(osfx(p), 0)],
-            flush: [4, 'QAEAAV12@XZ', (/** @type {number[]} */ [p])=>flush(p)],
-            put: [8, `QAEAAV12@${E}@Z`, (/** @type {number[]} */ [p, c])=>{
+            opfx: ['QAE_NXZ', (/** @type {number[]} */ [p])=>(opfx(p) ? 1 : 0)],
+            osfx: ['QAEXXZ', (/** @type {number[]} */ [p])=>(osfx(p), 0)],
+            flush: ['QAEAAV12@XZ', (/** @type {number[]} */ [p])=>flush(p)],
+            put: [`QAEAAV12@${E}@Z`, (/** @type {number[]} */ [p, c])=>{
                 const ios = iosOf(p);
                 if (opfx(p) && e.isEof(b.sputc(bufOf(ios), c)))
                 {
@@ -2434,7 +2435,7 @@ export function createStreams(context){
                 osfx(p);
                 return p;
             }],
-            write: [12, `QAEAAV12@PB${E}H@Z`, (/** @type {number[]} */ [p, from, count])=>{
+            write: [`QAEAAV12@PB${E}H@Z`, (/** @type {number[]} */ [p, from, count])=>{
                 const ios = iosOf(p);
                 if (opfx(p) && b.virt(bufOf(ios), 'xsputn', [from, count], 0) !== (count | 0))
                 {
@@ -2443,55 +2444,55 @@ export function createStreams(context){
                 osfx(p);
                 return p;
             }],
-            tellp: [8, `QAE${FPOSN}XZ`, (/** @type {number[]} */ [p, answer])=>tell(p, answer, OUT)],
+            tellp: [`QAE${FPOSN}XZ`, (/** @type {number[]} */ [p, answer])=>tell(p, answer, OUT)],
         };
-        for (const [name, [bytes, tail, handler]] of Object.entries(ostream))
+        for (const [name, [tail, handler]] of Object.entries(ostream))
         {
-            out[`?${name}@${OSC}${tail}`] = thiscall(/** @type {number} */ (bytes),
+            out[`?${name}@${OSC}${tail}`] = thiscall(
                 /** @type {(args: number[]) => any} */ (handler));
         }
         Object.assign(out, {
-            [`?seekp@${OSC}QAEAAV12@JW4seekdir@ios_base@2@@Z`]: thiscall(12, ([p, off, way])=>
+            [`?seekp@${OSC}QAEAAV12@JW4seekdir@ios_base@2@@Z`]: thiscall(([p, off, way])=>
                 seekStream(p, buffer=>{
                     if (b.pubseekoff(buffer, off | 0, way, OUT).off === BADOFF)
                     {
                         addState(iosOf(p), FAILBIT);
                     }
                 })),
-            [`?seekp@${OSC}QAEAAV12@V?$fpos@H@2@@Z`]: thiscall(28, ([p, ...rest])=>
+            [`?seekp@${OSC}QAEAAV12@V?$fpos@H@2@@Z`]: { ...thiscall(([p, ...rest])=>
                 seekStream(p, buffer=>{
                     if (b.pubseekpos(buffer, fposOf(rest), OUT).off === BADOFF)
                     {
                         addState(iosOf(p), FAILBIT);
                     }
-                })),
-            [`??6${OSC}QAEAAV01@F@Z`]: thiscall(8, ([p, v])=>{
+                })), argBytes: 28 },
+            [`??6${OSC}QAEAAV01@F@Z`]: thiscall(([p, v])=>{
                 const flags = u32(iosOf(p) + IOS.FMTFL) & F.basefield;
                 const value = flags === F.oct || flags === F.hex ? v & 0xffff : v << 16 >> 16;
                 return writeInteger(p, BigInt(value), 32);
             }),
-            [`??6${OSC}QAEAAV01@G@Z`]: thiscall(8, ([p, v])=>
+            [`??6${OSC}QAEAAV01@G@Z`]: thiscall(([p, v])=>
                 writeInteger(p, BigInt(v & 0xffff), 32)),
-            [`??6${OSC}QAEAAV01@H@Z`]: thiscall(8, ([p, v])=>writeInteger(p, BigInt(v | 0), 32)),
-            [`??6${OSC}QAEAAV01@I@Z`]: thiscall(8, ([p, v])=>writeInteger(p, BigInt(v >>> 0), 32)),
-            [`??6${OSC}QAEAAV01@J@Z`]: thiscall(8, ([p, v])=>writeInteger(p, BigInt(v | 0), 32)),
-            [`??6${OSC}QAEAAV01@K@Z`]: thiscall(8, ([p, v])=>writeInteger(p, BigInt(v >>> 0), 32)),
-            [`??6${OSC}QAEAAV01@_J@Z`]: thiscall(12, ([p, low, high])=>writeInteger(p,
+            [`??6${OSC}QAEAAV01@H@Z`]: thiscall(([p, v])=>writeInteger(p, BigInt(v | 0), 32)),
+            [`??6${OSC}QAEAAV01@I@Z`]: thiscall(([p, v])=>writeInteger(p, BigInt(v >>> 0), 32)),
+            [`??6${OSC}QAEAAV01@J@Z`]: thiscall(([p, v])=>writeInteger(p, BigInt(v | 0), 32)),
+            [`??6${OSC}QAEAAV01@K@Z`]: thiscall(([p, v])=>writeInteger(p, BigInt(v >>> 0), 32)),
+            [`??6${OSC}QAEAAV01@_J@Z`]: thiscall(([p, low, high])=>writeInteger(p,
                 BigInt.asIntN(64, BigInt(low >>> 0) | BigInt(high >>> 0) << 32n), 64)),
-            [`??6${OSC}QAEAAV01@_K@Z`]: thiscall(12, ([p, low, high])=>writeInteger(p,
+            [`??6${OSC}QAEAAV01@_K@Z`]: thiscall(([p, low, high])=>writeInteger(p,
                 BigInt(low >>> 0) | BigInt(high >>> 0) << 32n, 64)),
-            [`??6${OSC}QAEAAV01@M@Z`]: thiscall(8, ([p, bits])=>writeFloating(p, floatOf(bits))),
-            [`??6${OSC}QAEAAV01@N@Z`]: thiscall(12, ([p, low, high])=>
+            [`??6${OSC}QAEAAV01@M@Z`]: thiscall(([p, bits])=>writeFloating(p, floatOf(bits))),
+            [`??6${OSC}QAEAAV01@N@Z`]: thiscall(([p, low, high])=>
                 writeFloating(p, doubleOf(low, high))),
-            [`??6${OSC}QAEAAV01@O@Z`]: thiscall(12, ([p, low, high])=>
+            [`??6${OSC}QAEAAV01@O@Z`]: thiscall(([p, low, high])=>
                 writeFloating(p, doubleOf(low, high))),
-            [`??6${OSC}QAEAAV01@_N@Z`]: thiscall(8, ([p, v])=>
+            [`??6${OSC}QAEAAV01@_N@Z`]: thiscall(([p, v])=>
                 (u32(iosOf(p) + IOS.FMTFL) & F.boolalpha
                     ? putText(p, v & 0xff ? 'true' : 'false')
                     : writeInteger(p, BigInt(v & 0xff ? 1 : 0), 32))),
-            [`??6${OSC}QAEAAV01@PBX@Z`]: thiscall(8, ([p, v])=>
+            [`??6${OSC}QAEAAV01@PBX@Z`]: thiscall(([p, v])=>
                 putText(p, (v >>> 0).toString(16).toUpperCase().padStart(8, '0'))),
-            [`??6${OSC}QAEAAV01@PAV?$basic_streambuf@${T}@1@@Z`]: thiscall(8, ([p, from])=>{
+            [`??6${OSC}QAEAAV01@PAV?$basic_streambuf@${T}@1@@Z`]: thiscall(([p, from])=>{
                 const ios = iosOf(p);
                 let n = 0;
                 if (opfx(p) && from !== 0)
@@ -2547,7 +2548,7 @@ export function createStreams(context){
         const table2 = out;
         for (const [name, handler] of Object.entries(manipulators))
         {
-            out[name] = cdecl(4, ([p])=>handler(p));
+            out[name] = cdecl(([p])=>handler(p));
         }
         /** @type {Map<number, (p: number) => number> | null} */
         let manipulatorAt = null;
@@ -2576,11 +2577,11 @@ export function createStreams(context){
         const IOS_ARG = `?$basic_ios@${T}@1@`;
         for (const [cls, op] of /** @type {[string, string][]} */ ([[ISC, '5'], [OSC, '6']]))
         {
-            out[`??${op}${cls}QAEAAV01@P6AAAV01@AAV01@@Z@Z`] = thiscall(8, ([p, fn])=>
+            out[`??${op}${cls}QAEAAV01@P6AAAV01@AAV01@@Z@Z`] = thiscall(([p, fn])=>
                 manipulate(p, fn, stream=>stream));
-            out[`??${op}${cls}QAEAAV01@P6AAAV${IOS_ARG}AAV21@@Z@Z`] = thiscall(8, ([p, fn])=>
+            out[`??${op}${cls}QAEAAV01@P6AAAV${IOS_ARG}AAV21@@Z@Z`] = thiscall(([p, fn])=>
                 manipulate(p, fn, stream=>iosOf(stream)));
-            out[`??${op}${cls}QAEAAV01@P6AAAVios_base@1@AAV21@@Z@Z`] = thiscall(8, ([p, fn])=>
+            out[`??${op}${cls}QAEAAV01@P6AAAVios_base@1@AAV21@@Z@Z`] = thiscall(([p, fn])=>
                 manipulate(p, fn, stream=>iosOf(stream)));
         }
 
@@ -2630,8 +2631,8 @@ export function createStreams(context){
         };
         const GETLINE = `??$getline@${T}V?$allocator@${E}@2@@std@@YAAAV?$basic_istream@${T}@0@`
             + `AAV10@AAV?$basic_string@${T}V?$allocator@${E}@2@@0@`;
-        out[`${GETLINE}@Z`] = cdecl(8, ([p, text])=>getline(p, text, 0x0a));
-        out[`${GETLINE}${E}@Z`] = cdecl(12, ([p, text, delim])=>getline(p, text, delim));
+        out[`${GETLINE}@Z`] = cdecl(([p, text])=>getline(p, text, 0x0a));
+        out[`${GETLINE}${E}@Z`] = cdecl(([p, text, delim])=>getline(p, text, delim));
 
         // ---- the standard streams ----------------------------------------------------
 
@@ -2780,22 +2781,22 @@ export function createStreams(context){
         {
             for (const name of both('6', `${OSTREAM_RESULT}${code}@Z`))
             {
-                out[name] = cdecl(8, ([p, c])=>putText(p, String.fromCharCode(e.of(c))));
+                out[name] = cdecl(([p, c])=>putText(p, String.fromCharCode(e.of(c))));
             }
             for (const name of both('5', `${ISTREAM_RESULT}AA${code}@Z`))
             {
-                out[name] = cdecl(8, ([p, to])=>readChar(p, to));
+                out[name] = cdecl(([p, to])=>readChar(p, to));
             }
         }
         for (const code of unit === 1 ? ['C', 'D', 'E'] : ['F', 'G'])
         {
             for (const name of both('6', `${OSTREAM_RESULT}PB${code}@Z`))
             {
-                out[name] = cdecl(8, ([p, at])=>putText(p, unitsAt(at)));
+                out[name] = cdecl(([p, at])=>putText(p, unitsAt(at)));
             }
             for (const name of both('5', `${ISTREAM_RESULT}PA${code}@Z`))
             {
-                out[name] = cdecl(8, ([p, to])=>{
+                out[name] = cdecl(([p, to])=>{
                     const word = readToken(p, 1);
                     if (word)
                     {
@@ -2807,11 +2808,11 @@ export function createStreams(context){
         }
         for (const name of both('6', `${OSTREAM_RESULT}AB${STRING_ARG}@Z`, true))
         {
-            out[name] = cdecl(8, ([p, text])=>putText(p, unitsOf(strings[unit].whole(text))));
+            out[name] = cdecl(([p, text])=>putText(p, unitsOf(strings[unit].whole(text))));
         }
         for (const name of both('5', `${ISTREAM_RESULT}AA${STRING_ARG}@Z`, true))
         {
-            out[name] = cdecl(8, ([p, text])=>{
+            out[name] = cdecl(([p, text])=>{
                 const word = readToken(p, 0);
                 if (word)
                 {
@@ -2913,11 +2914,11 @@ export function createStreams(context){
                 }
             };
             const stringArg = `ABV?$basic_string@${T}V?$allocator@${E}@2@@1@`;
-            members[`??1${C}UAE@XZ`] = thiscall(4, ([self])=>(destroy(self, false), 0));
-            members[`??_D${C}QAEXXZ`] = thiscall(4, ([self])=>(destroy(self, true), 0));
+            members[`??1${C}UAE@XZ`] = thiscall(([self])=>(destroy(self, false), 0));
+            members[`??_D${C}QAEXXZ`] = thiscall(([self])=>(destroy(self, true), 0));
             // The deleting destructor the vtable in the virtual base holds:
             // called on the basic_ios, it finds the object before it.
-            members[`??_E${C}UAEPAXI@Z`] = thiscall(8, ([ios, flags])=>{
+            members[`??_E${C}UAEPAXI@Z`] = thiscall(([ios, flags])=>{
                 const self = ios - cls.iosAt;
                 destroy(self, true);
                 if (flags & 1)
@@ -2933,39 +2934,42 @@ export function createStreams(context){
                 const sb = `PAV?$basic_streambuf@${T}@1@`;
                 if (cls.name === 'basic_ostream')
                 {
-                    members[`??0${C}QAE@${sb}_N1@Z`] = thiscall(20, ([self, buffer, , , most])=>
-                        construct(self, most, ()=>{}, buffer));
+                    members[`??0${C}QAE@${sb}_N1@Z`] = { ...thiscall(([self, buffer, , , most])=>
+                        construct(self, most, ()=>{}, buffer)), argBytes: 20 };
                 }
                 else if (cls.name === 'basic_istream')
                 {
-                    members[`??0${C}QAE@${sb}_N@Z`] = thiscall(16, ([self, buffer, , most])=>
-                        construct(self, most, ()=>{}, buffer));
+                    members[`??0${C}QAE@${sb}_N@Z`] = { ...thiscall(([self, buffer, , most])=>
+                        construct(self, most, ()=>{}, buffer)), argBytes: 16 };
                 }
                 else
                 {
-                    members[`??0${C}QAE@${sb}@Z`] = thiscall(12, ([self, buffer, most])=>
-                        construct(self, most, ()=>{}, buffer));
+                    members[`??0${C}QAE@${sb}@Z`] = { ...thiscall(([self, buffer, most])=>
+                        construct(self, most, ()=>{}, buffer)), argBytes: 12 };
                 }
                 if (cls.name !== 'basic_iostream')
                 {
-                    members[`??0${C}QAE@W4_Uninitialized@1@@Z`] = thiscall(12, ([self])=>self);
+                    members[`??0${C}QAE@W4_Uninitialized@1@@Z`] = { ...thiscall(
+                        ([self])=>self), argBytes: 12 };
                 }
                 return members;
             }
             // What a one-way class's buffer always does besides what it is asked.
             const extra = cls.parts.length === 2 ? 0 : cls.parts[0].kind === 'istream' ? IN : OUT;
             const RDBUF = cls.buffer === 'string' ? `PAV${STRBC.replace(/@std@@$/, '@2@')}` : `PAV${FBC.replace(/@std@@$/, '@2@')}`;
-            members[`?rdbuf@${C}QBE${RDBUF}XZ`] = thiscall(4, ([self])=>bufferAt(self));
+            members[`?rdbuf@${C}QBE${RDBUF}XZ`] = thiscall(([self])=>bufferAt(self));
             if (cls.buffer === 'string')
             {
-                members[`??0${C}QAE@H@Z`] = thiscall(12, ([self, mode, most])=>
-                    construct(self, most, x=>constructString(x, new Uint8Array(0), mode | extra)));
-                members[`??0${C}QAE@${stringArg}H@Z`] = thiscall(16, ([self, text, mode, most])=>
+                members[`??0${C}QAE@H@Z`] = { ...thiscall(([self, mode, most])=>
+                    construct(self, most, x=>constructString(x, new Uint8Array(0), mode | extra))),
+                argBytes: 12 };
+                members[`??0${C}QAE@${stringArg}H@Z`] = { ...thiscall(([self, text, mode, most])=>
                     construct(self, most, x=>
-                        constructString(x, strings[unit].whole(text), mode | extra)));
-                members[`?str@${C}QBE?AV${STRING}2@XZ`] = thiscall(8, ([self, answer])=>
+                        constructString(x, strings[unit].whole(text), mode | extra))),
+                argBytes: 16 };
+                members[`?str@${C}QBE?AV${STRING}2@XZ`] = thiscall(([self, answer])=>
                     strOf(bufferAt(self), answer));
-                members[`?str@${C}QAEXABV${STRING}2@@Z`] = thiscall(8, ([self, text])=>
+                members[`?str@${C}QAEXABV${STRING}2@@Z`] = thiscall(([self, text])=>
                     setStr(bufferAt(self), text));
                 return members;
             }
@@ -2977,25 +2981,25 @@ export function createStreams(context){
                 }
                 return 0;
             };
-            members[`??0${C}QAE@XZ`] = thiscall(8, ([self, most])=>
-                construct(self, most, x=>constructFile(x, 0)));
-            members[`??0${C}QAE@PBDH@Z`] = thiscall(16, ([self, name, mode, most])=>{
+            members[`??0${C}QAE@XZ`] = { ...thiscall(([self, most])=>
+                construct(self, most, x=>constructFile(x, 0))), argBytes: 8 };
+            members[`??0${C}QAE@PBDH@Z`] = { ...thiscall(([self, name, mode, most])=>{
                 construct(self, most, x=>constructFile(x, 0));
                 open(self, name, mode);
                 return self;
-            });
-            members[`?open@${C}QAEXPBDH@Z`] = thiscall(12, ([self, name, mode])=>
+            }), argBytes: 16 };
+            members[`?open@${C}QAEXPBDH@Z`] = thiscall(([self, name, mode])=>
                 open(self, name, mode));
-            members[`?open@${C}QAEXPBDF@Z`] = thiscall(12, ([self, name, mode])=>
+            members[`?open@${C}QAEXPBDF@Z`] = thiscall(([self, name, mode])=>
                 open(self, name, mode & 0xffff));
-            members[`?close@${C}QAEXXZ`] = thiscall(4, ([self])=>{
+            members[`?close@${C}QAEXXZ`] = thiscall(([self])=>{
                 if (closeFile(bufferAt(self)) === 0)
                 {
                     addState(iosOfPart(self), FAILBIT);
                 }
                 return 0;
             });
-            members[`?is_open@${C}QBE_NXZ`] = thiscall(4, ([self])=>
+            members[`?is_open@${C}QBE_NXZ`] = thiscall(([self])=>
                 (fileOf(bufferAt(self)) !== 0 ? 1 : 0));
             return members;
         }

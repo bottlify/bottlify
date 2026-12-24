@@ -19,13 +19,14 @@
  */
 
 import { MSVCRT_STYLE, PRINT_STYLE, formatToString, guestAccess, sequentialArguments,
-    varargsSlots } from './format.js';
+    varargsSlots, variadicSlots } from './format.js';
 import { createStringFunctions } from './strings.js';
 import { createSecureFunctions } from './secure.js';
 import { INVALID_PARAMETERS, createInvalidParameterWatch } from './invalid-parameter.js';
 import { createErrorFunctions, messageOf } from './errors.js';
 import { createConversionFunctions } from './convert.js';
-import { createScanFunctions, listScanHandler, VARIADIC_SLOTS } from './scan.js';
+import { variadic } from './cdecl.js';
+import { createScanFunctions, listScanHandler } from './scan.js';
 import { createHeapFunctions } from './heap.js';
 import { createTimeFunctions } from './time.js';
 import { createPathFunctions, splitSearch } from './paths.js';
@@ -67,9 +68,6 @@ import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
-/** A double the code reads as its two halves, which a 64-bit caller passes in XMM0. */
-const DOUBLE_HALVES = Object.freeze({ 0: /** @type {'f64'} */ ('f64') });
-
 /** How many argument slots a `va_list` is read for, since it carries no count. */
 const VA_LIST_SLOTS = 64;
 
@@ -85,6 +83,9 @@ const RAND_MAX = 0x7fff;
 
 /** `_TRUNCATE`: a count that asks for as much as fits. */
 const TRUNCATE = 0xffffffff;
+
+/** The key the 2005 runtime's own printers are carried under: msvcrt.dll has none of them. */
+export const LATER_PRINTERS = Symbol('later printers');
 
 /** `_set_output_format`'s one flag. */
 const TWO_DIGIT_EXPONENT = 1;
@@ -177,14 +178,14 @@ const SRAND_LONG = Object.freeze({
  * `seedAt`, and whose handler answers as the code does where a handler is
  * asked for directly; `long` the same for a 64-bit process.
  *
- * @template {(...args: any[]) => number} H
+ * @template {(...args: any[]) => number} H @param {string} sig
  * @param {{ code: Uint8Array, seedAt: readonly number[] }} made
  * @param {{ code: Uint8Array, seedAt: readonly number[] }} long
- * @param {number} argBytes @param {H} handler
+ * @param {H} handler
  */
-const seededCode = (made, long, argBytes, handler)=>({
+const seededCode = (sig, made, long, handler)=>({
+    sig,
     convention: 'cdecl',
-    argBytes,
     handler,
     code: ()=>made.code,
     pointers: made.seedAt.map(at=>({ at, to: RAND_SEED })),
@@ -467,19 +468,15 @@ export function createMsvcrtFunctions(host){
         return text.length > limit ? -1 : text.length;
     };
 
-    /** int swprintf(wchar_t *buffer, const wchar_t *format, ...) */
-    const uncountedWide = {
-        convention: 'cdecl',
-        argBytes: 8 + VARIADIC_SLOTS * 4,
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ args)=>{
+    const uncountedWide = variadic(
+        'int swprintf(wchar_t *buffer, const wchar_t *format, ...)',
+        args=>{
             const text = wideText(args[1], args.slice(2));
             utf16.write(args[0], text);
             return text.length;
-        },
-    };
+        });
 
-    /** int atoi(const char *str) -- in the guest */
+    /** In the guest. */
     const atoi = signed('int atoi(const char *str)', guestEntry(inGuest.atoi, COMPILED.atoi, host));
 
     /** @param {number} value  Unsigned. @param {number} radix */
@@ -498,10 +495,8 @@ export function createMsvcrtFunctions(host){
     };
 
     const itoa = {
-        returns: 'pointer',
+        sig: 'char *itoa(int value, char *buffer, int radix)',
         convention: 'cdecl',
-        argBytes: 12,
-        addresses: [1],
         /** @param {number[]} args */
         handler: ([value, buffer, radix])=>{
             if (radix < 2)
@@ -533,8 +528,7 @@ export function createMsvcrtFunctions(host){
      * @param {number} list
      */
     const varargsAt = list=>varargsSlots(guest,
-        address=>host.regionAt?.(address) ?? null, list, VA_LIST_SLOTS,
-        guest.pointerSize === 8 ? 2 : 1);
+        address=>host.regionAt?.(address) ?? null, list, VA_LIST_SLOTS);
 
     /**
      * The secure printers' shared body. A size of zero leaves nowhere to put
@@ -572,6 +566,36 @@ export function createMsvcrtFunctions(host){
     };
 
     /**
+     * `_vsnprintf_s` and its kin: at most `count` characters and a terminator in
+     * a buffer of `size`; cut short, -1 with what fit kept under _TRUNCATE or a
+     * count the buffer holds. A count the buffer cannot hold for a text that does
+     * not fit empties the buffer with ERANGE; no buffer, size or format is EINVAL.
+     *
+     * @param {1 | 2} unit  The bytes of a character.
+     * @param {number} buffer @param {number} size @param {number} count @param {number} format
+     * @param {() => number[]} values
+     */
+    const cutPrint = (unit, buffer, size, count, format, values)=>{
+        const room = size >>> 0;
+        if (wholeAddress(buffer) === 0 || room === 0 || wholeAddress(format) === 0)
+        {
+            errno(EINVAL);
+            return -1;
+        }
+        const text = (unit === 1 ? narrowText : wideText)(format, values());
+        const truncate = (count >>> 0) === TRUNCATE;
+        const limit = truncate ? room - 1 : Math.min(count >>> 0, room - 1);
+        if (!truncate && (count >>> 0) > room - 1 && text.length > room - 1)
+        {
+            guest.fill(wholeAddress(buffer), 0, unit);
+            errno(ERANGE);
+            return -1;
+        }
+        (unit === 1 ? ansi : utf16).write(buffer, text.slice(0, limit));
+        return text.length > limit ? -1 : text.length;
+    };
+
+    /**
      * Where the runtime would report a fatal error. Nothing here reports one,
      * so the mode is only ever handed back to whoever set it.
      */
@@ -588,20 +612,17 @@ export function createMsvcrtFunctions(host){
     const scans = createScanFunctions(host);
     /** sscanf's arguments as a list: the form its code in the guest is compiled as. */
     const scanList = guestEntry(inGuestScan.scanList, SCAN_CODE.scanList, host, {
-        argBytes: 12,
         handler: listScanHandler(host),
     });
 
     /**
-     * int vsprintf(char *buffer, const char *format, va_list args) -- in the
-     * guest (`inguest-print.js`), a format with a double, a 64-bit integer or
-     * a wide or counted string the handler's; sprintf is this code after the
+     * In the guest (`inguest-print.js`), a format with a double, a 64-bit integer
+     * or a wide or counted string the handler's; sprintf is this code after the
      * instructions that make its arguments a list (`variadicEntry`).
      */
     const vsprintf = signed(
         'int vsprintf(char *buffer, const char *format, va_list args)',
         guestEntry(inGuestPrint.vsprintf, PRINT_CODE.vsprintf, host, {
-            argBytes: 12,
             /** @param {number[]} args */
             handler: ([buffer, format, list])=>{
                 const text = narrowText(format, varargsAt(list));
@@ -611,31 +632,24 @@ export function createMsvcrtFunctions(host){
         }));
 
     /**
-     * int _vsnprintf(char *buffer, size_t count, const char *format, va_list args)
-     *
      * _snprintf with its arguments in memory: the same negative answer
      * and unterminated buffer when the text does not fit.
      */
     const _vsnprintf = signed(
-        'int _vsnprintf(char *buffer, size_t count, '
-            + 'const char *format, va_list args)',
+        'int _vsnprintf(char *buffer, size_t count, const char *format, va_list args)',
         guestEntry(inGuestPrint._vsnprintf, PRINT_CODE._vsnprintf, host, {
-            argBytes: 16,
             /** @param {number[]} args */
             handler: ([buffer, count, format, list])=>
                 countedPrint(buffer, count, narrowText(format, varargsAt(list))),
         }));
 
     /**
-     * int vsprintf_s(char *buffer, size_t size, const char *format, va_list args)
-     * -- in the guest (`inguest-print.js`) when the text and its terminator
-     * fit; one that does not, and an invalid parameter, the handler's.
+     * In the guest (`inguest-print.js`) when the text and its terminator fit; one
+     * that does not, and an invalid parameter, the handler's.
      */
     const vsprintf_s = signed(
-        'int vsprintf_s(char *buffer, size_t size, '
-            + 'const char *format, va_list args)',
+        'int vsprintf_s(char *buffer, size_t size, const char *format, va_list args)',
         guestEntry(inGuestPrint.vsprintf_s, PRINT_CODE.vsprintf_s, host, {
-            argBytes: 16,
             /** @param {number[]} args */
             handler: ([buffer, size, format, list])=>
                 boundedPrint(buffer, size, format,
@@ -643,20 +657,16 @@ export function createMsvcrtFunctions(host){
         }));
 
     /**
-     * int _vsnwprintf(wchar_t *buffer, size_t count, const wchar_t *format,
-     *                 va_list args) -- in the guest (`inguest-print.js`); a
-     * format with a narrow string, a double or a 64-bit integer, no format
-     * and no buffer for a count the handler's: _vsnprintf in wide characters,
-     * where %s is a wide string, at most `count` characters, terminated only
-     * when there is room, and -1 when the text does not fit. With no buffer
-     * and a count of zero it answers how many the text needs (Wine's msvcrt
-     * test_vsnwprintf).
+     * In the guest (`inguest-print.js`); a format with a narrow string, a double or
+     * a 64-bit integer, no format and no buffer for a count the handler's:
+     * _vsnprintf in wide characters, where %s is a wide string, at most `count`
+     * characters, terminated only when there is room, and -1 when the text does not
+     * fit. With no buffer and a count of zero it answers how many the text needs
+     * (Wine's msvcrt test_vsnwprintf).
      */
     const _vsnwprintf = signed(
-        'int _vsnwprintf(wchar_t *buffer, size_t count, '
-            + 'const wchar_t *format, va_list args)',
+        'int _vsnwprintf(wchar_t *buffer, size_t count, const wchar_t *format, va_list args)',
         guestEntry(inGuestPrint._vsnwprintf, PRINT_CODE._vsnwprintf, host, {
-            argBytes: 16,
             /** @param {number[]} args */
             handler: ([buffer, count, format, list])=>
                 countedWide(buffer, count, format,
@@ -664,15 +674,12 @@ export function createMsvcrtFunctions(host){
         }));
 
     /**
-     * int vswprintf(wchar_t *buffer, const wchar_t *format, va_list args) --
      * msvcrt's own, with no count: the text and its terminator however long;
      * in the guest as _vsnwprintf is. `_vswprintf` is the same function.
      */
     const vswprintf = signed(
-        'int vswprintf(wchar_t *buffer, const wchar_t *format, '
-            + 'va_list args)',
+        'int vswprintf(wchar_t *buffer, const wchar_t *format, va_list args)',
         guestEntry(inGuestPrint.vswprintf, PRINT_CODE.vswprintf, host, {
-            argBytes: 12,
             /** @param {number[]} args */
             handler: ([buffer, format, list])=>{
                 const text = wideText(format, varargsAt(list));
@@ -682,12 +689,41 @@ export function createMsvcrtFunctions(host){
         }));
 
     /**
-     * int swprintf(wchar_t *buffer, const wchar_t *format, ...) -- vswprintf's
-     * code after the instructions that make its arguments a list.
+     * The text whole and its length; when it does not fit, the buffer
+     * emptied, -1 and ERANGE. No buffer, size or format is EINVAL.
+     *
+     * @param {number} buffer @param {number} size @param {number} format
+     * @param {() => number[]} values
      */
-    const swprintf = signed(
-        'int swprintf(wchar_t *buffer, const wchar_t *format, ...)',
-        variadicEntry(2, vswprintf, uncountedWide));
+    const boundedWide = (buffer, size, format, values)=>{
+        const room = size >>> 0;
+        if (wholeAddress(buffer) === 0 || room === 0 || wholeAddress(format) === 0)
+        {
+            errno(EINVAL);
+            return -1;
+        }
+        const text = wideText(format, values());
+        if (text.length + 1 > room)
+        {
+            guest.set16(buffer, 0);
+            errno(ERANGE);
+            return -1;
+        }
+        utf16.write(buffer, text);
+        return text.length;
+    };
+    const vswprintf_s = signed(
+        'int vswprintf_s(wchar_t *buffer, size_t size, const wchar_t *format, va_list args)',
+        guestEntry(inGuestPrint.vswprintf_s, PRINT_CODE.vswprintf_s, host, {
+            /** @param {number[]} args */
+            handler: ([buffer, size, format, list])=>
+                boundedWide(buffer, size, format, ()=>varargsAt(list)),
+        }));
+
+    /**
+     * vswprintf's code after the instructions that make its arguments a list.
+     */
+    const swprintf = variadicEntry(2, vswprintf, uncountedWide);
 
     const table = {
         /**
@@ -774,35 +810,34 @@ export function createMsvcrtFunctions(host){
 
         /** In the guest */
         strcpy: {
-            sig: 'char * strcpy(char *dest, const char *src)',
+            sig: 'char *strcpy(char *dest, const char *src)',
             ...guestEntry(inGuest.strcpy, COMPILED.strcpy, host),
         },
 
         /**
-         * In the
-         * guest: padded to the full count when the source is short, and no
+         * In the guest: padded to the full count when the source is short, and no
          * terminator at all when it truncates
          */
         strncpy: {
-            sig: 'char * strncpy(char *dest, const char *src, size_t count)',
+            sig: 'char *strncpy(char *dest, const char *src, size_t count)',
             ...guestEntry(inGuest.strncpy, COMPILED.strncpy, host),
         },
 
         /** In the guest */
         strcat: {
-            sig: 'char * strcat(char *dest, const char *src)',
+            sig: 'char *strcat(char *dest, const char *src)',
             ...guestEntry(inGuest.strcat, COMPILED.strcat, host),
         },
 
         /** In the guest */
         strchr: {
-            sig: 'char * strchr(const char *str, int ch)',
+            sig: 'char *strchr(const char *str, int ch)',
             ...guestEntry(inGuest.strchr, COMPILED.strchr, host),
         },
 
         /** In the guest */
         strstr: {
-            sig: 'char * strstr(const char *haystack, const char *needle)',
+            sig: 'char *strstr(const char *haystack, const char *needle)',
             ...guestEntry(inGuest.strstr, COMPILED.strstr, host),
         },
 
@@ -818,20 +853,19 @@ export function createMsvcrtFunctions(host){
         tolower: signed('int tolower(int ch)', guestEntry(inGuest.tolower, COMPILED.tolower, host)),
 
         /**
-         * void *memcpy(void *dest, const void *src, size_t count) and memmove,
-         * one function: in the guest
+         * memcpy and memmove, one function: in the guest
          */
         memcpy: {
-            sig: 'void * memcpy(void *dest, const void *src, size_t count)',
+            sig: 'void *memcpy(void *dest, const void *src, size_t count)',
             ...guestEntry(inGuest.memmove, COMPILED.memmove, host),
         },
         memmove: signed(
-            'void * memmove(void *destination, const void *source, size_t count)',
+            'void *memmove(void *destination, const void *source, size_t count)',
             guestEntry(inGuest.memmove, COMPILED.memmove, host)),
 
         /** In the guest */
         memset: {
-            sig: 'void * memset(void *dest, int value, size_t count)',
+            sig: 'void *memset(void *dest, int value, size_t count)',
             ...guestEntry(inGuest.memset, COMPILED.memset, host),
         },
 
@@ -847,10 +881,7 @@ export function createMsvcrtFunctions(host){
 
         itoa,
         /** In the guest, ten and the powers of two */
-        _itoa: {
-            sig: 'char *_itoa(int value, char *buffer, int radix)',
-            ...guestEntry(inGuest._itoa, COMPILED._itoa, host, itoa),
-        },
+        _itoa: guestEntry(inGuest._itoa, COMPILED._itoa, host, itoa),
 
         /**
          * Questions about the bits of a double, answered in EAX by code in the
@@ -860,43 +891,42 @@ export function createMsvcrtFunctions(host){
          * code takes the double as its two halves, after the instructions that
          * make XMM0 the two (`halvesEntry`).
          */
-        _isnan: { sig: 'int _isnan(double x)',
-            ...guestEntry(inGuestFloat._isnan, FLOAT_CODE._isnan, {}),
-            floats: DOUBLE_HALVES },
-        _finite: { ...guestEntry(inGuestFloat._finite, FLOAT_CODE._finite, {}),
-            floats: DOUBLE_HALVES },
-        _fpclass: halvesEntry({ ...guestEntry(inGuestFloat._fpclass, FLOAT_CODE._fpclass, {}),
-            floats: DOUBLE_HALVES }),
+        _isnan: signed('int _isnan(double x)',
+            guestEntry(inGuestFloat._isnan, FLOAT_CODE._isnan, {})),
+        _finite: signed('int _finite(double x)',
+            guestEntry(inGuestFloat._finite, FLOAT_CODE._finite, {})),
+        _fpclass: signed('int _fpclass(double x)', halvesEntry(
+            guestEntry(inGuestFloat._fpclass, FLOAT_CODE._fpclass, {}))),
 
         /**
-         * unsigned int _control87(unsigned int newControl, unsigned int mask),
-         * _controlfp, _statusfp, _clearfp
-         *
          * The x87's control and status words, read and loaded by code in the
          * guest (`inguest-float.js`): the thread's own, the precision a program
          * sets the precision its arithmetic rounds to. The handlers reach the
          * words through the FPU seam, where one offers them.
          */
         _control87: signed(
-            'unsigned int _control87(unsigned int newControl, '
-                + 'unsigned int mask)',
+            'unsigned int _control87(unsigned int newControl, unsigned int mask)',
             guestEntry(inGuestFloat._control87, FLOAT_CODE._control87,
                 { ...host.fpu ? { fpu: host.fpu } : {} })),
-        _controlfp: guestEntry(inGuestFloat._controlfp, FLOAT_CODE._controlfp,
-            { ...host.fpu ? { fpu: host.fpu } : {} }),
+        _controlfp: signed(
+            'unsigned int _controlfp(unsigned int newControl, unsigned int mask)',
+            guestEntry(inGuestFloat._controlfp, FLOAT_CODE._controlfp,
+                { ...host.fpu ? { fpu: host.fpu } : {} })),
         _controlfp_s: signed(
             'errno_t _controlfp_s(unsigned int *currentControl, '
                 + 'unsigned int newControl, unsigned int mask)',
             guestEntry(inGuestFloat._controlfp_s, FLOAT_CODE._controlfp_s,
                 { guest, ...host.fpu ? { fpu: host.fpu } : {} })),
-        _statusfp: guestEntry(inGuestFloat._statusfp, FLOAT_CODE._statusfp,
-            { ...host.fpu ? { fpu: host.fpu } : {} }),
-        _clearfp: guestEntry(inGuestFloat._clearfp, FLOAT_CODE._clearfp,
-            { ...host.fpu ? { fpu: host.fpu } : {} }),
+        _statusfp: signed(
+            'unsigned int _statusfp(void)',
+            guestEntry(inGuestFloat._statusfp, FLOAT_CODE._statusfp,
+                { ...host.fpu ? { fpu: host.fpu } : {} })),
+        _clearfp: signed(
+            'unsigned int _clearfp(void)',
+            guestEntry(inGuestFloat._clearfp, FLOAT_CODE._clearfp,
+                { ...host.fpu ? { fpu: host.fpu } : {} })),
 
         /**
-         * void srand(unsigned int seed) and int rand(void)
-         *
          * This runtime's own generator, not a better one. The sequence is part
          * of the contract: a program that seeds with a constant expects the same
          * numbers every run -- a level layout, a shuffled deck, a name picked
@@ -915,19 +945,15 @@ export function createMsvcrtFunctions(host){
          * for an instruction's worth of work. The handlers are the reference
          * the code is tested against, with a sequence of their own.
          */
-        srand: signed(
-            'void srand(unsigned int seed)',
-            seededCode(SRAND_CODE, SRAND_LONG, 4, ([seed])=>{
-                randomSeed = seed >>> 0;
-                return 0; // void
-            })),
+        srand: seededCode('void srand(unsigned int seed)', SRAND_CODE, SRAND_LONG, ([seed])=>{
+            randomSeed = seed >>> 0;
+            return 0; // void
+        }),
 
-        rand: signed(
-            'int rand(void)',
-            seededCode(RAND_CODE, RAND_LONG, 0, ()=>{
-                randomSeed = (Math.imul(randomSeed, 214013) + 2531011) >>> 0;
-                return (randomSeed >>> 16) & RAND_MAX;
-            })),
+        rand: seededCode('int rand(void)', RAND_CODE, RAND_LONG, ()=>{
+            randomSeed = (Math.imul(randomSeed, 214013) + 2531011) >>> 0;
+            return (randomSeed >>> 16) & RAND_MAX;
+        }),
 
         [RAND_SEED]: { data: ()=>new Uint8Array([1, 0, 0, 0]) },
 
@@ -943,16 +969,12 @@ export function createMsvcrtFunctions(host){
             guestExport(COMPILED.qsort)),
 
         /** The count returned excludes the terminator, which is written anyway. */
-        sprintf: signed(
+        sprintf: variadicEntry(2, vsprintf, variadic(
             'int sprintf(char *buffer, const char *format, ...)',
-            variadicEntry(2, vsprintf, {
-                argBytes: 8 + VARIADIC_SLOTS * 4,
-                /** @param {number[]} args */
-                handler: args=>{
-                    const text = render(args, 2);
-                    ansi.write(args[0], text);
-                    return text.length;
-                },
+            args=>{
+                const text = render(args, 2);
+                ansi.write(args[0], text);
+                return text.length;
             })),
 
         /**
@@ -960,13 +982,9 @@ export function createMsvcrtFunctions(host){
          * unterminated -- the msvcrt behaviour, not C99's, and the difference
          * is why code written against this one terminates the buffer itself.
          */
-        _snprintf: signed(
+        _snprintf: variadicEntry(3, _vsnprintf, variadic(
             'int _snprintf(char *buffer, size_t count, const char *format, ...)',
-            variadicEntry(3, _vsnprintf, {
-                argBytes: 12 + VARIADIC_SLOTS * 4,
-                /** @param {number[]} args */
-                handler: args=>countedPrint(args[0], args[1], render(args, 3)),
-            })),
+            args=>countedPrint(args[0], args[1], render(args, 3)))),
 
         vsprintf,
         _vsnprintf,
@@ -978,15 +996,11 @@ export function createMsvcrtFunctions(host){
         _vscprintf: signed(
             'int _vscprintf(const char *format, va_list args)',
             guestEntry(inGuestPrint._vscprintf, PRINT_CODE._vscprintf, host, {
-                argBytes: 8,
                 /** @param {number[]} args */
                 handler: ([format, list])=>narrowText(format, varargsAt(list)).length,
             })),
 
         /**
-         * int _vsnwprintf(wchar_t *buffer, size_t count, const wchar_t *format,
-         *                 va_list args)
-         *
          * _vsnprintf in wide characters, where %s is a wide string: at most
          * `count` characters, terminated only when there is room, and -1 when
          * the text does not fit. With no buffer and a count of zero it answers
@@ -994,17 +1008,10 @@ export function createMsvcrtFunctions(host){
          * or no buffer for a count, is -1 and EINVAL.
          */
         _vsnwprintf,
-        _snwprintf: signed(
-            'int _snwprintf(wchar_t *buffer, size_t count, '
-                + 'const wchar_t *format, ...)',
-            variadicEntry(3, _vsnwprintf, {
-                argBytes: 12 + VARIADIC_SLOTS * 4,
-                /** @param {number[]} args */
-                handler: args=>countedWide(args[0], args[1], args[2], args.slice(3)),
-            })),
+        _snwprintf: variadicEntry(3, _vsnwprintf, variadic(
+            'int _snwprintf(wchar_t *buffer, size_t count, const wchar_t *format, ...)',
+            args=>countedWide(args[0], args[1], args[2], args.slice(3)))),
         /**
-         * int swprintf(wchar_t *buffer, const wchar_t *format, ...)
-         *
          * msvcrt's own, which takes no count: the text and its terminator,
          * however long, and the count of its characters. `_swprintf` is
          * the same function.
@@ -1013,16 +1020,12 @@ export function createMsvcrtFunctions(host){
         _swprintf: swprintf,
 
         /**
-         * int vswprintf(wchar_t *buffer, const wchar_t *format, va_list args)
-         *
          * swprintf with its arguments in memory: msvcrt's own, with no count,
          * the text and its terminator however long.
          */
         vswprintf,
-        /** Vswprintf */
         _vswprintf: signed(
-            'int _vswprintf(wchar_t *buffer, const wchar_t *format, '
-                + 'va_list args)',
+            'int _vswprintf(wchar_t *buffer, const wchar_t *format, va_list args)',
             vswprintf),
         /**
          * The `_l` printers take a locale, and the C locale is the only one a
@@ -1075,7 +1078,6 @@ export function createMsvcrtFunctions(host){
         _vscwprintf: signed(
             'int _vscwprintf(const wchar_t *format, va_list args)',
             guestEntry(inGuestPrint._vscwprintf, PRINT_CODE._vscwprintf, host, {
-                argBytes: 8,
                 /** @param {number[]} args */
                 handler: ([format, list])=>{
                     if (wholeAddress(format) === 0)
@@ -1086,38 +1088,13 @@ export function createMsvcrtFunctions(host){
                     return wideText(format, varargsAt(list)).length;
                 },
             })),
-        /**
-         * At most `count` characters and a terminator in a buffer of `size`;
-         * cut short, -1 with what fit kept under _TRUNCATE or a count the
-         * buffer holds. A count the buffer cannot hold for a text that does
-         * not fit empties the buffer with ERANGE; no buffer, size or format
-         * is EINVAL -- as _vsnprintf_s, in wide characters.
-         */
         _vsnwprintf_s: {
             sig: 'int _vsnwprintf_s(wchar_t *buffer, size_t size, size_t count, '
                 + 'const wchar_t *format, va_list args)',
             convention: 'cdecl',
             /** @param {number[]} args */
-            handler: ([buffer, size, count, format, list])=>{
-                const room = size >>> 0;
-                if (wholeAddress(buffer) === 0 || room === 0 || wholeAddress(format) === 0)
-                {
-                    errno(EINVAL);
-                    return -1;
-                }
-                const text = wideText(format, varargsAt(list));
-                const truncate = (count >>> 0) === TRUNCATE;
-                const limit = truncate ? room - 1 : Math.min(count >>> 0, room - 1);
-                if (!truncate && (count >>> 0) > room - 1 && text.length > room - 1)
-                {
-                    guest.set16(wholeAddress(buffer), 0);
-                    errno(ERANGE);
-                    return -1;
-                }
-                const kept = text.slice(0, limit);
-                utf16.write(buffer, kept);
-                return text.length > limit ? -1 : text.length;
-            },
+            handler: ([buffer, size, count, format, list])=>
+                cutPrint(2, buffer, size, count, format, ()=>varargsAt(list)),
         },
 
         /** vsprintf_s with the arguments named by position: `%2$s %1$d`. */
@@ -1142,13 +1119,9 @@ export function createMsvcrtFunctions(host){
          * string, and the answer is -1 with ERANGE. A null buffer or format
          * is -1 and EINVAL.
          */
-        sprintf_s: signed(
+        sprintf_s: variadicEntry(3, vsprintf_s, variadic(
             'int sprintf_s(char *buffer, size_t size, const char *format, ...)',
-            variadicEntry(3, vsprintf_s, {
-                argBytes: 12 + VARIADIC_SLOTS * 4,
-                /** @param {number[]} args */
-                handler: args=>boundedPrint(args[0], args[1], args[2], args.slice(3)),
-            })),
+            args=>boundedPrint(args[0], args[1], args[2], args.slice(3)))),
 
         vsprintf_s,
 
@@ -1157,8 +1130,8 @@ export function createMsvcrtFunctions(host){
          * program's, called with a `call`.
          */
         bsearch: {
-            sig: 'void * bsearch(const void *key, const void *base, size_t num, '
-                + 'size_t width, int (*compare)(const void *, const void *))',
+            sig: 'void *bsearch(const void *key, const void *base, size_t num, size_t width, '
+                + 'int (*compare)(const void *, const void *))',
             ...guestExport(COMPILED.bsearch),
         },
     };
@@ -1312,6 +1285,31 @@ export function createMsvcrtFunctions(host){
             [IOINFO_EXPORT]: (/** @type {import('./io.js').IoinfoLayout} */ layout)=>
                 ioinfoExport(descriptors, layout),
         } : {},
+        // The secure printers the 2005 runtime added over msvcrt.dll's, each `...`
+        // form the body of its `va_list` one over the caller's own slots.
+        [LATER_PRINTERS]: {
+            _vsnprintf_s: signed(
+                'int _vsnprintf_s(char *buffer, size_t size, size_t count, '
+                    + 'const char *format, va_list args)',
+                guestEntry(inGuestPrint._vsnprintf_s, PRINT_CODE._vsnprintf_s, host, {
+                    /** @param {number[]} args */
+                    handler: ([buffer, size, count, format, list])=>
+                        cutPrint(1, buffer, size, count, format, ()=>varargsAt(list)),
+                })),
+            _snprintf_s: variadic(
+                'int _snprintf_s(char *buffer, size_t size, size_t count, const char *format, ...)',
+                args=>cutPrint(1, args[0], args[1], args[2], args[3],
+                    ()=>variadicSlots(args, 4))),
+            _snwprintf_s: variadic(
+                'int _snwprintf_s(wchar_t *buffer, size_t size, size_t count, '
+                    + 'const wchar_t *format, ...)',
+                args=>cutPrint(2, args[0], args[1], args[2], args[3],
+                    ()=>variadicSlots(args, 4))),
+            vswprintf_s,
+            swprintf_s: variadicEntry(3, vswprintf_s, variadic(
+                'int swprintf_s(wchar_t *buffer, size_t size, const wchar_t *format, ...)',
+                args=>boundedWide(args[0], args[1], args[2], ()=>variadicSlots(args, 3)))),
+        },
         [PRINT_STYLE]: {
             /**
              * @template T
@@ -1368,14 +1366,12 @@ export function createMsvcrtFunctions(host){
          * The runtimes that keep one end the process here instead (msvcr80.js).
          */
         _invalid_parameter: {
-            sig: 'void _invalid_parameter(const wchar_t *expression, '
-                + 'const wchar_t *function, const wchar_t *file, '
-                + 'unsigned int line, uintptr_t reserved)',
+            sig: 'void _invalid_parameter(const wchar_t *expression, const wchar_t *function, '
+                + 'const wchar_t *file, unsigned int line, uintptr_t reserved)',
             convention: 'cdecl', handler: ()=>0,
         },
 
         /**
-         * unsigned int _get_output_format(void) and
          * Whether %e and %g write the exponent in two digits at least
          * (`_TWO_DIGIT_EXPONENT`) rather than three; the set answers the one
          * before.
@@ -1449,7 +1445,7 @@ export function createMsvcrtFunctions(host){
                 return maxStdio;
             },
         },
-        _getmaxstdio: { convention: 'cdecl', argBytes: 0, handler: ()=>maxStdio },
+        _getmaxstdio: { sig: 'int _getmaxstdio(void)', convention: 'cdecl', handler: ()=>maxStdio },
 
         /** From the machine's random source */
         rand_s: {
@@ -1469,21 +1465,7 @@ export function createMsvcrtFunctions(host){
         ...wideStrings,
         ...createRestartableFunctions({ guest: host.guest, errno }),
 
-        // The `_l` forms take a locale, and the C locale is the only one a
-        // program can hold here: each is its plain form, the locale an
-        // argument more the caller cleans up.
-        ...Object.fromEntries(/** @type {[string, Record<string, any>, string, number][]} */ ([
-            ['_strnicmp_l', narrow, '_strnicmp', 16], ['_memicmp_l', narrow, '_memicmp', 16],
-            ['_tolower_l', narrow, 'tolower', 8], ['_toupper_l', narrow, 'toupper', 8],
-            ['_stricmp_l', narrow, '_stricmp', 12],
-            ['_wcsicmp_l', wideStrings, '_wcsicmp', 12],
-            ['_wcsnicmp_l', wideStrings, '_wcsnicmp', 16],
-            ['_towlower_l', wideClasses, 'towlower', 8],
-            ['_towupper_l', wideClasses, 'towupper', 8],
-        ]).filter(([, from, plain])=>from[plain])
-            .map(([name, from, plain, argBytes])=>[name, { ...from[plain], argBytes }])),
-
-        /** Strnlen. */
+        /** strnlen's. */
         __strncnt: signed('size_t __strncnt(const char *string, size_t count)', secure.strnlen),
         ...createConversionFunctions({
             guest: host.guest,
@@ -1495,13 +1477,10 @@ export function createMsvcrtFunctions(host){
         ...scans,
 
         /**
-         * In the
-         * guest (`inguest-scan.js`): the plain conversions of an ASCII text
+         * In the guest (`inguest-scan.js`): the plain conversions of an ASCII text
          * stored there, the rest handed to the scanner here whole.
          */
-        sscanf: signed(
-            'int sscanf(const char *buffer, const char *format, ...)',
-            variadicEntry(2, scanList, scans.sscanf)),
+        sscanf: variadicEntry(2, scanList, scans.sscanf),
         ...createSortFunctions({
             guest: host.guest,
             callGuest: host.callGuest,
@@ -1511,8 +1490,8 @@ export function createMsvcrtFunctions(host){
         ...createCxxFunctions(host),
         // An engine's inner loops cast: in the guest, not a crossing a cast.
         __RTDynamicCast: signed(
-            'void * __RTDynamicCast(void *object, LONG delta, '
-                + 'void *from, void *to, BOOL isReference)',
+            'void *__RTDynamicCast(void *object, LONG delta, void *from, void *to, '
+                + 'BOOL isReference)',
             guestEntry(inGuestRtti.__RTDynamicCast, RTTI_CODE.__RTDynamicCast, host)),
         ...createProcessFunctions({
             exceptionCell: host.exceptionCell,
@@ -1703,8 +1682,6 @@ export function createMsvcrtFunctions(host){
         ...(host.setRegisters
             ? {
                 /**
-                 * __int64 _atoi64(const char *text)
-                 *
                  * Whitespace, a sign and decimal digits; a value past 64 bits
                  * is clamped as `_strtoi64` clamps it. In the guest
                  * (`inguest-int64.js`), which hands this handler the clamp.
@@ -1712,7 +1689,6 @@ export function createMsvcrtFunctions(host){
                 _atoi64: signed(
                     '__int64 _atoi64(const char *text)',
                     guestEntry(inGuest64._atoi64, INT64_CODE._atoi64, host, {
-                        argBytes: 4,
                         /** @param {number[]} args */
                         handler: ([text])=>{
                             const match = /^[ \t\n\v\f\r]*([+-]?)(\d*)/

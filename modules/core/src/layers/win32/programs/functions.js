@@ -132,10 +132,12 @@ export function createProgramFunctions(host){
 
     return {
         ...Object.fromEntries([...SYSTEM_PROGRAMS.values(), ...PROGRAMS_IN_PLACE]
-            .map(({ routine, run })=>[routine, { argBytes: 0, handler: program(run) }])),
+            .map(({ routine, run })=>[routine,
+                { sig: `DWORD ${routine}(void)`, handler: program(run) }])),
         // The logon's RunOnce pass, called by the first process's start before
         // its program (`synthesiseProcessInit`'s prelude).
-        [RUN_ONCE_ROUTINE]: { argBytes: 0, handler: ()=>asProgram((context, contextFor)=>
-            runOnceAtLogon(context, contextFor, (api, detail)=>host.divergence?.(api, detail))) },
+        [RUN_ONCE_ROUTINE]: { sig: `DWORD ${RUN_ONCE_ROUTINE}(void)`,
+            handler: ()=>asProgram((context, contextFor)=>runOnceAtLogon(context, contextFor,
+                (api, detail)=>host.divergence?.(api, detail))) },
     };
 }

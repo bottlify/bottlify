@@ -22,6 +22,7 @@ import { INTERFACES } from './layout.js';
 import { BITMAPINFOHEADER as B, BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { ICONINFO } from '../user32/structs.js';
 import { wholeAddress } from '../common/pointers.js';
+import { partsOf } from '../../../system/signature.js';
 
 const E_NOTIMPL = 0x80004001 | 0;
 const S_FALSE = 1;
@@ -70,16 +71,32 @@ const PROXIES = Object.freeze({
 /**
  * Proxies of interfaces wincodecsdk.h declares and this build makes no object
  * of: the program's own objects, reached by slot (IUnknown's three first).
+ *
+ * @type {Readonly<Record<string, [slot: number, sig: string][]>>}
  */
 const FOREIGN = Object.freeze({
-    IWICFastMetadataEncoder_Commit: [3, 4],
-    IWICFastMetadataEncoder_GetMetadataQueryWriter: [4, 8],
-    IWICMetadataBlockReader_GetCount: [4, 8],
-    IWICMetadataBlockReader_GetReaderByIndex: [5, 12],
-    IWICMetadataQueryWriter_SetMetadataByName: [7, 12],
-    IWICMetadataQueryWriter_RemoveMetadataByName: [8, 8],
-    IPropertyBag2_Write: [4, 16],
+    IWICFastMetadataEncoder: [[3, 'HRESULT Commit(void)'],
+        [4, 'HRESULT GetMetadataQueryWriter(IWICMetadataQueryWriter **ppIMetadataQueryWriter)']],
+    IWICMetadataBlockReader: [[4, 'HRESULT GetCount(UINT *pcCount)'],
+        [5, 'HRESULT GetReaderByIndex(UINT nIndex, IWICMetadataReader **ppIMetadataReader)']],
+    IWICMetadataQueryWriter: [
+        [7, 'HRESULT SetMetadataByName(LPCWSTR wzName, const PROPVARIANT *pvarValue)'],
+        [8, 'HRESULT RemoveMetadataByName(LPCWSTR wzName)']],
+    IPropertyBag2: [
+        [4, 'HRESULT Write(ULONG cProperties, PROPBAG2 *pPropBag, VARIANT *pvarValue)']],
 });
+
+/**
+ * A proxy export's signature: the method's, the object it is called on first.
+ *
+ * @param {string} iface @param {string} sig
+ */
+const proxySig = (iface, sig)=>{
+    const { result, name, params } = partsOf(sig);
+    const exported = name === 'GetDataPointer' ? 'GetDataPointer_STA' : name;
+    return `${result} ${iface}_${exported}_Proxy(${iface} *THIS_PTR${
+        params === 'void' ? '' : `, ${params}`})`;
+};
 
 /**
  * @typedef {Object} ExportHost
@@ -277,7 +294,7 @@ export function gdiPixels(host, system){
  * The exports, and the classes registered with COM.
  *
  * @param {import('./kit.js').CodecsHost} host
- * @returns {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>}
+ * @returns {Record<string, { sig: string, handler: (args: number[]) => any }>}
  */
 export function createWindowscodecs(host){
     const codecs = createCodecs(host);
@@ -295,53 +312,44 @@ export function createWindowscodecs(host){
     const proxy = (iface, name)=>{
         const { methods } = flatten(iface);
         const slot = methods.findIndex(([m])=>m === name);
-        const argBytes = methods[slot][1];
         return {
-            argBytes,
+            sig: proxySig(iface, methods[slot][2]),
             /** @param {number[]} args */
             handler: ([pointer, ...rest])=>{
-                const object = pointer ? host.objectAt(pointer >>> 0) : null;
+                const object = pointer ? host.objectAt(wholeAddress(pointer)) : null;
                 const record = object?.interfaceFor?.(INTERFACES[iface].iid);
                 const method = record?.methods.find((/** @type {any} */ m)=>m.name === name);
-                if (method?.invoke)
-                {
-                    return method.invoke(object, rest.slice(0, argBytes / 4 - 1));
-                }
-                if (!pointer)
-                {
-                    return 0x80070057 | 0;
-                }
-                return kit.method(host.currentThread(), pointer, 3 + slot,
-                    rest.slice(0, argBytes / 4 - 1));
+                return method?.invoke ? method.invoke(object, rest)
+                    : passed(3 + slot, pointer, rest);
             },
         };
     };
 
-    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
-    const exports = {};
-    for (const [iface, names] of Object.entries(PROXIES))
-    {
-        for (const name of names)
-        {
-            const exported = name === 'GetDataPointer' ? 'GetDataPointer_STA' : name;
-            exports[`${iface}_${exported}_Proxy`] = proxy(iface, name);
-        }
-    }
-    for (const [name, [slot, argBytes]] of Object.entries(FOREIGN))
-    {
-        exports[`${name}_Proxy`] = { argBytes, handler: ([pointer, ...rest])=>(pointer
-            ? kit.method(host.currentThread(), pointer, slot, rest.slice(0, argBytes / 4 - 1))
-            : 0x80070057 | 0) };
-    }
+    /**
+     * A call of a program's own object, by slot.
+     *
+     * @param {number} slot @param {number} pointer @param {number[]} args
+     */
+    const passed = (slot, pointer, args)=>(pointer
+        ? kit.method(host.currentThread(), pointer, slot, args) : 0x80070057 | 0);
 
-    /** @param {string} name @param {number} argBytes */
-    const refused = (name, argBytes)=>({ argBytes, handler: ()=>{
-        kit.diverge(name, 'not provided');
+    const proxies = [
+        ...Object.entries(PROXIES).flatMap(([iface, names])=>names.map(name=>proxy(iface, name))),
+        ...Object.entries(FOREIGN).flatMap(([iface, methods])=>methods.map(([slot, sig])=>({
+            sig: proxySig(iface, sig),
+            handler: (/** @type {number[]} */ [pointer, ...rest])=>
+                passed(slot, pointer, rest),
+        }))),
+    ];
+
+    /** @param {string} sig */
+    const refused = sig=>({ sig, handler: ()=>{
+        kit.diverge(partsOf(sig).name, 'not provided');
         return E_NOTIMPL;
     } });
 
     return {
-        ...exports,
+        ...Object.fromEntries(proxies.map(spec=>[partsOf(spec.sig).name, spec])),
         WICCreateImagingFactory_Proxy: {
             sig: 'HRESULT WICCreateImagingFactory_Proxy(UINT SDKVersion, '
             + 'IWICImagingFactory **)',
@@ -354,11 +362,15 @@ export function createWindowscodecs(host){
             codecs.convertBitmapSource(wholeAddress(format), wholeAddress(source),
                 wholeAddress(out)) },
         WICCreateBitmapFromSection: {
-            argBytes: 28,
+            sig: 'HRESULT WICCreateBitmapFromSection(UINT width, UINT height, '
+                + 'REFWICPixelFormatGUID pixelFormat, HANDLE hSection, UINT stride, UINT offset, '
+                + 'IWICBitmap **ppIBitmap)',
             handler: codecs.bitmapFromSection,
         },
         WICCreateBitmapFromSectionEx: {
-            argBytes: 32,
+            sig: 'HRESULT WICCreateBitmapFromSectionEx(UINT width, UINT height, '
+                + 'REFWICPixelFormatGUID pixelFormat, HANDLE hSection, UINT stride, UINT offset, '
+                + 'WICSectionAccessLevel desiredAccessLevel, IWICBitmap **ppIBitmap)',
             handler: codecs.bitmapFromSection,
         },
         WICCreateColorContext_Proxy: {
@@ -367,12 +379,17 @@ export function createWindowscodecs(host){
             handler: (/** @type {number[]} */ [factory, out])=>(factory === 0 ? 0x80070057 | 0
                 : kit.hand(codecs.makeColorContext(), 'IWICColorContext', wholeAddress(out))),
         },
-        WICMapGuidToShortName: refused('WICMapGuidToShortName', 16),
-        WICMapSchemaToName: refused('WICMapSchemaToName', 20),
-        WICMapShortNameToGuid: refused('WICMapShortNameToGuid', 8),
-        WICSetEncoderFormat_Proxy: refused('WICSetEncoderFormat_Proxy', 16),
-        DllCanUnloadNow: { argBytes: 0, handler: ()=>S_FALSE },
-        DllRegisterServer: { argBytes: 0, handler: ()=>0 },
-        DllUnregisterServer: { argBytes: 0, handler: ()=>0 },
+        WICMapGuidToShortName: refused('HRESULT WICMapGuidToShortName(REFGUID guid, UINT cchName, '
+            + 'WCHAR *wzName, UINT *pcchActual)'),
+        WICMapSchemaToName: refused('HRESULT WICMapSchemaToName(REFGUID guidMetadataFormat, '
+            + 'LPWSTR pwzSchema, UINT cchName, WCHAR *wzName, UINT *pcchActual)'),
+        WICMapShortNameToGuid: refused(
+            'HRESULT WICMapShortNameToGuid(const WCHAR *wzName, GUID *pguid)'),
+        WICSetEncoderFormat_Proxy: refused('HRESULT WICSetEncoderFormat_Proxy('
+            + 'IWICBitmapSource *pSourceIn, IWICPalette *pIPalette, '
+            + 'IWICBitmapFrameEncode *pIFrameEncode, IWICBitmapSource **ppSourceOut)'),
+        DllCanUnloadNow: { sig: 'HRESULT DllCanUnloadNow(void)', handler: ()=>S_FALSE },
+        DllRegisterServer: { sig: 'HRESULT DllRegisterServer(void)', handler: ()=>0 },
+        DllUnregisterServer: { sig: 'HRESULT DllUnregisterServer(void)', handler: ()=>0 },
     };
 }

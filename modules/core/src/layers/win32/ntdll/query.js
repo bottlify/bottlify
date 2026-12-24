@@ -522,10 +522,10 @@ function writeProcesses(guest, base, processes, length){
 }
 
 /**
- * Builds the query half of the table: name -> { argBytes, handler }.
+ * Builds the query half of the table: name -> { sig, handler }.
  *
- * All of these are stdcall, which is the bridge's default, so none of them says
- * so. `argBytes` is the size of the argument list the guest compiled against.
+ * All of these are stdcall, which is the bridge's default, so none of them
+ * says so.
  *
  * @param {QueryHost} host
  */
@@ -1211,7 +1211,6 @@ export function createQueryFunctions(host){
         },
 
         /**
-         * DWORD RtlGetThreadErrorMode(void) and
          * The running thread's error mode, in RTL_SEM_* bits, from its block,
          * where SetThreadErrorMode keeps it too.
          */

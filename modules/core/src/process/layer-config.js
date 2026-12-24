@@ -212,7 +212,7 @@ export async function layerConfig(deps){
             // Where the reader above finds it for a thread with a block,
             // read there directly.
             lastErrorOffset: (long ? TEB64 : TEB).LAST_ERROR,
-            // An address past 4 GiB a handler took as its low dword (`watchCut`).
+            // A 64-bit call to a function with no signature.
             divergence: reportDivergence,
             // Costly and off unless asked for; see the dispatcher.
             traceStrings: options.traceStrings ?? false,
@@ -640,6 +640,8 @@ export async function layerConfig(deps){
                 const bundle = blocks();
                 return bundle?.refusal?.(space, name) ?? bundle?.bring?.(space, name) ?? null;
             },
+            need: (/** @type {string} */ space, /** @type {string[]} */ names)=>
+                blocks()?.need?.(space, names) ?? null,
             bringNow: (/** @type {string} */ space, /** @type {string} */ name)=>{
                 const bundle = blocks();
                 if (typeof bundle?.bringNow !== 'function')
@@ -755,6 +757,7 @@ export async function layerConfig(deps){
             // graphics layer above. Every call goes through a thunk for the
             // reason the mixer does: graphics is created after win32.
             graphics: {
+                bringOpengl: ()=>core().api('graphics').bring('OPENGL32.dll'),
                 pixelFormat: {
                     size: ()=>core().api('graphics').opengl().pixelFormat.size(),
                     count: ()=>core().api('graphics').opengl().pixelFormat.count(),

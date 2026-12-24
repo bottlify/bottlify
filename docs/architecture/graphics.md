@@ -27,6 +27,12 @@ flowchart TB
   SC -->|"OffscreenCanvas"| CV
 ```
 
+- **What a process loads.** Of the drawing APIs' code nothing at its start. It is in four parts
+  ([`api-code.js`](../../modules/core/src/layers/graphics/api-code.js): DirectDraw and Direct3D
+  to 9, Direct3D 10 and 11, OpenGL with GLU, Vulkan), what records its devices for the graphics
+  thread included, and bringing a drawing library brings its part, as any library's code is
+  brought (`docs/architecture/win32.md`). gdi32's pixel-format calls and SwapBuffers wait for
+  OpenGL's, which a program may ask for before it loads OPENGL32.
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL) and
@@ -146,7 +152,9 @@ flowchart TB
   with its devices held leaves nothing. Frames are counted for each scope alone: what an owner lets
   go of waits for the recording it has open, whatever another process presents. A Direct3D 10 or 11 resource's GPU objects live while the
   resource, a view, another device's object of its share or its swap chain does, and are destroyed
-  once the frames that read them are submitted.
+  once the frames that read them are submitted. The bytes of the worker's
+  buffers and textures also come with every frame it presents (`worker.deviceBytes`), so the memory
+  zones have them in play, when nobody asks the worker.
 - **Pipelines, layouts and bind groups** are kept by what they were made from, in one kind of
   cache with one rule and one limit (`webgpu/internal/object-cache.js`): two generations, an entry
   asked for again moving to the newer, the older gone when the newer comes to 20 MB of the GPU
@@ -214,7 +222,10 @@ flowchart TB
   draws take their blocks from and its replay reads, is memory held in the run's cache
   (`d3d8/render.js` `createUniformArena`, `cache/scratch.js` `hold`), one hold a generation:
   outgrown mid-frame, it holds a larger one and lets the old go only at its next reset, after
-  the frame that read it replayed, and all of them when the device goes. A draw takes a block
+  the frame that read it replayed, and all of them when the device goes. What a level's load
+  needed goes back as the game is played, by one rule (`cache/scratch.js` `Use`): once in 120
+  frames shown, an upload's room, an arena or a page of the uniform ring that is over twice the
+  most asked of it in them is let go of, and an arena no frame took in them. A draw takes a block
   there only where its constants hold other bits than the last draw's of the frame
   (`webgpu/internal/kept-block.js`): each forms its block whole, a shader stage's float
   registers up to the last its shader reads and the few the renderer adds, or the fixed
@@ -227,7 +238,10 @@ flowchart TB
   again with it added. Named by what they hold (a family a program added a face to is named by
   that face's bytes), they are shared by the run's processes; one the cache lets go of is drawn
   again as it is asked for, and one it has no room for is read where it was built for that
-  read and drawn again at the next, counted (`pagesRefused`). A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
+  read and drawn again at the next, counted (`pagesRefused`). A font asked for
+  unsmoothed, any font on a surface of eight bits a pixel and fewer, and GetGlyphOutline's one-bit
+  bitmap have glyphs of their own: laid where the strokes fill whole pixels (`gdi/whole-pixels.js`)
+  and then cut at half a coverage. A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
   GetGlyphOutline, DirectWrite's system faces and D3DX's font read its coverage inside the
   read, and D3DX's font reads it again when it writes its page of the device. An OpenGL sized level's RGBA, which a read-back or a copy makes from its
   bytes on a device, is made again at each read and not kept; the processor's rasteriser keeps

@@ -1,0 +1,71 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+
+  Whether a buffer written after a submit changes what that submit draws. WebGPU says it does not:
+  the queue does its work in order, and the engine uses a buffer again as soon as the frame that
+  read it is submitted. Where a browser writes the bytes at once while the GPU still draws, the
+  frame's later draws read the next frame's bytes: a picture with its beginning and no end.
+  buffer-order.js draws and counts, on the page and in a worker; the answer is in window.answer too.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Buffer order probe</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; }
+  pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Buffer order probe</h1>
+<pre id="out">Measuring…</pre>
+<script type="module">
+import { measure } from './buffer-order.js';
+
+const out = document.getElementById('out');
+const lines = [navigator.userAgent];
+const say = line=>{
+    lines.push(line);
+    out.textContent = lines.join('\n');
+};
+const rounds = Number(new URLSearchParams(location.search).get('rounds') ?? 60);
+const answer = { agent: navigator.userAgent, page: null, worker: null };
+try
+{
+    say('on the page:');
+    answer.page = await measure(rounds, say);
+    say('in a worker:');
+    const worker = new Worker(new URL('./buffer-order.js', import.meta.url), { type: 'module' });
+    answer.worker = await new Promise((resolve, reject)=>{
+        worker.onerror = e=>reject(new Error(e.message || 'the worker did not start'));
+        worker.onmessage = ({ data })=>{
+            if (data.line !== undefined)
+            {
+                say(data.line);
+            }
+            else if (data.failed !== undefined)
+            {
+                reject(new Error(data.failed));
+            }
+            else
+            {
+                resolve(data.rows);
+            }
+        };
+        worker.postMessage({ rounds });
+    });
+    say('done');
+}
+catch (e){
+    answer.failed = String(e?.message ?? e);
+    say(`not measured: ${answer.failed}`);
+}
+window.answer = answer;
+</script>
+</body>
+</html>

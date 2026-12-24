@@ -34,6 +34,7 @@ import {
 import { windowsNumber, windowsVersion } from '../kernel32/versions.js';
 import { DOCUMENT_CLASSES } from '../msxml/dom.js';
 import { folderValues, shellFolders } from '../common/known-folders.js';
+import { PROXIED_INTERFACES } from '../oleaut32/proxied.js';
 import { USER_SID_TEXT } from './tokens.js';
 import { HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS } from './hkeys.js';
 
@@ -539,6 +540,15 @@ const machineKeys = (windows, directx, processors, machine64 = false)=>{
         // finds it missing takes the registry for broken and gives up.
         ...['CLSID', 'Interface', 'TypeLib', 'AppID'].map(name=>
             ({ root: HKEY_LOCAL_MACHINE, path: `${MACHINE_CLASSES}\\${name}` })),
+        // The interfaces COM marshals itself: with none under Interface, a program that clears
+        // up after itself deletes the key, which Windows refuses while it has subkeys.
+        ...PROXIED_INTERFACES.flatMap(({ iid, name, methods, proxy })=>
+            Object.entries({ '': name, '\\NumMethods': String(methods),
+                '\\ProxyStubClsid32': proxy }).map(([under, value])=>({
+                root: HKEY_LOCAL_MACHINE,
+                path: `${MACHINE_CLASSES}\\Interface\\${iid}${under}`,
+                values: { '': value },
+            }))),
         // The classes a system library serves in process, as their setup
         // registers them: CoCreateInstance finds the library here and asks its
         // DllGetClassObject for the class, which is how a program that never

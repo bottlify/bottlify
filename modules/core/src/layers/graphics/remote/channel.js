@@ -390,8 +390,19 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     if (sample)
     {
         sample.fill(0);
-        sample[FRAME.BATCHES] = sample[FRAME.FRAMES] = sample[FRAME.DRAWS] = -1;
+        sample[FRAME.BATCHES] = sample[FRAME.FRAMES] = sample[FRAME.DRAWS]
+            = sample[FRAME.BYTES_AT] = -1;
     }
+    /** What the worker's device holds, as this side heard it. @param {number} buffers
+     * @param {number} textures */
+    const heldThere = (buffers, textures)=>{
+        if (sample)
+        {
+            sample[FRAME.BUFFER_BYTES] = buffers;
+            sample[FRAME.TEXTURE_BYTES] = textures;
+            sample[FRAME.BYTES_AT] = performance.now();
+        }
+    };
     let failure = /** @type {string | null} */ (null);
     /** The diagnostics asked for, and those the played side has answered. */
     let asked = 0;
@@ -560,6 +571,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 }
                 latency = message.latency ?? null;
                 gpuMemory = message.gpuMemory ?? null;
+                if (gpuMemory)
+                {
+                    heldThere(gpuMemory.buffers.bytes, gpuMemory.textures.bytes);
+                }
                 told++;
                 hear();
                 break;
@@ -639,8 +654,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 throw new RangeError('remote: a short present');
             }
             const flags = words.getUint32(at + 4, true);
-            const bytes = 8 + (flags & 1 ? 40 : 0) + (flags & 2 ? 24 : 0);
-            if (flags > 3 || flags === 2 || length < bytes)
+            const clocks = 8 + (flags & 1 ? 40 : 0) + (flags & 2 ? 24 : 0);
+            const bytes = clocks + (flags & 4 ? 16 : 0);
+            if (flags > 7 || (flags & 3) === 2 || length < bytes)
             {
                 throw new RangeError('remote: a short frame clock');
             }
@@ -664,6 +680,11 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 sample[FRAME.QUEUE] = words.getFloat64(at + 56, true);
                 sample[FRAME.GPU] = words.getFloat64(at + 64, true);
                 sample[FRAME.REPLAY] = sample[FRAME.READ];
+            }
+            if (flags & 4)
+            {
+                heldThere(words.getFloat64(at + clocks, true),
+                    words.getFloat64(at + clocks + 8, true));
             }
             if (sample && length > bytes)
             {
@@ -1146,6 +1167,14 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          */
         latency: ()=>latency,
 
+        /**
+         * The bytes the worker's device holds, said with every frame it presents, and when it was
+         * heard: null before the first.
+         */
+        deviceBytes: ()=>(sample === null || sample[FRAME.BYTES_AT] < 0 ? null : {
+            buffers: { bytes: sample[FRAME.BUFFER_BYTES] },
+            textures: { bytes: sample[FRAME.TEXTURE_BYTES] }, at: sample[FRAME.BYTES_AT] }),
+
         /** What the worker's device held with its last diagnostics, or null. */
         gpuMemory: ()=>gpuMemory,
 
@@ -1196,6 +1225,8 @@ export { shared as sharedNow };
  * @param {() => FrameLatencyState} [options.latency]  the bound the played device's
  *     presents wait on, where it has one
  * @param {() => any} [options.gpuMemory]  what the worker's device holds (`ledger.js`)
+ * @param {() => Float64Array | null} [options.holding]  the bytes of the device's buffers and
+ *     textures as they stand, said with every present (`ledger.js`)
  * @param {(write: (value: number) => void) => void} [options.times]
  *     writes frames, time to queue and GPU time, in order (`latency.js`)
  * @param {(() => void) | null} [options.whileFull]  what this thread serves while the ring
@@ -1208,8 +1239,8 @@ export { shared as sharedNow };
  * @param {{ name: string }} [options.doing]  where the call being played is named
  */
 export function createReceiver({ played, rings, serve = true, seen = ()=>{}, marked = ()=>true,
-    latency, gpuMemory, times, whileFull = null, run = null, did = ()=>{},
-    doing = { name: '' } })
+    latency, gpuMemory, holding = ()=>null, times, whileFull = null, run = null,
+    did = ()=>{}, doing = { name: '' } })
 {
     let presented = 0;
     /** Whether the reading stopped for what the call played last still reads. */
@@ -1271,8 +1302,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
     /** Presents finish in their order, whatever order their answers settle in.
      * @type {Promise<void> | null} */
     let presents = null;
-    /** When those not finished were sent, the oldest first. @type {number[]} */
-    const presentsSent = [];
     let outstanding = 0;
     let immediate = 0;
 
@@ -1295,9 +1324,9 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         }
     };
 
-    // Count and flags, then five phase words and three latency words where
-    // measured. A device can append three totals and its last frame in the
-    // order of the log's own columns.
+    // Count and flags, then five phase words and three latency words where measured, and what
+    // the device holds. It can append three totals and its last frame in the order of the log's
+    // own columns.
     const shown = ()=>{
         if (failed || say.closed())
         {
@@ -1307,7 +1336,8 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         try
         {
             writer.u32(++presented);
-            writer.u32(measured ? times ? 3 : 1 : 0);
+            const held = holding();
+            writer.u32((measured ? times ? 3 : 1 : 0) | (held ? 4 : 0));
             if (measured)
             {
                 const read = phases['batch-read'];
@@ -1318,6 +1348,11 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
                 writer.f64(sweep.count);
                 writer.f64(sweep.ms);
                 times?.(writer.f64);
+            }
+            if (held)
+            {
+                writer.f64(held[0]);
+                writer.f64(held[1]);
             }
             const figures = played.figures?.();
             if (figures)
@@ -1340,7 +1375,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         }
     };
     const complete = ()=>{
-        presentsSent.shift();
         if (--outstanding === 0)
         {
             presents = null;
@@ -1355,7 +1389,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             return;
         }
         outstanding++;
-        presentsSent.push(batch.sentAt);
         const done = presents ? presents.then(()=>held) : held;
         presents = done.then(complete, fail);
     };
@@ -1474,7 +1507,11 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         seen(buffer, start, length);
         return playBatch(buffer, start, length, sentAt);
     }, run);
-    const serving = serve ? calls.serve() : Promise.resolve();
+    // What stops the reading is said to the sender, not only its ring closed.
+    const serving = serve ? calls.serve().catch(e=>{
+        fail(e);
+        throw e;
+    }) : Promise.resolve();
 
     let countsDue = false;
     return {
@@ -1545,10 +1582,10 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         },
 
         /**
-         * When the program presented the frame that ends now, on its thread's clock: a Present
-         * sends its batch at once, and one that waits for a pipeline ends in its turn.
+         * When the calls being played were sent, on their thread's clock: a Present sends its
+         * batch at once, so as it is played that is when the program presented.
          */
-        presentedAt: ()=>(batch.taking || !presentsSent.length ? batch.sentAt : presentsSent[0]),
+        sentAt: ()=>batch.sentAt,
 
         /** Settles once the root's ring of calls is closed and read to its end. */
         served: ()=>serving,

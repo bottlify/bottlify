@@ -844,15 +844,13 @@ export function createTextureTools(host){
     };
 
     /**
-     * LPCSTR D3DXGetVertexShaderProfile / D3DXGetPixelShaderProfile(LPDIRECT3DDEVICE9)
+     * D3DXGetVertexShaderProfile and D3DXGetPixelShaderProfile: the highest profile of that
+     * kind the device's caps say it runs, or NULL for a NULL device or none.
      *
-     * The highest profile of that kind the device's caps say it runs, or NULL
-     * for a NULL device or none.
-     *
-     * @param {'vs' | 'ps'} kind
+     * @param {string} sig @param {'vs' | 'ps'} kind
      */
-    const profileOf = kind=>({
-        argBytes: 4,
+    const profileOf = (sig, kind)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([device])=>{
             if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
@@ -876,8 +874,10 @@ export function createTextureTools(host){
     });
 
     return {
-        D3DXGetVertexShaderProfile: profileOf('vs'),
-        D3DXGetPixelShaderProfile: profileOf('ps'),
+        D3DXGetVertexShaderProfile: profileOf('LPCSTR D3DXGetVertexShaderProfile('
+            + 'LPDIRECT3DDEVICE9 pDevice)', 'vs'),
+        D3DXGetPixelShaderProfile: profileOf('LPCSTR D3DXGetPixelShaderProfile('
+            + 'LPDIRECT3DDEVICE9 pDevice)', 'ps'),
 
         D3DXCheckTextureRequirements: {
             sig: 'HRESULT D3DXCheckTextureRequirements(LPDIRECT3DDEVICE9 pDevice, UINT *pWidth, '

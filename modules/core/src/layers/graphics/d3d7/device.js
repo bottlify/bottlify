@@ -395,6 +395,7 @@ export function createDirect3D7(ddraw, services = {}){
             holds: services.holds,
             texelCache: services.texelCache ?? null,
             compressedTextures: services.compressedTextures === true,
+            divergence: services.divergence,
         })
         : null;
 
@@ -664,6 +665,7 @@ export function createDirect3D7(ddraw, services = {}){
                 {
                     ddraw.freeStorage(base);
                     ddraw.release('IDirectDraw7');
+                    /** @type {any} */ (buffer).whenGone?.();
                 }
                 return Math.max(count, 0);
             },
@@ -1398,6 +1400,8 @@ export function createDirect3D7(ddraw, services = {}){
                 stopWatchingColor();
                 renderTarget.release();
                 ddraw.release('IDirectDraw7');
+                // What the seam keeps for it (`device-memory.itest.js`).
+                /** @type {any} */ (device).whenGone?.();
                 return 0;
             },
 

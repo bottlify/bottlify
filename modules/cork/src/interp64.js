@@ -26,7 +26,7 @@ import { eflagsOf } from './emit/flags.js';
 import { blockMemoryOf } from './interp.js';
 
 /** @typedef {import('./interp.js').BlockMemory} BlockMemory */
-import { Fault, Unsupported } from './ir.js';
+import { Fault, Unsupported, asChange } from './ir.js';
 import { evaluate64, freshX87 } from './ir64.js';
 import { LOW_SPACE, Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
 
@@ -569,18 +569,24 @@ export function interpret64(state, budget, options = {}){
                 throw new Unsupported(instruction.reason, at);
             }
             const fallthrough = at + instruction.length;
-            if (/** @type {{ atomic?: boolean }} */ (memory).atomic === true
-                && isLocked(instruction))
+            try
             {
-                evaluateLocked(instruction, state);
+                if (/** @type {{ atomic?: boolean }} */ (memory).atomic === true
+                    && isLocked(instruction))
+                {
+                    evaluateLocked(instruction, state);
+                }
+                else if (instruction.op === 'cmpxchg16b' && instruction.prefixes.lock === true)
+                {
+                    state.blockMemory.held(()=>evaluate64(instruction, state));
+                }
+                else
+                {
+                    evaluate64(instruction, state);
+                }
             }
-            else if (instruction.op === 'cmpxchg16b' && instruction.prefixes.lock === true)
-            {
-                state.blockMemory.held(()=>evaluate64(instruction, state));
-            }
-            else
-            {
-                evaluate64(instruction, state);
+            catch (e){
+                throw asChange(e, instruction);
             }
             jumped = Number(state.rip) !== fallthrough;
             // The host looks at TF before the next one.

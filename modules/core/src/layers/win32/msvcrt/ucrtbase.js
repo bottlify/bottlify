@@ -28,10 +28,10 @@
 import { INVALID_PARAMETERS, createInvalidParameterRuntime, watchedExports }
     from './invalid-parameter.js';
 import { addSecondNames, UCRTBASE_SECOND_NAMES } from './second-names.js';
-import { scanStandardDecimal, STANDARD_NUMBERS } from './convert.js';
+import { longLongReadings, STANDARD_NUMBERS } from './convert.js';
 import { SYSTEM_ERRORS } from './errors.js';
-import { setSingle } from './float.js';
-import { STANDARD_SCAN, VARIADIC_SLOTS } from './scan.js';
+import { cdecl, VARIADIC_SLOTS } from './cdecl.js';
+import { STANDARD_SCAN } from './scan.js';
 import { PRINT_STYLE } from './format.js';
 import { fileLayout } from './stdio.js';
 import { STANDARD_TIME_FORMATS } from './time.js';
@@ -282,11 +282,11 @@ export function createUcrtbaseFunctions(crt, host){
      * `_W_Getdays` and `_W_Getmonths`: the narrow list the runtime makes,
      * as a wide string of its own from the heap, the narrow one freed.
      *
-     * @param {Record<string, any>} narrow
+     * @param {string} sig @param {Record<string, any>} narrow
      */
-    const widened = narrow=>({
+    const widened = (sig, narrow)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 0,
         handler: ()=>{
             const text = wholeAddress(narrow.handler([]));
             if (text === 0)
@@ -302,6 +302,11 @@ export function createUcrtbaseFunctions(crt, host){
             }
             return wide;
         },
+    });
+
+    const atQuickExit = cdecl('int at_quick_exit(void (*function)(void))', ([fn])=>{
+        quickExit.push(wholeAddress(fn));
+        return 0;
     });
 
     /** The 2005 runtime's strftime family as the universal runtime has it. */
@@ -336,9 +341,9 @@ export function createUcrtbaseFunctions(crt, host){
 
         /** The same with a wide format, to a stream. */
         __stdio_common_vfwprintf: {
+            sig: 'int __stdio_common_vfwprintf(unsigned __int64 options, FILE *stream, '
+                + 'const wchar_t *format, _locale_t locale, va_list args)',
             convention: 'cdecl',
-            argBytes: 24,
-            quadwords: [0],
             /** @param {number[]} args */
             handler: ([options, , stream, format, , list])=>styled(options,
                 ()=>crt.vfwprintf.handler([stream, format, list])),
@@ -353,28 +358,27 @@ export function createUcrtbaseFunctions(crt, host){
                 + 'char *buffer, size_t count, const char *format, _locale_t locale, va_list args)',
             guestEntry(inGuestPrint.__stdio_common_vsprintf,
                 PRINT_CODE.__stdio_common_vsprintf, host, {
-                    argBytes: 28,
                     /** @param {number[]} args */
                     handler: ([options, , buffer, count, format, , list])=>styled(options,
                         ()=>narrowCounted(options, buffer, count, format, list)),
                 })),
 
         /** The same in wide characters. */
-        __stdio_common_vswprintf: guestEntry(inGuestPrint.__stdio_common_vswprintf,
-            PRINT_CODE.__stdio_common_vswprintf, host, {
-                argBytes: 28,
-                /** @param {number[]} args */
-                handler: ([options, , buffer, count, format, , list])=>styled(options,
-                    ()=>wideCounted(options, buffer, count, format, list)),
-            }),
-
+        __stdio_common_vswprintf: signed(
+            'int __stdio_common_vswprintf(unsigned __int64 options, wchar_t *buffer, '
+                + 'size_t count, const wchar_t *format, _locale_t locale, va_list args)',
+            guestEntry(inGuestPrint.__stdio_common_vswprintf,
+                PRINT_CODE.__stdio_common_vswprintf, host, {
+                    /** @param {number[]} args */
+                    handler: ([options, , buffer, count, format, , list])=>styled(options,
+                        ()=>wideCounted(options, buffer, count, format, list)),
+                })),
 
         __stdio_common_vsprintf_s: signed(
             'int __stdio_common_vsprintf_s(unsigned __int64 options, '
                 + 'char *buffer, size_t size, const char *format, _locale_t locale, va_list args)',
             guestEntry(inGuestPrint.__stdio_common_vsprintf_s,
                 PRINT_CODE.__stdio_common_vsprintf_s, host, {
-                    argBytes: 28,
                     /** @param {number[]} args */
                     handler: ([options, , buffer, size, format, , list])=>styled(options,
                         ()=>crt.vsprintf_s.handler([buffer, size, format, list])),
@@ -439,8 +443,6 @@ export function createUcrtbaseFunctions(crt, host){
         },
 
         /**
-         * errno_t _configure_narrow_argv(_crt_argv_mode mode) and its wide twin
-         *
          * The vector is made the first time anything asks for it
          * (`__p___argv`), whichever mode: Windows expands no wildcards for a
          * program, and the runtime does only when it was linked to.
@@ -450,15 +452,17 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             handler: ()=>0,
         },
-        _configure_wide_argv: { convention: 'cdecl', argBytes: 4, handler: ()=>0 },
+        _configure_wide_argv: { sig: 'errno_t _configure_wide_argv(_crt_argv_mode mode)',
+            convention: 'cdecl', handler: ()=>0 },
 
-        /** int _initialize_narrow_environment(void) and its wide twin: made when first read. */
+        // The environment and its wide twin are made when first read.
         _initialize_narrow_environment: {
             sig: 'int _initialize_narrow_environment(void)',
             convention: 'cdecl',
             handler: ()=>0,
         },
-        _initialize_wide_environment: { convention: 'cdecl', argBytes: 0, handler: ()=>0 },
+        _initialize_wide_environment: { sig: 'int _initialize_wide_environment(void)',
+            convention: 'cdecl', handler: ()=>0 },
 
         /** The environment main is handed. */
         _get_initial_narrow_environment: {
@@ -476,25 +480,9 @@ export function createUcrtbaseFunctions(crt, host){
         /** `atexit` as the start-up registers it. */
         _crt_atexit: crt.atexit,
 
-        /** int at_quick_exit(void (*function)(void)) and the start-up's `_crt_at_quick_exit` */
-        at_quick_exit: {
-            sig: 'int at_quick_exit(void (*function)(void))',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([fn])=>{
-                quickExit.push(wholeAddress(fn));
-                return 0;
-            },
-        },
-        _crt_at_quick_exit: {
-            convention: 'cdecl',
-            argBytes: 4,
-            /** @param {number[]} args */
-            handler: ([fn])=>{
-                quickExit.push(fn >>> 0);
-                return 0;
-            },
-        },
+        at_quick_exit: atQuickExit,
+        /** The same as the start-up calls it. */
+        _crt_at_quick_exit: atQuickExit,
 
         /**
          * What `at_quick_exit` registered, last first, and the process ends
@@ -604,8 +592,8 @@ export function createUcrtbaseFunctions(crt, host){
          * the process ends (decisions.md A255).
          */
         _set_invalid_parameter_handler: {
-            sig: '_invalid_parameter_handler _s'
-                + 'et_invalid_parameter_handler( _invalid_parameter_handler handler)',
+            sig: '_invalid_parameter_handler '
+                + '_set_invalid_parameter_handler(_invalid_parameter_handler handler)',
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([handler])=>invalid.set(handler),
@@ -618,21 +606,18 @@ export function createUcrtbaseFunctions(crt, host){
         },
 
         /**
-         * _invalid_parameter_handler _set_thread_local_invalid_parameter_handler(
-         *     _invalid_parameter_handler handler) and its getter: the calling
-         *     thread's own, asked before the process's.
+         * The calling thread's own, asked before the process's.
          */
         _set_thread_local_invalid_parameter_handler: {
-            sig: '_invalid_parameter_handler _s'
-                + 'et_thread_local_invalid_parameter_handler(_invalid_parameter_handler handler)',
+            sig: '_invalid_parameter_handler '
+                + '_set_thread_local_invalid_parameter_handler(_invalid_parameter_handler handler)',
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([handler])=>invalid.setThread?.(handler) ?? 0,
         },
         _get_thread_local_invalid_parameter_handler: {
-            returns: 'pointer',
+            sig: '_invalid_parameter_handler _get_thread_local_invalid_parameter_handler(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>invalid.getThread?.() ?? 0,
         },
 
@@ -673,11 +658,11 @@ export function createUcrtbaseFunctions(crt, host){
         _seh_filter_exe: crt._XcptFilter,
         _seh_filter_dll: crt._XcptFilter,
 
-        /** Msvcrt's under C names. */
+        /** msvcrt's under C names. */
         _set_new_mode: crt['?_set_new_mode@@YAHH@Z'],
-        _query_new_mode: crt['?_query_new_mode@@YAHXZ'],
+        _query_new_mode: signed('int _query_new_mode(void)', crt['?_query_new_mode@@YAHXZ']),
 
-        /** Std::terminate under the name C callers link. */
+        /** std::terminate under the name C callers link. */
         terminate: signed('void terminate(void)', crt['?terminate@@YAXXZ'] ?? crt.abort),
 
         /**
@@ -712,48 +697,11 @@ export function createUcrtbaseFunctions(crt, host){
             },
         },
 
-        /**
-         * Strtod's reading, rounded
-         * to a float, ERANGE for one past a float's range.
-         */
-        ...host.fpu ? {
-            strtof: {
-                sig: 'float strtof(const char *str, char **end)',
-                convention: 'cdecl',
-                /** @param {number[]} args */
-                handler: ([text, end])=>{
-                    const scanned = wholeAddress(text) === 0 ? null
-                        : scanStandardDecimal(guest.cstr(text, 1024));
-                    if (wholeAddress(end) !== 0)
-                    {
-                        guest.setPtr(end, scanned ? text + scanned.end : text);
-                    }
-                    const value = Math.fround(scanned?.value ?? 0);
-                    // Past a float's range from a finite double; an infinity or
-                    // a NaN read as such is none.
-                    if (scanned && (scanned.range
-                        || Number.isFinite(scanned.value) && !Number.isFinite(value)
-                        || value === 0 && scanned.value !== 0))
-                    {
-                        fail(ERANGE);
-                    }
-                    setSingle(/** @type {import('./float.js').FloatHost} */ (host.fpu), value);
-                    return 0;
-                },
-            },
-        } : {},
-
-        /**
-         * long long strtoll(...), unsigned long long strtoull(...) and the wide
-         * wcstoll and wcstoull: C99's names for the 64-bit readings.
-         */
-        strtoll: crt._strtoi64,
-        strtoull: crt._strtoui64,
-        ...crt._wcstoi64 ? { wcstoll: crt._wcstoi64, wcstoull: crt._wcstoui64 } : {},
+        ...longLongReadings(crt),
 
         /** The locale never changes here. */
         _lock_locales: { sig: 'void _lock_locales(void)', convention: 'cdecl', handler: ()=>0 },
-        _unlock_locales: { convention: 'cdecl', argBytes: 0, handler: ()=>0 },
+        _unlock_locales: { sig: 'void _unlock_locales(void)', convention: 'cdecl', handler: ()=>0 },
 
         /**
          * The names of the locale's categories, LC_ALL to LC_TIME: none, for
@@ -788,7 +736,7 @@ export function createUcrtbaseFunctions(crt, host){
         /** `_tzname`, the zone's two names. */
         __tzname: crt.__p__tzname,
 
-        /** Msvcrt's under its C name. */
+        /** msvcrt's under its C name. */
         _set_new_handler: crt['?_set_new_handler@@YAP6AHI@ZP6AHI@Z@Z'],
 
         ...host.commandLine ? {
@@ -846,12 +794,10 @@ export function createUcrtbaseFunctions(crt, host){
         },
 
         __stdio_common_vswprintf_s: signed(
-            'int __stdio_common_vswprintf_s(unsigned __int64 options, '
-                + 'wchar_t *buffer, size_t size, const wchar_t *format, _locale_t locale, '
-                + 'va_list args)',
+            'int __stdio_common_vswprintf_s(unsigned __int64 options, wchar_t *buffer, '
+                + 'size_t size, const wchar_t *format, _locale_t locale, va_list args)',
             guestEntry(inGuestPrint.__stdio_common_vswprintf_s,
                 PRINT_CODE.__stdio_common_vswprintf_s, host, {
-                    argBytes: 28,
                     /** @param {number[]} args */
                     handler: ([options, , buffer, size, format, , list])=>styled(options,
                         ()=>crt.vswprintf_s.handler([buffer, size, format, list])),
@@ -930,8 +876,8 @@ export function createUcrtbaseFunctions(crt, host){
          * The day and
          * month names `_Getdays` and `_Getmonths` list, wide.
          */
-        _W_Getdays: { sig: 'wchar_t * _W_Getdays(void)', ...widened(crt._Getdays) },
-        _W_Getmonths: { ...widened(crt._Getmonths), returns: 'pointer' },
+        _W_Getdays: widened('wchar_t *_W_Getdays(void)', crt._Getdays),
+        _W_Getmonths: widened('wchar_t *_W_Getmonths(void)', crt._Getmonths),
 
         /** `_Gettnames`'s table, handed back to `_Wcsftime`. */
         _W_Gettnames: crt._Gettnames,

@@ -35,8 +35,8 @@ So every resource has one owner, and the owner's end is where it goes.
 4. The presenter goes, then the pool of translators.
 5. `runOver()`: the modules let go of what they kept.
 
-Steps 4 and 5 are done whatever failed before them; 2 and 3 are not where step 1 failed. A second
-`dispose()` waits for the first. After it a call that needs the engine is refused, the error's `reason` `disposed`, and never answered
+Every step is done whatever failed before it; `dispose()` then rejects with the first failure, and
+each is told as an `error` event. A second `dispose()` waits for the first. After it a call that needs the engine is refused, the error's `reason` `disposed`, and never answered
 with nothing as though there were nothing.
 
 ## Adding a resource

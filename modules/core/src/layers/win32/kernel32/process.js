@@ -10,7 +10,6 @@ import { lowDword, pointerWidth, wholeAddress } from '../common/pointers.js';
 import { setCondition, verifyVersion, windowsVersion } from './versions.js';
 import { UPTIME_MS } from '../../../system/guest-time.js';
 import { imm32 } from '../../../system/x86.js';
-import { argBytesOf, signed } from '../../../system/signature.js';
 import { placeCompiled } from '../../../system/guest-code.js';
 import { guestExport } from '../msvcrt/guest-code.js';
 import { COMPILED } from './inguest.calls.js';
@@ -84,6 +83,9 @@ const CSD_VERSION = 20;
 
 /** The pseudo-handle GetCurrentProcess returns; it is -1 on every Windows. */
 const CURRENT_PROCESS = 0xffffffff;
+
+/** What the pointer encoders answer: the pointer they are given. @param {number[]} args */
+const pointerAsIs = ([pointer])=>wholeAddress(pointer);
 
 /** EncodePointer and DecodePointer's guest code: `mov eax, [esp+4]; ret 4`. */
 const POINTER_AS_IS = [0x8b, 0x44, 0x24, 0x04, 0xc2, 0x04, 0x00];
@@ -825,10 +827,10 @@ export function tickCountCode(block, perMs = 0){
 }
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
- * All of these are stdcall, which is the bridge's default, so none of them says
- * so. `argBytes` is the size of the argument list the guest compiled against.
+ * All of these are stdcall, which is the bridge's default, so none of them
+ * says so.
  *
  * @param {ProcessHost} host
  */
@@ -915,7 +917,7 @@ export function createProcessFunctions(host){
      * @param {(pointer: number) => string} read
      */
     const moduleHandleEx = read=>({
-        argBytes: 12,
+        sig: 'BOOL GetModuleHandleEx(DWORD dwFlags, LPCSTR lpModuleName, HMODULE *phModule)',
         /** @param {number[]} args */
         handler: ([flags, name, out])=>{
             const PIN = 1;
@@ -972,12 +974,12 @@ export function createProcessFunctions(host){
         }
         const allocate = host.allocateCode ?? host.allocate;
         const getTrap = builder.register('<tls-get>', {
-            argBytes: 4,
+            ...table.TlsGetValue,
             /** @param {number[]} args */
             handler: args=>table.TlsGetValue.handler(args),
         });
         const setTrap = builder.register('<tls-set>', {
-            argBytes: 8,
+            ...table.TlsSetValue,
             /** @param {number[]} args */
             handler: args=>table.TlsSetValue.handler(args),
         });
@@ -1136,7 +1138,7 @@ export function createProcessFunctions(host){
          */
         const place = (label, name, code)=>{
             const trap = builder.register(label, {
-                argBytes: argBytesOf(table[name]),
+                ...table[name],
                 /** @param {number[]} args */
                 handler: args=>table[name].handler(args),
             });
@@ -1191,7 +1193,7 @@ export function createProcessFunctions(host){
         }
         const entry = ex ?? table.Sleep;
         const trap = builder.register(`KERNEL32.dll!${name}`, {
-            argBytes: argBytesOf(entry),
+            ...entry,
             /** @param {number[]} args */
             handler: args=>entry.handler(args),
         });
@@ -1354,7 +1356,7 @@ export function createProcessFunctions(host){
     // ones under different names and call them rather than repeating them.
     /**
      * @type {Record<string, { argBytes?: number, sig?: string, handler: Function,
-     *     guest?: (builder: import('./sync.js').GuestBuilder) => number,
+     *     noRoom?: number, guest?: (builder: import('./sync.js').GuestBuilder) => number,
      *     code?: () => Uint8Array, long?: () => Uint8Array, quadwords?: number[],
      *     sizes?: number[], returns?: string }>}
      */
@@ -1458,16 +1460,10 @@ export function createProcessFunctions(host){
                 : guest.wstr(wholeAddress(pointer), WHOLE_NAME * 2) ?? ''),
         },
 
-        GetModuleHandleExA: signed(
-            'BOOL GetModuleHandleExA(DWORD dwFlags, '
-                + 'LPCSTR lpModuleName, HMODULE *phModule)',
-            moduleHandleEx(pointer=>guest.cstr(pointer, WHOLE_NAME))),
+        GetModuleHandleExA: moduleHandleEx(pointer=>guest.cstr(pointer, WHOLE_NAME)),
 
-        GetModuleHandleExW: signed(
-            'BOOL GetModuleHandleExW(DWORD dwFlags, '
-                + 'LPCWSTR lpModuleName, HMODULE *phModule)',
-            moduleHandleEx(pointer=>
-                guest.wstr(pointer, WHOLE_NAME * 2) ?? '')),
+        GetModuleHandleExW: moduleHandleEx(pointer=>
+            guest.wstr(pointer, WHOLE_NAME * 2) ?? ''),
 
         /**
          * A desktop on mains power: online, no system battery, its charge and
@@ -1672,7 +1668,8 @@ export function createProcessFunctions(host){
             },
         },
         QueryUnbiasedInterruptTimePrecise: {
-            argBytes: 4,
+            sig: 'void QueryUnbiasedInterruptTimePrecise('
+                + 'PULONGLONG lpUnbiasedInterruptTimePrecise)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 if ((pointer >>> 0) !== 0)
@@ -1992,6 +1989,7 @@ export function createProcessFunctions(host){
 
         TlsAlloc: {
             sig: 'DWORD TlsAlloc(VOID)',
+            noRoom: -1,
             handler: ()=>{
                 const index = slots.indexOf(null);
                 if (index < 0)
@@ -2102,26 +2100,22 @@ export function createProcessFunctions(host){
          */
         EncodePointer: {
             sig: 'PVOID EncodePointer(PVOID Ptr)',
-            /** @param {number[]} args */
-            handler: ([pointer])=>wholeAddress(pointer),
+            handler: pointerAsIs,
             code: ()=>Uint8Array.from(POINTER_AS_IS),
         },
         DecodePointer: {
-            argBytes: 4,
-            /** @param {number[]} args */
-            handler: ([pointer])=>pointer >>> 0,
+            sig: 'PVOID DecodePointer(PVOID Ptr)',
+            handler: pointerAsIs,
             code: ()=>Uint8Array.from(POINTER_AS_IS),
         },
         /** The same pair, under the names a runtime built for a system DLL uses. */
         EncodeSystemPointer: {
-            argBytes: 4,
-            /** @param {number[]} args */
-            handler: ([pointer])=>pointer >>> 0,
+            sig: 'PVOID EncodeSystemPointer(PVOID Ptr)',
+            handler: pointerAsIs,
         },
         DecodeSystemPointer: {
-            argBytes: 4,
-            /** @param {number[]} args */
-            handler: ([pointer])=>pointer >>> 0,
+            sig: 'PVOID DecodeSystemPointer(PVOID Ptr)',
+            handler: pointerAsIs,
         },
     };
     // At 64 bits the same routines in x86-64 (`long`), a routine that hands

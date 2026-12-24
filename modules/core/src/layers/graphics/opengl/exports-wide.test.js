@@ -11,11 +11,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ARGUMENT_WORDS, argumentShape, createOpengl } from './exports.js';
+import { ARGUMENT_WORDS, declarationOf, createOpengl } from './exports.js';
 import { GL } from './constants.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { roomy } from '../../cache/testing.fixture.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { argBytesOf, shapeOf } from '../../../system/signature.js';
 import { glRun } from './run.fixture.js';
 
 /** The program's memory, and each pointer argument's own part of it. */
@@ -135,7 +135,7 @@ function watched(base){
         const whole = new Set();
         /** @type {Set<number>} */
         const cut = new Set();
-        const words = argBytesOf(table[name]) / 4;
+        const words = argBytesOf({ sig: declarationOf(name) }) / 4;
         const ways = GIVEN[name] ? [GIVEN[name]]
             : WORDS.map(word=>Array.from({ length: words }, ()=>word));
         for (const answer of ANSWERS)
@@ -187,7 +187,7 @@ test('no entry point cuts an address past 4 GiB to its low dword', ()=>{
     const wrong = [];
     for (const name of Object.values(ARGUMENT_WORDS).flat())
     {
-        const { addresses = [] } = argumentShape(name);
+        const { addresses = [] } = shapeOf({ sig: declarationOf(name) });
         if (addresses.length === 0)
         {
             continue;
@@ -289,12 +289,20 @@ for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, 0x90000000], 
 }
 
 test('what an export takes is told to the bridge from its one signature', ()=>{
-    assert.deepEqual(argumentShape('glVertexPointer'), { addresses: [3] });
-    assert.deepEqual(argumentShape('glBufferSubData'), { sizes: [1, 2], addresses: [3] });
-    assert.deepEqual(argumentShape('glClientWaitSync'), { addresses: [0], quadwords: [2] });
-    assert.deepEqual(argumentShape('glMapBufferRange'), { returns: 'pointer', sizes: [1, 2] });
-    assert.deepEqual(argumentShape('glMap2d'),
+    /** @param {string} name */
+    const told = name=>{
+        const shape = Object.entries(shapeOf({ sig: declarationOf(name) }))
+            .filter(([key, value])=>key !== 'argBytes' && (typeof value === 'string'
+                || Object.keys(value ?? {}).length > 0));
+        return Object.fromEntries(shape);
+    };
+    assert.deepEqual(told('glVertex3i'), {});
+    assert.deepEqual(told('glUniform3f'), { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } });
+    assert.deepEqual(told('glVertexPointer'), { addresses: [3] });
+    assert.deepEqual(told('glBufferSubData'), { sizes: [1, 2], addresses: [3] });
+    assert.deepEqual(told('glClientWaitSync'), { addresses: [0], quadwords: [2] });
+    assert.deepEqual(told('glMapBufferRange'), { returns: 'pointer', sizes: [1, 2] });
+    assert.deepEqual(told('glMap2d'),
         { floats: { 1: 'f64', 3: 'f64', 7: 'f64', 9: 'f64' }, addresses: [13] });
-    assert.deepEqual(argumentShape('wglGetProcAddress'), { returns: 'pointer', addresses: [0] });
-    assert.throws(()=>argumentShape('glNoSuch'), /no signature/);
+    assert.deepEqual(told('wglGetProcAddress'), { returns: 'pointer', addresses: [0] });
 });

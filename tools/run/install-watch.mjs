@@ -214,7 +214,6 @@ const layerSpecs = await Promise.all(layerIds.map(async id=>{
     return {
         id,
         fetch: fileFetcher(handle),
-        store: diskDirectory(join(bundleDir(id), 'blocks')),
         prefetch: false,
     };
 }));
@@ -240,15 +239,13 @@ const mountBundle = async id=>{
         // over whatever session there is rather than as one.
         storage: null,
         files: seeded,
+        // The run's cache kept in a folder (`--blocks DIR`, the bundle's own by
+        // default) as a page keeps it in its origin's storage, so a second run
+        // finds the blocks the first one read.
+        pageFile: { root: diskDirectory(argv.includes('--blocks')
+            ? argv[argv.indexOf('--blocks') + 1] : join(directory, 'blocks')) },
         bundle: {
             fetch: fileFetcher(handle),
-            // The blocks read kept in a folder (`--blocks DIR`, the bundle's
-            // own by default) as a page keeps them in its origin's storage:
-            // in memory the pool holds 64 MiB, and a program whose libraries
-            // are larger than that fetches and inflates every block again on
-            // each pass the loader makes over them.
-            store: diskDirectory(argv.includes('--blocks')
-                ? argv[argv.indexOf('--blocks') + 1] : join(directory, 'blocks')),
             prefetch: false,
             prefix: placement.prefix,
             ...layerSpecs.length > 0 ? { layers: layerSpecs } : {},
