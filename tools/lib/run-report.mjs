@@ -68,6 +68,20 @@ export function describeRelinkWave({ relinkWave: wave }){
 }
 
 /**
+ * What the relinks took over in all, and how much of it the program had not entered lately: code
+ * a move makes no faster.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeRelinkTook({ relinkTook: took }){
+    return took ? `the relinks took ${took.regions} regions of ${took.modules} modules,`
+        + ` ${mib(took.bytes)} MiB; not entered lately: ${took.idleRegions} regions, and all of`
+        + ` ${took.idleModules} modules, ${mib(took.idleBytes)} MiB`
+        : 'what the relinks took: not measured';
+}
+
+/**
  * Where the translator's batches were made, in one line (cork's `batchRooms`): in ranges of
  * the run's free pages, or in arrays of their own.
  *

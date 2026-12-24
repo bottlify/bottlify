@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinkWave,
+import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinkTook,
+    describeRelinkWave,
     describeRelinked,
     describeShare,
     describeLinks,
@@ -193,6 +194,14 @@ test('the line of a flat process\'s run says why it was left and how its frames 
     assert.match(line, /^its run left after 12 instructions: so \(then 328 frames off/);
     assert.match(line, /167 of them .* in 2 pieces: 118 at 0x400000, 49 at 0x10000;/);
     assert.match(line, /; now 3 frames off/);
+});
+
+test('the line of what relinks took says how much of it was not entered lately', ()=>{
+    assert.equal(describeRelinkTook({ relinkTook: { modules: 146, regions: 4232,
+        bytes: 73 << 20, idleRegions: 2100, idleModules: 40, idleBytes: 11 << 20 } }),
+    'the relinks took 4232 regions of 146 modules, 73.0 MiB; not entered lately: 2100 regions,'
+        + ' and all of 40 modules, 11.0 MiB');
+    assert.match(describeRelinkTook({}), /not measured$/);
 });
 
 test('the line of a relink says what was held at once and what kept the old', ()=>{

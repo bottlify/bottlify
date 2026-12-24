@@ -176,6 +176,9 @@ test('a relink puts the regions entered lately in one module and the rest in sma
             await until(m, ()=>diagnostics(m).relinkWave.regions > 0);
             const { from, most, after, ...left } = diagnostics(m).relinkWave;
             assert.deepEqual(left, { regions: 8, modules: 4, mixed: 2 });
+            const { bytes, idleBytes, ...took } = d.relinkTook;
+            assert.deepEqual(took, { modules: 4, regions: 8, idleRegions: 6, idleModules: 2 });
+            assert.ok(idleBytes > 0 && idleBytes < bytes, `${idleBytes} ${bytes}`);
             assert.ok(from > 0 && most > from && after < most, `${from} ${most} ${after}`);
             const before = d.crossingsAll;
             m.setReg(2, 0);
