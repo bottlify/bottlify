@@ -26,7 +26,7 @@ const drawnOnce = (bits, then)=>callProgram({
     bits,
     imports: {
         'KERNEL32.dll': ['Sleep'],
-        'USER32.dll': ['CreateWindowExA', 'GetDC', 'FillRect', 'GetMessageA'],
+        'USER32.dll': ['CreateWindowExA', 'GetDC', 'FillRect', 'GetMessageA', 'ReleaseDC'],
         'GDI32.dll': ['CreateSolidBrush'],
     },
     cells: [],
@@ -51,6 +51,11 @@ const drawnOnce = (bits, then)=>callProgram({
         if (then === 'waiting')
         {
             p.call('GetMessageA', p.at('message'), { of: 'quiet' }, 0, 0);
+        }
+        else
+        {
+            // The ordinary form: the context is given back before the draw is shown.
+            p.call('ReleaseDC', { of: 'window' }, { of: 'dc' });
         }
         p.call('Sleep', FOREVER);
     },

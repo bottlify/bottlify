@@ -19,9 +19,18 @@ export function createCallLater(kernel, name){
     const idle = [];
     return (delay, fire)=>{
         const timer = idle.pop() ?? kernel.createTimer({ name });
-        return timer !== null && kernel.armTimer(timer, kernel.timeNow() + delay, 0, ()=>{
+        if (timer === null)
+        {
+            return false;
+        }
+        const armed = kernel.armTimer(timer, kernel.timeNow() + delay, 0, ()=>{
             idle.push(timer);
             fire();
         }) === true;
+        if (!armed)
+        {
+            idle.push(timer);
+        }
+        return armed;
     };
 }

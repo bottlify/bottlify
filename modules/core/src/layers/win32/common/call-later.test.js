@@ -45,6 +45,11 @@ test('two calls wait at once, each its own time, and a timer that fired serves t
     advance(50);
     assert.deepEqual(ran, ['picture', 'hook', 'again']);
     assert.equal(timers.length, 2);
+    let made = 0;
+    const refused = createCallLater({ createTimer: ()=>({ number: made++ }), timeNow: ()=>0,
+        armTimer: ()=>false }, 'refused');
+    assert.deepEqual([refused(1, ()=>{}), refused(1, ()=>{}), made], [false, false, 1],
+        'a timer that was not armed serves the next');
     assert.equal(createCallLater({ createTimer: ()=>null, timeNow: ()=>0,
         armTimer: ()=>true }, 'none')(1, ()=>{}), false, 'no clock');
 });

@@ -4820,13 +4820,15 @@ export function createWindowFunctions(host){
 
     // --- Painting: the desktop, the frame, and who repaints after whom ---
 
+    /** Whether something has been drawn since the desktop was last shown. */
+    let presentPending = false;
     /**
-     * What has been drawn since the desktop was last shown, or null for nothing: the one context
-     * a program drew through, or none where there were several or the window manager drew.
+     * The one context a program drew it through; undefined where there were several or the
+     * window manager drew.
      *
-     * @type {{ dc?: any } | null}
+     * @type {any}
      */
-    let toShow = null;
+    let presentFor;
     /** Whether the clock was asked to show a draw held back (`showHeld`). */
     let showing = false;
     /**
@@ -4837,7 +4839,8 @@ export function createWindowFunctions(host){
      */
     let paintingSince = null;
     const painted = ()=>{
-        toShow = {};
+        presentPending = true;
+        presentFor = undefined;
     };
 
     /**
@@ -4846,10 +4849,11 @@ export function createWindowFunctions(host){
      * pass, and also the next pump after a program drew outside one.
      */
     const presentIfPainted = ()=>{
-        if (toShow)
+        if (presentPending)
         {
-            const { dc } = toShow;
-            toShow = null;
+            const dc = presentFor;
+            presentPending = false;
+            presentFor = undefined;
             host.present?.(dc);
         }
     };
@@ -4875,7 +4879,7 @@ export function createWindowFunctions(host){
         {
             presentIfPainted();
         }
-        else if (toShow && !showing)
+        else if (presentPending && !showing)
         {
             showing = host.later?.(PAINT_HOLD_MS - ((host.now?.() ?? 0)
                 - /** @type {number} */ (paintingSince)), ()=>{
@@ -7551,7 +7555,8 @@ export function createWindowFunctions(host){
          * one too.
          */
         drawn(dc){
-            toShow = !toShow || toShow.dc === dc ? { dc } : {};
+            presentFor = !presentPending || presentFor === dc ? dc : undefined;
+            presentPending = true;
             showHeld();
         },
 
