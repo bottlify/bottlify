@@ -13,9 +13,33 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch, describeOpenings,
+    describeTakenOff, takenOff,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
+
+test('what the other executors took off the first is told against one doing it all', ()=>{
+    const own = { hereMs: 600, answerMs: 100, waitMs: 250, betweenMs: 50, hereRetired: 3e9,
+        elsewhereRetired: 2e9 };
+    const remotes = [{ index: 1, slicesMs: 700, answerWaitMs: 200 }];
+    const whole = takenOff({ own, remotes });
+    assert.deepEqual(whole, { wall: 1000, byTime: 1.25, byInstructions: 1.15 });
+    // Over a stretch of the run, only what came in it.
+    const then = { own: Object.fromEntries(Object.entries(own).map(([name, one])=>
+        [name, one / 2])), remotes: [{ index: 1, slicesMs: 0, answerWaitMs: 0 }] };
+    assert.equal(takenOff({ own, remotes }, then)?.byTime, (375 + 500) / 500);
+    // An executor that did not answer, or was closed since, is not taken for one that did nothing.
+    for (const none of [[], [{ index: 1, slicesMs: null, answerWaitMs: null }]])
+    {
+        assert.equal(takenOff({ own, remotes: none })?.byTime, null);
+    }
+    assert.equal(takenOff({ own, remotes: [{ index: 1, slicesMs: 100, answerWaitMs: 50 }] },
+        { own: then.own, remotes })?.byTime, null);
+    assert.equal(takenOff(null), null);
+    assert.equal(describeTakenOff('the run', whole), 'one executor would have taken the run,'
+        + ' 1.0 s, so many times as long: by time 1.25, by instructions 1.15');
+    assert.match(describeTakenOff('the run', null), /by time not measured, by instructions not/);
+});
 
 test('what opening an executor cost a frame is read beside the frames before it', ()=>{
     const frames = [[1000, 90], [16_000, 12], [19_990, 30], [20_100, 41], [25_000, 20],

@@ -78,7 +78,7 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
     describeRelinked, describeReturns, describeRunCache, describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings, describeTabMemory,
-    describeWriteWatch, describeTogether, describeOpenings,
+    describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -1388,6 +1388,19 @@ function describe(result, context, calls, symbols){
                 + ` between turns ${seconds(own.betweenMs)}; retired`
                 + ` ${(own.hereRetired / 1e9).toFixed(1)} G, ${rate(own.hereRetired, own.hereMs)}`
                 + ' in its slices');
+        }
+        const series = /** @type {any[]} */ (result.series ?? []);
+        const half = series[Math.floor(series.length / 2)];
+        say(`    ${describeTakenOff('the run', takenOff({ own, remotes: (executors.remotes ?? [])
+            .map((/** @type {any} */ one)=>({ index: one.index,
+                slicesMs: one.spent?.slicesMs ?? null,
+                answerWaitMs: one.spent?.answerWaitMs ?? null })) }))}`);
+        if (series.length > 2)
+        {
+            // Its load and its play are not one figure.
+            say(`    ${describeTakenOff(`its last ${((series[series.length - 1].at - half.at)
+                / 1000).toFixed(0)} s`, takenOff(series[series.length - 1].executors,
+                half.executors))}`);
         }
         for (const one of executors.remotes ?? [])
         {
