@@ -721,6 +721,48 @@ test('a sweep keeps the most placed by two numbers of the keeper\'s: it makes no
     keeper.close();
 });
 
+test('the run\'s figures look at no record: as many loads with a thousand bodies as with ten',
+    async()=>{
+        const run = await openRunCache({ budget: 64 << 20 });
+        const put = (/** @type {number} */ from, /** @type {number} */ to)=>{
+            for (let n = from; n < to; n++)
+            {
+                assert.ok(run.reader.put(`${n % 2 === 0 ? 'reads' : 'texels'}/${n}`,
+                    new Uint8Array(100)));
+            }
+        };
+        const loads = ()=>{
+            const { load } = Atomics;
+            let count = 0;
+            Atomics.load = /** @type {any} */ ((/** @type {any} */ of, /** @type {any} */ at)=>{
+                count++;
+                return load(of, at);
+            });
+            try
+            {
+                run.figures();
+            }
+            finally
+            {
+                Atomics.load = load;
+            }
+            return count;
+        };
+        try
+        {
+            put(0, 10);
+            const few = loads();
+            put(10, 1000);
+            // A segment more is a few loads, a record more is none.
+            assert.ok(loads() < few + 100, `${loads()} loads, ${few} with ten bodies`);
+            assert.equal(run.figures().spaces.texels.bodies, 500);
+        }
+        finally
+        {
+            run.close();
+        }
+    });
+
 test('the run\'s cache makes no report at a tick of its timer', async t=>{
     /** @type {() => void} */
     let tick = ()=>{};
