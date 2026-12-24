@@ -1274,7 +1274,8 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
      * memory too, `since` when, and not for ever. `lose`: what it is, where the program can do
      * without it.
      *
-     * @type {{ write: () => void, lose: string, since: number, why: unknown }[]}
+     * @type {{ write: (given: any) => void, given: any, lose: string, since: number,
+     *     why: unknown }[]}
      */
     const owed = [];
     /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -1286,30 +1287,34 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
     const wrote = one=>{
         try
         {
-            one.write();
+            one.write(one.given);
             return true;
         }
         catch (e){
-            if (!refusedRoom(e))
-            {
-                fail(e);
-                return true;
-            }
-            if (!one.lose)
-            {
-                one.since = say.refusedLong() ? Math.min(one.since, shared()) : Infinity;
-                one.why = e;
-                return tooLate(one);
-            }
-            const detail = `${one.lose} is lost: the bottle has no memory for it`;
-            one.write = ()=>{
-                say.writer.value({ type: 'divergence', api: 'graphics', severity: 'loss', detail },
-                    NO_REF);
-                say.publish(KIND.VALUE, shared());
-            };
-            one.lose = '';
-            return wrote(one);
+            return refusedIt(one, e);
         }
+    };
+    /** @param {typeof owed[number]} one @param {unknown} e  what its writing threw */
+    const refusedIt = (one, e)=>{
+        if (!refusedRoom(e))
+        {
+            fail(e);
+            return true;
+        }
+        if (!one.lose)
+        {
+            one.since = say.refusedLong() ? Math.min(one.since, shared()) : Infinity;
+            one.why = e;
+            return tooLate(one);
+        }
+        const detail = `${one.lose} is lost: the bottle has no memory for it`;
+        one.write = ()=>{
+            say.writer.value({ type: 'divergence', api: 'graphics', severity: 'loss', detail },
+                NO_REF);
+            say.publish(KIND.VALUE, shared());
+        };
+        one.lose = '';
+        return wrote(one);
     };
     /**
      * Whether the root fails, `one` having waited for memory too long.
@@ -1340,14 +1345,28 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         owed.length = 0;
     };
     /**
-     * Writes one reply, or owes it.
+     * Writes one reply, or owes it. Nothing is made for one that goes.
      *
-     * @param {() => void} write  may run again, its record given up whole
+     * @param {(given: any) => void} write  may run again, its record given up whole
+     * @param {any} given  what it is handed
      * @param {string} [lose]  what it is, where the program can do without it
      */
-    const tell = (write, lose = '')=>{
-        const one = { write, lose, since: Infinity, why: null };
-        if (owed.length > 0 || !wrote(one))
+    const tell = (write, given, lose = '')=>{
+        /** @type {unknown} */
+        let refused = null;
+        if (owed.length === 0)
+        {
+            try
+            {
+                write(given);
+                return;
+            }
+            catch (e){
+                refused = e;
+            }
+        }
+        const one = { write, given, lose, since: Infinity, why: null };
+        if (refused === null || !refusedIt(one, refused))
         {
             owed.push(one);
             looking ??= setTimeout(payOwed, GATHER_LOOK_MS);
@@ -1361,23 +1380,26 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
      */
     const sites = new Map();
     /** @param {any} message */
+    const writeMessage = message=>{
+        const kind = String(message?.type);
+        let site = sites.get(kind);
+        if (!site)
+        {
+            site = createSite();
+            sites.set(kind, site);
+        }
+        say.writer.value(message, NO_REF, 0, site);
+        say.publish(KIND.VALUE, shared());
+    };
+    /** @param {any} message */
     const post = message=>{
         // The root ended: what it would say has no one to hear it.
         if (failed || say.closed())
         {
             return;
         }
-        tell(()=>{
-            const kind = String(message?.type);
-            let site = sites.get(kind);
-            if (!site)
-            {
-                site = createSite();
-                sites.set(kind, site);
-            }
-            say.writer.value(message, NO_REF, 0, site);
-            say.publish(KIND.VALUE, shared());
-        }, message?.type === 'diagnostics' ? 'the graphics worker\'s part of a report' : '');
+        tell(writeMessage, message, message?.type === 'diagnostics'
+            ? 'the graphics worker\'s part of a report' : '');
     };
     const direct = rings.write ? requestWrites(rings.write, (request, address, length)=>{
         post({ type: 'place', request, address, length, worker: run?.identity?.id ?? 0 });
@@ -1415,49 +1437,50 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
     // Count and flags, then five phase words and three latency words where measured, and what
     // the device holds. It can append three totals and its last frame in the order of the log's
     // own columns.
+    /** @param {number} number  the present's */
+    const writePresent = number=>{
+        const { writer } = say;
+        writer.u32(number);
+        const held = holding();
+        writer.u32((measured ? times ? 3 : 1 : 0) | (held ? 4 : 0));
+        if (measured)
+        {
+            const read = phases['batch-read'];
+            const sweep = phases['batch-sweep'];
+            writer.f64(read.count);
+            writer.f64(read.ms);
+            writer.f64(read.selfMs);
+            writer.f64(sweep.count);
+            writer.f64(sweep.ms);
+            times?.(writer.f64);
+        }
+        if (held)
+        {
+            writer.f64(held[0]);
+            writer.f64(held[1]);
+        }
+        const figures = played.figures?.();
+        if (figures)
+        {
+            writer.f64(figures.draws);
+            writer.f64(figures.gpuFrames);
+            writer.f64(figures.gpuMs);
+            if (figures.last)
+            {
+                for (let i = 0; i < LAST_FRAME_COLUMNS.length; i++)
+                {
+                    writer.f64(figures.last[LAST_FRAME_COLUMNS[i]]);
+                }
+            }
+        }
+        say.publish(KIND.PRESENT, shared());
+    };
     const shown = ()=>{
         if (failed || say.closed())
         {
             return;
         }
-        const number = ++presented;
-        tell(()=>{
-            const { writer } = say;
-            writer.u32(number);
-            const held = holding();
-            writer.u32((measured ? times ? 3 : 1 : 0) | (held ? 4 : 0));
-            if (measured)
-            {
-                const read = phases['batch-read'];
-                const sweep = phases['batch-sweep'];
-                writer.f64(read.count);
-                writer.f64(read.ms);
-                writer.f64(read.selfMs);
-                writer.f64(sweep.count);
-                writer.f64(sweep.ms);
-                times?.(writer.f64);
-            }
-            if (held)
-            {
-                writer.f64(held[0]);
-                writer.f64(held[1]);
-            }
-            const figures = played.figures?.();
-            if (figures)
-            {
-                writer.f64(figures.draws);
-                writer.f64(figures.gpuFrames);
-                writer.f64(figures.gpuMs);
-                if (figures.last)
-                {
-                    for (let i = 0; i < LAST_FRAME_COLUMNS.length; i++)
-                    {
-                        writer.f64(figures.last[LAST_FRAME_COLUMNS[i]]);
-                    }
-                }
-            }
-            say.publish(KIND.PRESENT, shared());
-        });
+        tell(writePresent, ++presented);
     };
     const complete = ()=>{
         if (--outstanding === 0)

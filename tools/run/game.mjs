@@ -1836,6 +1836,10 @@ function describe(result, context, calls, symbols){
             say(`      heaviest buffer kinds: ${gpuHeld.heaviestBufferKinds.join(', ') || 'none'}`);
             const kinds = gpuHeld.heaviestTextureKinds.join(', ') || 'none';
             say(`      heaviest texture kinds: ${kinds}`);
+            // The browser's graphics process holds its half of each until the collector comes.
+            say(`      with no destroy(), alive of made: ${gpuHeld.byCollector
+                ? Object.entries(gpuHeld.byCollector).map(([kind, one])=>
+                    `${kind} ${one.alive} of ${one.made}`).join(', ') : 'not measured'}`);
             // Those that waited say how many a load asked for in one go.
             say(`      shader modules: ${gpuHeld.shaders ? `${gpuHeld.shaders.builds} made,`
                 + ` ${gpuHeld.shaders.reused} asked for again, at most`
