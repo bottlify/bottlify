@@ -449,8 +449,9 @@ test('a run on the slow road to its memory is said loudly, and one that does not
 test('who holds the bottle, by kind, the most first', ()=>{
     assert.equal(describeBottle(null, {}), 'the bottle\'s pages: not measured');
     assert.equal(describeBottle({ frames: 167 * MIB, cache: 40 * MIB, taken: 0, placed: 30 * MIB,
-        free: 1 * MIB }, { segmentBytes: 15 * MIB }),
+        free: 1 * MIB, length: 256 * MIB, above: 9 * MIB }, { segmentBytes: 15 * MIB }),
     'the bottle\'s pages: the programs\' frames 167.0 MB, placed by the engine 30.0 MB, the'
         + ' processes\' tables and the cache\'s own words 25.0 MB, the cache\'s bodies 15.0 MB,'
-        + ' free 1.0 MB');
+        + ' free 1.0 MB; the memory is 256.0 MB long, 9.0 MB of what is no program\'s past its low'
+        + ' part');
 });

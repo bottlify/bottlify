@@ -420,7 +420,8 @@ export function describeBottle(places, cache){
         ['the processes\' tables and the cache\'s own words', places.cache - cache.segmentBytes],
         ['placed by the engine', places.placed + places.taken], ['free', places.free]];
     return `the bottle's pages: ${kinds.sort((a, b)=>b[1] - a[1])
-        .map(([what, bytes])=>`${what} ${mb(bytes)}`).join(', ')}`;
+        .map(([what, bytes])=>`${what} ${mb(bytes)}`).join(', ')}; the memory is ${
+        mb(places.length)} long, ${mb(places.above)} of what is no program's past its low part`;
 }
 
 /**
