@@ -1207,6 +1207,13 @@
   "src/layers/win32/kernel32/object-attributes.js": {
    "guest -> host, string": 1
   },
+  "src/layers/win32/kernel32/own-context.js": {
+   "block copied (.slice)": 1,
+   "guest -> host (readMemory)": 1,
+   "guest -> unverified destination": 1,
+   "guest read use": 1,
+   "host -> guest (writeMemory)": 2
+  },
   "src/layers/win32/kernel32/pipes.js": {
    "block into a JS array ([...])": 1,
    "block into block (.set)": 1,
@@ -1277,9 +1284,8 @@
   },
   "src/layers/win32/kernel32/sync.js": {
    "guest -> host (readMemory)": 1,
-   "guest -> new host destination": 1,
    "guest read use": 1,
-   "host -> guest (writeMemory)": 4
+   "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/kernel32/system.js": {
    "block into block (.set)": 1,

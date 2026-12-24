@@ -5,16 +5,14 @@
  */
 
 /**
- * A CONTEXT record's groups by offset at either width, and the calling thread's own context:
- * read as it stands in its call, and gone on from. SetThreadContext and NtSetContextThread of
- * the caller and NtContinue are one act - the groups the record names become the thread's, the
- * others stay, and it goes on: from the record's instruction and stack with the control group,
- * from its call's return without it. They differ in the answer alone.
- *
- * A thread in a call stands in the call's own code with its caller's return address on the
- * stack, as Windows shows it: a record read there and put back returns from the call that put it.
+ * A CONTEXT record's groups by offset at either width, and the calling thread's own context.
+ * SetThreadContext and NtSetContextThread of the caller and NtContinue are one act, their answer
+ * apart: the groups the record names become the thread's, and it goes on, from the record with
+ * the control group, else from its call's return. A record read in a call shows the thread in the
+ * call's own code, its return address on the stack: put back, it returns from the later call.
  */
 
+import { struct } from '../../../system/layout.js';
 import { guestFields } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
 import { debugGroupOf, setDebugRegisters, writeDebugGroup } from './debug-registers.js';
@@ -32,13 +30,17 @@ const CONTEXT_CONTROLS = /** @type {const} */ ([['ebp', 0xb4], ['eip', 0xb8], ['
     ['esp', 0xc4]]);
 
 /**
- * The 64-bit CONTEXT (CONTEXT_AMD64): its flags, MXCSR, the segments from CS, the flags word,
- * the sixteen general registers from RAX in the encoding's order, RIP, and FXSAVE's image, the
- * XMM registers in it. Control is RSP, RIP, the flags, CS and SS; integer the other fifteen.
+ * The 64-bit CONTEXT (winnt.h), the general registers in the encoding's order from RAX, FXSAVE's
+ * image with the XMM registers in it. Control is RSP, RIP, the flags, CS and SS; integer the
+ * other fifteen.
  */
-export const CONTEXT64 = Object.freeze({ FLAGS: 0x30, MXCSR: 0x34, CS: 0x38, DS: 0x3a, ES: 0x3c,
-    FS: 0x3e, GS: 0x40, SS: 0x42, EFLAGS: 0x44, RAX: 0x78, RIP: 0xf8, SAVED: 0x100,
-    XMM0: 0x1a0, SIZE: 0x4d0 });
+export const CONTEXT64 = struct([
+    ['HOMES', 'u64', 6], ['FLAGS', 'u32'], ['MXCSR', 'u32'],
+    ['CS', 'u16'], ['DS', 'u16'], ['ES', 'u16'], ['FS', 'u16'], ['GS', 'u16'], ['SS', 'u16'],
+    ['EFLAGS', 'u32'], ['DEBUG', 'u64', 6], ['RAX', 'u64', 16], ['RIP', 'u64'],
+    ['SAVED', 'u8', 0xa0], ['XMM0', 'u8', 256], [null, 'u8', 96],
+    ['VECTORS', 'u64', 52], ['VECTOR_CONTROL', 'u64'], ['LAST_RECORDS', 'u64', 5],
+]).at(8);
 const CONTEXT64_CONTROL = 0x100001;
 const CONTEXT64_INTEGER = 0x100002;
 const CONTEXT64_SEGMENTS = 0x100004;
@@ -112,9 +114,8 @@ export function writeLongGroups(guest, at, registers, thread){
 }
 
 /**
- * The registers of a 64-bit thread that goes on with a record's groups, the rest its own; `rip`
- * and `eflags` only where the record names the control group. The x87's part goes into `context`,
- * a stopped thread's, or into the running thread with null.
+ * The registers of a 64-bit thread that goes on with a record's groups, the rest its own, `rip`
+ * and `eflags` with the control group alone. The x87's go into `context`, the running thread null.
  *
  * @param {import('../common/guest.js').Guest} guest @param {number} at
  * @param {{ gpr: (index: number) => bigint, xmm: () => Uint8Array, mxcsr: () => number }} own
@@ -194,17 +195,19 @@ export function writeNamedRegisters(guest, at, registers){
 }
 
 /**
- * @typedef {Object} OwnContextHost
- * @property {import('../common/guest.js').Guest} guest
- * @property {number} [pointerSize]
- * @property {() => any} currentThread
- * @property {() => Record<string, number>} [registers]  a 32-bit thread's, by name
- * @property {() => { gpr: bigint[], xmm: Uint8Array, mxcsr: number, eflags: number, rip: number }}
- *     [longRegisters]  a 64-bit thread's whole, and where it stands
- * @property {import('./fpu-context.js').FloatState | null} [float]
- * @property {(registers: any, options: { below: number }) => any} [continueAt]  the answer that
- *     sends the calling thread on with registers of its own, the calls below `below` abandoned
- * @property {(api: string, detail: string) => void} [divergence]
+ * A 64-bit thread's registers whole, and where it stands.
+ *
+ * @typedef {{ gpr: bigint[], xmm: Uint8Array, mxcsr: number, eflags: number, rip: number }} Whole
+ */
+/**
+ * `registers`: a 32-bit thread's, by name. `continueAt`: the answer that sends the calling thread
+ * on with registers of its own, the calls below `below` abandoned.
+ *
+ * @typedef {{ guest: import('../common/guest.js').Guest, pointerSize?: number,
+ *     currentThread: () => any, registers?: () => Record<string, number>,
+ *     longRegisters?: () => Whole, float?: import('./fpu-context.js').FloatState | null,
+ *     continueAt?: (registers: any, options: { below: number }) => any,
+ *     divergence?: (api: string, detail: string) => void }} OwnContextHost
  */
 
 /** @param {OwnContextHost} host */
