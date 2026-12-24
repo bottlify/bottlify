@@ -176,11 +176,14 @@ const HOLDING = /** @type {const} */ ({
     queue: ['writeBuffer', 'writeTexture', 'submit'] });
 
 /**
- * Has those calls told, each by its own name and what was done up to it by `before`'s.
+ * Has those calls told, each by its own name and what was done up to it by `before`'s, until the
+ * answer is called: a canvas keeps its last device, and with it all these hold.
  *
  * @param {any} device @param {(name: string) => void} did @param {() => string} before
  */
 export function watchDevice(device, did, before){
+    /** @type {(() => void)[]} */
+    const own = [];
     /** @param {any} on @param {string} name */
     const watched = (on, name)=>{
         const call = on?.[name];
@@ -201,8 +204,17 @@ export function watchDevice(device, did, before){
                 return made;
             };
             on[name] = told;
+            own.push(()=>{
+                // A browser's are its prototype's.
+                delete on[name];
+                if (on[name] !== call)
+                {
+                    on[name] = call;
+                }
+            });
         }
     };
     HOLDING.device.forEach(name=>watched(device, name));
     HOLDING.queue.forEach(name=>watched(device.queue, name));
+    return ()=>own.splice(0).forEach(letGo=>letGo());
 }
