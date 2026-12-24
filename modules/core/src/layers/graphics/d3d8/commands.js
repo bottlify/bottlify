@@ -304,8 +304,14 @@ const argOf = index=>commandWord(READ.all, READ.at + index);
  * @param {Readonly<Record<string, CommandEntry>>} table
  */
 export function commandSet(slots, table){
+    /** Each method's slot, the first of a name. @type {Map<string, number>} */
+    const slotOf = new Map();
+    for (let i = slots.length - 1; i >= 0; i--)
+    {
+        slotOf.set(slots[i][0], 3 + i);
+    }
     /** @param {string} name */
-    const commandSlot = name=>3 + slots.findIndex(([entry])=>entry === name);
+    const commandSlot = name=>slotOf.get(name) ?? 2;
     /** @type {(CommandEntry | undefined)[]} */
     const bySlot = [];
     for (const [name, entry] of Object.entries(table))
