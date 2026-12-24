@@ -25,6 +25,8 @@ const PAGE = 4096;
 const [NOACCESS, READWRITE, GUARD] = [1, 4, 0x104];
 const ERROR_INVALID_PARAMETER = 87;
 const EXCEPTION_CONTINUE_EXECUTION = -1;
+/** EFLAGS with CF, beside IF and the bit always set. */
+const CARRY = 0x203;
 const COMMIT = 0x3000;
 /** An address no program here has, below 2 GiB and past it. */
 const NOWHERE = [0x100, 0x30000000, 0xdeadbeef];
@@ -158,6 +160,34 @@ for (const bits of WIDTHS)
             });
             // Three bytes and the page's, whose last is the zero that ends the string.
             assert.equal(await run(program), folded([3 + PAGE - 1, 1]));
+        });
+
+    test(`a thread goes on from an exception with the flags its handler left, at ${bits} bits`,
+        { timeout: 60_000 }, async()=>{
+            const program = widthProgram(bits, { ...what, routines: {
+            // Opens the page, and has the thread go on with CF set.
+                setter: { args: 1, answers: EXCEPTION_CONTINUE_EXECUTION, body: w=>{
+                // The EXCEPTION_POINTERS' ContextRecord: mov rax, [rcx+8] | mov eax, [esp+4];
+                // mov eax, [eax+4].
+                    w.put(...w.long ? [0x48, 0x8b, 0x41, 0x08]
+                        : [0x8b, 0x44, 0x24, 0x04, 0x8b, 0x40, 0x04]);
+                    w.keep('page');
+                    w.add('heard', 1);
+                    w.call('VirtualProtect', [CLOSED, PAGE, READWRITE, at('old')]);
+                    w.storeThrough('page', w.long ? 0x44 : 0xc0, CARRY);
+                } },
+            } }, w=>{
+                area(w, NOACCESS);
+                w.call('AddVectoredExceptionHandler', [1, at('setter')]);
+                w.store('page', 0, CLOSED);
+                w.load('page');
+                // clc; mov eax, [eax]; sbb eax, eax: all ones if CF was set.
+                w.put(0xf8, 0x8b, 0x00, 0x19, 0xc0);
+                w.fold();
+                w.foldWord('heard', 0);
+                w.exit();
+            });
+            assert.equal(await run(program), folded([0xffffffff, 1]));
         });
 
     // A page made read-only is not refused a write (decision A248), so a closed one stands here.

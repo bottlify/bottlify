@@ -310,6 +310,7 @@ export function createSeh(host){
     /** Where a fault in a routine of ours that answers for it goes on. */
     const routineFault = createRoutineFaults({
         routineOf: host.routineOf, currentThread: ()=>host.currentThread?.(),
+        general: registers=>GENERAL.map(name=>registers[name]),
         /** @param {Record<string, number>} registers */
         enter: (registers, routine, { at })=>{
             const { instructionAt } = host;
@@ -808,7 +809,7 @@ export function createSeh(host){
             return { handled: true, registers: continuation(at.context, flags, asked, images) };
         }
         const caught = what.code === STATUS.ACCESS_VIOLATION
-            ? routineFault('handled', what.address >>> 0, 0, registers) : null;
+            ? routineFault('handled', what.address >>> 0, registers) : null;
         if (caught !== null)
         {
             return { handled: true, registers: caught };
@@ -1250,8 +1251,7 @@ export function createSeh(host){
                 return { handled: true, registers };
             }
             const back = fault.vector === 14 && guarded === null && fault.inPage === undefined
-                ? routineFault('unheard', registers.eip >>> 0, (fault.address ?? 0) >>> 0,
-                    registers) : null;
+                ? routineFault('unheard', registers.eip >>> 0, registers) : null;
             if (back !== null)
             {
                 return { handled: true, registers: back };

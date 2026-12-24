@@ -892,19 +892,19 @@ function toInt64(value){
 }
 
 /**
- * A stretch of a routine whose access violation is not the program's: it goes on at `at`,
- * with the registers it was called with. `heard` is when: a `handled` one is caught as by an
- * exception handler in the routine, after the vectored handlers have heard of it; an `unheard`
- * one is put right before anyone does (`kernel32/routine-faults.js`). `args` is how many
- * arguments the routine has: those of them an x64 call has in registers are given back.
+ * A stretch of a routine whose access violation is not the program's: it goes on at `at`, with
+ * the registers it was called with, those of its `args` first arguments too. `heard`: `handled`
+ * once the vectored handlers have heard of it, `unheard` before anyone does.
  *
  * @typedef {{ from: number, to: number, at: number, args: number,
  *     heard: 'handled' | 'unheard' }} FaultStretch
+ */
+/**
+ * Bytes, a label, a jump to one, or where such a stretch begins, going on at a label, or ends.
  *
  * @typedef {number[] | string | { jump: number[], to: string, short?: boolean }
  *     | { faults: FaultStretch['heard'], to: string, args: number }
- *     | { faults: null }} Piece  bytes, a label, a jump to one, or where such a stretch begins,
- *     going on at a label, and where it ends
+ *     | { faults: null }} Piece
  */
 
 /**

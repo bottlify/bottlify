@@ -390,6 +390,7 @@ export function createSeh64(host){
     /** Where a fault in a routine of ours that answers for it goes on. */
     const routineFault = createRoutineFaults({
         routineOf: unwinder.routineOf, currentThread: ()=>host.currentThread(),
+        general: context=>context.gpr,
         /** @param {UnwindContext} context */
         enter: (context, _routine, { at, args })=>{
             const entered = copyContext(context);
@@ -1139,7 +1140,7 @@ export function createSeh64(host){
                 continuation: await goOn(pass.pointers, pass.floor, thread) };
         }
         const back = record.code === STATUS.ACCESS_VIOLATION
-            ? routineFault('handled', record.address, 0, faultContext) : null;
+            ? routineFault('handled', record.address, faultContext) : null;
         if (back !== null)
         {
             return { handled: true, continuation: resumeOwned(back) };
@@ -1437,8 +1438,7 @@ export function createSeh64(host){
                 return { handled: true, continuation: resumeOwned(faultContext) };
             }
             const back = fault.vector === 14 && touch === null && fault.inPage === undefined
-                ? routineFault('unheard', wholeAddress(faultContext.rip),
-                    wholeAddress(fault.address ?? 0), faultContext) : null;
+                ? routineFault('unheard', wholeAddress(faultContext.rip), faultContext) : null;
             if (back !== null)
             {
                 return { handled: true, continuation: resumeOwned(back) };

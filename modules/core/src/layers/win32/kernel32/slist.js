@@ -110,21 +110,7 @@ export function createSListFunctions(host){
         for (;;)
         {
             const was = long ? 0n : guest.u64(header);
-            /** @type {{ header?: [number, number, number], answer: T }} */
-            let made;
-            try
-            {
-                made = step(long ? readHeader(header) : fieldsOf(was));
-            }
-            catch (e){
-                // An entry taken off and its memory let go since the header was read.
-                if (long || guest.u64(header) === was)
-                {
-                    throw e;
-                }
-                continue;
-            }
-            const { header: next, answer } = made;
+            const { header: next, answer } = step(long ? readHeader(header) : fieldsOf(was));
             if (next === undefined)
             {
                 return answer;
@@ -243,6 +229,11 @@ export function createSListFunctions(host){
             },
         },
 
+        /**
+         * Known limit: this handler, an i386 process's pop, reads an entry whose memory is gone
+         * as zeros. One taken by another thread is popped again, as the header has changed; a
+         * list whose head points at nothing hands that out, where Windows faults.
+         */
         InterlockedPopEntrySList: {
             sig: 'PSLIST_ENTRY InterlockedPopEntrySList(PSLIST_HEADER)',
             ...inGuest('InterlockedPopEntrySList'),

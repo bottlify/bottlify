@@ -5,14 +5,12 @@
  */
 
 /**
- * Where a routine of ours has its caller's frame at each instruction: read off
- * its own bytes, x86-64 or i386, as no unwind data comes with it. From the entry every
- * way through is followed, noting how far RSP is from where the call left it and
- * which register or stack slot holds what each kept register had. What is not
- * known for certain is not answered, and the walk ends there as it would at code
- * nobody describes. One thing is taken as given: a store through another register, or through
- * RSP with an index, touches no slot a kept register is saved in. Our compiler writes none, and
- * the gate that stops every routine at each instruction would show one.
+ * Where a routine of ours has its caller's frame at each instruction: read off its own bytes,
+ * x86-64 or i386, as no unwind data comes with it. Every way through is followed from the entry,
+ * noting how far RSP is from where the call left it and what holds what each kept register had.
+ * What is not known for certain is not answered. One thing is taken as given: a store through
+ * another register, or RSP with an index, touches no slot a kept register is saved in; the gate
+ * that stops every routine at each instruction would show one.
  */
 
 /** @typedef {{ kind: string, size: number, reg: number, base: number, index: number,
@@ -343,14 +341,12 @@ export function registersAtEntry({ up, kept }, gpr, sp, read, valueOf){
 
 /**
  * Where the caller's frame is with the routine stopped at `pc`: how far above RSP the return
- * address lies, and where each kept register's value is - in a register, by its number, or in
- * memory, `at` that far above RSP; an XMM register's not in another. Null where that is not
- * known for every one.
+ * address lies, and what holds each kept register's value, a register by its number or memory
+ * `at` that far above RSP. Null where that is not known for every one.
  *
  * @param {(at: number) => Instruction} instructionAt
  * @param {{ from: number, to: number }} routine @param {number} pc
- * @param {{ word?: 4 | 8, args?: number }} [what]  `args`: how many arguments it has, for
- *     those that came in registers to be answered too, and the call to be made again
+ * @param {{ word?: 4 | 8, args?: number }} [what]  `args`: of so many, those in registers too
  * @returns {CallerFrame | null}
  */
 export function callerFrameAt(instructionAt, { from, to }, pc, { word = 8, args = 0 } = {}){
