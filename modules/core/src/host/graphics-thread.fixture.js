@@ -71,7 +71,7 @@ export function graphicsThread(open, look, card){
  * printed, what the run reported as lost or diverging, the graphics layer's figures, and
  * which of `look`'s bytes its device was given and how many draws. The thread outlives the
  * process and may still be at its last frames: `draws` of them and all of `look` are waited for,
- * twenty seconds at most.
+ * two seconds at most.
  *
  * @param {Uint8Array} executable @param {Uint8Array[]} [look] @param {number} [draws]
  */
@@ -98,7 +98,7 @@ export async function runInGraphicsThread(executable, look, draws = 0){
             layer.name === 'graphics')?.metrics;
         await app.dispose();
         let given = look ? await saw() : { seen: [], draws: 0 };
-        for (let tries = 0; (given.draws < draws || given.seen.includes(false)) && tries < 1000;
+        for (let tries = 0; (given.draws < draws || given.seen.includes(false)) && tries < 100;
             tries++)
         {
             await setTimeout(20);

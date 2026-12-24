@@ -325,7 +325,7 @@ test('Direct3D objects made and let go of one after another leave nothing of the
             const at = next;
             next += (bytes + 0xff) & ~0xff;
             return at;
-        } });
+        } }, null);
     await settle();
     const before = used();
     for (let made = 0; made < 12; made++)
@@ -390,7 +390,7 @@ test('Direct3D objects made and let go of one after another leave nothing of the
     assert.equal(used(), before);
     // DirectDraw's object is what a Direct3D 7 one goes with.
     const ddraw = createDirectDraw({});
-    end.root('d3d7', ()=>null, { ddraw, guest: portOver(over.ram) });
+    end.root('d3d7', ()=>null, { ddraw, guest: portOver(over.ram) }, null);
     await settle();
     assert.equal(served.roots(), 1);
     assert.equal(ddraw.release('IDirectDraw7'), 0);

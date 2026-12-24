@@ -213,12 +213,6 @@ export function placeLending(run){
  * @property {(address: number, length: number) => void} claimAtEnd  the same for a write that
  *     comes only once the open record has ended: what has no room for its copy inside it is
  *     claimed at its end (`recordEnded`), where it can be sent and its read waited for
- * @property {(address: number, length: number, give: () => void) => void} whenRead
- *     a block let go of: `give` once the played side has read what was lent of it, now where
- *     nothing is out. A lend made ahead is read where its range lies, which a block given back
- *     to the heap no longer says: it read as zeros
- * @property {() => void} giveRead  those the played side has read by now given back, looked for
- *     at every batch and present as well
  * @property {() => void} recordEnded  the last open record ended: what was owed is claimed
  * @property {PageReader} reader  the same lends, as the memory layer's held pages ask
  * @property {() => void} close  lends not begun withdrawn, those being read waited out; once
@@ -291,8 +285,6 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     /** Each slot's last lend, and its bytes. */
     const lastLent = new Float64Array(LEND_SLOTS).fill(-1);
     const lengths = new Float64Array(LEND_SLOTS);
-    /** Its guest address. */
-    const starts = new Float64Array(LEND_SLOTS);
     /** The bytes copied into the stash and not read yet, by what lent them. */
     const inStash = ()=>{
         /** @type {Record<string, number>} */
@@ -467,30 +459,6 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         readsLend = lender.outOver(place, length, found) > 0 ? found[0] : -1;
         return readsLend < 0;
     };
-    /** Blocks let go of, each back to the heap once the lends made of it are read (`whenRead`).
-     * @type {{ lends: number[], give: () => void }[]} */
-    let leaving = [];
-    /** Whether the played side is done with a lend, or this side is. @param {number} lend */
-    const isRead = lend=>closed || lender.settled(lend);
-    const giveRead = ()=>{
-        if (leaving.length === 0)
-        {
-            return;
-        }
-        const looked = leaving;
-        leaving = [];
-        for (const one of looked)
-        {
-            if (one.lends.every(isRead))
-            {
-                one.give();
-            }
-            else
-            {
-                leaving.push(one);
-            }
-        }
-    };
     /** @type {PageReader} */
     const reader = {
         reads(address, length){
@@ -545,7 +513,6 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             kinds[lend % LEND_SLOTS] = kind;
             lastLent[lend % LEND_SLOTS] = lend;
             lengths[lend % LEND_SLOTS] = length;
-            starts[lend % LEND_SLOTS] = address;
             unsent.push(lend);
             if (stashed)
             {
@@ -586,29 +553,10 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         sent(){
             unsent.clear();
             reader.look?.();
-            giveRead();
         },
         played(){
             reader.look?.();
-            giveRead();
         },
-        whenRead(address, length, give){
-            // Not only those that read it in place: one stashed is found by its address as well.
-            /** @type {number[]} */
-            const lends = [];
-            for (let slot = 0; slot < lastLent.length; slot++)
-            {
-                const from = starts[slot];
-                if (from < address + length && from + lengths[slot] > address
-                    && !isRead(lastLent[slot]))
-                {
-                    lends.push(lastLent[slot]);
-                }
-            }
-            leaving.push({ lends, give });
-            giveRead();
-        },
-        giveRead,
         claim,
         claimAtEnd,
         recordEnded(){
@@ -625,7 +573,6 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             {
                 closed = true;
                 lender.close();
-                giveRead();
                 // The rings close after this one: until then the place is the lending's.
                 atEnd = figures();
             }

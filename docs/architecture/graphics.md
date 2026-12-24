@@ -78,9 +78,7 @@ flowchart TB
   `viewOf`). The call played, what it began is done, and a lend of its own no read reached given
   back unread (`release`). A lend made ahead waits unbegun until a read reaches it, so a store
   before that stashes it; one wholly under a newer lend told is read by nothing more, and is
-  given back then. A block a device lets go of goes back to the program's heap once every lend
-  made of it is read (`whenRead`): one made ahead is found by its address, and that address given
-  away meanwhile read as zeros, or as what the program wrote there next. A call's lend takes a slot and no room of the stash; a claim of one not begun
+  given back then. A call's lend takes a slot and no room of the stash; a claim of one not begun
   copies it into one room (never in pieces: Cellar's borrower reads a lend in pieces by its
   number only whole), and a copy that finds no room sends the batch first (`beforeWait`) and
   waits for the read. A lend made ahead may never be read, so it takes its copy's room at the
@@ -231,7 +229,10 @@ flowchart TB
   there only where its constants hold other bits than the last draw's of the frame
   (`webgpu/internal/kept-block.js`): each forms its block whole, a shader stage's float
   registers up to the last its shader reads and the few the renderer adds, or the fixed
-  function's, and one that holds the same is read again, laid in the uniform ring once.
+  function's, and one that holds the same is read again, laid in the uniform ring once. Direct3D 10 and 11 lay
+  a constant buffer there too, once after each write of it, and bind it at an offset: up to
+  16 KiB, as many a stage as half of what the GPU allows a pipeline, and none the GPU wrote;
+  the others are bound as themselves.
   A stage's integer and boolean registers are blocks of their own, bound only where its
   shader reads one. The glyphs GDI draws
   text with (`gdi/fonts.js`) are pages of the run's cache under `glyphs/`, each a face's request

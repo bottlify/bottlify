@@ -872,9 +872,21 @@ export function createFakeDevice(options = {}){
             const dynamic =/** @type {any[]} */ (group?.entries ?? [])
                 .filter(entry=>entry.resource && entry.resource.buffer)
                 .sort((left, right)=>left.binding - right.binding);
-            const resolved = dynamic.map((entry, k)=>{
+            /** Those the layout takes an offset for; every one where a test's layout says nothing. */
+            const moved = group?.descriptor?.layout?.descriptor?.entries
+                ?.filter((/** @type {any} */ one)=>one.buffer?.hasDynamicOffset)
+                .map((/** @type {any} */ one)=>one.binding);
+            if (moved && moved.length !== (offsets?.length ?? 0))
+            {
+                refuse(`setBindGroup: ${offsets?.length ?? 0} offsets for a layout of`
+                    + ` ${moved.length}`);
+            }
+            let offsetAt = 0;
+            const resolved = dynamic.map(entry=>{
                 const resource = entry.resource;
-                const at = (offsets === undefined ? 0 : offsets[k]) + (resource.offset ?? 0);
+                const offset = offsets === undefined || moved?.includes(entry.binding) === false ? 0
+                    : offsets[offsetAt++];
+                const at = offset + (resource.offset ?? 0);
                 const size = resource.size === undefined
                     ? resource.buffer.descriptor.size : resource.size;
                 // Read when asked, not now: the bytes reach the buffer at the
