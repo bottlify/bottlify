@@ -253,9 +253,10 @@ for (const bits of /** @type {const} */ ([32, 64]))
 {
     for (const second of [false, true])
     {
-        test(`a collector finds the ${second ? 'second' : 'first'} thread's stack by VirtualQuery, ${
-            bits}-bit`, { timeout: 60_000 }, async t=>{
-            const app = await createApp({ executable: programOf(bits, collectorsWalk(bits), second) });
+        test(`a collector finds the ${second ? 'second' : 'first'} thread's stack by VirtualQuery,`
+            + ` ${bits}-bit`, { timeout: 60_000 }, async t=>{
+            const executable = programOf(bits, collectorsWalk(bits), second);
+            const app = await createApp({ executable });
             t.after(()=>app.dispose());
             assert.equal(await app.run({ timeoutMs: 40_000 }), 1);
         });
