@@ -12,6 +12,7 @@
 
 import { struct } from '../../../system/layout.js';
 import { paired } from '../common/text.js';
+import { lowDword } from '../common/pointers.js';
 import { createMci, DEVICE_TYPES, MCI_ALL_DEVICE_ID, MCI_DEVTYPE_FIRST, then } from './mci.js';
 import { MCIERR, mciWords } from './mci-words.js';
 
@@ -353,7 +354,9 @@ export function createMciCalls({ guest, drivers, post, divergence }){
      *
      * @type {PairedHandler}
      */
-    const sendCommand = ([id, message, flags, at], text)=>{
+    const sendCommand = ([id, message, options, parameters], text)=>{
+        const flags = lowDword(options);
+        const at = Number(parameters);
         const what = message >>> 0;
         const tail = [...(flags & MCI_NOTIFY) !== 0 ? ['notify'] : [],
             ...(flags & MCI_WAIT) !== 0 ? ['wait'] : []];

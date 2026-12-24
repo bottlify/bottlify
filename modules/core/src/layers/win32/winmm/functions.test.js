@@ -1495,6 +1495,13 @@ test('a machine with no MIDI input and no joystick says so on every call', ()=>{
     [0, 20, 12, 12, 4, 4, 4, 4, 12, 12, 12, 8, 16, 8]);
 });
 
+test('mciSendCommand takes the low dword of a DWORD_PTR of flags no number holds', ()=>{
+    const MCI_PLAY = 0x0806;
+    const flags = /** @type {any} */ (0xffffffff_00000000n);
+    assert.equal(machine().winmm.mciSendCommandW.handler([7, MCI_PLAY, flags, 0]), 257,
+        'MCIERR_INVALID_DEVICE_ID');
+});
+
 test('joyConfigChanged takes the notice: no joystick has settings to reread', ()=>{
     const m = machine();
     assert.equal(argBytesOf(m.winmm.joyConfigChanged), 4);

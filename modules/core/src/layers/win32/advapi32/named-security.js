@@ -377,14 +377,9 @@ export function createNamedSecurityFunctions(host){
     };
 
     /**
-     * The descriptor an object has, with the parts asked for. A file's or a
-     * key's is what a program set on it, kept in the store, or -- having set
-     * none -- the volume's or the hive's: owned by the administrators, its
-     * group the system, and its DACL `defaultFileDacl` or `KEY_DACL`. A mask
-     * set with the generic rights reads back as the object's specific ones.
-     *
-     * A service's is the service manager's, as QueryServiceObjectSecurity
-     * answers it.
+     * The descriptor an object has, with the parts asked for: what a program set on it, or, with
+     * none set, the volume's or the hive's - the administrators its owner, the system its group,
+     * `defaultFileDacl` or `KEY_DACL` its DACL. Generic rights set read back as specific ones.
      *
      * @param {SecuredObject} object @param {number} wanted
      * @returns {{ bytes: Uint8Array, offsets: { owner: number, group: number, dacl: number,
