@@ -32,7 +32,7 @@ async function run(name, cpu, flat = false){
         executable: new Uint8Array(await readFile(new URL(`../test/fixtures/${name}.exe`,
             import.meta.url))),
         commandLine: `"C:\\${name}.exe"`, ...flat ? { memorySize: 1024 * MiB,
-            cork: { config: { flatSpace: true } } } : { memorySize: 512 * MiB } });
+            cork: { config: { flatSpace: true } } } : { memorySize: 256 * MiB } });
     try
     {
         const code = await app.run({ timeoutMs: 60000 });

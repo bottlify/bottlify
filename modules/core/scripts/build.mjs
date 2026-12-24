@@ -13,6 +13,7 @@ import { binaryGuestCode, buildGuestCode, compileGuestCode } from './build-guest
 import { buildCompilerVersion } from './build-compiler-version.mjs';
 import { buildLibrarySizes } from './build-library-sizes.mjs';
 import { importsAhead, writeChunksBehind } from './import-ahead.mjs';
+import { cellarStanding, refuseWrongCellar } from '../../../tools/lib/cellar-commit.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const REPO = resolve(ROOT, '..', '..');
@@ -155,6 +156,8 @@ async function copyVendor(){
     return Object.keys(artifacts).length;
 }
 
+// Before anything is written: a dist of another Cellar's looks like any other.
+refuseWrongCellar(cellarStanding({ root: REPO }), console.warn);
 await mkdir(DIST, { recursive: true });
 // The runtime functions written as @guestCode are compiled to x86 again before
 // anything is bundled: the committed modules are what the source tree runs,

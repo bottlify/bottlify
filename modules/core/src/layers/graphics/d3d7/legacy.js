@@ -116,6 +116,9 @@ const RS = Object.freeze({
     LOCALVIEWER: 142,
 });
 
+/** A texture bound by its handle: no reference of the device's (`SetTexture`). */
+const UNHELD = Object.freeze({ unheld: true });
+
 /** D3DTADDRESS_WRAP, and D3DWRAP_U / _V in D3DRENDERSTATE_WRAP0. */
 const D3DTADDRESS_WRAP = 1;
 const D3DWRAP_U = 0x1;
@@ -1127,7 +1130,7 @@ function createLegacyDevice(inner, version, legacy, storage){
         if (textureByHandle)
         {
             inner.SetTexture(0, textures.surfaceOf(ownStates.get(RS.TEXTUREHANDLE) ?? 0),
-                { unheld: true });
+                UNHELD);
             fixAlphaOp();
         }
         const lit = (fvf & FVF_POSITION_MASK) !== FVF_XYZRHW && (fvf & FVF_NORMAL) !== 0
@@ -1427,7 +1430,7 @@ function createLegacyDevice(inner, version, legacy, storage){
                     // A handle binds the texture without holding it (Wine's
                     // ddraw2 test_texturemapblend releases it while bound).
                     textureByHandle = true;
-                    const hr = inner.SetTexture(0, textures.surfaceOf(value), { unheld: true });
+                    const hr = inner.SetTexture(0, textures.surfaceOf(value), UNHELD);
                     fixAlphaOp();
                     return hr;
                 }

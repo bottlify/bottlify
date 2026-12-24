@@ -583,6 +583,9 @@ function sameRect(a, b){
  * @property {boolean} [emulated]
  *           Made by DirectDrawCreate(DDCREATE_EMULATIONONLY): no hardware, so
  *           every surface is in system memory and depth is 16 or 32 bits.
+ * @property {boolean} [wide]
+ *           A 64-bit process's: Windows' ddraw.dll there ends a row in system memory
+ *           at 4 bytes, not 8 (Wine's test_create_surface_pitch).
  * @property {boolean} [hardwareOnly]
  *           Made by DirectDrawCreate(DDCREATE_HARDWAREONLY): no emulation to describe.
  * @property {number} [screenWidth]
@@ -1320,7 +1323,8 @@ export function createDirectDraw(options = {}){
             this.#pixelFormat = spec.pixelFormat;
             this.#bpp = bytesPerPixel(this.#pixelFormat);
             this.#pitch = spec.userMemory?.pitch ?? blockRowBytes(this.#pixelFormat, this.#width)
-            ?? align(rowBytes(this.#pixelFormat, this.#width, this.#bpp), 8);
+            ?? align(rowBytes(this.#pixelFormat, this.#width, this.#bpp),
+                options.wide && (this.#caps & DDSCAPS_SYSTEMMEMORY) !== 0 ? 4 : 8);
             this.#ownsBuffer = !spec.userMemory;
             this.#buffer = spec.userMemory?.pointer ?? allocate(this.#pitch * this.#height);
             this.#sublevel = (spec.caps2 & DDSCAPS2_MIPMAPSUBLEVEL) !== 0;

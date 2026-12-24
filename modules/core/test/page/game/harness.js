@@ -2409,6 +2409,10 @@ export function createHarness(canvas, how = {}){
         // What the run's memory holds beside the cache and the frames, its longest ranges.
         const places = app.runPlaces?.() ?? null;
         result.runPlaces = places && { ...places, ranges: places.ranges.slice(0, 16) };
+        // What the watch of memory given back looked at (`watchLeft`): nothing said of a run is
+        // an answer only beside it.
+        result.watchedLeft = request.watchLeft
+            ? { rooms: result.runCache.watched ?? null, pages: places?.watched ?? null } : null;
         result.storeModules = app.storeModules?.()
             ?? 'not measured: this engine reports no modules kept for its processes';
         // Every thread's buffers by owner, where the run listed them (`watchBuffers`).
