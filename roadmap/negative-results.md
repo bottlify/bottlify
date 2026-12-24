@@ -156,6 +156,7 @@ vcall 0.9995).
 | 2026-10-31 | a Direct3D 10 dynamic buffer given 32 MiB of storages instead of 4 MiB | 3.59 / 6.18 vs 4.10 / 4.97 fps, 1 run | disputed: one run, the two figures moving opposite ways | measured again, 5 runs an arm; the 32-storage count cap raised |
 | 2026-11-23 | a draw's constants picked by `instance_index` from one storage binding a pass, not a dynamic offset a draw | 3000 draws: 10.1-10.2 vs 9.4-9.6 ms GPU a frame (6000: 18.7-19.1 vs 18.5-18.9), synthetic pass, 40 frames each, Parallels D3D12 adapter; neither 20-48 passes nor 3 MB of constants a frame moved it | holds: ~2.5 us a draw is the adapter's floor | a real GPU shows a per-draw bind cost |
 | 2026-12-22 | a texture upload's request, its list of levels and its level's surface filled again (`uploadIfDirty`, `uploadTexels`) | graphics worker 361 / 358 KB a frame against 362 / 362, 41 uploads in the frame, `d3d9-ring-draws --draws 60 --cases 400`, node 24.22.3, fake GPU, 2 runs a side: about 200 bytes an upload, of 1.4 KB | not taken: the rest is the staging buffer and the command an upload inside a frame needs | a game uploads hundreds of levels a frame |
+| 2026-12-24 | which pixels Windows' `StretchDIBits` picture has (Wine's dib.c "stretchdibits", 8888), searched offline by its hash | none of some 10 M: where a negative extent begins (0 to 3 before), source row and column (0 to 2), mirrored or not, bottom-up and top-down apart, copy and AND apart | holds | something else in that picture is found to differ, as `bitmap.c:3512` or `:3109` may show |
 
 ## Storage and memory
 

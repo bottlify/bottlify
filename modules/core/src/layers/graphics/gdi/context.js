@@ -36,7 +36,8 @@ import {
     BLACKONWHITE, STRETCH_MODES, WHITEONBLACK, alphaBlend, bitBlt, patBlt, sourceConversion,
     stretchBlt, transparentBlt,
 } from './blit.js';
-import { DSTINVERT, PATCOPY, PATINVERT, R2_COPYPEN, applyRop2, rop2Table } from './rop.js';
+import { DSTINVERT, PATCOPY, PATINVERT, R2_COPYPEN, rop2Table } from './rop.js';
+import { pixelOperation } from './words.js';
 import {
     PEN_DASHES, PS_NULL, PS_SOLID, createPainter, ellipse, fillRect, frameRect, polyPolygon,
     polygon, polyline, rectangle,
@@ -265,6 +266,15 @@ export function createGdiDrawing(options = {}){
             widen(x, y, x + 1, y + 1);
             surface.write(x, y, pixel);
         };
+        const store = surface.storeWords;
+        if (store)
+        {
+            /** @type {NonNullable<typeof store>} */
+            bounded.storeWords = (y, x, count, from, at)=>{
+                widen(x, y, x + count, y + 1);
+                store(y, x, count, from, at);
+            };
+        }
         const fill = surface.fill?.bind(surface);
         if (fill)
         {
@@ -596,13 +606,12 @@ export function createGdiDrawing(options = {}){
                 return CLR_INVALID;
             }
             const pixel = colorToPixel(resolveColor(context, color));
-            const { surface, state } = context;
             // The answer is the colour asked for as the surface has it, on a palette or a
             // monochrome bitmap the nearest; the pixel is that colour through the pen's
             // raster operation (Wine's dib.c "SetPixel").
-            clipped(context, ()=>context.surface.write(x | 0, y | 0,
-                applyRop2(rop2Table(state.rop2), pixel, surface.read(x | 0, y | 0))));
-            return pixelToColor(surface.nearest?.(pixel) ?? pixel);
+            clipped(context, ()=>pixelOperation(context.surface, rop2Table(context.state.rop2))(
+                x | 0, y | 0, pixel, 0));
+            return pixelToColor(context.surface.nearest?.(pixel) ?? pixel);
         },
 
         /**

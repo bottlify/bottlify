@@ -87,58 +87,46 @@ export function ropUsesSource(table){
 }
 
 /**
- * @param {number} table    From `ropTable`.
- * @param {number} pattern
- * @param {number} source
- * @param {number} destination
- * @returns {number}
+ * The operation on one word: its pattern, its source and what is there.
+ *
+ * Each bit of the table selects the AND of the three operands or their complements: spread
+ * over a word, it is a mask, and every bit plane gets the same function at once.
+ *
+ * @param {number} table  From `ropTable`.
+ * @returns {(p: number, s: number, d: number) => number}
  */
-export function applyRop(table, pattern, source, destination){
-    const p = pattern >>> 0;
-    const s = source >>> 0;
-    const d = destination >>> 0;
-    let out = 0;
-    // Sum of the minterms the table selects. Each term is the AND of the three
-    // operands or their complements, so the whole word is evaluated at once and
-    // every bit plane gets the same function independently.
-    for (let index = 0; index < 8; index++)
-    {
-        if (((table >>> index) & 1) === 0)
-        {
-            continue;
-        }
-        out |= ((index & 4) !== 0 ? p : ~p)
-            & ((index & 2) !== 0 ? s : ~s)
-            & ((index & 1) !== 0 ? d : ~d);
-    }
-    return out >>> 0;
+export function operationOf(table){
+    const [m0, m1, m2, m3, m4, m5, m6, m7] = [0, 1, 2, 3, 4, 5, 6, 7]
+        .map(index=>-((table >>> index) & 1));
+    return (p, s, d)=>((p & ((s & ((d & m7) | (~d & m6))) | (~s & ((d & m5) | (~d & m4)))))
+        | (~p & ((s & ((d & m3) | (~d & m2))) | (~s & ((d & m1) | (~d & m0)))))) >>> 0;
 }
 
 /**
+ * The operation over a run of words, its result where the destination's were. An operand the
+ * table does not look at may be any array.
+ *
+ * @param {number} table  From `ropTable`.
+ * @param {Uint32Array} own  The destination's words.
+ * @param {ArrayLike<number>} patterns @param {ArrayLike<number>} sources
+ * @param {number} from @param {number} to
+ */
+export function combineRow(table, own, patterns, sources, from, to){
+    const operate = operationOf(table);
+    for (let i = from; i < to; i++)
+    {
+        own[i] = operate(patterns[i], sources[i], own[i]);
+    }
+}
+
+/**
+ * A pen's operation as a table of three operands, the pen in the pattern's place and the source
+ * not looked at.
+ *
  * @param {number} rop2   R2_BLACK through R2_WHITE.
- * @returns {number} the four-bit truth table over (pen, destination)
+ * @returns {number}
  */
 export function rop2Table(rop2){
-    return (rop2 - 1) & 0xf;
-}
-
-/**
- * @param {number} table   From `rop2Table`.
- * @param {number} pen
- * @param {number} destination
- * @returns {number}
- */
-export function applyRop2(table, pen, destination){
-    const p = pen >>> 0;
-    const d = destination >>> 0;
-    let out = 0;
-    for (let index = 0; index < 4; index++)
-    {
-        if (((table >>> index) & 1) === 0)
-        {
-            continue;
-        }
-        out |= ((index & 2) !== 0 ? p : ~p) & ((index & 1) !== 0 ? d : ~d);
-    }
-    return out >>> 0;
+    const two = (rop2 - 1) & 0xf;
+    return (two & 3) * 0x05 | (two >>> 2) * 0x50;
 }
