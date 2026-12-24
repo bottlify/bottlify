@@ -391,7 +391,8 @@ function isOpen(remotes, index){
  * @param {(thread: any, ms: number, instructions: number, from: number) => void} [options.heldLong]
  *        Told, as it ends, of every slice that held this thread `HELD_LONG_MS` or longer: whose
  *        it was, how long, what it retired and where it began.
- * @param {() => void} [options.refreshClock]  Brings the guest's clock up to the host's: called
+ * @param {(looked?: boolean) => void} [options.refreshClock]  Brings the guest's clock up to the
+ *        host's, read for it or, `looked`, as `host` last read it: called
  *        every `CROSSINGS_PER_CLOCK` crossings of a slice, as between slices.
  * @param {() => boolean} [options.hostAnswering]  Whether a host call is still to answer
  *        through the event loop: then a turn with nothing to run here leaves at once rather
@@ -1289,7 +1290,7 @@ export function createScheduler(options){
         {
             passedOver[i].passedSuspended = (passedOver[i].passedSuspended ?? 0) + 1;
         }
-        const held = (remote ? wall() : times[ENDED]) - began;
+        const held = (remote ? host.at[0] : times[ENDED]) - began;
         const crossed = next.crossings - next.crossingsAt;
         if (instructions > 0 || crossed > 0)
         {
@@ -2289,7 +2290,12 @@ export function createScheduler(options){
         let heldInAnswer = false;
         let ran = null;
         let instructions = 0;
-        const from = heard ? wall() : 0;
+        // Between slices the clock was read a moment ago: at the last slice's end, or a wait's.
+        if (heard && inTurn)
+        {
+            host.look();
+        }
+        const from = host.at[0];
         try
         {
             for (let next = 0; next < placed.length;)
@@ -2304,8 +2310,9 @@ export function createScheduler(options){
                     continue;
                 }
                 removeAt(placed, next);
-                on.takenAt = wall();
-                sharedTime.heldMs += wall() - on.began;
+                host.look();
+                on.takenAt = host.at[0];
+                sharedTime.heldMs += host.at[0] - on.began;
                 takingOff = on;
                 cpu.onExecutor(remote.index, takeContext);
                 takingOff = null;
@@ -2339,7 +2346,7 @@ export function createScheduler(options){
                     row.turns = tookTurns;
                 }
                 on.thread.coupled = coupledNow(on.thread) * 0.75 + (tookTurns ? 0.25 : 0);
-                on.thread.coupledAt = wall();
+                on.thread.coupledAt = host.at[0];
                 sharedTime.elsewhereRetired += ended.instructions;
                 ran = on.thread;
                 instructions += ended.instructions;
@@ -2354,7 +2361,8 @@ export function createScheduler(options){
             answering = false;
             if (heard)
             {
-                sharedTime.answerMs += wall() - from;
+                host.look();
+                sharedTime.answerMs += host.at[0] - from;
             }
             sharedTime.answers++;
         }
@@ -2846,13 +2854,14 @@ export function createScheduler(options){
         let recall = false;
         if (here === null && placedMayRunHere())
         {
-            times[IDLE_SINCE] = times[IDLE_SINCE] < 0 ? wall() : times[IDLE_SINCE];
+            const ms = host.at[0];
+            times[IDLE_SINCE] = times[IDLE_SINCE] < 0 ? ms : times[IDLE_SINCE];
             let handsOff = false;
-            for (let at = 0; at < placed.length; at++)
+            for (let each = 0; each < placed.length; each++)
             {
-                handsOff ||= wall() - (placed[at].thread.wokeHereAt ?? -Infinity) < HANDOFF_MS;
+                handsOff ||= ms - (placed[each].thread.wokeHereAt ?? -Infinity) < HANDOFF_MS;
             }
-            recall = wall() - times[IDLE_SINCE] >= (handsOff ? RECALL_MS : IDLE_RECALL_MS);
+            recall = ms - times[IDLE_SINCE] >= (handsOff ? RECALL_MS : IDLE_RECALL_MS);
             if (recall)
             {
                 for (let at = 0; at < placed.length; at++)
@@ -3043,11 +3052,19 @@ export function createScheduler(options){
                 // wait here runs out. A wait that saw none ends the turn as one
                 // the others ran (`elsewhere`), not an idle machine's: no thread
                 // of this executor's is the turn's, theirs still being run.
-                const deadline = soonest();
-                const waitFrom = wall();
-                bell.wait(seen, Math.max(0, Math.min(EXECUTORS_WAIT_MS,
-                    deadline === null ? Infinity : deadline - guest[UPTIME_MS])));
-                sharedTime.waitMs += wall() - waitFrom;
+                let ms = EXECUTORS_WAIT_MS;
+                const due = (nextWait[0] < nextTimer[0] ? nextWait[0] : nextTimer[0])
+                    - guest[UPTIME_MS];
+                if (due < ms)
+                {
+                    ms = due > 0 ? due : 0;
+                }
+                // Read twice a round, once they are answered and once the wait is over: a
+                // thread that calls the host from another executor brings a round a call.
+                const waitFrom = host.at[0];
+                bell.wait(seen, ms);
+                host.look();
+                sharedTime.waitMs += host.at[0] - waitFrom;
                 if (bell.rung() === seen)
                 {
                     return turned(null, instructions, false, true);
@@ -3059,7 +3076,7 @@ export function createScheduler(options){
             // here woke only with it: a game's Sleep(1) between frames lasted
             // 2 ms at the median and 10 at the 99th percentile, waking with the
             // sound thread's timer, and drew a frame late each time.
-            options.refreshClock?.();
+            options.refreshClock?.(true);
             expire();
         }
     };
@@ -3783,6 +3800,8 @@ export function createScheduler(options){
         answerOthers(){
             if (!inSlice)
             {
+                // The caller comes from the event loop: the last reading is as old as its wait.
+                host.look();
                 answerExecutors();
             }
         },

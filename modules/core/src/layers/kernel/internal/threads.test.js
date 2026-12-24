@@ -3210,3 +3210,45 @@ test('a turn reads the host\'s clock as its slice begins and as it ends, and no 
     }
     assert.equal(looks, 200);
 });
+
+test('a round of waiting for another executor reads the clock twice, a call answered or not', ()=>{
+    // Its thread's every call into the host brings a round: hundreds of thousands in a load.
+    const ROUNDS = 200;
+    let looks = 0;
+    let rung = 0;
+    const waits = { made: 0 };
+    let busy = false;
+    const at = new Float64Array(1);
+    const remote = { index: 1, busy: ()=>busy, ending: ()=>false, start: ()=>{
+        busy = true;
+    }, step: (/** @type {(reply: () => void) => void} */ answer)=>{
+        answer(()=>{});
+        busy = waits.made < ROUNDS;
+        return busy ? null : { instructions: 100, fault: null };
+    } };
+    const bell = { rung: ()=>rung, goOn(){}, hold(){}, wait: ()=>{
+        waits.made++;
+        rung++;
+    } };
+    const cpu = { ...fakeCpu(), processors: ()=>2, executors: ()=>[remote],
+        executorBell: ()=>bell,
+        onExecutor: (/** @type {number} */ index, /** @type {() => void} */ run)=>run() };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), host: { at, machine: false,
+        look(){
+            looks++;
+            at[0] += 0.125;
+        } } });
+    const main = sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0xa000 });
+    sched.create({ entry: 0x1000, stackTop: 0x3000, tebAddress: 0xb000 });
+    sched.runOnce();
+    sched.block(main, 'the worker');
+    looks = 0;
+    const before = waits.made;
+    while (waits.made < ROUNDS)
+    {
+        sched.runOnce();
+    }
+    const rounds = waits.made - before;
+    assert.ok(rounds > ROUNDS / 2, `${rounds} rounds`);
+    assert.ok(looks <= 2 * rounds + 10, `${looks} looks in ${rounds} rounds`);
+});

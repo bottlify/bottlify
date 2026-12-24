@@ -249,7 +249,7 @@ export function createKernelModule(){
              *          processes: any, stacks: any, disposed: boolean,
              *          resumeLog: ReturnType<typeof noteRing>,
              *          mixedParks: string[],
-             *          refreshClock: (() => void) | undefined,
+             *          refreshClock: ((limit?: number, looked?: boolean) => void) | undefined,
              *          othersRunning: (() => boolean) | undefined,
              *          hostAnswering: (() => boolean) | undefined, readyWord: number,
              *          readyWords: Int32Array | null,
@@ -384,7 +384,7 @@ export function createKernelModule(){
                 skipTo: deadline=>(state.othersRunning?.() ? 0 : state.clock.skipTo(deadline)),
                 // A slice that calls the host in a loop moves the clock as it
                 // goes, as between slices (`refreshClockWith`).
-                refreshClock: ()=>state.refreshClock?.(),
+                refreshClock: looked=>state.refreshClock?.(undefined, looked),
                 // The answer a parked call woke with, which the trace has no other
                 // record of: a program that quits a loop on a wait's answer cannot
                 // be read back without it.
