@@ -84,18 +84,6 @@ const IMPORTS = {
         ],
     },
     // Visual C++ 2013's two, each C++ name as either width decorates it.
-    'MSVCR120.dll': {
-        decorated: ['_CxxThrowException', '__CxxFrameHandler3', '_snprintf_s', 'swprintf_s',
-            '_calloc_crt', 'free', 'rint', '__crtCapturePreviousContext'],
-    },
-    'MSVCP120.dll': {
-        decorated: ['?_Xbad_alloc@std@@YAXXZ', '?_Xlength_error@std@@YAXPBD@Z',
-            '?_Xlength_error@std@@YAXPEBD@Z', '?_Xout_of_range@std@@YAXPBD@Z',
-            '?_Xout_of_range@std@@YAXPEBD@Z', '?_Syserror_map@std@@YAPBDH@Z',
-            '?_Syserror_map@std@@YAPEBDH@Z', '?_Winerror_map@std@@YAPBDH@Z',
-            '?_Winerror_map@std@@YAPEBDH@Z', '??0id@locale@std@@QAE@I@Z',
-            '??0id@locale@std@@QEAA@_K@Z'],
-    },
     'SHELL32.dll': {
         undecorated: ['CommandLineToArgvW@8'],
     },
@@ -208,6 +196,20 @@ const IMPORTS = {
     },
     'VCRUNTIME140_1.dll': {
         undecorated: ['__CxxFrameHandler4'],
+    },
+    // Last: the linker takes a name from the first library that has it, and a fixture
+    // that does not ask for this runtime is not to be given it.
+    'MSVCR120.dll': {
+        decorated: ['_CxxThrowException', '__CxxFrameHandler3', '_snprintf_s', 'swprintf_s',
+            '_calloc_crt', 'free', 'rint', '__crtCapturePreviousContext'],
+    },
+    'MSVCP120.dll': {
+        decorated: ['?_Xbad_alloc@std@@YAXXZ', '?_Xlength_error@std@@YAXPBD@Z',
+            '?_Xlength_error@std@@YAXPEBD@Z', '?_Xout_of_range@std@@YAXPBD@Z',
+            '?_Xout_of_range@std@@YAXPEBD@Z', '?_Syserror_map@std@@YAPBDH@Z',
+            '?_Syserror_map@std@@YAPEBDH@Z', '?_Winerror_map@std@@YAPBDH@Z',
+            '?_Winerror_map@std@@YAPEBDH@Z', '??0id@locale@std@@QAE@I@Z',
+            '??0id@locale@std@@QEAA@_K@Z'],
     },
 };
 
