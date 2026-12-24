@@ -789,6 +789,17 @@ export function createOpengl(services){
     const ringIndices = { kept: 0, handed: 0, written: 0 };
     /** The TEB each context's block was written into, while it is current. @type {Map<any, number>} */
     const tebsOf = new Map();
+    /** What `drainRings` asks of the walk it makes at every turn: a closure or an iterator made
+     * for each would be garbage. */
+    const ringDrain = { least: 0, played: 0 };
+    /** @param {number} _teb @param {any} context */
+    const drainHeld = (_teb, context)=>{
+        if ((rings.get(context)?.reader.waiting() ?? 0) >= ringDrain.least)
+        {
+            drainFor(context);
+            ringDrain.played++;
+        }
+    };
     /** @param {any} context */
     const ringOf = context=>{
         const made = rings.get(context);
@@ -2775,19 +2786,14 @@ export function createOpengl(services){
          * @param {number} least
          */
         drainRings(least){
-            let played = 0;
-            if (tebsOf.size > 0)
+            if (tebsOf.size === 0)
             {
-                for (const context of tebsOf.keys())
-                {
-                    if ((rings.get(context)?.reader.waiting() ?? 0) >= least)
-                    {
-                        drainFor(context);
-                        played++;
-                    }
-                }
+                return 0;
             }
-            return played;
+            ringDrain.least = least;
+            ringDrain.played = 0;
+            tebsOf.forEach(drainHeld);
+            return ringDrain.played;
         },
 
         /**

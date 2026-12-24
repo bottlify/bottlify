@@ -377,13 +377,10 @@ export async function openRunCache(opened = {}){
     const served = new Set();
     /** What serving them costs this thread, for the figures. */
     const asked = createAsked();
-    /** Whatever the channels have asked, answered now, none waited for. */
-    const answerAsked = ()=>{
-        for (const one of served)
-        {
-            one.now();
-        }
-    };
+    /** @param {ReturnType<typeof serveChannel>} one */
+    const answerOne = one=>void one.now();
+    /** Whatever the channels have asked, answered now, none waited for: asked at every turn. */
+    const answerAsked = ()=>served.forEach(answerOne);
     // A wait of this thread's on another, which its event loop cannot reach,
     // answers them too: the thread waited for may be waiting on the keeper.
     const stop = serveWhileWaiting(answerAsked);
