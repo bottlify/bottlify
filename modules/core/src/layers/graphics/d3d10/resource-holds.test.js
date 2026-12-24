@@ -443,7 +443,8 @@ test('a resource\'s held bytes go back to the cache once nothing can reach it, a
     /** @type {{ resource?: any }} */
     const out = {};
     device.CreateBuffer({ ByteWidth: 4096, Usage: D3D10_USAGE.DEFAULT,
-        BindFlags: D3D10_BIND.VERTEX_BUFFER, CPUAccessFlags: 0, MiscFlags: 0 }, null, out);
+        BindFlags: D3D10_BIND.VERTEX_BUFFER, CPUAccessFlags: 0, MiscFlags: 0 },
+    { pSysMem: new Uint8Array(4096) }, out);
     assert.equal(cache.keeper.under('scratch/').bodies, 1);
     scratches.releaseAll();
     cache.idle(1);
@@ -522,32 +523,83 @@ test('refused resource holds lose buffers and textures without returning a parti
     }
 });
 
-test('a refused back buffer loses the present and a later GetBuffer can retry', async()=>{
-    const full = createScratches(null);
-    const rooms = deviceRooms();
-    const losses = /** @type {string[]} */ ([]);
-    let refuse = true;
-    const { device } = deviceOf('d3d10', (name, length)=>refuse
-        ? full.hold(name, length) : rooms.holds(name, length), undefined, (api, detail, severity)=>{
-        if (severity === 'loss')
-        {
-            losses.push(detail);
-        }
+test('a back buffer is the GPU\'s alone: a full bottle neither refuses it nor loses a present',
+    async()=>{
+        const full = createScratches(null);
+        /** @type {string[]} */
+        const losses = [];
+        const { device } = deviceOf('d3d10', full.hold, undefined, (api, detail, severity)=>{
+            if (severity === 'loss')
+            {
+                losses.push(detail);
+            }
+        });
+        const desc = defaultSwapChainDesc();
+        desc.outputWindow = 1;
+        desc.bufferDesc.width = 8;
+        desc.bufferDesc.height = 8;
+        const out = /** @type {any} */ ({});
+        assert.equal(device.factory().CreateSwapChain(device, desc, out), S_OK);
+        const { swapChain } = out;
+        assert.equal(await swapChain.Present(0, 0), S_OK);
+        assert.equal(swapChain.GetBuffer(0, IID.ID3D10Texture2D, out), S_OK);
+        out.buffer.release();
+        swapChain.release();
+        assert.equal(device.release(), 0);
+        assert.deepEqual(losses, []);
     });
-    const desc = defaultSwapChainDesc();
-    desc.outputWindow = 1;
-    desc.bufferDesc.width = 8;
-    desc.bufferDesc.height = 8;
-    const out = /** @type {any} */ ({});
-    assert.equal(device.factory().CreateSwapChain(device, desc, out), S_OK);
-    const { swapChain } = out;
-    assert.equal(await swapChain.Present(0, 0), E_OUTOFMEMORY);
-    assert.equal(swapChain.GetBuffer(0, IID.ID3D10Texture2D, out), E_OUTOFMEMORY);
-    assert.equal(out.buffer, null);
-    assert.equal(losses.length, 2);
-    refuse = false;
-    assert.equal(swapChain.GetBuffer(0, IID.ID3D10Texture2D, out), S_OK);
-    out.buffer.release();
-    swapChain.release();
-    assert.equal(device.release(), 0);
+
+test('a resource nobody maps holds its bytes from the first call that looks at them', ()=>{
+    for (const api of /** @type {const} */ (['d3d10', 'd3d11']))
+    {
+        const rooms = deviceRooms();
+        const full = createScratches(null);
+        /** @type {number[]} */
+        const held = [];
+        let refuse = false;
+        /** @type {string[]} */
+        const losses = [];
+        const { device, context } = deviceOf(api, (name, length)=>{
+            if (refuse)
+            {
+                return full.hold(name, length);
+            }
+            held.push(length);
+            return rooms.holds(name, length);
+        }, undefined, (_, detail, severity)=>{
+            if (severity === 'loss')
+            {
+                losses.push(detail);
+            }
+        });
+        /** @param {number} BindFlags */
+        const texture = BindFlags=>{
+            const out = /** @type {any} */ ({});
+            assert.equal(device.CreateTexture2D({ Width: 64, Height: 64, MipLevels: 1,
+                ArraySize: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM, Usage: D3D10_USAGE.DEFAULT,
+                SampleDesc: { Count: 1, Quality: 0 }, BindFlags, CPUAccessFlags: 0,
+                MiscFlags: 0 }, null, out), S_OK);
+            return out.resource;
+        };
+        const target = texture(D3D10_BIND.RENDER_TARGET);
+        const sampled = texture(D3D10_BIND.SHADER_RESOURCE);
+        const view = /** @type {any} */ ({});
+        assert.equal(device.CreateRenderTargetView(target, null, view), S_OK);
+        context.ClearRenderTargetView(view.view, [1, 0, 0, 1]);
+        assert.deepEqual(held, [], `${api}: drawn into and never held`);
+        const texels = new Uint8Array(64 * 64 * 4).fill(7);
+        context.UpdateSubresource(sampled, 0, null, texels, 256, 0);
+        context.UpdateSubresource(sampled, 0, null, texels, 256, 0);
+        assert.deepEqual(held, [64 * 64 * 4], `${api}: held once, when written`);
+        // With no room left it is that call's loss, and the program goes on.
+        refuse = true;
+        const late = texture(D3D10_BIND.SHADER_RESOURCE);
+        context.UpdateSubresource(late, 0, null, texels, 256, 0);
+        context.CopyResource(late, sampled);
+        assert.equal(losses.length, 2, `${api}: ${losses}`);
+        assert.ok(losses[0].includes('UpdateSubresource') && losses[1].includes('a copy'));
+        refuse = false;
+        context.UpdateSubresource(late, 0, null, texels, 256, 0);
+        assert.equal(losses.length, 2, 'and room found later is used');
+    }
 });
