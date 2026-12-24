@@ -274,6 +274,8 @@ const EMPTY_FORMAT = new Uint8Array(0);
  * @property {string} name
  * @property {string} [id]         QueryId's answer; the name where absent.
  * @property {'input' | 'output'} direction
+ * @property {boolean} [managesAllocator]  Commit and decommit the input pool with the filter.
+ * @property {number} [unavailable]  Receive while stopped or flushing.
  * @property {(pin: Pin) => MediaType[] | Promise<MediaType[]>} [types]  In preference order.
  * @property {(pin: Pin, type: MediaType) => boolean | Promise<boolean>} [accepts]
  *           Whether a connection of this type would be taken; every type where
@@ -1324,11 +1326,11 @@ export function createFilterBase(host){
         }
         if (pin.filter.state === STATE_STOPPED)
         {
-            return VFW_E_WRONG_STATE;
+            return pin.spec.unavailable ?? VFW_E_WRONG_STATE;
         }
         if (pin.flushing)
         {
-            return S_FALSE;
+            return pin.spec.unavailable ?? S_FALSE;
         }
         return pin.spec.receive?.(pin, sample, thread) ?? S_OK;
     };
@@ -1528,12 +1530,16 @@ export function createFilterBase(host){
         QueryVendorInfo: ()=>E_NOTIMPL,
     };
 
+    /** @param {Pin} pin */
+    const managesPool = pin=>pin.allocator && (pin.spec.direction === 'output'
+        || pin.spec.managesAllocator);
+
     /** @param {Filter} filter @param {number} count @param {any} thread */
     const decommit = async(filter, count, thread)=>{
         for (let i = 0; i < count; i++)
         {
             const pin = filter.pins[i];
-            if (pin.spec.direction === 'output' && pin.allocator)
+            if (managesPool(pin))
             {
                 await call(pin.allocator, ALLOCATOR.Decommit, undefined, thread);
             }
@@ -1557,7 +1563,7 @@ export function createFilterBase(host){
                 for (; ready < filter.pins.length; ready++)
                 {
                     const pin = filter.pins[ready];
-                    if (pin.spec.direction === 'output' && pin.allocator)
+                    if (managesPool(pin))
                     {
                         const result = await call(pin.allocator, ALLOCATOR.Commit,
                             undefined, thread);

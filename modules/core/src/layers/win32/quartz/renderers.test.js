@@ -815,3 +815,47 @@ testAtWidths('the video properties follow the connection, palette and client are
     assert.equal(await query('get_BitRate', out) >>> 0, 0x80040209);
     renderer.release();
 });
+
+testAtWidths('a video renderer waits for a new frame at each pause and decommits on stop',
+    async width=>{
+        const m = machine(width);
+        const clsid = '{70E102B0-5556-11CE-97C0-00AA0055595A}';
+        const make = renderersOver(m.host).get(clsid);
+        assert.ok(make);
+        const video = createComObject(clsid, make());
+        const input = video.state.pins[0];
+        const pin = input.object;
+        const state = m.allocate(4);
+        const call = (/** @type {string} */ name, /** @type {number[]} */ ...args)=>
+            m.invoke(video, IID_IBASE_FILTER, name, args);
+        const sample = m.guestObject({});
+        const receive = ()=>m.invoke(pin, IID_IMEM_INPUT_PIN, 'Receive', [sample]);
+        input.peer = m.guestObject({});
+        let commits = 0;
+        const allocator = m.guestObject({
+            5: ()=>{ commits++; return 0; },
+            6: ()=>{ commits--; return 0; },
+        });
+        await m.invoke(pin, IID_IMEM_INPUT_PIN, 'NotifyAllocator', [allocator, 0]);
+        assert.equal(await receive() >>> 0, 0x80004005);
+        assert.equal(await call('Pause'), 1);
+        assert.equal(commits, 1);
+        const held = receive();
+        assert.equal(await call('GetState', 100, state), 0);
+        assert.equal(await call('Run', 0, 0), 0);
+        assert.equal(await held, 0);
+        assert.equal(await call('Pause'), 1);
+        assert.equal(await call('GetState', 0, state), 0x40237);
+        assert.equal(await call('Run', 0, 0), 0);
+        assert.equal(await call('GetState', 0, state), 0x40237);
+        assert.equal(await receive(), 0);
+        assert.equal(await call('GetState', 0, state), 0);
+        assert.equal(await m.invoke(pin, IID_IPIN, 'BeginFlush'), 0);
+        assert.equal(await receive() >>> 0, 0x80004005);
+        assert.equal(await m.invoke(pin, IID_IPIN, 'EndFlush'), 0);
+        assert.equal(await m.invoke(pin, IID_IPIN, 'EndOfStream'), 0);
+        assert.equal(await receive() >>> 0, 0x8000ffff);
+        assert.equal(await call('Stop'), 0);
+        assert.equal(commits, 0);
+        video.release();
+    });

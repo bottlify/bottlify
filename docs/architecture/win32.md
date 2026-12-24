@@ -317,6 +317,11 @@ sequenceDiagram
   without waiting for Run and never reaches the output. Flushing a held frame
   leaves the paused renderer waiting for another. A completed preroll survives
   the flush. Run reports S_FALSE if its initial pause is pending.
+  The video renderer commits its input pool on leaving Stop and
+  decommits it on return. A new Pause needs a fresh presentation
+  sample or the end of the stream. Run keeps a pending transition
+  until that sample arrives. Stopped or flushing video rejects
+  Receive with E_FAIL, and video after EndOfStream with E_UNEXPECTED.
   EndOfStream closes the renderer to new samples until a stop or flush. An
   unconnected renderer reports completion each time the graph enters Run.
   IMediaEvent and IMediaEventEx share one pointer and the IMediaEvent dispatch
