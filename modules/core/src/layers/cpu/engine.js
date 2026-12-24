@@ -25,6 +25,9 @@
  * processor is named after); the layer refuses one that implements another,
  * rather than running a translator built for a different core and failing
  * somewhere inside it. Raised whenever a name here changes its meaning.
+ *
+ * 2: `takeWrites`' last argument is the first untested page of a range, not one page's answer;
+ * the `rdtsc` import leaves its count in the state page and gives nothing back.
  */
 export const ENGINE_CONTRACT = 2;
 
