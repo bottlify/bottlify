@@ -2238,6 +2238,8 @@ export function createHarness(canvas, how = {}){
         // The run's accounts as the cpu layer reads them (`machineMemory`, `tabMemory`): by
         // kind and holder.
         result.machineMemory = metrics('cpu').machineMemory ?? null;
+        const { mappings = null, roomWaits = null } = metrics('cpu').frames ?? {};
+        result.fileMappings = mappings && { mappings, roomWaits };
         result.tabMemory = metrics('cpu').tabMemory ?? null;
         // When the sound played a lap it had played before, host times: a
         // list longer than the table keeps, read beside the translator's stalls.

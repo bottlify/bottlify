@@ -44,3 +44,28 @@ test('who waits for a body fetched again is woken by its commit before the fetch
         file.read(0, new Uint8Array(4));
         assert.equal(await file.arrival?.(), true);
     });
+
+test('one wait brings back every body the reads before it missed, each once', ()=>{
+    /** @type {string[]} */
+    const asked = [];
+    const file = bodiesFile({ with: (key, read)=>(asked.includes(key)
+        ? read(new Uint8Array(PLACE.blockSize)) : undefined) }, PLACE, name=>{
+        asked.push(name);
+        return true;
+    });
+    const all = new Uint8Array(PLACE.size);
+    assert.equal(file.read(0, all), false);
+    assert.equal(file.read(0, all), false);
+    assert.equal(file.wait?.(), true);
+    assert.equal(asked.length, Math.ceil(PLACE.size / PLACE.blockSize));
+    assert.ok(asked.length > 1 && new Set(asked).size === asked.length);
+    assert.equal(file.read(0, all), true, 'all of it here');
+    assert.equal(file.wait?.(), false, 'nothing missing: a wait is for something else');
+});
+
+test('a body that cannot come says why, and is not asked for again by the next wait', ()=>{
+    const file = bodiesFile({ with: ()=>undefined }, PLACE, ()=>'the bundle did not answer');
+    file.read(0, new Uint8Array(PLACE.size));
+    assert.equal(file.wait?.(), 'the bundle did not answer');
+    assert.equal(file.wait?.(), false);
+});

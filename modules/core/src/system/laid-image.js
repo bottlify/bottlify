@@ -378,8 +378,36 @@ const BODY_WAIT_MS = 5000;
  */
 export function bodiesFile(reader, place, warm, waits = false, bring = undefined){
     const { prefix, firstBlock, blockSize, size } = place;
-    /** @type {string | null} */
-    let missing = null;
+    /** The bodies reads missed since they were last asked back: a range's reads miss many, and
+     * asked back one at a time each had every frame still empty read again. @type {Set<string>} */
+    const missing = new Set();
+    /**
+     * A body cold or gone asked back of the thread that can (`warm`): a cold one
+     * brought back now, a gone one fetched again and, where that is another thread,
+     * waited for here by name. Where only this thread's event loop fetches it, the
+     * access that waits holds that loop: why it cannot come is answered instead.
+     *
+     * @param {string} name
+     */
+    const broughtBack = name=>{
+        const brought = bring?.(name) ?? null;
+        if (brought !== null)
+        {
+            return brought || `block ${name} was not fetched again`;
+        }
+        const warmed = warm?.(name) ?? false;
+        if (warmed === true || typeof warmed === 'string')
+        {
+            return warmed;
+        }
+        if (waits)
+        {
+            return reader.waitFor?.(name, BODY_WAIT_MS) === true;
+        }
+        return warm === undefined ? `block ${name} is gone and nothing here fetches it again`
+            : `block ${name} is fetched again through this thread's event loop, which the`
+                + ' access holds';
+    };
     return {
         length: size,
         read(offset, into){
@@ -398,52 +426,40 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
                 }, { wait: true });
                 if (read !== true)
                 {
-                    missing = name;
+                    missing.add(name);
                     here = false;
                 }
                 at = to;
             }
             return here;
         },
-        // A body cold or gone is asked back of the thread that can (`warm`): a cold one
-        // brought back now, a gone one fetched again and, where that is another thread,
-        // waited for here by name. Where only this thread's event loop fetches it, the
-        // access that waits holds that loop: why it cannot come is answered instead.
+        // Every body missed, brought back: true where each is here, false where none was
+        // missing or one did not come in time, else why one cannot (`broughtBack`).
         wait(){
-            const name = missing;
-            missing = null;
-            if (name === null)
+            const names = [...missing];
+            missing.clear();
+            let all = names.length > 0;
+            for (const name of names)
             {
-                return false;
+                const came = broughtBack(name);
+                if (typeof came === 'string')
+                {
+                    return came;
+                }
+                all &&= came;
             }
-            const brought = bring?.(name) ?? null;
-            if (brought !== null)
-            {
-                return brought || `block ${name} was not fetched again`;
-            }
-            const warmed = warm?.(name) ?? false;
-            if (warmed === true || typeof warmed === 'string')
-            {
-                return warmed;
-            }
-            if (waits)
-            {
-                return reader.waitFor?.(name, BODY_WAIT_MS) === true;
-            }
-            return warm === undefined ? `block ${name} is gone and nothing here fetches it again`
-                : `block ${name} is fetched again through this thread's event loop, which the`
-                    + ' access holds';
+            return all;
         },
         // Where the body comes through this thread's own event loop: true where it is
         // here now, why it cannot be had, else a promise of its commit to park on; null where
         // it is waited for here (`wait`) or nothing is missing.
         arrival(){
-            const name = missing;
+            const [name = null] = missing;
             if (waits || name === null || warm === undefined || reader.waitForAsync === undefined)
             {
                 return null;
             }
-            missing = null;
+            missing.delete(name);
             const warmed = warm(name);
             if (warmed === true || typeof warmed === 'string')
             {
