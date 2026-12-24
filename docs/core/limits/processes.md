@@ -216,5 +216,6 @@
   named - and hands out the state change `DbgUiConvertStateChangeStructure` converts. Not done:
   an alertable native wait is not ended by an APC; a debuggee's own children are not debugged
   under `DEBUG_PROCESS`;
-  hardware breakpoints and the trap flag raise nothing; a 64-bit debuggee reports neither its
-  start nor its exceptions; `hFile` and `lpImageName` are always null.
+  hardware breakpoints raise nothing, and a debugger's step by the trap flag is not tested; a
+  64-bit debuggee reports neither its start nor its exceptions; `hFile` and `lpImageName` are
+  always null.
