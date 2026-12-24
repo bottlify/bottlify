@@ -33,8 +33,9 @@
  * is there to copy, move, rename and delete on (`fileop.js`).
  */
 
+import { folderByCsidl } from '../common/known-folders.js';
 import {
-    CONTROL_PANEL, MY_COMPUTER, createShellNamespace, itemsOf, listBytes, pathOfList,
+    createShellNamespace, itemsOf, listBytes, pathOfList,
 } from './namespace.js';
 import { createDirectoryPath, runFileOperation } from './fileop.js';
 import { readFileIcons } from './icons.js';
@@ -169,9 +170,6 @@ const E_OUTOFMEMORY = 0x8007000e | 0;
 /** E_FAIL, for a namespace call in a build with no volume behind it. */
 const E_FAIL = 0x80004005 | 0;
 
-/** The computer: a folder with no path, whose children are the drives. */
-const CSIDL_DRIVES = 0x11;
-const CSIDL_CONTROLS = 0x03;
 const CLSID_SHELL_DESKTOP = '{00021400-0000-0000-C000-000000000046}';
 const CSIDL_DESKTOP = 0x00;
 const CSIDL_DESKTOPDIRECTORY = 0x10;
@@ -187,40 +185,6 @@ const CSIDL_FLAG_MASK = 0xff00;
 
 /** A path argument is at most this long. */
 const MAX_PATH = 260;
-
-/**
- * The folders a CSIDL names, by the registry's name for each. The desktop and
- * its directory are one folder here, as they are on disk.
- *
- * @type {Readonly<Record<number, string>>}
- */
-const CSIDL_FOLDERS = Object.freeze({
-    0x00: 'Desktop',
-    0x02: 'Programs',
-    0x05: 'Personal',
-    0x07: 'Startup',
-    0x0b: 'Start Menu',
-    0x10: 'Desktop',
-    0x14: 'Fonts',
-    0x16: 'Common Start Menu',
-    0x17: 'Common Programs',
-    0x18: 'Common Startup',
-    0x19: 'Common Desktop',
-    0x1a: 'AppData',
-    0x1c: 'Local AppData',
-    0x23: 'Common AppData',
-    0x24: 'Windows',
-    0x25: 'System',
-    0x26: 'ProgramFiles',
-    0x28: 'Profile',
-    // CSIDL_SYSTEMX86, CSIDL_PROGRAM_FILESX86, CSIDL_PROGRAM_FILES_COMMONX86:
-    // the 32-bit ones, SysWOW64 and Program Files (x86) on a 64-bit Windows.
-    0x29: 'SystemX86',
-    0x2a: 'ProgramFilesX86',
-    0x2b: 'CommonFiles',
-    0x2c: 'CommonFilesX86',
-    0x2e: 'Common Documents',
-});
 
 /**
  * @typedef {Object} ShellHost
@@ -319,8 +283,10 @@ const SHDID_COMPUTER_FIXED = 8;
 export function createShellFunctions(host){
     const { guest } = host;
 
+    /** @param {number} csidl */
+    const rowOf = csidl=>folderByCsidl(csidl & ~CSIDL_FLAG_MASK);
     /** @param {number} csidl @returns {string | null} */
-    const folderOf = csidl=>host.folders?.[CSIDL_FOLDERS[csidl & ~CSIDL_FLAG_MASK]] ?? null;
+    const folderOf = csidl=>host.folders?.[rowOf(csidl)?.name ?? ''] ?? null;
 
     /**
      * A path into a buffer that MAX_PATH was sized for: written whole or, when
@@ -1726,16 +1692,15 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHGetSpecialFolderLocation(HWND hwnd, int csidl, LPITEMIDLIST *ppidl)',
             /** @param {number[]} args */
             handler: ([, csidl, out])=>{
-                const virtual = ((csidl | 0) & ~CSIDL_FLAG_MASK);
-                const folder = virtual === CSIDL_DRIVES ? MY_COMPUTER
-                    : virtual === CSIDL_CONTROLS ? CONTROL_PANEL : folderOf(csidl | 0);
+                const folder = rowOf(csidl)?.parsing ?? folderOf(csidl);
                 if (folder === null)
                 {
                     guest.setPtr(out, 0);
                     return E_INVALIDARG;
                 }
                 // The desktop is the namespace's root: the empty list.
-                const list = virtual === CSIDL_DESKTOP ? emptyList() : listFor(folder);
+                const list = (csidl & ~CSIDL_FLAG_MASK) === CSIDL_DESKTOP ? emptyList()
+                    : listFor(folder);
                 guest.setPtr(out, list);
                 return list === 0 ? E_OUTOFMEMORY : S_OK;
             },
@@ -1934,6 +1899,8 @@ export function createShellFunctions(host){
             },
             listFor,
             exists: path=>namespace?.parse(path) !== null && namespace !== null,
+            volume: namespace !== null,
+            folderPath: name=>host.folders?.[name] ?? null,
             parse: name=>namespace?.parse(name) ?? null,
         }),
     });

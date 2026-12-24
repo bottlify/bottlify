@@ -1884,7 +1884,7 @@
   },
   "src/layers/win32/shell32/extras.js": {
    "block into block (.set)": 2,
-   "guest -> host, string": 5,
+   "guest -> host, string": 4,
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/shell32/functions.js": {
