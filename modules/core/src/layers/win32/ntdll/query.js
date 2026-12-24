@@ -1266,7 +1266,7 @@ export function createQueryFunctions(host){
                     {
                         return STATUS.INFO_LENGTH_MISMATCH;
                     }
-                    return processors.setProcessMask(guest.ptr(wholeAddress(information)))
+                    return processors.setProcessMask(guest.ptr(information))
                         ? processors.answer('NtSetInformationProcess', STATUS.SUCCESS)
                         : STATUS.INVALID_PARAMETER;
                 }

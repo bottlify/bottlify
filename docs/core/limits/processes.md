@@ -203,8 +203,7 @@
   concurrency 1: it is told the process, ntdll, its threads and its libraries, the child stopped
   until each is continued, then breaks in on a thread of its own running `DbgUiRemoteBreakin`,
   as `DebugBreakProcess` breaks into a debuggee: its `DbgBreakPoint` is what the debugger hears,
-  and a breakpoint the debugger declines ends that thread, not the process (a 64-bit process's
-  thread runs `DbgBreakPoint` alone, with no such frame). A debuggee belongs to a debug object - the
+  and a breakpoint the debugger declines ends that thread, not the process. A debuggee belongs to a debug object - the
   debugging thread's, made at its first `DEBUG_PROCESS` or attach (`DbgUiConnectToDbg`), or one
   made by `NtCreateDebugObject` and attached through (`NtDebugActiveProcess`); when its last
   handle closes, or its process ends, the debuggees end (`STATUS_DEBUGGER_INACTIVE`) where it
@@ -216,6 +215,5 @@
   named - and hands out the state change `DbgUiConvertStateChangeStructure` converts. Not done:
   an alertable native wait is not ended by an APC; a debuggee's own children are not debugged
   under `DEBUG_PROCESS`;
-  hardware breakpoints raise nothing, and a debugger's step by the trap flag is not tested; a
-  64-bit debuggee reports neither its start nor its exceptions; `hFile` and `lpImageName` are
-  always null.
+  hardware breakpoints raise nothing, and a debugger's step by the trap flag is not tested;
+  `hFile` and `lpImageName` are always null.

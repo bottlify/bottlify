@@ -27,9 +27,9 @@
         "=== -1": 2,
         ">>> 0": 2705,
         "forwarded": 25,
-        "lowDword": 5,
+        "lowDword": 4,
         "pointerArg": 27,
-        "wholeAddress": 3463,
+        "wholeAddress": 3461,
         "| 0": 676
     }
 }
