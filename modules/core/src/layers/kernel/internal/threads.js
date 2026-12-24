@@ -98,11 +98,12 @@ const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
  * the rate (`perMs`) of the last thread measured here, given to one not measured yet; when
  * the last shared turn returned;
  * since when this executor has had nothing of its own while another ran a thread it could
- * run (`RECALL_MS`), below zero for not; when the slice running here began; and the processor
- * time left of the boost a starved thread has (`raised`).
+ * run (`RECALL_MS`), below zero for not; when the slice running here began; the processor
+ * time left of the boost a starved thread has (`raised`); and the time others stood ready beside
+ * the slices here, till it is told (`tellStood`).
  */
-const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, BEGAN, BOOST_LEFT, TIMES] =
-    [0, 1, 2, 3, 4, 5, 6, 7];
+const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, BEGAN, BOOST_LEFT, STOOD, TIMES] =
+    [0, 1, 2, 3, 4, 5, 6, 7, 8];
 
 /** @param {number} sum @param {number} one */
 const sumOf = (sum, one)=>sum + one;
@@ -111,6 +112,8 @@ const sumOf = (sum, one)=>sum + one;
 const TOGETHER_SECONDS = 5;
 /** How many openings and closings of executors a report names, the last of them. */
 const NEEDS_KEPT = 16;
+/** The host ms threads stood ready beside slices that are told at once, not a slice at a time. */
+const STOOD_MS = 10;
 /** The turns between two looks at the need of executors, less one: a power of two. */
 const NEED_TURNS = 31;
 /** One opened again this soon after it was let go was let go wrongly, and is counted. */
@@ -1289,6 +1292,18 @@ export function createScheduler(options){
     let stoodBeside = 0;
     let needsOther = false;
     let needTurns = 0;
+    /** The time threads stood beside a slice since this was last told. @param {number} at */
+    const tellStood = at=>{
+        if (times[STOOD] > 0)
+        {
+            noteTogether(at, times[STOOD]);
+            if (needsOther)
+            {
+                need.waited(times[STOOD]);
+            }
+            times[STOOD] = 0;
+        }
+    };
     /**
      * A thread's rate of calls (`crossRate`) once it ran `instructions` more and called `crossed`
      * times in them.
@@ -1350,17 +1365,20 @@ export function createScheduler(options){
             }
             if (could > 0)
             {
-                noteTogether(began, held);
                 // Another executor frees neither of two that run on this one alone. Which are
-                // so changes over a million instructions: looked at now and then.
+                // so changes over a million instructions: looked at now and then, and the time
+                // summed till then.
                 if (standing.length !== stoodBeside || (needTurns & NEED_TURNS) === 0)
                 {
+                    tellStood(began);
                     stoodBeside = standing.length;
                     needsOther = !keptHere(next) || !standing.every(keptHere);
                 }
-                if (needsOther)
+                const stood = times[STOOD] + held;
+                times[STOOD] = stood;
+                if (stood >= STOOD_MS)
                 {
-                    need.waited(held);
+                    tellStood(began);
                 }
             }
         }
@@ -1895,6 +1913,7 @@ export function createScheduler(options){
     /** Ends a window of the need once it is over, and lets an executor go that is spare. */
     const lookAtNeed = ()=>{
         const at = wall();
+        tellStood(at);
         const remotes = cpu.executors();
         if (needOpening !== 0 && (isOpen(remotes, needOpening) || !cpu.wantExecutor(needOpening)))
         {
@@ -4181,6 +4200,7 @@ export function createScheduler(options){
             {
                 byState[thread.state] = (byState[thread.state] ?? 0) + 1;
             }
+            tellStood(times[BEGAN]);
             shareSecond();
             return {
                 quantum,
