@@ -594,22 +594,21 @@ function createQuartz(host){
         return S_OK;
     };
 
-    /**
-     * Running a graph that holds the program's own filters runs them too:
-     * paused first if they were stopped, then run, which is the order a graph
-     * takes its filters through. Their source is fed from then on.
-     *
-     * @param {FilterGraphState} graph
-     */
-    const startFilters = async graph=>{
+    /** @param {FilterGraphState} graph @param {number} slot @param {number} state */
+    const moveFilters = async(graph, slot, state)=>{
+        playing.delete(graph);
         const filters = /** @type {NonNullable<typeof streaming>} */ (streaming);
-        if (graph.state === STATE_STOPPED)
+        const result = await filters.each(graph.filters, slot,
+            slot === VTABLE.FilterRun ? [0, 0] : undefined);
+        if ((result | 0) < 0 && state !== STATE_STOPPED)
         {
-            await filters.each(graph.filters, VTABLE.FilterPause);
+            // A failed transition may have left another filter holding its allocator.
+            await filters.each(graph.filters, VTABLE.FilterStop);
+            graph.state = STATE_STOPPED;
+            return result;
         }
-        const result = await filters.each(graph.filters, VTABLE.FilterRun, [0, 0]);
-        graph.state = STATE_RUNNING;
-        if (graph.source)
+        graph.state = state;
+        if (state === STATE_RUNNING && graph.source)
         {
             graph.source.startedAt = null;
             playing.add(graph);
@@ -617,14 +616,17 @@ function createQuartz(host){
         return (result | 0) < 0 || result === S_FALSE ? result : S_OK;
     };
 
-    /** @param {FilterGraphState} graph @param {number} slot @param {number} state */
-    const moveFilters = async(graph, slot, state)=>{
-        playing.delete(graph);
-        const result = await /** @type {NonNullable<typeof streaming>} */ (streaming)
-            .each(graph.filters, slot);
-        graph.state = state;
-        // S_FALSE is a filter still on its way, a renderer with nothing to show yet.
-        return (result | 0) < 0 || result === S_FALSE ? result : S_OK;
+    /** @param {FilterGraphState} graph */
+    const startFilters = async graph=>{
+        if (graph.state === STATE_STOPPED)
+        {
+            const result = await moveFilters(graph, VTABLE.FilterPause, STATE_PAUSED);
+            if ((result | 0) < 0)
+            {
+                return result;
+            }
+        }
+        return moveFilters(graph, VTABLE.FilterRun, STATE_RUNNING);
     };
 
     /** @param {FilterGraphState} graph @param {number} result */

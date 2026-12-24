@@ -82,3 +82,37 @@ testAtWidths('a sample whose SetActualDataLength fails is delivered all the same
     assert.equal(calls.filter(name=>name === '100.6').length, 1, 'Receive');
     assert.equal(guest.u32(0x2000), 0x04030201);
 });
+
+testAtWidths('a failed allocator commit rolls back the outputs before the filter starts',
+    async width=>{
+        const guest = guestOver(new Uint8Array(0x1000), width);
+        const first = 0x100;
+        const second = 0x200;
+        for (const self of [first, second])
+        {
+            guest.setPtr(self, self + 16);
+            guest.setPtr(self + 16 + width * 5, 5);
+            guest.setPtr(self + 16 + width * 6, 6);
+        }
+        let refuse = true;
+        /** @type {number[][]} */
+        const calls = [];
+        const base = createFilterBase(/** @type {any} */ ({ guest, currentThread: ()=>null,
+            callGuest: async(/** @type {number} */ slot, /** @type {number[]} */ [self])=>{
+                calls.push([self, slot]);
+                return refuse && self === second && slot === 5 ? 0x80040212 : 0;
+            } }));
+        const filter = /** @type {any} */ ({
+            state: base.STATE_STOPPED,
+            pins: [first, second].map(allocator=>({ allocator, spec: { direction: 'output' } })),
+        });
+        assert.equal(await base.changeState(filter, base.STATE_PAUSED) >>> 0, 0x80040212);
+        assert.equal(filter.state, base.STATE_STOPPED);
+        assert.deepEqual(calls, [[first, 5], [second, 5], [first, 6]]);
+        refuse = false;
+        calls.length = 0;
+        assert.equal(await base.changeState(filter, base.STATE_RUNNING), 0);
+        assert.equal(await base.changeState(filter, base.STATE_PAUSED), 0);
+        assert.equal(await base.changeState(filter, base.STATE_STOPPED), 0);
+        assert.deepEqual(calls, [[first, 5], [second, 5], [first, 6], [second, 6]]);
+    });

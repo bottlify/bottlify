@@ -202,7 +202,8 @@ function machine(){
  */
 function renderer(m){
     const seen = {
-        refs: 0, graph: 0, states: /** @type {string[]} */ ([]), mediaType: /** @type {any} */ (null),
+        refs: 0, graph: 0, pauseResult: S_OK, states: /** @type {string[]} */ ([]),
+        mediaType: /** @type {any} */ (null),
         connector: 0, allocator: 0, frames: /** @type {number[][]} */ ([]),
         discontinuities: /** @type {number[]} */ ([]), flushes: 0, ended: 0, filter: 0, pin: 0,
         memInput: 0,
@@ -232,7 +233,7 @@ function renderer(m){
         ...iunknown,
         ()=>S_OK, // GetClassID
         ()=>(seen.states.push('stop'), S_OK),
-        ()=>(seen.states.push('pause'), S_OK),
+        ()=>(seen.states.push('pause'), seen.pauseResult),
         ()=>(seen.states.push('run'), S_OK),
         ()=>S_OK, ()=>S_OK, ()=>S_OK, ()=>S_OK, ()=>S_OK, ()=>S_OK,
         ([, graph])=>{
@@ -505,4 +506,17 @@ test('rendering the source pin plays the film in the window of the graph', async
     assert.ok(shown, 'a frame for the window');
     assert.equal(shown.width, 2);
     assert.equal(m.host.queue.length, 0, 'nothing for a renderer of the program');
+});
+
+test('a failed pause stops the graph and prevents Run from starting the source', async()=>{
+    const { m, graph, seen, tick } = await built();
+    const control = m.host.stream.publish(m.host.stream.objectAt(graph), IID_IMEDIA_CONTROL);
+    seen.pauseResult = 0x80040212;
+    assert.equal(await m.invoke(control, 'Run') >>> 0, 0x80040212);
+    assert.deepEqual(seen.states, ['pause', 'stop']);
+    tick(1000);
+    assert.equal(m.host.queue.length, 0);
+    seen.pauseResult = S_OK;
+    assert.equal(await m.invoke(control, 'Run'), S_OK);
+    assert.deepEqual(seen.states, ['pause', 'stop', 'pause', 'run']);
 });

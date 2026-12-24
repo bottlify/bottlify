@@ -246,7 +246,10 @@ sequenceDiagram
   After a gap, decoding resumes at a key frame.
   A pin that exhausts the choices for a partial type
   returns `VFW_E_NO_ACCEPTABLE_TYPES`. A rejected complete type gives `VFW_E_TYPE_NOT_ACCEPTED`.
-  Each is registered as DllRegisterServer registers it, its moniker's
+  A filter commits its output allocators before streaming. If one fails, the filter
+  returns its error, decommits the previous outputs and stays stopped. If Pause or Run
+  fails, the graph stops its filters and returns the first failure.
+  Each filter is registered as DllRegisterServer registers it, its moniker's
   property bag answering the FilterData a program reads (`devenum.js`); the devices devenum
   lists itself (the audio renderers, each installed video compressor) are `@device:cm:` monikers
   whose bags answer what their keys hold (`registrations.js`). A filter pushes its

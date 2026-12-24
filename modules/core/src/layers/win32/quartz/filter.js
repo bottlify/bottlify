@@ -1274,47 +1274,72 @@ export function createFilterBase(host){
         QueryVendorInfo: ()=>E_NOTIMPL,
     };
 
+    /** @param {Filter} filter @param {number} count */
+    const decommit = async(filter, count)=>{
+        for (let i = 0; i < count; i++)
+        {
+            const pin = filter.pins[i];
+            if (pin.spec.direction === 'output' && pin.allocator)
+            {
+                await call(pin.allocator, ALLOCATOR.Decommit);
+            }
+        }
+    };
+
     /**
-     * Moves a filter's state: the class is told first and can refuse; a pin's
-     * end of stream and flushing are cleared on the way to stopped.
-     *
+     * A filter can start pushing samples as soon as it leaves stopped. Its
+     * output allocators must all be ready before it starts.
      * @param {Filter} filter @param {number} to
      */
     async function changeState(filter, to){
         const from = filter.state;
-        const answer = await filterClass.get(filter.clsid)?.changed?.(filter, from, to) ?? S_OK;
-        if (failed(answer))
+        let ready = 0;
+        try
         {
+            if (from === STATE_STOPPED && to !== STATE_STOPPED)
+            {
+                for (; ready < filter.pins.length; ready++)
+                {
+                    const pin = filter.pins[ready];
+                    if (pin.spec.direction === 'output' && pin.allocator)
+                    {
+                        const result = await call(pin.allocator, ALLOCATOR.Commit);
+                        if (failed(result))
+                        {
+                            return result;
+                        }
+                    }
+                }
+            }
+            const spec = filterClass.get(filter.clsid);
+            const answer = await spec?.changed?.(filter, from, to) ?? S_OK;
+            if (failed(answer))
+            {
+                return answer;
+            }
+            ready = 0;
+            filter.state = to;
+            if (to === STATE_STOPPED)
+            {
+                for (const pin of filter.pins)
+                {
+                    pin.ended = false;
+                    pin.flushing = false;
+                }
+                if (from !== STATE_STOPPED)
+                {
+                    await decommit(filter, filter.pins.length);
+                }
+            }
             return answer;
         }
-        // An output pin's allocator is committed while its filter streams, as
-        // the base classes' pin does on its way out of stopped, and decommitted
-        // on its way back: a sample asked of a stopped filter's pin is refused.
-        if (from === STATE_STOPPED && to !== STATE_STOPPED)
+        finally
         {
-            for (const pin of filter.pins)
+            if (ready)
             {
-                if (pin.spec.direction === 'output' && pin.allocator !== 0)
-                {
-                    await call(pin.allocator, ALLOCATOR.Commit);
-                }
+                await decommit(filter, ready);
             }
         }
-        filter.state = to;
-        if (to === STATE_STOPPED)
-        {
-            for (const pin of filter.pins)
-            {
-                pin.ended = false;
-                pin.flushing = false;
-                if (from !== STATE_STOPPED && pin.spec.direction === 'output'
-                    && pin.allocator !== 0)
-                {
-                    await call(pin.allocator, ALLOCATOR.Decommit);
-                }
-            }
-        }
-        return answer;
     }
 
     /** @type {Map<string, FilterSpec>} */
