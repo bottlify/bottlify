@@ -76,7 +76,9 @@ import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } fro
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeClosing, describeHeldTwice, describeLinks, describeModuleLives, describeOpening,
-    describePageFile, describeProcesses, describeRelinkAlive, describeRelinkTook, describeRelinkWave, describeRelinked,
+    describePageFile, describeProcesses, describeRelinkAlive, describeRelinkTook,
+    describeRelinkWave,
+    describeRelinked,
     describeReturns, describeRunCache, describeShare, describeStoreModules, describeTaken,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,

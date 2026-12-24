@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinkAlive, describeRelinkTook,
+import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinkAlive,
+    describeRelinkTook,
     describeRelinkWave,
     describeRelinked, describeClosing, describeOpening, describeShare, describeTaken,
     describeLinks,
