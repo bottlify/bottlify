@@ -62,15 +62,25 @@ test('the clip cuts a rectangle and the colours stay where they were', ()=>{
     assert.deepEqual([1, 2, 3].map(x=>surface.read(x, 0)), [BACKGROUND, 0x00007f00, BACKGROUND]);
 });
 
-test('a triangle covers the pixels whose centres it holds, each corner its own colour', ()=>{
+test('a triangle covers the points from its left and upper edges, each its own colour', ()=>{
+    // Wine's dib.c "GdiGradientFill": of the ways to sample the edges and the colours, only
+    // whole points, both sides rounded up, have the hash of Windows' picture.
     const surface = canvas(12, 12);
     gradientTriangle(createPainter(surface), vertex(0, 0, 0xff00, 0, 0),
         vertex(10, 0, 0, 0xff00, 0), vertex(0, 10, 0, 0, 0xff00));
+    const covered = Array.from({ length: 12 }, (_, y)=>Array.from({ length: 12 }, (_each, x)=>x)
+        .filter(x=>surface.read(x, y) !== BACKGROUND).length);
+    assert.deepEqual(covered, [10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0]);
     assert.equal(surface.read(0, 0), 0x00ff0000, 'the corner on a pixel is that corner');
     assert.equal(surface.read(5, 0), 0x007f7f00, 'half way along the top edge');
     assert.equal(surface.read(0, 5), 0x007f007f, 'and down the left one');
-    assert.equal(surface.read(9, 9), BACKGROUND, 'past the long edge');
-    assert.equal(surface.read(10, 0), BACKGROUND, 'a corner past the last centre is outside');
+
+    // An edge between two points: 3.33 and 6.66 are covered from the next one.
+    const thirds = canvas(12, 4);
+    gradientTriangle(createPainter(thirds), vertex(0, 0, 0, 0, 0), vertex(10, 3, 0, 0, 0),
+        vertex(0, 3, 0, 0, 0));
+    assert.deepEqual([0, 1, 2, 3].map(y=>[...new Array(12).keys()]
+        .filter(x=>thirds.read(x, y) === 0).length), [0, 4, 7, 0]);
 
     const flat = canvas(4, 4);
     gradientTriangle(createPainter(flat), vertex(0, 0, 0xff00, 0, 0), vertex(3, 3, 0, 0, 0),
@@ -99,4 +109,27 @@ test('two triangles sharing an edge cover each pixel once', ()=>{
         GRADIENT_FILL_TRIANGLE);
     assert.equal(writes.size, 36, 'the whole square');
     assert.ok([...writes.values()].every(count=>count === 1), 'and nothing twice');
+});
+
+test('sixteen bits are dithered in fives, and a named layout has no alpha', ()=>{
+    // Wine's dib.c "GdiGradientFill" in "r5g5b5", "r4g4b4" and "8888 - bitfields".
+    const flat = [vertex(0, 0, 0x8400, 0, 0, 0xff00), vertex(4, 4, 0x8400, 0, 0, 0xff00)];
+    const reds = (/** @type {any} */ options, /** @type {number} */ mode)=>{
+        const surface = createSurface({ width: 4, height: 4, ...options });
+        clearSurface(surface, 0);
+        gradientFill(createPainter(surface), flat, [[0, 1]], mode);
+        return Array.from({ length: 16 }, (_, at)=>surface.read(at & 3, at >> 2));
+    };
+    // 0x8400 is half way between two of 32 steps: half the pixels take the upper.
+    const [low, high] = [0x840000, 0x8c0000];
+    const halves = [low, high, low, high, high, low, high, low].flatMap(each=>[each]);
+    for (const mode of [GRADIENT_FILL_RECT_H, GRADIENT_FILL_RECT_V])
+    {
+        assert.deepEqual(reds({ bitCount: 16, format: '555' }, mode), [...halves, ...halves]);
+        // Four bits keep the top of the same five.
+        assert.deepEqual(reds({ bitCount: 16, masks: [0xf00, 0xf0, 0xf] }, mode),
+            new Array(16).fill(0x880000));
+        assert.deepEqual(reds({}, mode), new Array(16).fill(0xff840000));
+        assert.deepEqual(reds({ alpha: false }, mode), new Array(16).fill(0x840000));
+    }
 });

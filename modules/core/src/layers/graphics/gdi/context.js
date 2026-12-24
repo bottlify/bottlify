@@ -46,7 +46,7 @@ import { MONOCHROME, colorToPixel, intersectRect, isEmptyRect, pixelToColor, sur
 import { encodeDib, setDIBitsToDevice, stretchDIBits } from './dib.js';
 import { extTextOut, textExtent } from './text.js';
 import { FLOODFILLSURFACE, floodFill } from './flood.js';
-import { gradientFill } from './gradient.js';
+import { gradientFill, meshBounds } from './gradient.js';
 import { paletteEntryToPixel } from '../../win32/gdi32/structs.js';
 
 /** SetBoundsRect's flag for a DC that accumulates what it draws. */
@@ -957,7 +957,7 @@ export function createGdiDrawing(options = {}){
                 return false;
             }
             clipped(context, ()=>gradientFill(createPainter(context.surface, context.clip),
-                vertices, mesh, mode));
+                vertices, mesh, mode), undefined, meshBounds(vertices, mesh));
             return true;
         },
 
