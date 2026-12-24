@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { createTransforms } from './transforms.js';
 import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO, createFilterBase } from './filter.js';
+import { ICDECOMPRESSEX } from '../msvfw32/structs.js';
 import { videoSubtype } from './splitters.js';
 import { createPassThru } from './passthru.js';
 import { createComObject } from '../ole32/objects.js';
@@ -46,6 +47,11 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
                 guest.setPtr(object + 0x10 + slot * width, 0x10000 + object * 0x100 + slot);
             }
         }
+        let sync = true;
+        let preroll = false;
+        let discontinuity = false;
+        let flags = 0;
+        let signalled = 0;
         const heap = /** @type {any} */ ({ allocate });
         /** @type {{ given: any, actual: number, received: number }} */
         const sink = { given: null, actual: -1, received: 0 };
@@ -72,6 +78,12 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
                         return 0;
                     case '100.11':
                         return 200;
+                    case '100.7': return sync ? 0 : 1;
+                    case '100.9': return preroll ? 0 : 1;
+                    case '100.15': return discontinuity ? 0 : 1;
+                    case '200.16':
+                        signalled = args[1];
+                        return 0;
                     case '100.5':
                         return -1;
                     case '200.13':
@@ -104,6 +116,7 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
             },
             /** @param {number[]} args */
             decompress: async(...args)=>{
+                flags = args[1];
                 const [source, , header, bits] = args.slice(2);
                 told.push([13, image(source), image(header)]);
                 guest.fill(bits, 0x6f, image(header));
@@ -146,6 +159,27 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
         sink.given = null;
         assert.equal(await deliver(), 0, 'the codec stands as it was');
         assert.equal(sink.actual, 222);
+        preroll = true;
+        assert.equal(await deliver(), 0);
+        assert.equal(flags, 0x20000000);
+        assert.equal(sink.received, 4, 'preroll advances the decoder alone');
+        preroll = false;
+        discontinuity = true;
+        sync = false;
+        assert.equal(await deliver(), 0);
+        discontinuity = false;
+        assert.equal(await deliver(), 0);
+        assert.equal(sink.received, 4, 'wait for a key frame after the gap');
+        sync = true;
+        assert.equal(await deliver(), 0);
+        assert.equal(sink.received, 5);
+        assert.equal(signalled, 0, 'the key frame itself has no discontinuity');
+        discontinuity = true;
+        assert.equal(await deliver(), 0);
+        assert.equal(signalled, 1);
+        discontinuity = false;
+        assert.equal(await deliver(), 0);
+        assert.equal(signalled, 0);
     });
 
 testAtWidths('AVI proposes standard formats before the codec choice and queries on acceptance',
@@ -216,3 +250,59 @@ testAtWidths('AVI proposes standard formats before the codec choice and queries 
         await from.spec.disconnected(from);
         assert.equal(live.size, 0);
     });
+
+testAtWidths('a cropped AVI frame uses the extended codec contract throughout', async width=>{
+    const guest = guestOver(new Uint8Array(0x10000), width);
+    let next = 0x1000;
+    const host = /** @type {any} */ ({ guest, free: ()=>{},
+        allocate: (/** @type {number} */ size)=>(next += size) - size });
+    const base = createFilterBase(host);
+    const X = ICDECOMPRESSEX.at(width);
+    /** @type {number[]} */
+    const calls = [];
+    const icm = /** @type {import('./filter.js').IcmHost} */ ({
+        locate: ()=>1, close: ()=>0, decompress: ()=>assert.fail('whole image'),
+        send: (_hic, message, at, size)=>{
+            calls.push(message);
+            if (message === 0x403f)
+            {
+                return 0;
+            }
+            assert.equal(size, X.SIZE);
+            assert.deepEqual([X.xSrc, X.ySrc, X.dxSrc, X.dySrc, X.xDst, X.yDst, X.dxDst, X.dyDst]
+                .map(offset=>guest.i32(at + offset)), [1, 2, 6, 3, 0, 0, 12, 6]);
+            assert.equal(guest.u32(guest.ptr(at + X.lpbiSrc) + 4), 8);
+            assert.equal(guest.u32(guest.ptr(at + X.lpbiDst) + 4), 12);
+            if (message === 0x403e)
+            {
+                assert.equal(guest.ptr(at + X.lpSrc), 0x900);
+                assert.equal(guest.ptr(at + X.lpDst), 0xa00);
+            }
+            return 0;
+        },
+    });
+    const [[clsid, define]] = createTransforms(base, host, icm, createPassThru(base, host));
+    const filter = /** @type {any} */ (createComObject(clsid, define()));
+    const [from, to] = filter.state.pins;
+    const target = video(12, 6, 24, 216);
+    const view = new DataView(target.format.buffer);
+    [1, 2, 7, 5, 0, 0, 12, 6].forEach((value, i)=>view.setInt32(i * 4, value, true));
+    assert.equal(await from.spec.connected(from, video(8, 8, 16, 128)), 0);
+    assert.equal(await to.spec.connected(to, target), 0);
+    Object.assign(to, { type: target, peer: 1 });
+    assert.equal(await base.changeState(filter.state, base.STATE_PAUSED), 0);
+    base.call = async(_sample, slot, args)=>{
+        if (slot === 3)
+        {
+            assert.ok(args);
+            guest.setPtr(Number(args[0]), 0x900);
+        }
+        return slot === 11 ? 128 : slot === 3 || slot === 7 ? 0 : 1;
+    };
+    base.deliver = async(_pin, sample)=>sample.write?.(0xa00, 216) ?? -1;
+    assert.equal(await from.spec.receive(from, 1), 0);
+    await base.changeState(filter.state, base.STATE_STOPPED);
+    assert.deepEqual(calls, [0x403d, 0x403c, 0x403e, 0x403f]);
+    await to.spec.disconnected(to);
+    await from.spec.disconnected(from);
+});

@@ -9,6 +9,8 @@
 import {
     FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO, STATE_STOPPED,
 } from './filter.js';
+import { ICDECOMPRESSEX } from '../msvfw32/structs.js';
+import { RECT } from '../../../system/layout.js';
 import { BITMAPINFOHEADER as B } from '../gdi32/structs.js';
 import { VIDEOINFOHEADER } from '../common/media-type.js';
 import { MEDIASUBTYPE, MASKS_565 } from './colorspace.js';
@@ -29,8 +31,12 @@ const ICTYPE_VIDEO = 0x63646976;
 const ICMODE_DECOMPRESS = 2;
 const ICERR_OK = 0;
 /** ICM_USER's messages a decompression is made of. */
-const ICM = { GET_FORMAT: 0x400a, QUERY: 0x400b, BEGIN: 0x400c, END: 0x400e };
-/** ICDecompress's dwFlags: the frame is not a key frame. */
+const ICM = { GET_FORMAT: 0x400a, QUERY: 0x400b, BEGIN: 0x400c, FRAME: 0x400d, END: 0x400e };
+const EXTENDED = { [ICM.QUERY]: 0x403d, [ICM.BEGIN]: 0x403c, [ICM.FRAME]: 0x403e,
+    [ICM.END]: 0x403f };
+const R = RECT.at(4);
+/** ICDecompress's dwFlags. */
+const ICDECOMPRESS_PREROLL = 0x20000000;
 const ICDECOMPRESS_NOTKEYFRAME = 0x08000000;
 
 /** VIDEOINFOHEADER's BITMAPINFOHEADER, at its end. */
@@ -38,7 +44,8 @@ const BITMAP_AT = VIDEOINFOHEADER.bmiHeader;
 const BITMAP_BYTES = B.SIZE;
 
 /** IMediaSample's slots a transform reads. */
-const SAMPLE = { GetPointer: 3, GetTime: 5, IsSyncPoint: 7, GetActualDataLength: 11 };
+const SAMPLE = { GetPointer: 3, GetTime: 5, IsSyncPoint: 7, IsPreroll: 9,
+    GetActualDataLength: 11, IsDiscontinuity: 15 };
 
 const BI_BITFIELDS = 3;
 const CANDIDATES = [
@@ -60,12 +67,14 @@ const imageSize = (width, height, bits)=>Math.ceil(width * bits / 32) * 4 * Math
  */
 export function createTransforms(base, host, icm, passThru){
     const { guest } = host;
+    const X = ICDECOMPRESSEX.at(guest.pointerSize);
     /**
      * @typedef {Object} DecompressorState
      * @property {number} hic        The codec, open while the input is connected.
      * @property {number} input      The input's BITMAPINFOHEADER, in guest memory.
      * @property {number} output     The output's, in guest memory, while it is connected.
      * @property {boolean} begun
+     * @property {boolean} gap
      */
 
     /** @param {import('./filter.js').Filter} filter @returns {DecompressorState} */
@@ -78,11 +87,13 @@ export function createTransforms(base, host, icm, passThru){
     /** The codec retains a bitmap through END. Its owner frees the block on disconnect.
      * @param {import('./filter.js').MediaType} type */
     const headerFor = type=>{
-        const at = host.allocate(type.generate?.bytes ?? type.format.length);
-        if (!at)
+        // The codec call and its format have the same lifetime. No per-frame allocation.
+        const block = host.allocate(X.SIZE + (type.generate?.bytes ?? type.format.length));
+        if (!block)
         {
             return 0;
         }
+        const at = block + X.SIZE;
         try
         {
             if (type.generate)
@@ -96,13 +107,13 @@ export function createTransforms(base, host, icm, passThru){
             return at + BITMAP_AT;
         }
         catch (e){
-            host.free(at);
+            host.free(block);
             throw e;
         }
     };
 
     /** @param {number} at */
-    const freeHeader = at=>host.free(at - BITMAP_AT);
+    const freeHeader = at=>host.free(at - BITMAP_AT - X.SIZE);
 
     /** @param {number} at */
     const frameBytes = at=>guest.u32(at + B.biSizeImage) || imageSize(guest.i32(at + B.biWidth),
@@ -198,6 +209,66 @@ export function createTransforms(base, host, icm, passThru){
         return types;
     };
 
+    /** @param {number} at */
+    const empty = at=>guest.i32(at + R.left) >= guest.i32(at + R.right)
+        || guest.i32(at + R.top) >= guest.i32(at + R.bottom);
+
+    /**
+     * A nonempty rectangle requires the extended interface from query through end.
+     * The other rectangle defaults to the whole bitmap.
+     * @param {DecompressorState} state @param {number} message @param {number} output
+     * @param {number} [flags] @param {number} [source] @param {number} [destination]
+     */
+    const codec = async(state, message, output, flags = 0, source = 0, destination = 0)=>{
+        const video = output - BITMAP_AT;
+        const src = video + VIDEOINFOHEADER.rcSource;
+        const dst = video + VIDEOINFOHEADER.rcTarget;
+        const wholeSource = empty(src);
+        const wholeTarget = empty(dst);
+        const { hic, input } = state;
+        if (message === ICM.END)
+        {
+            return icm.send(hic, wholeSource && wholeTarget ? message : EXTENDED[message], 0, 0);
+        }
+        if (wholeSource && wholeTarget)
+        {
+            return message === ICM.FRAME
+                ? icm.decompress(hic, flags, input, source, output, destination)
+                : icm.send(hic, message, input, output);
+        }
+        const at = video - X.SIZE;
+        const x = wholeSource ? 0 : guest.i32(src + R.left);
+        const y = wholeSource ? 0 : guest.i32(src + R.top);
+        const left = wholeTarget ? 0 : guest.i32(dst + R.left);
+        const top = wholeTarget ? 0 : guest.i32(dst + R.top);
+        guest.set32(at + X.dwFlags, flags);
+        guest.setPtr(at + X.lpbiSrc, input);
+        guest.setPtr(at + X.lpSrc, source);
+        guest.setPtr(at + X.lpbiDst, output);
+        guest.setPtr(at + X.lpDst, destination);
+        guest.set32(at + X.xSrc, x);
+        guest.set32(at + X.ySrc, y);
+        guest.set32(at + X.dxSrc, wholeSource ? guest.i32(input + B.biWidth)
+            : guest.i32(src + R.right) - x);
+        guest.set32(at + X.dySrc, wholeSource ? Math.abs(guest.i32(input + B.biHeight))
+            : guest.i32(src + R.bottom) - y);
+        guest.set32(at + X.xDst, left);
+        guest.set32(at + X.yDst, top);
+        guest.set32(at + X.dxDst, wholeTarget ? guest.i32(output + B.biWidth)
+            : guest.i32(dst + R.right) - left);
+        guest.set32(at + X.dyDst, wholeTarget ? Math.abs(guest.i32(output + B.biHeight))
+            : guest.i32(dst + R.bottom) - top);
+        try
+        {
+            return await icm.send(hic, EXTENDED[message], at, X.SIZE);
+        }
+        finally
+        {
+            guest.setPtr(at + X.lpSrc, 0);
+            guest.setPtr(at + X.lpDst, 0);
+        }
+    };
+
     /** @param {DecompressorState} state @param {import('./filter.js').MediaType} type */
     const query = async(state, type)=>{
         if (!state.hic || !isVideo(type))
@@ -211,7 +282,7 @@ export function createTransforms(base, host, icm, passThru){
         }
         try
         {
-            return await icm.send(state.hic, ICM.QUERY, state.input, out) === ICERR_OK;
+            return await codec(state, ICM.QUERY, out) === ICERR_OK;
         }
         finally
         {
@@ -221,7 +292,7 @@ export function createTransforms(base, host, icm, passThru){
 
     /** Begins the decompression into the output's header. @param {DecompressorState} state */
     const beginInto = async state=>{
-        state.begun = await icm.send(state.hic, ICM.BEGIN, state.input, state.output) === ICERR_OK;
+        state.begun = await codec(state, ICM.BEGIN, state.output) === ICERR_OK;
         return state.begun ? S_OK : E_FAIL;
     };
 
@@ -234,50 +305,45 @@ export function createTransforms(base, host, icm, passThru){
         if (state.begun)
         {
             state.begun = false;
-            await icm.send(state.hic, ICM.END, 0, 0);
+            await codec(state, ICM.END, state.output);
         }
     };
 
+    /** @param {import('./filter.js').Pin} pin */
+    const isOutput = pin=>pin.spec.direction === 'output';
     /** @param {import('./filter.js').Filter} filter */
-    const outputOf = filter=>filter.pins.find(pin=>pin.spec.direction === 'output');
+    const outputOf = filter=>filter.pins.find(isOutput);
 
-    /**
-     * Decompresses one sample and pushes the frame on, on the thread that
-     * pushed the sample.
-     *
-     * @param {import('./filter.js').Pin} pin @param {number} sample
-     */
-    const receive = async(pin, sample)=>{
-        const state = stateOf(pin.filter);
-        const out = outputOf(pin.filter);
-        if (!out || out.peer === 0 || state.output === 0 || !out.type)
-        {
-            return VFW_E_NOT_CONNECTED;
-        }
-        const scratch = host.allocate(20);
-        await base.call(sample, SAMPLE.GetPointer, [scratch]);
-        const data = guest.ptr(scratch);
-        const length = await base.call(sample, SAMPLE.GetActualDataLength) | 0;
-        const timed = await base.call(sample, SAMPLE.GetTime, [scratch + 4, scratch + 12]);
-        const sync = await base.call(sample, SAMPLE.IsSyncPoint) === S_OK;
-        const start = Number(guest.i64(scratch + 4));
-        const stop = Number(guest.i64(scratch + 12));
-        host.free(scratch);
-        const times = timed === S_OK ? { start, stop }
-            : timed === VFW_S_NO_STOP_TIME ? { start } : {};
-        // A frame the codec could not make is dropped, as Windows' does.
-        let dropped = false;
+    /** A streaming pin serializes delivery through its codec and one output allocator.
+     * @param {import('./filter.js').Filter} filter */
+    const receiver = filter=>{
+        const state = stateOf(filter);
+        let flags = 0;
+        let length = 0;
+        let data = 0;
+        const pointer = [0];
+        const times = [0, 0];
         /** @type {import('./filter.js').Outgoing} */
-        const outgoing = { length: frameBytes(state.output),
+        const outgoing = {
+            sync: true,
             write: async bits=>{
                 // The input's header says how much this frame is (biSizeImage), for its call
                 // alone: the codec is asked and begun with the connection's own.
                 const own = guest.u32(state.input + B.biSizeImage);
                 guest.set32(state.input + B.biSizeImage, length >>> 0);
-                dropped = (await icm.decompress(state.hic, sync ? 0 : ICDECOMPRESS_NOTKEYFRAME,
-                    state.input, data, state.output, bits) | 0) !== ICERR_OK;
-                guest.set32(state.input + B.biSizeImage, own);
-                return dropped ? S_FALSE : S_OK;
+                try
+                {
+                    if (await codec(state, ICM.FRAME, state.output, flags, data, bits) !== ICERR_OK)
+                    {
+                        return E_FAIL;
+                    }
+                }
+                finally
+                {
+                    guest.set32(state.input + B.biSizeImage, own);
+                }
+                state.gap = false;
+                return flags & ICDECOMPRESS_PREROLL ? S_FALSE : S_OK;
             },
             retype: async type=>{
                 if (!isVideo(type) || !await query(state, type))
@@ -312,14 +378,81 @@ export function createTransforms(base, host, icm, passThru){
                     }
                 }
             },
-            ...times, sync: true };
-        const answer = await base.deliver(out, outgoing, true);
-        return dropped ? S_OK : answer;
+        };
+        /** @param {number} sample */
+        const receive = async sample=>{
+            const out = outputOf(filter);
+            if (!out?.peer || !state.output || !state.input || !out.type)
+            {
+                return VFW_E_NOT_CONNECTED;
+            }
+            const sync = await base.call(sample, SAMPLE.IsSyncPoint) === S_OK;
+            const gap = await base.call(sample, SAMPLE.IsDiscontinuity) === S_OK;
+            // A delta after a gap has no reference image until a key frame arrives.
+            if (!sync && (state.gap || gap))
+            {
+                state.gap = true;
+                return S_OK;
+            }
+            const preroll = await base.call(sample, SAMPLE.IsPreroll) === S_OK;
+            flags = (sync ? 0 : ICDECOMPRESS_NOTKEYFRAME) | (preroll ? ICDECOMPRESS_PREROLL : 0);
+
+            // The input header's spare call record holds the sample's out parameters.
+            const scratch = state.input - BITMAP_AT - X.SIZE;
+            try
+            {
+                pointer[0] = scratch;
+                const got = await base.call(sample, SAMPLE.GetPointer, pointer);
+                if (got !== S_OK)
+                {
+                    return got;
+                }
+                data = guest.ptr(scratch);
+                length = await base.call(sample, SAMPLE.GetActualDataLength) | 0;
+                times[0] = scratch;
+                times[1] = scratch + 8;
+                const timed = await base.call(sample, SAMPLE.GetTime, times);
+                outgoing.start = timed === S_OK || timed === VFW_S_NO_STOP_TIME
+                    ? Number(guest.i64(scratch)) : undefined;
+                outgoing.stop = timed === S_OK ? Number(guest.i64(scratch + 8)) : undefined;
+                outgoing.discontinuity = gap;
+                outgoing.length = frameBytes(state.output);
+                const result = await base.deliver(out, outgoing, true);
+                return preroll && result === S_FALSE ? S_OK : result;
+            }
+            finally
+            {
+                data = 0;
+                times[0] = times[1] = pointer[0] = 0;
+                if (state.input === scratch + BITMAP_AT + X.SIZE)
+                {
+                    guest.fill(scratch, 0, 16);
+                }
+            }
+        };
+        /** @type {Promise<number> | null} */
+        let active = null;
+        /** @param {import('./filter.js').Pin} _pin @param {number} sample */
+        return async(_pin, sample)=>{
+            for (let pending = active; pending; pending = active)
+            {
+                await pending;
+            }
+            active = receive(sample);
+            try
+            {
+                return await active;
+            }
+            finally
+            {
+                active = null;
+            }
+        };
     };
 
     const define = base.defineFilter({
         clsid: CLSID_AVI_DECOMPRESSOR,
-        state: ()=>({ hic: 0, input: 0, output: 0, begun: false }),
+        state: ()=>({ hic: 0, input: 0, output: 0, begun: false, gap: false }),
         pins: filter=>[
             {
                 name: 'XForm In',
@@ -356,6 +489,7 @@ export function createTransforms(base, host, icm, passThru){
                     {
                         await icm.close(state.hic);
                         state.hic = 0;
+                        state.gap = false;
                     }
                     if (state.input !== 0)
                     {
@@ -363,7 +497,7 @@ export function createTransforms(base, host, icm, passThru){
                         state.input = 0;
                     }
                 },
-                receive,
+                receive: receiver(filter),
                 endOfStream: pin=>{
                     const out = outputOf(pin.filter);
                     return out ? base.deliverEndOfStream(out, true) : S_OK;
@@ -423,6 +557,7 @@ export function createTransforms(base, host, icm, passThru){
             }
             if (to === STATE_STOPPED)
             {
+                state.gap = false;
                 await end(state);
             }
             return S_OK;

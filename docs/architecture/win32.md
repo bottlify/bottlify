@@ -241,6 +241,9 @@ sequenceDiagram
   proposes CLJR, UYVY, YUY2 and RGB formats before the codec's current choice. The codec
   decides which proposals it accepts. An output pin tries the receiver's preferred types
   first. The AVI allocator uses the negotiated sample size for fixed-size samples only.
+  For a crop or a scale, the decompressor passes source and target rectangles through
+  the extended codec calls. Preroll updates the decoder without displaying a frame.
+  After a gap, decoding resumes at a key frame.
   A pin that exhausts the choices for a partial type
   returns `VFW_E_NO_ACCEPTABLE_TYPES`. A rejected complete type gives `VFW_E_TYPE_NOT_ACCEPTED`.
   Each is registered as DllRegisterServer registers it, its moniker's
