@@ -898,6 +898,8 @@ export function installProgramCalls(context, kernel){
                     return [array.type];
                 case GL.VERTEX_ATTRIB_ARRAY_NORMALIZED_ARB:
                     return [array.normalised ?? 0];
+                case GL.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING:
+                    return [array.buffer];
                 case GL.VERTEX_ATTRIB_ARRAY_DIVISOR:
                     return [array.divisor ?? 0];
                 case GL.VERTEX_ATTRIB_ARRAY_INTEGER:
