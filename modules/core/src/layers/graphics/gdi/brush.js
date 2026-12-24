@@ -135,6 +135,7 @@ export function createPattern(options){
             : null;
         // A brush of more colours than a table has is halftoned onto one bit, over its own four by
         // four pixels, by how bright each is (Wine's dib.c, the 8888 and 24-bit brushes on "1").
+        // The weights are the usual ones, not measured: the pictures hold them only loosely.
         const { oneBit } = options;
         const tones = oneBit && tile.bitCount > 8 ? oneBit : null;
         return (x, y)=>{

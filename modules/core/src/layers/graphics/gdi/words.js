@@ -66,7 +66,8 @@ export const fiveBits = pixel=>(pixel & 0xf8f8f8) | 0x040404;
  *
  * @param {import("./contract.js").Surface} dest @param {import("./contract.js").Surface} src
  */
-export const cutsColours = (dest, src)=>dest.bitCount === 8 && (src.bitCount ?? 32) > 8;
+export const cutsColours = (dest, src)=>dest.bitCount === 8
+    && (src.depth ?? src.bitCount ?? 32) > 8;
 
 /**
  * Whether two surfaces' words mean the same colours, so that one's are the other's: the same
