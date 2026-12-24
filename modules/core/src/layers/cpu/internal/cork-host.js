@@ -851,8 +851,9 @@ export function createCorkHost(config){
                     + ` tables: ${/** @type {Error} */ (e).message}`), { code: 'MACHINE_MEMORY' });
             }
             stateAt = run.page * 65536;
-            // Placed: the frames keep their head in it, and never take it for a frame.
-            spacePages.placed(run.page, slotBytes / 65536);
+            // Placed: the frames keep their head in it, and never take it for a frame. By a name,
+            // so a report says whose they are and no one asks the cache to move from them.
+            spacePages.placed(run.page, slotBytes / 65536, spacePages.named('tables'));
             // The tables are zero as a runtime starts on them. Only the pages another held need
             // clearing: one written is memory the tab pays for, used or not.
             const bytes = new Uint8Array(reaching(

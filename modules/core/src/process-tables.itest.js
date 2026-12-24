@@ -38,6 +38,7 @@ test('a process\'s tables clear the pages another had, and write to none beside 
     const first = host(engine, { run, executors: 1 });
     assert.equal(first.slotAt(), had, `the tables lie over the pages had (${at} in a new run)`);
     assert.equal(bytes.subarray(had, from).indexOf(0xaa), -1, 'what another wrote is gone');
+    assert.equal(run.pages.holderOf(had / PAGE)?.name, 'tables', 'and are said whose they are');
     let written = 0;
     let pages = 0;
     for (let page = from; page < from + 64 * PAGE; page += PAGE, pages++)

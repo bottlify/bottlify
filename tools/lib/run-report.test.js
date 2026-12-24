@@ -427,9 +427,9 @@ test('the mappings line says what mapping files held the thread for, and its wai
 test('what the run\'s memory holds beside the cache, in how many places, the longest first', ()=>{
     assert.equal(describeRunPlaces(null), 'placed in the run\'s memory: not measured');
     assert.equal(describeRunPlaces({ placed: 30 * MIB, touched: 5 * MIB, runs: 2666, ranges: [
-        { bytes: 20 * MIB, touched: 4 * MIB }, { bytes: 65536, touched: 65536 }] }),
+        { bytes: 20 * MIB, touched: 4 * MIB, name: 'tables' }, { bytes: 65536, touched: 65536 }] }),
     'placed in the run\'s memory: 30.0 MB, 5.0 MB of it touched, in 2666 places of whole pages;'
-        + ' the longest 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
+        + ' the longest tables 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
 });
 
 test('a watch of memory given back says what it looked at, and that it did not', ()=>{
