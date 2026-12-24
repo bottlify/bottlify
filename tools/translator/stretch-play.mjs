@@ -49,7 +49,8 @@ console.log(`${file}: ${(header.instructions / 1e6).toFixed(0)} M instructions, 
 } frames, ${header.frames.length} of the guest's 64 KB frames backed at its start${
     header.cuts === 0 ? '' : `, ${header.cuts} turns cut in a loop that makes no call`}`);
 const met = held.play({});
-console.log(`met as recorded: ${met.crossings} crossings`);
+console.log(`met as recorded: ${met.crossings} crossings${met.excused?.length > 0
+    ? `, ${met.excused.join(' and ')} otherwise at a cut and no part of its loop` : ''}`);
 
 const { play } = await stretchHost(root, file, cork);
 /** The time at each crossing, and the instructions by then. @type {[number, number][]} */
