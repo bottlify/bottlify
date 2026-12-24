@@ -635,6 +635,75 @@ test('a default constant buffer updated between two draws of a frame is renamed:
         [[...floatBytes([1, 0, 0, 1])], [...floatBytes([0, 1, 0, 1])]]);
 });
 
+test('vertices and indices nobody maps, rewritten in part between draws that still wait for their'
+    + ' pipeline, reach each draw as they were when it was made', async()=>{
+    const h = harness();
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    /** @param {number} bind @param {Uint8Array} pSysMem */
+    const buffer = (bind, pSysMem)=>{
+        /** @type {{ resource?: any }} */
+        const made = {};
+        assert.equal(device.CreateBuffer({ ByteWidth: pSysMem.length, Usage: D3D10_USAGE.DEFAULT,
+            BindFlags: bind, CPUAccessFlags: 0, MiscFlags: 0 }, { pSysMem }, made), S_OK);
+        return made.resource;
+    };
+    const vertexBytes = floatBytes(TRIANGLE.flat());
+    const indexBytes = Uint8Array.of(0, 0, 1, 0, 2, 0, 0, 0);
+    const vertices = buffer(D3D10_BIND.VERTEX_BUFFER, vertexBytes);
+    const indices = buffer(D3D10_BIND.INDEX_BUFFER, indexBytes);
+    device.IASetVertexBuffers(0, [vertices], [16], [0]);
+    device.IASetIndexBuffer(indices, DXGI_FORMAT.R16_UINT, 0);
+    // The pipeline comes when the test says, long after the calls.
+    const make = h.gpu.device.createRenderPipelineAsync;
+    let come = ()=>{};
+    const awaited = new Promise(resolve=>{
+        come = ()=>resolve(undefined);
+    });
+    h.gpu.device.createRenderPipelineAsync = async(/** @type {any} */ descriptor)=>{
+        await awaited;
+        return make.call(h.gpu.device, descriptor);
+    };
+    /** @type {{ vertices: number[], indices: number[] }[]} */
+    const expected = [];
+    /** @param {any} resource @param {Uint8Array} kept @param {number} left @param {number} value */
+    const update = (resource, kept, left, value)=>{
+        const bytes = new Uint8Array(4).fill(value);
+        device.UpdateSubresource(resource, 0, { left, right: left + 4, top: 0, bottom: 1, front: 0,
+            back: 1 }, bytes, 0, 0);
+        kept.set(bytes, left);
+    };
+    for (let n = 0; n < 4; n++)
+    {
+        device.DrawIndexed(3, 0, 0);
+        expected.push({ vertices: [...vertexBytes], indices: [...indexBytes] });
+        if (n === 1)
+        {
+            // The frame goes, and waits; the next is begun over it.
+            assert.equal(h.swapChain.Present(0, 0), S_OK);
+        }
+        update(vertices, vertexBytes, 16 + 4 * n, n + 1);
+        update(indices, indexBytes, 4, n % 3);
+    }
+    /** What each draw reads as its frame is submitted. @type {typeof expected} */
+    const read = [];
+    const { submit } = h.gpu.queue;
+    let seen = 0;
+    h.gpu.queue.submit = (/** @type {any[]} */ buffers)=>{
+        submit.call(h.gpu.queue, buffers);
+        const bound = [h.gpu.of('setVertexBuffer'), h.gpu.of('setIndexBuffer')];
+        for (; seen < h.gpu.count('drawIndexed'); seen++)
+        {
+            const [vertex, index] = bound.map(calls=>calls[Math.min(seen, calls.length - 1)]);
+            read.push({ vertices: [...vertex.buffer.bytes], indices: [...index.buffer.bytes] });
+        }
+    };
+    come();
+    await h.present();
+    assert.deepEqual(read, expected);
+    assert.deepEqual(h.divergences, []);
+});
+
 test('a vertex slot the layout reads with nothing bound reads zeros: WebGPU refuses a frame'
     + ' with the slot left empty', async()=>{
     const h = harness();
@@ -826,7 +895,7 @@ test('a buffer whose bytes live in guest memory maps to its address, and an unma
         BindFlags: 0, CPUAccessFlags: D3D10_CPU_ACCESS.READ, MiscFlags: 0 }, null, staging),
     S_OK);
     device.CopyResource(staging.resource, source.resource);
-    assert.equal(staging.resource.Map(0, D3D10_MAP.READ, 0, mapped), S_OK);
+    assert.equal(await staging.resource.Map(0, D3D10_MAP.READ, 0, mapped), S_OK);
     assert.deepEqual([...guest.memory.subarray(/** @type {number} */ (mapped.pData),
         /** @type {number} */ (mapped.pData) + 16)], Array.from({ length: 16 }, (_, i)=>i + 1));
     staging.resource.Unmap(0);
@@ -1217,7 +1286,7 @@ test('a frame is written down on asking: each clear and draw a line, handed over
     assert.match(lines[0], /^clear t\d+:\S+:8x8:on the GPU colour=0,0,1,1$/);
     assert.match(lines[1],
         /^draw 3 x1 topology=\d+ vs=vs\d+ gs=- ps=ps\d+ rt=\[t\d+:\S+:8x8:on the GPU\]/);
-    assert.match(lines[1], / blend=5\/6\/1,2\/1\/1:m15 factor=0\.25,0\.5,0\.75,1 cb0=0\.5,0,0,1 vb0=-1,-1,0,1,3,-1,0,1,-1,3,0,1$/,
+    assert.match(lines[1], / blend=5\/6\/1,2\/1\/1:m15 factor=0\.25,0\.5,0\.75,1 cb0=0\.5,0,0,1 vb0=on the GPU$/,
         'the blend, its factor and the constants the pixel shader is given');
     assert.match(lines.at(-1) ?? '', /^frame \d+: presents back buffer t\d+:/);
     assert.equal(liveDump.dumpFrames, 0);
