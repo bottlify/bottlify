@@ -15,17 +15,17 @@
 
 import { imageSteps } from '../image.js';
 import { OWN_ROOM, taken } from '../scan-room.js';
-import { isLooped, isStart, isWeak, scanSteps } from '../scan.js';
+import { hasX87, isLooped, isStart, isWeak, scanSteps } from '../scan.js';
 
 /** Raised when what a scan finds or how it is kept changes: another version's is not read. */
-export const CODE_MAP_VERSION = 1;
+export const CODE_MAP_VERSION = 2;
 
 /** The head, a word each: the version, the first page, how many pages, how many blocks. */
 const VERSION = 0, FIRST = 4, PAGES = 8, BLOCKS = 12, HEAD = 16;
 /** A page: how many blocks lie before it, and the last start before it plus one, 0 for none. */
 const PAGE = 8;
 /** A block: its place in its page, and what it is. */
-const PLACE = 0xfff, START = 0x1000, LOOPED = 0x2000, WEAK = 0x4000;
+const PLACE = 0xfff, START = 0x1000, LOOPED = 0x2000, WEAK = 0x4000, ON_X87 = 0x8000;
 
 /** @param {Uint8Array} map @param {number} at */
 const half = (map, at)=>map[at] | map[at + 1] << 8;
@@ -85,7 +85,8 @@ function writeCodeMap(scanned, map){
             const start = isStart(marks[k]);
             last = start ? blocks[k] + 1 : last;
             view.setUint16(rows + k * 2, blocks[k] & PLACE | (start ? START : 0)
-                | (isLooped(marks[k]) ? LOOPED : 0) | (isWeak(marks[k]) ? WEAK : 0), true);
+                | (isLooped(marks[k]) ? LOOPED : 0) | (isWeak(marks[k]) ? WEAK : 0)
+                | (hasX87(marks[k]) ? ON_X87 : 0), true);
         }
     }
     return map;
@@ -171,3 +172,6 @@ export const isLoopedIn = (map, offset)=>(marksAt(map, offset) & LOOPED) !== 0;
 /** Whether a function starts there that only data points at: code only once it has run.
  * @param {Uint8Array} map @param {number} offset */
 export const isWeakIn = (map, offset)=>(marksAt(map, offset) & WEAK) !== 0;
+/** Whether the function that starts there is on the x87 stack itself, not by a callee alone.
+ * @param {Uint8Array} map @param {number} offset */
+export const hasX87In = (map, offset)=>(marksAt(map, offset) & ON_X87) !== 0;

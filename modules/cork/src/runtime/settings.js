@@ -249,6 +249,11 @@ export const SETTINGS = {
     functionStops: { kind: 'debug', value: false,
         doc: '`true` stops a region at a block of its function that another region holds, on no'
             + ' loop of the function, where a scan of the program\'s image knows it.' },
+    // A tail of 132 bytes others held was entered from its function at each of a hot loop's
+    // calls: twice the transfers for 20 KB of wasm (`entities`, roadmap/trade-offs.md).
+    functionStopBytes: { kind: 'debug', value: 0,
+        doc: 'Bytes of code a region leaves to others by `functionStops` at least; less, and it'
+            + ' stops at none of those blocks.' },
     // A bytecode interpreter's loop was formed again for each case and each return into one.
     switchOnce: { kind: 'debug', value: true,
         doc: '`false` forms the loop round a switch again at each way into it, though little of'

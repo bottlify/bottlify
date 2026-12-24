@@ -108,6 +108,45 @@ export class Walk {
     }
 }
 
+/**
+ * The bytes of a region's code its entry no longer reaches with `stops`: what stopping there
+ * leaves to others.
+ *
+ * @param {Walk} walk @param {number} entry  its block's index @param {number[]} stops  indices
+ */
+function leftOut(walk, entry, stops){
+    const { blocks, work, member } = walk;
+    const visit = ++walk.visit;
+    stops.forEach(at=>{
+        member[at] = visit;
+    });
+    let left = 0;
+    for (const { start, end } of blocks)
+    {
+        left += end - start;
+    }
+    work[0] = entry;
+    member[entry] = visit;
+    for (let i = 0, count = 1; i < count; i++)
+    {
+        const block = blocks[work[i]];
+        left -= block.end - block.start;
+        for (const ways of [waysOn(block, walk.way), calleesOf(block.exit)])
+        {
+            for (let k = 0; k < ways.length; k++)
+            {
+                const to = indexOf(blocks, ways[k]);
+                if (to >= 0 && member[to] !== visit)
+                {
+                    member[to] = visit;
+                    work[count++] = to;
+                }
+            }
+        }
+    }
+    return left;
+}
+
 /** One bit per possible edge bounds even the returns of a shared callee
  * and switches with many more cases than the region has blocks. */
 class Edges {
@@ -304,6 +343,8 @@ export function stopsOf(region, entryTop, holderAt, holds, switchOnce = false, k
         const tracked = blocks.some(hasX87) ? trackedAt(region, entryTop) : null;
         /** @type {number[]} */
         const stops = [];
+        /** Those a map gives, by index. @type {number[]} */
+        const mapped = [];
         for (let at = 0; at < blocks.length; at++)
         {
             const block = blocks[at];
@@ -326,8 +367,7 @@ export function stopsOf(region, entryTop, holderAt, holds, switchOnce = false, k
                     && holderAt(block.start, top) !== NO_FACTS
                     && known.functionOf(block.start) === own && !known.looped(block.start))
                 {
-                    known.stops++;
-                    stops.push(block.start);
+                    mapped.push(at);
                 }
                 continue;
             }
@@ -363,6 +403,12 @@ export function stopsOf(region, entryTop, holderAt, holds, switchOnce = false, k
                     }
                 }
             }
+        }
+        if (known !== null && mapped.length > 0
+            && leftOut(walk, indexOf(blocks, entry), mapped) >= known.least)
+        {
+            known.stops += mapped.length;
+            mapped.forEach(at=>stops.push(blocks[at].start));
         }
         // Overlapping blocks can name the same instruction.
         if (stops.length > 1)

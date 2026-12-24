@@ -17,7 +17,8 @@ import { imageSteps } from '../image.js';
 import { isLooped, isStart, isWeak, scanCode } from '../scan.js';
 import { finish, imageFile, little, readerOf } from '../testing/images.js';
 import { random } from '../testing/sequences.js';
-import { codeMapSteps, functionAt, isBlockIn, isCodeMap, isLoopedIn, isWeakIn, packCodeMap }
+import { codeMapSteps, functionAt, hasX87In, isBlockIn, isCodeMap, isLoopedIn, isWeakIn,
+    packCodeMap }
     from './code-map.js';
 
 const RET = 0xc3, NOP = 0x90, INT3 = 0xcc;
@@ -149,6 +150,23 @@ test('a 64-bit switch is followed by a table whose address an earlier block made
     assert.deepEqual([0x30, 0x40, 0x50].map(one=>isBlockIn(map, CODE + one)),
         [true, true, false]);
 });
+
+for (const [bits, base] of BASES)
+{
+    test(`${bits}-bit: a function with x87 or MMX of its own is told apart from its callee`, ()=>{
+        const map = mapOf(imageFile({ bits, base, entry: CODE, sections: [{ at: CODE, code: true,
+            bytes: laid(0x100, {
+                // A call of one that has some; jz over fld1, fstp st; ret. Then movd mm0, eax.
+                0x00: [0xe8, ...little(0x3b), 0xe8, ...little(0x56), 0xe8, ...little(0x71), RET],
+                0x40: [0x74, 0x04, 0xd9, 0xe8, 0xdd, 0xd8, RET],
+                0x60: [0x0f, 0x6e, 0xc0, RET],
+                0x80: [NOP, RET] }) }] }));
+        assert.deepEqual([0, 0x40, 0x60, 0x80].map(at=>functionAt(map, CODE + at) - CODE),
+            [0, 0x40, 0x60, 0x80]);
+        assert.deepEqual([0, 0x40, 0x60, 0x80].map(at=>hasX87In(map, CODE + at)),
+            [false, true, true, false]);
+    });
+}
 
 test('what an instruction reads is no function, though relocations point at it', ()=>{
     // As compilers lay a sparse switch out: bytes that pick an entry, then the entries.

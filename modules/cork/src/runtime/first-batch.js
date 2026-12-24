@@ -48,9 +48,10 @@ const TOPS = [0, 1, 2, 3, 4, 5, 6, 7];
 /**
  * What of the runtime a translator forms by: `held` null where code may be translated more than
  * once; `stubs` the pages on which only what is entered there forms; `fresh` how a callee added
- * here is compiled; `most` the regions a batch may hold; `images` those a map may be kept of.
+ * here is compiled; `most` the regions a batch may hold; `images` those a map may be kept of,
+ * `stopBytes` the setting (`functionStopBytes`).
  * @typedef {Marks & { held: import('./held-reader.js').HeldTables | null, stubs: number[],
- *     fresh: CompiledAs, most: number, images?: KnownImage[],
+ *     fresh: CompiledAs, most: number, images?: KnownImage[], stopBytes?: number,
  *     switchOnce?: boolean }} Around
  */
 /** @typedef {{ from: number, end: number, changed: Int32Array,
@@ -178,7 +179,8 @@ function formAll({ jobs, ram, form, around, maps = null }, claims, progress){
         /** @type {{ made: T } | undefined} */
         const answer = maps === null || image?.place === undefined ? undefined
             : withCodeMap(maps, image.place, map=>({
-                made: use(knownBy(map, image.from, image.changed, ram.codeBase)) }));
+                made: use(knownBy(map, image.from, image.changed, ram.codeBase,
+                    around.stopBytes ?? 0)) }));
         return answer === undefined ? use(null) : answer.made;
     };
     const all = [...jobs];

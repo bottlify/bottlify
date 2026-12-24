@@ -7,7 +7,8 @@
 /**
  * function-programs - seeded programs of functions as a compiler lays them out, the same
  * bytes at either width: loops, branches over code, calls in and out of loops, jumps into the
- * middle of another function, and, at 32 bits, functions only a table of the data names.
+ * middle of another function, values left on the x87 stack over a call, and, at 32 bits,
+ * functions only a table of the data names.
  * Beside each its image's map (`code-map.js`), and that map spoiled.
  */
 
@@ -73,7 +74,7 @@ export function functionProgram(seed, bits, base, end){
         for (let k = 2 + pick(5); k > 0; k--)
         {
             const label = `${name}.${labels++}`;
-            const kind = pick(6) - 2;
+            const kind = pick(8) - 2;
             if (kind <= 0)
             {
                 // test al, imm8; jz past some code, or jnz past some that seldom runs: a
@@ -95,6 +96,19 @@ export function functionProgram(seed, bits, base, end){
                 more();
                 parts.push(0xff, 0xc9, { op: [0x0f, 0x85], to: label }, 0x59);
                 cost += times * (cost - before);
+            }
+            else if (kind === 3)
+            {
+                // fld1; the call; fstp st: what it calls runs over a value of this one's
+                parts.push(0xd9, 0xe8);
+                call(1);
+                parts.push(0xdd, 0xd8);
+            }
+            else if (kind === 4)
+            {
+                // push ecx; fld1; fld1; faddp; fistp dword [esp]; pop eax
+                parts.push(0x51, 0xd9, 0xe8, 0xd9, 0xe8, 0xde, 0xc1, 0xdb, 0x1c, 0x24, 0x58);
+                cost += 7;
             }
             else
             {

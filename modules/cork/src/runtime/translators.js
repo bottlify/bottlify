@@ -205,7 +205,8 @@ export function createTranslators(state){
     };
     /** The images' scans take a translator only while no batch is out. */
     const imageScans = createImageScans(runOfWorkspace, emitLayout.codeBase ?? 0,
-        settings.functionStarts === true || settings.functionStops === true,
+        { wanted: settings.functionStarts === true || settings.functionStops === true,
+            least: settings.functionStopBytes },
         ()=>(batchesOut() ? null : freeTranslator()));
     const batchRooms = createBatchRooms(runOfWorkspace, reason=>{
         refused[`batch room: ${reason.slice(0, 120)}`] = 1;

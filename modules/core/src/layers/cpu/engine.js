@@ -359,6 +359,8 @@ export function engineContractProblem(engineModule, url){
  *     runs hot, where a scan of its image knows it. Default false.
  * @property {boolean} [functionStops]  A region stopped at a block of its function another
  *     region holds, on no loop of the function, by the same scan. Default false.
+ * @property {number} [functionStopBytes]  The code a region leaves to others by those stops at
+ *     least, or it has none. Default 0.
  * @property {boolean} [switchOnce]  A region that little of the loop round a switch fits ends
  *     at that switch where another region holds it. Default true.
  * @property {boolean} [formsApart]  A region no store holds is formed by the translator that
