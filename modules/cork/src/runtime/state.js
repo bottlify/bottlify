@@ -360,12 +360,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  */
 
 /**
- * A region a batch publishes later (`publishOn`): it, its translation, and
- * the instance of its module -- or, for a store hit whose module this run
- * has not instantiated, null, with the bytes to compile and what they are
- * known by (`instanceFor`). With `relink`, `one` is a running region a
- * relink moves to the instance, and where the store keeps the module; `keep`, where one made
- * anew goes to the store as it is published.
+ * A region a batch publishes later (`publishOn`): it, its translation and its module's instance,
+ * or null for a store hit of a module to compile first, by its `source` (`instanceFor`). With
+ * `relink`, `one` runs and moves to the instance; `keep`, one made anew goes to the store.
  * @typedef {{ one: any, built: any, instance: WebAssembly.Instance | null,
  *     source?: string | object, bytes?: StoredModule,
  *     relink?: { store: any, key: string | undefined, options?: string },
