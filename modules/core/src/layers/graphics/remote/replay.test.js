@@ -145,6 +145,11 @@ function toy(sides){
                 };
                 return D3D_OK;
             },
+            /** One that hands out an object and asks a service. @param {{ create: () => number }} gdi @param {{ dc?: number }} out */
+            GetContext(gdi, out){
+                out.dc = gdi.create();
+                return D3D_OK;
+            },
             /** @param {{ thing?: any }} out */
             CreateCounted(out, owned = false){
                 // One its device owns starts at zero and lives on there, as an
@@ -859,6 +864,44 @@ test('a service the caller passes answers the played device as it answered the r
     assert.equal(made, 0x41, 'the caller\'s service is asked once');
     assert.deepEqual(recorded.seen, [0x41]);
     assert.deepEqual(played.seen, [0x41]);
+});
+
+test('a service handed to a call that hands out objects is no object of the device: what is made'
+    + ' after it has one number on both sides', async()=>{
+    const { root, played, ram } = await toyLoop();
+    /** @type {{ dc?: number }} */
+    const context = {};
+    assert.equal(root.GetContext({ create: ()=>0x41 }, context), D3D_OK);
+    assert.equal(context.dc, 0x41);
+    /** @type {{ thing?: any }[]} */
+    const made = [{}, {}];
+    made.forEach(out=>root.CreateThing(out));
+    ram.set([1, 2, 3, 4], made[0].thing.base);
+    ram.set([5, 6, 7, 8], made[1].thing.base);
+    assert.equal(made[1].thing.Peek(), D3D_OK);
+    assert.equal(made[0].thing.Peek(), D3D_OK);
+    assert.deepEqual(played.seen, [[5, 6, 7, 8], [1, 2, 3, 4]]);
+});
+
+test('a call on an object that has no such method on the played side names the object, what it'
+    + ' is there and the call', async()=>{
+    /** @type {any[]} */
+    const sides = [];
+    const { d3d } = await carried(toy(sides), { played: services=>({ ...toy(sides)(services),
+        CreateThing(/** @type {{ thing?: any }} */ out){
+            out.thing = { Draw: ()=>D3D_OK, Finish: ()=>D3D_OK };
+            services.allocate(16);
+            return D3D_OK;
+        } }) });
+    /** @type {{ thing?: any }} */
+    const out = {};
+    d3d.CreateThing(out);
+    // Said where the program next waits on the played side.
+    assert.throws(()=>{
+        out.thing.Peek();
+        d3d.GetData({});
+    },
+    /Peek called on object 1, which is an object with Draw, Finish on the played side/);
 });
 
 test('a call the renderer answers is answered, out-structure and all, by the played device',
