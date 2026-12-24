@@ -3740,8 +3740,8 @@ const GUEST_SPACE = 2 ** 31;
  * keeps it for what never moves, as the translator's tables. */
 const HOMES_AT = 128 << 20;
 
-/** The least bottle whose memory is made whole for speed where its length costs the tab: 545 MB
- * more in Safari with Doom 3 in 512 MiB (`roadmap/decisions.md` A340). */
+/** The least bottle in one run where the engine pays for a memory's length: with Doom 3 in 512 MiB
+ * Safari showed 30 frames a second so, and 45 by the table (`roadmap/decisions.md` A340). */
 const LENGTH_FROM = 640 << 20;
 
 /**
