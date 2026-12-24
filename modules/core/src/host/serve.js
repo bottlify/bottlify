@@ -945,6 +945,9 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         // else, and a running title is the one worth looking at. A copy, so
         // what crosses is what was there.
         // Awaited: a program in a worker of its own answers across its link.
+        // The layers' tables whole: data for the page, whatever a layer left in one.
+        'debug.tables': async(/** @type {string | undefined} */ layer)=>
+            plain(await app.debug.tables(layer)),
         'debug.read': async(/** @type {number} */ address, /** @type {number} */ length)=>
             (await app.debug.read(address, length)).slice(),
         presented: ()=>presentedNow(),

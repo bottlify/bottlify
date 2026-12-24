@@ -143,7 +143,7 @@ const runEvents = async(executable, crossed, options = {}, during = null)=>{
         const running = app.run({ timeoutMs: 150_000 });
         await during?.(app, running);
         const code = (await running) >>> 0;
-        const tables = await app.diagnostics();
+        const tables = await app.debug.tables();
         const bridge = (Array.isArray(tables) ? tables : [])
             .find(table=>table.name === 'bridge');
         const calls = (bridge?.metrics?.byFunction ?? [])

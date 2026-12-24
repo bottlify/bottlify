@@ -35,7 +35,7 @@ const READ = `(async()=>{
     const app = window.__bottlify__.app;
     const listed = [...new Map(((await app.debug?.processes?.()) ?? [])
         .map(one=>[one.id, one])).values()];
-    const ask = one=>(one ? app.debug.diagnosticsOf(one.id) : app.diagnostics());
+    const ask = one=>(one ? app.debug.diagnosticsOf(one.id) : app.debug.tables());
     const offsets = (d, at)=>((Array.isArray(d) ? d.find(x=>x.name === 'cpu') : d?.cpu)
         ?.metrics?.executors ?? []).map(e=>(e.spent?.wallMs ?? -Infinity) - at);
     const out = [];
