@@ -13,7 +13,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GLU_ARGUMENT_BYTES, createGlu } from './exports.js';
+import { createGlu } from './exports.js';
 import { GLU } from './quadric.js';
 import { TESS } from './tess.js';
 import { nearestPower, resample } from './images.js';
@@ -22,7 +22,6 @@ import { guestMemory } from '../../win32/msvcrt/guest-code.js';
 import { doubleWords } from '../../../../scripts/guest-code/equivalence.mjs';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { GL } from '../opengl/constants.js';
-import { argBytesOf } from '../../../system/signature.js';
 
 /** A context that records every call made on it, and answers the pixel store. */
 function recordingContext(){
@@ -95,9 +94,9 @@ function world({ exportAddress = ()=>0, high = 0 } = {}){
 test('every export is bound at its stack size, and the routines are code only where'
     + ' OPENGL32 is placed', ()=>{
     const { table } = world();
-    for (const [name, bytes] of Object.entries(GLU_ARGUMENT_BYTES))
+    assert.equal(Object.keys(table).length, 60);
+    for (const name of Object.keys(table))
     {
-        assert.equal(argBytesOf(table[name]), bytes, name);
         assert.equal(table[name].lastError, false, `${name} leaves the last error alone`);
     }
     /** @type {{ at: number, target: number }[]} */
@@ -410,6 +409,16 @@ test('the tessellator reports calls out of order and goes on', async()=>{
     assert.equal(called.at(-1)?.args[0], GLU.INVALID_VALUE);
     call('gluGetTessProperty', [t, TESS.WINDING_RULE, 0x2000]);
     assert.equal(new DataView(ram.buffer).getFloat64(0x2000, true), TESS.WINDING_ODD);
+});
+
+test('a callback and the pointer it is handed are whole past 4 GiB', async()=>{
+    const { call, called } = world();
+    const t = call('gluNewTess');
+    call('gluTessCallback', [t, TESS.ERROR_DATA, 0x140001000]);
+    call('gluTessBeginPolygon', [t, 0x150002000]);
+    await call('gluTessBeginPolygon', [t, 0]);
+    assert.deepEqual(called[0],
+        { entry: 0x140001000, args: [TESS.MISSING_END_POLYGON, 0x150002000] });
 });
 
 test('images: the nearest power, resampling, gluScaleImage, and the mipmap levels', ()=>{

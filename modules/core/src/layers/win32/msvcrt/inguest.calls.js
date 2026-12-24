@@ -13,6 +13,7 @@ import { declareGuestCode } from '../../../system/guest-code.js';
 const FUNCTIONS = /** @type {const} */ ({
     floor: {
         convention: 'cdecl',
+        sig: 'double floor(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: [],
@@ -20,6 +21,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     toupper: {
         convention: 'cdecl',
+        sig: 'int toupper(int c)',
         params: ['u32'],
         returns: 'u32',
         uses: [],
@@ -27,6 +29,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strncmp: {
         convention: 'cdecl',
+        sig: 'int strncmp(const char *left, const char *right, size_t count)',
         params: ['ptr', 'ptr', 'u32'],
         returns: 'i32',
         uses: ['u8'],
@@ -41,6 +44,8 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     qsort: {
         convention: 'cdecl',
+        sig: 'void qsort(void *base, size_t num, size_t width, int (*compare)(const void *, '
+            + 'const void *))',
         params: ['ptr', 'u32', 'u32', 'ptr'],
         returns: 'void',
         uses: ['u8', 'setU8', 'call'],
@@ -48,6 +53,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     tolower: {
         convention: 'cdecl',
+        sig: 'int tolower(int c)',
         params: ['u32'],
         returns: 'u32',
         uses: [],
@@ -55,6 +61,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _strnicmp: {
         convention: 'cdecl',
+        sig: 'int _strnicmp(const char *left, const char *right, size_t count)',
         params: ['ptr', 'ptr', 'u32'],
         returns: 'i32',
         uses: ['u8'],
@@ -62,6 +69,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _stricmp: {
         convention: 'cdecl',
+        sig: 'int _stricmp(const char *left, const char *right)',
         params: ['ptr', 'ptr'],
         returns: 'i32',
         uses: ['u8'],
@@ -69,6 +77,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     isalpha: {
         convention: 'cdecl',
+        sig: 'int isalpha(int c)',
         params: ['u32'],
         returns: 'i32',
         uses: [],
@@ -76,6 +85,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     isdigit: {
         convention: 'cdecl',
+        sig: 'int isdigit(int c)',
         params: ['u32'],
         returns: 'i32',
         uses: [],
@@ -83,6 +93,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     isalnum: {
         convention: 'cdecl',
+        sig: 'int isalnum(int c)',
         params: ['u32'],
         returns: 'i32',
         uses: [],
@@ -90,6 +101,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     isspace: {
         convention: 'cdecl',
+        sig: 'int isspace(int c)',
         params: ['u32'],
         returns: 'i32',
         uses: [],
@@ -97,6 +109,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     isupper: {
         convention: 'cdecl',
+        sig: 'int isupper(int c)',
         params: ['u32'],
         returns: 'i32',
         uses: [],
@@ -104,6 +117,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     islower: {
         convention: 'cdecl',
+        sig: 'int islower(int c)',
         params: ['u32'],
         returns: 'i32',
         uses: [],
@@ -111,6 +125,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     ispunct: {
         convention: 'cdecl',
+        sig: 'int ispunct(int c)',
         params: ['u32'],
         returns: 'i32',
         uses: [],
@@ -118,6 +133,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     isxdigit: {
         convention: 'cdecl',
+        sig: 'int isxdigit(int c)',
         params: ['u32'],
         returns: 'i32',
         uses: [],
@@ -125,6 +141,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     isprint: {
         convention: 'cdecl',
+        sig: 'int isprint(int c)',
         params: ['u32'],
         returns: 'i32',
         uses: [],
@@ -132,6 +149,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     isgraph: {
         convention: 'cdecl',
+        sig: 'int isgraph(int c)',
         params: ['u32'],
         returns: 'i32',
         uses: [],
@@ -139,6 +157,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     iscntrl: {
         convention: 'cdecl',
+        sig: 'int iscntrl(int c)',
         params: ['u32'],
         returns: 'i32',
         uses: [],
@@ -146,6 +165,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     iswalpha: {
         convention: 'cdecl',
+        sig: 'int iswalpha(wint_t c)',
         params: ['u32'],
         returns: 'i32',
         uses: ['host'],
@@ -153,6 +173,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     iswdigit: {
         convention: 'cdecl',
+        sig: 'int iswdigit(wint_t c)',
         params: ['u32'],
         returns: 'i32',
         uses: ['host'],
@@ -160,6 +181,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     iswalnum: {
         convention: 'cdecl',
+        sig: 'int iswalnum(wint_t c)',
         params: ['u32'],
         returns: 'i32',
         uses: ['host'],
@@ -167,6 +189,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     iswspace: {
         convention: 'cdecl',
+        sig: 'int iswspace(wint_t c)',
         params: ['u32'],
         returns: 'i32',
         uses: ['host'],
@@ -174,6 +197,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     iswupper: {
         convention: 'cdecl',
+        sig: 'int iswupper(wint_t c)',
         params: ['u32'],
         returns: 'i32',
         uses: ['host'],
@@ -181,6 +205,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     iswlower: {
         convention: 'cdecl',
+        sig: 'int iswlower(wint_t c)',
         params: ['u32'],
         returns: 'i32',
         uses: ['host'],
@@ -188,6 +213,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     iswpunct: {
         convention: 'cdecl',
+        sig: 'int iswpunct(wint_t c)',
         params: ['u32'],
         returns: 'i32',
         uses: ['host'],
@@ -195,6 +221,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     iswxdigit: {
         convention: 'cdecl',
+        sig: 'int iswxdigit(wint_t c)',
         params: ['u32'],
         returns: 'i32',
         uses: ['host'],
@@ -202,6 +229,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     iswcntrl: {
         convention: 'cdecl',
+        sig: 'int iswcntrl(wint_t c)',
         params: ['u32'],
         returns: 'i32',
         uses: ['host'],
@@ -209,6 +237,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     iswprint: {
         convention: 'cdecl',
+        sig: 'int iswprint(wint_t c)',
         params: ['u32'],
         returns: 'i32',
         uses: ['host'],
@@ -216,6 +245,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     iswgraph: {
         convention: 'cdecl',
+        sig: 'int iswgraph(wint_t c)',
         params: ['u32'],
         returns: 'i32',
         uses: ['host'],
@@ -223,6 +253,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     iswascii: {
         convention: 'cdecl',
+        sig: 'int iswascii(wint_t c)',
         params: ['u32'],
         returns: 'i32',
         uses: [],
@@ -230,6 +261,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     towupper: {
         convention: 'cdecl',
+        sig: 'wint_t towupper(wint_t c)',
         params: ['u32'],
         returns: 'i32',
         uses: [],
@@ -237,6 +269,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     towlower: {
         convention: 'cdecl',
+        sig: 'wint_t towlower(wint_t c)',
         params: ['u32'],
         returns: 'i32',
         uses: [],
@@ -244,6 +277,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     atoi: {
         convention: 'cdecl',
+        sig: 'int atoi(const char *text)',
         params: ['ptr'],
         returns: 'i32',
         uses: ['u8'],
@@ -251,6 +285,8 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     bsearch: {
         convention: 'cdecl',
+        sig: 'void *bsearch(const void *key, const void *base, size_t num, size_t width, '
+            + 'int (*compare)(const void *, const void *))',
         params: ['ptr', 'ptr', 'u32', 'u32', 'ptr'],
         returns: 'ptr',
         uses: ['call'],
@@ -258,6 +294,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     memmove: {
         convention: 'cdecl',
+        sig: 'void *memmove(void *destination, const void *source, size_t count)',
         params: ['ptr', 'ptr', 'u32'],
         returns: 'ptr',
         uses: ['copyUp', 'copyDown'],
@@ -265,6 +302,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     memset: {
         convention: 'cdecl',
+        sig: 'void *memset(void *destination, int value, size_t count)',
         params: ['ptr', 'u32', 'u32'],
         returns: 'ptr',
         uses: ['fill'],
@@ -272,6 +310,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     memcmp: {
         convention: 'cdecl',
+        sig: 'int memcmp(const void *left, const void *right, size_t count)',
         params: ['ptr', 'ptr', 'u32'],
         returns: 'i32',
         uses: ['u8', 'u32'],
@@ -279,6 +318,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strlen: {
         convention: 'cdecl',
+        sig: 'size_t strlen(const char *text)',
         params: ['ptr'],
         returns: 'u32',
         uses: ['u8'],
@@ -286,6 +326,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strcpy: {
         convention: 'cdecl',
+        sig: 'char *strcpy(char *destination, const char *source)',
         params: ['ptr', 'ptr'],
         returns: 'ptr',
         uses: ['u8', 'copyUp', 'copyDown'],
@@ -293,6 +334,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strcmp: {
         convention: 'cdecl',
+        sig: 'int strcmp(const char *left, const char *right)',
         params: ['ptr', 'ptr'],
         returns: 'i32',
         uses: ['u8'],
@@ -300,6 +342,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strtol: {
         convention: 'cdecl',
+        sig: 'long strtol(const char *text, char **end, int base)',
         params: ['ptr', 'ptr', 'i32'],
         returns: 'i32',
         uses: ['u8', 'host', 'setPtr'],
@@ -307,6 +350,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strtoul: {
         convention: 'cdecl',
+        sig: 'unsigned long strtoul(const char *text, char **end, int base)',
         params: ['ptr', 'ptr', 'i32'],
         returns: 'u32',
         uses: ['u8', 'host', 'setPtr'],
@@ -314,6 +358,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     abs: {
         convention: 'cdecl',
+        sig: 'int abs(int value)',
         params: ['i32'],
         returns: 'i32',
         uses: [],
@@ -321,6 +366,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     ceil: {
         convention: 'cdecl',
+        sig: 'double ceil(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: [],
@@ -328,6 +374,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     fabs: {
         convention: 'cdecl',
+        sig: 'double fabs(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: [],
@@ -335,6 +382,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strchr: {
         convention: 'cdecl',
+        sig: 'char *strchr(const char *text, int c)',
         params: ['ptr', 'u32'],
         returns: 'ptr',
         uses: ['u8'],
@@ -342,6 +390,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strrchr: {
         convention: 'cdecl',
+        sig: 'char *strrchr(const char *text, int c)',
         params: ['ptr', 'u32'],
         returns: 'ptr',
         uses: ['u8'],
@@ -349,6 +398,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strstr: {
         convention: 'cdecl',
+        sig: 'char *strstr(const char *haystack, const char *needle)',
         params: ['ptr', 'ptr'],
         returns: 'ptr',
         uses: ['u8'],
@@ -356,6 +406,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strcat: {
         convention: 'cdecl',
+        sig: 'char *strcat(char *destination, const char *source)',
         params: ['ptr', 'ptr'],
         returns: 'ptr',
         uses: ['u8', 'copyUp', 'copyDown'],
@@ -363,6 +414,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strncpy: {
         convention: 'cdecl',
+        sig: 'char *strncpy(char *destination, const char *source, size_t count)',
         params: ['ptr', 'ptr', 'u32'],
         returns: 'ptr',
         uses: ['u8', 'copyUp', 'copyDown', 'fill'],
@@ -370,6 +422,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _strlwr: {
         convention: 'cdecl',
+        sig: 'char *_strlwr(char *text)',
         params: ['ptr'],
         returns: 'ptr',
         uses: ['u8', 'setU8'],
@@ -377,6 +430,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _strupr: {
         convention: 'cdecl',
+        sig: 'char *_strupr(char *text)',
         params: ['ptr'],
         returns: 'ptr',
         uses: ['u8', 'setU8'],
@@ -384,6 +438,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcslen: {
         convention: 'cdecl',
+        sig: 'size_t wcslen(const wchar_t *text)',
         params: ['ptr'],
         returns: 'u32',
         uses: ['u16'],
@@ -391,6 +446,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcscmp: {
         convention: 'cdecl',
+        sig: 'int wcscmp(const wchar_t *left, const wchar_t *right)',
         params: ['ptr', 'ptr'],
         returns: 'i32',
         uses: ['u16'],
@@ -398,6 +454,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcscpy: {
         convention: 'cdecl',
+        sig: 'wchar_t *wcscpy(wchar_t *destination, const wchar_t *source)',
         params: ['ptr', 'ptr'],
         returns: 'ptr',
         uses: ['u16', 'copyUp', 'copyDown'],
@@ -405,6 +462,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _mbslen: {
         convention: 'cdecl',
+        sig: 'size_t _mbslen(const unsigned char *text)',
         params: ['ptr'],
         returns: 'u32',
         uses: ['u8', 'host'],
@@ -412,6 +470,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _mbclen: {
         convention: 'cdecl',
+        sig: 'size_t _mbclen(const unsigned char *at)',
         params: ['ptr'],
         returns: 'u32',
         uses: ['u8', 'host'],
@@ -419,6 +478,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _mbsinc: {
         convention: 'cdecl',
+        sig: 'unsigned char *_mbsinc(const unsigned char *at)',
         params: ['ptr'],
         returns: 'ptr',
         uses: ['u8', 'host'],
@@ -426,6 +486,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _mbsdec: {
         convention: 'cdecl',
+        sig: 'unsigned char *_mbsdec(const unsigned char *start, const unsigned char *at)',
         params: ['ptr', 'ptr'],
         returns: 'ptr',
         uses: ['u8', 'host'],
@@ -433,6 +494,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _ismbblead: {
         convention: 'cdecl',
+        sig: 'int _ismbblead(unsigned int c)',
         params: ['u32'],
         returns: 'i32',
         uses: ['host'],
@@ -440,6 +502,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _mbschr: {
         convention: 'cdecl',
+        sig: 'unsigned char *_mbschr(const unsigned char *text, unsigned int c)',
         params: ['ptr', 'u32'],
         returns: 'ptr',
         uses: ['u8', 'host'],
@@ -447,6 +510,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _mbsrchr: {
         convention: 'cdecl',
+        sig: 'unsigned char *_mbsrchr(const unsigned char *text, unsigned int c)',
         params: ['ptr', 'u32'],
         returns: 'ptr',
         uses: ['u8', 'host'],
@@ -454,6 +518,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _mbsstr: {
         convention: 'cdecl',
+        sig: 'unsigned char *_mbsstr(const unsigned char *haystack, const unsigned char *needle)',
         params: ['ptr', 'ptr'],
         returns: 'ptr',
         uses: ['u8', 'host'],
@@ -461,6 +526,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _mbscmp: {
         convention: 'cdecl',
+        sig: 'int _mbscmp(const unsigned char *left, const unsigned char *right)',
         params: ['ptr', 'ptr'],
         returns: 'i32',
         uses: ['u8', 'host'],
@@ -468,6 +534,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _mbsicmp: {
         convention: 'cdecl',
+        sig: 'int _mbsicmp(const unsigned char *left, const unsigned char *right)',
         params: ['ptr', 'ptr'],
         returns: 'i32',
         uses: ['u8', 'host'],
@@ -475,6 +542,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _mbsncmp: {
         convention: 'cdecl',
+        sig: 'int _mbsncmp(const unsigned char *left, const unsigned char *right, size_t count)',
         params: ['ptr', 'ptr', 'u32'],
         returns: 'i32',
         uses: ['u8', 'host'],
@@ -482,6 +550,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _mbsnicmp: {
         convention: 'cdecl',
+        sig: 'int _mbsnicmp(const unsigned char *left, const unsigned char *right, size_t count)',
         params: ['ptr', 'ptr', 'u32'],
         returns: 'i32',
         uses: ['u8', 'host'],
@@ -489,6 +558,8 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _mbsncpy: {
         convention: 'cdecl',
+        sig: 'unsigned char *_mbsncpy(unsigned char *destination, const unsigned char *source, '
+            + 'size_t count)',
         params: ['ptr', 'ptr', 'u32'],
         returns: 'ptr',
         uses: ['u8', 'copyUp', 'copyDown', 'fill', 'host'],
@@ -496,6 +567,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _mbslwr: {
         convention: 'cdecl',
+        sig: 'unsigned char *_mbslwr(unsigned char *text)',
         params: ['ptr'],
         returns: 'ptr',
         uses: ['u8', 'setU8', 'host'],
@@ -503,6 +575,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _mbsupr: {
         convention: 'cdecl',
+        sig: 'unsigned char *_mbsupr(unsigned char *text)',
         params: ['ptr'],
         returns: 'ptr',
         uses: ['u8', 'setU8', 'host'],
@@ -524,6 +597,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strspn: {
         convention: 'cdecl',
+        sig: 'size_t strspn(const char *text, const char *accept)',
         params: ['ptr', 'ptr'],
         returns: 'u32',
         uses: ['u8'],
@@ -531,6 +605,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strcspn: {
         convention: 'cdecl',
+        sig: 'size_t strcspn(const char *text, const char *reject)',
         params: ['ptr', 'ptr'],
         returns: 'u32',
         uses: ['u8'],
@@ -538,6 +613,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strpbrk: {
         convention: 'cdecl',
+        sig: 'char *strpbrk(const char *text, const char *accept)',
         params: ['ptr', 'ptr'],
         returns: 'ptr',
         uses: ['u8'],
@@ -636,6 +712,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     memchr: {
         convention: 'cdecl',
+        sig: 'void *memchr(const void *buffer, int value, size_t count)',
         params: ['ptr', 'u32', 'u32'],
         returns: 'ptr',
         uses: ['u8'],
@@ -643,6 +720,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strncat: {
         convention: 'cdecl',
+        sig: 'char *strncat(char *destination, const char *source, size_t count)',
         params: ['ptr', 'ptr', 'u32'],
         returns: 'ptr',
         uses: ['u8', 'setU8', 'copyUp', 'copyDown'],
@@ -650,6 +728,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcschr: {
         convention: 'cdecl',
+        sig: 'wchar_t *wcschr(const wchar_t *text, wchar_t c)',
         params: ['ptr', 'u32'],
         returns: 'ptr',
         uses: ['u16'],
@@ -657,6 +736,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcsrchr: {
         convention: 'cdecl',
+        sig: 'wchar_t *wcsrchr(const wchar_t *text, wchar_t c)',
         params: ['ptr', 'u32'],
         returns: 'ptr',
         uses: ['u16'],
@@ -664,6 +744,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcsncmp: {
         convention: 'cdecl',
+        sig: 'int wcsncmp(const wchar_t *left, const wchar_t *right, size_t count)',
         params: ['ptr', 'ptr', 'u32'],
         returns: 'i32',
         uses: ['u16'],
@@ -671,6 +752,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcscat: {
         convention: 'cdecl',
+        sig: 'wchar_t *wcscat(wchar_t *destination, const wchar_t *source)',
         params: ['ptr', 'ptr'],
         returns: 'ptr',
         uses: ['u16', 'copyUp', 'copyDown'],
@@ -678,6 +760,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcsncat: {
         convention: 'cdecl',
+        sig: 'wchar_t *wcsncat(wchar_t *destination, const wchar_t *source, size_t count)',
         params: ['ptr', 'ptr', 'u32'],
         returns: 'ptr',
         uses: ['u16', 'setU16', 'copyUp', 'copyDown'],
@@ -685,6 +768,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcsstr: {
         convention: 'cdecl',
+        sig: 'wchar_t *wcsstr(const wchar_t *haystack, const wchar_t *needle)',
         params: ['ptr', 'ptr'],
         returns: 'ptr',
         uses: ['u16'],
@@ -692,6 +776,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcsspn: {
         convention: 'cdecl',
+        sig: 'size_t wcsspn(const wchar_t *text, const wchar_t *accept)',
         params: ['ptr', 'ptr'],
         returns: 'u32',
         uses: ['u16'],
@@ -699,6 +784,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcscspn: {
         convention: 'cdecl',
+        sig: 'size_t wcscspn(const wchar_t *text, const wchar_t *reject)',
         params: ['ptr', 'ptr'],
         returns: 'u32',
         uses: ['u16'],
@@ -706,6 +792,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcspbrk: {
         convention: 'cdecl',
+        sig: 'wchar_t *wcspbrk(const wchar_t *text, const wchar_t *accept)',
         params: ['ptr', 'ptr'],
         returns: 'ptr',
         uses: ['u16'],
@@ -713,6 +800,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strnlen: {
         convention: 'cdecl',
+        sig: 'size_t strnlen(const char *text, size_t most)',
         params: ['ptr', 'u32'],
         returns: 'u32',
         uses: ['u8'],
@@ -720,6 +808,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcsnlen: {
         convention: 'cdecl',
+        sig: 'size_t wcsnlen(const wchar_t *text, size_t most)',
         params: ['ptr', 'u32'],
         returns: 'u32',
         uses: ['u16'],
@@ -727,6 +816,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _wcsicmp: {
         convention: 'cdecl',
+        sig: 'int _wcsicmp(const wchar_t *left, const wchar_t *right)',
         params: ['ptr', 'ptr'],
         returns: 'i32',
         uses: ['u16'],
@@ -734,6 +824,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _wcsnicmp: {
         convention: 'cdecl',
+        sig: 'int _wcsnicmp(const wchar_t *left, const wchar_t *right, size_t count)',
         params: ['ptr', 'ptr', 'u32'],
         returns: 'i32',
         uses: ['u16'],
@@ -741,6 +832,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _memicmp: {
         convention: 'cdecl',
+        sig: 'int _memicmp(const void *left, const void *right, size_t count)',
         params: ['ptr', 'ptr', 'u32'],
         returns: 'i32',
         uses: ['u8', 'host'],
@@ -748,6 +840,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _wtoi: {
         convention: 'cdecl',
+        sig: 'int _wtoi(const wchar_t *text)',
         params: ['ptr'],
         returns: 'i32',
         uses: ['u16'],
@@ -755,6 +848,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcstol: {
         convention: 'cdecl',
+        sig: 'long wcstol(const wchar_t *text, wchar_t **end, int base)',
         params: ['ptr', 'ptr', 'i32'],
         returns: 'i32',
         uses: ['u16', 'host', 'setPtr'],
@@ -762,6 +856,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcstoul: {
         convention: 'cdecl',
+        sig: 'unsigned long wcstoul(const wchar_t *text, wchar_t **end, int base)',
         params: ['ptr', 'ptr', 'i32'],
         returns: 'u32',
         uses: ['u16', 'host', 'setPtr'],
@@ -776,6 +871,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _itoa: {
         convention: 'cdecl',
+        sig: 'char *_itoa(int value, char *buffer, int radix)',
         params: ['u32', 'ptr', 'i32'],
         returns: 'ptr',
         uses: ['setU8', 'setU16', 'host'],
@@ -783,6 +879,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _ultoa: {
         convention: 'cdecl',
+        sig: 'char *_ultoa(unsigned long value, char *buffer, int radix)',
         params: ['u32', 'ptr', 'i32'],
         returns: 'ptr',
         uses: ['setU8', 'setU16', 'host'],
@@ -790,6 +887,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _itow: {
         convention: 'cdecl',
+        sig: 'wchar_t *_itow(int value, wchar_t *buffer, int radix)',
         params: ['u32', 'ptr', 'i32'],
         returns: 'ptr',
         uses: ['setU8', 'setU16', 'host'],
@@ -797,6 +895,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _ultow: {
         convention: 'cdecl',
+        sig: 'wchar_t *_ultow(unsigned long value, wchar_t *buffer, int radix)',
         params: ['u32', 'ptr', 'i32'],
         returns: 'ptr',
         uses: ['setU8', 'setU16', 'host'],
@@ -804,6 +903,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strcpy_s: {
         convention: 'cdecl',
+        sig: 'errno_t strcpy_s(char *destination, size_t size, const char *source)',
         params: ['ptr', 'u32', 'ptr'],
         returns: 'u32',
         uses: ['u8', 'copyUp', 'host'],
@@ -811,6 +911,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strcat_s: {
         convention: 'cdecl',
+        sig: 'errno_t strcat_s(char *destination, size_t size, const char *source)',
         params: ['ptr', 'u32', 'ptr'],
         returns: 'u32',
         uses: ['u8', 'copyUp', 'host'],
@@ -818,6 +919,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strncpy_s: {
         convention: 'cdecl',
+        sig: 'errno_t strncpy_s(char *destination, size_t size, const char *source, size_t count)',
         params: ['ptr', 'u32', 'ptr', 'u32'],
         returns: 'u32',
         uses: ['u8', 'setU8', 'copyUp', 'host'],
@@ -825,6 +927,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     strncat_s: {
         convention: 'cdecl',
+        sig: 'errno_t strncat_s(char *destination, size_t size, const char *source, size_t count)',
         params: ['ptr', 'u32', 'ptr', 'u32'],
         returns: 'u32',
         uses: ['u8', 'setU8', 'copyUp', 'host'],
@@ -832,6 +935,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcscpy_s: {
         convention: 'cdecl',
+        sig: 'errno_t wcscpy_s(wchar_t *destination, size_t size, const wchar_t *source)',
         params: ['ptr', 'u32', 'ptr'],
         returns: 'u32',
         uses: ['u16', 'copyUp', 'host'],
@@ -839,6 +943,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcscat_s: {
         convention: 'cdecl',
+        sig: 'errno_t wcscat_s(wchar_t *destination, size_t size, const wchar_t *source)',
         params: ['ptr', 'u32', 'ptr'],
         returns: 'u32',
         uses: ['u16', 'copyUp', 'host'],
@@ -846,6 +951,8 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcsncpy_s: {
         convention: 'cdecl',
+        sig: 'errno_t wcsncpy_s(wchar_t *destination, size_t size, const wchar_t *source, '
+            + 'size_t count)',
         params: ['ptr', 'u32', 'ptr', 'u32'],
         returns: 'u32',
         uses: ['u16', 'setU16', 'copyUp', 'host'],
@@ -853,6 +960,8 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     wcsncat_s: {
         convention: 'cdecl',
+        sig: 'errno_t wcsncat_s(wchar_t *destination, size_t size, const wchar_t *source, '
+            + 'size_t count)',
         params: ['ptr', 'u32', 'ptr', 'u32'],
         returns: 'u32',
         uses: ['u16', 'setU16', 'copyUp', 'host'],
@@ -860,6 +969,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     memcpy_s: {
         convention: 'cdecl',
+        sig: 'errno_t memcpy_s(void *destination, size_t size, const void *source, size_t count)',
         params: ['ptr', 'u32', 'ptr', 'u32'],
         returns: 'u32',
         uses: ['copyUp', 'copyDown', 'host'],
@@ -867,6 +977,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     memmove_s: {
         convention: 'cdecl',
+        sig: 'errno_t memmove_s(void *destination, size_t size, const void *source, size_t count)',
         params: ['ptr', 'u32', 'ptr', 'u32'],
         returns: 'u32',
         uses: ['copyUp', 'copyDown', 'host'],

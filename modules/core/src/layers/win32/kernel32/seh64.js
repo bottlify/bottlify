@@ -647,7 +647,7 @@ export function createSeh64(host){
      * @returns {Promise<Step | null>}
      */
     const step = async(context, thread, type, memo)=>{
-        const fn = await unwinder.resolve(context.rip);
+        const fn = await unwinder.resolve(context.rip, thread);
         if (fn)
         {
             const frameContext = copyContext(context);
@@ -1496,13 +1496,15 @@ export function createSeh64(host){
 
             /** vcruntime140's names for the two. */
             __intrinsic_setjmp: {
-                convention: 'cdecl', argBytes: 8, addresses: [0, 1],
+                sig: 'int __intrinsic_setjmp(_JUMP_BUFFER *env, void *frame)',
+                convention: 'cdecl',
                 long: ()=>SETJMP64_CODE,
                 /** @param {number[]} args */
                 handler: ([buffer, frame])=>setJump(buffer, frame),
             },
             __intrinsic_setjmpex: {
-                convention: 'cdecl', argBytes: 8, addresses: [0, 1],
+                sig: 'int __intrinsic_setjmpex(_JUMP_BUFFER *env, void *frame)',
+                convention: 'cdecl',
                 long: ()=>SETJMP64_CODE,
                 /** @param {number[]} args */
                 handler: ([buffer, frame])=>setJump(buffer, frame),
@@ -1547,6 +1549,7 @@ export function createSeh64(host){
                         return 0;
                     }
                     const context = callerContext();
+                    const thread = host.currentThread();
                     const count = Math.min(wanted >>> 0, 0xffff);
                     /** @type {number[]} */
                     const frames = [];
@@ -1557,7 +1560,7 @@ export function createSeh64(host){
                         {
                             frames.push(context.rip);
                         }
-                        const fn = await unwinder.resolve(context.rip);
+                        const fn = await unwinder.resolve(context.rip, thread);
                         if (fn)
                         {
                             unwinder.virtualUnwind(0, fn, context.rip, context);
@@ -1624,7 +1627,7 @@ export function createSeh64(host){
                     const fn = unwinder.lookup(at);
                     return fn || !unwinder.asksCallback(at)
                         ? answer(fn)
-                        : unwinder.resolve(at).then(answer);
+                        : unwinder.resolve(at, host.currentThread()).then(answer);
                 },
             },
 
@@ -1753,7 +1756,6 @@ export function createSeh64(host){
                     + 'DWORD64 BaseAddress, DWORD Length, '
                     + 'PGET_RUNTIME_FUNCTION_CALLBACK Callback, PVOID Context, '
                     + 'PCWSTR OutOfProcessCallbackDll)',
-                argBytes: 32,
                 /** @param {number[]} args */
                 handler: ([id, idHigh, base, baseHigh, length, callback, context])=>(
                     unwinder.install(joined(id, idHigh), joined(base, baseHigh), length >>> 0,

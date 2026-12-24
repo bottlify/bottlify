@@ -182,7 +182,7 @@
   "src/layers/graphics/d3d10/render.js": {
    "block copied (.slice)": 1,
    "block into a JS array ([...])": 3,
-   "block into block (.set)": 8,
+   "block into block (.set)": 11,
    "guest -> host (readMemory)": 1,
    "guest -> unverified destination": 2,
    "guest read use": 1,
@@ -422,6 +422,9 @@
   "src/layers/graphics/remote/ring.js": {
    "block into block (.set)": 1
   },
+  "src/layers/graphics/remote/screen-here.js": {
+   "cloned to another thread (postMessage)": 1
+  },
   "src/layers/graphics/remote/screen-there.js": {
    "cloned to another thread (postMessage)": 2
   },
@@ -432,6 +435,9 @@
   "src/layers/graphics/remote/worker.js": {
    "block into block (.set)": 2,
    "cloned to another thread (postMessage)": 1
+  },
+  "src/layers/graphics/seam/adapter.js": {
+   "block into block (.set)": 1
   },
   "src/layers/graphics/seam/cursor.js": {
    "guest -> new host destination": 1
@@ -462,11 +468,9 @@
   },
   "src/layers/graphics/seam/d3d8.js": {
    "block copied (TypedArray.from)": 1,
-   "block into block (.set)": 1,
    "host -> guest (writeMemory)": 6
   },
   "src/layers/graphics/seam/d3d9.js": {
-   "block into block (.set)": 1,
    "host -> guest (writeMemory)": 7
   },
   "src/layers/graphics/seam/d3dcompiler.js": {
@@ -476,10 +480,9 @@
    "host -> guest (writeMemory)": 5
   },
   "src/layers/graphics/seam/ddraw.js": {
-   "block into block (.set)": 1,
    "host -> guest (writeMemory)": 6
   },
-  "src/layers/graphics/seam/exports.js": {
+  "src/layers/graphics/seam/direct3d-libraries.js": {
    "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/seam/privatedata.js": {
@@ -488,7 +491,7 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/seam/routines/assemble.js": {
-   "block into a JS array ([...])": 1
+   "block into block (.set)": 1
   },
   "src/layers/graphics/seam/shader-validator.js": {
    "host -> guest (writeMemory)": 1
@@ -615,7 +618,7 @@
   "src/layers/win32/advapi32/cred.js": {
    "block into block (.set)": 5,
    "guest -> host (readMemory)": 1,
-   "guest -> host, string": 10,
+   "guest -> host, string": 7,
    "guest read use": 1,
    "host -> guest (writeMemory)": 5
   },
@@ -1540,8 +1543,11 @@
   "src/layers/win32/msvcrt/time.js": {
    "guest -> host, string": 4
   },
+  "src/layers/win32/msvcrt/ucrt-math.js": {
+   "guest -> host, string": 1
+  },
   "src/layers/win32/msvcrt/ucrtbase.js": {
-   "guest -> host, string": 2
+   "guest -> host, string": 1
   },
   "src/layers/win32/msvfw32/cinepak.js": {
    "block into block (.set)": 2
@@ -1646,7 +1652,7 @@
   },
   "src/layers/win32/ole32/dxdiag.js": {
    "guest -> host, string": 1,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/ole32/functions.js": {
    "block into a JS array ([...])": 2,
@@ -1933,7 +1939,7 @@
    "host -> guest (writeMemory)": 18
   },
   "src/layers/win32/shlwapi/path.js": {
-   "host -> guest (writeMemory)": 16
+   "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/shlwapi/registry.js": {
    "guest -> host (readMemory)": 1,
@@ -1945,7 +1951,7 @@
    "guest -> host, string": 2
   },
   "src/layers/win32/shlwapi/strings.js": {
-   "host -> guest (writeMemory)": 18
+   "host -> guest (writeMemory)": 13
   },
   "src/layers/win32/shlwapi/text.js": {
    "guest -> host, string": 2

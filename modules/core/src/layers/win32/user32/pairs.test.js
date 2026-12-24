@@ -484,7 +484,7 @@ const CASES = {
         }])),
     wsprintf: formatted((s, out, format, text)=>s.call('wsprintf', out, format, text, 7)),
     wvsprintf: formatted((s, out, format, text)=>
-        s.call('wvsprintf', out, format, s.dwords([text, 7]))),
+        s.call('wvsprintf', out, format, s.pointers([text, 7]))),
 
     SetProp: property('SetProp'),
     GetProp: property('GetProp'),
@@ -572,9 +572,7 @@ const CASES = {
     WinHelp: s=>s.call('WinHelp', 0, 0, 0, 0),
 };
 
-gatePairs(side, CASES, 127, {
-    wsprintf: 'its variadic arguments are read a dword each',
-});
+gatePairs(side, CASES, 127);
 
 test('a monitor\'s name and the wallpaper are written in the caller\'s text', ()=>bothWidths(side,
     (s, text)=>{

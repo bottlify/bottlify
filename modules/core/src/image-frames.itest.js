@@ -94,6 +94,99 @@ for (const seed of [2, 3])
         });
 }
 
+test('each executor tells its runtime of an image by one word, gone with the image', async()=>{
+    const { file } = syntheticImage(2);
+    const image = parsePe(file, { wide: true });
+    const base = 0x40000000;
+    const { length } = layOutWhole(file, base);
+    const run = await createMemory({ memory: { hot: RAM } });
+    /** @type {Set<string>} */
+    const cold = new Set();
+    const { cacheSpace: blocks, commit } = blocksOf(file, cold);
+    /** @type {any[]} */
+    const opened = [];
+    const cacheSpace = (/** @type {string} */ name, /** @type {any} */ options)=>{
+        opened.push([name, options]);
+        return { ...blocks(), look: ()=>null, put: ()=>true };
+    };
+    const first = host({ run, cacheSpace, warmBody: ()=>false,
+        cacheIndex: ()=>({ memory: run.memory, root: 64 }) });
+    const other = host({ run, cacheSpace, executor: 1, slotAt: first.slotAt(),
+        cacheIndex: ()=>({ memory: run.memory, root: 64 }) });
+    /** @type {any[]} */
+    const [here, there] = [[], []];
+    first.cork().imageMapped = (/** @type {any} */ told)=>here.push(told);
+    other.cork().imageMapped = (/** @type {any} */ told)=>there.push(told);
+    const place = { space: 'blocks', prefix: 'f/', firstBlock: 0, blockSize: BLOCK,
+        size: file.length };
+    const layout = imageLayout(image, base, file.length);
+    const map = (/** @type {boolean} */ whole)=>{
+        assert.equal(first.mapFile(base, base + length, { layout, place }, whole), true);
+        other.readPhysical(base, 16);
+    };
+    map(true);
+    const [one, seen] = [here[0], there[0]];
+    assert.deepEqual([one.from, one.end, one.place], [base, base + layout.size, place]);
+    assert.deepEqual([seen.from, seen.end, seen.place, seen.bring],
+        [base, base + layout.size, place, undefined], 'only the process\'s has it scanned');
+    assert.ok(opened.some(([name, options])=>name === 'code-maps' && options.disk === 'kept'));
+    Atomics.store(seen.words, seen.at, 1);
+    assert.equal(Atomics.load(one.words, one.at), 1, 'one word for both');
+    cold.add('f/1');
+    const came = one.bring('f/1');
+    commit('f/1');
+    assert.equal(await came, true, 'a block another thread fetches is waited for');
+    // The last frame of it, its word still held: what the image left is no other's.
+    const frames = Math.ceil(length / 0x10000);
+    first.unback(base, base + frames * 0x10000);
+    assert.deepEqual([one.live(), seen.live()], [false, false]);
+    map(true);
+    assert.equal(Atomics.load(here[1].words, here[1].at), 0, 'nothing known of the next');
+    assert.deepEqual([one.live(), here[1].live(), there[1].live()], [false, true, true]);
+    first.unback(base, base + frames * 0x10000);
+    map(false);
+    assert.equal(here.length, 2, 'a view of a file is no image that runs');
+});
+
+test('a frame of an image is told apart as it is made the program\'s, by any executor', async()=>{
+    const { file } = syntheticImage(2);
+    const image = parsePe(file, { wide: true });
+    const base = 0x40000000;
+    const run = await createMemory({ memory: { hot: RAM } });
+    const { cacheSpace } = blocksOf(file);
+    const first = host({ run, cacheSpace });
+    const other = host({ run, cacheSpace, executor: 1, slotAt: first.slotAt() });
+    /** @type {any} */
+    let told;
+    first.cork().imageMapped = (/** @type {any} */ one)=>{
+        told = one;
+    };
+    // Six frames of the file, the last of them writable from the start.
+    const size = 0x60000;
+    const layout = { ...imageLayout(image, base, file.length), size, delta: 0,
+        relocations: null, imageBaseAt: -1, runs: /** @type {[number, number, number][]} */ (
+            [[0, 0, Math.min(size, file.length)]]),
+        writable: /** @type {[number, number][]} */ ([[0x50000, 0x60000]]) };
+    const map = ()=>assert.equal(first.mapFile(base, base + size, { layout,
+        place: { space: 'blocks', prefix: 'f/', firstBlock: 0, blockSize: BLOCK,
+            size: file.length } }, true), true);
+    const changed = ()=>Array.from({ length: 6 }, (_, frame)=>{
+        const at = base / 0x10000 + frame;
+        return Number(Atomics.load(told.changed, at >>> 5)) >>> (at & 31) & 1;
+    });
+    map();
+    first.readPhysical(base, size);
+    other.readPhysical(base, size);
+    assert.deepEqual(changed(), [0, 0, 0, 0, 0, 1], 'read, it is the file\'s still');
+    first.own(base + 0x11000, base + 0x12000);
+    assert.deepEqual(changed(), [0, 1, 0, 0, 0, 1], 'made writable, before any write');
+    other.writePhysical(base + 0x30010, Uint8Array.of(1));
+    assert.deepEqual(changed(), [0, 1, 0, 1, 0, 1], 'written by the other executor\'s host');
+    first.unback(base, base + size);
+    map();
+    assert.deepEqual(changed(), [0, 0, 0, 0, 0, 1], 'another image there begins anew');
+});
+
 // The image's relocations gone cold in the run's cache when another executor first
 // faults a frame of it: brought back through the process (`warmBody`), as any cold
 // block of the image is. The executor threw "the relocations of the image are not here
@@ -334,6 +427,43 @@ for (const seed of [2, 3])
         assert.ok(brought.length > 0, 'waited for');
         assert.deepEqual(brought, [...new Set(brought)], 'each block once');
         assert.deepEqual(warmed, [], 'not also asked to come later');
+    });
+}
+
+// An image's bodies are needed as long as a frame may be filled from one: from its mapping to its
+// unmapping, or to the end of its space.
+for (const ends of ['unmapped', 'its space ended'])
+{
+    test(`an image's blocks are needed until it is ${ends}`, async()=>{
+        const { file } = syntheticImage(2);
+        const base = 0x40000000;
+        const layout = imageLayout(parsePe(file, { wide: true }), base, file.length);
+        const { cacheSpace } = blocksOf(file, new Set());
+        /** @type {Map<string, number>} */
+        const needed = new Map();
+        const first = host({ run: await createMemory({ memory: { hot: RAM } }), cacheSpace,
+            needBodies: (/** @type {string} */ space, /** @type {string[]} */ names)=>{
+                names.forEach(name=>needed.set(`${space}/${name}`, 1));
+                return ()=>names.forEach(name=>needed.delete(`${space}/${name}`));
+            } });
+        const place = { space: 'blocks', prefix: 'f/', firstBlock: 3, blockSize: BLOCK,
+            size: file.length };
+        const end = base + Math.ceil(layout.size / 0x10000) * 0x10000;
+        assert.equal(first.mapFile(base, end, { layout, place }, true), true);
+        const blocks = new Set(layout.runs.flatMap(([, offset, length])=>
+            Array.from({ length: Math.ceil((offset + length) / BLOCK) }, (_, block)=>block)
+                .filter(block=>(block + 1) * BLOCK > offset)));
+        assert.deepEqual([...needed.keys()].sort(),
+            [...blocks].map(block=>`blocks/f/${3 + block}`).sort());
+        if (ends === 'unmapped')
+        {
+            first.unback(base, end);
+        }
+        else
+        {
+            first.endSpace();
+        }
+        assert.equal(needed.size, 0, 'none held after');
     });
 }
 

@@ -416,6 +416,33 @@ export function libraryCandidates(name, imagePath, currentDirectory, how = {}){
 }
 
 /**
+ * Whose each pair of runtimes is, asked once as a process starts: the bottle's where it has the
+ * C runtime's file, the engine's where not. A C++ library throws and allocates through the C
+ * runtime under it, so a process has one C runtime of a pair, never two. A file a setup puts in
+ * place while a process runs counts from the next process on.
+ *
+ * @param {readonly import('../layers/win32/module.js').RuntimePair[]} pairs
+ * @param {(name: string) => boolean} carried  Whether the bottle has a file of the name.
+ * @returns {{ files: string[], passed: string[] }}  `passed`: a file there is, not used.
+ */
+export function runtimesOf(pairs, carried){
+    /** @type {{ files: string[], passed: string[] }} */
+    const whose = { files: [], passed: [] };
+    for (const { c, cxx, kept = false, apart = false } of pairs)
+    {
+        if (!kept && carried(c))
+        {
+            whose.files.push(c, cxx);
+        }
+        else if (carried(cxx))
+        {
+            whose[apart ? 'files' : 'passed'].push(cxx);
+        }
+    }
+    return whose;
+}
+
+/**
  * Where LoadLibraryEx looks under its LOAD_LIBRARY_SEARCH_* flags, in the
  * order its documentation gives: the loading library's own directory
  * (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, for that library's imports), the

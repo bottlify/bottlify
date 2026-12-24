@@ -174,7 +174,7 @@ async function run(executable, { ram, cores, quota = 4 * ram }){
             app.on('loss', (/** @type {any} */ event)=>
                 losses.push(`${event.api}: ${event.detail}`));
             const code = await app.run({ timeoutMs: 100_000 }) >>> 0;
-            const { metrics } = app.diagnostics().find((/** @type {any} */ table)=>
+            const { metrics } = (await app.debug.tables()).find((/** @type {any} */ table)=>
                 table.name === 'cpu');
             return { code, losses, frames: metrics.cork.frameBacking };
         }
@@ -196,9 +196,12 @@ async function run(executable, { ram, cores, quota = 4 * ram }){
     }
 }
 
-/** Losses that are the program's: a translation the run's cache had no room to keep is not. */
+/**
+ * Losses that are the program's: a translation the run's cache had no room to keep is not, said by
+ * the process's own store (`cork`) or for another executor (`cpu`, `store-relay.js`).
+ */
 const own = (/** @type {string[]} */ losses)=>losses.filter(one=>
-    !one.startsWith('cork: the translation store'));
+    !/^(?:cork|cpu): the translation store/.test(one));
 
 for (const { how, blocks, roomy, cramped, cores } of [
     { how: 'through the frame table', blocks: 7, roomy: 512, cramped: 128, cores: 1 },

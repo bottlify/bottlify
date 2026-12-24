@@ -5,6 +5,7 @@
  */
 
 import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
+import { roomDenied } from '../../../system/byte-range.js';
 import { HANDLE_CHANGE } from '../../../system/handle-change.js';
 import { KeyedRows } from '../../../system/keyed-rows.js';
 
@@ -222,6 +223,8 @@ class ClosedHandles {
 
 /** The access column of a handle with every right: outside a DWORD, signed or not. */
 const UNRESTRICTED = -(2 ** 32);
+/** How many handles there is room for before a call asks for one. */
+const HANDLES_AHEAD = 8;
 
 /** A handle's columns after its number (`KeyedRows`). */
 const TYPE = 1;
@@ -317,8 +320,12 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
                 free.remove(0, handle);
             }
             entered(handle, type, object, access);
+            entries.ahead(HANDLES_AHEAD);
             return handle;
         },
+
+        /** Room for one more handle, or the refusal: for a call that changes something first. */
+        room: ()=>entries.room(),
 
         /**
          * Files an object under a handle number chosen elsewhere: a handle a
@@ -468,7 +475,17 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
             // No later open will consume numbers closed at process exit.
             if (!ending)
             {
-                free.push(handle);
+                try
+                {
+                    free.push(handle);
+                }
+                catch (e){
+                    // A close does not fail for want of memory: the number is not used again.
+                    if (!roomDenied(e))
+                    {
+                        throw e;
+                    }
+                }
             }
             const object = entries.remove(handle);
             closed++;
@@ -500,14 +517,18 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
             free.dispose();
         },
 
+        /** How many are open and how the numbers go, no handle looked at. */
+        figures: ()=>({ open: entries.size, opened, closed, pendingReuse: free.count,
+            reuseRanges: free.ranges }),
+
+        /** And by type, every handle asked for its own. */
         diagnostics(){
             /** @type {Record<string, number>} */
             const byType = {};
             entries.forEach(row=>{
                 byType[typeAt(row)] = (byType[typeAt(row)] ?? 0) + 1;
             });
-            return { open: entries.size, opened, closed, pendingReuse: free.count,
-                reuseRanges: free.ranges, byType };
+            return { ...this.figures(), byType };
         },
     };
 }

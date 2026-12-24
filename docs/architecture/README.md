@@ -8,6 +8,7 @@ How one small program runs through all of it, step by step: [hello world](hello-
 The pages, in the order they build on each other:
 
 - [Threads: who starts whom, and why](threads.md)
+- [A run's resources: who owns them, who ends them](owners.md)
 - [Startup: from createApp to the first instruction](startup.md)
 - [cork, the execution core](cork.md)
 - [Win32 in JavaScript: how a DLL comes about](win32.md)

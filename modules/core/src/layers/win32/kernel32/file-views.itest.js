@@ -41,7 +41,7 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             assert.deepEqual(wordsOf(await app.files.read(JOURNAL)), touched.map(wordAt));
             const read = source.read.bytes - opened;
             assert.ok(read <= 2 * MIB, `${read} bytes read for four pages touched`);
-            const { frames } = app.diagnostics().find((/** @type {any} */ layer)=>
+            const { frames } = app.debug.tables().find((/** @type {any} */ layer)=>
                 layer.name === 'cpu').metrics;
             assert.ok(frames.held <= 128, `${frames.held} frames held for four touched`);
             t.diagnostic(`${read} bytes read, ${frames.held} frames held`);
@@ -73,7 +73,7 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
                 ...new Array(passes).fill(sweptOf(0x2340, 0x10000, frames)),
                 ...written.map(()=>NEW)]);
             const read = source.read.bytes - opened;
-            const { filled } = app.diagnostics().find((/** @type {any} */ layer)=>
+            const { filled } = app.debug.tables().find((/** @type {any} */ layer)=>
                 layer.name === 'cpu').metrics.frames;
             assert.ok(filled > frames + 64, `${filled} frames filled: none was let go of`);
             t.diagnostic(`${read} bytes read, ${filled} frames filled`);
@@ -140,7 +140,7 @@ test('a view there is no address space for answers ERROR_NOT_ENOUGH_MEMORY, and 
 });
 
 /** What a run counted of the views it read whole, by why. @param {any} app */
-const copiedOf = app=>app.diagnostics().find((/** @type {any} */ layer)=>
+const copiedOf = app=>app.debug.tables().find((/** @type {any} */ layer)=>
     layer.name === 'win32').metrics.mappings?.copied;
 
 test('a run counts the views read whole, by why', { timeout: 60000 }, async t=>{
@@ -318,7 +318,7 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             t.after(()=>app.dispose());
             assert.equal(await app.run({ timeoutMs: 50000 }), 0);
             assert.deepEqual(wordsOf(await app.files.read(JOURNAL)), [1]);
-            const { trimmed } = app.diagnostics().find((/** @type {any} */ layer)=>
+            const { trimmed } = (await app.debug.tables()).find((/** @type {any} */ layer)=>
                 layer.name === 'cpu').metrics.frames;
             assert.ok(trimmed > 64, `${trimmed} frames let go of: the call met no pressure`);
             const out = await app.files.read('C:\\out.bin');
@@ -344,7 +344,8 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             assert.equal(await app.run({ timeoutMs: 50000 }), 0);
             assert.deepEqual(wordsOf(await app.files.read(JOURNAL)),
                 [...touched.map(wordAt), NEW, wordAt(5 * MIB + 4100)]);
-            const metrics = (/** @type {string} */ name)=>app.diagnostics().find(
+            const tables = await app.debug.tables();
+            const metrics = (/** @type {string} */ name)=>tables.find(
                 (/** @type {any} */ layer)=>layer.name === name).metrics;
             assert.equal(copiedOf(app), undefined, 'nothing read whole');
             const { frames } = metrics('cpu');

@@ -146,10 +146,10 @@ export function processesBeside(deps){
                 diagnosticsOf: id=>{
                     if (id === (options.processId ?? FIRST_PROCESS_ID))
                     {
-                        return firstProcess().diagnostics();
+                        return firstProcess().debug.tables();
                     }
                     const child = [...standingAcross, ...standingBeside].find(each=>each.id === id);
-                    return child ? child.diagnostics()
+                    return child ? child.diagnostics(true)
                         : Promise.reject(new Error(`no process ${id} stands`));
                 },
                 /**
@@ -428,12 +428,13 @@ export function processesBeside(deps){
             // And the pictures of its own surfaces -- a DirectDraw primary, the
             // desktop its windows are drawn on -- which come in as the graphics
             // worker's frames do and are shown by the run's presenter.
-            if (presenter && options.device?.device)
+            if (presenter && (options.device?.shows || options.device?.device))
             {
                 held.shown = options.device.shows
                     ? await surfacesThere(options.run, options.device.link, request.id)
                     : processDisplay(options.run, options.device.device,
-                        frame=>presenter.show(frame), request.id, presenter.uploadLayer);
+                        frame=>presenter.show(frame), request.id, presenter.uploadLayer,
+                        presenter);
                 side.handlers.surfaces = held.shown.handlers;
             }
             // Its sound goes onto the run's table and its arena, where the table
@@ -476,7 +477,7 @@ export function processesBeside(deps){
                     return true;
                 },
                 ready: built.promise,
-                diagnostics: ()=>report('diagnostics', []),
+                diagnostics: (/** @type {boolean} */ whole)=>report('diagnostics', [whole]),
                 counters: ()=>(held.tables ? countersAt(held.tables, options.run.memory) : null),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
                     report('read', [address, length]),
@@ -1179,7 +1180,8 @@ export function processesBeside(deps){
                 child.terminate(reach.code);
             }
             const listed = { id: request.id, image: request.imagePath, beside: /** @type {true} */ (true),
-                diagnostics: ()=>line.current.diagnostics(),
+                diagnostics: (/** @type {boolean} */ whole)=>
+                    (whole ? line.current.debug.tables() : line.current.diagnostics()),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
                     line.current.debug.read(address, length),
                 hook: (/** @type {number} */ address, /** @type {any} */ how)=>

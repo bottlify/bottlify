@@ -26,8 +26,8 @@
  */
 
 import { createRefusals } from '../common/refusal.js';
+import { partsOf } from '../../../system/signature.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 /** Codes this surface reports. */
 const ERROR_ACCESS_DENIED = 5;
@@ -36,6 +36,52 @@ const ERROR_INVALID_PARAMETER = 87;
 
 /** The code page a console would report. Ours matches the ANSI one. */
 const CONSOLE_CODE_PAGE = 1252;
+
+/**
+ * The calls refused for want of a console. What each leaves a program to go on: a flushed queue
+ * would be as empty; records written to a queue no read ever returns would be lost while the
+ * caller believed them delivered; GetLargestConsoleWindowSize's failure is the COORD {0, 0} in
+ * EAX, GetConsoleTitle's a length of zero.
+ */
+const NO_CONSOLE = Object.freeze([
+    'BOOL FlushConsoleInputBuffer(HANDLE hConsoleInput)',
+    'BOOL WriteConsoleInputA(HANDLE hConsoleInput, const INPUT_RECORD *lpBuffer, DWORD nLength, '
+        + 'LPDWORD lpNumberOfEventsWritten)',
+    'BOOL WriteConsoleInputW(HANDLE hConsoleInput, const INPUT_RECORD *lpBuffer, DWORD nLength, '
+        + 'LPDWORD lpNumberOfEventsWritten)',
+    'BOOL ReadConsoleOutputCharacterA(HANDLE hConsoleOutput, LPSTR lpCharacter, DWORD nLength, '
+        + 'COORD dwReadCoord, LPDWORD lpNumberOfCharsRead)',
+    'BOOL ReadConsoleOutputCharacterW(HANDLE hConsoleOutput, LPWSTR lpCharacter, DWORD nLength, '
+        + 'COORD dwReadCoord, LPDWORD lpNumberOfCharsRead)',
+    'BOOL SetConsoleScreenBufferSize(HANDLE hConsoleOutput, COORD dwSize)',
+    'BOOL SetConsoleTextAttribute(HANDLE hConsoleOutput, WORD wAttributes)',
+    'BOOL SetConsoleWindowInfo(HANDLE hConsoleOutput, BOOL bAbsolute, '
+        + 'const SMALL_RECT *lpConsoleWindow)',
+    'COORD GetLargestConsoleWindowSize(HANDLE hConsoleOutput)',
+    'BOOL SetConsoleTitleA(LPCSTR lpConsoleTitle)',
+    'BOOL SetConsoleTitleW(LPCWSTR lpConsoleTitle)',
+    'DWORD GetConsoleTitleA(LPSTR lpConsoleTitle, DWORD nSize)',
+    'DWORD GetConsoleTitleW(LPWSTR lpConsoleTitle, DWORD nSize)',
+    'BOOL WriteConsoleOutputCharacterA(HANDLE hConsoleOutput, LPCSTR lpCharacter, DWORD nLength, '
+        + 'COORD dwWriteCoord, LPDWORD lpNumberOfCharsWritten)',
+    'BOOL WriteConsoleOutputCharacterW(HANDLE hConsoleOutput, LPCWSTR lpCharacter, DWORD nLength, '
+        + 'COORD dwWriteCoord, LPDWORD lpNumberOfCharsWritten)',
+    'BOOL ReadConsoleOutputA(HANDLE hConsoleOutput, PCHAR_INFO lpBuffer, COORD dwBufferSize, '
+        + 'COORD dwBufferCoord, PSMALL_RECT lpReadRegion)',
+    'BOOL ReadConsoleOutputW(HANDLE hConsoleOutput, PCHAR_INFO lpBuffer, COORD dwBufferSize, '
+        + 'COORD dwBufferCoord, PSMALL_RECT lpReadRegion)',
+    'BOOL WriteConsoleOutputA(HANDLE hConsoleOutput, const CHAR_INFO *lpBuffer, '
+        + 'COORD dwBufferSize, COORD dwBufferCoord, PSMALL_RECT lpWriteRegion)',
+    'BOOL WriteConsoleOutputW(HANDLE hConsoleOutput, const CHAR_INFO *lpBuffer, '
+        + 'COORD dwBufferSize, COORD dwBufferCoord, PSMALL_RECT lpWriteRegion)',
+    'BOOL GetConsoleCursorInfo(HANDLE hConsoleOutput, PCONSOLE_CURSOR_INFO lpConsoleCursorInfo)',
+    'BOOL SetConsoleCursorInfo(HANDLE hConsoleOutput, '
+        + 'const CONSOLE_CURSOR_INFO *lpConsoleCursorInfo)',
+    'BOOL SetConsoleActiveScreenBuffer(HANDLE hConsoleOutput)',
+    'BOOL GenerateConsoleCtrlEvent(DWORD dwCtrlEvent, DWORD dwProcessGroupId)',
+    'BOOL GetConsoleDisplayMode(LPDWORD lpModeFlags)',
+    'BOOL GetNumberOfConsoleInputEvents(HANDLE hConsoleInput, LPDWORD lpcNumberOfEvents)',
+]);
 
 /**
  * @typedef {Object} ConsoleIoHost
@@ -47,6 +93,7 @@ const CONSOLE_CODE_PAGE = 1252;
 
 /**
  * @param {ConsoleIoHost} host
+ * @returns {Record<string, { sig: string, handler: (...args: any[]) => any }>}
  */
 export function createConsoleIoFunctions(host){
     const { guest } = host;
@@ -113,15 +160,14 @@ export function createConsoleIoFunctions(host){
 
     const refuse = createRefusals(host);
     /**
-     * A call on the console's screen buffer or its input queue, which no
-     * handle here is: refused as Windows refuses a handle that is not one.
-     *
-     * @param {string} name @param {number} argBytes
+     * The calls on the console's screen buffer or its input queue, which no
+     * handle here is: refused as Windows refuses a handle that is not one, and
+     * a title as to a process with no console of its own.
      */
-    const noConsole = (name, argBytes)=>refuse(name, {
-        argBytes, lastError: ERROR_INVALID_HANDLE,
+    const noConsole = Object.fromEntries(NO_CONSOLE.map(sig=>[partsOf(sig).name, refuse(sig, {
+        lastError: ERROR_INVALID_HANDLE,
         why: 'no handle is a console here; the standard handles are redirected streams',
-    });
+    })]));
 
     return {
         GetConsoleCP: { sig: 'UINT GetConsoleCP(VOID)', handler: ()=>CONSOLE_CODE_PAGE },
@@ -163,7 +209,7 @@ export function createConsoleIoFunctions(host){
         },
 
         /**
-         * BOOL SetConsoleCP(UINT wCodePageID) and SetConsoleOutputCP: the one
+         * SetConsoleCP and SetConsoleOutputCP: the one
          * page there is is taken, any other refused.
          */
         SetConsoleCP: {
@@ -173,7 +219,7 @@ export function createConsoleIoFunctions(host){
                 : fail(ERROR_INVALID_PARAMETER)),
         },
         SetConsoleOutputCP: {
-            argBytes: 4,
+            sig: 'BOOL SetConsoleOutputCP(UINT wCodePageID)',
             /** @param {number[]} args */
             handler: ([page])=>((page >>> 0) === CONSOLE_CODE_PAGE ? 1
                 : fail(ERROR_INVALID_PARAMETER)),
@@ -192,7 +238,7 @@ export function createConsoleIoFunctions(host){
                 return fail(ERROR_ACCESS_DENIED);
             },
         },
-        FreeConsole: { argBytes: 0, handler: ()=>1 },
+        FreeConsole: { sig: 'BOOL FreeConsole(void)', handler: ()=>1 },
 
         /**
          * No process here has a
@@ -263,90 +309,6 @@ export function createConsoleIoFunctions(host){
             handler: ([, , , read])=>readNothing(read),
         },
 
-        /** No console's queue to flush, as the reads above find none. */
-        FlushConsoleInputBuffer: signed(
-            'BOOL FlushConsoleInputBuffer(HANDLE hConsoleInput)',
-            noConsole('FlushConsoleInputBuffer', 4)),
-
-        /**
-         * Refused: records put in a queue no read ever returns would be lost
-         * while the caller believed them delivered.
-         */
-        WriteConsoleInputA: signed(
-            'BOOL WriteConsoleInputA(HANDLE, const INPUT_RECORD *, '
-                + 'DWORD, LPDWORD)',
-            noConsole('WriteConsoleInputA', 16)),
-        WriteConsoleInputW: signed(
-            'BOOL WriteConsoleInputW(HANDLE, const INPUT_RECORD *, '
-                + 'DWORD, LPDWORD)',
-            noConsole('WriteConsoleInputW', 16)),
-
-        /**
-         * The screen buffer's own calls, refused as GetConsoleScreenBufferInfo
-         * is: BOOL ReadConsoleOutputCharacterA/W(HANDLE, LPSTR, DWORD, COORD,
-         * LPDWORD), BOOL SetConsoleScreenBufferSize(HANDLE, COORD), BOOL
-         * SetConsoleTextAttribute(HANDLE, WORD), BOOL SetConsoleWindowInfo(
-         * HANDLE, BOOL, const SMALL_RECT *) and COORD
-         * GetLargestConsoleWindowSize(HANDLE), whose failure is the COORD
-         * {0, 0} in EAX. A COORD by value is one stack slot.
-         */
-        ReadConsoleOutputCharacterA: noConsole('ReadConsoleOutputCharacterA', 20),
-        ReadConsoleOutputCharacterW: noConsole('ReadConsoleOutputCharacterW', 20),
-        SetConsoleScreenBufferSize: noConsole('SetConsoleScreenBufferSize', 8),
-        SetConsoleTextAttribute: noConsole('SetConsoleTextAttribute', 8),
-        SetConsoleWindowInfo: noConsole('SetConsoleWindowInfo', 12),
-        GetLargestConsoleWindowSize: noConsole('GetLargestConsoleWindowSize', 4),
-
-        /**
-         * BOOL SetConsoleTitleA/W(LPCSTR lpConsoleTitle), DWORD GetConsoleTitleA/W(
-         * LPSTR lpConsoleTitle, DWORD nSize) -- a length, zero when it fails -- and BOOL
-         * WriteConsoleOutputCharacterA/W(HANDLE, LPCSTR, DWORD, COORD, LPDWORD):
-         * refused as a process with no console of its own is refused.
-         */
-        SetConsoleTitleA: signed(
-            'BOOL SetConsoleTitleA(LPCSTR lpConsoleTitle)',
-            noConsole('SetConsoleTitleA', 4)),
-        SetConsoleTitleW: signed(
-            'BOOL SetConsoleTitleW(LPCSTR lpConsoleTitle)',
-            noConsole('SetConsoleTitleW', 4)),
-        GetConsoleTitleA: noConsole('GetConsoleTitleA', 8),
-        GetConsoleTitleW: noConsole('GetConsoleTitleW', 8),
-        WriteConsoleOutputCharacterA: noConsole('WriteConsoleOutputCharacterA', 20),
-        WriteConsoleOutputCharacterW: noConsole('WriteConsoleOutputCharacterW', 20),
-
-        /**
-         * The rest of the screen buffer's calls, refused as the ones above
-         * are: BOOL Read/WriteConsoleOutputA/W(HANDLE, PCHAR_INFO, COORD,
-         * COORD, PSMALL_RECT), BOOL Get/SetConsoleCursorInfo(HANDLE,
-         * PCONSOLE_CURSOR_INFO) and BOOL SetConsoleActiveScreenBuffer(HANDLE).
-         */
-        ReadConsoleOutputA: noConsole('ReadConsoleOutputA', 20),
-        ReadConsoleOutputW: noConsole('ReadConsoleOutputW', 20),
-        WriteConsoleOutputA: noConsole('WriteConsoleOutputA', 20),
-        WriteConsoleOutputW: noConsole('WriteConsoleOutputW', 20),
-        GetConsoleCursorInfo: noConsole('GetConsoleCursorInfo', 8),
-        SetConsoleCursorInfo: noConsole('SetConsoleCursorInfo', 8),
-        SetConsoleActiveScreenBuffer: noConsole('SetConsoleActiveScreenBuffer', 4),
-
-        /**
-         * A process with no
-         * console has no group to signal and no display mode to report.
-         */
-        GenerateConsoleCtrlEvent: signed(
-            'BOOL GenerateConsoleCtrlEvent(DWORD dwCtrlEvent, '
-                + 'DWORD dwProcessGroupId)',
-            noConsole('GenerateConsoleCtrlEvent', 8)),
-        GetConsoleDisplayMode: signed(
-            'BOOL GetConsoleDisplayMode(LPDWORD lpModeFlags)',
-            noConsole('GetConsoleDisplayMode', 4)),
-
-        /**
-         * BOOL GetNumberOfConsoleInputEvents(HANDLE, LPDWORD lpcNumberOfEvents):
-         * no console's queue to count.
-         */
-        GetNumberOfConsoleInputEvents: signed(
-            'BOOL GetNumberOfConsoleInputEvents(HANDLE, '
-                + 'LPDWORD lpcNumberOfEvents)',
-            noConsole('GetNumberOfConsoleInputEvents', 8)),
+        ...noConsole,
     };
 }

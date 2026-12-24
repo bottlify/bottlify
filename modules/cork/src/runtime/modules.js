@@ -112,6 +112,8 @@ export function createModules(state){
     /** @type {Map<WebAssembly.Instance, Held>} */
     const heldModules = new Map();
     let heldBytes = 0;
+    /** The most of them since it was last set (a relink's wave, `relinkStep`). */
+    let heldMost = 0;
     /** Of `heldBytes`, the modules read from the store or another runtime (`noteTaken`). */
     let takenBytes = 0;
     /** Of the two, the modules another executor runs whole and pays for: it counts them. */
@@ -314,7 +316,8 @@ export function createModules(state){
         return fn;
     };
 
-    /** The regions let go, past `cacheBytes` or for being quiet, and those that came back. */
+    /** The regions let go, past `cacheBytes` or for not being entered (`coldMs`), and those that
+     * came back. */
     const goneRegions = createGoneRegions(rt.nowMs);
     /** Translated instructions a module brought back is kept whatever its mark, twice as
      * many each time again. */
@@ -372,6 +375,7 @@ export function createModules(state){
                     entered: /** @type {WebAssembly.Global} */ (instance.exports.entered) };
                 heldModules.set(instance, held);
                 heldBytes += bytes;
+                heldMost = Math.max(heldMost, heldBytes);
                 takenBytes += held.taken ? bytes : 0;
                 setElsewhere(held, whole === 'paid');
             }
@@ -744,6 +748,8 @@ export function createModules(state){
         heldModules,
         /** What it holds and counts itself; `elsewhereBytes`, what another executor counts. */
         get heldBytes(){ return heldBytes - elsewhere.bytes; },
+        get heldMost(){ return heldMost; },
+        set heldMost(value){ heldMost = value; },
         get takenBytes(){ return takenBytes - elsewhere.taken; },
         get elsewhereBytes(){ return elsewhere.bytes; },
         /** An instance of a module read from the store or another runtime.
@@ -756,6 +762,7 @@ export function createModules(state){
         joinHeld,
         leaveHeld,
         releaseModules,
+        readMarks,
         evictCold,
         instantiate,
         batchInstances,

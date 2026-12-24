@@ -18,7 +18,6 @@
  * against the library at load time only needs it present and answering so.
  */
 
-import { signed } from '../../../system/signature.js';
 
 /** CONFIGRET codes, cfgmgr32.h. */
 export const CR = Object.freeze({
@@ -78,9 +77,9 @@ export function createCfgmgrFunctions(host){
         },
     };
 
-    /** CM_Get_Device_ID in one width. @param {boolean} wide */
-    const deviceId = wide=>({
-        argBytes: 16,
+    /** CM_Get_Device_ID in one width. @param {string} sig @param {boolean} wide */
+    const deviceId = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([devnode, buffer, length, flags])=>{
             if (!buffer)
@@ -228,21 +227,14 @@ export function createCfgmgrFunctions(host){
         CM_Get_Sibling: noRelative,
 
         /**
-         * CONFIGRET CM_Get_Device_IDA(DEVINST dnDevInst, PSTR Buffer, ULONG BufferLen,
-         *     ULONG ulFlags), and the W form
-         *
          * The root's ID; a buffer that cannot hold it is CR_BUFFER_SMALL
          * with as much as fits, a buffer with no room for the terminator
          * takes the ID without one.
          */
-        CM_Get_Device_IDA: signed(
-            'CONFIGRET CM_Get_Device_IDA(DEVINST dnDevInst, '
-                + 'PSTR Buffer, ULONG BufferLen, ULONG ulFlags)',
-            deviceId(false)),
-        CM_Get_Device_IDW: signed(
-            'CONFIGRET CM_Get_Device_IDW(DEVINST dnDevInst, '
-                + 'PSTR Buffer, ULONG BufferLen, ULONG ulFlags)',
-            deviceId(true)),
+        CM_Get_Device_IDA: deviceId('CONFIGRET CM_Get_Device_IDA(DEVINST dnDevInst, PSTR Buffer, '
+            + 'ULONG BufferLen, ULONG ulFlags)', false),
+        CM_Get_Device_IDW: deviceId('CONFIGRET CM_Get_Device_IDW(DEVINST dnDevInst, PSTR Buffer, '
+            + 'ULONG BufferLen, ULONG ulFlags)', true),
 
         CM_Free_Log_Conf_Handle: {
             sig: 'CONFIGRET CM_Free_Log_Conf_Handle(LOG_CONF lcLogConf)',

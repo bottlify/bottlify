@@ -75,7 +75,7 @@ import {
     addressParams, addressed, forwarded, halvesOf, messageAddress, messageOf, paramsOf, passedOn,
     pointerWidth, wholeAddress, wideOf,
 } from '../common/pointers.js';
-import { afterWait } from './after-wait.js';
+import { afterWait } from '../after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
 import { foldName } from '../../../system/text.js';
 import { paired } from '../common/text.js';
@@ -822,6 +822,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
 
 /**
  * @typedef {Object} WindowHost
+ * @property {import('../devices.js').VideoCard} [videoCard]  The machine's; absent, one not known.
  * @property {number} [pointerSize]  8 in a 64-bit process, whose structures
  *     have their pointers, handles and message parameters eight bytes wide.
  * @property {number} [processId]  The running process's identifier, which
@@ -1122,10 +1123,9 @@ class WindowTable extends Map {
 }
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
- * `argBytes` is the size of the argument list the guest compiled against. All
- * of user32 is stdcall, the bridge's default, so none of them says so.
+ * All of user32 is stdcall, the bridge's default, so none of them says so.
  *
  * @param {WindowHost} host
  */
@@ -4636,6 +4636,12 @@ export function createWindowFunctions(host){
         // Kept for a procedure on this side that reads it (the MDI client's
         // CLIENTCREATESTRUCT), which is handed no CREATESTRUCT.
         record.createParams = wholeAddress(Number(params ?? 0));
+        // And the name as it was given, which a static loads its picture by.
+        if (name === null)
+        {
+            record.createName = wholeAddress(Number(givenName ?? 0));
+            record.createText = textAs(guest, unicode);
+        }
         // The CBT hook sees the styles asked for, the window edge already
         // following the frame; the procedure, from WM_NCCREATE on, sees the
         // window as the window manager has settled it.
@@ -7235,6 +7241,8 @@ export function createWindowFunctions(host){
         guest,
         draw,
         picture: (/** @type {number} */ handle)=>pictureOf(handle),
+        loadImage: (instance, name, type, text)=>(/** @type {any} */ (table))[
+            text.wide ? 'LoadImageW' : 'LoadImageA'].handler([instance, name, type, 0, 0, 0]),
         setLastError: code=>host.setLastError?.(code),
         imageListSize: himl=>host.imageListSize?.(himl) ?? null,
         live,
@@ -7244,6 +7252,12 @@ export function createWindowFunctions(host){
         send,
         callProcedure,
         post: message=>host.queue.post(message),
+        setTimer: (hwnd, id, time)=>{
+            host.queue.setTimer(hwnd, id, time, 0);
+        },
+        killTimer: (hwnd, id)=>{
+            host.queue.killTimer(hwnd, id);
+        },
         defWindowProc,
         winEvent: (event, hwnd, object, child, thread)=>winEvents.notify(event, hwnd, object, child,
             thread),
@@ -8863,9 +8877,6 @@ export function createWindowFunctions(host){
                     return thread !== undefined && host.answering
                         ? host.answering(thread, enable) : enable();
                 },
-                loadImage: (/** @type {number} */ instance, /** @type {number} */ name,
-                    /** @type {number} */ type)=>table.LoadImageW.handler([instance, name, type,
-                    0, 0, 0]),
                 translate,
                 releaseCapture,
                 msgFilter: (/** @type {number} */ msg, /** @type {number} */ code,
@@ -8925,7 +8936,6 @@ export function createWindowFunctions(host){
         UnregisterClass: {
             text: true,
             sig: 'BOOL UnregisterClass(LPCTSTR lpClassName, HINSTANCE hInstance)',
-            addresses: [1],
             handler: ([className, instance], text)=>unregister(className, text,
                 wholeAddress(instance)),
         },
@@ -8934,7 +8944,6 @@ export function createWindowFunctions(host){
         GetClassInfo: {
             text: true,
             sig: 'BOOL GetClassInfo(HINSTANCE, LPCTSTR lpClassName, LPWNDCLASSA/W lpWndClass)',
-            addresses: [0, 1],
             handler: ([instance, className, out], text)=>classInfo(instance, className, out, text,
                 false),
         },
@@ -8947,7 +8956,6 @@ export function createWindowFunctions(host){
         GetClassInfoEx: {
             text: true,
             sig: 'BOOL GetClassInfoEx(HINSTANCE, LPCTSTR lpClassName, LPWNDCLASSEXA/W)',
-            addresses: [0, 1],
             handler: ([instance, className, out], text)=>classInfo(instance, className, out, text,
                 true),
         },
@@ -9397,7 +9405,7 @@ export function createWindowFunctions(host){
             handler: ([hwnd])=>(live(hwnd) ? 1 : 0),
         },
         UnregisterTouchWindow: {
-            argBytes: 4,
+            sig: 'BOOL UnregisterTouchWindow(HWND hwnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>(live(hwnd) ? 1 : 0),
         },
@@ -9407,14 +9415,15 @@ export function createWindowFunctions(host){
             handler: ()=>0,
         },
         GetTouchInputInfo: {
-            argBytes: 16,
+            sig: 'BOOL GetTouchInputInfo(HTOUCHINPUT hTouchInput, UINT cInputs, '
+                + 'PTOUCHINPUT pInputs, int cbSize)',
             handler: ()=>{
                 host.setLastError?.(ERROR_INVALID_HANDLE);
                 return 0;
             },
         },
         CloseTouchInputHandle: {
-            argBytes: 4,
+            sig: 'BOOL CloseTouchInputHandle(HTOUCHINPUT hTouchInput)',
             handler: ()=>{
                 host.setLastError?.(ERROR_INVALID_HANDLE);
                 return 0;
@@ -9442,7 +9451,7 @@ export function createWindowFunctions(host){
             },
         },
         GetWindowDisplayAffinity: {
-            argBytes: 8,
+            sig: 'BOOL GetWindowDisplayAffinity(HWND hWnd, DWORD *pdwAffinity)',
             /** @param {number[]} args */
             handler: ([hwnd, out])=>{
                 const record = live(hwnd);
@@ -9632,7 +9641,6 @@ export function createWindowFunctions(host){
             text: true,
             sig: 'HHOOK SetWindowsHookEx(int idHook, HOOKPROC lpfn, HINSTANCE hmod, '
                 + 'DWORD dwThreadId)',
-            addresses: [1],
             handler: ([type, proc, module, thread])=>{
                 const kind = type | 0;
                 if (kind < WH_MIN || kind > WH_MAX)
@@ -10002,6 +10010,7 @@ export function createWindowFunctions(host){
         MsgWaitForMultipleObjects: {
             sig: 'DWORD MsgWaitForMultipleObjects(DWORD nCount, const HANDLE *pHandles, '
                 + 'BOOL fWaitAll, DWORD dwMilliseconds, DWORD dwWakeMask)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([count, handles, waitAll, timeout, wakeMask, inputAvailable, alertable])=>{
                 const total = count >>> 0;

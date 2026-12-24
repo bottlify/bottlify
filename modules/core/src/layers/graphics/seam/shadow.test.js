@@ -10,8 +10,9 @@ import assert from 'node:assert/strict';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
-import { HOST_MIRRORS, commandPlacement, createCommandReader, createDeviceRings,
-    createShadow, syncedMethods } from './shadow.js';
+import { commandPlacement } from './placement.js';
+import { HOST_MIRRORS, createCommandReader, createDeviceRings, createShadow, syncedMethods } from
+    './shadow.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import {
     BUFFER, COMMAND, COMMAND_RING_BYTES, FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, HELD_HOST, LEVEL,
@@ -1553,21 +1554,23 @@ test('a host mirror writes what it read as it was read, with no second copy', ()
     writes.forEach((bytes, i)=>assert.equal(bytes, reads[i], 'written as read'));
 });
 
-test('what a take read is zeroed by the fill as soon as it is made, no buffer of zeros, and'
-    + ' nothing is left to zero where the ring starts over', ()=>{
-    const memory = new Uint8Array(0x20000);
+test('what the takes read is zeroed in pieces by the fill, no buffer of zeros, and all of it'
+    + ' before the ring starts over', ()=>{
+    const memory = new Uint8Array(0x40000);
     const words = new DataView(memory.buffer);
     const block = 0x1000;
     const ring = 0x2000;
+    const bytes = 0x30000;
+    const piece = 0x10000;
     /** @type {[number, number, number][]} */
     const fills = [];
     let ringWrites = 0;
     const reader = createCommandReader({
-        block, ring,
+        block, ring, bytes,
         guest: portOver(memory, {
-            writeBytes: (address, bytes)=>{
+            writeBytes: (address, given)=>{
                 ringWrites += address >= ring ? 1 : 0;
-                memory.set(bytes, address);
+                memory.set(given, address);
             },
             fillBytes: (address, value, length)=>{
                 fills.push([address, value, length]);
@@ -1577,7 +1580,7 @@ test('what a take read is zeroed by the fill as soon as it is made, no buffer of
         take: records=>records.length / 8,
         refuse: detail=>assert.fail(detail),
     });
-    const head = COMMAND_RING_BYTES - 1024;
+    const head = bytes - 1024;
     for (let turn = 0; turn < 3; turn++)
     {
         for (let at = 0; at < head; at += 8)
@@ -1585,14 +1588,17 @@ test('what a take read is zeroed by the fill as soon as it is made, no buffer of
             words.setUint32(ring + at + COMMAND.SLOT, 1, true);
             words.setUint32(ring + at + COMMAND.BYTES, 8, true);
         }
-        // In two takes: the second's zeroing is its own part's.
-        for (const [from, to] of [[0, 4096], [4096, head]])
+        // A take short of a piece clears nothing, one past it all that was read, the last the rest.
+        for (const [to, cleared] of /** @type {[number, number[][]][]} */ ([[4096, []],
+            [piece + 4096, [[ring, 0, piece + 4096]]],
+            [piece + 8192, []],
+            [head, [[ring + piece + 4096, 0, head - piece - 4096]]]]))
         {
             words.setUint32(block + SHADOW.COMMAND_HEAD, to, true);
             reader.take();
-            assert.deepEqual(fills.splice(0), [[ring + from, 0, to - from]]);
-            assert.ok(memory.subarray(ring, ring + to).every(byte=>byte === 0), 'zeroed');
+            assert.deepEqual(fills.splice(0), cleared);
         }
+        assert.ok(memory.subarray(ring, ring + bytes).every(byte=>byte === 0), 'zeroed');
         assert.equal(words.getUint32(block + SHADOW.COMMAND_HEAD, true), 0, 'started over');
     }
     assert.equal(ringWrites, 0, 'no bytes written into the ring');

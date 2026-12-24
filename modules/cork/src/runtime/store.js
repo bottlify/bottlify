@@ -85,10 +85,14 @@ export function createStore(state){
         + (settings.precise === true ? 'P' : '') + (settings.countTransfers ? 'T' : '')
         + (settings.dispatch === true ? 'D' : '') + (settings.callTargets === true ? 'C' : '')
         + (settings.callReturn === true ? 'R' : '') + (sharedMemory ? 'M' : '')
-        + (settings.linkedCalls !== false ? 'L' : '')
         + (settings.crossTailCalls === false ? 'X' : '')
+        // Cut otherwise, the same code would be taken for the other's.
+        + (settings.switchOnce === true ? 'c' : '')
         + (settings.watchWrites?.length ? 'V' : '')
         + (settings.atomic === true ? 'A' : '')
+        // The same code cut otherwise: right for each other, but not what is asked for.
+        + (settings.functionStarts === true ? 'B' : '')
+        + (settings.functionStops === true ? `E${settings.functionStopBytes || ''}` : '')
         + `p${(settings.trapPort ?? 0).toString(16)}`;
     const namespace = { version: cacheVersion, features: found, variant,
         layoutId: emitLayout.id, bundleId: settings.bundleId ?? 'unknown' };
@@ -332,11 +336,13 @@ export function createStore(state){
         let stoppedAt = null;
         let whole = [0, 0];
         const seam = rt.seamStops.get(keyOf(eip, entryTop));
-        const { region: stopped, unrun, held } = formFirst({
+        const { region: stopped, unrun, held } = rt.stoppedBy(eip, known=>formFirst({
+            known,
             form: (told, first)=>formAt(eip, told, together, first ? liveBase : undefined),
             seen,
             running: settings.translateOnce === false ? null
-                : { holderAt: entries.holderAt, holds: rt.facts.holds },
+                : { holderAt: entries.holderAt, holds: rt.facts.holds,
+                    switchOnce: settings.switchOnce === true },
             note(region, stops){
                 counts.formedBlocks += region.blocks.length;
                 for (const block of region.blocks)
@@ -356,7 +362,7 @@ export function createStore(state){
                     whole = ownSpan(everything);
                 }
             },
-        }, entryTop, seam);
+        }, entryTop, seam));
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && stoppedAt !== null)
@@ -705,6 +711,8 @@ export function createStore(state){
      */
     const sentToOwner = new Set();
     const SENT_CAP = 1 << 16;
+    /** The times a block is sent to an owner that is refused; then it is formed for itself. */
+    const OWNER_ASKS = 8;
     /**
      * The region a candidate is a block of in the store, where that region is
      * neither published nor on its way: its entry and top as `keyOf` packs them, or
@@ -718,7 +726,9 @@ export function createStore(state){
             return -1;
         }
         const at = Math.floor(owner / 16);
-        if (entries.entryOf(at, owner % 16) >= 0 || inFlight.has(owner) || !translatable(at)
+        // Its start may be a block of another region that lacks this one.
+        if (rt.recordOf.get(entries.entryOf(at, owner % 16))?.entry === at
+            || inFlight.has(owner) || !translatable(at)
             || sentToOwner.has(keyOf(eip, top)))
         {
             return -1;
@@ -732,6 +742,19 @@ export function createStore(state){
             sentToOwner.add(keyOf(eip, top));
         }
         return owner;
+    };
+    /** How often a block's owner was refused. @type {Map<number, number>} */
+    const refusedOwner = new Map();
+    /** The owner was not taken after all, another region on its way or in a loop having its
+     * start: a block may be sent to it again, but not without end.
+     * @param {number} key  the block's */
+    const notSent = key=>{
+        const times = (refusedOwner.get(key) ?? 0) + 1;
+        if (times <= OWNER_ASKS && refusedOwner.size < SENT_CAP)
+        {
+            refusedOwner.set(key, times);
+            sentToOwner.delete(key);
+        }
     };
 
     /** What asks a translator to digest and pack the module it answers with, where it is to be
@@ -813,6 +836,8 @@ export function createStore(state){
         if (one.cached !== null)
         {
             takenHere.set(storeKey(one), one.region.entry);
+            one.came = moduleBytes instanceof Cut ? 'cut'
+                : moduleBytes === undefined ? 'instance' : 'module';
             counts.cacheHits++;
             trace('hit', one);
         }
@@ -1515,6 +1540,7 @@ export function createStore(state){
         accepted,
         storeHere,
         storedOwner,
+        notSent,
         storeVersionFor,
         storeModule,
         settle,

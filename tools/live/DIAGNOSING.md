@@ -8,7 +8,7 @@ unmeasured cause is a second bug.
 
 ## 1. Know what you are reading
 
-- **Which process answers.** `app.diagnostics()` is the first process of the run. A launcher that
+- **Which process answers.** `app.diagnostics()` is the first process of the run, and what its layers count; `app.debug.tables()` has the rest too, what is found by walking the regions, the textures and the handles, for some tens of milliseconds of the program's thread. A launcher that
   started a child (a setup's game, a benchmark's test runner) has the work in the child:
   `app.debug.processes()` lists them, beside ones included, `app.debug.diagnosticsOf(id)` reads one, `app.debug.readOf(id, address, length)` its memory, a process in a worker of its own (concurrency 2, the launcher's default) included. Numbers from the
   wrong process look plausible and say nothing.
@@ -64,6 +64,8 @@ start: take two and subtract. The ones that answered most:
 | `sharedTime` | with several executors, where the process's own thread went: its slices (`hereMs`), answering the others (`answerMs`), waiting with nothing to run (`waitMs`), between turns (`betweenMs`); and of the others' slices the time held (`heldMs`) and the gaps to their next (`gapMs`) |
 | `spent` | the same from each executor's side: its slices, its traps and faults, and what waiting for their answers took |
 | `runCache` | the run's cache: `holdMsPeak` is the longest it held the engine's thread, by what for; `roomAsked`, `roomRefused`, `cooled` and `raised` say it is short of room |
+| `runCacheHeldFor` | what the run cache's memory is held for, by space, in bytes: `kept` by a reader, `held` or being written, and the rest by how long ago it was last read (`byAge`: within 10, 30, 60 s, longer); of that, `onDisk` leaves with nothing written, `onlyCopy` is written first, `stay` goes only for room. A walk of every body: ask it now and then |
+| `runPlaces` | what the run's memory holds beside the programs' frames and the cache: each range (`ranges`, the longest first), its `bytes` and those `touched` (4 KiB parts not all zero), a long one's by MiB (`byMib`). A range asked for and never touched costs the tab nothing. A process's own tables (some 20 MB, and as much again for each executor more) are counted in `cache`, not listed. It reads every byte of them: tens of milliseconds |
 | `pageHolds` | stores of the program that waited on a page the graphics worker was lent: `waitedMs`, `maxWaitMs`, and by what was lent (`waitedBy`) |
 | `readSwitches` | 1 once translated reads test their pages after a fault, which every read then pays for |
 | `runHomes`, `runLeft` | how the frames of a flat process lie: `strays` are out of their place; `runLeft` is null until its code left flat addressing, then says why and when |

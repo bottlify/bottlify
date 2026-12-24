@@ -18,7 +18,8 @@
  * line the docs give it.
  */
 
-import { CallStack } from '../emit/region.js';
+import { FIRST_CALL_BYTES } from './compiled-ahead.js';
+import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
 
@@ -245,6 +246,23 @@ export const SETTINGS = {
         doc: '`false` forms a region whole wherever other regions hold its code, rather than'
             + ' stopping where they have an entry outside the loops left once it stops at code'
             + ' that never ran.' },
+    // Regions by the functions a scan of the image found (`by-function.js`); with either, an
+    // image whose code runs hot is scanned (`image-scans.js`).
+    functionStarts: { kind: 'debug', value: false,
+        doc: '`true` forms a function from its start once code inside it runs hot, where a scan'
+            + ' of the program\'s image knows the function.' },
+    functionStops: { kind: 'debug', value: false,
+        doc: '`true` stops a region at a block of its function that another region holds, on no'
+            + ' loop of the function, where a scan of the program\'s image knows it.' },
+    // A tail of 132 bytes others held was entered from its function at each of a hot loop's
+    // calls: twice the transfers for 20 KB of wasm (`entities`, roadmap/trade-offs.md).
+    functionStopBytes: { kind: 'debug', value: 0,
+        doc: 'Bytes of code a region leaves to others by `functionStops` at least; less, and it'
+            + ' stops at none of those blocks.' },
+    // A bytecode interpreter's loop was formed again for each case and each return into one.
+    switchOnce: { kind: 'debug', value: true,
+        doc: '`false` forms the loop round a switch again at each way into it, though little of'
+            + ' it fits a region.' },
     // What no store holds formed where it is emitted (`first-batch.js`).
     formsApart: { kind: 'debug', value: true,
         doc: '`false` forms every new region on the engine\'s thread, rather than on the'
@@ -273,10 +291,7 @@ export const SETTINGS = {
             + ' the transfer.' },
     // Where the entry in the target's first slot is the one the transfer would
     // take at its first look, the transfer's hashing, probe and checks are not
-    // run (`linkedCall` in emit/integer.js).
-    linkedCalls: { kind: 'debug', value: true,
-        doc: '`false` sends every direct call through the transfer rather than calling the'
-            + ' function its first hash slot holds.' },
+    // run (`addGuestCall` in emit/calls.js).
     // Far Cry in Chromium ran 4-6% more instructions a second with it, cold
     // and warm, once the regions it forms again were formed under the credit
     // (`holdMs`); formed in one call they had frozen frames, and with
@@ -304,6 +319,10 @@ export const SETTINGS = {
         doc: 'Execution counts per block, with `mechanisms` (how calls, returns and jumps'
             + ' went) and `forms` (each instruction form\'s executions and wasm bytes); a run'
             + ' with it keeps no translation store.' },
+    firstCallBytes: { kind: 'test', value: FIRST_CALL_BYTES,
+        doc: 'The wasm body from which on a new region waits for a translator to compile it,'
+            + ' rather than its first call on the engine\'s thread; the rest of its batch'
+            + ' does not wait.' },
     enteredMs: { kind: 'debug', value: 20_000,
         doc: 'Milliseconds a window: in which of the last seven a held region was entered is'
             + ' known, so a relink has the functions of those that run compiled ahead, and'
@@ -320,6 +339,9 @@ export const SETTINGS = {
     regionRows: { kind: 'debug', value: false,
         doc: '`regionRows` in the diagnostics: every live region, what it holds and what forming it'
             + ' was told, so the regions of two executors can be compared. Megabytes for a game.' },
+    madeLog: { kind: 'debug', value: false,
+        doc: '`madeLog` in the diagnostics: the regions published, by the minute and by why each'
+            + ' was, and the addresses met most often under each reason (`made-log.js`).' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'
@@ -452,6 +474,8 @@ export const SETTINGS = {
     mergeAfter: { kind: 'test', value: 1 << 16,
         doc: 'Transfers between two modules before they are merged on the translation worker'
             + ' (0: never).' },
+    absorb: { kind: 'test', value: true,
+        doc: 'A region with every entry of a running one takes them, and that one goes.' },
     checkedAfter: { kind: 'test', value: 4,
         doc: 'Failed x87 shape tests before a region is formed again without one.' },
     hashSlots: { kind: 'test', value: undefined, shown: '2^20',

@@ -27,9 +27,9 @@
  * A run whose cache keeps nothing for the next (no store, or one another run
  * holds) keeps its blocks the same way, cold in the run's own folder where it
  * has one, and the next run fetches them again. A bundle asked to keep none
- * (`store: null`) keeps none for the next run: pushed out for room, never for
- * idling, a block goes to the run's own disk (`disk: 'run'`) and is fetched
- * again only where the run's cache has no disk.
+ * (`store: null`) keeps none for the next run: idle or pushed out, a block goes
+ * to the run's own disk (`disk: 'run'`). Where the run's cache has no disk it
+ * leaves for room alone, never for idling, and is fetched again.
  */
 
 import { reserveFlags } from '@bottlify/cellar';
@@ -39,12 +39,13 @@ import { BLOCK_DIRECTORY, blockPrefixOf } from './saved.js';
  * The run's cache as a bundle's blocks are kept in it: its reader; whether
  * what it keeps is the next run's (`persistent`); what writes it out with an
  * index naming it, every few seconds at most (`persist`); what is held under
- * a prefix (`under`); and why its disk refused a body for room, once it has
- * (`full`).
+ * a prefix (`under`); why its disk refused a body for room, once it has
+ * (`full`); and a body that stays, in memory or on the disk (`need`).
  *
  * @typedef {{ reader: import('@bottlify/cellar').Reader, persistent: boolean, disk?: boolean,
  *     persist: () => void, under: (prefix: string) => { bodies: number, bytes: number,
- *     hotBytes: number, placedBytes: number }, full: () => string | null }} BlocksHome
+ *     hotBytes: number, placedBytes: number }, full: () => string | null,
+ *     need: (name: string) => void, needNoMore: (name: string) => void }} BlocksHome
  */
 
 /**
@@ -79,13 +80,11 @@ const ORDER = 'order';
  */
 const ORDER_LIMIT = 4096;
 
-/**
- * A block kept for later runs; one kept for this run alone, never let go for
- * idling. Let go of for room with nothing kept, a start fetched its bundle
- * three times over in a cache a third its size.
- */
+/** A block kept for later runs, and one kept for this run alone. */
 const KEPT = reserveFlags({ disk: 'kept' });
-const THIS_RUN = reserveFlags({ disk: 'run', idle: 'stay' });
+const THIS_RUN = reserveFlags({ disk: 'run' });
+/** With no disk one let go for idling is fetched again: it leaves for room alone. */
+const IN_MEMORY = reserveFlags({ disk: 'run', idle: 'stay' });
 
 /** A read's options, made once: a cold block is brought back for it. */
 const WAIT = Object.freeze({ wait: true });
@@ -102,7 +101,7 @@ const WAIT = Object.freeze({ wait: true });
 export function createBlockCache(options){
     const { cache, name, blockCount, kept } = options;
     const { reader: blocks } = cache;
-    const flags = kept ? KEPT : THIS_RUN;
+    const flags = kept ? KEPT : cache.disk ? THIS_RUN : IN_MEMORY;
     const backed = kept && cache.persistent;
     const reason = backed ? null : kept ? 'the run\'s cache keeps nothing for the next run'
         : 'no store';

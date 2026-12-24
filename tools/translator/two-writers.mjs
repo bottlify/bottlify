@@ -126,7 +126,7 @@ async function run(program, words, cork){
     const app = await createApp({ memorySize: 2 ** 30, executable: readFileSync(program),
         commandLine: [basename(program), ...words].join(' '), exitNotice: false,
         cpu: { cores: 2 }, cork: { config: { regionRows: true, ...cork } } });
-    const metrics = ()=>/** @type {any} */ (app.diagnostics().find((/** @type {any} */ layer)=>
+    const metrics = ()=>/** @type {any} */ (app.debug.tables().find((/** @type {any} */ layer)=>
         layer.name === 'cpu'))?.metrics;
     /** The last look at which every executor had answered. @type {any} */
     let seen = null;

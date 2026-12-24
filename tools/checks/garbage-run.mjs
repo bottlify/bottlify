@@ -37,7 +37,7 @@ const WINDOWS = 3;
 const WINDOW_MS = 600;
 
 /** A layer's figures. @param {any} app @param {string} name */
-const metricsOf = (app, name)=>app.diagnostics().find(
+const metricsOf = (app, name)=>app.debug.tables().find(
     (/** @type {any} */ layer)=>layer.name === name)?.metrics;
 const hostCalls = (/** @type {any} */ app)=>metricsOf(app, 'bridge').calls;
 const turns = (/** @type {any} */ app)=>metricsOf(app, 'kernel').turns;
@@ -54,8 +54,8 @@ const pictures = (/** @type {any} */ app)=>metricsOf(app, 'graphics').presenter.
 const STEPS = { threads: hostCalls, input: app=>hostCalls(app) / INPUT_CALLS,
     files: app=>hostCalls(app) / FILE_CALLS, sound: turns,
     'sound-heard': turns, 'sound-voices': turns, 'sound-waves': turns, 'sound-stream': turns,
-    gdi: pictures, 'gdi-depths': pictures, gl: frames, d3d8: frames, d3d9: frames,
-    'gl-high': frames, 'd3d8-high': frames, 'd3d9-high': frames, d3d11: frames };
+    gdi: pictures, 'gdi-depths': pictures, gl: frames, 'gl-lists': frames, d3d8: frames,
+    d3d9: frames, 'gl-high': frames, 'd3d8-high': frames, 'd3d9-high': frames, d3d11: frames };
 
 /** A thread by what it does. @param {string} name */
 const kindOf = name=>(name === MAIN ? 'engine' : name.startsWith('executor') ? 'executor'
@@ -125,7 +125,7 @@ app.run({ maxTurns: Infinity }).then((/** @type {number} */ code)=>{
 }, (/** @type {Error} */ e)=>{
     ended = e.message;
 });
-await sleep(SETTLE_MS);
+await sleep(scenario.settle ?? SETTLE_MS);
 
 /** @type {Record<string, { steps: number, waits?: number, sites: any[] }[]>} */
 const threads = {};

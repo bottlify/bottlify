@@ -22,7 +22,6 @@
 
 import { wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
-import { signed } from '../../../system/signature.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -481,7 +480,8 @@ export function createModuleFunctions(host){
      * @param {boolean} wide
      */
     const mappedFileName = wide=>({
-        argBytes: 16,
+        sig: 'DWORD K32GetMappedFileName(HANDLE hProcess, LPVOID lpv, LPSTR/LPWSTR lpFilename, '
+            + 'DWORD nSize)',
         /** @param {number[]} args */
         handler: ([process, address, buffer, size])=>{
             // Another process's memory is not this one's to read.
@@ -649,7 +649,6 @@ export function createModuleFunctions(host){
         },
 
         /**
-         * BOOL SetDllDirectoryA/W(LPCSTR lpPathName) and
          * The directory LoadLibrary looks in for a bare name (`load`); NULL
          * puts the default search back. Getting it answers as the path calls
          * do: the length without the terminator when it fits, the size
@@ -975,14 +974,8 @@ export function createModuleFunctions(host){
             handler: ([, handle, buffer, size])=>moduleText(handle, buffer, size, true, true),
         },
 
-        K32GetMappedFileNameA: signed(
-            'DWORD K32GetMappedFileNameA(HANDLE hProcess, '
-                + 'LPVOID lpv, LPSTR/LPWSTR lpFilename, DWORD nSize)',
-            mappedFileName(false)),
-        K32GetMappedFileNameW: signed(
-            'DWORD K32GetMappedFileNameW(HANDLE hProcess, '
-                + 'LPVOID lpv, LPSTR/LPWSTR lpFilename, DWORD nSize)',
-            mappedFileName(true)),
+        K32GetMappedFileNameA: mappedFileName(false),
+        K32GetMappedFileNameW: mappedFileName(true),
 
         GetModuleFileNameA: {
             sig: 'DWORD GetModuleFileNameA(HMODULE hModule, LPSTR lpFilename, DWORD nSize)',

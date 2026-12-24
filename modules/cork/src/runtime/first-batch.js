@@ -16,7 +16,9 @@
  */
 
 import { formRegion, formShared, formedWith, instructionCount, releaseBlocks } from '../region.js';
+import { knownBy, noteStops } from './by-function.js';
 import { createClaims } from './claims.js';
+import { withCodeMap } from './code-maps.js';
 import { NO_FACTS } from './region-facts.js';
 import { keyOf, ANY_TOP } from './entries.js';
 import { formAgain, formFirst } from './first-form.js';
@@ -31,6 +33,8 @@ import { spansOf } from './region-words.js';
 const SHUT = PageFlag.VOLATILE | PageFlag.INACCESSIBLE | PageFlag.NO_EXECUTE;
 const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 
+const TOPS = [0, 1, 2, 3, 4, 5, 6, 7];
+
 /**
  * Where the program's marks lie, each null where none are kept: `seen` a byte per four of code,
  * wrapping, not zero where the interpreters jumped there; `stacks` the threads' stacks' pages, a
@@ -44,10 +48,14 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 /**
  * What of the runtime a translator forms by: `held` null where code may be translated more than
  * once; `stubs` the pages on which only what is entered there forms; `fresh` how a callee added
- * here is compiled; `most` the regions a batch may hold.
+ * here is compiled; `most` the regions a batch may hold; `images` those a map may be kept of,
+ * `stopBytes` the setting (`functionStopBytes`).
  * @typedef {Marks & { held: import('./held-reader.js').HeldTables | null, stubs: number[],
- *     fresh: CompiledAs, most: number }} Around
+ *     fresh: CompiledAs, most: number, images?: KnownImage[], stopBytes?: number,
+ *     switchOnce?: boolean }} Around
  */
+/** @typedef {{ from: number, end: number, changed: Int32Array,
+ *     place?: import('./code-maps.js').BodiesPlace }} KnownImage */
 /**
  * How a region is compiled; its x87 parts are for a region that has some.
  * @typedef {Pick<import('./emit-built.js').RelinkJob, 'checked' | 'precision' | 'floats'
@@ -74,7 +82,8 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
  */
 /** What the engine's thread is told of a batch: each region, and how many stops they were given
  * at code that never ran, and at code others hold.
- * @typedef {{ firsts: First[], stops: { unrun: number, held: number } }} Formed */
+ * @typedef {{ firsts: First[], stops: { unrun: number, held: number,
+ *     byMap: { stops: number, stopped: number } } }} Formed */
 
 /** @param {CompiledAs} as @param {boolean} x87 @returns {CompiledAs} */
 export const compiledAs = ({ checked, precision, floats, frameFallback, ownWindows }, x87)=>({
@@ -95,7 +104,8 @@ export function eachKey({ summary, entryTop, x87 }, each){
  * The regions of `jobs` and the callees they bring, in order; and of those formed, the jobs a
  * batch emits them by (`from`: which of `firsts` each is) and the pages it reads.
  * @param {{ jobs: FirstJob[], ram: import('./emit-built.js').RelinkPages,
- *     form: Parameters<typeof formRegion>[2], around: Around }} request
+ *     form: Parameters<typeof formRegion>[2], around: Around,
+ *     maps?: import('@bottlify/cellar').Reader | null }} request  `maps`: reads the images'
  * @param {(index: number) => void} [progress]
  * @returns {Formed & { jobs: import('./emit-built.js').RelinkJob[], from: number[],
  *     pages: number[], over: import('./emit-built.js').FormedOver }}
@@ -118,15 +128,15 @@ export function formBatch(request, progress = undefined){
  * @param {ReturnType<typeof createClaims> | null} claims
  * @param {((index: number) => void) | undefined} progress
  * @returns {ReturnType<typeof formBatch>} */
-function formAll({ jobs, ram, form, around }, claims, progress){
+function formAll({ jobs, ram, form, around, maps = null }, claims, progress){
     const live = createLiveBytes(ram, null);
     const { stable } = live;
     /** @type {Set<number>} */
     const alone = new Set();
     const bytes = new Uint8Array(ram.buffer);
     const flags = pageFlagsAt(ram) + ram.codeBase / GUEST_PAGE;
-    const { held, seen, stacks, fresh, most } = around;
-    const running = held === null ? null : createHeldReader(held);
+    const { held, seen, stacks, fresh, most, switchOnce } = around;
+    const running = held === null ? null : { ...createHeldReader(held), switchOnce };
     const stubs = new Set(around.stubs);
     const marks = seen === null ? null : new Uint8Array(around.buffer, seen.at, seen.mask + 1);
     const ran = marks === null || seen === null ? null
@@ -156,7 +166,23 @@ function formAll({ jobs, ram, form, around }, claims, progress){
     const from = [];
     /** @type {Set<number>} */
     const pages = new Set();
-    const stops = { unrun: 0, held: 0 };
+    const stops = { unrun: 0, held: 0, byMap: { stops: 0, stopped: 0 } };
+    /**
+     * What `use` answers of the map of the image at an address, null where there is none.
+     * @template T @param {number} entry @param {(known: import('./by-function.js').Known
+     *     | null) => T} use @returns {T}
+     */
+    const known = (entry, use)=>{
+        const address = entry + ram.codeBase;
+        const image = (around.images ?? []).find(({ from: first, end })=>address >= first
+            && address < end);
+        /** @type {{ made: T } | undefined} */
+        const answer = maps === null || image?.place === undefined ? undefined
+            : withCodeMap(maps, image.place, map=>({
+                made: use(knownBy(map, image.from, image.changed, ram.codeBase,
+                    around.stopBytes ?? 0)) }));
+        return answer === undefined ? use(null) : answer.made;
+    };
     const all = [...jobs];
     /**
      * A region the batch makes: what is told of it, the job it is emitted by and its pages.
@@ -219,11 +245,12 @@ function formAll({ jobs, ram, form, around }, claims, progress){
             keep(index, region, summaryOf(region, entryTop), { missed });
             continue;
         }
-        const { region, unrun, held: stopped } = formFirst({
-            form: formed,
-            seen: ran,
-            running,
-        }, entryTop, job.seam);
+        const { region, unrun, held: stopped } = known(entry, functions=>{
+            const first = formFirst({ form: formed, seen: ran, running, known: functions },
+                entryTop, job.seam);
+            noteStops(stops.byMap, functions);
+            return first;
+        });
         stops.unrun += unrun.length;
         stops.held += stopped.length;
         const own = region.blocks.find(block=>block.start === entry);
@@ -237,8 +264,10 @@ function formAll({ jobs, ram, form, around }, claims, progress){
         const x87 = usesX87(region);
         eachCall(summary, entryTop, (callee, top)=>{
             const key = keyOf(callee, top);
-            if (all.length < most && !asked.has(key) && (ran === null || ran(callee))
-                && (running === null || running.holderAt(callee, top) === NO_FACTS)
+            // At one top alone, as the engine's thread batches it (`formOn`).
+            if (all.length < most && (ran === null || ran(callee))
+                && !TOPS.some(other=>asked.has(keyOf(callee, other))
+                    || running !== null && running.holderAt(callee, other) !== NO_FACTS)
                 && open(callee) && brings(entry, callee))
             {
                 asked.add(key);

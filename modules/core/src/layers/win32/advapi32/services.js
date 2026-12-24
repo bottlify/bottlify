@@ -31,13 +31,13 @@ import {
 } from './registry.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { createCredFunctions } from './cred.js';
+import { descriptorReader } from './descriptors.js';
 import { createPerfFunctions } from './perf.js';
 import {
     WELL_KNOWN_SIDS, aceBytes, aclBytes, selfRelativeDescriptor, sidBytes,
 } from './tokens.js';
 import { pointerArg, pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
-import { signed } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -140,9 +140,7 @@ const LOCAL_SYSTEM = 'LocalSystem';
 /** SetServiceObjectSecurity's refusal of what is no descriptor. */
 const ERROR_INVALID_SECURITY_DESCR = 1338;
 /** What a security descriptor's header says. */
-const SECURITY_DESCRIPTOR_REVISION = 1;
 const SE_DACL_PRESENT = 0x0004;
-const SE_SELF_RELATIVE = 0x8000;
 /** The rights SetServiceObjectSecurity needs for the owner and for the DACL. */
 const WRITE_DAC = 0x00040000;
 const WRITE_OWNER = 0x00080000;
@@ -239,12 +237,13 @@ const mapAccess = (access, mapping)=>{
 };
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
  * @param {ServiceHost} host
  */
 export function createServiceFunctions(host){
     const { guest } = host;
+    const heldAt = descriptorReader(guest);
     const { hive } = host;
     const pointer = pointerWidth(host.guest.pointerSize);
     /** A pointer handed to the program's own code: a quadword past 4 GiB goes whole. @param {number} value */
@@ -484,30 +483,21 @@ export function createServiceFunctions(host){
      * @returns {ServiceSecurity | null}
      */
     const descriptorParts = at=>{
-        if (at === 0)
+        const read = heldAt(at);
+        if (read === null)
         {
             return null;
         }
-        if (guest.u8(at) !== SECURITY_DESCRIPTOR_REVISION)
-        {
-            return null;
-        }
-        const control = guest.u16(at + 2);
-        const relative = (control & SE_SELF_RELATIVE) !== 0;
-        /** @param {number} slot */
-        const part = slot=>{
-            const value = guest.u32(at + slot);
-            return value === 0 ? 0 : relative ? (at + value) >>> 0 : value;
-        };
+        const { control, part } = read;
         // Copies: the parts become the service's descriptor, kept past the call.
         /** @param {number} sid */
         const sidAt = sid=>(sid === 0 ? undefined
             : guest.snapshot(sid, 8 + 4 * guest.u8(sid + 1)));
         /** @type {ServiceSecurity} */
-        const parts = { owner: sidAt(part(4)), group: sidAt(part(8)) };
+        const parts = { owner: sidAt(part('OWNER')), group: sidAt(part('GROUP')) };
         if ((control & SE_DACL_PRESENT) !== 0)
         {
-            const dacl = part(16);
+            const dacl = part('DACL');
             // An ACL says its own size in its header's third and fourth bytes.
             parts.dacl = dacl === 0 ? null
                 : guest.snapshot(dacl, guest.u32(dacl) >>> 16);
@@ -634,7 +624,11 @@ export function createServiceFunctions(host){
      * @param {boolean} wide
      */
     const createService = wide=>({
-        argBytes: 52,
+        sig: 'SC_HANDLE CreateService(SC_HANDLE hSCManager, LPCTSTR lpServiceName, '
+            + 'LPCTSTR lpDisplayName, DWORD dwDesiredAccess, DWORD dwServiceType, '
+            + 'DWORD dwStartType, DWORD dwErrorControl, LPCTSTR lpBinaryPathName, '
+            + 'LPCTSTR lpLoadOrderGroup, LPDWORD lpdwTagId, LPCTSTR lpDependencies, '
+            + 'LPCTSTR lpServiceStartName, LPCTSTR lpPassword)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [manager, nameAddress, displayAddress, access, type,
             start, errorControl, pathAddress, groupAddress, , dependencies, startNameAddress])=>{
@@ -694,7 +688,10 @@ export function createServiceFunctions(host){
 
     /** @param {boolean} wide */
     const changeConfig = wide=>({
-        argBytes: 44,
+        sig: 'BOOL ChangeServiceConfig(SC_HANDLE hService, DWORD dwServiceType, '
+            + 'DWORD dwStartType, DWORD dwErrorControl, LPCTSTR lpBinaryPathName, '
+            + 'LPCTSTR lpLoadOrderGroup, LPDWORD lpdwTagId, LPCTSTR lpDependencies, '
+            + 'LPCTSTR lpServiceStartName, LPCTSTR lpPassword, LPCTSTR lpDisplayName)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [service, type, start, errorControl, pathAddress,
             groupAddress, , dependencies, startNameAddress, , displayAddress])=>{
@@ -750,7 +747,8 @@ export function createServiceFunctions(host){
      * @param {boolean} wide
      */
     const startService = wide=>({
-        argBytes: 12,
+        sig: 'BOOL StartService(SC_HANDLE hService, DWORD dwNumServiceArgs, '
+            + 'LPCTSTR *lpServiceArgVectors)',
         /** @param {number[]} args */
         handler: ([service])=>{
             const object = holding(service, 'service', SERVICE_START);
@@ -854,7 +852,7 @@ export function createServiceFunctions(host){
      * @param {boolean} wide
      */
     const dispatcher = wide=>({
-        argBytes: 4,
+        sig: 'BOOL StartServiceCtrlDispatcher(const SERVICE_TABLE_ENTRY *lpServiceStartTable)',
         /** @param {number[]} args */
         handler: args=>{
             const table = pointerArg(args, 0);
@@ -927,7 +925,8 @@ export function createServiceFunctions(host){
      * @param {boolean} wide
      */
     const queryConfig = wide=>({
-        argBytes: 16,
+        sig: 'BOOL QueryServiceConfig(SC_HANDLE hService, '
+            + 'LPQUERY_SERVICE_CONFIGA lpServiceConfig, DWORD cbBufSize, LPDWORD pcbBytesNeeded)',
         handler: (/** @type {number[]} */ [service, buffer, size, needed])=>{
             const HEADER = CONFIG.size;
             const object = holding(service, 'service', SERVICE_QUERY_CONFIG);
@@ -959,7 +958,7 @@ export function createServiceFunctions(host){
             ];
             const total = strings.reduce((sum, bytes)=>sum + bytes.length, HEADER);
             guest.set32(needed, total);
-            if ((size >>> 0) < total || (buffer >>> 0) === 0)
+            if ((size >>> 0) < total || buffer === 0)
             {
                 return fail(ERROR_INSUFFICIENT_BUFFER);
             }
@@ -972,11 +971,11 @@ export function createServiceFunctions(host){
             let at = HEADER;
             for (const [index, offset] of CONFIG.strings.entries())
             {
-                pointer.set(view, offset, (buffer >>> 0) + at);
+                pointer.set(view, offset, wholeAddress(buffer) + at);
                 out.set(strings[index], at);
                 at += strings[index].length;
             }
-            guest.setBytes(buffer >>> 0, out);
+            guest.setBytes(buffer, out);
             return 1;
         },
     });
@@ -990,7 +989,8 @@ export function createServiceFunctions(host){
      * @param {boolean} wide
      */
     const queryConfig2 = wide=>({
-        argBytes: 20,
+        sig: 'BOOL QueryServiceConfig2(SC_HANDLE, DWORD dwInfoLevel, LPBYTE lpBuffer, '
+            + 'DWORD cbBufSize, LPDWORD pcbBytesNeeded)',
         /** @param {number[]} args */
         handler: ([service, level, buffer, size, needed])=>{
             const kind = wholeAddress(level);
@@ -1065,7 +1065,7 @@ export function createServiceFunctions(host){
      * @param {boolean} wide
      */
     const changeConfig2 = wide=>({
-        argBytes: 12,
+        sig: 'BOOL ChangeServiceConfig2(SC_HANDLE hService, DWORD dwInfoLevel, LPVOID lpInfo)',
         /** @param {number[]} args */
         handler: ([service, level, info])=>{
             const object = holding(service, 'service', SERVICE_CHANGE_CONFIG);
@@ -1124,13 +1124,13 @@ export function createServiceFunctions(host){
      * found by the other. Their sizes are in characters, and the two widths
      * disagree on them as Windows' do: the A form asks for twice the length
      * and leaves the size alone on a fit, the W form asks for the length and
-     * answers it; a W size too small to hold a terminator is answered two.
-     * A name not found empties a buffer that has room.
+     * answers it, two where it is too small for a terminator. A name not found empties the buffer.
      *
-     * @param {boolean} wide @param {boolean} byDisplay  Find by the display name.
+     * @param {string} sig @param {boolean} wide
+     * @param {boolean} byDisplay  Find by the display name.
      */
-    const lookupName = (wide, byDisplay)=>({
-        argBytes: 16,
+    const lookupName = (sig, wide, byDisplay)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([manager, nameAddress, buffer, sizeAddress])=>{
             if (!held(manager, 'manager'))
@@ -1194,10 +1194,10 @@ export function createServiceFunctions(host){
      * the bytes the rest need and the resume handle where the next call
      * takes up.
      *
-     * @param {boolean} wide @param {boolean} extended
+     * @param {string} sig @param {boolean} wide @param {boolean} extended
      */
-    const enumServices = (wide, extended)=>({
-        argBytes: extended ? 40 : 32,
+    const enumServices = (sig, wide, extended)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ args)=>{
             const [manager, level, typeMask, stateMask, buffer, size, needed, returned, resume,
@@ -1287,7 +1287,8 @@ export function createServiceFunctions(host){
 
     /** @param {boolean} wide */
     const openManagerIn = wide=>({
-        argBytes: 12,
+        sig: 'SC_HANDLE OpenSCManager(LPCTSTR lpMachineName, LPCTSTR lpDatabaseName, '
+            + 'DWORD dwDesiredAccess)',
         /** @param {number[]} args */
         handler: ([machine, database, access])=>openManager(reader(wide)(machine, MAX_TEXT),
             reader(wide)(database, MAX_TEXT), access >>> 0),
@@ -1295,7 +1296,8 @@ export function createServiceFunctions(host){
 
     /** @param {boolean} wide */
     const openServiceIn = wide=>({
-        argBytes: 12,
+        sig: 'SC_HANDLE OpenService(SC_HANDLE hSCManager, LPCTSTR lpServiceName, '
+            + 'DWORD dwDesiredAccess)',
         /** @param {number[]} args */
         handler: ([manager, nameAddress, access])=>
             openService(manager, reader(wide)(nameAddress, MAX_SERVICE_NAME), access >>> 0),
@@ -1340,93 +1342,44 @@ export function createServiceFunctions(host){
          * Any access, because the one user is the administrator; the handle
          * keeps what was asked for.
          */
-        OpenSCManagerA: signed(
-            'SC_HANDLE OpenSCManagerA(LPCTSTR lpMachineName, '
-                + 'LPCTSTR lpDatabaseName, DWORD dwDesiredAccess)',
-            openManagerIn(false)),
-        OpenSCManagerW: signed(
-            'SC_HANDLE OpenSCManagerW(LPCTSTR lpMachineName, '
-                + 'LPCTSTR lpDatabaseName, DWORD dwDesiredAccess)',
-            openManagerIn(true)),
+        OpenSCManagerA: openManagerIn(false),
+        OpenSCManagerW: openManagerIn(true),
 
-        /**
-         * BOOL EnumServicesStatus(SC_HANDLE, DWORD dwServiceType, DWORD dwServiceState,
-         *   LPENUM_SERVICE_STATUS, DWORD, LPDWORD, LPDWORD, LPDWORD lpResumeHandle)
-         */
-        EnumServicesStatusExA: signed(
-            'BOOL EnumServicesStatusEx(SC_HANDLE, '
-                + 'SC_ENUM_TYPE InfoLevel, DWORD dwServiceType, DWORD dwServiceState, '
-                + 'LPBYTE lpServices, DWORD cbBufSize, LPDWORD pcbBytesNeeded, '
-                + 'LPDWORD lpServicesReturned, LPDWORD lpResumeHandle, LPCTSTR pszGroupName)',
-            enumServices(false, true)),
-        EnumServicesStatusExW: signed(
-            'BOOL EnumServicesStatusExW(SC_HANDLE, '
-                + 'SC_ENUM_TYPE InfoLevel, DWORD dwServiceType, DWORD dwServiceState, '
-                + 'LPBYTE lpServices, DWORD cbBufSize, LPDWORD pcbBytesNeeded, '
-                + 'LPDWORD lpServicesReturned, LPDWORD lpResumeHandle, LPCTSTR pszGroupName)',
-            enumServices(true, true)),
-        EnumServicesStatusA: enumServices(false, false),
-        EnumServicesStatusW: enumServices(true, false),
+        EnumServicesStatusExA: enumServices('BOOL EnumServicesStatusEx(SC_HANDLE, '
+            + 'SC_ENUM_TYPE InfoLevel, DWORD dwServiceType, DWORD dwServiceState, '
+            + 'LPBYTE lpServices, DWORD cbBufSize, LPDWORD pcbBytesNeeded, '
+            + 'LPDWORD lpServicesReturned, LPDWORD lpResumeHandle, '
+            + 'LPCTSTR pszGroupName)', false, true),
+        EnumServicesStatusExW: enumServices('BOOL EnumServicesStatusExW(SC_HANDLE, '
+            + 'SC_ENUM_TYPE InfoLevel, DWORD dwServiceType, DWORD dwServiceState, '
+            + 'LPBYTE lpServices, DWORD cbBufSize, LPDWORD pcbBytesNeeded, '
+            + 'LPDWORD lpServicesReturned, LPDWORD lpResumeHandle, '
+            + 'LPCTSTR pszGroupName)', true, true),
+        EnumServicesStatusA: enumServices('BOOL EnumServicesStatusA(SC_HANDLE hSCManager, '
+            + 'DWORD dwServiceType, DWORD dwServiceState, LPENUM_SERVICE_STATUSA lpServices, '
+            + 'DWORD cbBufSize, LPDWORD pcbBytesNeeded, LPDWORD lpServicesReturned, '
+            + 'LPDWORD lpResumeHandle)', false, false),
+        EnumServicesStatusW: enumServices('BOOL EnumServicesStatusW(SC_HANDLE hSCManager, '
+            + 'DWORD dwServiceType, DWORD dwServiceState, LPENUM_SERVICE_STATUSW lpServices, '
+            + 'DWORD cbBufSize, LPDWORD pcbBytesNeeded, LPDWORD lpServicesReturned, '
+            + 'LPDWORD lpResumeHandle)', true, false),
 
-        OpenServiceA: signed(
-            'SC_HANDLE OpenService(SC_HANDLE hSCManager, '
-                + 'LPCTSTR lpServiceName, DWORD dwDesiredAccess)',
-            openServiceIn(false)),
-        OpenServiceW: signed(
-            'SC_HANDLE OpenServiceW(SC_HANDLE hSCManager, '
-                + 'LPCTSTR lpServiceName, DWORD dwDesiredAccess)',
-            openServiceIn(true)),
+        OpenServiceA: openServiceIn(false),
+        OpenServiceW: openServiceIn(true),
 
-        CreateServiceA: signed(
-            'SC_HANDLE CreateService(SC_HANDLE hSCManager, '
-                + 'LPCTSTR lpServiceName, LPCTSTR lpDisplayName, DWORD dwDesiredAccess, '
-                + 'DWORD dwServiceType, DWORD dwStartType, DWORD dwErrorControl, '
-                + 'LPCTSTR lpBinaryPathName, LPCTSTR lpLoadOrderGroup, LPDWORD lpdwTagId, '
-                + 'LPCTSTR lpDependencies, LPCTSTR lpServiceStartName, LPCTSTR lpPassword)',
-            createService(false)),
-        CreateServiceW: signed(
-            'SC_HANDLE CreateServiceW(SC_HANDLE hSCManager, '
-                + 'LPCTSTR lpServiceName, LPCTSTR lpDisplayName, DWORD dwDesiredAccess, '
-                + 'DWORD dwServiceType, DWORD dwStartType, DWORD dwErrorControl, '
-                + 'LPCTSTR lpBinaryPathName, LPCTSTR lpLoadOrderGroup, LPDWORD lpdwTagId, '
-                + 'LPCTSTR lpDependencies, LPCTSTR lpServiceStartName, LPCTSTR lpPassword)',
-            createService(true)),
+        CreateServiceA: createService(false),
+        CreateServiceW: createService(true),
 
-        ChangeServiceConfigA: signed(
-            'BOOL ChangeServiceConfig(SC_HANDLE hService, '
-                + 'DWORD dwServiceType, DWORD dwStartType, DWORD dwErrorControl, '
-                + 'LPCTSTR lpBinaryPathName, LPCTSTR lpLoadOrderGroup, LPDWORD lpdwTagId, '
-                + 'LPCTSTR lpDependencies, LPCTSTR lpServiceStartName, LPCTSTR lpPassword, '
-                + 'LPCTSTR lpDisplayName)',
-            changeConfig(false)),
-        ChangeServiceConfigW: signed(
-            'BOOL ChangeServiceConfigW(SC_HANDLE hService, '
-                + 'DWORD dwServiceType, DWORD dwStartType, DWORD dwErrorControl, '
-                + 'LPCTSTR lpBinaryPathName, LPCTSTR lpLoadOrderGroup, LPDWORD lpdwTagId, '
-                + 'LPCTSTR lpDependencies, LPCTSTR lpServiceStartName, LPCTSTR lpPassword, '
-                + 'LPCTSTR lpDisplayName)',
-            changeConfig(true)),
+        ChangeServiceConfigA: changeConfig(false),
+        ChangeServiceConfigW: changeConfig(true),
 
-        /** BOOL ChangeServiceConfig2(SC_HANDLE, DWORD dwInfoLevel, LPVOID lpInfo) */
-        QueryServiceConfig2A: signed(
-            'BOOL QueryServiceConfig2(SC_HANDLE, '
-                + 'DWORD dwInfoLevel, LPBYTE lpBuffer, DWORD cbBufSize, LPDWORD pcbBytesNeeded)',
-            queryConfig2(false)),
-        QueryServiceConfig2W: signed(
-            'BOOL QueryServiceConfig2W(SC_HANDLE, '
-                + 'DWORD dwInfoLevel, LPBYTE lpBuffer, DWORD cbBufSize, LPDWORD pcbBytesNeeded)',
-            queryConfig2(true)),
+        QueryServiceConfig2A: queryConfig2(false),
+        QueryServiceConfig2W: queryConfig2(true),
         ChangeServiceConfig2A: changeConfig2(false),
         ChangeServiceConfig2W: changeConfig2(true),
 
-        StartServiceA: signed(
-            'BOOL StartService(SC_HANDLE hService, '
-                + 'DWORD dwNumServiceArgs, LPCTSTR *lpServiceArgVectors)',
-            startService(false)),
-        StartServiceW: signed(
-            'BOOL StartServiceW(SC_HANDLE hService, '
-                + 'DWORD dwNumServiceArgs, LPCTSTR *lpServiceArgVectors)',
-            startService(true)),
+        StartServiceA: startService(false),
+        StartServiceW: startService(true),
 
         /**
          * No service ever runs, so every one is stopped, and a stopped
@@ -1601,6 +1554,7 @@ export function createServiceFunctions(host){
         NotifyServiceStatusChangeW: {
             sig: 'DWORD NotifyServiceStatusChangeW(SC_HANDLE hService, DWORD dwNotifyMask, '
                 + 'PSERVICE_NOTIFYW pNotifyBuffer)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([service])=>{
                 const object = holding(service, 'service', SERVICE_QUERY_STATUS);
@@ -1617,22 +1571,14 @@ export function createServiceFunctions(host){
         QueryServiceConfigA: queryConfig(false),
         QueryServiceConfigW: queryConfig(true),
 
-        GetServiceDisplayNameA: signed(
-            'BOOL GetServiceDisplayName(SC_HANDLE, '
-                + 'LPCTSTR lpServiceName, LPTSTR, LPDWORD)',
-            lookupName(false, false)),
-        GetServiceDisplayNameW: signed(
-            'BOOL GetServiceDisplayNameW(SC_HANDLE, '
-                + 'LPCTSTR lpServiceName, LPTSTR, LPDWORD)',
-            lookupName(true, false)),
-        GetServiceKeyNameA: signed(
-            'BOOL GetServiceKeyName(SC_HANDLE, '
-                + 'LPCTSTR lpDisplayName, LPTSTR, LPDWORD)',
-            lookupName(false, true)),
-        GetServiceKeyNameW: signed(
-            'BOOL GetServiceKeyNameW(SC_HANDLE, '
-                + 'LPCTSTR lpDisplayName, LPTSTR, LPDWORD)',
-            lookupName(true, true)),
+        GetServiceDisplayNameA: lookupName('BOOL GetServiceDisplayName(SC_HANDLE, '
+            + 'LPCTSTR lpServiceName, LPTSTR, LPDWORD)', false, false),
+        GetServiceDisplayNameW: lookupName('BOOL GetServiceDisplayNameW(SC_HANDLE, '
+            + 'LPCTSTR lpServiceName, LPTSTR, LPDWORD)', true, false),
+        GetServiceKeyNameA: lookupName('BOOL GetServiceKeyName(SC_HANDLE, LPCTSTR lpDisplayName, '
+            + 'LPTSTR, LPDWORD)', false, true),
+        GetServiceKeyNameW: lookupName('BOOL GetServiceKeyNameW(SC_HANDLE, LPCTSTR lpDisplayName, '
+            + 'LPTSTR, LPDWORD)', true, true),
 
         LockServiceDatabase: {
             sig: 'SC_LOCK LockServiceDatabase(SC_HANDLE hSCManager)',
@@ -1715,16 +1661,9 @@ export function createServiceFunctions(host){
          * before it stops ends the dispatcher. A thread of its own and the
          * controls come when a program needs StopService or ControlService.
          */
-        StartServiceCtrlDispatcherA: signed(
-            'BOOL StartServiceCtrlDispatcher(const SERVICE_TABLE_ENTRY *lpServiceStartTable)',
-            dispatcher(false)),
-        StartServiceCtrlDispatcherW: signed(
-            'BOOL StartServiceCtrlDispatcherW(const SERVICE_TABLE_ENTRY *lpServiceStartTable)',
-            dispatcher(true)),
+        StartServiceCtrlDispatcherA: dispatcher(false),
+        StartServiceCtrlDispatcherW: dispatcher(true),
         /**
-         * SERVICE_STATUS_HANDLE RegisterServiceCtrlHandlerEx(LPCTSTR, LPHANDLER_FUNCTION_EX,
-         *   LPVOID lpContext)
-         *
          * Names a handler for a service of this process: the service it was
          * started for, whose status handle is answered; any other name is not
          * one of its services: NULL, ERROR_SERVICE_NOT_IN_EXE.
@@ -1740,11 +1679,13 @@ export function createServiceFunctions(host){
             handler: (/** @type {number[]} */ args)=>register(pointerArg(args, 0), true),
         },
         RegisterServiceCtrlHandlerExA: {
-            argBytes: 12,
+            sig: 'SERVICE_STATUS_HANDLE RegisterServiceCtrlHandlerExA(LPCSTR lpServiceName, '
+                + 'LPHANDLER_FUNCTION_EX lpHandlerProc, LPVOID lpContext)',
             handler: (/** @type {number[]} */ args)=>register(pointerArg(args, 0), false),
         },
         RegisterServiceCtrlHandlerExW: {
-            argBytes: 12,
+            sig: 'SERVICE_STATUS_HANDLE RegisterServiceCtrlHandlerExW(LPCWSTR lpServiceName, '
+                + 'LPHANDLER_FUNCTION_EX lpHandlerProc, LPVOID lpContext)',
             handler: (/** @type {number[]} */ args)=>register(pointerArg(args, 0), true),
         },
         /**

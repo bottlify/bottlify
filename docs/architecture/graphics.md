@@ -27,6 +27,12 @@ flowchart TB
   SC -->|"OffscreenCanvas"| CV
 ```
 
+- **What a process loads.** Of the drawing APIs' code nothing at its start. It is in four parts
+  ([`api-code.js`](../../modules/core/src/layers/graphics/api-code.js): DirectDraw and Direct3D
+  to 9, Direct3D 10 and 11, OpenGL with GLU, Vulkan), what records its devices for the graphics
+  thread included, and bringing a drawing library brings its part, as any library's code is
+  brought (`docs/architecture/win32.md`). gdi32's pixel-format calls and SwapBuffers wait for
+  OpenGL's, which a program may ask for before it loads OPENGL32.
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL) and
@@ -146,7 +152,9 @@ flowchart TB
   with its devices held leaves nothing. Frames are counted for each scope alone: what an owner lets
   go of waits for the recording it has open, whatever another process presents. A Direct3D 10 or 11 resource's GPU objects live while the
   resource, a view, another device's object of its share or its swap chain does, and are destroyed
-  once the frames that read them are submitted.
+  once the frames that read them are submitted. The bytes of the worker's
+  buffers and textures also come with every frame it presents (`worker.deviceBytes`), so the memory
+  zones have them in play, when nobody asks the worker.
 - **Pipelines, layouts and bind groups** are kept by what they were made from, in one kind of
   cache with one rule and one limit (`webgpu/internal/object-cache.js`): two generations, an entry
   asked for again moving to the newer, the older gone when the newer comes to 20 MB of the GPU
@@ -227,7 +235,10 @@ flowchart TB
   again with it added. Named by what they hold (a family a program added a face to is named by
   that face's bytes), they are shared by the run's processes; one the cache lets go of is drawn
   again as it is asked for, and one it has no room for is read where it was built for that
-  read and drawn again at the next, counted (`pagesRefused`). A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
+  read and drawn again at the next, counted (`pagesRefused`). A font asked for
+  unsmoothed, any font on a surface of eight bits a pixel and fewer, and GetGlyphOutline's one-bit
+  bitmap have glyphs of their own: laid where the strokes fill whole pixels (`gdi/whole-pixels.js`)
+  and then cut at half a coverage. A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
   GetGlyphOutline, DirectWrite's system faces and D3DX's font read its coverage inside the
   read, and D3DX's font reads it again when it writes its page of the device. An OpenGL sized level's RGBA, which a read-back or a copy makes from its
   bytes on a device, is made again at each read and not kept; the processor's rasteriser keeps
@@ -325,13 +336,20 @@ flowchart TB
   `d3d10/commands.js`). What a resource maps lives in the program's memory: a map is the
   address, and an unmap reads the pages written since (`d3d10/render.js`, `GuestStorage`).
   The host's copy of every resource's bytes, which a copy, an update and a read-back work in,
-  is held in the run's cache for the resource's life (`backingOf`, `cache/scratch.js` `hold`):
-  zero when made, of its length rounded to a page (the cache places it in a block of a power of
+  is held in the run's cache (`backingOf`, `cache/scratch.js` `hold`): from the start for one the
+  program may map or a buffer given its first bytes, for another from the first call that writes or
+  reads them. A texture the program cannot map holds none (`unkept`): its texels go to the GPU
+  through room held for the passing, and what is asked of them later is copied or read back there.
+  Kept as before are the textures the GPU holds in another format than the program's, those of a
+  depth buffer's typeless families, and multisampled ones. A device recorded for the graphics
+  worker holds no texture's bytes but the mapped ones'; a staging resource copied into out of the
+  GPU's is mapped through the device that draws (`playedHolds`). It is zero when made, of its length rounded to a page (the cache places it in a block of a power of
   two, or past a quarter of a segment in a segment of its own), under the process's `scratch/<n>/`
   names on the program's thread (in a worker of its own too) and under the root's `resources/<n>/` names in the graphics
-  worker; refused (`NoRoom`, the call fails) where the cache has no room. It is let go of when the backing is collected - a
-  view, a share's other device or a read-back in flight outlives the program's last
-  reference - and the root or the process going takes back what is still held. A
+  worker; refused (`NoRoom`: the maker fails, a later call is a loss) where the cache has no room. It is let go of with the
+  resource's GPU objects, once its last holder went (a view or a share's other device outlives the
+  program's last reference) and the frames it lies in are done, read-backs with them; the root or
+  the process going takes back what is still held. A
   dynamic buffer's map and unmap run in the guest too: NO_OVERWRITE hands out the storage the
   buffer is on, DISCARD moves it onto another storage the host has let go of (a buffer is given
   more, up to 32, when a DISCARD finds none), and the unmap is a record in the ring naming the
@@ -348,7 +366,11 @@ flowchart TB
   written it again. Its indices, up to 16 KiB, are copied when no element buffer is bound. The
   routines that bind buffers, set pointers and enable arrays keep what the draw's routine
   checks in the block (`GL_BLOCK`), and the host writes the context's own after each of its
-  entries (`drawSources`); a draw played under another state is said. With a graphics worker the
+  entries (`drawSources`); a draw played under another state is said. The routines also say
+  whether an error is possible at all: each keeps the arguments it has seen, with the words of
+  the block an error of the call hangs on, and marks the block doubtful at any it has not
+  (`opengl/proofs.js`). A run that raised no error proves what it kept; an error, or a call of
+  the host's that may change what an error hangs on, empties the table. With a graphics worker the
   engine's own context makes no draw of the ring that could leave nothing there but an error it
   can rule out (`passedOn`): the worker's alone does. A draw whose copied
   indices the engine's write watch finds unwritten since before the ring was last read names
@@ -466,10 +488,11 @@ flowchart TB
   assembly programs go through `arb-wgsl.js`.
 - **Textures** of up to eight bits a channel go to the GPU as `bgra8unorm`, those of sixteen and
   thirty-two bits a channel as half floats (`rgba16float`, `rg16float`, `r16float`), the formats
-  every WebGPU device filters and blends; DXT-compressed ones are decoded on the CPU by
-  default (`graphics.compressedTextures` in [`core/configuration.md`](../core/configuration.md#graphics)),
-  through the one S3TC codec D3DX reads and writes them with too (media's `internal/s3tc.js`).
-  Asked to keep them, the device that draws grants it (`webgpu/features.js` `blockTexturesOn`):
+  every WebGPU device filters and blends; DXT-compressed ones stay compressed
+  (`graphics.compressedTextures` in [`core/configuration.md`](../core/configuration.md#graphics)),
+  or are decoded on the CPU where the GPU takes no such blocks, through the one S3TC codec D3DX
+  reads and writes them with too (media's `internal/s3tc.js`). The device that draws grants it
+  (`webgpu/features.js` `blockTexturesOn`):
   a root played in the graphics worker carries the ask there and that worker's device decides,
   as the program's own thread has no device or not the one that draws. In Direct3D 10 and 11 a DXT volume stays compressed only where the GPU has
   `texture-compression-bc-sliced-3d`, and a 16-bit normalised texture is kept in 32-bit floats

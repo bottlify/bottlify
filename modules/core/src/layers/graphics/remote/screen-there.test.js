@@ -20,6 +20,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { createPresenter } from '../webgpu/internal/presenter.js';
 import { sharedNow } from './channel.js';
+import { processDisplay, sendFrames } from './pictures.js';
 import { screenHere } from './screen-here.js';
 import { displayThere, giveCanvas, surfacesThere } from './screen-there.js';
 import { openShown } from './shown.js';
@@ -75,6 +76,8 @@ async function arm(there){
     const crossed = [];
     /** @type {any} */
     let way = null;
+    /** What the worker posted of its screen. @type {any[]} */
+    const seen = [];
     /** Where the first process is told which of its pictures was taken. */
     let display = 0;
     if (there)
@@ -82,7 +85,8 @@ async function arm(there){
         /** @type {((event: any) => void)[]} */
         const listeners = [];
         const scope = { addEventListener: (/** @type {string} */ _type, /** @type {any} */ take)=>
-            listeners.push(take), removeEventListener(){} };
+            listeners.push(take), removeEventListener(){},
+        postMessage: (/** @type {any} */ data)=>seen.push(data) };
         /** @type {Record<string, any>} */
         const handlers = {};
         played = screenHere({ scope, opened: async()=>({ run,
@@ -114,7 +118,7 @@ async function arm(there){
             { shown(){}, failed: message=>losses.push(message) }));
         presenter = createPresenter({
             display: await displayThere(run, worker, way, 1, placed, ()=>0,
-                holdIn(run), detail=>losses.push(detail), gpu.device, bitmapCanvas(gpu)) });
+                holdIn(run), detail=>losses.push(detail), ()=>gpu.device, bitmapCanvas(gpu)) });
     }
     else
     {
@@ -124,10 +128,26 @@ async function arm(there){
             windows: ()=>reader.windows(), foreground: ()=>reader.foreground(),
             onPresentFailed: ({ message })=>losses.push(message) });
     }
-    return { gpu, losses, run, crossed, link: way, answers: played?.answers, lost: played?.lost,
+    return { gpu, losses, run, crossed, seen, link: way, answers: played?.answers,
+        lost: played?.lost,
         /** The last picture handed over that was taken. */
         taken: ()=>openShown(/** @type {any} */ (run.memory.buffer), display).serial(),
         presenter, writeWindows,
+        /** The presenter of a process in a worker of its own. @param {number} source */
+        async apart(source){
+            const shown = there ? await surfacesThere(run, way, source)
+                : processDisplay(run, gpu.device, frame=>presenter.show(frame), source,
+                    presenter.uploadLayer, presenter);
+            /** @type {any} */
+            const handlers = shown.handlers;
+            const link = /** @type {any} */ ({ closed: false, tell(/** @type {string} */ _to,
+                /** @type {string} */ method, /** @type {any[]} */ args)
+            {
+                handlers[method](...structuredClone(args));
+            } });
+            return createPresenter({ display: sendFrames(link, run.memory, shown.at, holdIn(run),
+                detail=>losses.push(detail)) });
+        },
         /**
          * A frame a device played, where devices are played.
          *
@@ -141,10 +161,14 @@ async function arm(there){
     };
 }
 
-/** @param {number} seed @param {boolean} there */
-async function play(seed, there){
+/**
+ * @param {number} seed @param {boolean} there
+ * @param {boolean} apart  the second process in a worker of its own
+ */
+async function play(seed, there, apart){
     const next = random(seed);
-    const { gpu, losses, presenter, writeWindows, frame, figures } = await arm(there);
+    const { gpu, losses, presenter, writeWindows, frame, figures, apart: presenterOf }
+        = await arm(there);
     const ram = Uint8Array.from({ length: 16384 }, (_, i)=>i * 7 + (i >> 8));
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
         now: ()=>0, presentTo: shown=>presenter.show({ ...shown, source: 1 }) });
@@ -176,19 +200,37 @@ async function play(seed, there){
         return { surface: { texture, width, height, format: 'bgra8unorm', label: 'frame' },
             frameIndex: 1, source };
     };
+    const rectsIn = ()=>Array.from({ length: next(3) }, ()=>{
+        const left = next(12);
+        const top = next(6);
+        return { left, top, right: left + 1 + next(16 - left), bottom: top + 1 + next(8 - top) };
+    });
+    /** The second process's, by its number: another's once it ended. @type {Map<number, any>} */
+    const seconds = new Map();
+    const secondView = async()=>{
+        const [, source] = processes;
+        if (!seconds.has(source))
+        {
+            const own = apart ? await presenterOf(source) : presenter;
+            seconds.set(source, { own, view: own.attach({ backend: ()=>null, source,
+                readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
+                    ram.slice(address, address + length) }) });
+        }
+        return seconds.get(source).view;
+    };
     const steps = {
         surface: ()=>view.present(surface()),
         frame: ()=>frame(pictureOf(processes[next(3)])),
         // Vulkan's, whose device is this thread's.
         drawnHere: ()=>presenter.show(pictureOf(1)),
         overlay(){
-            const rects = Array.from({ length: next(3) }, ()=>{
-                const left = next(12);
-                const top = next(6);
-                return { left, top, right: left + 1 + next(16 - left),
-                    bottom: top + 1 + next(8 - top) };
-            });
+            const rects = rectsIn();
             view.overlay(rects.length ? surface() : null, rects);
+        },
+        async overlaySecond(){
+            const rects = rectsIn();
+            const desktop = rects.length ? surface() : null;
+            (await secondView()).overlay(desktop, rects);
         },
         gamma: ()=>presenter.setGammaRamp(1, next(3) ? ramp(next(2)) : null),
         windows(){
@@ -213,14 +255,15 @@ async function play(seed, there){
         },
     };
     const often = /** @type {(keyof typeof steps)[]} */ (['surface', 'surface', 'frame', 'frame',
-        'frame', 'drawnHere', 'overlay', 'overlay', 'gamma', 'windows', 'windows', 'forget']);
+        'frame', 'drawnHere', 'overlay', 'overlay', 'overlaySecond',
+        'overlaySecond', 'gamma', 'windows', 'windows', 'forget']);
     /** @type {{ step: string, size: string, ramped: string, picture: string }[]} */
     const seen = [];
     let passes = 0;
     for (let k = 0; k < 60; k++)
     {
         const step = often[next(often.length)];
-        steps[step]();
+        await steps[step]();
         await new Promise(resolve=>setImmediate(resolve));
         // The fake device draws no pass: of a frame shown through a ramp, the ramp it was given.
         const drawn = gpu.of('draw').length;
@@ -235,6 +278,10 @@ async function play(seed, there){
     assert.deepEqual(losses, []);
     assert.deepEqual(presenter.diagnostics().sent, there ? { held: 0, refused: 0 } : null,
         'every picture handed over was taken, and its memory given back');
+    for (const { own } of apart ? seconds.values() : [])
+    {
+        assert.deepEqual(own.diagnostics().sent, { held: 0, refused: 0 });
+    }
     return { seen, met: { composed, veiled, gammaShown } };
 }
 
@@ -242,8 +289,10 @@ test('the canvas is the same with the screen on this thread and on the graphics 
     const met = { composed: 0, veiled: 0, gammaShown: 0 };
     for (let seed = 1; seed <= 40; seed++)
     {
-        const here = await play(seed, false);
-        const there = await play(seed, true);
+        const here = await play(seed, false, false);
+        const apart = await play(seed, false, true);
+        const there = await play(seed, true, true);
+        assert.deepEqual(apart.seen, here.seen, `seed ${seed}, its second process apart`);
         assert.deepEqual(there.seen, here.seen, `seed ${seed}`);
         for (const each of /** @type {(keyof typeof met)[]} */ (Object.keys(met)))
         {
@@ -364,7 +413,7 @@ test('no more than two bitmaps are under way, and the newest is never the one le
     const { screen } = await displayThere(run, { postMessage: (/** @type {any} */ picture)=>
         sent.push(picture.frameIndex) }, { handlers, link: /** @type {any} */ ({ closed: false,
         call: async()=>at, tell(){} }) }, 1, null, ()=>0, null, assert.fail,
-    Object.assign(gpu.device, { queue: gpu.queue }),
+    ()=>Object.assign(gpu.device, { queue: gpu.queue }),
     (width, height)=>{
         const canvas = make(width, height);
         const { transferToImageBitmap } = canvas;
@@ -518,6 +567,42 @@ test('the surfaces of a second process on the engine\'s thread are its own', asy
     there.presenter.forget(2);
     assert.deepEqual(there.figures().layers, []);
 });
+
+test('a tool that asks is told each frame presented and reads what is seen, windows and all',
+    async()=>{
+        const there = await arm(true);
+        const settled = ()=>new Promise(resolve=>{
+            setTimeout(resolve, 5);
+        });
+        /** @type {number[][]} */
+        const presented = [];
+        there.link.handlers.screen.presented = (/** @type {number[]} */ ...told)=>
+            presented.push(told);
+        there.frame(filled(there.gpu, 1, 1));
+        await settled();
+        assert.deepEqual([presented, there.seen], [[], []], 'nothing where nobody asked');
+        await there.answers.screenWatch();
+        there.answers.screenRead(1, 0);
+        await settled();
+        there.frame(filled(there.gpu, 2, 1));
+        const view = there.presenter.attach({ backend: ()=>null, source: 1,
+            readMemory: (_address, length)=>new Uint8Array(length).fill(9) });
+        await settled();
+        view.overlay({ buffer: 0, width: 16, height: 8, pitch: 64, bitCount: 32, palette: null },
+            [{ left: 0, top: 0, right: 2, bottom: 1 }]);
+        there.answers.screenRead(2, 0);
+        there.answers.screenRead(3, 2);
+        for (const value of [3, 4, 5])
+        {
+            there.frame(filled(there.gpu, value, 1));
+            await settled();
+        }
+        assert.deepEqual(presented.map(([count])=>count), [1, 2, 3, 4]);
+        assert.deepEqual(there.seen.map(({ id, reason, presents, pixels })=>
+            [id, reason, presents, pixels[0], pixels[8]]),
+        [[1, undefined, 0, 1, 1], [2, undefined, 1, 9, 2], [3, undefined, 2, 9, 3],
+            [3, undefined, 3, 9, 4]]);
+    });
 
 test('of several frames of one process in a task the newest is shown, once', async()=>{
     const { gpu, frame, figures } = await arm(true);

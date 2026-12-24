@@ -4,11 +4,13 @@
  * See LICENSE for details
  */
 
+import { bytesHeldOf } from '../module.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { deviceRooms, freshSpace, roomy, testScratch } from '../../cache/testing.fixture.js';
+import { lastingSpanWords } from '../internal/span-words.js';
 import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import { reportedBufferTotals } from '../buffer-totals.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -24,6 +26,7 @@ import { connectGraphicsWorker } from './connect.js';
 import { createDirectDraw } from '../ddraw/objects.js';
 import { liveDumpOf } from '../../../process/live-dump.js';
 import { linkedGraphics } from './worker.fixture.js';
+import { bringDrawingApis } from '../api-code.fixture.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory, placeRings } from './ring.js';
 import { recordedDirect3D } from './direct3d.js';
 import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
@@ -35,6 +38,8 @@ import { createBorrower, placeLending } from './lending.js';
 import { SHOWN_BYTES } from './shown.js';
 import { createLendingMemory, lendingBytes } from '@bottlify/cellar';
 import { portOver } from '../../memory/pointers.fixture.js';
+
+await bringDrawingApis();
 
 /** Room asked for and not waited for: -1 where there is none. */
 const NO_WAIT = Object.freeze({ wait: false });
@@ -63,6 +68,7 @@ const programMemory = ()=>portOver(runBytes);
 let heap = lent.ram.byteOffset;
 /** What a recorded root is given: the rooms, the program's memory in the run and its holds. */
 const recording = ()=>({ ...deviceRooms(), guest: programMemory(), holdPages: ()=>({ lend: -1 }),
+    watchWrites: null,
     allocate: (/** @type {number} */ bytes)=>{
         const at = heap;
         heap += (bytes + 0xff) & ~0xff;
@@ -856,8 +862,23 @@ test('asked for its diagnostics, the played device answers, and the asker can wa
                 out.device.EndScene();
                 await out.device.Present();
             }
+            // Its device's bytes came with the frames, nobody having asked for a thing.
+            sender.flush();
+            for (let turn = 0; turn < 50 && sender.behind() > 0; turn++)
+            {
+                await settle();
+            }
+            const held = sender.deviceBytes();
+            assert.ok(Number(held?.buffers.bytes) > 0 && Number(held?.textures.bytes) > 0,
+                JSON.stringify(held));
+            assert.deepEqual(bytesHeldOf(null, { deviceBytes: held }).device,
+                { buffers: held?.buffers.bytes, textures: held?.textures.bytes });
+            const { buffers, textures } = bytesHeldOf(null, { deviceBytes: null }).device;
+            assert.match(`${buffers} ${textures}`, /(not measured: .* no frame yet ?){2}/);
             assert.equal(out.device.diagnostics(), null, 'the first ask has nothing to say yet');
             await sender.answered();
+            assert.equal(sender.gpuMemory()?.textures.bytes, held?.textures.bytes,
+                'as the ledger\'s own sum has it');
             assert.equal(out.device.diagnostics()?.frames, 2, 'once answered, the frames played');
             // What its device's buffers uploaded, which this side's backend has none of.
             const uploads = sender.gpuMemory()?.uploads;
@@ -1046,6 +1067,7 @@ test('a worker that leaves a run lets all of it go and keeps the canvas for the 
             listeners.delete(take) };
     /** @type {any} */
     let keptCanvas = null;
+    const reader = lastingSpanWords();
     for (const value of [1, 2])
     {
         const gpu = createFakeDevice();
@@ -1075,6 +1097,7 @@ test('a worker that leaves a run lets all of it go and keeps the canvas for the 
         linking.handlers.graphics.surface(1, 1, place, 16, 2, 2, 8, 'bgra8unorm', 1, 1);
         assert.equal(listeners.size, 1);
         assert.equal(errors.size, 1);
+        reader.lay(/** @type {any} */ ({ placedWords: ()=>false, i32s(){} }), 0, 16);
         keptCanvas = await served.leave();
         assert.equal(keptCanvas, canvas);
         assert.ok(screen.getCurrentTexture().bytes.every((/** @type {number} */ b)=>b === value),
@@ -1083,6 +1106,7 @@ test('a worker that leaves a run lets all of it go and keeps the canvas for the 
         assert.equal(errors.size, 0, 'nor does its device, which the canvas keeps');
         assert.equal(said.destroyed, 1);
         assert.equal(run.place(SHOWN_BYTES), at, 'its place in the run given back');
+        assert.equal(reader.guest, null, 'nor does a reader its modules keep hold its memory');
         await linking.close();
     }
 });

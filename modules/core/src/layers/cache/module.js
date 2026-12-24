@@ -71,6 +71,15 @@ import { createScratches } from './scratch.js';
  * `pageFile`: whether the run has one (`RunCache.pageFile`)
  */
 
+/**
+ * What is held by name, the most bytes first.
+ *
+ * @param {import('./scratch.js').ScratchFigures['byName']} byName
+ */
+const heldLine = byName=>Object.entries(byName).sort(([, one], [, two])=>two.bytes - one.bytes)
+    .map(([name, { held, bytes }])=>`${name} ${held}: ${(bytes / (1 << 20)).toFixed(2)} MiB`)
+    .join('; ') || 'nothing';
+
 /** Joins a thread to the run's cache: what it makes its reader over. @typedef {() => Joined | null} Join */
 
 /**
@@ -542,6 +551,7 @@ export function createCacheModule(){
          *     room?: ((bytes: number) => boolean) | null,
          *     pageFile?: import('@bottlify/cellar').PageFile | null,
          *     bring?: ((space: string, name: string) => string | Promise<void> | null) | null,
+         *     need?: ((space: string, names: string[]) => (() => void) | null) | null,
          *     bringNow?: ((space: string, name: string) => boolean) | null } | null} config
          *     `join`: how another thread of this process (an executor) is joined to
          *     the run's cache, to read it in place too; `serve`: a channel a worker
@@ -557,8 +567,10 @@ export function createCacheModule(){
          *     was first made (a bundle's block fetched again), not waited for: why it
          *     cannot be, where it was asked for before and refused, else a promise settled
          *     once it is here or refused;
-         *     `bringNow`: the same, waited for on this thread where another makes it, what
-         *     the thread is asked answered meanwhile: false where only this thread's
+         *     `need`: bodies that stay, in memory or on the disk, until what it answers is
+         *     called, where only this thread's event loop makes them again;
+         *     `bringNow`: the same as `bring`, waited for on this thread where another makes
+         *     it, what the thread is asked answered meanwhile: false where only this thread's
          *     event loop makes it, and nothing was asked
          * @returns {Promise<{ space: (name: string, options?: { onlyCopy?: boolean,
          *     disk?: 'kept' | 'run' | 'never', idle?: 'go' | 'stay' }) => CacheSpace,
@@ -570,6 +582,7 @@ export function createCacheModule(){
          *     room: ((bytes: number) => boolean) | null,
          *     pageFile: import('@bottlify/cellar').PageFile | null,
          *     bring: (space: string, name: string) => string | Promise<void> | null,
+         *     need: (space: string, names: string[]) => (() => void) | null,
          *     bringNow: (space: string, name: string) => boolean }>}
          *     `scratch`: memory a layer keeps between calls, held in the run's cache
          *     (`scratch.js`); `hold`: memory of one length an object keeps for its
@@ -625,6 +638,7 @@ export function createCacheModule(){
                 room: config?.room ?? null,
                 pageFile: config?.pageFile ?? null,
                 bring: (space, name)=>config?.bring?.(space, name) ?? null,
+                need: (space, names)=>config?.need?.(space, names) ?? null,
                 bringNow: (space, name)=>config?.bringNow?.(space, name) === true,
             };
         },
@@ -642,6 +656,9 @@ export function createCacheModule(){
                     // What the layers keep between calls and for an object's life,
                     // held in the run's cache; the rooms it refused counted.
                     scratch: scratches?.figures() ?? 'not built',
+                    // The same by name on one line, which a report keeps where it drops
+                    // a deeper structure.
+                    heldByName: heldLine(scratches?.figures().byName ?? {}),
                 },
                 issues: [],
             };

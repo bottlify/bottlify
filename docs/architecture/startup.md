@@ -18,7 +18,6 @@ sequenceDiagram
   P->>E: new Worker(engine.worker.js)
   P->>K: new Worker(log.worker.js)
   P->>E: the canvas as an OffscreenCanvas, the start request
-  E->>E: WebGPU device
   E->>G: new Worker(graphics.worker.js)
   G-->>E: its own WebGPU device is open
   E->>S: WebSocket /relay, if networking is wanted
@@ -44,7 +43,9 @@ sequenceDiagram
 
 The order matters in three places.
 
-- **The WebGPU device and the graphics thread open before the layers.** The engine's `createApp`
+- **The graphics thread opens before the layers, and with it the run's WebGPU device.** The engine
+  makes one of its own only where that thread does not open or does not show (SwiftShader), or a
+  Vulkan program makes its device. The engine's `createApp`
   receives the graphics thread in its device options (`device.worker`), so the `graphics` layer knows
   while it is being built where Direct3D and OpenGL will draw.
 - **The session is applied before the program's first instruction,** so the program sees its saves
@@ -85,7 +86,7 @@ The order matters in three places.
 
 With processes at once (`concurrency` 2 or 4), the engine thread builds the run's system instead,
 without loading the layers only a process's machine has ([`layers/machine.js`](../../modules/core/src/layers/machine.js);
-`tools/checks/check-engine-thread.mjs` holds the list of what it does load):
+`tools/checks/check-thread-loads.mjs` holds the list of what it does load):
 it mounts the bundle, lays the session and the page's files on the volume, makes the registry and
 opens the journal (`buildSystemHost` in [`core/src/app.js`](../../modules/core/src/app.js)). The steps from
 the layers to the program's first instruction run in the program's process thread.

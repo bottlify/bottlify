@@ -234,6 +234,7 @@
  */
 
 import * as espree from 'espree';
+import { prototypeOf } from './prototype.mjs';
 import { X87 } from '../../src/layers/win32/msvcrt/x87.js';
 import {
     ALU, ARGUMENTS_64, Assembler, CC, EAX, EBP, EBX, ECX, EDI, EDX, ESI, ESP, LEGACY_PREFIXES,
@@ -259,6 +260,7 @@ import {
  * @property {ParamType[]} params   Excluding the guest's helpers.
  * @property {ReturnType} returns
  * @property {string[]} uses        The helpers the first parameter takes, in order.
+ * @property {string} [sig]         The C prototype its comment opens with (`prototypeOf`).
  * @property {Uint8Array} code
  * @property {number} [host]        Where in the code the jump to the host's handler's
  *                                  trap takes its target, when it returns host():
@@ -1492,6 +1494,7 @@ class FunctionCompiler {
         const code = out.finish(tables);
         return {
             name, convention, params: types, returns: this.declaredReturns, uses, code,
+            sig: prototypeOf(doc, { name, params: types, returns: this.declaredReturns }),
             ...this.hostUsed ? { host: /** @type {number} */ (out.offsets.get('hostJump')) } : {},
             ...placedTables(out.placed),
         };

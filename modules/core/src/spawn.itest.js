@@ -259,7 +259,8 @@ test('disk quota counts toward commit only where the run can use a page file', a
     });
     const mib = 1 << 20;
     const env = /** @type {any} */ (globalThis);
-    env.navigator.storage.estimate = async()=>({ quota: 64 * mib, usage: 40 * mib });
+    // The frames are promised half of what is free (`createMemory`): 24 MiB of 48.
+    env.navigator.storage.estimate = async()=>({ quota: 88 * mib, usage: 40 * mib });
     const executable = await readFile(new URL('../test/fixtures/hello.exe', import.meta.url));
     /** @param {false | 'local' | { root: any }} pageFile */
     const extra = async pageFile=>{
@@ -385,7 +386,8 @@ test('a process in a worker finds the modules an earlier one compiled kept alive
     try
     {
         assert.equal(await app.run({ timeoutMs: 150_000 }), 0);
-        store = app.diagnostics().find((/** @type {any} */ table)=>table.name === 'system-store')
+        store = (await app.debug.tables()).find((/** @type {any} */ table)=>
+            table.name === 'system-store')
             ?.metrics;
     }
     finally

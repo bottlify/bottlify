@@ -246,20 +246,11 @@ export function deviceLock(guest, heldAt, refuse, pumpMemory){
     };
 }
 
-/**
- * A command reader outlives memory operations, including calls it re-enters.
- * A run contiguous now can move between those calls. Only keep a physical
- * address in flat RAM. Framed readers follow guest addresses through Port.
- * @param {{ framesAt: () => number,
- *     placedRun: (address: number, length: number) => number }} memory
- * @param {number} address @param {number} length
- */
-export function commandPlacement(memory, address, length){
-    return memory.framesAt() === -1 ? memory.placedRun(address, length) : -1;
-}
-
 /** The word of a record its length is in. */
 const LENGTH_WORD = COMMAND.BYTES >>> 2;
+
+/** The bytes read of a command ring that are cleared together. */
+const CLEARED_AT_ONCE = 64 * 1024;
 
 /**
  * The host's end of a command ring (`commandCode`): what the guest wrote into
@@ -315,7 +306,15 @@ export function createCommandReader(deps){
         ? Atomics.load(ramWords, placeOf(address) / 4) >>> 0 : guest.u32(address));
     const readWord = ramWords !== null ? wordAt : guest.u32;
     let tail = 0;
+    /**
+     * How far the ring is zero again. A record not written yet has no length, so what was read
+     * is cleared before the ring starts over: in pieces, not whole in one frame, and not at
+     * each take, whose addresses are numbers made anew on the way to the memory.
+     */
+    let cleared = 0;
     let taken = 0;
+    /** The first value `SHADOW.DRAWS_PENDING` was lowered from since `raised` was asked. */
+    let raised = 0;
     /**
      * The records being taken, named by their place: the ring is one, and what reads them
      * keeps none of them past `take`. One of its own for a take made inside another.
@@ -368,8 +367,10 @@ export function createCommandReader(deps){
          *     before they are made
          */
         take(before){
-            if (readWord(block + SHADOW.DRAWS_PENDING) !== 0)
+            const pending = readWord(block + SHADOW.DRAWS_PENDING);
+            if (pending !== 0)
             {
+                raised ||= pending;
                 // Lowered before the head is read: a draw written after this
                 // raises it again, and one before it is read now.
                 guest.set32(block + SHADOW.DRAWS_PENDING, 0);
@@ -383,6 +384,7 @@ export function createCommandReader(deps){
             {
                 refuse('the command ring\'s head went back');
                 tail = head;
+                cleared = Math.min(cleared, tail);
                 return;
             }
             // Each record's length first, each an atomic read of the routine's
@@ -420,10 +422,15 @@ export function createCommandReader(deps){
                     // re-enter memory, so pass addresses, never borrowed pages.
                     taken += takeSpan(whole * 4);
                 }
-                guest.fill(ring + tail, 0, whole * 4);
             }
             tail += whole * 4;
-            if (tail === head && head > bytes - COMMAND_SLACK)
+            const over = tail === head && head > bytes - COMMAND_SLACK;
+            if (over || tail - cleared >= CLEARED_AT_ONCE)
+            {
+                guest.fill(ring + cleared, 0, tail - cleared);
+                cleared = tail;
+            }
+            if (over)
             {
                 // A routine between reading the head and taking its space finds
                 // the head moved and takes it again, from the start. One on
@@ -433,8 +440,15 @@ export function createCommandReader(deps){
                 if (guest.compareExchange32(block + SHADOW.COMMAND_HEAD, head, 0) === head)
                 {
                     tail = 0;
+                    cleared = 0;
                 }
             }
+        },
+        /** What the routines raised before the takes since this was last asked, 0 for nothing. */
+        raised(){
+            const was = raised;
+            raised = 0;
+            return was;
         },
         /** How many calls the ring has carried. */
         taken: ()=>taken,
@@ -515,6 +529,23 @@ export function createCommandReader(deps){
 const UNNAMED = 'another host call';
 
 /**
+ * `settledAfter` for an answer still to come. Apart from it, as the function that waits
+ * holds its caller's arguments on the heap, and a call answered at once made them too.
+ *
+ * @param {Promise<any>} answer
+ * @param {{ settled: () => void } | null | undefined} shadow
+ * @param {number[]} [args] @param {(value: any, args: number[]) => void} [report]
+ */
+const settledLater = (answer, shadow, args, report)=>answer.then(value=>{
+    shadow?.settled();
+    if (report && args)
+    {
+        report(value, args);
+    }
+    return value;
+});
+
+/**
  * Plays the guest's commands, then the host call; its answer refreshes the mirror first.
  * @template T
  * @param {{ sync: (why?: string) => void, settled: () => void } | null | undefined} shadow
@@ -533,14 +564,8 @@ export function settledAfter(shadow, call, device, args, report, why){
     }
     if (answer instanceof Promise)
     {
-        return /** @type {T} */ (/** @type {unknown} */ (answer.then(value=>{
-            shadow?.settled();
-            if (report && args)
-            {
-                report(value, args);
-            }
-            return value;
-        })));
+        return /** @type {T} */ (/** @type {unknown} */ (settledLater(answer, shadow, args,
+            report)));
     }
     shadow?.settled();
     if (report && args)

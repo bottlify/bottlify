@@ -173,6 +173,13 @@ test('a relink puts the regions entered lately in one module and the rest in sma
             const d = diagnostics(m);
             assert.equal(d.relinks, 1);
             assert.equal(d.heldModules, 4, 'the two that ran in one, the stubs in three');
+            await until(m, ()=>diagnostics(m).relinkWave.regions > 0);
+            const { from, most, after, ...left } = diagnostics(m).relinkWave;
+            assert.deepEqual(left, { regions: 8, modules: 4, mixed: 2 });
+            const { bytes, idleBytes, ...took } = d.relinkTook;
+            assert.deepEqual(took, { modules: 4, regions: 8, idleRegions: 6, idleModules: 2 });
+            assert.ok(idleBytes > 0 && idleBytes < bytes, `${idleBytes} ${bytes}`);
+            assert.ok(from > 0 && most > from && after < most, `${from} ${most} ${after}`);
             const before = d.crossingsAll;
             m.setReg(2, 0);
             m.setReg(4, 0x80000);
@@ -275,7 +282,7 @@ async function ceilingRun(seed, config){
         const d = diagnostics(m);
         return { state: [m.reg(0), m.reg(1), m.reg(3), m.reg(4), ...m.read(DATA, count * 4)],
             most: Math.max(...held), evictions: d.evictions, broughtBack: d.broughtBack,
-            cacheHits: d.cacheHits, heldBytes: d.heldBytes, heldModules: d.heldModules,
+            from: d.returns.from, heldBytes: d.heldBytes, heldModules: d.heldModules,
             overdrawnBytes: d.overdrawnBytes };
     }
     finally
@@ -309,7 +316,87 @@ for (const [seed, mode] of CEILING_RUNS)
         assert.ok(held.most <= cacheBytes, `held ${held.most} of ${cacheBytes}`);
         assert.ok(held.evictions > 10, `${held.evictions} modules let go`);
         assert.ok(held.broughtBack > 10, `${held.broughtBack} regions brought back`);
-        assert.ok(held.cacheHits >= held.broughtBack, 'from the store, not translated again');
+        assert.equal(held.from.formed, 0, 'from the store, not translated again');
+    });
+}
+
+/**
+ * Two functions of a module each, both run in one window and `used` alone in the next, then a
+ * third, `late`, with room for two: which are held then. `used` was made first, so where the
+ * marks do not tell them apart it is the one to go.
+ *
+ * @param {(bound: number) => Record<string, unknown>} boundOf  the bound, as a setting
+ * @param {number} bound
+ */
+async function thirdOverRoomForTwo(boundOf, bound){
+    let clock = 0;
+    const m = machine({ batchRegions: 1, maxBatchRegions: 1, relinkAfter: 0, coldMs: 0,
+        enteredMs: 1000, store: memoryTranslationStore(), bundleId: 'test', ...boundOf(bound) },
+    ()=>clock);
+    const [used, left, late] = [0x2000, 0x3000, 0x4000];
+    const make = async(/** @type {number} */ at)=>{
+        m.write(at, [0xb8, ...le32(at), 0xf4]);
+        m.runtime.noteHot(at, 0, 64);
+        await until(m, ()=>m.runtime.entryOf(at) >= 0);
+    };
+    const run = (/** @type {number} */ at)=>m.runtime.run(m.runtime.entryOf(at), 10);
+    await make(used);
+    await make(left);
+    const two = diagnostics(m).heldBytes;
+    for (const entries of [[used, left], [used]])
+    {
+        entries.forEach(run);
+        clock += 1000;
+        await m.runtime.translatePending();
+    }
+    run(used);
+    await make(late);
+    const held = [used, left].map(at=>m.runtime.entryOf(at) >= 0);
+    const { evictions } = diagnostics(m);
+    await m.runtime.flush();
+    return { held, evictions, two };
+}
+
+test('a runtime that ended still reports, though its regions\' facts are gone', async()=>{
+    const m = machine({ batchRegions: 1, maxBatchRegions: 1, relinkAfter: 0, heldDigests: true,
+        store: memoryTranslationStore(), bundleId: 'test' });
+    m.write(0x2000, [0xb8, ...le32(1), 0xf4]);
+    m.runtime.noteHot(0x2000, 0, 64);
+    await until(m, ()=>m.runtime.entryOf(0x2000) >= 0);
+    const running = diagnostics(m);
+    assert.equal(running.heldDigests.regions.length, 1);
+    assert.equal(running.entered.regions.never, 1);
+    await m.runtime.flush();
+    m.runtime.releaseModules?.();
+    const ended = diagnostics(m);
+    assert.equal(ended.heldDigests, undefined);
+    assert.equal(ended.entered, undefined);
+});
+
+/** @type {[string, (bound: number) => Record<string, unknown>][]} */
+const BOUNDS = [['cacheBytes', bound=>({ cacheBytes: bound })], ['charge', bound=>{
+    let taken = 0;
+    return { charge: {
+        take: (/** @type {number} */ bytes)=>{
+            const fits = bound === 0 || taken + bytes <= bound;
+            taken += fits ? bytes : 0;
+            return fits;
+        },
+        overdraw: ()=>assert.fail('one module let go is room enough'),
+        give: (/** @type {number} */ bytes)=>{
+            taken -= bytes;
+        },
+    } };
+}]];
+for (const [name, boundOf] of BOUNDS)
+{
+    test(`where memory is short the module not entered for the longest goes first, with no age`
+        + ` (\`coldMs\` 0) to read the marks for; with no bound none goes (${name})`, async()=>{
+        const free = await thirdOverRoomForTwo(boundOf, 0);
+        assert.deepEqual([free.held, free.evictions], [[true, true], 0]);
+        const short = await thirdOverRoomForTwo(boundOf, free.two);
+        assert.deepEqual(short.held, [true, false], 'the one that goes on running is held');
+        assert.equal(short.evictions, 1);
     });
 }
 

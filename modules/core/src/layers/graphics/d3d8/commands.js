@@ -21,6 +21,7 @@
  * most is here: the ring keeps their order, which a draw that waits needs.
  */
 
+import { traced } from './ring-trace.js';
 import { intsOf, wordsOf } from '../internal/buffer-words.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
@@ -165,6 +166,7 @@ export function commandRefusals(report){
  *     and by indices, copied when no element buffer is bound (`commandCode`)
  * @property {readonly import('../seam/routines/assemble.js').Part[]} [mirror]  what the
  *     routine keeps of the state in the block (`commandCode`)
+ * @property {import('../seam/routines/proof.js').Proof} [proof]  what an OpenGL call's error hangs on
  * @property {(arg: (index: number) => number) => number} [copiedObjects]
  *     how many of the copy's first words name objects of the device's, given its
  *     arguments: an array of interfaces a call binds, resolved after `objects`
@@ -173,31 +175,6 @@ export function commandRefusals(report){
  *     place, a call made of the record's words as they lie, its arguments from `at` and what
  *     was copied after them: read before the call is made, which may drain another ring
  */
-
-/**
- * The calls command rings carried, kept while asked for: a debugging switch
- * on a running program, since the guest makes these calls without crossing
- * to the host one by one, and no call log shows them otherwise.
- */
-/** @type {{ limit: number, lines: string[] }} */
-const traced = { limit: 0, lines: [] };
-
-/**
- * Starts keeping the last `count` ring calls (a fresh list), or with 0 stops;
- * answers what was kept either way, oldest first.
- *
- * @param {number} [count]  absent, only answers
- * @returns {string[]}
- */
-export function ringTrace(count){
-    const kept = traced.lines;
-    if (count !== undefined)
-    {
-        traced.limit = Math.max(0, count | 0);
-        traced.lines = [];
-    }
-    return kept;
-}
 
 /**
  * Keeps a call made in `traced`: its arguments, then the first words of what its record
@@ -328,8 +305,14 @@ const argOf = index=>commandWord(READ.all, READ.at + index);
  * @param {Readonly<Record<string, CommandEntry>>} table
  */
 export function commandSet(slots, table){
+    /** Each method's slot, the first of a name. @type {Map<string, number>} */
+    const slotOf = new Map();
+    for (let i = slots.length - 1; i >= 0; i--)
+    {
+        slotOf.set(slots[i][0], 3 + i);
+    }
     /** @param {string} name */
-    const commandSlot = name=>3 + slots.findIndex(([entry])=>entry === name);
+    const commandSlot = name=>slotOf.get(name) ?? 2;
     /** @type {(CommandEntry | undefined)[]} */
     const bySlot = [];
     for (const [name, entry] of Object.entries(table))

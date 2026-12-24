@@ -23,6 +23,9 @@ import { lendingOver } from './lending.fixture.js';
 import { linkSide } from '../../../system/run-link.js';
 import { GRAPHICS_LINK } from './worker.js';
 import { createLinkMemory, linkBytes } from '@bottlify/cellar';
+import { bringDrawingApis } from '../api-code.fixture.js';
+
+await bringDrawingApis();
 
 /**
  * The run's memory every root's rings and lending are placed in, and the RAM it
@@ -64,12 +67,13 @@ function testConnection(options){
     const { dispose, root: make } = end;
     /** The roots made through this end, of a worker others may share. @type {any[]} */
     const made = [];
-    end.root = (...asked)=>{
+    end.root = (api, factory, services, ...rest)=>{
         const { posted } = /** @type {any} */ (options.worker);
         const before = posted.length;
         try
         {
-            return make(...asked);
+            // An engine that keeps no watch.
+            return make(api, factory, { watchWrites: ()=>null, ...services }, ...rest);
         }
         finally
         {

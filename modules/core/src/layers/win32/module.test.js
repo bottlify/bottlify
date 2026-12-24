@@ -104,6 +104,7 @@ function stubHost(){
             answeredElsewhere: ()=>{},
         },
         bridge: {
+            callerThread: ()=>null,
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},
@@ -358,13 +359,16 @@ test('DirectX\'s setup library is answered here even where the program brought i
     await win32Module.dispose();
 });
 
-test('the D3DX helpers are the redistributables, and Windows\' own libraries are not', async()=>{
+test('the D3DX helpers and the VC runtimes are redistributables, Windows\' own are not', async()=>{
     // A bottle carries what an installation put in system32 except the
     // libraries the engine synthesises as Windows' own; these are the ones a
     // setup installs, whose table is only the fallback.
     const api = await createBrought({}, stubHost());
     const redistributable = api.redistributables();
-    assert.equal(redistributable.length, 33);
+    assert.equal(redistributable.length, 40);
+    assert.deepEqual(redistributable.filter((/** @type {string} */ name)=>/^msvc/i.test(name)),
+        ['MSVCR71.dll', 'MSVCP71.dll', 'MSVCP80.dll', 'MSVCR90.dll', 'MSVCP90.dll',
+            'MSVCR120.dll', 'MSVCP120.dll'], 'not MSVCR80, which is always the engine\'s');
     assert.ok(redistributable.includes('d3dx9_24.dll') && redistributable.includes('d3dx9_43.dll'));
     assert.ok(redistributable.includes('d3dx10_33.dll')
         && redistributable.includes('d3dx10_43.dll'));

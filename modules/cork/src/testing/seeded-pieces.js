@@ -17,14 +17,18 @@ import { createCorkRuntime } from '../runtime/runtime.js';
 
 /**
  * @param {Record<string, unknown>} config
- * @param {{ shared?: boolean, now?: () => number, room?: number }} [options]
+ * @param {{ shared?: boolean, placed?: boolean, now?: () => number, room?: number }} [options]
  *     `shared`: the memory a run of several threads has, which a worker can be given without a
- *     copy, and may grow by `room` pages; `now`: its clock
+ *     copy, and may grow by `room` pages; `placed`: that, its code made for a range placed
+ *     anywhere; `now`: its clock
  */
-export function machine(config = {}, { shared = false, now = ()=>0, room = 0 } = {}){
-    const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16 });
+export function machine(config = {}, { shared = false, placed = false, now = ()=>0,
+    room = 0 } = {})
+{
+    const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16,
+        ...placed ? { ramBase: 0, stateAt: 16 << 20, processors: 2 } : {} });
     const pages = pagesFor(layout, tablesSize(layout));
-    const memory = new WebAssembly.Memory(shared
+    const memory = new WebAssembly.Memory(shared || placed
         ? { initial: pages, maximum: pages + room, shared: true } : { initial: pages });
     const bytes = ()=>new Uint8Array(memory.buffer);
     const view = ()=>new DataView(memory.buffer);
@@ -41,6 +45,7 @@ export function machine(config = {}, { shared = false, now = ()=>0, room = 0 } =
     return {
         runtime,
         memory,
+        runtimeLayout: layout,
         /** @param {number} at @param {number[]} code */
         write(at, code){
             bytes().set(code, layout.ramBase + at);
@@ -52,6 +57,9 @@ export function machine(config = {}, { shared = false, now = ()=>0, room = 0 } =
         /** @param {number} index */
         reg(index){
             return view().getUint32(layout.regs + index * 4, true);
+        },
+        eip(){
+            return view().getUint32(layout.eip, true);
         },
     };
 }
@@ -121,14 +129,15 @@ export function random(seed){
  * @returns {Promise<{ runs: string[], ranges: number, workerMs: number, formedInPart: number,
  *     publishedInPart: number, cacheHits: number, compiledApart: number,
  *     lookedUpInPart: number, relinked: number, answeredFirst: number,
- *     sharedModules: number, firstsApart: number }>} each start's exit
+ *     sharedModules: number, firstsApart: number, waited: number }>} each start's exit
  *     kind, retired count and registers, or 'untranslated'; the ranges
  *     lent its batches; the milliseconds translators
  *     emitted for it; the calls that formed or published part of a batch (`holdMs`); the
  *     store's hits, their modules compiled off the thread and the calls that left a batch's
  *     answers half read; the regions relinks moved; and the calls forming or looking up cut
  *     short for another executor's ask (`awaited`); the hits whose modules a runtime sharing
- *     the store had compiled already (`shared-modules.js`); the regions translators formed first
+ *     the store had compiled already (`shared-modules.js`); the regions translators formed first,
+ *     and those that waited for their functions to be compiled (`publishCompiled`)
  */
 export async function observe(seed, config, attach = undefined, options = {}){
     const next = random(seed);
@@ -183,7 +192,8 @@ export async function observe(seed, config, attach = undefined, options = {}){
             publishedInPart: d.publishedInPart, cacheHits: d.cacheHits,
             compiledApart: d.compiledApart, lookedUpInPart: d.lookedUpInPart,
             relinked: d.relinked, answeredFirst: d.answeredFirst,
-            sharedModules: d.sharedModules, firstsApart: d.firstsApart };
+            sharedModules: d.sharedModules, firstsApart: d.firstsApart,
+            waited: d.waitedCompiled };
     }
     finally
     {

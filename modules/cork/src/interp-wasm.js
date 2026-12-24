@@ -14,7 +14,7 @@
  * cost -- a loading phase's first pass, a routine that rewrites itself. This
  * tier runs the integer instruction set straight from guest memory with the
  * flags kept lazy, x87 and SSE as `ir-x87.js` and `ir-simd.js` model them, and
- * leaves the rest -- MMX, the rare and system forms -- to the JavaScript
+ * leaves the rest -- MMX's rare forms, the rare and system ones -- to the JavaScript
  * interpreter an instruction at a time: `run` answers `WasmExit.UNSUPPORTED`
  * with eip at the instruction, unexecuted.
  *

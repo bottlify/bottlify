@@ -524,8 +524,8 @@ async function run(executable, quantum){
     try
     {
         const code = await app.run({ timeoutMs: 30000 });
-        const win32 = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'win32');
-        const bridge = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'bridge');
+        const win32 = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'win32');
+        const bridge = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'bridge');
         return {
             code,
             sections: win32?.metrics?.criticalSections,

@@ -111,7 +111,7 @@ let inGuest = false;
 /**
  * Diagnostics the process asked for while guest code ran - a trap's wait serves the link -
  * answered once that run is over, as between slices.
- * @type {((value: any) => void)[]}
+ * @type {{ resolve: (value: any) => void, whole: boolean }[]}
  */
 const reportsAsked = [];
 
@@ -134,8 +134,10 @@ const executorAccount = cork=>{
     return account;
 };
 
-/** What its translator did and where its time went, for the process's account. */
-const report = ()=>(running === null ? null : { ...executorAccount(running.corkDiagnostics()),
+/** What its translator did and where its time went, for the process's account.
+ * @param {boolean} [whole]  with what the regions are walked for */
+const report = whole=>(running === null ? null : {
+    ...executorAccount(whole ? running.corkDiagnostics() : running.corkFigures()),
     interpreterReused,
     spent: { ...spent, wallMs: performance.now() - spent.startedAt,
         waits: waits?.figures() ?? null },
@@ -146,9 +148,9 @@ const report = ()=>(running === null ? null : { ...executorAccount(running.corkD
  * beside its slices, a report of a game's translator running to hundreds of KB.
  */
 const side = linkSide({ handlers: { translator: loans.handlers, worker: {
-    diagnostics: ()=>(inGuest ? new Promise(resolve=>{
-        reportsAsked.push(resolve);
-    }) : report()),
+    diagnostics: (/** @type {boolean} */ whole)=>(inGuest ? new Promise(resolve=>{
+        reportsAsked.push({ resolve, whole });
+    }) : report(whole)),
 } }, lost: detail=>{
     if (opened !== null)
     {
@@ -237,6 +239,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         },
         // The images its process mapped are read here, where their files lie in the run's
         // cache; a cold body is brought back by the process, which reaches the keeper.
+        cacheIndex: ()=>cache?.shared,
         cacheSpace: cache ? (/** @type {string} */ name)=>joinedSpace(cache, name).space : null,
         warmBody: (/** @type {string} */ space, /** @type {string} */ key)=>
             across('warm', [space, key]),
@@ -298,10 +301,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         words.add(Word.RETIRED, retired);
         if (reportsAsked.length > 0)
         {
-            const value = report();
-            for (const resolve of reportsAsked.splice(0))
+            for (const { resolve, whole } of reportsAsked.splice(0))
             {
-                resolve(value);
+                resolve(report(whole));
             }
         }
         return retired;

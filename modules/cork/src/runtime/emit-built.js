@@ -23,6 +23,7 @@ import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
+import { FIRST_CALL_BYTES, copiesOf } from './compiled-ahead.js';
 import { createLiveBytes } from './live-bytes.js';
 import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
 
@@ -64,8 +65,8 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
  * @property {Uint8Array} module   every region of the batch, one function each
  * @property {({ ok: true, region: BatchRegion } | { ok: false, message: string })[]} results
  *     one per job, in order: a region the emitter failed on is left out of the module
- * @property {number} emitMs
- * @property {number} encodeMs
+ * @property {import('./compiled-ahead.js').Body[]} [bodies]  where it was emitted, its functions
+ * @property {number} emitMs @property {number} encodeMs
  * @property {string} [digest]  `moduleDigest` of `module`, taken by a translation worker
  * @property {Uint8Array} [packed]  its record (`packRegion`) @property {Uint8Array} [framed] kept
  */
@@ -95,7 +96,7 @@ function contextKey(layout, features, options, leaveOut){
         options.precise === true, options.place === true, options.profileCalls === true,
         options.atomic === true,
         options.resume === true, options.callReturn === true,
-        options.linkedCalls !== false, options.looseStacks === true,
+        options.looseStacks === true,
         options.checkReads === true, options.flat === true, options.expansion != null,
         options.crossTailCalls !== false, [...leaveOut].sort(),
         ...options.watchWrites ? ['watchWrites'] : []])
@@ -160,7 +161,7 @@ function flatOf(pairs){
  *     leaveOut?: Set<string> | string[], wide?: boolean, narrow?: boolean,
  *     precise?: boolean, profileCalls?: boolean, resume?: boolean,
  *     atomic?: boolean,
- *     callReturn?: boolean, linkedCalls?: boolean, crossTailCalls?: boolean,
+ *     callReturn?: boolean, crossTailCalls?: boolean, firstCallBytes?: number,
  *     looseStacks?: boolean, checkReads?: boolean, flat?: boolean, watchWrites?: boolean,
  *     memory?: { shared?: boolean, maxPages?: number },
  *     expansion?: import('../emit/region.js').ExpansionNote | null,
@@ -241,7 +242,6 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
         profileCalls: options.profileCalls === true,
         resume: options.resume === true,
         callReturn: options.callReturn === true,
-        linkedCalls: options.linkedCalls !== false,
         looseStacks: options.looseStacks === true,
         checkReads: options.checkReads === true,
         watchWrites: options.watchWrites === true,
@@ -269,6 +269,8 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
         say(index, 'emitted: changed');
         return { ok: false, message: 'changed' };
     };
+    /** @type {import('./compiled-ahead.js').Body[]} */
+    const bodies = [];
     /** @type {BuiltBatch['results']} */
     const results = Array.from({ length: count }, (_, index)=>{
         options.progress?.(index);
@@ -330,9 +332,18 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
             // says which regions the time went to; the names in the order of
             // the functions, the copies' first (`emitCopies`).
             const named = `r${entry.toString(16).padStart(8, '0')}`;
+            bodies.push({ name: exportName, bytes: m.bodyOf(functionIndex).length });
             if (copiesIndex >= 0)
             {
                 m.nameFunction(copiesIndex, `${named}-copies`);
+                // Its region calls it alone: exported to be compiled ahead of that, where that
+                // is worth it (`compileFunctions`).
+                const { length } = m.bodyOf(copiesIndex);
+                if (length >= (options.firstCallBytes ?? FIRST_CALL_BYTES))
+                {
+                    m.exportFunction(copiesOf(exportName), copiesIndex);
+                }
+                bodies.push({ name: copiesOf(exportName), bytes: length });
             }
             m.nameFunction(functionIndex, named);
             return { ok: true, region: { exportName, ...built } };
@@ -346,7 +357,7 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
     const encodedAt = clock();
     // Room before the bytes for the record the store keeps them as (`packRegion`).
     const module = m.toBytes(RECORD_ROOM);
-    return { module, results, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
+    return { module, results, bodies, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
         options: under, ...how ? { how } : {} };
 }
 

@@ -44,7 +44,9 @@ import { callFields } from './wire.fixture.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { sharedGuest } from './lending.fixture.js';
 import { serveWhileWaiting } from '@bottlify/cellar';
-import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from '../d3d9/constants.js';
+import {
+    D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK,
+} from '../d3d9/constants.js';
 import {
     D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS, D3DTS, D3DTSS,
 } from '../d3d8/constants.js';
@@ -365,7 +367,8 @@ async function rig(version, way, caps = {}){
             };
             close = carried.close;
             lent = ()=>sender.lentBy();
-            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
+            d3d = recordedDirect3D(factory, { ...deviceRooms(), watchWrites: null,
+                ...services, holdPages }, sender);
         }
         else if (way.startsWith('ring'))
         {
@@ -408,7 +411,8 @@ async function rig(version, way, caps = {}){
                 receiver.close();
             };
             lent = ()=>sender.lentBy();
-            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
+            d3d = recordedDirect3D(factory, { ...deviceRooms(), watchWrites: null,
+                ...services, holdPages }, sender);
         }
     }
     return { version, way, d3d, gpu, memory, settle, release, meanwhile, close, lent, given,
@@ -3327,6 +3331,59 @@ test('Direct3D 8: a target copied into two surfaces with nothing waited on in be
         }
     }
 });
+test('Direct3D 9: a NULL target locked, drawn into beside a depth buffer and as a texture\'s level,'
+    + ' plays what the device drew itself, and a small target is stretched onto the screen after',
+async()=>{
+    // Wine's d3d9 device.c test_surface_format_null and visual.c test_null_format.
+    await same(9, async run=>{
+        const { device, vertices, indices } = await device9(run);
+        const tex = await makeTexture(run, device, 'tex', { levels: 1, seed: 31 });
+        /** @type {{ surface?: any }[]} */
+        const [back, none, small, depth, level] = [{}, {}, {}, {}, {}];
+        /** @type {{ texture?: any }} */
+        const texture = {};
+        await run.call('GetRenderTarget', ()=>device.GetRenderTarget(0, back), [back]);
+        await run.call('CreateRenderTarget NULL', ()=>device.CreateRenderTarget(32, 32,
+            D3DFMT.NULL, true, none), [none]);
+        await run.call('CreateRenderTarget', ()=>device.CreateRenderTarget(16, 16,
+            D3DFMT.A8R8G8B8, false, small), [small]);
+        await run.call('CreateDepthStencilSurface', ()=>device.CreateDepthStencilSurface(32, 32,
+            D3DFMT.D24S8, depth), [depth]);
+        await run.call('CreateTexture NULL', ()=>device.CreateTexture(32, 32, 0,
+            D3DUSAGE.RENDERTARGET, D3DFMT.NULL, D3DPOOL.DEFAULT, texture), [texture]);
+        await run.call('GetSurfaceLevel', ()=>texture.texture.GetSurfaceLevel(1, level), [level]);
+        /** @type {{ pBits?: number, Pitch?: number }} */
+        const bits = {};
+        await run.call('LockRect', ()=>none.surface.LockRect(bits, null, 0), [bits]);
+        assert.ok(bits.pBits && bits.Pitch === 32 * 4);
+        fillRows(run, /** @type {number} */ (bits.pBits), 128, 32, 128, 7);
+        await run.call('UnlockRect', ()=>none.surface.UnlockRect());
+        await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+        await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, 0, STRIDE));
+        await run.call('SetIndices', ()=>device.SetIndices(indices));
+        await run.call('BeginScene', ()=>device.BeginScene());
+        for (const [name, target] of /** @type {[string, any][]} */ ([['none', none.surface],
+            ['level', level.surface], ['small', small.surface], ['none', none.surface]]))
+        {
+            await run.call(`SetRenderTarget ${name}`, ()=>device.SetRenderTarget(0, target));
+            await run.call('SetDepthStencilSurface', ()=>device.SetDepthStencilSurface(
+                name === 'small' ? null : depth.surface));
+            await run.call('Clear', ()=>device.Clear(0, null, name === 'small' ? D3DCLEAR.TARGET
+                : D3DCLEAR.TARGET | D3DCLEAR.ZBUFFER, 0xff102030, 1, 0));
+            await drawQuad9(run, device, name, tex, 0);
+        }
+        await run.call('EndScene', ()=>device.EndScene());
+        assert.equal(await run.call('StretchRect', ()=>device.StretchRect(small.surface, null,
+            back.surface, null, 1)), D3D_OK);
+        assert.equal(await run.call('StretchRect of none', ()=>device.StretchRect(none.surface,
+            null, back.surface, null, 1)), D3DERR_INVALIDCALL);
+        await run.call('SetRenderTarget back', ()=>device.SetRenderTarget(0, back.surface));
+        await run.call('Present', ()=>device.Present());
+        await run.call('idle', ()=>device.idle());
+        await run.look('end');
+    });
+});
+
 test('pixels on their way back to surfaces the program has let go of are written before the memory'
     + ' is given back, whatever asked for them', async()=>{
     /**

@@ -264,12 +264,16 @@ function fakeGpu(){
             listeners.set(type, handler);
         },
         createCommandEncoder: ()=>({ copyTextureToTexture(){}, finish(){} }),
+        destroy: ()=>void asked.destroyed++,
     };
     /** @type {any[]} */
     const requested = [];
+    const asked = { adapters: 0, destroyed: 0 };
     return {
         /** What the device was asked for, one descriptor per requestDevice. */
         requested,
+        /** The adapters asked for, and the devices ended. */
+        asked,
         /** What the device would report: an error the engine did not catch. @param {string} message */
         fail(message){
             listeners.get('uncapturederror')?.({ error: { message } });
@@ -277,7 +281,7 @@ function fakeGpu(){
         /** The device lost, as a driver reset or a GPU process crash loses it. */
         lose: (/** @type {string} */ reason, /** @type {string} */ message)=>lose({ reason, message }),
         gpu: {
-            requestAdapter: async()=>({
+            requestAdapter: async()=>++asked.adapters && ({
                 features: new Set(['texture-compression-bc', 'depth-clip-control', 'shader-f16']),
                 info: { vendor: 'fake', architecture: '', description: 'a stand-in' },
                 requestDevice: async(/** @type {any} */ descriptor)=>{
@@ -367,7 +371,7 @@ async function connect(options = {}, { journal, duringBuild, on, ...deps } = {})
     const channel = new MessageChannel();
     const app = fakeApp({ ...journal });
     const keeper = openTestKeeper();
-    const { gpu, canvas, screen, fail, lose, requested } = fakeGpu();
+    const { gpu, canvas, screen, fail, lose, requested, asked } = fakeGpu();
     /** @type {any} */
     let built = null;
     const serving = serveEngine(channel.port2, {
@@ -411,7 +415,7 @@ async function connect(options = {}, { journal, duringBuild, on, ...deps } = {})
         on,
     });
     return { remote, app, worker, enginePort: channel.port2, canvas, keeper, built: ()=>built,
-        gpuFails: fail, gpuLost: lose, requested };
+        gpuFails: fail, gpuLost: lose, requested, asked };
 }
 
 test('a bundle kept on this device crosses as its file and is read from it a range at a time',
@@ -446,7 +450,7 @@ test('start rebuilds on the worker what could not cross: fetch, device, watch, s
     assert.equal(options.device.fog, false);
     assert.equal(options.device.maxDraws, 3);
     assert.deepEqual(options.device.adapter, { vendor: 'fake', architecture: '',
-        description: 'a stand-in' });
+        description: 'a stand-in', features: [] });
     assert.equal(options.watchImport('STORM.dll', '_Foo@8', 1)?.args, 2);
     assert.equal(options.watchImport('game.dll', null, 268)?.args, 6);
     assert.equal(options.watchImport('other.dll', '_Foo@8', 1), null);
@@ -1658,11 +1662,12 @@ test('dense ranges and shared buffers keep their boundaries when rebuilt on the 
  * (`graphics-stays.worker.fixture.js`), and the program's run they join.
  *
  * @param {import('node:test').TestContext} t
- * @param {{ leaves: boolean }} how  whether one comes out of its run
+ * @param {{ leaves: boolean, refuses?: boolean, vendor?: string }} how  whether one comes out
+ *     of its run, whether it has no GPU, and whose
+ * @param {any} [deps]  as `connect`'s
  */
-async function drawingThreads(t, how){
+async function drawingThreads(t, how, deps){
     const run = await createMemory({ memory: { hot: 16 << 20 } });
-    t.after(()=>run.close());
     /** @type {{ thread: NodeWorker, canvases: any[] }[]} */
     const workers = [];
     /** @type {Record<string, any>} */
@@ -1672,6 +1677,8 @@ async function drawingThreads(t, how){
         Object.assign(globals, before);
         await Promise.all(workers.map(({ thread })=>thread.terminate()));
     });
+    // After its threads: one alive still reads its link, and the run is gone from under it.
+    t.after(()=>run.close());
     globals.Worker = class extends NodeWorker {
         constructor(){
             super(new URL('./graphics-stays.worker.fixture.js', import.meta.url),
@@ -1690,11 +1697,16 @@ async function drawingThreads(t, how){
         }
     };
     globals.OffscreenCanvas = class {
-        static [Symbol.hasInstance] = ()=>true;
+        /** What crosses here is plain: it has its method from now on. @param {any} canvas */
+        static [Symbol.hasInstance](canvas){
+            Object.defineProperty(canvas, 'getContext', { configurable: true, value: ()=>
+                ({ configure(){}, getCurrentTexture: ()=>({}) }) });
+            return true;
+        }
     };
     /** @type {any[]} */
     const drawings = [];
-    const wire = await connect({}, { screenOf: undefined, duringBuild: async built=>{
+    const wire = await connect({}, { screenOf: undefined, ...deps, duringBuild: async built=>{
         drawings.push(await built.options.device.openWorker(run));
     } });
     /** Another program over the same worker. @param {any} canvas */
@@ -1746,6 +1758,84 @@ for (const { how, dies, said } of [
             await own.dispose();
         });
 }
+
+test('where the graphics worker shows, the engine asks for no GPU of its own until a program does',
+    async t=>{
+        const { remote, built, requested, asked } = await drawingThreads(t, { leaves: true });
+        assert.deepEqual([asked.adapters, requested.length], [0, 0]);
+        assert.deepEqual(remote.adapter, { vendor: 'worker\'s', architecture: '', description: '' },
+            'the card is the one that draws');
+        const { device } = built();
+        assert.equal(device.own(), null);
+        // Asked twice before it is there, by two programs, say.
+        const [one, other] = await Promise.all([device.openDevice(), device.openDevice()]);
+        assert.ok(one && one === other && one === device.own());
+        assert.deepEqual([asked.adapters, requested.length], [1, 1]);
+        assert.ok(requested[0].requiredFeatures.includes('depth-clip-control'));
+        await remote.dispose();
+        assert.equal(asked.destroyed, 1, 'and it ends with the run');
+    });
+
+test('a GPU device still being made as its run ends is ended as it comes', async t=>{
+    let destroyed = 0;
+    /** @type {(device: any) => void} */
+    let give = ()=>{};
+    const { remote, built } = await drawingThreads(t, { leaves: true }, { gpu: {
+        requestAdapter: async()=>({ features: new Set(), requestDevice: ()=>new Promise(resolve=>{
+            give = resolve;
+        }) }) } });
+    const coming = built().device.openDevice();
+    await new Promise(resolve=>setImmediate(resolve));
+    await remote.dispose();
+    give({ addEventListener(){}, destroy: ()=>void destroyed++ });
+    await assert.rejects(coming, /the run is over/);
+    assert.equal(destroyed, 1);
+});
+
+test('a GPU device refused once is asked for anew by the next who wants it', async t=>{
+    let adapters = 0;
+    const { built } = await drawingThreads(t, { leaves: true }, { gpu: {
+        requestAdapter: async()=>(adapters++ === 0 ? null : { features: new Set(),
+            requestDevice: async()=>({ addEventListener(){}, destroy(){} }) }) } });
+    const { device } = built();
+    await assert.rejects(device.openDevice());
+    assert.ok(await device.openDevice());
+    assert.equal(adapters, 2);
+});
+
+test('where no graphics worker opens, the engine makes its device then, and draws', async t=>{
+    t.mock.method(console, 'warn', ()=>{});
+    const { remote, drawings, asked, requested } = await drawingThreads(t,
+        { leaves: true, refuses: true });
+    const [drawing] = drawings;
+    assert.equal(drawing.worker, null);
+    assert.equal(typeof drawing.screen.configure, 'function');
+    assert.ok(drawing.device?.queue, 'handed with the answer');
+    assert.equal(remote.adapter.vendor, 'fake');
+    assert.deepEqual([asked.adapters, requested.length], [1, 1]);
+});
+
+test('on SwiftShader the worker draws and the engine shows, on a device made for it', async t=>{
+    const { remote, drawings, asked, requested, workers } = await drawingThreads(t,
+        { leaves: true, vendor: 'google swiftshader' });
+    const [drawing] = drawings;
+    assert.ok(drawing.worker && drawing.link, 'it draws');
+    assert.equal(drawing.shows, undefined);
+    assert.deepEqual(workers[0].canvases, []);
+    assert.ok(drawing.device?.queue && drawing.screen);
+    assert.equal(remote.adapter.vendor, 'google swiftshader', 'the card that draws');
+    assert.deepEqual([asked.adapters, requested.length], [1, 1]);
+});
+
+test('with no GPU to be had a start is refused as ever, though the worker was asked first',
+    async t=>{
+        t.mock.method(console, 'warn', ()=>{});
+        t.mock.method(console, 'error', ()=>{});
+        await assert.rejects(drawingThreads(t, { leaves: true, refuses: true },
+            { gpu: { requestAdapter: async()=>null } }), (/** @type {any} */ e)=>
+            e.reason === 'no GPU adapter'
+                && e.message === 'WebGPU is present but no adapter answered requestAdapter');
+    });
 
 test('another canvas begins anew, and the worker that had the one before is ended', async t=>{
     const { remote, workers, drawings, next } = await drawingThreads(t, { leaves: true });

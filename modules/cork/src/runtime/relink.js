@@ -162,8 +162,8 @@ export function createRelink(state){
             return;
         }
         const out = rt.translators.some(one=>one.pending?.relink !== undefined)
-            || rt.toPublish.some(batch=>batch.waiting.some(one=>(one.relink?.store ?? null)
-                !== null));
+            || [...rt.toPublish.flatMap(batch=>batch.waiting), ...rt.uncompiled]
+                .some(one=>(one.relink?.store ?? null) !== null);
         if (relinkQueue === null && adopting === null && !out)
         {
             claimed = false;
@@ -380,6 +380,47 @@ export function createRelink(state){
         return true;
     };
 
+    /** The relink under way as it began (`relinkWave`), null with none. @type {{ from: number,
+     *     regions: number, modules: number, mixed: number } | null} */
+    let wave = null;
+    /** A relink begins: what is held, how many old modules its regions leave, and how many of
+     * those have hot and cold both. @param {RegionRecord[]} hot @param {RegionRecord[]} cold */
+    const waveBegins = (hot, cold)=>{
+        const hotIn = new Set(hot.map(record=>record.held));
+        const coldIn = new Set(cold.map(record=>record.held));
+        rt.heldMost = rt.heldBytes;
+        wave = { from: rt.heldBytes, regions: hot.length + cold.length,
+            modules: new Set([...hotIn, ...coldIn]).size,
+            mixed: [...hotIn].filter(module=>coldIn.has(module)).length };
+        const took = counts.relinkTook;
+        for (const module of new Set([...hotIn, ...coldIn]))
+        {
+            const ran = module === undefined ? 0
+                : [...module.records].filter(({ entry })=>rt.entered.lately(entry)).length;
+            const held = module?.records.size ?? 0;
+            const bytes = module?.bytes ?? 0;
+            took.modules++;
+            took.regions += held;
+            took.bytes += bytes;
+            took.idleRegions += held - ran;
+            took.idleModules += ran === 0 ? 1 : 0;
+            took.idleBytes += ran === 0 ? bytes : 0;
+        }
+    };
+    /** The relink over, its last chunk applied: said where none grew more. */
+    const waveOver = ()=>{
+        if (wave === null)
+        {
+            return;
+        }
+        const { from, most } = counts.relinkWave;
+        if (rt.heldMost - wave.from >= most - from)
+        {
+            Object.assign(counts.relinkWave, wave, { most: rt.heldMost, after: rt.heldBytes });
+        }
+        wave = null;
+    };
+
     /**
      * One step of a relink, when the translator is otherwise idle: once enough
      * batch modules have gathered and none has come for `relinkQuiet` instructions
@@ -397,6 +438,7 @@ export function createRelink(state){
         }
         if (relinkQueue === null)
         {
+            waveOver();
             if (mergeStep(store))
             {
                 return true;
@@ -440,6 +482,7 @@ export function createRelink(state){
             const queue = left=>[...chunksOf(byModule(hot.filter(left)), settings.relinkRegions),
                 ...chunksOf(byModule(cold.filter(left)),
                     Math.min(settings.relinkCold, settings.relinkRegions))];
+            waveBegins(hot, cold);
             rt.modulesSinceRelink = 0;
             quietElsewhere = false;
             adoptionLeft = false;

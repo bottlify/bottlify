@@ -11,7 +11,7 @@ import { TEB, TEB64 } from '../layers/win32/kernel32/teb.js';
 import {
     moduleKeyOf, openFilm, withLibraryExtension,
 } from './libraries.js';
-import { GRAPHICS_CHOICES } from '../layers/graphics/choice.js';
+import { GRAPHICS_CHOICES, shownCard } from '../layers/graphics/choice.js';
 import { CORK_TSC_MHZ } from '../layers/cpu/machine.js';
 import { DIR_EXCEPTION } from '../layers/loader/internal/pe.js';
 import { wholeAddress } from '../system/address.js';
@@ -212,7 +212,7 @@ export async function layerConfig(deps){
             // Where the reader above finds it for a thread with a block,
             // read there directly.
             lastErrorOffset: (long ? TEB64 : TEB).LAST_ERROR,
-            // An address past 4 GiB a handler took as its low dword (`watchCut`).
+            // A 64-bit call to a function with no signature.
             divergence: reportDivergence,
             // Costly and off unless asked for; see the dispatcher.
             traceStrings: options.traceStrings ?? false,
@@ -451,6 +451,9 @@ export async function layerConfig(deps){
                 },
             } : {},
             choice: options.graphicsApi,
+            // The GPU that draws, and the card the machine is shown with.
+            gpu: options.gpu,
+            card: shownCard(options),
             // The run's memory: a root's rings lie there, and where the RAM lies in it (as
             // the cpu's above) a root lends from it, its lending placed there.
             run: options.run,
@@ -505,10 +508,6 @@ export async function layerConfig(deps){
             device: options.device
                 ? {
                     ...options.device,
-                    // The profile the adapter is shown with (`seam/adapter.js`).
-                    adapter: options.gpuProfile && options.gpuProfile !== 'host'
-                        ? { ...options.device.adapter, profile: options.gpuProfile }
-                        : options.device.adapter,
                     /** @param {any} frame */
                     presentTo: frame=>{
                         closeFrame();
@@ -641,6 +640,8 @@ export async function layerConfig(deps){
                 const bundle = blocks();
                 return bundle?.refusal?.(space, name) ?? bundle?.bring?.(space, name) ?? null;
             },
+            need: (/** @type {string} */ space, /** @type {string[]} */ names)=>
+                blocks()?.need?.(space, names) ?? null,
             bringNow: (/** @type {string} */ space, /** @type {string} */ name)=>{
                 const bundle = blocks();
                 if (typeof bundle?.bringNow !== 'function')
@@ -672,6 +673,7 @@ export async function layerConfig(deps){
             directx: options.graphicsApi
                 ? GRAPHICS_CHOICES[options.graphicsApi].directx ?? undefined : undefined,
             compatibility: compatibilityOf(options.executable),
+            videoCard: shownCard(options),
             // The speed the registry reports: the rate the engine's rdtsc
             // advances at.
             processorMhz: CORK_TSC_MHZ,
@@ -755,6 +757,7 @@ export async function layerConfig(deps){
             // graphics layer above. Every call goes through a thunk for the
             // reason the mixer does: graphics is created after win32.
             graphics: {
+                bringOpengl: ()=>core().api('graphics').bring('OPENGL32.dll'),
                 pixelFormat: {
                     size: ()=>core().api('graphics').opengl().pixelFormat.size(),
                     count: ()=>core().api('graphics').opengl().pixelFormat.count(),

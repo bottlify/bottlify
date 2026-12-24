@@ -75,9 +75,14 @@ const OWN = NULL_FRAME + (1 << 17);
  * The entry hash, last of the tables: its size is the layout's (`hashSlots`). Open
  * addressing over the guest address, slots of the address, the region's index in the
  * function table, the block's label and the x87 top it was compiled for (8 for any); an
- * empty slot holds address 0, a removed one all ones.
+ * empty slot holds address 0, a removed one all ones. It begins on a page, as a block of code
+ * has whole pages of it (`slotOf`).
  */
-const HASH = OWN + 16 + 4096 * 24;
+const HASH = Math.ceil((OWN + 16 + 4096 * 24) / 4096) * 4096;
+/** The hash's formula (`slotOf` in entries.js): the bits of an address within a block of code
+ * that keeps its entries together, the bits of a slot within the block's, the factor, and the
+ * slots looked at one beside another before a search leaves the block. */
+export const HASH_BLOCK = 13, HASH_WITHIN = 1023, HASH_FACTOR = 0x9e3779b1, HASH_NEAR = 16;
 
 export const Tables = Object.freeze({
     PAGE_FLAGS: 0,
@@ -274,7 +279,7 @@ export const LOW_STATE = 4096;
  * Where in the first executor's state page a growing layout keeps the mask a
  * read left untested is wrapped by (`ramFloor`, `wrapIntoRam`): the page's last
  * word, past the state block, the NaN record, the interrupt word and the call
- * stack's return addresses (`CallStack`, to 3600 at its deepest), short of the
+ * stack's return addresses (`CallStack`, to 3612 at its deepest), short of the
  * wasm interpreter's statics (`state-page.test.js` holds them apart). One word,
  * the process's: every executor reads it.
  */

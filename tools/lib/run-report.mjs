@@ -53,6 +53,35 @@ export function describeShare(cork){
 }
 
 /**
+ * The relink that had the most held at once: what was held as it began, at the most with old and
+ * new modules side by side, and after; and how many of the old it could let go of only once hot
+ * and cold regions alike had moved.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeRelinkWave({ relinkWave: wave }){
+    return wave ? `the relink that held the most: ${mib(wave.from)} MiB as it began,`
+        + ` ${mib(wave.most)} at the most, ${mib(wave.after)} after; ${wave.regions} regions of`
+        + ` ${wave.modules} modules, ${wave.mixed} of them with hot and cold both`
+        : `the relink that held the most: ${wave === null ? 'none was made' : 'not measured'}`;
+}
+
+/**
+ * What the relinks took over in all, and how much of it the program had not entered lately: code
+ * a move makes no faster.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeRelinkTook({ relinkTook: took }){
+    return took ? `the relinks took ${took.regions} regions of ${took.modules} modules,`
+        + ` ${mib(took.bytes)} MiB; not entered lately: ${took.idleRegions} regions, and all of`
+        + ` ${took.idleModules} modules, ${mib(took.idleBytes)} MiB`
+        : 'what the relinks took: not measured';
+}
+
+/**
  * Where the translator's batches were made, in one line (cork's `batchRooms`): in ranges of
  * the run's free pages, or in arrays of their own.
  *
@@ -193,11 +222,28 @@ export function describeHeldTwice(corks){
 }
 
 /**
+ * What a run went on making (cork's `madeLog`): a line a minute, by why, and the addresses each
+ * reason met most often.
+ *
+ * @param {ReturnType<ReturnType<typeof
+ *     import('../../modules/cork/src/runtime/made-log.js').createMadeLog>['report']>} made
+ * @returns {string[]}
+ */
+export function describeMade({ minutes, again }){
+    return [...Object.entries(minutes).map(([minute, row])=>`minute ${minute}: ${
+        Object.entries(row).map(([why, { regions, guest, stored }])=>`${why} ${regions}${
+            guest > 0 ? ` (${(guest / 1024).toFixed(0)} KB of code)` : ''}${
+            stored > 0 ? `, ${stored} of them stored` : ''}`).join('; ')}`),
+    ...Object.entries(again).filter(([, met])=>met.length > 0).map(([why, met])=>
+        `most often ${why}: ${met.map(([at, times])=>`${at} x${times}`).join(', ')}`)];
+}
+
+/**
  * The regions let go and asked for again (cork's `returns`): how many, after how long, and
  * how many of them had been let go before.
  *
  * @param {{ regions: number, afterSeconds: Record<string, number>,
- *     byTime: Record<string, number> } | undefined} returns
+ *     byTime: Record<string, number>, from: Record<string, number> } | undefined} returns
  * @returns {string}
  */
 export function describeReturns(returns){
@@ -205,10 +251,13 @@ export function describeReturns(returns){
     {
         return 'not measured';
     }
-    const { regions, afterSeconds: { more, ...ages }, byTime } = returns;
+    const { regions, afterSeconds: { more, ...ages }, byTime, from } = returns;
     return regions === 0 ? '0' : `${regions} regions (gone ${Object.entries(ages)
         .map(([age, n])=>`up to ${age} s ${n}`).join(', ')}, longer ${more}; for the first time`
-        + ` ${byTime[1]}, the second ${byTime[2]}, the third ${byTime[3]}, later ${byTime.more})`;
+        + ` ${byTime[1]}, the second ${byTime[2]},`
+        + ` the third ${byTime[3]}, later ${byTime.more}; cut out of`
+        + ` their stored module ${from.cut}, in it whole ${from.module}, in an instance still here`
+        + ` ${from.instance}, formed again ${from.formed})`;
 }
 
 /**
@@ -370,9 +419,53 @@ export function describeFootprint(looks){
         + ` the GPU process ${mb(last.gpu)}; the whole browser ${mb(last.all)}`;
 }
 
+/**
+ * What the run's memory holds beside the cache and the programs' frames (`runPlaces`).
+ *
+ * @param {any} places
+ */
+export function describeRunPlaces(places){
+    if (!places)
+    {
+        return 'placed in the run\'s memory: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
+    return `placed in the run's memory: ${mb(places.placed)}, ${mb(places.touched)} of it touched,`
+        + ` in ${places.runs} places of whole pages; the longest ${places.ranges.slice(0, 8)
+            .map((/** @type {any} */ one)=>`${mb(one.bytes)} (${mb(one.touched)})`).join(', ')}`;
+}
+
 /** The longest call of the disk within a hold. @param {any} call @returns {string} */
 const holdCall = call=>(call ? ` (${call.call} ${call.file} ${call.ms.toFixed(1)}, ${
     call.bytes} bytes)` : '');
+
+/** Why the cache let a body go that its disk should have had (Cellar's `figures().goneWhy`). */
+const DISK_LOSSES = ['diskFull', 'refused', 'notOpen', 'lost'];
+
+/**
+ * The run cache's disk, and the bodies gone for want of it apart from those let go in the
+ * ordinary way: such a one is fetched or made again, or missed.
+ *
+ * @param {any} figures  the cache's `figures()`
+ */
+function describeCacheDisk(figures){
+    const said = (/** @type {number | undefined} */ value)=>value ?? 'not measured';
+    const size = (/** @type {number | undefined} */ value)=>(value === undefined ? 'not measured'
+        : `${mib(value)} MiB`);
+    const why = figures.goneWhy;
+    const named = (/** @type {string[]} */ names)=>names.map(name=>`${name} ${why[name]}`)
+        .join(', ') || 'none';
+    const reasons = Object.keys(why ?? {});
+    // No bound is Infinity, which a page hands over as null.
+    const most = figures.diskMostBytes === Infinity || figures.diskMostBytes === null
+        ? 'no bound' : size(figures.diskMostBytes);
+    return `its disk ${size(figures.diskBytes)} of ${most} (full ${said(figures.diskFull)} times,`
+        + ` no pack open ${said(figures.packNotOpen)}, failures ${said(figures.diskFailures)}),`
+        + ` given way ${size(figures.gaveWayBytes)}; gone though the disk should have had them:`
+        + ` ${why ? named(reasons.filter(name=>DISK_LOSSES.includes(name))) : 'not measured'}`
+        + `; gone else: ${why ? named(reasons.filter(name=>!DISK_LOSSES.includes(name)))
+            : 'not measured'}`;
+}
 
 /**
  * The run's cache in one line: its budget, the segments and bytes placed now
@@ -404,6 +497,7 @@ export function describeRunCache(figures){
             + ` of what a run before left (${figures.openFlushMs.toFixed(1)} ms, at most`
             + ` ${figures.openFlushMsPeak.toFixed(1)}), ${figures.sumsChecked} bodies held against`
             + ` their sums, ${figures.sumsWrong} of them wrong`)
+        + `, ${describeCacheDisk(figures)}`
         + describeSpaces(figures.spaces)
         + (figures.roundingBytesPeak === undefined ? '; at the most placed: not measured'
             : `; at the most placed (${mib(figures.placedBytesPeak)} MiB), rounding`

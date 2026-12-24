@@ -11,11 +11,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import { TRANSPARENT_PIXEL } from './brush.js';
 import { bitBlt, stretchBlt } from './blit.js';
 import { rop2Table } from './rop.js';
 import { createPainter } from './shapes.js';
 import { createSurface, viewOf } from './surface.js';
+import { wordsOf } from './words.js';
 
 /** Pseudorandom whole numbers below `most`, the same for one seed. @param {number} seed */
 function dice(seed){
@@ -223,4 +225,16 @@ test('a stretch at its own size is the blit', ()=>{
         stretchBlt({ ...options, dest: other, srcWidth: options.width, srcHeight: options.height });
         assert.deepEqual(other.bytes, one.bytes, `seed ${seed}: ${JSON.stringify(kind)}`);
     }
+});
+
+test('the words of a surface with no table are asked for with nothing made', async()=>{
+    const DRAWS = 10_000;
+    const surface = createSurface({ width: 1, height: 1, bitCount: 32 });
+    const made = await bytesMadeIn('gdi/words.js', ()=>{
+        for (let i = 0; i < DRAWS; i++)
+        {
+            wordsOf(surface);
+        }
+    }) / DRAWS;
+    assert.ok(made < 8, `${made} bytes a draw`);
 });

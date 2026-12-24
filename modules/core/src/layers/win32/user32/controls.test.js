@@ -68,6 +68,7 @@ const WM_COMMAND = 0x0111;
 const WM_VSCROLL = 0x0115;
 const WM_LBUTTONDOWN = 0x0201;
 const WM_LBUTTONUP = 0x0202;
+const WM_MOUSEMOVE = 0x0200;
 const WM_NCLBUTTONDOWN = 0x00a1;
 const WM_NCHITTEST = 0x0084;
 const WM_CTLCOLORSTATIC = 0x0138;
@@ -1639,6 +1640,223 @@ test('a list box\'s selection: one item or a set, its caret and anchor, fixed wh
     assert.equal(send(single, LB_GETSELCOUNT), -1);
 });
 
+/**
+ * A list box of ten items, five rows showing, with what a person does to it and what it says.
+ *
+ * @param {number} style
+ */
+async function listInHand(style){
+    const [LB_GETANCHORINDEX, LB_GETCARETINDEX, LB_GETSEL, LB_GETTOPINDEX] = [0x019d, 0x019f,
+        0x0187, 0x018e];
+    const WM_CAPTURECHANGED = 0x0215;
+    const context = setup();
+    const dialog = await openDialog(context);
+    const { fns, memory } = context;
+    const send = (/** @type {number} */ message, wParam = 0, lParam = 0)=>
+        fns.SendMessageA.handler([list, message, wParam, lParam]);
+    const row = context.gdi.draw.measure(context.gdi.windowContext(dialog, null), 'M').height;
+    memory.putString(TEXT, 'ListBox');
+    const list = fns.CreateWindowExA.handler([0, TEXT, 0, WS_CHILD | WS_VISIBLE | LBS_NOTIFY
+        | style, 8, 60, 100, row * 5, dialog, 400, HINSTANCE, 0]);
+    for (let at = 0; at < 10; at++)
+    {
+        memory.putString(TEXT, `Item ${at}`);
+        await send(LB_ADDSTRING, 0, TEXT);
+    }
+    /** Where an item's row is, by the top one showing. @param {number} item */
+    const over = item=>((item - send(LB_GETTOPINDEX)) * row + 3 << 16 | 5) >>> 0;
+    return { ...context, list, send,
+        press: async(/** @type {number} */ item, keys = 0)=>send(WM_LBUTTONDOWN, 1 | keys,
+            over(item)),
+        move: async(/** @type {number} */ item, keys = 0)=>send(WM_MOUSEMOVE, 1 | keys,
+            over(item)),
+        up: async()=>send(WM_LBUTTONUP, 0, 0),
+        /** @param {number} code @param {boolean} [shift] */
+        type: async(code, shift = false)=>{
+            // A key is down from its message's leaving the queue.
+            shift && context.key(WM_KEYDOWN, VK_SHIFT);
+            await context.pump();
+            await send(WM_KEYDOWN, code, 1);
+            shift && context.key(WM_KEYUP, VK_SHIFT);
+            await context.pump();
+        },
+        selected: ()=>Array.from({ length: 10 }, (_, at)=>at).filter(at=>send(LB_GETSEL, at) > 0),
+        anchor: ()=>send(LB_GETANCHORINDEX),
+        caret: ()=>send(LB_GETCARETINDEX),
+        top: ()=>send(LB_GETTOPINDEX),
+        /** How many times the selection's change has been said. */
+        said: ()=>context.commands().filter(([id, code])=>id === 400 && code === LBN_SELCHANGE)
+            .length,
+        capture: ()=>fns.GetCapture.handler([]),
+        loseCapture: async()=>send(WM_CAPTURECHANGED, 0, dialog),
+    };
+}
+const [MK_SHIFT, MK_CONTROL] = [4, 8];
+const [LBS_MULTIPLESEL, LBS_EXTENDEDSEL] = [0x0008, 0x0800];
+
+test('an extended list box: a click takes one, Ctrl one more or less, Shift all from the anchor',
+    async()=>{
+        const at = await listInHand(LBS_EXTENDEDSEL);
+        const click = async(/** @type {number} */ item, keys = 0)=>{
+            await at.press(item, keys);
+            await at.up();
+            return at.selected();
+        };
+        assert.deepEqual(await click(1), [1]);
+        assert.deepEqual(await click(3, MK_CONTROL), [1, 3]);
+        assert.deepEqual([at.anchor(), at.caret()], [3, 3], 'the anchor goes with a Ctrl click');
+        assert.deepEqual(await click(1, MK_CONTROL), [3], 'and it takes one back');
+        assert.deepEqual(await click(4, MK_SHIFT), [1, 2, 3, 4], 'from the anchor');
+        assert.deepEqual([at.anchor(), at.caret()], [1, 4], 'which stays for the next');
+        assert.deepEqual(await click(0, MK_SHIFT), [0, 1]);
+        assert.deepEqual(await click(4, MK_CONTROL), [0, 1, 4]);
+        assert.deepEqual(await click(2, MK_SHIFT | MK_CONTROL), [0, 1, 2, 3, 4],
+            'the range beside what was');
+        assert.deepEqual(await click(2), [2], 'a click alone lets the others go');
+        assert.equal(at.said(), 8, 'said once for each click');
+        const fresh = await listInHand(LBS_EXTENDEDSEL);
+        await fresh.press(2, MK_SHIFT);
+        assert.deepEqual(fresh.selected(), [0, 1, 2], 'with no anchor, from the caret');
+    });
+
+test('an item Ctrl takes back is drawn as the others are', async()=>{
+    const at = await listInHand(LBS_EXTENDEDSEL);
+    const pixel = (/** @type {number} */ item)=>{
+        at.fns.GetWindowRect.handler([at.list, OUT]);
+        const height = at.gdi.draw.measure(at.gdi.windowContext(at.list, null), 'M').height;
+        return at.desktop.read(at.memory.u32(OUT) + 90,
+            at.memory.u32(OUT + 4) + item * height + 4);
+    };
+    await at.press(1);
+    await at.up();
+    await at.pump();
+    assert.notEqual(pixel(1), pixel(3), 'selected');
+    await at.press(1, MK_CONTROL);
+    await at.up();
+    await at.pump();
+    assert.deepEqual(at.selected(), []);
+    assert.equal(pixel(1), pixel(3), 'the caret on it is not a selection');
+});
+
+test('a drag over an extended list box selects from where it began, and says so at the release',
+    async()=>{
+        const at = await listInHand(LBS_EXTENDEDSEL);
+        await at.move(3);
+        assert.deepEqual(at.selected(), [], 'no button was pressed on it');
+        await at.press(1);
+        assert.equal(at.capture(), at.list);
+        await at.move(3);
+        assert.deepEqual(at.selected(), [1, 2, 3]);
+        await at.move(2);
+        assert.deepEqual(at.selected(), [1, 2], 'back again');
+        await at.move(0);
+        assert.deepEqual([at.selected(), at.anchor(), at.caret()], [[0, 1], 1, 0]);
+        assert.equal(at.said(), 0, 'nothing said while the button is held');
+        await at.up();
+        assert.deepEqual([at.said(), at.capture()], [1, 0]);
+        await at.move(4);
+        assert.deepEqual(at.selected(), [0, 1], 'let go');
+
+        await at.press(3, MK_CONTROL);
+        await at.move(4, MK_CONTROL);
+        assert.deepEqual(at.selected(), [0, 1, 3, 4], 'with Ctrl, beside what was');
+        await at.move(3, MK_CONTROL);
+        assert.deepEqual(at.selected(), [0, 1, 3]);
+        await at.up();
+
+        // The mouse taken from it ends the drag where it is.
+        await at.press(2);
+        await at.move(3);
+        await at.loseCapture();
+        assert.equal(at.said(), 3);
+        await at.move(0);
+        await at.up();
+        assert.deepEqual([at.selected(), at.said()], [[2, 3], 3]);
+
+        // And the focus gone, with no release to come (listbox.c test_missing_lbuttonup).
+        await at.press(1);
+        await at.fns.SetFocus.handler([0]);
+        assert.deepEqual([at.said(), at.capture()], [4, 0]);
+    });
+
+test('a drag past a list box\'s edge scrolls it, and goes on while the pointer stays there',
+    async()=>{
+        const at = await listInHand(LBS_EXTENDEDSEL);
+        await at.press(3);
+        await at.move(6);
+        assert.deepEqual([at.selected(), at.top()], [[3, 4, 5], 1], 'a row');
+        const tick = async()=>{
+            at.clock.now += 100;
+            await at.pump();
+        };
+        await tick();
+        assert.deepEqual([at.selected(), at.top()], [[3, 4, 5, 6], 2], 'and another');
+        await at.move(4);
+        const held = at.top();
+        await tick();
+        assert.equal(at.top(), held, 'inside again it stays');
+        await at.move(-1);
+        for (let turn = 0; turn < 12; turn++)
+        {
+            await tick();
+        }
+        assert.deepEqual([at.selected(), at.top()], [[0, 1, 2, 3], 0], 'up to the first');
+        await at.up();
+        assert.equal(at.said(), 1);
+    });
+
+test('the keys in an extended list box: Shift reaches from the anchor, without it one is taken',
+    async()=>{
+        const [VK_UP, VK_HOME, VK_END] = [0x26, 0x24, 0x23];
+        const at = await listInHand(LBS_EXTENDEDSEL);
+        await at.type(VK_DOWN);
+        assert.deepEqual([at.selected(), at.anchor(), at.caret()], [[1], 1, 1]);
+        await at.type(VK_DOWN, true);
+        await at.type(VK_DOWN, true);
+        assert.deepEqual([at.selected(), at.anchor(), at.caret()], [[1, 2, 3], 1, 3]);
+        await at.type(VK_UP, true);
+        assert.deepEqual(at.selected(), [1, 2]);
+        await at.type(VK_HOME, true);
+        assert.deepEqual(at.selected(), [0, 1], 'over the anchor to the other side');
+        await at.type(VK_END, true);
+        assert.deepEqual([at.selected().length, at.anchor(), at.top()], [9, 1, 5]);
+        await at.type(VK_SPACE);
+        assert.deepEqual([at.selected(), at.anchor()], [[9], 9], 'space takes the caret\'s alone');
+        await at.type(VK_UP);
+        assert.deepEqual(at.selected(), [8]);
+        assert.equal(at.said(), 8, 'said for each');
+    });
+
+test('a multiple-selection list box: a click or space turns an item, the arrows and a drag move '
+    + 'the caret', async()=>{
+    const at = await listInHand(LBS_MULTIPLESEL);
+    await at.press(1);
+    await at.move(3);
+    assert.deepEqual([at.selected(), at.caret()], [[1], 3]);
+    await at.up();
+    await at.type(VK_DOWN);
+    assert.deepEqual([at.selected(), at.caret()], [[1], 4]);
+    await at.type(VK_SPACE);
+    assert.deepEqual(at.selected(), [1, 4]);
+    await at.type(VK_SPACE);
+    assert.deepEqual(at.selected(), [1]);
+});
+
+test('a single-selection list box follows a drag and says it once; space takes the caret\'s',
+    async()=>{
+        const at = await listInHand(0);
+        await at.type(VK_SPACE);
+        assert.equal(at.send(LB_GETCURSEL), 0);
+        await at.press(1);
+        assert.deepEqual([at.send(LB_GETCURSEL), at.said()], [1, 1], 'taken, not yet said');
+        await at.move(3);
+        assert.equal(at.send(LB_GETCURSEL), 3);
+        await at.up();
+        assert.deepEqual([at.send(LB_GETCURSEL), at.said(), at.capture()], [3, 2, 0]);
+        await at.press(12);
+        assert.deepEqual([at.send(LB_GETCURSEL), at.capture()], [3, 0], 'below the rows, nothing');
+    });
+
 test('GetListBoxInfo is how many items a column of the list box holds', async()=>{
     const context = setup();
     const dialog = await openDialog(context);
@@ -2194,7 +2412,6 @@ test('a scroll bar keeps its range and position, and a click on an arrow asks it
 
 test('a scroll bar\'s thumb is dragged: SB_THUMBTRACK as it moves, then SB_THUMBPOSITION and '
     + 'SB_ENDSCROLL where it is let go', async()=>{
-    const WM_MOUSEMOVE = 0x0200;
     const [SB_THUMBPOSITION, SB_THUMBTRACK, SB_ENDSCROLL] = [4, 5, 8];
     const context = setup();
     const dialog = await openDialog(context);
@@ -2225,7 +2442,6 @@ test('the thumb of a window\'s own scroll bar is dragged, and the window scrolls
     async()=>{
         // The licence text of a setup could be scrolled by the arrows and
         // the track, and its thumb did not move however it was dragged.
-        const WM_MOUSEMOVE = 0x0200;
         const context = setup();
         const dialog = await openDialog(context);
         context.memory.putString(TEXT, 'Edit');

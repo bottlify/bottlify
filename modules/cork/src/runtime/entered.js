@@ -74,15 +74,19 @@ export function createEntered({ layout, buffer, everyMs, due, heldModules, spans
     /** @param {number} entry */
     const marksOf = entry=>new Uint8Array(buffer(), at + usedSlot(entry), 1)[0];
     return {
-        /** Ends the window that is over, where one is: between slices. */
+        /** Ends the window that is over, where one is, and says so: between slices. */
         step(){
-            if (everyMs > 0 && due())
+            const over = everyMs > 0 && due();
+            if (over)
             {
                 endWindow();
             }
+            return over;
         },
         /** Whether the region at `entry` was ever entered. @param {number} entry */
         ever: entry=>marksOf(entry) !== 0,
+        /** How many windows ago it was last entered. @param {number} entry */
+        ageOf: entry=>ageOf(marksOf(entry)),
         /**
          * Whether it was entered in this window or the one before it: one just begun says
          * nothing yet. With no windows, whether it ever was.

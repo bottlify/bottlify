@@ -92,7 +92,7 @@
   },
   "core/src/layers/bridge/internal/vtable.js": {
    "JSON.stringify": {
-    "count": 2,
+    "count": 1,
     "repeating": 0,
     "reason": "vtable shape key once per table registration"
    }
@@ -230,6 +230,13 @@
     "count": 1,
     "repeating": 0,
     "reason": "one decoder per captureRecords call, outside the record loop"
+   }
+  },
+  "core/src/layers/graphics/remote/screen-here.js": {
+   "postMessage": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "a picture a tool asked to read (screenRead), its bytes moved and not cloned: no player's run asks"
    }
   },
   "core/src/layers/graphics/remote/screen-there.js": {
@@ -529,7 +536,7 @@
     "reason": "per translate answer: a compiled WebAssembly.Module, which only a message carries (three posts: a port's, a browser's, node's)"
    }
   },
-  "cork/src/testing/long-machine.js": {
+  "cork/src/testing/x64-corpus.js": {
    "JSON.parse": {
     "count": 1,
     "repeating": 0,

@@ -867,8 +867,6 @@ export function createProcessPolicyFunctions(host){
     const handleCount = ()=>kernel.handles.size();
 
     /**
-     * NTSTATUS NtContinue(PCONTEXT ContextRecord, BOOLEAN TestAlert)
-     *
      * The thread goes on from the context, as a handler's continue
      * does: the groups its flags name are put back (control: EBP,
      * EIP, EFLAGS, ESP; integer: the rest), every other register is
@@ -1514,10 +1512,7 @@ export function createProcessPolicyFunctions(host){
                 : kernel.handles.open('power-request', { kind: 'power-request', types: 0 })),
         },
 
-        /**
-         * BOOL PowerSetRequest(HANDLE PowerRequest, POWER_REQUEST_TYPE RequestType) and
-         * Kept on the request; nothing here sleeps or blanks a display.
-         */
+        /** Kept on the request; nothing here sleeps or blanks a display. */
         PowerSetRequest: {
             sig: 'BOOL PowerSetRequest(HANDLE PowerRequest, POWER_REQUEST_TYPE RequestType)',
             /** @param {number[]} args */
@@ -1594,8 +1589,7 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL GetNumaNodeProcessorMask(UCHAR Node, PULONGLONG ProcessorMask):
-         * node 0 holds every processor; another node is no node of this
+         * Node 0 holds every processor; another node is no node of this
          * machine's, ERROR_INVALID_PARAMETER.
          */
         GetNumaNodeProcessorMask: {
@@ -1611,10 +1605,7 @@ export function createProcessPolicyFunctions(host){
             },
         },
 
-        /**
-         * BOOL GetNumaNodeProcessorMaskEx(USHORT Node, PGROUP_AFFINITY ProcessorMask):
-         * the same mask in group 0, the GROUP_AFFINITY's mask a pointer wide.
-         */
+        /** The same mask in group 0, the GROUP_AFFINITY's mask a pointer wide. */
         GetNumaNodeProcessorMaskEx: {
             sig: 'BOOL GetNumaNodeProcessorMaskEx(USHORT Node, PGROUP_AFFINITY ProcessorMask)',
             /** @param {number[]} args */
@@ -1650,8 +1641,7 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL GetNumaProcessorNodeEx(PPROCESSOR_NUMBER Processor, PUSHORT NodeNumber):
-         * as GetNumaProcessorNode for a processor named by group and number, all
+         * As GetNumaProcessorNode for a processor named by group and number, all
          * of them in group 0; 0xffff for one the machine does not have.
          */
         GetNumaProcessorNodeEx: {
@@ -1738,7 +1728,6 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * HRESULT WerSetFlags(DWORD dwFlags) and
          * The process's error reporting flags (WER_FAULT_REPORTING_*), kept and
          * answered back; nothing reads them, as no reporting service runs. Another
          * process's are not this one's to read: E_INVALIDARG, as for a handle that

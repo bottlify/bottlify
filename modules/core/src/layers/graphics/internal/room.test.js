@@ -82,3 +82,21 @@ test('a length past what a number says whole is refused before the heap is asked
         assert.equal(room.whole(()=>room.allocate(bytes), 0), 0, `${bytes}`);
     }
 });
+
+test('what is given out is counted by what it is for, and a refused call\'s leaves the count', ()=>{
+    let next = 0;
+    let left = 4;
+    const room = createRoom({ allocate: ()=>(left-- > 0 ? next += 0x1000 : 0), free: ()=>{} });
+    const MIB = 1 << 20;
+    const managed = room.allocate(2 * MIB, true, 'texture-managed');
+    room.allocate(MIB, false, 'target');
+    assert.equal(room.whole(()=>[room.allocate(MIB, true, 'texture-default'),
+        room.allocate(MIB, true, 'texture-default'), room.allocate(MIB, true, 'texture-default')],
+    null), null);
+    const said = room.held().split('; ');
+    assert.deepEqual(said.sort(), ['target 1: 1.00 MiB (most 1.00)',
+        'texture-default 0: 0.00 MiB (most 2.00)', 'texture-managed 1: 2.00 MiB (most 2.00)']);
+    room.free(managed);
+    room.free(managed);
+    assert.match(room.held(), /texture-managed 0: 0\.00 MiB/);
+});

@@ -210,7 +210,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         requiresTable, async()=>{
             const { runtime, translate, set, view, layout } = machines(bits,
                 { ...placed, relinkAfter: 3 })[0];
-            const target = 112044;
+            const target = 4181;
             assert.equal(slotOf(target), slotOf(0));
             await translate(0, [0xb8, ...le(1), 0xf4]);
             await translate(target, [0xb8, ...le(2), 0xf4]);
@@ -276,7 +276,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         requiresTable, async()=>{
             const { runtime, translate, set, view, layout } = machines(bits,
                 { ...placed, relinkAfter: 2, store: memoryTranslationStore(),
-                    bundleId: 'test' })[0];
+                    // The second top asked for at its first arrival.
+                    bundleId: 'test', missThreshold: 1 })[0];
             // The out block has no entry. The runtime keys this integer code by top.
             const code = [0x85, 0xc0, 0x74, 1, 0xf4, 0xe6, 0x10, 0xc3];
             await translate(TARGET, code);
@@ -382,7 +383,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const seed = bits * 100 + count * 10 + Number(evict);
             test(`rewritten callees after ${evict ? 'eviction' : 'relink'}, ${bits}-bit, `
                 + `${count} executor(s), seed ${seed}`, requiresTable, async()=>{
-                const reference = await rewritten(bits, count, evict, { linkedCalls: false,
+                const reference = await rewritten(bits, count, evict, { callReturn: false,
                     crossTailCalls: false, callTargets: false, emptyCalls: false }, seed);
                 for (const dispatch of [false, true])
                 {
@@ -466,7 +467,7 @@ test('a forged empty mark and unannounced patch are visible before the return', 
         assert.equal(one.pages.written, true);
     });
 
-test('a top-specific call checks the slow helper and keeps the unchecked path clean',
+test('a call linked for the machine\'s top is checked, and the unchecked path clean',
     requiresTable, async()=>{
         for (const checkTransfers of [false, true])
         {
@@ -479,7 +480,7 @@ test('a top-specific call checks the slow helper and keeps the unchecked path cl
             assert.equal(runtime.run(runtime.entryOf(CALLER), 100).kind, 'halt');
             if (checkTransfers)
             {
-                clean(runtime, 'slow');
+                clean(runtime, 'linked');
             }
             else
             {

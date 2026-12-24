@@ -13,7 +13,7 @@ import { bufferReaching } from '@bottlify/cellar';
 import { windowsReader } from '../../../system/placed-windows.js';
 import { createRunScreen } from '../webgpu/internal/run-screen.js';
 import { sharedNow } from './channel.js';
-import { framePresenter } from './pictures.js';
+import { framePresenter, rectsOf } from './pictures.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
 
 /** @typedef {import('./connect.js').RunMemory} RunMemory */
@@ -74,6 +74,9 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
     const newestAt = /** @type {Map<number | undefined, number>} */ (new Map());
     /** The processes that ended: a frame of one played late is not to bring it back. */
     const ended = new Set();
+    /** What a tool asked to be told (`screen-watch.js`).
+     * @type {ReturnType<typeof import('./screen-watch.js').createScreenWatch> | null} */
+    let watch = null;
     /** Frames a newer one took the place of before they were seen. */
     let unseen = 0;
     /** Those nobody can show: drawn on a lost device, or come while the screen has none. */
@@ -85,7 +88,12 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
     const show = ()=>{
         const frames = [...newest.values()];
         newest.clear();
-        frames.forEach(frame=>screen?.show(frame));
+        for (const frame of frames)
+        {
+            screen?.show(frame);
+            watch?.shown(device, { surface: screen?.standing()?.surface ?? frame.surface,
+                frameIndex: frame.frameIndex });
+        }
     };
     /**
      * Whether a picture is not to be shown: its process ended, or one presented later came before
@@ -118,6 +126,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             return;
         }
         newestAt.set(source, at);
+        watch?.presented(frame.frameIndex);
         if (newest.size === 0)
         {
             queueMicrotask(show);
@@ -325,6 +334,27 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
                 };
                 make(here.device);
             },
+            /** Each picture presented is told from now on, and any may be read (`screenRead`). */
+            async screenWatch(){
+                const { createScreenWatch } = await import('./screen-watch.js');
+                watch ??= createScreenWatch({ post: (picture, moved)=>
+                    scope.postMessage(picture, moved),
+                presented: (count, index)=>tell('presented', [count, index]) });
+            },
+            /**
+             * What is seen, posted as `seen` with this ask's number: now, or of the next `most`
+             * pictures each as it is shown.
+             *
+             * @param {number} id @param {number} most  0: now
+             */
+            screenRead(id, most){
+                if (most > 0)
+                {
+                    watch?.next(most, id);
+                    return;
+                }
+                watch?.read(device, id, screen?.standing() ?? null);
+            },
             /** @param {number} at  the run's windows in its memory, -1 for none */
             async windows(at){
                 const { run } = await opened();
@@ -363,16 +393,9 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
              */
             veil: (from, source, at, length, width, height, edges, serial)=>
                 taking(from, at, length, serial, bytes=>{
-                    /** @type {Rect[]} */
-                    const rects = [];
-                    for (let i = 0; i < edges.length; i += 4)
-                    {
-                        rects.push({ left: edges[i], top: edges[i + 1], right: edges[i + 2],
-                            bottom: edges[i + 3] });
-                    }
                     if (!ended.has(source))
                     {
-                        screen?.veil(source, { width, height }, rects, bytes);
+                        screen?.veil(source, { width, height }, rectsOf(edges), bytes);
                     }
                 }),
             /** @param {number} source */

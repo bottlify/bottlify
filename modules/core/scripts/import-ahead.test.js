@@ -55,7 +55,10 @@ for (const [thread, entry, least, inSeveral] of /** @type {const} */ ([
             here.has(/** @type {string} */ (output.split('/').at(-1))))
             .flatMap(([, own])=>[...own])
             // A process's worker has the machine's layers and says so (`haveMachine`).
-            .filter(([module])=>entry !== 'process.js' || module !== 'layers/machine.js');
+            .filter(([module])=>entry !== 'process.js' || module !== 'layers/machine.js')
+            // The drawing APIs are asked for by a machine's graphics, once it is loaded.
+            .filter(([module])=>entry === 'process.js'
+                || !module.startsWith('layers/graphics/parts/'));
         assert.ok(modules.length >= least, `${modules.length} modules`);
         let several = 0;
         for (const [module, files] of modules)

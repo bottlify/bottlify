@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { createCorkRuntime } from './runtime.js';
-import { CallStack } from '../emit/region.js';
+import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth, probeFrames } from './stack-probe.js';
 import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 
@@ -44,7 +44,8 @@ async function recurse(callDepth){
         read: address=>bytes[layout.ramBase + address],
         imports: { trap: ()=>0, rdtsc: ()=>0 }, now: ()=>0,
     });
-    for (let turn = 0; turn < 64; turn++)
+    // As many as the levels take where the thread's stack holds few calls.
+    for (let turn = 0; turn < LEVELS; turn++)
     {
         const top = view.getUint8(layout.x87Top);
         const eip = view.getUint32(layout.eip, true);

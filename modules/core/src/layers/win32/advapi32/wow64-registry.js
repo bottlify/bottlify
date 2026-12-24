@@ -16,7 +16,8 @@
  * are Windows 7's ("Registry Keys Affected by WOW64", Microsoft's WOW64
  * documentation). A call names a view with KEY_WOW64_32KEY or
  * KEY_WOW64_64KEY; without either a process has its own width's, and a key
- * reached through one view keeps it for the keys opened under it.
+ * reached through one view keeps it for the keys opened under it. A path that
+ * names `Wow6432Node` itself names the 32-bit view's key, for either width.
  */
 
 import { HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE } from './hkeys.js';
@@ -44,6 +45,7 @@ const NODE = 'Wow6432Node';
 /** Under HKLM\SOFTWARE, the keys both views share, lower case. */
 const SHARED = [
     'Classes',
+    'Clients',
     'Microsoft\\COM3',
     'Microsoft\\Cryptography\\Calais\\Current',
     'Microsoft\\Cryptography\\Calais\\Readers',
@@ -96,20 +98,30 @@ const SHARED = [
 /** The classes' keys a 32-bit view has its own of, lower case. */
 const CLASSES_OWN = new Set(['clsid', 'directshow', 'interface', 'media type', 'mediafoundation']);
 
+/** And those its node links to the one key for both, which a hardcoded path may name. */
+const CLASSES_LINKED = new Set(['appid', 'protocols', 'typelib']);
+
 /** @param {string[]} parts @param {string[]} prefix */
 const startsWith = (parts, prefix)=>prefix.length <= parts.length
     && prefix.every((part, at)=>parts[at].toLowerCase() === part);
 
+/** @param {string | undefined} part */
+const isNode = part=>part?.toLowerCase() === NODE.toLowerCase();
+
 /**
- * A path in a classes tree with its view's node taken out, and then put where
- * the view has one.
+ * A path in a classes tree as a view reaches it: the 64-bit one as it is named, the 32-bit one
+ * with the node where it has a key of its own and there alone.
  *
  * @param {string[]} parts  below the classes root
  * @param {32 | 64} view
  */
 const classesIn = (parts, view)=>{
-    const plain = parts[0]?.toLowerCase() === NODE.toLowerCase() ? parts.slice(1) : parts;
-    return view === 32 && plain.length > 0 && CLASSES_OWN.has(plain[0].toLowerCase())
+    if (view === 64 && !(isNode(parts[0]) && CLASSES_LINKED.has(parts[1]?.toLowerCase())))
+    {
+        return parts;
+    }
+    const plain = isNode(parts[0]) && parts.length > 1 ? parts.slice(1) : parts;
+    return plain.length > 0 && CLASSES_OWN.has(plain[0].toLowerCase())
         ? [NODE, ...plain] : plain;
 };
 
@@ -137,14 +149,16 @@ export function inView(root, parts, view){
     {
         return parts;
     }
-    const plain = lower[1] === NODE.toLowerCase() ? [parts[0], ...parts.slice(2)] : parts;
-    const rest = plain.slice(1);
+    const named = isNode(parts[1]);
+    const rest = parts.slice(named ? 2 : 1);
     if (rest[0]?.toLowerCase() === 'classes')
     {
-        return [plain[0], plain[1], ...classesIn(rest.slice(1), view)];
+        // Wow6432Node\Classes is a link to Classes\Wow6432Node.
+        return [parts[0], rest[0], ...classesIn(named && view === 64 ? [NODE, ...rest.slice(1)]
+            : rest.slice(1), view)];
     }
     const shared = SHARED.some(prefix=>startsWith(rest, prefix));
-    return view === 32 && !shared ? [plain[0], NODE, ...rest] : plain;
+    return (named || view === 32) && !shared ? [parts[0], NODE, ...rest] : [parts[0], ...rest];
 }
 
 /**
@@ -186,8 +200,10 @@ export function wow64Hive(hive, width){
         {
             return null;
         }
-        const view = (sam & KEY_WOW64_64KEY) !== 0 ? 64 : (sam & KEY_WOW64_32KEY) !== 0 ? 32
-            : place.view;
+        // A key of the 32-bit view's own has nothing but that view under it.
+        const own = place.view === 32 && place.parts.some(isNode);
+        const view = (sam & KEY_WOW64_64KEY) !== 0 && !own ? 64
+            : (sam & KEY_WOW64_32KEY) !== 0 ? 32 : place.view;
         return { root: place.root, parts: inView(place.root, [...place.parts, ...split(path)],
             view), view: /** @type {32 | 64} */ (view) };
     };

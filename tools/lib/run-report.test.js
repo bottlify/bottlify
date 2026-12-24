@@ -6,12 +6,16 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
+import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinkTook,
+    describeRelinkWave,
+    describeRelinked,
     describeShare,
     describeLinks,
-    describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
+    describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice,
+    describeMade, describeMappings,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
-    describeRunCache, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
+    describeRunCache, describeRunPlaces,
+    describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeTabMemory,
     describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
@@ -88,6 +92,22 @@ test('the run cache line weighs each space: its bodies, their blocks, what round
     assert.ok(line.includes('pages given to the run\'s memory not measured'), 'never a zero');
     assert.ok(weighed(2 * MIB).endsWith('at the most placed (2.0 MiB), rounding 1.0 MiB'));
     assert.ok(weighed(1.5 * MIB).endsWith('rounding 1.0 MiB, the spaces weighed at 1.5 MiB'));
+});
+
+test('the run cache line tells the bodies its disk should have had from those let go', ()=>{
+    const figures = { budget: 160 * MIB, segments: 1, segmentBytes: 0, segmentBytesPeak: 0,
+        placedBytes: 0, placedBytesPeak: 0, hot: 0, hotBytes: 0, cold: 0, coldBytes: 0,
+        written: 0, writtenBytes: 0, gone: 815 };
+    const line = describeRunCache({ ...figures, diskBytes: 838 * MIB, diskMostBytes: 11078 * MIB,
+        packNotOpen: 3, diskFull: 0, diskFailures: 1, gaveWayBytes: 2 * MIB,
+        goneWhy: { asked: 799, refused: 12, notOpen: 3, lost: 1 } });
+    assert.ok(line.includes('its disk 838.0 MiB of 11078.0 MiB (full 0 times, no pack open 3,'
+        + ' failures 1), given way 2.0 MiB; gone though the disk should have had them:'
+        + ' refused 12, notOpen 3, lost 1; gone else: asked 799'), line);
+    const older = describeRunCache({ ...figures, diskBytes: 0, diskMostBytes: null });
+    assert.ok(older.includes('its disk 0.0 MiB of no bound (full not measured times'), older);
+    assert.ok(older.includes('should have had them: not measured; gone else: not measured'),
+        'a Cellar that gives no reasons');
 });
 
 test('a run cache that did not answer says so, never a zero', ()=>{
@@ -194,6 +214,24 @@ test('the line of a flat process\'s run says why it was left and how its frames 
     assert.match(line, /; now 3 frames off/);
 });
 
+test('the line of what relinks took says how much of it was not entered lately', ()=>{
+    assert.equal(describeRelinkTook({ relinkTook: { modules: 146, regions: 4232,
+        bytes: 73 << 20, idleRegions: 2100, idleModules: 40, idleBytes: 11 << 20 } }),
+    'the relinks took 4232 regions of 146 modules, 73.0 MiB; not entered lately: 2100 regions,'
+        + ' and all of 40 modules, 11.0 MiB');
+    assert.match(describeRelinkTook({}), /not measured$/);
+});
+
+test('the line of a relink says what was held at once and what kept the old', ()=>{
+    assert.equal(describeRelinkWave({ relinkWave: { from: 20 << 20, most: 37 << 20,
+        after: 21 << 20, regions: 4789, modules: 150, mixed: 120 } }),
+    'the relink that held the most: 20.0 MiB as it began, 37.0 at the most, 21.0 after;'
+        + ' 4789 regions of 150 modules, 120 of them with hot and cold both');
+    assert.equal(describeRelinkWave({ relinkWave: null }),
+        'the relink that held the most: none was made');
+    assert.match(describeRelinkWave({}), /not measured$/);
+});
+
 test('the relinked functions line says whence each came, and the batch rooms line where batches'
     + ' were made', ()=>{
     assert.equal(describeRelinked({}), 'relinked functions: not measured');
@@ -238,14 +276,26 @@ test('what two executors hold alike is told by module and by region', ()=>{
     assert.match(describeHeldTwice([first, {}]), /not measured/);
 });
 
+test('what a run went on making is a line a minute, and what each reason met more than once', ()=>{
+    assert.deepEqual(describeMade({ minutes: { 0: { new: { regions: 3, guest: 2048, stored: 1 },
+        relinked: { regions: 2, guest: 0, stored: 0 } }, 4: { calls: { regions: 1, guest: 1024,
+        stored: 0 } } }, again: { new: [], calls: [['401000', 5], ['402000', 2]] } }),
+    ['minute 0: new 3 (2 KB of code), 1 of them stored; relinked 2',
+        'minute 4: calls 1 (1 KB of code)', 'most often calls: 401000 x5, 402000 x2']);
+});
+
 test('the regions brought back are told by how long they were gone', ()=>{
     assert.equal(describeReturns(undefined), 'not measured');
     const none = { regions: 0, afterSeconds: { 10: 0, 30: 0, more: 0 },
-        byTime: { 1: 0, 2: 0, 3: 0, more: 0 } };
+        byTime: { 1: 0, 2: 0, 3: 0, more: 0 },
+        from: { instance: 0, module: 0, cut: 0, formed: 0 } };
     assert.equal(describeReturns(none), '0');
     assert.equal(describeReturns({ regions: 7, afterSeconds: { 10: 1, 30: 4, more: 2 },
-        byTime: { 1: 5, 2: 2, 3: 0, more: 0 } }), '7 regions (gone up to 10 s 1, up to 30 s 4,'
-        + ' longer 2; for the first time 5, the second 2, the third 0, later 0)');
+        byTime: { 1: 5, 2: 2, 3: 0, more: 0 },
+        from: { instance: 1, module: 0, cut: 4, formed: 2 } }),
+    '7 regions (gone up to 10 s 1, up to 30 s 4,'
+        + ' longer 2; for the first time 5, the second 2, the third 0, later 0; cut out of'
+        + ' their stored module 4, in it whole 0, in an instance still here 1, formed again 2)');
 });
 
 test('the module lives line says what is alive past what is held, and an engine that cannot', ()=>{
@@ -399,4 +449,12 @@ test('the mappings line says what mapping files held the thread for, and its wai
         + ' to their first access; the thread waited for pages 2 times, 1100 ms in all, the'
         + ' longest 1000 ms, 0 refused');
     assert.equal(describeMappings(null), 'files mapped: not measured');
+});
+
+test('what the run\'s memory holds beside the cache, in how many places, the longest first', ()=>{
+    assert.equal(describeRunPlaces(null), 'placed in the run\'s memory: not measured');
+    assert.equal(describeRunPlaces({ placed: 30 * MIB, touched: 5 * MIB, runs: 2666, ranges: [
+        { bytes: 20 * MIB, touched: 4 * MIB }, { bytes: 65536, touched: 65536 }] }),
+    'placed in the run\'s memory: 30.0 MB, 5.0 MB of it touched, in 2666 places of whole pages;'
+        + ' the longest 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
 });

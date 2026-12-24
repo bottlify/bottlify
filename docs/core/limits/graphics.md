@@ -31,9 +31,13 @@
   the GPU device's own limits (texels a side, array layers: from 8192 and 256 on WebGPU, 16384
   and 2048 in Direct3D 11) is made and kept in memory but never drawn with or into, and said
   once as a loss.
-- Vulkan draws on the engine thread; Direct3D 7, 8, 9, 10, 11 and OpenGL in the graphics worker.
-- Direct3D 10's command ring, which Direct3D 11's immediate context shares, is i386 code: a
-  64-bit process traps every device and context call. A deferred context's calls trap.
+- Vulkan draws on the engine thread, on a GPU device made at the program's `vkCreateDevice`, and
+  has none in a process in a worker of its own (`concurrency` 2 or 4), where that call fails;
+  Direct3D 7, 8, 9, 10, 11 and OpenGL in the graphics worker.
+- Direct3D 10's command ring, which Direct3D 11's immediate context shares, takes the setters,
+  draws, clears, buffer maps and small buffer updates of a 32- and a 64-bit process; every other
+  device and context call, and all of a deferred context's, traps to the host. OpenGL's ring is i386 code: a 64-bit process traps
+  every OpenGL call.
 - Shader model 5's doubles are exact (rounded to nearest, denormals kept) but worked out in
   integers, so much slower than floats. A shader's interfaces are translated for the class
   instances bound with it, but none can be made yet: `CreateClassInstance` answers `E_NOTIMPL`.
@@ -143,8 +147,8 @@
 - A lost GPU device is not recovered: `Present` and `Reset` answer `D3DERR_DEVICELOST`
   (`D3DERR_DEVICEREMOVED` on 9Ex) and no new frames of the device
   arrive. What the program's windows draw themselves is still shown.
-- DXT textures are decoded on the CPU unless `graphics.compressedTextures` is on and the GPU has
-  `texture-compression-bc`.
+- DXT textures are decoded on the CPU where the GPU has no `texture-compression-bc`, or
+  `graphics.compressedTextures` is false.
 - Shaders and pipelines are cached in memory only; every run builds them again.
 - Direct3D 9 claims vertex and pixel shader model 3.0. A draw from a stream whose offset, past
   its whole vertices, is not a multiple of four bytes is refused (WebGPU binds a vertex buffer

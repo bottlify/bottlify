@@ -99,13 +99,14 @@ import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
 import { createBorrower, placeOf } from './lending.js';
 import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
-import { blockTexturesOn, gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
+import { blockTexturesOn, gpuFacts, gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
 import { channelSpace } from '../../cache/module.js';
 import { createScratches } from '../../cache/scratch.js';
 import { listedFrom, watchBuffers } from '../../../system/buffers.js';
 import { copyFigures } from '../../../system/byte-source.js';
 import { FNV_OFFSET } from '../../../system/hash.js';
 import { createParts } from '../../../system/parts.js';
+import { runOver } from '../../../system/run-scratch.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
 import { LinkClosed, bufferReaching, linkMemoryAt, openRing } from '@bottlify/cellar';
 import { tellOpen } from '../../../system/link-tell.js';
@@ -120,7 +121,6 @@ const NO_TEXELS = Object.freeze({ compressedDigest: { count: 0, bytes: 0, hash: 
 /**
  * @typedef {Object} CaptureAsked  a capture of what this worker is sent (`capture.js`)
  * @property {string} to  the URL each piece of it is posted to, in order
- * @property {boolean} [memory]  the guest memory the calls read is kept too
  * @property {number} [limit]  the most bytes it may be, before compression
  * @property {string} [commit]  the engine's, written into it
  */
@@ -792,12 +792,8 @@ export function serveGraphics(scope, deps){
         heldBy = ()=>backend.dynamicHeld();
         groupsBy = ()=>backend.bindGroups();
         cachedBy = ()=>backend.cached();
-        uploadsBy = ()=>bufferTotals(backend);
-        return { device, backend, adapter: {
-            vendor: adapter.info?.vendor ?? '',
-            architecture: adapter.info?.architecture ?? '',
-            description: adapter.info?.description ?? '',
-        } };
+        uploadsBy = ()=>bufferTotals(backend.diagnostics());
+        return { device, backend, adapter: gpuFacts(adapter.info, device) };
     };
 
     /**
@@ -872,8 +868,8 @@ export function serveGraphics(scope, deps){
         const rooms = createScratches(texelCache ? texelCache.space.hold : hold);
         const roomServices = {
             scratches: (/** @type {string} */ name)=>rooms.scratch(name),
-            holds: (/** @type {string} */ name, /** @type {number} */ length)=>
-                rooms.hold(name, length),
+            holds: (/** @type {string} */ name, /** @type {number} */ length,
+                /** @type {boolean | undefined} */ whole)=>rooms.hold(name, length, whole),
         };
         /** The frame table's place in the guest's memory (`placeOf`), -1 for none. */
         const table = lending?.frames ?? -1;
@@ -1049,6 +1045,7 @@ export function serveGraphics(scope, deps){
                 cached: cachedBy?.() ?? null, uploads: uploadsBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures(),
                 screen: screenOn.figures() } : null),
+            holding: ()=>ledger?.held ?? null,
             times: latency.times,
             // A batch sent after the guest's memory grew may use what it gained:
             // it waits for the longer view, which comes by message.
@@ -1521,6 +1518,7 @@ export function serveGraphics(scope, deps){
             backendCache = null;
             deaf();
             device?.destroy?.();
+            runOver();
             return canvasHere;
         },
         /** A replay must let a deferred user release the batch before writing again. */

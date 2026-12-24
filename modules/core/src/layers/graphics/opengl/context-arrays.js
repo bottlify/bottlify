@@ -401,7 +401,7 @@ export function installArrayCalls(context, kernel){
     pointers.secondary.normalised = 1;
     let clientActive = 0;
     /** What `drawSources` answers, made once: a draw the ring carries reads it. */
-    const sources = new Uint32Array(5);
+    const sources = new Uint32Array(9);
     /** @type {{ first: number, count: number, epoch: number } | null} */
     let locked = null;
     /** How many locks the arrays have had: the epoch the next one is. */
@@ -1292,6 +1292,21 @@ export function installArrayCalls(context, kernel){
         buffer.data = EMPTY_STORE;
     };
 
+    /**
+     * What a buffer object nothing refers to holds: its map, its copy on the device, its store.
+     *
+     * @param {import('./objects.js').BufferObject} buffer
+     */
+    const giveBackBuffer = buffer=>{
+        if (buffer.mapped !== 0)
+        {
+            unmap(buffer);
+        }
+        kernel.bufferDeleted?.(buffer);
+        letGoOfStore(buffer);
+    };
+    kernel.side.giveBackBuffer = giveBackBuffer;
+
     /** The map ended: its memory given back and its state the unmapped one. */
     /** @param {import('./objects.js').BufferObject} buffer */
     const unmap = buffer=>{
@@ -1499,6 +1514,11 @@ export function installArrayCalls(context, kernel){
             setError(GL.INVALID_OPERATION);
             return;
         }
+        if (!kernel.side.drawComplete())
+        {
+            setError(GL.INVALID_FRAMEBUFFER_OPERATION);
+            return;
+        }
         if (!hasVertexSource() || drawFromArrays(mode, first, count, null, instancing))
         {
             return;
@@ -1540,6 +1560,11 @@ export function installArrayCalls(context, kernel){
         if (kernel.inPrimitive() || !takesMode(mode))
         {
             setError(GL.INVALID_OPERATION);
+            return;
+        }
+        if (!kernel.side.drawComplete())
+        {
+            setError(GL.INVALID_FRAMEBUFFER_OPERATION);
             return;
         }
         const captured = found.captured;
@@ -1589,6 +1614,11 @@ export function installArrayCalls(context, kernel){
         if (kernel.inPrimitive() || !takesMode(mode))
         {
             setError(GL.INVALID_OPERATION);
+            return;
+        }
+        if (!kernel.side.drawComplete())
+        {
+            setError(GL.INVALID_FRAMEBUFFER_OPERATION);
             return;
         }
         if (restarting(name, mode, count, type, indices, from, baseVertex, instancing))
@@ -1799,7 +1829,8 @@ export function installArrayCalls(context, kernel){
     /**
      * What a draw's routine checks in the context's block (`GL_BLOCK`): the array
      * and element buffer bindings, the client-active unit, and by `GL_ARRAY_BIT` the
-     * arrays enabled and those whose pointer is the program's memory. The words are
+     * arrays enabled and those whose pointer is the program's memory; the program in use,
+     * the framebuffers bound, and whether a primitive is open. The words are
      * the context's own, rewritten on each call; the exports read them as the
      * context's `drawSources`, a property, which a recorded context does not send.
      *
@@ -1837,6 +1868,10 @@ export function installArrayCalls(context, kernel){
         sources[2] = clientActive;
         sources[3] = enabled;
         sources[4] = client;
+        sources[5] = record(GL.CURRENT_PROGRAM).values[0];
+        sources[6] = record(GL.FRAMEBUFFER_BINDING).values[0];
+        sources[7] = record(GL.READ_FRAMEBUFFER_BINDING).values[0];
+        sources[8] = kernel.inPrimitive() ? 1 : 0;
         return sources;
     }
     Object.defineProperty(context, 'drawSources', { get: drawSources });
@@ -2497,12 +2532,7 @@ export function installArrayCalls(context, kernel){
                 {
                     continue;
                 }
-                if (object.mapped !== 0)
-                {
-                    unmap(object);
-                }
-                kernel.bufferDeleted?.(object);
-                letGoOfStore(object);
+                giveBackBuffer(object);
                 group.buffers.remove(name);
                 for (const query of BINDING_QUERIES.values())
                 {

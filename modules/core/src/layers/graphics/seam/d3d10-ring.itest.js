@@ -57,6 +57,10 @@ import {
 } from '../d3d10/shader-fixtures.js';
 import { createMemory } from '@bottlify/cellar';
 import { spaceLending } from '../remote/lending.fixture.js';
+import { videoCard } from '../../win32/devices.js';
+import { bringDrawingApis } from '../api-code.fixture.js';
+
+await bringDrawingApis();
 
 /** D3D11_SDK_VERSION. */
 const D3D11_SDK_VERSION = 7;
@@ -194,7 +198,7 @@ function machineOn(space, guestCode, { eleven = false, bits = 32 } = {}){
                 lent));
             },
             available: ()=>false,
-            adapter: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),
+            card: ()=>videoCard({ vendor: 'nvidia' }),
         },
         only: [eleven ? 'D3D11.dll' : 'D3D10.dll', 'DXGI.dll'],
         memory,

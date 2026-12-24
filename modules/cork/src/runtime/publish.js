@@ -18,8 +18,10 @@
 
 import { Cut } from './cut-module.js';
 import { formationOf, hashRegion, releaseBlocks, withRecords } from '../region.js';
+import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
 import { emitBatch, relinkJob } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
+import { formOf } from './held-rows.js';
 import { PageFlag } from './pages.js';
 import { packRegion } from './cache.js';
 import { SUMMARY_PARTS, crtOf, emptyAt, outside, summaryOf, throughStack } from './summary.js';
@@ -75,6 +77,9 @@ export function createPublish(state, onPublished){
     let emittedHereMs = 0;
     /** @type {Publishing[]} */
     const toPublish = [];
+    /** Regions with a function too large to be compiled at its first call, each until a
+     * translator has (`publishCompiled`). @type {Set<Waiting>} */
+    const uncompiled = new Set();
     let workerRequest = 0;
 
     /** Folds what the emitter left out into the run's refusal maps, the reads of
@@ -126,7 +131,9 @@ export function createPublish(state, onPublished){
      *     loose?: boolean, wrapped?: boolean, flat?: boolean, anyTop?: boolean,
      *     byHash?: boolean,
      *     replaces?: RegionRecord, targets?: [number, number[]][], copying?: boolean,
-     *     sites?: number[], waited?: boolean, moduleKey?: string }} one
+     *     sites?: number[], waited?: boolean, moduleKey?: string,
+     *     came?: 'instance' | 'module' | 'cut' }} one
+     *     came: what a store's hit was found in (`gone-regions.js`);
      *     moduleKey: the stored module its function is in;
      *     replaces: the region it is formed again from, with
      *     the callees of its indirect calls (`targets`), or with copies of the blocks inside
@@ -251,6 +258,15 @@ export function createPublish(state, onPublished){
                 unpublish([one.replaces]);
             }
         }
+        if (settings.absorb)
+        {
+            const whole = heldWhole(record, labels, cut, top);
+            if (whole.length > 0)
+            {
+                unpublish(whole);
+                counts.absorbed += whole.length;
+            }
+        }
         const fn = bindFunction(record, instance, built.exportName ?? 'r0');
         for (let i = 0; i < labels.length; i += 2)
         {
@@ -320,16 +336,12 @@ export function createPublish(state, onPublished){
         }
         for (const start of closed)
         {
-            let holders = closedIn.get(start);
-            if (holders === undefined)
+            if (closedIn.add(start, record))
             {
-                holders = new Set();
-                closedIn.set(start, holders);
                 const page = start >>> 12;
                 closedPages.set(page, (closedPages.get(page) ?? 0) + 1);
                 codePages.set(page, PageFlag.CLOSED);
             }
-            holders.add(record);
         }
         markCode(summary);
         // Only a low code page can coincide with an unchecked stack store.
@@ -391,9 +403,15 @@ export function createPublish(state, onPublished){
         }
         // It stands: what is asked for again from here on is asked anew.
         cameOf(keyOf(eip, one.entryTop));
+        const returned = goneRegions.cameBack(record, one.came);
+        rt.madeLog?.published({ entry: eip, entryTop: record.anyTop ? ANY_TOP : one.entryTop,
+            hash: region.hash, form: formOf(record), again: one.replaces !== undefined,
+            copying: one.copying, calls: (one.sites ?? []).length > 0, returned,
+            guest: rt.facts.spans(record.facts).reduce((sum, [from, to])=>sum + to - from, 0),
+            stored: one.came !== undefined });
         rt.transferChecks?.publish(record, summary, built);
         joinHeld(record, instance);
-        if (goneRegions.cameBack(record) && record.held !== undefined)
+        if (returned && record.held !== undefined)
         {
             // Let go and asked for again: what the program runs does not fit
             // under the ceiling, so its module stays a while, longer each time,
@@ -467,6 +485,40 @@ export function createPublish(state, onPublished){
         || region.sources !== undefined && sourcesChanged(region.sources, 0, 0x100000000);
 
     /**
+     * The running regions every entry of which a new one has at the same top: they give way
+     * to it, as an entry stays with who made it first and both would run on. Not one with
+     * callees its calls were seen to go to that the new one goes out for.
+     * @param {RegionRecord} record  the new one @param {ArrayLike<number>} labels
+     * @param {ReadonlySet<number> | null} cut @param {number} top
+     */
+    const heldWhole = (record, labels, cut, top)=>{
+        /** Of each region met, its entries the new one has. @type {Map<RegionRecord, number>} */
+        const met = new Map();
+        for (let i = 0; i < labels.length; i += 2)
+        {
+            const start = labels[i];
+            const slot = entries.entryOf(start, top);
+            const old = slot < 0 ? undefined : recordOf.get(slot);
+            if (old !== undefined && entries.topOf(slot) === top && !cut?.has(labels[i + 1])
+                && (start === record.entry || !heldStarts.has(start * 16 + top)))
+            {
+                met.set(old, (met.get(old) ?? 0) + 1);
+            }
+        }
+        /** @type {RegionRecord[]} */
+        const whole = [];
+        for (const [old, count] of met)
+        {
+            if (count === old.slots.length && (old.targets ?? []).every(([site])=>
+                record.targets?.some(([named])=>named === site)))
+            {
+                whole.push(old);
+            }
+        }
+        return whole;
+    };
+
+    /**
      * An emitted batch: its module instantiated once, kept under its own key
      * with a record per region naming it, and every region published from it.
      *
@@ -478,10 +530,18 @@ export function createPublish(state, onPublished){
      *     (`publishOn`) rather than in this one
      * @param {number[]} [covers]  what the regions cover until they are published
      *     (`coveredOut`)
+     * @param {string[]} [large]  the exports of regions to publish once they are compiled
      * @returns {number} regions published
      */
-    const publishBatch = (metas, batch, compiled, store, later = false, covers = [])=>{
+    const publishBatch = (metas, batch, compiled, store, later = false, covers = [],
+        large = [])=>
+    {
         const built = batch.results.filter(result=>result.ok);
+        if (batch.bodies !== undefined)
+        {
+            // Emitted here, it is compiled here too.
+            addFirstCalls(counts.firstCalls, firstCallsOf(batch.bodies, [], Infinity).firstCalls);
+        }
         /** @type {any[]} */
         const apart = [];
         /** @type {import('./emit-built.js').EmitJob[]} */
@@ -565,7 +625,7 @@ export function createPublish(state, onPublished){
         }
         if (waiting !== null && waiting.length > 0)
         {
-            publishLater(waiting, covers);
+            publishLater(compiledFirst(waiting, compiled, large), covers);
         }
         else
         {
@@ -622,8 +682,9 @@ export function createPublish(state, onPublished){
      * @param {any} store
      * @param {boolean} [later]  the regions moved a credit's worth a call
      *     (`publishOn`) rather than in this one
+     * @param {string[]} [large]  the exports of regions to move once they are compiled
      */
-    const applyRelink = (records, batch, compiled, store, later = false)=>{
+    const applyRelink = (records, batch, compiled, store, later = false, large = [])=>{
         // Absent from a module another runtime relinked, taken from the store.
         for (let i = 0; i < records.length && batch.how !== undefined; i++)
         {
@@ -663,7 +724,47 @@ export function createPublish(state, onPublished){
         }
         if (waiting !== null && waiting.length > 0)
         {
-            publishLater(waiting);
+            publishLater(compiledFirst(waiting, compiled, large));
+        }
+    };
+
+    /**
+     * Of a module's regions those to publish now: one with a large function waits, alone, for
+     * a translator to compile it (`publishCompiled`). The rest do not wait for it, nor does
+     * the next batch: the functions go one by one, each to a translator free by then.
+     *
+     * @param {Waiting[]} waiting @param {WebAssembly.Module | null} compiled
+     * @param {string[]} large
+     */
+    const compiledFirst = (waiting, compiled, large)=>{
+        const those = new Set(compiled === null ? [] : large);
+        const held = waiting.filter(({ built })=>those.has(built.exportName));
+        if (compiled === null || held.length === 0)
+        {
+            return waiting;
+        }
+        for (const entry of held)
+        {
+            uncompiled.add(entry);
+            // They are few, and another executor that wants one need not wait as well.
+            keepBuilt(entry.one, entry.built, entry.keep);
+            entry.keep = undefined;
+        }
+        counts.waitedCompiled += held.length;
+        publishCompiled(held, compiled).catch(()=>{});
+        return waiting.filter(one=>!uncompiled.has(one));
+    };
+
+    /** @param {Waiting[]} held @param {WebAssembly.Module} module */
+    const publishCompiled = async(held, module)=>{
+        // One made anew answers for its addresses meanwhile; a running one does already.
+        const covers = held.map(({ one, relink })=>(relink === undefined
+            ? cover(coverKeys(one)) : []));
+        for (let i = 0; i < held.length; i++)
+        {
+            await rt.compiledAhead(module, [held[i].built.exportName]);
+            uncompiled.delete(held[i]);
+            publishLater([held[i]], covers[i]);
         }
     };
 
@@ -686,6 +787,7 @@ export function createPublish(state, onPublished){
         record.linked = true;
         record.moduleKey = key;
         counts.relinked++;
+        rt.madeLog?.relinked(record.entry, 0);
         // Moved to a module another runtime relinked (`relinkedElsewhere`): nothing to store.
         if (store === null && key !== undefined)
         {
@@ -1082,6 +1184,7 @@ export function createPublish(state, onPublished){
         get emittedHereMs(){ return emittedHereMs; },
         set emittedHereMs(value){ emittedHereMs = value; },
         toPublish,
+        uncompiled,
         keepWaiting,
         get workerRequest(){ return workerRequest; },
         set workerRequest(value){ workerRequest = value; },

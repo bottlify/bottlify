@@ -21,6 +21,7 @@
 
 import { INSTALLSTATE } from './session.js';
 import { squashGuid, valueText } from './registration.js';
+import { both, undocumented } from './spellings.js';
 import { decodeShellLink } from '../common/shell-link.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
 import { formatGuid } from '../../../system/guid.js';
@@ -207,12 +208,6 @@ export function createProductFunctions(context){
         }
     };
 
-    /** @param {string} name @param {number} argBytes @param {(wide: boolean) => (args: number[]) => any} make */
-    const both = (name, argBytes, make)=>({
-        [`${name}A`]: { argBytes, handler: make(false) },
-        [`${name}W`]: { argBytes, handler: make(true) },
-    });
-
     /** @param {string | null} code whether it names a product the machine has */
     const known = code=>code !== null && squashGuid(code) !== null
         && registration.productState(code) !== INSTALLSTATE.UNKNOWN;
@@ -388,7 +383,8 @@ export function createProductFunctions(context){
     };
 
     return {
-        ...both('MsiEnumFeatures', 16, wide=>([product, index, feature, parent])=>{
+        ...both('UINT MsiEnumFeatures(LPCSTR szProduct, DWORD iFeatureIndex, LPSTR lpFeatureBuf, '
+            + 'LPSTR lpParentBuf)', wide=>([product, index, feature, parent])=>{
             const code = reader(wide)(product);
             if (code === null || (feature >>> 0) === 0)
             {
@@ -411,7 +407,8 @@ export function createProductFunctions(context){
             }
             return ERROR_SUCCESS;
         }),
-        ...both('MsiEnumComponents', 8, wide=>([index, buffer])=>{
+        ...both('UINT MsiEnumComponents(DWORD iComponentIndex, '
+            + 'LPSTR lpComponentBuf)', wide=>([index, buffer])=>{
             if ((buffer >>> 0) === 0)
             {
                 return ERROR_INVALID_PARAMETER;
@@ -424,7 +421,8 @@ export function createProductFunctions(context){
             putFixed(wide, component, buffer);
             return ERROR_SUCCESS;
         }),
-        ...both('MsiEnumClients', 12, wide=>([component, index, buffer])=>{
+        ...both('UINT MsiEnumClients(LPCSTR szComponent, DWORD iProductIndex, '
+            + 'LPSTR lpProductBuf)', wide=>([component, index, buffer])=>{
             const id = reader(wide)(component);
             if (id === null || squashGuid(id) === null || (buffer >>> 0) === 0)
             {
@@ -443,7 +441,9 @@ export function createProductFunctions(context){
             putFixed(wide, product, buffer);
             return ERROR_SUCCESS;
         }),
-        ...both('MsiEnumRelatedProducts', 16, wide=>([upgrade, reserved, index, buffer])=>{
+        ...both('UINT MsiEnumRelatedProducts(LPCSTR lpUpgradeCode, DWORD dwReserved, '
+            + 'DWORD iProductIndex, LPSTR lpProductBuf)',
+        wide=>([upgrade, reserved, index, buffer])=>{
             const code = reader(wide)(upgrade);
             if (code === null || squashGuid(code) === null || (reserved >>> 0) !== 0
                 || (buffer >>> 0) === 0)
@@ -458,7 +458,9 @@ export function createProductFunctions(context){
             putFixed(wide, product, buffer);
             return ERROR_SUCCESS;
         }),
-        ...both('MsiEnumComponentQualifiers', 24, wide=>([category, index, qualifier,
+        ...both('UINT MsiEnumComponentQualifiers(LPCSTR szComponent, DWORD iIndex, '
+            + 'LPSTR lpQualifierBuf, LPDWORD pcchQualifierBuf, LPSTR lpApplicationDataBuf, '
+            + 'LPDWORD pcchApplicationDataBuf)', wide=>([category, index, qualifier,
             qualifierSize, data, dataSize])=>{
             const code = reader(wide)(category);
             const squashed = code === null ? null : squashGuid(code);
@@ -483,7 +485,9 @@ export function createProductFunctions(context){
             const extra = answerString(wide, parts ? text.slice(parts.used) : '', data, dataSize);
             return written !== ERROR_SUCCESS ? written : extra;
         }),
-        ...both('MsiEnumPatches', 20, wide=>([product, index, patch, transforms, size])=>{
+        ...both('UINT MsiEnumPatches(LPCSTR szProduct, DWORD iPatchIndex, LPSTR lpPatchBuf, '
+            + 'LPSTR lpTransformsBuf, LPDWORD pcchTransformsBuf)',
+        wide=>([product, index, patch, transforms, size])=>{
             const code = reader(wide)(product);
             if (code === null || squashGuid(code) === null || (patch >>> 0) === 0)
             {
@@ -501,8 +505,14 @@ export function createProductFunctions(context){
             putFixed(wide, entry.code, patch);
             return answerString(wide, entry.transforms, transforms, size);
         }),
-        ...both('MsiEnumPatchesEx', 40, ()=>()=>ERROR_NO_MORE_ITEMS),
-        ...both('MsiEnumProductsEx', 32, wide=>([product, sid, contextMask, index, installed,
+        ...both('UINT MsiEnumPatchesEx(LPCSTR szProductCode, LPCSTR szUserSid, DWORD dwContext, '
+            + 'DWORD dwFilter, DWORD dwIndex, LPSTR szPatchCode, LPSTR szTargetProductCode, '
+            + 'MSIINSTALLCONTEXT *pdwTargetProductContext, LPSTR szTargetUserSid, '
+            + 'LPDWORD pcchTargetUserSid)', ()=>()=>ERROR_NO_MORE_ITEMS),
+        ...both('UINT MsiEnumProductsEx(LPCSTR szProductCode, LPCSTR szUserSid, DWORD dwContext, '
+            + 'DWORD dwIndex, LPSTR szInstalledProductCode, '
+            + 'MSIINSTALLCONTEXT *pdwInstalledContext, LPSTR szSid, LPDWORD pcchSid)',
+        wide=>([product, sid, contextMask, index, installed,
             installedContext, sidBuffer, sidSize])=>{
             void sid;
             const wanted = reader(wide)(product);
@@ -528,7 +538,9 @@ export function createProductFunctions(context){
             // A per-machine product has no user's SID.
             return answerString(wide, '', sidBuffer, sidSize);
         }),
-        ...both('MsiGetFeatureInfo', 28, wide=>([handle, name, attributes, title, titleSize,
+        ...both('UINT MsiGetFeatureInfo(MSIHANDLE hProduct, LPCSTR szFeature, '
+            + 'LPDWORD lpAttributes, LPSTR lpTitleBuf, LPDWORD pcchTitleBuf, LPSTR lpHelpBuf, '
+            + 'LPDWORD pcchHelpBuf)', wide=>([handle, name, attributes, title, titleSize,
             help, helpSize])=>{
             const owner = get(handle, 'session');
             const feature = reader(wide)(name);
@@ -554,7 +566,8 @@ export function createProductFunctions(context){
             const second = answerString(wide, String(row[3] ?? ''), help, helpSize);
             return first !== ERROR_SUCCESS ? first : second;
         }),
-        ...both('MsiGetFeatureUsage', 16, wide=>([product, feature, count, date])=>{
+        ...both('UINT MsiGetFeatureUsage(LPCSTR szProduct, LPCSTR szFeature, LPDWORD pdwUseCount, '
+            + 'LPWORD pwDateUsed)', wide=>([product, feature, count, date])=>{
             const code = reader(wide)(product);
             const name = reader(wide)(feature);
             if (code === null || name === null)
@@ -581,20 +594,25 @@ export function createProductFunctions(context){
             }
             return ERROR_SUCCESS;
         }),
-        ...both('MsiUseFeature', 8, wide=>([product, feature])=>{
+        ...both('INSTALLSTATE MsiUseFeature(LPCSTR szProduct, '
+            + 'LPCSTR szFeature)', wide=>([product, feature])=>{
             const code = reader(wide)(product);
             const name = reader(wide)(feature);
             return code === null || name === null ? INSTALLSTATE.INVALIDARG
                 : featureState(code, name);
         }),
-        ...both('MsiUseFeatureEx', 16, wide=>([product, feature, mode, reserved])=>{
+        ...both('INSTALLSTATE MsiUseFeatureEx(LPCSTR szProduct, LPCSTR szFeature, '
+            + 'DWORD dwInstallMode, DWORD dwReserved)',
+        wide=>([product, feature, mode, reserved])=>{
             void mode;
             const code = reader(wide)(product);
             const name = reader(wide)(feature);
             return code === null || name === null || (reserved >>> 0) !== 0
                 ? INSTALLSTATE.INVALIDARG : featureState(code, name);
         }),
-        ...both('MsiQueryFeatureStateEx', 20, wide=>([product, sid, contextMask, feature,
+        ...both('UINT MsiQueryFeatureStateEx(LPCSTR szProductCode, LPCSTR szUserSid, '
+            + 'MSIINSTALLCONTEXT dwContext, LPCSTR szFeature, INSTALLSTATE *pdwState)',
+        wide=>([product, sid, contextMask, feature,
             state])=>{
             void sid;
             const code = reader(wide)(product);
@@ -619,7 +637,10 @@ export function createProductFunctions(context){
             }
             return ERROR_SUCCESS;
         }),
-        ...both('MsiGetUserInfo', 28, wide=>([product, user, userSize, company, companySize,
+        ...both('USERINFOSTATE MsiGetUserInfo(LPCSTR szProduct, LPSTR lpUserNameBuf, '
+            + 'LPDWORD pcchUserNameBuf, LPSTR lpOrgNameBuf, LPDWORD pcchOrgNameBuf, '
+            + 'LPSTR lpSerialBuf, LPDWORD pcchSerialBuf)',
+        wide=>([product, user, userSize, company, companySize,
             serial, serialSize])=>{
             const code = reader(wide)(product);
             if (code === null || squashGuid(code) === null)
@@ -640,7 +661,7 @@ export function createProductFunctions(context){
             }
             return owner === '' ? USERINFOSTATE.ABSENT : USERINFOSTATE.PRESENT;
         }),
-        ...both('MsiCollectUserInfo', 4, wide=>([product])=>{
+        ...both('UINT MsiCollectUserInfo(LPCSTR szProduct)', wide=>([product])=>{
             const code = reader(wide)(product);
             if (code === null || !known(code))
             {
@@ -650,7 +671,8 @@ export function createProductFunctions(context){
                 + ' dialog: the user information stays as installed');
             return ERROR_SUCCESS;
         }),
-        ...both('MsiGetProductProperty', 16, wide=>([handle, name, buffer, size])=>{
+        ...both('UINT MsiGetProductProperty(MSIHANDLE hProduct, LPCSTR szProperty, '
+            + 'LPSTR lpValueBuf, LPDWORD pcchValueBuf)', wide=>([handle, name, buffer, size])=>{
             const owner = get(handle, 'session');
             const property = reader(wide)(name);
             if (!owner)
@@ -667,7 +689,8 @@ export function createProductFunctions(context){
             return answerString(wide, row?.[1] === null || row?.[1] === undefined ? ''
                 : String(row[1]), buffer, size);
         }),
-        ...both('MsiGetProductCode', 8, wide=>([component, buffer])=>{
+        ...both('UINT MsiGetProductCode(LPCSTR szComponent, '
+            + 'LPSTR lpBuf39)', wide=>([component, buffer])=>{
             const id = reader(wide)(component);
             if (id === null || squashGuid(id) === null || (buffer >>> 0) === 0)
             {
@@ -681,7 +704,7 @@ export function createProductFunctions(context){
             putFixed(wide, product, buffer);
             return ERROR_SUCCESS;
         }),
-        ...both('MsiGetProductCodeFromPackageCode', 8, wide=>([packageCode, buffer])=>{
+        ...undocumented('MsiGetProductCodeFromPackageCode', 8, wide=>([packageCode, buffer])=>{
             const code = reader(wide)(packageCode);
             if (code === null || squashGuid(code) === null || (buffer >>> 0) === 0)
             {
@@ -696,7 +719,9 @@ export function createProductFunctions(context){
             putFixed(wide, product, buffer);
             return ERROR_SUCCESS;
         }),
-        ...both('MsiQueryComponentState', 20, wide=>([product, sid, contextMask, component,
+        ...both('UINT MsiQueryComponentState(LPCSTR szProductCode, LPCSTR szUserSid, '
+            + 'MSIINSTALLCONTEXT dwContext, LPCSTR szComponentCode, INSTALLSTATE *pdwState)',
+        wide=>([product, sid, contextMask, component,
             state])=>{
             void sid;
             const code = reader(wide)(product);
@@ -721,7 +746,9 @@ export function createProductFunctions(context){
             }
             return ERROR_SUCCESS;
         }),
-        ...both('MsiGetProductInfoEx', 24, wide=>([product, sid, contextMask, property, buffer,
+        ...both('UINT MsiGetProductInfoEx(LPCSTR szProductCode, LPCSTR szUserSid, '
+            + 'MSIINSTALLCONTEXT dwContext, LPCSTR szProperty, LPSTR szValue, LPDWORD pcchValue)',
+        wide=>([product, sid, contextMask, property, buffer,
             size])=>{
             void sid;
             const code = reader(wide)(product);
@@ -743,7 +770,8 @@ export function createProductFunctions(context){
             return 'error' in answer ? answer.error
                 : answerString(wide, answer.value, buffer, size);
         }),
-        ...both('MsiIsProductElevated', 8, wide=>([product, elevated])=>{
+        ...both('UINT MsiIsProductElevated(LPCSTR szProduct, '
+            + 'BOOL *pfElevated)', wide=>([product, elevated])=>{
             const code = reader(wide)(product);
             if (code === null || squashGuid(code) === null || (elevated >>> 0) === 0)
             {
@@ -758,7 +786,7 @@ export function createProductFunctions(context){
             return ERROR_SUCCESS;
         }),
         MsiGetDatabaseState: {
-            argBytes: 4,
+            sig: 'MSIDBSTATE MsiGetDatabaseState(MSIHANDLE hDatabase)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const opened = get(handle, 'database') ?? get(handle, 'session')?.session;
@@ -769,7 +797,8 @@ export function createProductFunctions(context){
                 return opened.db?.readOnly ? MSIDBSTATE_READ : MSIDBSTATE_WRITE;
             },
         },
-        ...both('MsiGetFileHash', 12, wide=>async([path, options, hash])=>{
+        ...both('UINT MsiGetFileHash(LPCSTR szFilePath, DWORD dwOptions, '
+            + 'PMSIFILEHASHINFO pHash)', wide=>async([path, options, hash])=>{
             const name = reader(wide)(path);
             if (name === null || (hash >>> 0) === 0 || (options >>> 0) !== 0)
             {
@@ -792,7 +821,9 @@ export function createProductFunctions(context){
             context.guest.setBytes(hash + 4, digest);
             return ERROR_SUCCESS;
         }),
-        ...both('MsiGetFileSignatureInformation', 20, wide=>([path, flags, certificate])=>{
+        ...both('HRESULT MsiGetFileSignatureInformation(LPCSTR szSignedObjectPath, DWORD dwFlags, '
+            + 'PCCERT_CONTEXT *ppcCertContext, LPBYTE pbHashData, LPDWORD pcbHashData)',
+        wide=>([path, flags, certificate])=>{
             void flags;
             const name = reader(wide)(path);
             if (name === null || (certificate >>> 0) === 0)
@@ -804,7 +835,8 @@ export function createProductFunctions(context){
             return (!stat || stat.exists === false ? HRESULT_FILE_NOT_FOUND
                 : TRUST_E_NOSIGNATURE) | 0;
         }),
-        ...both('MsiGetShortcutTarget', 16, wide=>async([shortcut, product, feature,
+        ...both('UINT MsiGetShortcutTarget(LPCSTR szShortcutPath, LPSTR szProductCode, '
+            + 'LPSTR szFeatureId, LPSTR szComponentCode)', wide=>async([shortcut, product, feature,
             component])=>{
             const path = reader(wide)(shortcut);
             if (path === null)
@@ -836,8 +868,8 @@ export function createProductFunctions(context){
             }
             return ERROR_SUCCESS;
         }),
-        ...both('MsiDecomposeDescriptor', 20, wide=>([descriptor, product, feature, component,
-            used])=>{
+        ...undocumented('MsiDecomposeDescriptor', 20, wide=>([descriptor, product, feature,
+            component, used])=>{
             const text = reader(wide)(descriptor);
             const parts = text === null ? null : decomposeDescriptor(text);
             if (!parts)
@@ -862,13 +894,13 @@ export function createProductFunctions(context){
             }
             return ERROR_SUCCESS;
         }),
-        ...both('MsiQueryFeatureStateFromDescriptor', 4, wide=>([descriptor])=>{
+        ...undocumented('MsiQueryFeatureStateFromDescriptor', 4, wide=>([descriptor])=>{
             const text = reader(wide)(descriptor);
             const parts = text === null ? null : decomposeDescriptor(text);
             return parts ? featureState(parts.product, parts.feature) : INSTALLSTATE.INVALIDARG;
         }),
-        ...both('MsiProvideComponentFromDescriptor', 16, wide=>async([descriptor, buffer, size,
-            argsOffset])=>{
+        ...undocumented('MsiProvideComponentFromDescriptor', 16, wide=>async([descriptor, buffer,
+            size, argsOffset])=>{
             const text = reader(wide)(descriptor);
             const parts = text === null ? null : decomposeDescriptor(text);
             if (!parts)
@@ -887,7 +919,7 @@ export function createProductFunctions(context){
             }
             return answerString(wide, path, buffer, size);
         }),
-        ...both('MsiConfigureFeatureFromDescriptor', 8, wide=>async([descriptor, state])=>{
+        ...undocumented('MsiConfigureFeatureFromDescriptor', 8, wide=>async([descriptor, state])=>{
             const text = reader(wide)(descriptor);
             const parts = text === null ? null : decomposeDescriptor(text);
             const request = new Map([[2, 'REMOVE'], [3, 'ADDLOCAL'], [4, 'ADDSOURCE'],
@@ -898,7 +930,7 @@ export function createProductFunctions(context){
             }
             return context.maintain(parts.product, `${request}="${parts.feature}"`);
         }),
-        ...both('MsiReinstallFeatureFromDescriptor', 8, wide=>async([descriptor])=>{
+        ...undocumented('MsiReinstallFeatureFromDescriptor', 8, wide=>async([descriptor])=>{
             const text = reader(wide)(descriptor);
             const parts = text === null ? null : decomposeDescriptor(text);
             if (!parts)
@@ -908,7 +940,9 @@ export function createProductFunctions(context){
             return context.maintain(parts.product,
                 `REINSTALL="${parts.feature}" REINSTALLMODE=omus`);
         }),
-        ...both('MsiProvideComponent', 24, wide=>async([product, feature, component, mode,
+        ...both('UINT MsiProvideComponent(LPCSTR szProduct, LPCSTR szFeature, LPCSTR szComponent, '
+            + 'DWORD dwInstallMode, LPSTR lpPathBuf, LPDWORD pcchPathBuf)',
+        wide=>async([product, feature, component, mode,
             buffer, size])=>{
             const code = reader(wide)(product);
             const name = reader(wide)(feature);
@@ -921,17 +955,24 @@ export function createProductFunctions(context){
             return provided.code !== ERROR_SUCCESS ? provided.code
                 : answerString(wide, provided.path, buffer, size);
         }),
-        ...both('MsiProvideQualifiedComponent', 20, wide=>async([category, qualifier, mode,
+        ...both('UINT MsiProvideQualifiedComponent(LPCSTR szCategory, LPCSTR szQualifier, '
+            + 'DWORD dwInstallMode, LPSTR lpPathBuf, LPDWORD pcchPathBuf)',
+        wide=>async([category, qualifier, mode,
             buffer, size])=>providedQualified(wide, category, qualifier, mode, buffer, size)),
-        ...both('MsiProvideQualifiedComponentEx', 32, wide=>async([category, qualifier, mode,
+        ...both('UINT MsiProvideQualifiedComponentEx(LPCSTR szCategory, LPCSTR szQualifier, '
+            + 'DWORD dwInstallMode, LPCSTR szProduct, DWORD dwUnused1, DWORD dwUnused2, '
+            + 'LPSTR lpPathBuf, LPDWORD pcchPathBuf)', wide=>async([category, qualifier, mode,
             product, , , buffer, size])=>
             providedQualified(wide, category, qualifier, mode, buffer, size,
                 reader(wide)(product))),
-        ...both('MsiProvideAssembly', 24, ()=>()=>{
+        ...both('UINT MsiProvideAssembly(LPCSTR szAssemblyName, LPCSTR szAppContext, '
+            + 'DWORD dwInstallMode, DWORD dwAssemblyInfo, LPSTR lpPathBuf, LPDWORD pcchPathBuf)',
+        ()=>()=>{
             sayOnce('MsiProvideAssembly', 'no assembly is ever installed here');
             return ERROR_UNKNOWN_COMPONENT;
         }),
-        ...both('MsiInstallMissingComponent', 12, wide=>async([product, component])=>{
+        ...both('UINT MsiInstallMissingComponent(LPCSTR szProduct, LPCSTR szComponent, '
+            + 'INSTALLSTATE eInstallState)', wide=>async([product, component])=>{
             const code = reader(wide)(product);
             const id = reader(wide)(component);
             if (code === null || id === null)
@@ -952,7 +993,8 @@ export function createProductFunctions(context){
             return context.maintain(code, `REINSTALL="${owned.features.join(',')}"`
                 + ' REINSTALLMODE=omus');
         }),
-        ...both('MsiInstallMissingFile', 8, wide=>async([product, file])=>{
+        ...both('UINT MsiInstallMissingFile(LPCSTR szProduct, '
+            + 'LPCSTR szFile)', wide=>async([product, file])=>{
             const code = reader(wide)(product);
             const name = reader(wide)(file);
             if (code === null || name === null)
@@ -974,7 +1016,7 @@ export function createProductFunctions(context){
             }
             return context.maintain(code, `REINSTALL="${features.join(',')}" REINSTALLMODE=omus`);
         }),
-        ...both('MsiVerifyPackage', 4, wide=>async([path])=>{
+        ...both('UINT MsiVerifyPackage(LPCSTR szPackagePath)', wide=>async([path])=>{
             const name = reader(wide)(path);
             if (name === null)
             {
@@ -992,7 +1034,8 @@ export function createProductFunctions(context){
         }),
 
         // ----- source lists ------------------------------------------------
-        ...both('MsiSourceListAddSource', 16, wide=>([product, user, reserved, source])=>{
+        ...both('UINT MsiSourceListAddSource(LPCSTR szProduct, LPCSTR szUserName, '
+            + 'DWORD dwReserved, LPCSTR szSource)', wide=>([product, user, reserved, source])=>{
             void user;
             const code = reader(wide)(product);
             const folder = reader(wide)(source);
@@ -1012,7 +1055,9 @@ export function createProductFunctions(context){
             }
             return ERROR_SUCCESS;
         }),
-        ...both('MsiSourceListAddSourceEx', 24, wide=>([product, sid, contextMask, options,
+        ...both('UINT MsiSourceListAddSourceEx(LPCSTR szProductCodeOrPatchCode, LPCSTR szUserSid, '
+            + 'MSIINSTALLCONTEXT dwContext, DWORD dwOptions, LPCSTR szSource, DWORD dwIndex)',
+        wide=>([product, sid, contextMask, options,
             source, index])=>{
             void sid;
             const code = reader(wide)(product);
@@ -1037,7 +1082,8 @@ export function createProductFunctions(context){
             relist(list, kind, entries);
             return ERROR_SUCCESS;
         }),
-        ...both('MsiSourceListClearAll', 12, wide=>([product, user, reserved])=>{
+        ...both('UINT MsiSourceListClearAll(LPCSTR szProduct, LPCSTR szUserName, '
+            + 'DWORD dwReserved)', wide=>([product, user, reserved])=>{
             void user;
             const code = reader(wide)(product);
             if (code === null || (reserved >>> 0) !== 0)
@@ -1052,7 +1098,9 @@ export function createProductFunctions(context){
             relist(list, 'Net', []);
             return ERROR_SUCCESS;
         }),
-        ...both('MsiSourceListClearAllEx', 16, wide=>([product, sid, contextMask, options])=>{
+        ...both('UINT MsiSourceListClearAllEx(LPCSTR szProductCodeOrPatchCode, LPCSTR szUserSid, '
+            + 'MSIINSTALLCONTEXT dwContext, DWORD dwOptions)',
+        wide=>([product, sid, contextMask, options])=>{
             void sid;
             const code = reader(wide)(product);
             if (code === null || contextMask !== MSIINSTALLCONTEXT_MACHINE)
@@ -1067,7 +1115,9 @@ export function createProductFunctions(context){
             relist(list, kindOf(options), []);
             return ERROR_SUCCESS;
         }),
-        ...both('MsiSourceListClearSource', 20, wide=>([product, sid, contextMask, options,
+        ...both('UINT MsiSourceListClearSource(LPCSTR szProductCodeOrPatchCode, LPCSTR szUserSid, '
+            + 'MSIINSTALLCONTEXT dwContext, DWORD dwOptions, LPCSTR szSource)',
+        wide=>([product, sid, contextMask, options,
             source])=>{
             void sid;
             const code = reader(wide)(product);
@@ -1086,7 +1136,8 @@ export function createProductFunctions(context){
                 !== asSource(folder).toLowerCase()));
             return ERROR_SUCCESS;
         }),
-        ...both('MsiSourceListForceResolution', 12, wide=>([product, user, reserved])=>{
+        ...both('UINT MsiSourceListForceResolution(LPCSTR szProduct, LPCSTR szUserName, '
+            + 'DWORD dwReserved)', wide=>([product, user, reserved])=>{
             void user;
             const code = reader(wide)(product);
             if (code === null || (reserved >>> 0) !== 0)
@@ -1101,7 +1152,9 @@ export function createProductFunctions(context){
             hive.deleteValue(list, 'LastUsedSource');
             return ERROR_SUCCESS;
         }),
-        ...both('MsiSourceListForceResolutionEx', 16, wide=>([product, sid, contextMask,
+        ...both('UINT MsiSourceListForceResolutionEx(LPCSTR szProductCodeOrPatchCode, '
+            + 'LPCSTR szUserSid, MSIINSTALLCONTEXT dwContext, DWORD dwOptions)',
+        wide=>([product, sid, contextMask,
             options])=>{
             void sid;
             const code = reader(wide)(product);
@@ -1117,7 +1170,9 @@ export function createProductFunctions(context){
             hive.deleteValue(list, 'LastUsedSource');
             return ERROR_SUCCESS;
         }),
-        ...both('MsiSourceListEnumSources', 28, wide=>([product, sid, contextMask, options,
+        ...both('UINT MsiSourceListEnumSources(LPCSTR szProductCodeOrPatchCode, LPCSTR szUserSid, '
+            + 'MSIINSTALLCONTEXT dwContext, DWORD dwOptions, DWORD dwIndex, LPSTR szSource, '
+            + 'LPDWORD pcchSource)', wide=>([product, sid, contextMask, options,
             index, source, size])=>{
             void sid;
             const code = reader(wide)(product);
@@ -1134,7 +1189,9 @@ export function createProductFunctions(context){
             return entry === undefined ? ERROR_NO_MORE_ITEMS
                 : answerString(wide, entry, source, size);
         }),
-        ...both('MsiSourceListGetInfo', 28, wide=>([product, sid, contextMask, options,
+        ...both('UINT MsiSourceListGetInfo(LPCSTR szProductCodeOrPatchCode, LPCSTR szUserSid, '
+            + 'MSIINSTALLCONTEXT dwContext, DWORD dwOptions, LPCSTR szProperty, LPSTR szValue, '
+            + 'LPDWORD pcchValue)', wide=>([product, sid, contextMask, options,
             property, value, size])=>{
             void sid;
             const code = reader(wide)(product);
@@ -1166,7 +1223,9 @@ export function createProductFunctions(context){
             }
             return answerString(wide, answers[name], value, size);
         }),
-        ...both('MsiSourceListSetInfo', 24, wide=>([product, sid, contextMask, options,
+        ...both('UINT MsiSourceListSetInfo(LPCSTR szProductCodeOrPatchCode, LPCSTR szUserSid, '
+            + 'MSIINSTALLCONTEXT dwContext, DWORD dwOptions, LPCSTR szProperty, LPCSTR szValue)',
+        wide=>([product, sid, contextMask, options,
             property, value])=>{
             void sid;
             const code = reader(wide)(product);
@@ -1204,7 +1263,11 @@ export function createProductFunctions(context){
             }
             return ERROR_SUCCESS;
         }),
-        ...both('MsiSourceListEnumMediaDisks', 40, wide=>([product, sid, contextMask, options,
+        ...both('UINT MsiSourceListEnumMediaDisks(LPCSTR szProductCodeOrPatchCode, '
+            + 'LPCSTR szUserSid, MSIINSTALLCONTEXT dwContext, DWORD dwOptions, DWORD dwIndex, '
+            + 'LPDWORD pdwDiskId, LPSTR szVolumeLabel, LPDWORD pcchVolumeLabel, '
+            + 'LPSTR szDiskPrompt, LPDWORD pcchDiskPrompt)',
+        wide=>([product, sid, contextMask, options,
             index, disk, label, labelSize, prompt, promptSize])=>{
             void sid;
             const code = reader(wide)(product);
@@ -1234,7 +1297,10 @@ export function createProductFunctions(context){
             const second = answerString(wide, text, prompt, promptSize);
             return first !== ERROR_SUCCESS ? first : second;
         }),
-        ...both('MsiSourceListAddMediaDisk', 28, wide=>([product, sid, contextMask, options,
+        ...both('UINT MsiSourceListAddMediaDisk(LPCSTR szProductCodeOrPatchCode, LPCSTR szUserSid, '
+            + 'MSIINSTALLCONTEXT dwContext, DWORD dwOptions, DWORD dwDiskId, '
+            + 'LPCSTR szVolumeLabel, LPCSTR szDiskPrompt)',
+        wide=>([product, sid, contextMask, options,
             disk, label, prompt])=>{
             void sid;
             const code = reader(wide)(product);
@@ -1251,7 +1317,9 @@ export function createProductFunctions(context){
                 encodeAnsi(`${reader(wide)(label) ?? ''};${reader(wide)(prompt) ?? ''}\0`));
             return ERROR_SUCCESS;
         }),
-        ...both('MsiSourceListClearMediaDisk', 20, wide=>([product, sid, contextMask, options,
+        ...both('UINT MsiSourceListClearMediaDisk(LPCSTR szProductCodeOrPatchCode, '
+            + 'LPCSTR szUserSid, MSIINSTALLCONTEXT dwContext, DWORD dwOptions, DWORD dwDiskId)',
+        wide=>([product, sid, contextMask, options,
             disk])=>{
             void sid;
             const code = reader(wide)(product);
@@ -1273,7 +1341,9 @@ export function createProductFunctions(context){
         }),
 
         // ----- what has no engine behind it --------------------------------
-        ...both('MsiApplyPatch', 16, wide=>async([patch, installPackage, type, commandLine])=>{
+        ...both('UINT MsiApplyPatch(LPCSTR szPatchPackage, LPCSTR szInstallPackage, '
+            + 'INSTALLTYPE eInstallType, LPCSTR szCommandLine)',
+        wide=>async([patch, installPackage, type, commandLine])=>{
             const path = reader(wide)(patch);
             if (path === null || (installPackage >>> 0) !== 0 || (type >>> 0) !== 0)
             {
@@ -1304,7 +1374,8 @@ export function createProductFunctions(context){
             }
             return ERROR_SUCCESS;
         }),
-        ...both('MsiApplyMultiplePatches', 12, wide=>async([patches, product, properties])=>{
+        ...both('UINT MsiApplyMultiplePatches(LPCSTR szPatchPackages, LPCSTR szProductCode, '
+            + 'LPCSTR szPropertiesList)', wide=>async([patches, product, properties])=>{
             const list = reader(wide)(patches);
             if (list === null || list.trim() === '')
             {
@@ -1338,7 +1409,9 @@ export function createProductFunctions(context){
             }
             return ERROR_SUCCESS;
         }),
-        ...both('MsiRemovePatches', 16, wide=>async([patches, product, type, properties])=>{
+        ...both('UINT MsiRemovePatches(LPCSTR szPatchList, LPCSTR szProductCode, '
+            + 'INSTALLTYPE eUninstallType, LPCSTR szPropertyList)',
+        wide=>async([patches, product, type, properties])=>{
             const list = reader(wide)(patches);
             const code = reader(wide)(product);
             if (list === null || code === null || squashGuid(code) === null
@@ -1377,7 +1450,8 @@ export function createProductFunctions(context){
             return context.maintain(code, `MSIPATCHREMOVE="${asked.join(';')}" REINSTALL=ALL`
                 + ` REINSTALLMODE=dmus ${reader(wide)(properties) ?? ''}`);
         }),
-        ...both('MsiGetPatchInfo', 16, wide=>([patch, attribute, buffer, size])=>{
+        ...both('UINT MsiGetPatchInfo(LPCSTR szPatch, LPCSTR szAttribute, LPSTR lpValueBuf, '
+            + 'LPDWORD pcchValueBuf)', wide=>([patch, attribute, buffer, size])=>{
             const code = reader(wide)(patch);
             const name = reader(wide)(attribute);
             if (code === null || name === null || squashGuid(code) === null)
@@ -1396,7 +1470,9 @@ export function createProductFunctions(context){
             }
             return answerString(wide, found.localPackage, buffer, size);
         }),
-        ...both('MsiGetPatchInfoEx', 28, wide=>([patch, product, sid, contextMask, property,
+        ...both('UINT MsiGetPatchInfoEx(LPCSTR szPatchCode, LPCSTR szProductCode, '
+            + 'LPCSTR szUserSid, MSIINSTALLCONTEXT dwContext, LPCSTR szProperty, LPSTR lpValue, '
+            + 'LPDWORD pcchValue)', wide=>([patch, product, sid, contextMask, property,
             buffer, size])=>{
             void sid;
             const code = reader(wide)(patch);
@@ -1423,7 +1499,9 @@ export function createProductFunctions(context){
             return name in answers ? answerString(wide, answers[name], buffer, size)
                 : ERROR_UNKNOWN_PROPERTY_SOURCE;
         }),
-        ...both('MsiDeterminePatchSequence', 20, wide=>async([product, sid, contextMask, count,
+        ...both('UINT MsiDeterminePatchSequence(LPCSTR szProductCode, LPCSTR szUserSid, '
+            + 'MSIINSTALLCONTEXT dwContext, DWORD cPatchInfo, PMSIPATCHSEQUENCEINFOA pPatchInfo)',
+        wide=>async([product, sid, contextMask, count,
             infos])=>{
             void sid;
             const code = reader(wide)(product);
@@ -1437,7 +1515,8 @@ export function createProductFunctions(context){
             }
             return sequencePatches(wide, count >>> 0, infos >>> 0, [code]);
         }),
-        ...both('MsiDetermineApplicablePatches', 12, wide=>async([packagePath, count, infos])=>{
+        ...both('UINT MsiDetermineApplicablePatches(LPCSTR szProductPackagePath, DWORD cPatchInfo, '
+            + 'PMSIPATCHSEQUENCEINFOA pPatchInfo)', wide=>async([packagePath, count, infos])=>{
             const path = reader(wide)(packagePath);
             if (path === null || (infos >>> 0) === 0)
             {
@@ -1450,21 +1529,30 @@ export function createProductFunctions(context){
             }
             return sequencePatches(wide, count >>> 0, infos >>> 0, [product]);
         }),
-        ...both('MsiExtractPatchXMLData', 16, ()=>noPatches('MsiExtractPatchXMLData',
+        ...both('UINT MsiExtractPatchXMLData(LPCSTR szPatchPath, DWORD dwReserved, '
+            + 'LPSTR szXMLData, LPDWORD pcchXMLData)', ()=>noPatches('MsiExtractPatchXMLData',
             ERROR_PATCH_PACKAGE_UNSUPPORTED)),
-        ...both('MsiAdvertiseProduct', 16, wide=>async([path, script, transforms])=>
+        ...both('UINT MsiAdvertiseProduct(LPCSTR szPackagePath, LPCSTR szScriptfilePath, '
+            + 'LPCSTR szTransforms, LANGID lgidLanguage)', wide=>async([path, script, transforms])=>
             advertiseProduct(wide, path, script, transforms)),
-        ...both('MsiAdvertiseProductEx', 24, wide=>async([path, script, transforms, , platform,
+        ...both('UINT MsiAdvertiseProductEx(LPCSTR szPackagePath, LPCSTR szScriptfilePath, '
+            + 'LPCSTR szTransforms, LANGID lgidLanguage, DWORD dwPlatform, DWORD dwOptions)',
+        wide=>async([path, script, transforms, , platform,
             options])=>((platform >>> 0) > 2 || (options >>> 0) > 1 ? ERROR_INVALID_PARAMETER
             : advertiseProduct(wide, path, script, transforms))),
-        ...both('MsiAdvertiseScript', 16, ()=>noAdvertising('MsiAdvertiseScript',
+        ...both('UINT MsiAdvertiseScript(LPCSTR szScriptFile, DWORD dwFlags, PHKEY phRegData, '
+            + 'BOOL fRemoveItems)', ()=>noAdvertising('MsiAdvertiseScript',
             ERROR_CALL_NOT_IMPLEMENTED)),
-        ...both('MsiProcessAdvertiseScript', 20, ()=>noAdvertising('MsiProcessAdvertiseScript',
+        ...both('UINT MsiProcessAdvertiseScript(LPCSTR szScriptFile, LPCSTR szIconFolder, '
+            + 'HKEY hRegData, BOOL fShortcuts, BOOL fRemoveItems)',
+        ()=>noAdvertising('MsiProcessAdvertiseScript',
             ERROR_CALL_NOT_IMPLEMENTED)),
-        ...both('MsiGetProductInfoFromScript', 32, ()=>noAdvertising(
+        ...both('UINT MsiGetProductInfoFromScript(LPCSTR szScriptFile, LPSTR lpProductBuf39, '
+            + 'LANGID *plgidLanguage, LPDWORD pdwVersion, LPSTR lpNameBuf, LPDWORD pcchNameBuf, '
+            + 'LPSTR lpPackageBuf, LPDWORD pcchPackageBuf)', ()=>noAdvertising(
             'MsiGetProductInfoFromScript', ERROR_INSTALL_FAILURE)),
         MsiEnableUIPreview: {
-            argBytes: 8,
+            sig: 'UINT MsiEnableUIPreview(MSIHANDLE hDatabase, MSIHANDLE *phPreview)',
             /** @param {number[]} args */
             handler: ([database, preview])=>{
                 if (!get(database, 'database'))
@@ -1479,11 +1567,15 @@ export function createProductFunctions(context){
                 return ERROR_CALL_NOT_IMPLEMENTED;
             },
         },
-        ...both('MsiPreviewDialog', 8, ()=>()=>ERROR_INVALID_HANDLE),
-        ...both('MsiPreviewBillboard', 12, ()=>()=>ERROR_INVALID_HANDLE),
+        ...both('UINT MsiPreviewDialog(MSIHANDLE hPreview, '
+            + 'LPCSTR szDialogName)', ()=>()=>ERROR_INVALID_HANDLE),
+        ...both('UINT MsiPreviewBillboard(MSIHANDLE hPreview, LPCSTR szControlName, '
+            + 'LPCSTR szBillboard)', ()=>()=>ERROR_INVALID_HANDLE),
 
         // ----- Windows Installer 4.5 and 5.0 ----------------------------------
-        ...both('MsiBeginTransaction', 16, wide=>([name, attributes, transaction, event])=>{
+        ...both('UINT MsiBeginTransaction(LPCSTR szName, DWORD dwTransactionAttributes, '
+            + 'MSIHANDLE *phTransactionHandle, HANDLE *phChangeOfOwnerEvent)',
+        wide=>([name, attributes, transaction, event])=>{
             void attributes;
             if (reader(wide)(name) === null || (transaction >>> 0) === 0 || (event >>> 0) === 0)
             {
@@ -1492,11 +1584,12 @@ export function createProductFunctions(context){
             writeU32(transaction, context.openHandle('transaction', {}));
             // No other process takes a transaction over, so there is no event
             // to wait for its ownership changing.
-            writeU32(event, 0);
+            context.guest.setPtr(event, 0);
             return ERROR_SUCCESS;
         }),
         MsiJoinTransaction: {
-            argBytes: 12,
+            sig: 'UINT MsiJoinTransaction(MSIHANDLE hTransactionHandle, '
+                + 'DWORD dwTransactionAttributes, HANDLE *phChangeOfOwnerEvent)',
             /** @param {number[]} args */
             handler: ([transaction, , event])=>{
                 if (!get(transaction, 'transaction'))
@@ -1505,13 +1598,13 @@ export function createProductFunctions(context){
                 }
                 if ((event >>> 0) !== 0)
                 {
-                    writeU32(event, 0);
+                    context.guest.setPtr(event, 0);
                 }
                 return ERROR_SUCCESS;
             },
         },
         MsiEndTransaction: {
-            argBytes: 4,
+            sig: 'UINT MsiEndTransaction(DWORD dwTransactionState)',
             /** @param {number[]} args */
             handler: ([state])=>{
                 if ((state >>> 0) === MSITRANSACTIONSTATE_ROLLBACK)
@@ -1522,7 +1615,9 @@ export function createProductFunctions(context){
                 return ERROR_SUCCESS;
             },
         },
-        ...both('MsiEnumComponentsEx', 28, wide=>([sid, contextMask, index, component,
+        ...both('UINT MsiEnumComponentsEx(LPCSTR szUserSid, DWORD dwContext, DWORD dwIndex, '
+            + 'LPSTR szInstalledComponentCode, MSIINSTALLCONTEXT *pdwInstalledContext, '
+            + 'LPSTR szSid, LPDWORD pcchSid)', wide=>([sid, contextMask, index, component,
             installedContext, sidBuffer, sidSize])=>{
             void sid;
             if ((contextMask & MSIINSTALLCONTEXT_MACHINE) === 0)
@@ -1544,7 +1639,9 @@ export function createProductFunctions(context){
             }
             return answerString(wide, '', sidBuffer, sidSize);
         }),
-        ...both('MsiEnumClientsEx', 32, wide=>([component, sid, contextMask, index, product,
+        ...both('UINT MsiEnumClientsEx(LPCSTR szComponent, LPCSTR szUserSid, DWORD dwContext, '
+            + 'DWORD dwProductIndex, LPSTR szProductBuf, MSIINSTALLCONTEXT *pdwInstalledContext, '
+            + 'LPSTR szSid, LPDWORD pcchSid)', wide=>([component, sid, contextMask, index, product,
             installedContext, sidBuffer, sidSize])=>{
             void sid;
             const id = reader(wide)(component);
@@ -1569,7 +1666,9 @@ export function createProductFunctions(context){
             }
             return answerString(wide, '', sidBuffer, sidSize);
         }),
-        ...both('MsiGetComponentPathEx', 24, wide=>([product, component, sid, contextMask,
+        ...both('INSTALLSTATE MsiGetComponentPathEx(LPCSTR szProductCode, LPCSTR szComponentCode, '
+            + 'LPCSTR szUserSid, MSIINSTALLCONTEXT dwContext, LPSTR lpOutPathBuffer, '
+            + 'LPDWORD pcchOutPathBuffer)', wide=>([product, component, sid, contextMask,
             buffer, size])=>{
             void sid;
             const code = reader(wide)(product);
@@ -1586,7 +1685,8 @@ export function createProductFunctions(context){
             answerString(wide, answer.path, buffer, size);
             return answer.state;
         }),
-        ...both('MsiGetPatchFileList', 16, ()=>noPatches('MsiGetPatchFileList',
+        ...both('UINT MsiGetPatchFileList(LPCSTR szProductCode, LPCSTR szPatchPackages, '
+            + 'LPDWORD pcFiles, MSIHANDLE **pphFileRecords)', ()=>noPatches('MsiGetPatchFileList',
             ERROR_FUNCTION_FAILED)),
 
         // ----- housekeeping --------------------------------------------------
@@ -1607,10 +1707,10 @@ export function createProductFunctions(context){
                 return ERROR_SUCCESS;
             },
         },
-        ...both('MsiNotifySidChange', 8, ()=>()=>ERROR_SUCCESS),
-        ...both('MsiDeleteUserData', 12, ()=>()=>ERROR_SUCCESS),
-        ...both('Migrate10CachedPackages', 16, ()=>()=>ERROR_SUCCESS),
-        ...both('MsiLoadString', 20, ()=>([, , buffer, room])=>{
+        ...undocumented('MsiNotifySidChange', 8, ()=>()=>ERROR_SUCCESS),
+        ...undocumented('MsiDeleteUserData', 12, ()=>()=>ERROR_SUCCESS),
+        ...undocumented('Migrate10CachedPackages', 16, ()=>()=>ERROR_SUCCESS),
+        ...undocumented('MsiLoadString', 20, ()=>([, , buffer, room])=>{
             // msi.dll's own string table: none of its strings is carried here.
             if ((buffer >>> 0) !== 0 && (room | 0) > 0)
             {
@@ -1618,10 +1718,10 @@ export function createProductFunctions(context){
             }
             return 0;
         }),
-        ...both('MsiMessageBox', 24, wide=>async([, text, caption, type])=>
+        ...undocumented('MsiMessageBox', 24, wide=>async([, text, caption, type])=>
             await context.messageBox?.(reader(wide)(text) ?? '', reader(wide)(caption) ?? '',
                 type >>> 0) ?? 0),
-        ...both('MsiMessageBoxEx', 28, wide=>async([, text, caption, type])=>
+        ...undocumented('MsiMessageBoxEx', 28, wide=>async([, text, caption, type])=>
             await context.messageBox?.(reader(wide)(text) ?? '', reader(wide)(caption) ?? '',
                 type >>> 0) ?? 0),
         QueryInstanceCount: { argBytes: 0, handler: ()=>0 },
