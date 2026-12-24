@@ -8,9 +8,10 @@ import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createThreadingFunctions, listProcesses } from './threading.js';
+import { compiledAt } from '../../../system/guest-code.js';
+import { COMPILED as SYNC_I386 } from './sync-guest.x86.js';
+import { COMPILED as SYNC_LONG } from './sync-guest.x64.js';
 import { loadedModules, serveCall } from './cross-process.js';
-import { COMPILED as SEMAPHORE_I386 } from './semaphore-guest.x86.js';
-import { COMPILED as SEMAPHORE_LONG } from './semaphore-guest.x64.js';
 import { createNamedObjects, createRemoteNamedObjects } from './named-objects.js';
 import { RunNames } from '../../../system/object-names.js';
 import { createSyncObjects } from '../../kernel/internal/sync.js';
@@ -1915,14 +1916,17 @@ test('CompareObjectHandles says whether two handles name one object', ()=>{
     assert.equal(fns.CompareObjectHandles.handler([0x9999, 0x9999]), 0, 'no object at all');
 });
 
-test('ReleaseSemaphore places the code of the process\'s width: x86-64 in a 64-bit one', ()=>{
-    for (const [pointerSize, record] of /** @type {const} */ ([[4, SEMAPHORE_I386],
-        [8, SEMAPHORE_LONG]]))
+test('waits, sets and releases place the code of the process\'s width, their table\'s address in'
+    + ' it', ()=>{
+    for (const [pointerSize, compiled] of /** @type {const} */ ([[4, SYNC_I386], [8, SYNC_LONG]]))
     {
         const memory = new Uint8Array(1 << 20);
         let free = 0x1000;
+        let words = 0;
         const fns = /** @type {any} */ (createThreadingFunctions(/** @type {any} */ ({
-            pointerSize, kernel: { placeWords: ()=>{} }, namedObjects: createNamedObjects(),
+            pointerSize, kernel: { placeWords: (/** @type {number} */ at)=>{
+                words = at;
+            } }, namedObjects: createNamedObjects(),
             allocate: (/** @type {number} */ bytes)=>{
                 const at = free;
                 free += (bytes + 15) & -16;
@@ -1930,11 +1934,16 @@ test('ReleaseSemaphore places the code of the process\'s width: x86-64 in a 64-b
             },
             guest: guestOver(memory, pointerSize),
         })));
-        assert.equal(fns.ReleaseSemaphore.guestLong, true, 'placed in a 64-bit process too');
-        const at = fns.ReleaseSemaphore.guest({ register: ()=>0x7000_0000 });
-        const { code, host } = record.ReleaseSemaphore;
-        assert.deepEqual([...memory.subarray(at, at + host - 1)], [...code.subarray(0, host - 1)],
-            `${pointerSize * 8}-bit: the code its width builds`);
+        // Sleep and SleepEx, which read another word, are the process functions'.
+        for (const [name, record] of Object.entries(compiled)
+            .filter(([, { tables }])=>'HANDLE_WORDS' in tables))
+        {
+            assert.equal(fns[name].guestLong, true, `${name}: placed in a 64-bit process too`);
+            const at = fns[name].guest({ register: ()=>0x7000_0000 });
+            assert.deepEqual([...memory.subarray(at, at + record.code.length)],
+                [...compiledAt(record, at, 0x7000_0000, { HANDLE_WORDS: words })],
+                `${name}: the code ${pointerSize * 8} bits build`);
+        }
     }
 });
 

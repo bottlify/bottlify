@@ -37,7 +37,7 @@ import { directoryItems } from './dlgdir.js';
 import { createButtonV6 } from './button-v6.js';
 import { after } from '../common/after.js';
 import { sendDrawItem, sendMeasureItem } from './owner-draw.js';
-import { translated } from './unicode.js';
+import { toOurs } from './unicode.js';
 import { readRect, writeRect } from './structs.js';
 import {
     messageAddress, messageWord, paramsOf, pointerWidth, wholeAddress,
@@ -630,7 +630,7 @@ export const imagePlace = (record, rect, shape)=>{
  * @property {(hwnd: number) => any | null} windowOf   Live or destroyed.
  * @property {(record: any) => { width: number, height: number }} clientSize
  * @property {(hwnd: number, message: number, wParam: number, lParam: number,
- *     thread?: unknown) => number | Promise<number>} send
+ *     thread?: unknown, unicode?: boolean) => number | Promise<number>} send
  * @property {(message: { hwnd: number, message: number, wParam: number,
  *     lParam: number }) => void} post
  * @property {(record: any, message: ControlMessage, thread?: unknown) => number | Promise<number>}
@@ -4508,7 +4508,8 @@ export function createControlProcedures(host){
             case WM_GETTEXTLENGTH:
                 // An editable combo box's text is its edit's.
                 return edit ? host.send(edit.hwnd, message.message, message.wParam,
-                    messageAddress(message), thread) : common(record, message, thread);
+                    messageAddress(message), thread, message.unicode === true)
+                    : common(record, message, thread);
             case WM_DESTROY:
                 // A simple combo box's list is its child and goes with it.
                 return after(closeList(record, false, thread), ()=>after(
@@ -5190,7 +5191,7 @@ export function createControlProcedures(host){
      * @param {unknown} [thread]
      */
     const byDefault = (record, message, thread)=>(message.unicode === true
-        ? translated(host, message, false, ansi=>defDlgProc(record, ansi, thread), record.style)
+        ? toOurs(host, message, ansi=>defDlgProc(record, ansi, thread), record.style)
         : defDlgProc(record, message, thread));
 
     /**

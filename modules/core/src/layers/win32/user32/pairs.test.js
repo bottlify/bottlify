@@ -14,7 +14,9 @@ import assert from 'node:assert/strict';
 import { foldName } from '../../../system/text.js';
 import { bothWidths, gatePairs, sideOf } from '../common/text.fixture.js';
 import { createMessageQueue } from './messages.js';
-import { DEVMODE, DISPLAY_DEVICE, MONITORINFOEX } from './structs.js';
+import {
+    DEVMODE, DISPLAY_DEVICE, MENUITEMINFO, MONITORINFOEX, MSGBOXPARAMS, userLayouts,
+} from './structs.js';
 import { createWindowFunctions } from './windows.js';
 import { testDirectory } from './directory.fixture.js';
 
@@ -44,7 +46,7 @@ const volume = ()=>{
 /** The strings and resources the process's module has. @type {{ text: string }} */
 const module = { text: '' };
 
-/** user32 at one width. @param {{ wide: boolean }} at */
+/** user32 at one width. @param {{ wide: boolean, base?: number, pointerSize?: 4 | 8 }} at */
 const side = at=>sideOf({ ...at, make: (guest, bytes)=>{
     let heap = 0x60000;
     let handle = 4;
@@ -158,7 +160,11 @@ const itemText = (s, menu)=>{
     return s.guest.wstr(at);
 };
 /** MENUITEMINFO naming a text, or room for one. @param {Side} s @param {number} at @param {number} room */
-const itemInfo = (s, at, room)=>s.dwords([48, 0x40 | 0x2, 0, 0, 7, 0, 0, 0, 0, at, room, 0]);
+const itemInfo = (s, at, room)=>{
+    const table = MENUITEMINFO.at(s.guest.pointerSize);
+    return s.record(table, { cbSize: table.SIZE, fMask: 0x40 | 0x2, wID: 7, dwTypeData: at,
+        cch: room });
+};
 
 /** What a call that looks for a resource asked for. @param {string} base @param {number[]} [rest] */
 const byResource = (base, rest = [])=>(/** @type {Side} */ s, /** @type {string} */ text)=>{
@@ -182,18 +188,21 @@ const wideAt = (s, text)=>{
 
 /** A class of the program's own. @param {Side} s @param {string} name @param {boolean} [ex] */
 const classOf = (s, name, ex = false)=>s.call(ex ? 'RegisterClassEx' : 'RegisterClass',
-    s.dwords([...ex ? [48] : [], 0, 0x401000, 0, 0, 0x10000, 0, 0, 0, 0, s.put(name),
-        ...ex ? [0] : []]));
+    s.record(classTable(s, ex), { ...ex ? { cbSize: classTable(s, ex).SIZE } : {},
+        lpfnWndProc: 0x401000, hInstance: 0x10000, lpszClassName: s.put(name) }));
+/** @param {Side} s @param {boolean} ex */
+const classTable = (s, ex)=>userLayouts(s.guest.pointerSize)[ex ? 'WNDCLASSEXA' : 'WNDCLASSA'];
 /** The class's name read back, and what GetClassInfo says of it. @param {string} info @param {boolean} ex */
 const classCase = (info, ex)=>(/** @type {Side} */ s, /** @type {string} */ text)=>{
     const name = named(text);
     assert.ok(classOf(s, name, ex) >= 0xc000);
     assert.equal(classOf(s, name, ex), 0, 'the name is taken');
-    const out = s.dwords([48, ...new Array(12).fill(0)]);
+    const table = classTable(s, ex);
+    const out = s.record(table, ex ? { cbSize: table.SIZE } : {});
     assert.notEqual(s.call(info, 0x10000, s.put(name), out), 0);
     const removed = s.call('UnregisterClass', s.put(name), 0x10000);
     assert.equal(s.call(info, 0x10000, s.put(name), out), 0);
-    return [removed, s.guest.u32(out + (ex ? 8 : 4))];
+    return [removed, s.guest.ptr(out + table.lpfnWndProc)];
 };
 
 /** @param {string} base @param {number[]} before @param {number[]} after */
@@ -333,16 +342,17 @@ const menuChange = change=>(/** @type {Side} */ s, /** @type {string} */ text)=>
 /** @param {Side} s @param {string} text */
 const menuInfo = async(s, text)=>{
     const menu = menuOf(s, text);
+    const cch = MENUITEMINFO.offsetOf('cch', s.guest.pointerSize);
     for (const room of roomsFor(s, s.kept(text)).slice(1))
     {
         const at = s.buffer(room);
         const info = itemInfo(s, at, room);
         assert.equal(s.call('GetMenuItemInfo', menu, 0, 1, info), 1);
-        assert.equal(s.guest.u32(info + 40), s.holds(at, s.kept(text), room));
+        assert.equal(s.guest.u32(info + cch), s.holds(at, s.kept(text), room));
     }
     const asked = itemInfo(s, 0, 0);
     s.call('GetMenuItemInfo', menu, 0, 1, asked);
-    assert.equal(s.guest.u32(asked + 40), s.text.length(s.kept(text)));
+    assert.equal(s.guest.u32(asked + cch), s.text.length(s.kept(text)));
 };
 
 /** @param {string} base @param {(s: Side, text: string) => number[]} args */
@@ -460,7 +470,7 @@ const CASES = {
             const [from, to] = base.startsWith('Oem') ? ['CharToOem', 'OemToChar'] : [
                 'CharToOem', 'OemToChar'];
             assert.equal(s.call(from, own, oem), 1);
-            assert.deepEqual([...s.bytes.subarray(oem + count - 2, oem + count + 1)],
+            assert.deepEqual([...s.guest.snapshot(oem + count - 2, 3)],
                 [0x82, 0xe1, 0]);
             const back = s.buffer(count + 1);
             assert.equal(s.call(to, oem, back), 1);
@@ -530,8 +540,9 @@ const CASES = {
 
     MessageBox: box('MessageBox', (s, text)=>[0, s.put(text), s.put(`c${text}`), 0]),
     MessageBoxEx: box('MessageBoxEx', (s, text)=>[0, s.put(text), s.put(`c${text}`), 0, 0]),
-    MessageBoxIndirect: box('MessageBoxIndirect', (s, text)=>[s.dwords([40, 0, 0x10000,
-        s.put(text), s.put(`c${text}`), 0, 0, 0, 0, 0])]),
+    MessageBoxIndirect: box('MessageBoxIndirect', (s, text)=>[s.record(
+        MSGBOXPARAMS.at(s.guest.pointerSize), { hInstance: 0x10000, lpszText: s.put(text),
+            lpszCaption: s.put(`c${text}`) })]),
 
     EnumDisplaySettings: mode('EnumDisplaySettings', s=>[s.put('\\\\.\\DISPLAY1'), -1 >>> 0, -1]),
     EnumDisplaySettingsEx: mode('EnumDisplaySettingsEx',
@@ -544,7 +555,7 @@ const CASES = {
         s.guest.set32(at, layout.SIZE);
         const answer = s.call('EnumDisplayDevices', 0, 0, at, 0);
         assert.equal(s.text.read(at + layout.DeviceName), '\\\\.\\DISPLAY1');
-        assert.equal(s.bytes[at + layout.SIZE], 0xcd);
+        assert.equal(s.guest.u8(at + layout.SIZE), 0xcd);
         return [answer, s.text.read(at + layout.DeviceString), s.text.read(at + layout.DeviceKey),
             s.guest.u32(at + layout.StateFlags),
             s.call('EnumDisplayDevices', s.put('\\\\.\\DISPLAY1'), 0, at, 0)];
@@ -561,7 +572,9 @@ const CASES = {
     WinHelp: s=>s.call('WinHelp', 0, 0, 0, 0),
 };
 
-gatePairs(side, CASES, 127);
+gatePairs(side, CASES, 127, {
+    wsprintf: 'its variadic arguments are read a dword each',
+});
 
 test('a monitor\'s name and the wallpaper are written in the caller\'s text', ()=>bothWidths(side,
     (s, text)=>{
@@ -571,7 +584,7 @@ test('a monitor\'s name and the wallpaper are written in the caller\'s text', ()
         const monitor = s.fns.MonitorFromPoint.handler([0, 0, 1]);
         assert.equal(s.call('GetMonitorInfo', monitor, at), 1);
         assert.equal(s.text.read(at + layout.szDevice), '\\\\.\\DISPLAY1');
-        assert.equal(s.bytes[at + layout.SIZE], 0xcd);
+        assert.equal(s.guest.u8(at + layout.SIZE), 0xcd);
         assert.equal(s.call('SystemParametersInfo', 0x14, 0, s.put(text), 0), 1);
         for (const room of roomsFor(s, s.kept(text)))
         {

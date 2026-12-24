@@ -181,6 +181,8 @@ test('the guessed entry is the largest executable that is not a setup program', 
         { path: 'Games\\Title\\unins000.exe', bytes: new Uint8Array(9000) },
         { path: 'WINDOWS\\IsUninst.exe', bytes: new Uint8Array(9000) },
         { path: 'WINDOWS\\system32\\helper.exe', bytes: new Uint8Array(8000) },
+        { path: 'Program Files\\Common Files\\Microsoft Shared\\DW\\DW20.EXE',
+            bytes: new Uint8Array(9000) },
         { path: 'Games\\Title\\title.exe', bytes: new Uint8Array(400) },
         { path: 'Games\\Title\\config.exe', bytes: new Uint8Array(100) },
     ]), 'Games\\Title\\title.exe', 'never one of the Windows directory\'s');

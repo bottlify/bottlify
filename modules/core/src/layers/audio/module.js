@@ -229,6 +229,13 @@ export function createAudioModule(){
                 // make them, so its own registered effect is found too.
                 createInstance: config?.createInstance ?? win32.createInstance,
                 played: (/** @type {any} */ buffer)=>attachVoice(buffer),
+                clockRow: config?.soundRows === false ? {} : {
+                    ticksPerMs: (config?.timeStampMhz ?? 0) * 1000,
+                    allocateCode: bytes=>win32.heap().allocateCode?.(bytes) ?? 0,
+                    ...memory.compareExchangeU32
+                        ? { compareExchangeU32: memory.compareExchangeU32 } : {},
+                    currentThread: config?.currentThread,
+                },
                 soundDevice: ()=>openOutput() !== null,
             });
             // The standard effects SetFX names, for COM to find.
@@ -461,6 +468,7 @@ export function createAudioModule(){
                 if (drained)
                 {
                     awake.forEach(feedBuffer);
+                    awake.forEach(dsound.pumped);
                 }
                 else
                 {

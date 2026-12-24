@@ -260,3 +260,22 @@ test('the compositor sees the current order without copying the window list', as
     assert.equal(snapshot[0].hwnd, 2);
     assert.ok(made < 24, `${made} bytes a look at the top window`);
 });
+
+test('the foreground window is kept in each process\'s word, until its process goes', ()=>{
+    const manager = testManager();
+    manager.publish(state(1, { processId: 0x100 }));
+    manager.publish(state(2, { processId: 0x200 }));
+    manager.setForeground(1);
+    const [first, second] = [new Int32Array(1), new Int32Array(1)];
+    manager.mirror(0x100, first);
+    manager.mirror(0x200, second);
+    const words = ()=>[first[0], second[0]];
+    assert.deepEqual(words(), [1, 1], 'as it is, from the start');
+    manager.setFocus(2);
+    assert.deepEqual(words(), [2, 2], 'a focus moves it too');
+    manager.remove(2);
+    assert.deepEqual(words(), [0, 0], 'a window gone is nobody\'s');
+    manager.unmirror(0x100);
+    manager.setForeground(1);
+    assert.deepEqual(words(), [0, 1], 'a word let go is not written');
+});

@@ -605,3 +605,33 @@ test('retry checks only queues still holding the thread, in wait order', ()=>{
     assert.equal(sync.retry(caller), false);
     assert.equal(second.signalled, true);
 });
+
+test('a report says who waited for whom at a mutex, whether its owner ran, and how late the waiter'
+    + ' ran once it was its own', ()=>{
+    let now = 0;
+    const sync = createSyncObjects({ scheduler: fakeScheduler(), wall: ()=>now });
+    const mutex = sync.createMutex();
+    const main = /** @type {any} */ ({ ...thread('main'), state: 'running', meeting: null });
+    const render = /** @type {any} */ ({ ...thread('render'), state: 'running', meeting: null });
+    assert.equal(sync.contended(), '', 'nobody met');
+    for (const state of ['running', 'ready'])
+    {
+        assert.equal(sync.wait(mutex, main), WaitResult.OBJECT_0);
+        main.state = state;
+        assert.equal(sync.wait(mutex, render), null);
+        now += 5;
+        assert.ok(sync.releaseMutex(mutex, main));
+        now += 2;
+        sync.runsAgain(render);
+        assert.equal(render.meeting, null);
+        assert.ok(sync.releaseMutex(mutex, render));
+    }
+    assert.equal(sync.contended(),
+        'mutex#1 render for main x2 10.0 ms, owner idle 1, then late 4.0 ms');
+    // A wait that ran out was never handed the mutex: neither time counts it.
+    assert.equal(sync.wait(mutex, main), WaitResult.OBJECT_0);
+    assert.equal(sync.wait(mutex, render), null);
+    now += 100;
+    sync.runsAgain(render);
+    assert.match(sync.contended(), /render for main x3 10\.0 ms, .* 4\.0 ms$/);
+});

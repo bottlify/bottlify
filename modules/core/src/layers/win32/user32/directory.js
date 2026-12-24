@@ -22,6 +22,7 @@
  */
 
 import { createWindowManager, windowCells } from './manager.js';
+import { PLACED_WINDOWS, windowsReader, windowsWriter } from '../../../system/placed-windows.js';
 
 /**
  * The first number a name registered with RegisterWindowMessage or
@@ -113,12 +114,30 @@ const WINDOW_STRIDE = 4;
  * @param {Object} options
  * @param {Parameters<typeof windowCells>[0]} options.run  where the foreground, focus
  *     and captured window are kept (`manager.js`), every process reading them
+ * @param {import('../../../system/placed-windows.js').PlacedWindows | null} [options.placed]
+ *     where a screen on any thread reads the windows showing; without it, from the manager
+ * @param {(detail: string) => void} [options.onLoss]
  */
-export function createWindowDirectory({ run }){
+export function createWindowDirectory({ run, placed = null, onLoss }){
     const cells = windowCells(run);
     let next = FIRST_WINDOW;
     /** The run's windows as their processes tell them, and their order (`manager.js`). */
     const manager = createWindowManager({ cells });
+    const foregroundProcess = ()=>manager.get(manager.foreground())?.processId ?? null;
+    if (placed)
+    {
+        const write = windowsWriter(placed);
+        let lost = false;
+        manager.subscribe(()=>{
+            const left = write(manager.stack, foregroundProcess());
+            if (left > 0 && !lost)
+            {
+                lost = true;
+                onLoss?.(`${PLACED_WINDOWS + left} windows show at once: the screen is composed`
+                    + ` of the topmost ${PLACED_WINDOWS}`);
+            }
+        });
+    }
     /** Each window's process, by handle. @type {Map<number, number>} */
     const owners = new Map();
     /** Each process that can have windows, in the order it started. @type {Map<number, WindowEndpoint>} */
@@ -180,6 +199,7 @@ export function createWindowDirectory({ run }){
          * @param {number} processId
          */
         detach(processId){
+            manager.unmirror(processId >>> 0);
             endpoints.delete(processId >>> 0);
             for (const [hwnd, owner] of owners)
             {
@@ -190,6 +210,17 @@ export function createWindowDirectory({ run }){
             }
             manager.removeProcess(processId >>> 0);
         },
+
+        /**
+         * Keeps the run's foreground window in a word of the process's memory,
+         * which its guest code reads (`user-words.js`), until `unmirror` or
+         * `detach`.
+         *
+         * @param {number} processId @param {Int32Array} words
+         */
+        mirror: (processId, words)=>manager.mirror(processId >>> 0, words),
+        /** @param {number} processId */
+        unmirror: processId=>manager.unmirror(processId >>> 0),
 
         /**
          * A handle for a new window of a process.
@@ -218,6 +249,11 @@ export function createWindowDirectory({ run }){
          * (`WINDOW_CELLS`): handed to a process in a worker of its own.
          */
         cells,
+        /** The same for the windows showing, for the thread that makes the screen. */
+        placed,
+        /** The windows showing and the foreground one's process, as the screen reads them. */
+        shown: placed ? windowsReader(placed)
+            : { windows: ()=>manager.stack, foreground: foregroundProcess },
         /** The window with the run's focus, or zero. */
         focus: manager.focus,
         /** @param {import('./manager.js').WindowState} state */

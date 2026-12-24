@@ -260,6 +260,8 @@ function isTransformType(type){
  * @typedef {Object} DeviceServices
  *     What a device that draws needs from outside itself. Absent, the device
  *     is the pure state model.
+ * @property {() => void} [gone]  told as the object that makes devices is let go of for
+ *     good, by the program and by every device of it
  * @property {any} [backend]         The rendering backend.
  * @property {import('../../../system/port.js').Port} [guest]
  *     The program's memory: what a draw reads and a lock of a render target
@@ -460,7 +462,7 @@ export function createDirect3D8(options = {}){
         drawReads, playedFirst, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, texelCache,
         scratches, holds,
-        ...caps
+        gone, ...caps
     } = options;
     /** @type {DeviceCaps} */
     const resolved = { ...DEFAULT_CAPS, ...caps, fullscreenGamma: gamma?.applies() === true };
@@ -478,7 +480,7 @@ export function createDirect3D8(options = {}){
         throw new Error('graphics/d3d8: a device that draws needs the guest\'s memory as well as a'
             + ' backend');
     }
-    const count = createReferenceCount();
+    const count = createReferenceCount({ onLastRef: ()=>gone?.() });
     /** The device made last, whose figures a live view reads (`figures.js`). @type {any} */
     let made = null;
     const root = {

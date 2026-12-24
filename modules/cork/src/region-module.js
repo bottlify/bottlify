@@ -63,10 +63,11 @@ export function regionModule({ code, at, entry = at, precise = false, atomic = f
     };
     const region = formRegion(read, entry, bits === 64 ? { mode: MODE_64, ...form } : form);
     const m = new ModuleBuilder();
-    const layout = space !== undefined ? ownLayout({ ramSize, bits: 64, space, ramBase: 0 })
-        : run !== undefined ? flatLayout(inRun(ownLayout({ ramSize, processors, ramBase: 0,
-            stateAt: ramSize }), run))
+    const own = space !== undefined ? ownLayout({ ramSize, bits: 64, space, ramBase: 0,
+        ...run === undefined ? {} : { stateAt: ramSize } })
+        : run !== undefined ? ownLayout({ ramSize, processors, ramBase: 0, stateAt: ramSize })
             : ownLayout({ ramSize, processors, ramBase, ...bits === 64 ? { bits: 64 } : {} });
+    const layout = run === undefined ? own : flatLayout(inRun(own, run));
     const context = prepareModule(m, layout, { ...features(), ...hostFeatures }, {},
         { precise, atomic, hash, callReturn: hash && callReturn, looseStacks,
             expansion, wide, markBlocks, flat: run !== undefined });

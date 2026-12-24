@@ -13,9 +13,10 @@ import {
     OWNER_BESIDE, ENGINE_WORDS, PLACER, SLOTS,
     ARENA_BYTES, TABLE_BYTES, DEVICE_LEAD_MS, STATE_OPEN, STATE_CLOSED, GAIN_SCALE,
     BLOCKS, STARVED_BLOCKS, STARVED_FRAMES,
-    FLOAT_SAMPLES, sampleBytes, tableViews, createTable, wordsOf, writerOf,
+    FLOAT_SAMPLES, sampleBytes, tableViews, createTable, writerOf,
     WHOLE,
 } from './mix.js';
+import { copyOf } from '../../../system/seqlock-copy.js';
 
 /**
  * Several programs' worth of sound, made into one stream.
@@ -210,7 +211,7 @@ function createSharedMixer(options){
     const me = run.identity.id;
     /** @param {number} id */
     const live = id=>run.identity.identities.live(id);
-    const counts = wordsOf(views.counts);
+    const counts = copyOf(views.counts);
     const { claims } = views;
     /** Whose claims this mixer's are: a process beside another leaves the other's alone. */
     const owner = beside ? OWNER_BESIDE : OWNER_RUN;
@@ -219,7 +220,7 @@ function createSharedMixer(options){
      * mixer that claims a slot writes its words until the device releases it.
      */
     const slots = views.slots.map(({ engine, device, ring, pcm })=>({
-        engine, words: wordsOf(engine), device: wordsOf(device), ring, pcm,
+        engine, words: copyOf(engine), device: copyOf(device), ring, pcm,
     }));
     /** @typedef {typeof slots[number]} EngineSlot */
     /**

@@ -59,6 +59,7 @@ function machine(given = {}){
             event.signalled = true;
         },
         processCpuMs: ()=>5,
+        threadCpuMs: (/** @type {any} */ each)=>each.cpuMs,
         flushProcessWrites,
     };
     const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */ (

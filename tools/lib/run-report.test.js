@@ -10,7 +10,7 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeStart, describeCodeMarks,
-    describeNoRoom, describeStoresOnCode, describeSpoiled, describeTabMemory,
+    describeNoRoom, describeStoresOnCode, describeSpoiled, describeFootprint, describeTabMemory,
     describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
@@ -39,9 +39,21 @@ test('a memory dump taken beside a profile or after a snapshot is said to be spo
         /--cpu-profile and --heap-snapshot beside it/);
 });
 
+test('the footprint line says what the processes held at the end and at most, or why not', ()=>{
+    const held = (/** @type {number} */ renderer)=>({ renderer: renderer * MIB, gpu: 100 * MIB,
+        all: (renderer + 150) * MIB });
+    assert.equal(describeFootprint([{ at: 10, held: held(900) }, { at: 20, held: held(700) }]),
+        'memory really held (private footprint, 2 looks): the page\'s renderer 700.0 MiB at 20 s,'
+        + ' at most 900.0 MiB at 10 s; the GPU process 100.0 MiB; the whole browser 850.0 MiB');
+    assert.match(describeFootprint([{ at: 10, held: held(900) }, { at: 20, failed: 'busy' }]),
+        /1 looks, 1 more failed: busy\): .* 900\.0 MiB at 10 s/);
+    assert.match(describeFootprint([{ at: 10, failed: 'busy' }]), /not measured, busy$/);
+    assert.match(describeFootprint([]), /not measured, the run ended before the first look$/);
+});
+
 test('the tab memory line says it is an estimate and what measures the tab', ()=>{
     const line = describeTabMemory({ limit: null, used: 512 * MIB });
-    for (const part of ['estimate', 'a constant for the browser', '--memory-dump S', 'Pss',
+    for (const part of ['estimate', 'a constant for the browser', 'the footprint\'s line',
         `"used":${512 * MIB}`])
     {
         assert.ok(line.includes(part), `${part} in ${line}`);

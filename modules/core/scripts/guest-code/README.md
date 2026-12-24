@@ -60,18 +60,29 @@ export function D3DXVec2Normalize({ f32, setF32 }, out, v){ ... }
   (its 32 bits are `u32` of the same address). It is an address as it is, moved or not:
   `setU32(ptr(record + 8) + i * 4, 1)`; to be compared or stepped it goes into a pointer variable
   first. The null pointer is `0`, one of the two of a `?:` included.
+- **The calling thread's block**: `teb()` answers its address, a pointer taken as `ptr`'s is:
+  `mov eax, fs:[0x18]` in the i386, `mov rax, gs:[0x30]` in the x86-64, the block of the thread
+  whose call is answered in the handler (`teb` of the host given). A field is a load at the
+  offset `pointerBytes` chooses.
+- **The time-stamp counter**: `tscLow()` is the low dword `rdtsc` reads, for a time since a
+  moment kept: a difference of two, taken `>>> 0`, holds across the wrap. A case of the gate
+  gives the count (`tsc`) to the code and the JavaScript alike.
 - **Guest memory**: through the helpers taken from the first parameter: the loads `u8` `i8`
   `u16` `i16` `u32` `i32` `f32` `f64`, the stores `setU8` `setU16` `setU32` `setF32` `setF64`,
   `copyUp`/`copyDown`/`fill`, `call(fn, ...)` for a cdecl function pointer, and
   `compareExchange(address, expected, value)`, `lock cmpxchg` answering what the dword held:
-  the kernel's words that several executors change at once (i386 only).
+  the kernel's words that several executors change at once. A plain store to an address the
+  function gives `compareExchange` is refused, under a `const`'s name or with its terms in
+  another order too: another executor may see it out of order.
 - **A table placed at run time**: an exported typed array is placed after the code, and the
   compiled record says where (`tables`); a binding that writes the address of something it
-  placed into that copy of the table (`semaphore-guest.js`'s `HANDLE_WORDS`) finds it there.
+  placed into that copy of the table (`sync-guest.js`'s `HANDLE_WORDS`) finds it there.
 - **The host as a fallback**: `return host()` hands the call, arguments untouched, to the
   host's handler of the same function. Use it for the rare case the guest code does not take,
   such as errno to set or a handle it does not know. Nothing written before the hand-over is
-  undone, so the code goes to the host before it writes.
+  undone, so the code goes to the host before it writes. A structure is written in the guest
+  only where no byte of it can fault - `GetCursorPos`: the calling thread's own stack, by the
+  bounds in its block - and any other pointer is the host's to judge.
 - **The x87 environment**: `controlWord()`, `statusWord()`, `setControlWord()` and
   `clearExceptions()`.
 

@@ -5,7 +5,7 @@
  */
 
 import { ByteRange, roomDenied } from './system/byte-range.js';
-import { visibleCursor } from './cursor.js';
+import { createRunCursor, visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
 import { filmSurface, isShown, placementOf } from './letterbox.js';
 import { assembleModules } from './core.js';
@@ -495,15 +495,6 @@ export function spaceAbove(imageEnd, imageBase = 0){
  * roadmap/decisions.md (A42).
  */
 export const MINIMUM_STACK_RESERVE = 0x100000;
-
-/**
- * How far below its stack's top the first thread begins, a frame more of stack for it. The
- * frame at the top is followed by none of the stack's, so its entry in the frame table has
- * SEAM: every access to it by a pointer is looked at apart, twice the instructions of a loop
- * over a buffer there. Left empty, it still ends the stack where the thread block says. In a
- * 64-bit process alone: a 32-bit one's run has no such entry.
- */
-const ABOVE_FIRST_FRAME = 0x10000;
 
 /**
  * The stack a thread of an image linked for `reserve` gets.
@@ -1552,9 +1543,7 @@ async function buildApp(options){
     // a program was linked for is a megabyte or more and the megabyte under the
     // image will not hold several of them.
     const STACK_POOL_WHOLE = 0x04000000;
-    const aboveFirst = long ? ABOVE_FIRST_FRAME : 0;
-    const mainStack = placeMainStack(mainImage.stackReserve + aboveFirst, STACK_POOL_START,
-        STACK_POOL_WHOLE);
+    const mainStack = placeMainStack(mainImage.stackReserve, STACK_POOL_START, STACK_POOL_WHOLE);
     const STACK_POOL_BASE = mainStack.poolBase;
     const STACK_POOL_SIZE = mainStack.poolSize;
     // What each of them gets: what the image was linked to expect, floored so a
@@ -1724,7 +1713,7 @@ async function buildApp(options){
         return {
             images,
             mainStack: mainStack.initialStack === undefined
-                ? Math.max(mainImage.stackReserve >>> 0, 0x10000) + aboveFirst
+                ? Math.max(mainImage.stackReserve >>> 0, 0x10000)
                 : mainStack.initialStack - STACK_POOL_START,
             heap: heapTouched(),
         };
@@ -2067,11 +2056,21 @@ async function buildApp(options){
     /** @type {{ value: any }} */
     const deviceCursor = { value: null };
     const mouseHeld = { value: false };
+    const cursorOwner = options.processId ?? FIRST_PROCESS_ID;
     const showCursor = ()=>{
         const cursor = visibleCursor(systemCursor.value, deviceCursor.value, mouseHeld.value);
         core.api('input')?.cursorShown?.(cursor.shown !== false);
-        events.emit('cursor', cursor);
+        if (options.system?.cursors)
+        {
+            options.system.cursors.report(cursorOwner, cursor);
+        }
+        else
+        {
+            events.emit('cursor', cursor);
+        }
     };
+    /** The program ended, and what it made of the cursor with it. */
+    const releaseCursor = ()=>options.system?.cursors?.ended(cursorOwner);
     /** @type {any} */
     let win32Api = null;
     /** The calling thread's last error, from win32: looked up once. */
@@ -2249,7 +2248,8 @@ async function buildApp(options){
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
         interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
         mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
-        programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
+        programLoaded, releaseCursor, reportDivergence, retiredAtFrameStart, runPresenter,
+        showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
         translationStore, withoutThreadCalls, markWorkerFrame,
         writtenAtFrameStart,
@@ -2413,8 +2413,7 @@ async function buildApp(options){
     // layout question rather than something to honour silently.
     const stackRoom = initialStack - (mainStack.initialStack === undefined
         ? thunkBase + cpu.layout.thunkCapacity : STACK_POOL_START);
-    const stackSize = Math.min(stackReserveOf(mainImage.stackReserve) + aboveFirst,
-        stackRoom);
+    const stackSize = Math.min(stackReserveOf(mainImage.stackReserve), stackRoom);
 
     memory.register({
         name: 'entry-vector', base: entryVector, size: long ? 8 : 4,
@@ -3271,8 +3270,7 @@ async function buildApp(options){
     // Its id the one the parent was told, for a child.
     const mainThread = kernel.createThread({
         entry: start,
-        stackTop: initialStack - aboveFirst,
-        stackBase: initialStack,
+        stackTop: initialStack,
         stackLimit: initialStack - stackSize,
         name: 'main',
         id: options.mainThreadId,
@@ -4033,8 +4031,9 @@ async function startApp(options, onFailure){
      * later process is handed rather than a copy of it.
      *
      * @type {{ namedObjects: RunNames, registry: any, bundle: any, windows: any,
-     *     sharedViews?: any, processDirectory?: Map<number, any>,
-     *     processTables?: Map<number, any>, ids: { thread: number, process: number },
+     *     cursors?: ReturnType<typeof createRunCursor>, sharedViews?: any,
+     *     processDirectory?: Map<number, any>, processTables?: Map<number, any>,
+     *     ids: { thread: number, process: number },
      *     volume: { drives: Map<string, any>, volumes: Map<string, any>,
      *         writables: Map<string, any>, watchers: Set<Function>, revisions?: Int32Array,
      *         sharing?: any, sharingMemory?: Int32Array, pageFile?: any } }}
@@ -4054,6 +4053,8 @@ async function startApp(options, onFailure){
         ids: { thread: 1, process: 0x2000 },
         volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
             watchers: new Set(), ...volumeMemory(run) } };
+    // A worker keeps its own processes' and tells the run the outcome, as an event of its.
+    system.cursors ??= createRunCursor(cursor=>events.emit('cursor', cursor), !options.system);
     /**
      * A process id and its first thread's, from the run's, for a process no
      * parent was told of: a class's server, which COM starts.
@@ -4199,12 +4200,8 @@ async function startApp(options, onFailure){
                 : joinedRooms ? { scratches: joinedRooms.scratch } : {},
             // The run's windows, by which the screen is composed of every
             // process's picture while more than one has a window showing.
-            windows: ()=>system.windows?.manager?.stack ?? [],
-            foreground: ()=>{
-                const manager = system.windows?.manager;
-                const hwnd = manager?.foreground() ?? 0;
-                return hwnd !== 0 ? manager.get(hwnd)?.processId ?? null : null;
-            },
+            windows: ()=>system.windows?.shown?.windows() ?? [],
+            foreground: ()=>system.windows?.shown?.foreground() ?? null,
         })
         // A process in a worker of its own has no GPU: its surfaces' pictures
         // go to the thread that has one, as bytes, each burst as it flushes.
@@ -4804,8 +4801,7 @@ async function startApp(options, onFailure){
      * @param {() => any} own  the desktop of the process the facade speaks for
      */
     const runDesktop = own=>{
-        const manager = system.windows?.manager;
-        if (!manager)
+        if (!system.windows?.shown)
         {
             return own();
         }
@@ -4820,14 +4816,13 @@ async function startApp(options, onFailure){
                 layers.set(id, picture);
             }
         }
-        const placed = manager.stack;
+        const placed = system.windows.shown.windows();
         const showing = visibleProcess(placed);
         if (showing !== -1)
         {
             return (showing === null ? null : layers.get(showing)) ?? own();
         }
-        const foreground = manager.get(manager.foreground() ?? 0)?.processId ?? null;
-        const base = baseOf(placed, layers, foreground);
+        const base = baseOf(placed, layers, system.windows.shown.foreground());
         const first = base === null ? null : layers.get(base);
         if (base === null || !first)
         {

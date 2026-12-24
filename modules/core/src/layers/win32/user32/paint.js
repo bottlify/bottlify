@@ -1373,10 +1373,10 @@ export function createPaintFunctions(options){
         // A count of -1 means a terminated string; any other count is the
         // string's length, and the text need not be terminated at all -- a
         // caller drawing part of a buffer passes exactly that part.
-        const string = (text >>> 0) === 0 || (count | 0) === 0
+        const string = wholeAddress(text) === 0 || (count | 0) === 0
             ? ''
             : (count | 0) < 0
-                ? form.read(text >>> 0, 0x10000)
+                ? form.read(wholeAddress(text), 0x10000)
                 : readCounted(text, count | 0, form);
         const bounds = (rect >>> 0) === 0
             ? { left: 0, top: 0, right: 0x7fff, bottom: 0x7fff }
@@ -1433,7 +1433,7 @@ export function createPaintFunctions(options){
      * @param {number[]} args @param {Text} form
      */
     const tabbedExtent = ([hdc, text, count, positions, stops], form)=>{
-        if ((text >>> 0) === 0 || (count | 0) <= 0)
+        if (wholeAddress(text) === 0 || (count | 0) <= 0)
         {
             return 0;
         }
