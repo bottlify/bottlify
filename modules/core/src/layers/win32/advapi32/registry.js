@@ -184,6 +184,16 @@ function terminate(type, data){
     return padded;
 }
 
+/** Not spread: that makes an object for each byte. @param {Uint8Array} bytes */
+function numbersOf(bytes){
+    const numbers = new Array(bytes.length);
+    for (let at = 0; at < bytes.length; at++)
+    {
+        numbers[at] = bytes[at];
+    }
+    return numbers;
+}
+
 /** @param {RegistryNode} key @returns {StoredKey} */
 function keyToJSON(key){
     return {
@@ -192,7 +202,7 @@ function keyToJSON(key){
         values: [...key.values.values()].map(value=>({
             name: value.name,
             type: value.type,
-            data: [...value.data],
+            data: numbersOf(value.data),
             ...value.furnished ? { furnished: true } : {},
         })),
         keys: [...key.keys.values()].map(keyToJSON),

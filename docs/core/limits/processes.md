@@ -46,6 +46,10 @@
   executor and of several (on several the locked instructions are atomic). Changing `cpu.cores`
   starts cold once, and a thread that ran on the process's own executor in one run and on another
   in the next warms up there again.
+- A 64-bit program in a bottle of less than 192 MB may be refused a 64-bit child (`CreateProcess`
+  fails for want of memory, told as a divergence): a 64-bit process's tables are one run of 35 MB,
+  and a thread's stack, which does not move, can lie in the midst of the RAM left for it. With
+  `concurrency` 1 and one child, 128 MB refused it at 40 to 100 MB written, and 160 MB at 90.
 - With `concurrency` 1 a child started with `CreateProcess` takes turns with its parent on one
   thread; with 2 or 4 they run at once (`concurrency` in [api.md](../api.md)). Either way a parent
   reaches into its child: its memory (`VirtualAllocEx`, `VirtualFreeEx`, `VirtualProtectEx`,

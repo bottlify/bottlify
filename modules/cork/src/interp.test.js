@@ -511,6 +511,20 @@ test('fxsave writes the x87 and SSE image and fxrstor reads it back', ()=>{
     assert.equal(m.state.halted, true);
 });
 
+test('an fxsave image off sixteen bytes is a general protection fault, nothing stored', ()=>{
+    for (const code of [[0x0f, 0xae, 0x05, 0x08, 0x20, 0, 0], [0x0f, 0xae, 0x0d, 0x08, 0x20, 0, 0]])
+    {
+        const m = machine();
+        m.ram.set(code, 0x1000);
+        m.ram.fill(0x5a, 0x2000, 0x2300);
+        const { top, control } = m.state;
+        assert.throws(()=>interpret(m.state, 1), e=>e instanceof Fault && e.vector === 13
+            && e.eip === 0x1000);
+        assert.ok(m.ram.subarray(0x2000, 0x2300).every(byte=>byte === 0x5a));
+        assert.deepEqual([m.state.top, m.state.control], [top, control]);
+    }
+});
+
 test('a run of instructions sees a store into its own bytes decoded before it', ()=>{
     const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });

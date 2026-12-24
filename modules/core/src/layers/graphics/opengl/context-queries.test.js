@@ -12,6 +12,7 @@ import { createGpuRenderer } from './gpu.js';
 import { QUERY } from './context-queries.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { holdReads } from '../webgpu/internal/held-reads.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { glRun } from './run.fixture.js';
 
@@ -114,7 +115,7 @@ test('on a device an occlusion query answers the samples its draws passed, once 
     gl.glEndQuery(QUERY.ANY_SAMPLES_PASSED);
     renderer.present(gl);
     await renderer.settled();
-    assert.deepEqual(gl.glGetQueryObject(any, QUERY.QUERY_RESULT), [1], 'counted at the swap');
+    assert.deepEqual(await gl.glGetQueryObject(any, QUERY.QUERY_RESULT), [1], 'by the swap');
 });
 
 test('rendering conditional on a query draws only when it counted something, the inverted '
@@ -221,4 +222,177 @@ test('a created query is an object with its result available, and a result goes 
     gl.glBindBufferARB(GL.QUERY_BUFFER, 0);
     gl.queryIntoBuffer(7, QUERY.QUERY_RESULT, 0, false, false, buffer);
     assert.equal(gl.glGetError(), GL.NO_ERROR, 'a buffer named (4.5)');
+});
+
+/** What the replays and reads under way get to: a few turns of the event loop. */
+const turns = async()=>{
+    for (let n = 0; n < 20; n++)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 0));
+    }
+};
+
+/** A context whose GPU keeps each count until it is let go. */
+function heldFixture(){
+    const made = fixture(()=>7);
+    const reads = holdReads(made.gpu);
+    const { gl, renderer, gpu } = made;
+    return { ...made, reads, sent: ()=>gpu.of('submit').length,
+        /** A query of `count` draws. @param {number} q @param {number} count */
+        counted(q, count){
+            gl.glBeginQuery(GL.SAMPLES_PASSED, q);
+            for (let n = 0; n < count; n++)
+            {
+                triangle(gl);
+                gl.glTranslatef(0.1, 0, 0);
+            }
+            gl.glEndQuery(GL.SAMPLES_PASSED);
+        },
+        swap: async()=>{
+            renderer.present(gl);
+            await turns();
+        } };
+}
+
+test('a frame is sent while the counts of those before it are out, up to a bound', async()=>{
+    const { gl, reads, sent, counted, swap } = heldFixture();
+    const names = gl.glGenQueries(12);
+    const before = sent();
+    for (const [n, q] of names.entries())
+    {
+        counted(q, n + 1);
+        await swap();
+        assert.ok(sent() - before === n + 1 || n >= 8, `frame ${n}`);
+    }
+    assert.equal(sent() - before, 8, 'the ninth waits for the first count');
+    reads.held.splice(0, 1)[0].go();
+    await turns();
+    assert.equal(sent() - before, 9);
+    assert.deepEqual(gl.glGetQueryObject(names[0], QUERY.QUERY_RESULT), [7]);
+    reads.all();
+    await turns();
+    assert.equal(sent() - before, 12);
+    assert.deepEqual(names.map((/** @type {number} */ q)=>gl.glGetQueryObject(q,
+        QUERY.QUERY_RESULT)), names.map((/** @type {number} */ _, /** @type {number} */ n)=>
+        [7 * (n + 1)]));
+});
+
+test('a query whose draws went in two pieces has both counted when it answers, the later read'
+    + ' back first; one begun again or deleted meanwhile keeps to its own', async()=>{
+    const { gl, renderer, reads, counted, swap } = heldFixture();
+    const [split, again, gone] = gl.glGenQueries(3);
+    gl.glBeginQuery(GL.SAMPLES_PASSED, split);
+    triangle(gl);
+    renderer.flushContext(gl);
+    gl.glTranslatef(1, 0, 0);
+    triangle(gl);
+    gl.glTranslatef(1, 0, 0);
+    triangle(gl);
+    gl.glEndQuery(GL.SAMPLES_PASSED);
+    counted(again, 1);
+    counted(gone, 1);
+    await swap();
+    const first = gl.glGetQueryObject(again, QUERY.QUERY_RESULT);
+    gl.glDeleteQueries([gone]);
+    counted(again, 4);
+    await swap();
+    assert.equal(reads.held.length, 3);
+    // The last sent is counted first, and the first of all last.
+    const [one, two, three] = reads.held.splice(0);
+    three.go();
+    two.go();
+    await turns();
+    for (const q of [split, again])
+    {
+        assert.deepEqual(gl.glGetQueryObject(q, QUERY.QUERY_RESULT_AVAILABLE), [GL.FALSE]);
+    }
+    one.go();
+    await turns();
+    assert.deepEqual(gl.glGetQueryObject(split, QUERY.QUERY_RESULT), [21]);
+    assert.deepEqual(await first, [7], 'the measurement it was asked for');
+    assert.deepEqual(gl.glGetQueryObject(again, QUERY.QUERY_RESULT), [28]);
+});
+
+test('what is drawn on a condition waits for its count, and no frame after it goes first',
+    async()=>{
+        for (const inverted of [false, true])
+        {
+            const { gl, gpu, reads, sent, counted, swap } = heldFixture();
+            const [q] = gl.glGenQueries(1);
+            counted(q, 1);
+            await swap();
+            const before = sent();
+            const drawn = ()=>gpu.of('draw').length + gpu.of('drawIndexed').length;
+            const draws = drawn();
+            gl.glBeginConditionalRender(q, inverted ? QUERY.QUERY_WAIT_INVERTED : QUERY.QUERY_WAIT);
+            triangle(gl);
+            gl.glEndConditionalRender();
+            await swap();
+            triangle(gl);
+            await swap();
+            assert.equal(sent(), before, 'neither it nor the next');
+            reads.all();
+            await turns();
+            assert.equal(sent(), before + 2);
+            assert.equal(drawn() - draws, inverted ? 3 : 4, 'its draw, the next\'s and two shows');
+        }
+    });
+
+test('whoever waits for a count is answered where the read fails or the frame does', async()=>{
+    const { gl, gpu, reads, counted, swap } = heldFixture();
+    const [lost, refused, after] = gl.glGenQueries(3);
+    counted(lost, 1);
+    const waited = gl.glGetQueryObject(lost, QUERY.QUERY_RESULT);
+    await turns();
+    reads.held.splice(0).forEach(({ fail })=>fail());
+    assert.deepEqual(await waited, [0]);
+    const { createCommandEncoder } = gpu.device;
+    gpu.device.createCommandEncoder = ()=>{
+        throw new Error('refused');
+    };
+    counted(refused, 1);
+    const never = gl.glGetQueryObject(refused, QUERY.QUERY_RESULT);
+    await turns();
+    gpu.device.createCommandEncoder = createCommandEncoder;
+    reads.all();
+    assert.ok(Array.isArray(await never));
+    counted(after, 2);
+    await swap();
+    assert.deepEqual(gl.glGetQueryObject(after, QUERY.QUERY_RESULT), [14]);
+});
+
+test('a context destroyed, or a device lost, with counts out: who waits is answered, and the sets'
+    + ' and read-back buffers go back', async()=>{
+    for (const end of ['destroyed', 'lost'])
+    {
+        const { gl, gpu, reads, counted, swap } = heldFixture();
+        const [asked, open] = gl.glGenQueries(2);
+        const made = ()=>gpu.of('createQuerySet').length - gpu.of('destroyQuerySet').length;
+        const before = made();
+        counted(asked, 2);
+        const waited = gl.glGetQueryObject(asked, QUERY.QUERY_RESULT);
+        counted(open, 1);
+        const later = gl.glGetQueryObject(open, QUERY.QUERY_RESULT);
+        await swap();
+        const held = reads.held.splice(0);
+        assert.equal(held.length, 2, 'both are out');
+        if (end === 'destroyed')
+        {
+            gl.destroy();
+            held.forEach(({ go })=>go());
+        }
+        else
+        {
+            held.forEach(({ fail })=>fail());
+        }
+        assert.deepEqual([await waited, await later], end === 'lost' ? [[0], [0]] : [[14], [7]]);
+        await turns();
+        assert.equal(made(), before, `${end}: every set destroyed`);
+        const readBacks = gpu.of('createBuffer').filter((/** @type {any} */ call)=>
+            call.descriptor.label === 'occlusion').map((/** @type {any} */ call)=>call.createBuffer);
+        const given = new Set(gpu.of('destroy').map((/** @type {any} */ call)=>call.buffer));
+        assert.equal(readBacks.length, 2);
+        assert.ok(readBacks.every((/** @type {any} */ buffer)=>given.has(buffer)),
+            `${end}: every buffer destroyed`);
+    }
 });

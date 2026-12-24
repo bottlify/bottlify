@@ -36,6 +36,9 @@ const FLAGS = [SOFTWARE, [...SOFTWARE, '--disable-vulkan-surface']];
 /** The way compared with, and the player's. */
 const WAYS = /** @type {const} */ (['pixels', 'canvas']);
 
+/** The engine's worker, which plays one program after another. */
+const ENGINE = 'program.engine.worker.js';
+
 /** What a program's pictures are of, by `picturesOf`. */
 const MOMENTS = ['', ' in the next program'];
 
@@ -76,7 +79,8 @@ async function packBottle(folder, name, program){
  * same canvas: the browser's screenshots of it, as PNG in base64.
  *
  * @param {CdpEndpoint} cdp @param {string} url @param {boolean} ends @param {number} seconds
- * @param {boolean} kept  its graphics worker lives on past the run, and is to hold none of it
+ * @param {boolean} kept  its graphics worker lives on past the run as the engine's does, and is
+ *     to hold none of it
  */
 async function picturesOf(cdp, url, ends, seconds, kept){
     const { targetId, sessionId } = await openPage(cdp, url);
@@ -87,30 +91,31 @@ async function picturesOf(cdp, url, ends, seconds, kept){
     await cdp.send('Inspector.enable', {}, sessionId);
     // The page's workers, and theirs: each on a session of its own.
     const auto = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true };
-    /** @type {string | null} */
-    let graphics = null;
+    /** The workers' sessions, by their files' names. @type {Record<string, string>} */
+    const workers = {};
     const offWorkers = cdp.on('Target.attachedToTarget', ({ sessionId: worker, targetInfo })=>{
         if (targetInfo.type === 'worker')
         {
-            graphics = targetInfo.url.endsWith('/graphics.worker.js') ? worker : graphics;
+            workers[targetInfo.url.split('/').at(-1)] = worker;
             cdp.send('Target.setAutoAttach', auto, worker).catch(()=>{});
         }
     });
     await cdp.send('Target.setAutoAttach', auto, sessionId);
-    /** The memories of runs the graphics worker still reaches, garbage collected before. */
-    const memories = async()=>{
-        if (!graphics)
+    /** The memories of runs a worker still reaches, garbage collected before. @param {string} file */
+    const memories = async file=>{
+        const session = workers[file];
+        if (!session)
         {
-            throw new Error('the graphics worker was not found, its memory not measured');
+            throw new Error(`no ${file} was found, its memory not measured`);
         }
         const { result } = await cdp.send('Runtime.evaluate',
-            { expression: 'WebAssembly.Memory.prototype' }, graphics);
+            { expression: 'WebAssembly.Memory.prototype' }, session);
         const { objects } = await cdp.send('Runtime.queryObjects',
-            { prototypeObjectId: result.objectId }, graphics);
+            { prototypeObjectId: result.objectId }, session);
         const { result: count } = await cdp.send('Runtime.callFunctionOn', { returnByValue: true,
             objectId: objects.objectId, functionDeclaration: 'function(){ return this.length; }' },
-        graphics);
-        await cdp.send('Runtime.releaseObject', { objectId: objects.objectId }, graphics);
+        session);
+        await cdp.send('Runtime.releaseObject', { objectId: objects.objectId }, session);
         return count.value;
     };
     /** @param {string} expression */
@@ -173,13 +178,16 @@ async function picturesOf(cdp, url, ends, seconds, kept){
             pictures.push(await play());
             // It says it exited before its app is disposed of, and the worker out of the run.
             const runs = ends ? 0 : 1;
-            let held = -1;
-            await until(`the graphics worker with the memory of ${runs} runs`, async()=>{
-                held = kept ? await memories() : runs;
-                return held === runs;
-            }).catch(e=>{
-                throw new Error(`${e.message}, it holds ${held}`);
-            });
+            for (const file of [ENGINE, ...kept ? ['graphics.worker.js'] : []])
+            {
+                let held = -1;
+                await until(`${file} with the memory of ${runs} runs`, async()=>{
+                    held = await memories(file);
+                    return held === runs;
+                }).catch(e=>{
+                    throw new Error(`${e.message}, it holds ${held}`);
+                });
+            }
         }
         // A program that ended answers nothing more: its worker was asked above.
         const { count, notRecorded } = ends

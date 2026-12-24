@@ -934,6 +934,13 @@ export function processController(deps){
              */
             ringTrace: count=>core.api('graphics').ringTrace?.(count) ?? [],
             /**
+             * What plays the Direct3D 8 and 9 command rings and where the time goes:
+             * `true` counts from now on, `false` stops; answers the lines so far.
+             *
+             * @param {boolean} [on]
+             */
+            ringPlay: on=>core.api('graphics').ringPlay?.(on) ?? [],
+            /**
              * A stretch of the run recorded, to be run again with nothing of the engine
              * around it (the cpu layer's `stretch`; a run begun with `cpu.stretch`).
              *

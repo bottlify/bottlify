@@ -969,6 +969,10 @@ test('the service says a window is shown only when it and every ancestor is', ()
     fns.ShowWindow.handler([hwnd, SW_HIDE]);
     assert.deepEqual([service.shownWindow(hwnd), service.shownWindow(child)], [false, false],
         'a shown child of a hidden window is not seen');
+    assert.equal(service.windowExists(child), true);
+    fns.DestroyWindow.handler([child]);
+    assert.equal(service.windowExists(child), false);
+    assert.equal(service.windowExists(hwnd), true);
     assert.equal(service.shownWindow(0x9999), false, 'nor is a window that is not there');
 });
 

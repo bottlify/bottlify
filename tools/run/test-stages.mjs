@@ -6,98 +6,137 @@
  */
 
 /**
- * The checks before main, in their order - lint, unit tests, integration tests -
- * with one line that says how far the run is (tools/lib/test-progress.mjs):
- * files done of all, tests passed and failed, the files running now and for
- * how long. A test runs 30 s at most (`--limit`): past that its file's process
- * is ended and the test said as failed. The line is rewritten in
- * `tools/run/reports/test-progress.txt` every few seconds, so the run's state is
- * there to read while it runs; each stage ends with its slowest files.
+ * The tests of every package, by stage: the one list of what each stage runs, which the
+ * packages' `npm test` and `npm run test:integration` name their part of, and CI with them.
+ * One line says how far the run is (tools/lib/test-progress.mjs): files done of all, tests
+ * passed, failed and skipped, the files running now and for how long. It is rewritten in
+ * `tools/run/reports/test-progress.txt` every few seconds, to be read while it runs. A failure is
+ * said whole where it happens and by its place at the end, after the slowest files and every
+ * test longer than 30 s.
  *
- *     node tools/run/test-stages.mjs [lint] [unit] [integration] [--limit 30]
+ *     node tools/run/test-stages.mjs [lint] [unit] [integration] [core] [cork] [networking]
+ *         [installer] [tools] [--limit 180]
  *
- * With no stage named it runs all three, stopping at the first that fails.
+ * With no stage named it runs all three, with no package all of them; each runs whatever
+ * the one before it found. A test that says nothing for `--limit` seconds has its file's process
+ * ended and is said as failed: waiting on a word nobody wakes, no timer inside it can.
  */
 
 import { globSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isMain } from '../lib/common.mjs';
 import { runTests } from '../lib/test-run.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
-const STATUS = join(ROOT, 'tools/run/reports/test-progress.txt');
-
-/** The test sets of each stage, as the packages' scripts run them. */
-const STAGES = {
-    unit: ['modules/core/src/**/*.test.js', 'modules/core/scripts/**/*.test.js',
-        'modules/core/test/**/*.test.js', 'modules/cork/src/**/*.test.js',
-        'modules/networking/**/*.test.js', 'modules/installer/**/*.test.js', 'tools/**/*.test.js'],
-    integration: ['modules/core/src/**/*.itest.js', 'modules/cork/src/**/*.itest.js'],
-};
-
-/** @param {string} text */
-const status = text=>{
-    mkdirSync(join(ROOT, 'tools/run/reports'), { recursive: true });
-    writeFileSync(STATUS, `${text}\n`);
-};
+const REPORTS = join(ROOT, 'tools/run/reports');
+/** The slowest test took 79 s beside three others on 4 cores (24.12.2026). */
+const LIMIT_S = 180;
+/** The workspace a region emitted on the main thread needs. */
+const WORKSPACE = ['--import',
+    new URL('../../modules/cork/src/testing/workspace.preload.js', import.meta.url).href];
 
 /**
- * One stage's sets, run one after another under the progress reporter.
- *
- * @param {'unit' | 'integration'} stage @param {number} limitMs
- * @returns {string[]} every failure, where it happened
+ * @typedef {{ cwd: string, nodeArgs?: string[], unit: string[], integration?: string[] }} Tests
+ *     the files of each stage, as patterns from `cwd`
  */
-function runStage(stage, limitMs){
-    /** @type {string[]} */
-    const failures = [];
-    for (const pattern of STAGES[stage])
+
+/** @type {Record<string, Tests>} */
+export const PACKAGES = {
+    core: { cwd: 'modules/core', nodeArgs: WORKSPACE,
+        unit: ['src/**/*.test.js', 'scripts/**/*.test.js', 'test/**/*.test.js'],
+        integration: ['src/**/*.itest.js'] },
+    networking: { cwd: 'modules/networking', unit: ['src/**/*.test.js'] },
+    installer: { cwd: 'modules/installer', unit: ['src/**/*.test.js'],
+        integration: ['src/**/*.itest.js'] },
+    cork: { cwd: 'modules/cork', nodeArgs: WORKSPACE, unit: ['src/**/*.test.js'],
+        integration: ['src/**/*.itest.js'] },
+    tools: { cwd: '.', unit: ['tools/**/*.test.js'] },
+};
+
+const STAGES = ['lint', 'unit', 'integration'];
+
+/**
+ * What the words of a command line ask for.
+ *
+ * @param {string[]} args
+ * @returns {{ stages: string[], packages: string[], limitMs: number }}
+ */
+export function asked(args){
+    const at = args.indexOf('--limit');
+    const limit = at < 0 ? LIMIT_S : Number(args[at + 1]);
+    if (!(limit > 0))
     {
-        const files = globSync(pattern, { cwd: ROOT })
-            .filter(file=>!file.includes('node_modules'));
-        if (files.length > 0)
-        {
-            failures.push(...runTests({ files, cwd: ROOT, statusFile: STATUS,
-                stage: `${stage} ${pattern}`, limitMs }).failures);
-        }
+        throw new Error(`test-stages: --limit ${args[at + 1]} is no number of seconds`);
     }
-    return failures;
+    const words = at < 0 ? args : args.toSpliced(at, 2);
+    const unknown = words.find(word=>!STAGES.includes(word) && !(word in PACKAGES));
+    if (unknown !== undefined)
+    {
+        throw new Error(`test-stages: '${unknown}' is no stage (${STAGES.join(', ')}) and no`
+            + ` package (${Object.keys(PACKAGES).join(', ')})`);
+    }
+    const stages = STAGES.filter(stage=>words.includes(stage));
+    const packages = Object.keys(PACKAGES).filter(name=>words.includes(name));
+    return { stages: stages.length > 0 ? stages : STAGES,
+        packages: packages.length > 0 ? packages : Object.keys(PACKAGES), limitMs: limit * 1000 };
+}
+
+/** The files of a package's stage, from its `cwd`. @param {string} name @param {string} stage */
+export function filesOf(name, stage){
+    const { cwd, ...tests } = PACKAGES[name];
+    const patterns = stage === 'unit' ? tests.unit : tests.integration ?? [];
+    return patterns.flatMap(pattern=>globSync(pattern, { cwd: join(ROOT, cwd) }))
+        .filter(file=>!file.includes('node_modules')).sort();
 }
 
 function main(){
-    const args = process.argv.slice(2);
-    const at = args.indexOf('--limit');
-    const limitMs = (at < 0 ? 30 : Number(args[at + 1])) * 1000;
-    const named = args.filter((arg, i)=>!arg.startsWith('--') && args[i - 1] !== '--limit');
-    const stages = named.length > 0 ? named : ['lint', 'unit', 'integration'];
+    const { stages, packages, limitMs } = asked(process.argv.slice(2));
+    mkdirSync(REPORTS, { recursive: true });
+    const statusFile = join(REPORTS, 'test-progress.txt');
     /** @type {string[]} */
     const report = [];
-    // Every stage runs whatever an earlier one found: the run ends with all of it.
-    for (const stage of stages)
+    let failed = false;
+    if (stages.includes('lint'))
     {
-        if (stage === 'lint')
+        writeFileSync(statusFile, '[lint] running eslint --max-warnings 0\n');
+        const lint = spawnSync('npm', ['run', 'lint'],
+            { cwd: ROOT, stdio: 'inherit', shell: true });
+        failed = lint.status !== 0;
+        report.push(`[lint] ${failed ? 'FAILED (above)' : 'clean'}`);
+    }
+    for (const stage of stages.filter(one=>one !== 'lint'))
+    {
+        for (const name of packages)
         {
-            status('[lint] running eslint --max-warnings 0');
-            console.error('[lint] running eslint --max-warnings 0');
-            const lint = spawnSync('npm', ['run', 'lint'], { cwd: ROOT, stdio: 'inherit',
-                shell: true });
-            report.push(`[lint] ${lint.status === 0 ? 'clean' : 'FAILED (above)'}`);
-        }
-        else if (stage === 'unit' || stage === 'integration')
-        {
-            const failures = runStage(stage, limitMs);
-            const verdict = failures.length === 0 ? 'passed' : `${failures.length} failed:`;
-            report.push(`[${stage}] ${verdict}`, ...failures.map(line=>`  ${line}`));
-        }
-        else
-        {
-            throw new Error(`test-stages: no stage '${stage}' (lint, unit, integration)`);
+            const files = filesOf(name, stage);
+            if (files.length === 0)
+            {
+                // A package names no patterns for a stage it has not; patterns matching nothing
+                // are tests lost.
+                if (stage === 'unit' || PACKAGES[name].integration !== undefined)
+                {
+                    failed = true;
+                    report.push(`[${stage} ${name}] FAILED: no test file found`);
+                }
+                continue;
+            }
+            const { cwd, nodeArgs } = PACKAGES[name];
+            const { pass, fail, skipped, failures } = runTests({ files, cwd: join(ROOT, cwd),
+                root: ROOT, statusFile, stage: `${stage} ${name}`, nodeArgs, limitMs });
+            failed ||= failures.length > 0 || fail > 0;
+            report.push(`[${stage} ${name}] ${files.length} files, ${pass} pass, ${fail} fail,`
+                + ` ${skipped} skipped`, ...failures.map(line=>`  ${line}`));
         }
     }
     const summary = report.join('\n');
-    status(summary);
-    console.error(summary);
-    process.exitCode = report.some(line=>/FAILED|failed:/.test(line)) ? 1 : 0;
+    writeFileSync(statusFile, `${summary}\n`);
+    console.error(`\n${summary}`);
+    process.exitCode = failed ? 1 : 0;
 }
 
-main();
+if (isMain(import.meta.url))
+{
+    main();
+}

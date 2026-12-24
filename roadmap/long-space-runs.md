@@ -277,7 +277,7 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    not bisected). Refusing such places as candidates while the region is awaited gave the same bytes
    on 362ce86f and changes nothing on e5d3f1aa, so it was not taken; worth another look if a
    program's report shows many regions never entered.
-5. **The gate.** `corpus-flat.itest.js` and `flat-space.itest.js` run flat beside the interpreter. New:
+5. **The gate.** `corpus-flat-N.itest.js` and `flat-space.itest.js` run flat beside the interpreter. New:
    seeded programs at both widths with pointers into the run, past it and past 4 GiB, and between
    turns a frame put out, brought back, laid off its home, unmapped, given again or closed; flat with
    the marks, all on the table and interpreted compared in registers, memory and faults. It has to

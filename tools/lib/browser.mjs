@@ -5,9 +5,11 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync }
+    from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve as resolvePath } from 'node:path';
+import { basename, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CdpEndpoint } from './cdp.mjs';
 
@@ -137,9 +139,7 @@ function limitMemory(proc){
 export const BACKGROUND_OFF = Object.freeze(['--disable-renderer-backgrounding',
     '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling']);
 
-const CANDIDATES = [
-    process.env.CDP_TEST_CHROME,
-    process.env.CHROME_BIN,
+const INSTALLED = [
     'C:/Program Files/Google/Chrome/Application/chrome.exe',
     'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
     'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
@@ -150,28 +150,63 @@ const CANDIDATES = [
     '/usr/bin/google-chrome-stable',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
-].filter(Boolean);
+    // A cloud machine's: the whole browser, its headless shell beside it.
+    '/opt/pw-browsers/chromium',
+];
+
+/** Playwright's own whole Chromium, where it is all a machine has. */
+function playwrightBrowser(){
+    try
+    {
+        return createRequire(import.meta.url)('playwright').chromium.executablePath();
+    }
+    catch {
+        return '';
+    }
+}
+
+/** Whether a path, or what it links to, is Chromium's headless shell. @param {string} path */
+const isShell = path=>/headless[-_]shell/i.test(basename(realpathSync(path)))
+    || /headless[-_]shell/i.test(basename(path));
 
 /**
+ * The browser a tool runs: the one named, else the first installed - never Chromium's headless
+ * shell where a whole browser is. Its renderer dies (signal 11) at a wasm access out of
+ * bounds, which the whole browser throws as an error and a translation worker makes on purpose
+ * (`compiled-ahead.js`): 159.0.8154.112, the first of 200 such.
+ *
+ * @param {{ named?: (string | undefined)[], installed?: string[], own?: () => string }} [where]
  * @returns {string} path to a usable browser executable
  */
-export function findBrowser(){
-    for (const candidate of CANDIDATES)
+export function findBrowser(where = {}){
+    const { named = [process.env.CDP_TEST_CHROME, process.env.CHROME_BIN], installed = INSTALLED,
+        own = playwrightBrowser } = where;
+    const there = (/** @type {string | undefined} */ path)=>!!path && existsSync(path);
+    const asked = named.find(there);
+    if (asked && !isShell(asked))
     {
-        if (candidate && existsSync(candidate))
-        {
-            return candidate;
-        }
+        return asked;
     }
-    throw new Error(
-        'No Chromium-based browser found. Set CDP_TEST_CHROME to the executable path.',
-    );
+    const whole = [...installed, own()].find(path=>there(path) && !isShell(path));
+    if (asked)
+    {
+        console.error(`browser: ${asked} is a headless shell, which dies of a wasm trap; ${
+            whole ? `${whole} instead` : 'no whole browser is here to take instead'}`);
+    }
+    const found = whole ?? asked;
+    if (!found)
+    {
+        throw new Error('No Chromium-based browser found. Set CDP_TEST_CHROME to the executable'
+            + ' path.');
+    }
+    return found;
 }
 
 /**
  * @typedef {Object} BrowserHandle
  * @property {import("node:child_process").ChildProcess} proc
  * @property {string} browserWs    Browser-level CDP WebSocket URL.
+ * @property {string} browser      What it says it is, and its path: part of every answer.
  * @property {string} profileRoot  The user-data dir in use.
  * @property {boolean} ownProfile  Whether it is a temporary dir this call made
  *     (removed on shutdown) rather than one the caller named (kept).
@@ -334,6 +369,20 @@ export function describeAdapter(adapter){
         + `${isSoftware(adapter) ? ' (software, no card)' : ''}`;
 }
 
+/** What the browser calls itself, with its version. @param {string} browserWs */
+async function productOf(browserWs){
+    const cdp = new CdpEndpoint(browserWs);
+    await cdp.open();
+    try
+    {
+        return /** @type {string} */ ((await cdp.send('Browser.getVersion')).product);
+    }
+    finally
+    {
+        cdp.close();
+    }
+}
+
 /**
  * Spawns the browser and waits for it to say where its CDP endpoint is.
  *
@@ -442,10 +491,16 @@ function start(browser, flags, headed = false, profileDir){
     limitMemory(proc);
 
     /** @type {BrowserHandle} */
-    const handle = { proc, browserWs: '', profileRoot, ownProfile };
-    return waitForEndpoint().then(ws=>{
+    const handle = { proc, browserWs: '', browser: '', profileRoot, ownProfile };
+    return waitForEndpoint().then(async ws=>{
         handle.browserWs = ws;
+        handle.browser = `${await productOf(ws)} (${browser})`;
+        console.error(`browser: ${handle.browser}`);
         return handle;
+    }).catch(async e=>{
+        // Started, and not to be spoken to: nobody else has it to end.
+        await shutdown(handle);
+        throw e;
     });
 }
 
@@ -456,8 +511,12 @@ function start(browser, flags, headed = false, profileDir){
  * @returns {Promise<void>}
  */
 export async function shutdown(handle){
-    handle.proc.kill();
-    await new Promise(resolve=>handle.proc.once('exit', resolve));
+    if (handle.proc.exitCode === null && handle.proc.signalCode === null)
+    {
+        const gone = new Promise(resolve=>handle.proc.once('exit', resolve));
+        handle.proc.kill();
+        await gone;
+    }
 
     if (!handle.ownProfile)
     {

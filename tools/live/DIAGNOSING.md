@@ -41,7 +41,9 @@ engine thread's phases:
 | `yield` / `idle-message-wait` | the program itself waited | look at what it waits for, not at speed |
 
 A frame rate that is well and a run that still hitches is another question: which work each long
-frame held. `tools/read/long-frames.mjs` answers it by name, frame by frame and slice by slice.
+frame held. `tools/read/long-frames.mjs` answers it by name, frame by frame and slice by slice. A
+slice of many milliseconds and few instructions is often V8 compiling wasm functions as they are
+first called: `tools/read/first-calls.mjs` says which, from the browser's own trace.
 
 The host calls under the phases name the function. Count them per frame: thousands of crossings a
 frame for one method is the defect, whatever each one costs.

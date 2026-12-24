@@ -35,6 +35,7 @@ async function recordingDevice(version){
     let next = 0x10000;
     let reported = 0;
     const services = { ...deviceRooms(), guest: shared.guest, watchWrites: shared.watchWrites,
+        lastWrite: shared.lastWrite,
         allocate: (/** @type {number} */ bytes)=>{
             const at = next;
             next += (bytes + 0xfff) & ~0xfff;
