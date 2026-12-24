@@ -68,6 +68,9 @@ const CASES = {
         made: site=>[...allocate(site, RESERVE_COMMIT, NOACCESS), ...written(site),
             ...push(0x4000), ...push(0x20000), ...PUSH_EDI, ...site.call('VirtualFree')] },
     'an address nothing reserved': { ends: 'access violation', flat: 'zero',
+        // Below the heap, which the run's memory reaches once something of it is written.
+        made: site=>[...written(site), 0xbf, ...u32(0x07f00000)] },
+    'an address past all the program was given': { ends: 'access violation',
         made: ()=>[0xbf, ...u32(0x0b000000)] },
     'memory reserved and not committed': { ends: 'access violation', flat: 'zero',
         made: site=>allocate(site, RESERVE, READWRITE) },
