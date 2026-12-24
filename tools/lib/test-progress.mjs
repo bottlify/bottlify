@@ -101,6 +101,8 @@ export default async function* progress(source){
     const printed = new Map();
     /** The files a failure was said of. @type {Set<string>} */
     const failing = new Set();
+    /** The files ended for their silence. @type {Set<string>} */
+    const ended = new Set();
     /**
      * A failure in one line, kept, and then whole.
      *
@@ -157,12 +159,16 @@ export default async function* progress(source){
     };
     const timer = setInterval(write, 5000);
     timer.unref();
-    // A process seen first, or a test begun or ended in its file, is activity;
-    // nothing for longer than the limit is a test past it.
-    /** @type {Map<number, number>} */
-    const seen = new Map();
+    // A file begun, or a test begun or ended in it, is activity; nothing for longer than the
+    // limit is a test past it.
     const watch = setInterval(()=>{
         const now = Date.now();
+        const silent = [...running].filter(([path, since])=>
+            now - Math.max(since, current.get(path)?.at ?? 0) > LIMIT).map(([path])=>path);
+        if (silent.length === 0)
+        {
+            return;
+        }
         let processes;
         try
         {
@@ -171,38 +177,22 @@ export default async function* progress(source){
         catch {
             return; // the system could not list them now; the next look will
         }
-        // A process gone is forgotten: the system gives its id to the next one.
-        const alive = new Set(processes.map(({ pid })=>pid));
-        for (const pid of seen.keys())
-        {
-            if (!alive.has(pid))
-            {
-                seen.delete(pid);
-            }
-        }
         for (const { pid, file } of processes)
         {
-            const first = seen.get(pid) ?? now;
-            seen.set(pid, first);
-            const test = [...current].find(([path])=>named(path).endsWith(file)
-                || file.endsWith(named(path)))?.[1];
-            if (now - Math.max(first, test?.at ?? 0) <= LIMIT)
+            // Any other child is none of these: one that ended may be listed for a while yet.
+            const path = silent.find(one=>one.replaceAll('\\', '/').endsWith(file));
+            if (path === undefined || ended.has(path))
             {
                 continue;
             }
-            seen.delete(pid);
+            ended.add(path);
+            failing.add(path);
             fail++;
-            const what = test ? `${test.line ?? '?'} ${test.name}` : '? a test it had not reported';
-            const failure = `FAIL ${file}:${what} - ran past ${Math.round(LIMIT / 1000)} s;`
+            const test = current.get(path);
+            const failure = `FAIL ${named(path)}:${test ? `${test.line ?? '?'} ${test.name}`
+                : '? a test it had not reported'} - ran past ${Math.round(LIMIT / 1000)} s;`
                 + ' its process was ended';
             failures.push(failure);
-            for (const path of running.keys())
-            {
-                if (path.endsWith(file) || named(path).endsWith(file))
-                {
-                    failing.add(path);
-                }
-            }
             process.stderr.write(`${failure}\n`);
             write();
             try
@@ -275,7 +265,8 @@ export default async function* progress(source){
             // A file that failed with no test of it failing: its process ended, or never began.
             if (!passed && !failing.has(file))
             {
-                yield failed(`${named(file)}:? the file itself`, error);
+                yield failed(`${named(file)}:? the file itself`, `its process ended (${
+                    error?.signal ?? `exit ${error?.exitCode ?? '?'}`}) with no test failing`);
             }
             if (!passed && printed.has(file))
             {

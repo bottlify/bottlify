@@ -19,7 +19,8 @@ import { relative, resolve } from 'node:path';
 
 /**
  * @typedef {{ began: number, done: [string, number, boolean][], pass: number, fail: number,
- *     skipped: number, long: [string, number][], failures: string[], running?: string[] }} RunState
+ *     skipped: number, long: [string, number][], failures: string[],
+ *     running?: string[] }} RunState
  *     long: every test longer than 30 s, by its place and name
  */
 
@@ -66,7 +67,8 @@ export function runTests(set){
             `--test-reporter=${REPORTER}`, '--test-reporter-destination=stderr',
             ...now],
         { cwd, stdio: ['ignore', 'ignore', 'inherit'], env: { ...outer, ...env,
-            TEST_PROGRESS_FILE: statusFile, TEST_PROGRESS_ROOT: root, TEST_PROGRESS_TOTAL: String(files.length),
+            TEST_PROGRESS_FILE: statusFile, TEST_PROGRESS_ROOT: root,
+            TEST_PROGRESS_TOTAL: String(files.length),
             TEST_PROGRESS_STAGE: stage, TEST_PROGRESS_LIMIT_MS: String(limitMs) } });
         /** @type {RunState} */
         const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8'))

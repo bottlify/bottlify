@@ -43,7 +43,7 @@ test('a failure is said with its place, a dead file is said, and the run reaches
         assert.equal(state.skipped, 1, 'a test left out is not one that passed');
         assert.ok(state.failures.some(line=>/b\.test\.js:2 fails here - the reason/.test(line)),
             state.failures.join('\n'));
-        assert.ok(state.failures.some(line=>/c\.test\.js.*the file itself/.test(line)),
+        assert.ok(state.failures.some(line=>/c\.test\.js:\? the file itself - .*\(exit 9\)/.test(line)),
             state.failures.join('\n'));
         assert.equal(state.failures.length, 2, 'each said once');
         assert.match(readFileSync(statusFile, 'utf8'), /4\/4 files/);
@@ -98,7 +98,10 @@ test('a test past its limit has its process ended, is said with its name, and th
             };
             // A wait nothing wakes holds the file's thread, so no timer inside it can end it.
             const files = [
-                write('a.test.js', [`test('waits for ever', ()=>{`,
+                write('a.test.js', [`test('fails first', ()=>{ throw new Error('no'); });`,
+                    `test('waits for ever', async()=>{`,
+                    // What was reported before it is out by then.
+                    `    await new Promise(done=>setTimeout(done, 200));`,
                     `    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); });`]),
                 write('b.test.js', [`test('still runs', ()=>{});`]),
             ];
@@ -108,9 +111,9 @@ test('a test past its limit has its process ended, is said with its name, and th
                 stage: 'sample', limitMs: 3000 });
             assert.equal(state.done.length, 2, 'every file reached');
             assert.equal(state.pass, 1);
-            assert.ok(state.failures.some(line=>/a\.test\.js.*ran past 3 s/
+            assert.ok(state.failures.some(line=>/a\.test\.js:3 waits for ever - ran past 3 s/
                 .test(line)), state.failures.join('\n'));
-            assert.equal(state.failures.length, 1, 'said once');
+            assert.equal(state.failures.length, 2, 'the failure before it, and it, each said once');
         }
         finally
         {
