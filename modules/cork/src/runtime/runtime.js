@@ -26,7 +26,8 @@
  * publishes code for bytes that changed while it was being compiled.
  */
 
-import { MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/region.js';
+import { CallStack } from '../emit/calls.js';
+import { Exit, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/region.js';
 import { RANGE, SHAPE } from '../emit/x87.js';
 import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
@@ -76,6 +77,9 @@ const KINDS = /** @type {ExitKind[]} */ (
 /** @typedef {import('./state.js').Publishing} Publishing */
 /** @typedef {import('./state.js').Lookup} Lookup */
 /** @typedef {import('./state.js').Forming} Forming */
+
+/** An address no program has code at: a page Windows keeps. */
+const NOWHERE = 0xffffffff;
 
 /**
  * @param {Parameters<typeof baseState>[0]} env
@@ -203,6 +207,39 @@ export function createCorkRuntime(env){
         rt.relinkEnded();
         return count;
     };
+    const depthAt = layout.regs + CallStack.DEPTH;
+    /**
+     * Enters a region above the guest calls that wait now: a handler of the program's trap may
+     * run more of it while some do (`trapDepth`). None of those is this one's to answer, so an
+     * address no code lies at stands over them. What leaves for the host through calls that wait
+     * leaves their places on the stack, which go here.
+     *
+     * @param {import('./entries.js').EntryFunction} fn @param {number} label
+     * @param {number} budget @returns {number} the exit code
+     */
+    const enterAbove = (fn, label, budget)=>{
+        const waiting = view().getInt32(depthAt, true);
+        if (waiting > 0)
+        {
+            view().setUint32(layout.regs + CallStack.STACK + waiting * 4, NOWHERE, true);
+            view().setInt32(depthAt, waiting + 1, true);
+        }
+        try
+        {
+            const code = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
+            if (code !== Exit.RETURNED)
+            {
+                return code;
+            }
+            // It went there itself.
+            view().setUint32(layout.eip, NOWHERE, true);
+            return Exit.UNTRANSLATED;
+        }
+        finally
+        {
+            view().setInt32(depthAt, waiting, true);
+        }
+    };
     /** @type {Runtime & { pages: import('./pages.js').PageTable }} */
     const api = {
         pages,
@@ -267,7 +304,7 @@ export function createCorkRuntime(env){
             const leftHeld = heldAt >= 0 && counts.codeStores === heldStores ? heldAt : -1;
             const leftBy = heldBy;
             heldAt = -1;
-            const answer = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
+            const answer = enterAbove(fn, label, budget);
             missedBy = answer >>> MARK_SHIFT;
             const code = answer & (1 << MARK_SHIFT) - 1;
             const after = counterWord();

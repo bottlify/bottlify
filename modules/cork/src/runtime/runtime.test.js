@@ -12,7 +12,7 @@ import { PageFlag } from './pages.js';
 import { Body, trimBodyBuffers } from '../wasm/encoder.js';
 import { createCorkRuntime } from './runtime.js';
 import { eflagsOf } from '../emit/flags.js';
-import { CallStack } from '../emit/region.js';
+import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { threadCpuMs } from '../../../../tools/fixtures/cpu-time.mjs';
@@ -3316,6 +3316,43 @@ test('a ret that both answers the call waiting for it and returns to a call its 
         0, 'no call left waiting');
 });
 
+for (const callReturn of [true, false])
+{
+    test(`what the host runs inside a trap does not answer the calls that wait under it${
+        callReturn ? '' : ', nor where none does'}`, async()=>{
+        // call F; inc ebx; hlt. F: mov dx, PORT; out dx, eax; ret. In the trap G is run, on a
+        // stack whose return address is the one the call to F waits at: inc esi; ret.
+        const PORT = 0xb077;
+        const back = CODE + 5;
+        /** @type {string[]} */
+        const inside = [];
+        const m = machine({ trapPort: PORT, leafCalls: false, callReturn }, undefined, { trap: ()=>{
+            const view = new DataView(m.memory.buffer);
+            const eip = view.getUint32(m.layout.eip, true);
+            m.write(0x70000, le32(back));
+            m.setReg(4, 0x70000);
+            inside.push(m.runtime.run(m.runtime.entryOf(0x1200), 1000).kind);
+            m.setReg(4, 0x80000 - 4);
+            view.setUint32(m.layout.eip, eip, true);
+            return 0;
+        } });
+        m.write(CODE, [0xe8, 0xfb, 0, 0, 0, 0x43, 0xf4]);
+        m.write(0x1100, [0x66, 0xba, PORT & 0xff, PORT >> 8, 0xef, 0xc3]);
+        m.write(0x1200, [0x46, 0xc3]);
+        m.setReg(4, 0x80000);
+        for (const at of [CODE, 0x1100, 0x1200])
+        {
+            m.runtime.noteHot(at);
+            await m.runtime.translatePending();
+        }
+        assert.equal(m.runtime.run(m.runtime.entryOf(CODE), 1_000_000).kind, 'halt');
+        // G's ret went on to the code after the call, and to its hlt; then F's own did.
+        assert.deepEqual([inside, m.reg(6), m.reg(3)], [['halt'], 1, 2]);
+        assert.equal(new DataView(m.memory.buffer).getUint32(m.layout.regs + CallStack.DEPTH,
+            true), 0, 'no call left waiting');
+    });
+}
+
 test('a block profile counts each jump back to a loop\'s head as one', async()=>{
     // mov ecx, 100; L: inc eax; test cl, 1; jz S; inc edx; S: dec ecx; jnz L; hlt -- a loop
     // of three blocks, its jump back taken 99 times.
@@ -4618,7 +4655,8 @@ test('a transfer that finds no entry leaves with the carried state written back'
  */
 async function runToHalt(m){
     let retired = 0;
-    for (let turn = 0; turn < 64; turn++)
+    // A call past the depth leaves for the host: of a depth of one, every second.
+    for (let turn = 0; turn < 1000; turn++)
     {
         // The entry for the x87 top the machine has, as the host asks.
         const top = new DataView(m.memory.buffer).getUint8(m.layout.x87Top);
@@ -4704,7 +4742,8 @@ async()=>{
     assert.ok(called.out > 0, `the copy entered from outside goes back to the loop: ${called.out}`);
     // Each transfer is a ret that left (F's elsewhere) or a direct call its callee's slot did
     // not link: the copy goes back to the loop's head by a call of the region's function.
-    assert.equal(called.transfers, called.through, 'none from the copy\'s way back');
+    // One of those calls, past the depth, left for the host.
+    assert.equal(called.transfers, called.through - 1, 'none from the copy\'s way back');
 });
 
 test('with callReturn a call stores what some way to it wrote since the state block last held it:'

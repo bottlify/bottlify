@@ -14,7 +14,8 @@
  * memory. Nothing here changes after the start.
  */
 
-import { CallStack, TIER_SLOT } from '../emit/region.js';
+import { CallStack } from '../emit/calls.js';
+import { TIER_SLOT } from '../emit/region.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { Body, ModuleBuilder, RANGE_IMPORT, ValType } from '../wasm/encoder.js';

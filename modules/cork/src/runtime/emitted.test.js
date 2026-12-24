@@ -301,6 +301,8 @@ const EMITTED = {
     259: 'c8a117020b7027e0',
     // At the frame table, a frame whose one bit is SEAM is asked only whether the bytes cross it.
     261: '7c0b93d7eff5d06f',
+    // A guest call out of a region is one function a module, its `ret` answered in the transfer.
+    262: '5d26601d9c1d294b',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
