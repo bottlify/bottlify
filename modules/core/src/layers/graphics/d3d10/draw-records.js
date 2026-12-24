@@ -253,29 +253,42 @@ export class DrawRecord {
     }
 }
 
-/** Records kept for the next frame, at most: a frame of more makes its own past them. */
-const KEPT = 4096;
-
 export class DrawRecords {
     /** @type {DrawRecord[]} */
     #free = [];
+    /** The draws of the frame given back before. */
+    #before = 0;
 
     take(){
         return this.#free.pop() ?? new DrawRecord();
     }
 
-    /** A frame nobody reads any more: its draws go to the next. @param {readonly any[]} commands */
+    /**
+     * A frame nobody reads any more: its draws go to the next. No more are kept than the larger
+     * of the last two had: a frame of a load's five thousand is not held for the scene after it.
+     *
+     * @param {readonly any[]} commands
+     */
     give(commands){
+        let draws = 0;
         // The first draw last, so that it is taken first: a frame like the one before finds each
         // record's lists as long as it needs them.
         for (let index = commands.length - 1; index >= 0; index--)
         {
             const command = commands[index];
-            if (command instanceof DrawRecord && this.#free.length < KEPT)
+            if (command instanceof DrawRecord)
             {
                 command.clear();
                 this.#free.push(command);
+                draws++;
             }
         }
+        const most = Math.max(draws, this.#before);
+        if (this.#free.length > most)
+        {
+            // The oldest go: the frame's own lie at the end.
+            this.#free.splice(0, this.#free.length - most);
+        }
+        this.#before = draws;
     }
 }
