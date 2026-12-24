@@ -266,6 +266,20 @@ test('the alpha test discards, fog mixes, and the colour sum adds before it', ()
     assert.match(code, /if \(!\(current\.a >= uniforms\.misc\.x\)\)/);
 });
 
+test('the alpha test follows a fragment program as it does the fixed stage, before its depth', ()=>{
+    for (const depth of ['', 'MOV result.depth, fragment.position;\n'])
+    {
+        const stage = program(`!!ARBfp1.0\nMOV result.color, fragment.color;\n${depth}END\n`);
+        const off = generateDraw(state({ fragmentProgram: stage })).code;
+        assert.doesNotMatch(off, /discard/);
+        const { code } = generateDraw(state({ fragmentProgram: stage, alphaFunc: GL.GEQUAL }));
+        const cut = code.indexOf('if (!(finalColor.a >= uniforms.misc.x))');
+        assert.ok(cut > code.indexOf('var finalColor'), 'by the colour the program ended with');
+        assert.ok(code.indexOf('discard', cut) > cut);
+        assert.ok(cut < code.indexOf(depth ? 'output.color' : 'return finalColor'));
+    }
+});
+
 test('flat shading marks the colour varyings flat', ()=>{
     const { code } = generateDraw(state({ flat: true }));
     assert.match(code, /@location\(0\) @interpolate\(flat\) color: vec4f/);

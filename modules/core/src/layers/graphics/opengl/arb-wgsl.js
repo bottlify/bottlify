@@ -1185,9 +1185,12 @@ ${body.join('\n')}
  * @param {ParsedProgram} ir
  * @param {number} [group]  the bind group the block sits in
  * @param {number} [viewportHeight]  the render target's rows, for fragment.position
+ * @param {readonly string[]} [after]  what follows the program: tests of its `finalColor`
  * @returns {EmitResult}
  */
-export function emitFragment(ir, group = FRAGMENT_PROGRAM_GROUP, viewportHeight = 0){
+export function emitFragment(ir, group = FRAGMENT_PROGRAM_GROUP, viewportHeight = 0,
+    after = [])
+{
     const analysed = analyse(ir);
     const resolve = aliasResolver(ir);
     const needs = collectNeeds(ir, analysed, resolve);
@@ -1256,6 +1259,7 @@ export function emitFragment(ir, group = FRAGMENT_PROGRAM_GROUP, viewportHeight 
         body.push('    finalColor = vec4f(mix(uniforms.fogColor.rgb, finalColor.rgb, fogF),'
             + ' finalColor.a);');
     }
+    body.push(...after);
     const textureDeclarations = needs.textures.map(texture=>{
         const type = texture.target === 'CUBE' ? 'texture_cube<f32>' : 'texture_2d<f32>';
         const at = samplerBinding(texture.unit);

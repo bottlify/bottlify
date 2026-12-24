@@ -1207,6 +1207,17 @@ const SPHERE_MAP_FN = `fn sphereMap(r: vec3f) -> vec2f {
 }`;
 
 /**
+ * The alpha test at a fragment stage's end (2.1 section 4.1.4), the fixed one's or a program's.
+ * Discarded rather than written transparent: a discarded fragment writes no depth and no
+ * stencil, and one written at zero alpha does.
+ *
+ * @param {number | null} func  null when the test is off @param {string} alpha
+ */
+const alphaTest = (func, alpha)=>(func === null ? []
+    : [`    if (!(${compareExpression(func, alpha, 'uniforms.misc.x')}))`,
+        '    {', '        discard;', '    }']);
+
+/**
  * @param {DrawState} state
  * @returns {{ bindings: string, main: string }}
  */
@@ -1254,14 +1265,7 @@ function fixedFragment(state){
         fragmentBody.push(
             '    current = vec4f(mix(uniforms.fogColor.rgb, current.rgb, input.fog), current.a);');
     }
-    if (state.alphaFunc !== null)
-    {
-        // Discarded rather than written transparent: a discarded fragment
-        // writes no depth and no stencil, and one written at zero alpha does.
-        fragmentBody.push(
-            `    if (!(${compareExpression(state.alphaFunc, 'current.a', 'uniforms.misc.x')}))`,
-            '    {', '        discard;', '    }');
-    }
+    fragmentBody.push(...alphaTest(state.alphaFunc, 'current.a'));
     fragmentBody.push('    return current;');
     const main = `@fragment
 fn fragmentMain(input: VertexOut) -> @location(0) vec4f {
@@ -1774,7 +1778,7 @@ function generateProgramDraw(state){
 
     const fragmentStage = state.fragmentProgram
         ? emitFragment(state.fragmentProgram.ir, FRAGMENT_PROGRAM_GROUP,
-            state.viewportHeight ?? 0)
+            state.viewportHeight ?? 0, alphaTest(state.alphaFunc, 'finalColor.a'))
         : null;
     if (fragmentStage && 'error' in fragmentStage)
     {
