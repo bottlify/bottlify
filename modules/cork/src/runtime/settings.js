@@ -350,6 +350,14 @@ export const SETTINGS = {
         doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
             + ' a stored batch until the cuts, each with this, have cost its wasm; then the'
             + ' batch is taken whole.' },
+    sharedWholeBytes: { kind: 'test', value: 10 << 20, shown: '10 MiB',
+        doc: 'The largest stored module taken whole for a few of its regions because another'
+            + ' executor of the process runs it so: the code is then one for both, where regions'
+            + ' cut out of it are a copy. Its bytes are walked again on the thread that takes it,'
+            + ' some 0.5 ms a megabyte; a larger one is cut as if nobody ran it, and 0 cuts all.' },
+    sharedModulePart: { kind: 'test', value: 3,
+        doc: 'An executor running a stored module whole that another pays for is charged this'
+            + ' part of it (a third): its instance and the records of its regions.' },
     hotDecay: { kind: 'test', value: 2 ** 27, shown: '2^27',
         doc: 'Instructions a host retires between two halvings of every hot count, which makes'
             + ' a count a rate (0: counts only grow).' },

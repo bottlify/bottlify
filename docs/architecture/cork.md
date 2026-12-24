@@ -221,7 +221,14 @@ for the access keeps testing one window for several (`closedReached`).
   regions a step wants are cut out into a module of their own, nothing emitted
   ([`cut-module.js`](../../modules/cork/src/runtime/cut-module.js)), until the cuts have cost
   what the batch would, each with the 16 KiB a module costs beside its wasm (`moduleBytes`);
-  then the batch is taken whole (`takeModule`). A batch module is read where the store keeps it (`withRecord`) and
+  then the batch is taken whole (`takeModule`). One that another executor of the process runs
+  whole is taken whole at once, a relinked module of thousands of functions as a small batch: V8
+  has one compiled code for the same bytes in every worker, and a cut is other bytes, a copy.
+  Which are run so stands in the executors' shared record (`holdModule` in
+  [`shared-code.js`](../../modules/cork/src/runtime/shared-code.js)); one of them pays the tab's
+  account for the code, the others a third of it (`sharedModulePart`), and another takes the whole
+  charge up as the payer goes. Past 10 MiB (`sharedWholeBytes`) a module is cut as before, its
+  bytes being walked again on the thread that takes it. A batch module is read where the store keeps it (`withRecord`) and
   compiled inside that read, its bytes never copied out - where the work is bounded (an executor
   in a worker), off the thread a share at a call, read again as its compile starts; one moved
   to the process's range is moved in a copy of its own, since others read the same bytes. The processes of a run handed one store also share the batch modules they

@@ -4631,6 +4631,8 @@ export function createCorkHost(config){
             const address = placed(hostAt(at));
             return holds(address, 1) ? ram[address] : 0;
         },
+        /** Executor `index`'s worker ended: what it ran is nobody's. @param {number} index */
+        executorGone: index=>runtime.executorGone?.(index),
         /** Cork's own memory. */
         wasmMemory: ()=>memory,
         /**
@@ -6021,6 +6023,11 @@ function twoBlockRuntime(image, low){
         interpretWith: (entry, entered)=>{
             low.interpretWith?.(entry, entered);
             return image.interpretWith?.(entry, entered);
+        },
+        /** @param {number} index */
+        executorGone: index=>{
+            image.executorGone?.(index);
+            low.executorGone?.(index);
         },
         releaseModules(){
             image.releaseModules?.();
