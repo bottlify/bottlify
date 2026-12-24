@@ -285,9 +285,9 @@ test('a hatched brush honours the background mode and the brush origin', ()=>{
     drawing.setBrushOrgEx(HDC, 0, 1);
 
     drawing.patBlt(HDC, 0, 0, 16, 16, PATCOPY);
-    assert.equal(surface.read(3, 1), RED_PIXEL, 'the hatch line moved with the origin');
-    assert.equal(surface.read(3, 0), BACKGROUND, 'a transparent gap keeps the destination');
-    assert.equal(surface.read(3, 9), RED_PIXEL);
+    assert.equal(surface.read(3, 4), RED_PIXEL, 'the hatch line moved with the origin');
+    assert.equal(surface.read(3, 3), BACKGROUND, 'a transparent gap keeps the destination');
+    assert.equal(surface.read(3, 12), RED_PIXEL);
 
     context.state.bkMode = OPAQUE;
     context.state.bkColor = BLUE_COLOR;
