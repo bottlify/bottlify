@@ -140,6 +140,9 @@ export const EXECUTORS_OPENED_KEY = 'cpu/executors-opened';
  */
 export const EXECUTOR_IDLE_MS = 10_000;
 
+/** How many openings of executors a report names, the first of the run. */
+const OPENINGS_KEPT = 32;
+
 /**
  * The guest instructions slices that ran their whole budget must have retired
  * ending in one 64-byte bucket before its address is handed to the translator
@@ -202,8 +205,8 @@ const NOT_MEASURED = 'not measured';
 
 /**
  * The bytes a translator's runtime holds of its modules, as its diagnostics
- * say them (`heldBytes`, kept under `EngineConfig.cacheBytes`). A runtime that
- * does not say is not measured, not zero.
+ * say them (`heldBytes`: one that several executors run is counted by one of them).
+ * A runtime that does not say is not measured, not zero.
  *
  * @param {any} figures  the runtime's diagnostics, or null
  * @returns {number | string}
@@ -548,6 +551,7 @@ export function createCpuModule(){
              *          writes: { host: any, clock: ReturnType<typeof createWriteClock> } | null,
              *          learned: { store: any, opened: number } | null, ranAtOnce: number,
              *          closing: Map<number, Promise<void>>, retiredClosed: number,
+             *          opened: { index: number, asked: number, open: number }[],
              *          closedIdle: number,
              *          idleWatch: any,
              *          stretches: ReturnType<typeof stretchRecorder> | null,
@@ -578,6 +582,9 @@ export function createCpuModule(){
                 // Those closed while idle (`closeExecutor`) whose workers are still going:
                 // one is opened again at its index only once its worker is gone.
                 closing: new Map(),
+                // When each was asked for and was open, on the clock the run's frames are
+                // timed by: what opening one costs a frame is read beside them.
+                opened: [],
                 // How many were closed while idle, and what they retired, still the process's.
                 closedIdle: 0,
                 retiredClosed: 0,
@@ -792,6 +799,8 @@ export function createCpuModule(){
                 executors: Math.min(MAX_EXECUTORS, Math.max(1, config?.executors ?? 1)),
                 // How long one past the first runs no thread before it is closed.
                 executorIdleMs: config?.executorIdleMs ?? EXECUTOR_IDLE_MS,
+                // Before which none is opened, for a run that measures what one costs.
+                executorsFrom: performance.now() + (config?.executorsAfterMs ?? 0),
                 // 64 for an x86-64 process (`roadmap/x64.md`): cork's long-mode
                 // state block and interpreter.
                 bits: config?.bits === 64 ? /** @type {64} */ (64) : /** @type {32} */ (32),
@@ -885,7 +894,7 @@ export function createCpuModule(){
             const wantExecutor = (/** @type {number} */ index)=>{
                 const open = state.openExecutor;
                 if (open === null || state.disposed || !(index >= 1 && index < settings.executors)
-                    || state.unopened.has(index))
+                    || state.unopened.has(index) || performance.now() < settings.executorsFrom)
                 {
                     return false;
                 }
@@ -895,6 +904,7 @@ export function createCpuModule(){
                 }
                 // One closed while idle opens again once its worker can touch nothing.
                 const closing = state.closing.get(index) ?? Promise.resolve();
+                const asked = performance.now();
                 state.opening.set(index, closing.then(()=>open(index)).then(remote=>{
                     state.closedRows.delete(index);
                     state.opening.delete(index);
@@ -905,6 +915,10 @@ export function createCpuModule(){
                     }
                     state.remotes = [...state.remotes, remote]
                         .sort((a, b)=>a.index - b.index);
+                    if (state.opened.length < OPENINGS_KEPT)
+                    {
+                        state.opened.push({ index, asked, open: performance.now() });
+                    }
                     executorsHeld();
                     // Its worker gone without the process ending it (the tab's
                     // memory, a crash): no thread is placed on it again, the one
@@ -917,6 +931,7 @@ export function createCpuModule(){
                         // Its block stays the process's to read the thread off.
                         state.lostRemotes.push(remote);
                         state.unopened.add(index);
+                        state.host?.executorGone?.(index);
                         state.closedRows.set(index, closedRow(state, remote,
                             `its worker went (${reason})`));
                         state.executorsLost.push(`executor ${index}: ${reason}`);
@@ -975,6 +990,7 @@ export function createCpuModule(){
                 state.remoteUnanswered.delete(index);
                 state.remoteAsked.delete(index);
                 state.closing.set(index, remote.close().then(()=>{
+                    state.host?.executorGone?.(index);
                     openAccount(settings.memoryBudget.tab, { holder: settings.memoryHolder })
                         .give(EXECUTOR_BYTES, 'engine');
                 }, (/** @type {any} */ error)=>{
@@ -1225,7 +1241,7 @@ export function createCpuModule(){
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
                         cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
-                        bringBody });
+                        bringBody, needBodies: cache.need });
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)
                     {
                         // What a bare host is made as to play it (`playStretch`).
@@ -2630,6 +2646,7 @@ export function createCpuModule(){
                     // most this run's threads ran on at once, which its next run
                     // opens at its start (`EXECUTORS_OPENED_KEY`).
                     executorsClosed: instance.closedIdle,
+                    executorsOpened: [...instance.opened],
                     executorsRanAtOnce: instance.ranAtOnce,
                     // Collections brought forward on this thread for translated
                     // code let go (`releasedCode`), every process's on it together.

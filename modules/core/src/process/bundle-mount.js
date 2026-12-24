@@ -19,6 +19,7 @@ import { LOADING_BYTES, createFiller } from './bundle-filler.js';
 import { createForwardReaders } from './forward-readers.js';
 import { createLineMeasure } from './line-measure.js';
 import { isVirtual } from './process-layout.js';
+import { createUnpacker } from './unpacker.js';
 import { BLOCK_MISS, createBundleSource } from '../layers/filesystem/internal/bundle/source.js';
 import { decompressZstd } from '../zstd.js';
 import { inflateRaw } from '../storage.js';
@@ -29,10 +30,10 @@ import { keepOriginStorageWithin } from '../storage-budget.js';
 import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
 
 /**
- * @typedef {{ source: any, imageReader?: import('@bottlify/cellar').Reader,
- *     fetch: (needed: any[]) => Promise<void>, ranges: () => { requests: number, bytes: number },
- *     stop: () => void, ahead: () => number,
- *     refetched: () => { blocks: number, bytes: number },
+ * @typedef {{ source: any, unpacked: () => UnpackCounts,
+ *     imageReader?: import('@bottlify/cellar').Reader, fetch: (needed: any[]) => Promise<void>,
+ *     ranges: () => { requests: number, bytes: number }, ahead: () => number,
+ *     stop: () => Promise<void> | void, refetched: () => { blocks: number, bytes: number },
  *     decoded: () => { blocks: number, bytes: number, ms: number },
  *     held: () => Record<string, number | string>, registry: Promise<any>,
  *     layerRegistries?: Promise<any[]> } & BlockBringer} MountedBundle
@@ -42,12 +43,15 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
 /**
  * @typedef {{ bring: (space: string, name: string) => Promise<void>,
  *     bringNow?: (space: string, name: string) => boolean,
+ *     need?: (space: string, names: string[]) => () => void,
  *     refusal: (space: string, name: string) => string | null }} BlockBringer
  *     `bringNow`: `bring` done before it returns, where every bundle is on this device.
+ *     `need`: where one is not, a mapped image's blocks stay until what it answers is called.
  *     `refusal`: why a block's last `bring` failed, told once: the access that asks fails
  *     with it, and the next one has the block asked for again.
  */
 
+/** @typedef {{ blocks: number, bytes: number, opened: number, lost: number }} UnpackCounts */
 /** @typedef {{ promise: Promise<void>, done: () => void, fail: (e: any) => void }} Arrival */
 
 /**
@@ -513,10 +517,13 @@ const readAtOnce = spec=>spec.local === true && spec.fetch.now !== undefined;
  * for every process of the run.
  *
  * @param {any} deps  `framesOf`: the engine's codec (`recordFramesOf`), whose inflate reads a
- *     block of a bundle on this device before the read returns
+ *     block of a bundle on this device before the read returns; `openWorker`:
+ *     `createUnpacker`'s `open`
  * @returns {Promise<MountedBundle | null>}
  */
-export async function mountBundle({ options, events, translationStore, home, framesOf }){
+export async function mountBundle({ options, events, translationStore, home, framesOf,
+    openWorker })
+{
     // A run with no bundle of its own - an installer writing its whole
     // volume - may still stand on layers (`layers`): a setup whose wizard is
     // a managed program needs the Framework while it installs.
@@ -580,7 +587,7 @@ export async function mountBundle({ options, events, translationStore, home, fra
     // One bundle that fails fails the run: the others stop waiting for its
     // cache's name, and those already mounted stop fetching and close theirs.
     const outcomes = await Promise.allSettled(specs.map(one=>mountOneBundle({ ...one,
-        opened, home, frames, untimed: isVirtual(options),
+        opened, home, frames, openWorker, untimed: isVirtual(options),
         // A layer's events say whose they are.
         events: one.layer ? { emit: (/** @type {string} */ name, /** @type {any} */ payload)=>
             events.emit(name, { ...payload, layer: one.id }) } : events,
@@ -642,6 +649,10 @@ export async function mountBundle({ options, events, translationStore, home, fra
             const own = needed.filter(block=>(block.layer ?? 0) === at);
             return own.length === 0 ? null : one.fetch(own);
         })).then(()=>{}),
+        need(space, names){
+            const letGo = mounted.map(one=>one.need?.(space, names));
+            return ()=>letGo.forEach(one=>one?.());
+        },
         bring: (space, name)=>Promise.all(mounted.map(one=>one.bring(space, name)))
             .then(()=>{}),
         refusal: (space, name)=>mounted.reduce((/** @type {string | null} */ why, one)=>
@@ -651,13 +662,11 @@ export async function mountBundle({ options, events, translationStore, home, fra
         ahead: ()=>mounted.reduce((sum, one)=>sum + one.ahead(), 0),
         refetched: ()=>/** @type {any} */ (added(one=>one.refetched())),
         decoded: ()=>/** @type {any} */ (added(one=>one.decoded())),
+        unpacked: ()=>/** @type {any} */ (added(one=>one.unpacked())),
         ranges: ()=>/** @type {any} */ (added(one=>one.ranges())),
         held: ()=>added(one=>one.held()),
-        stop(){
-            for (const one of mounted)
-            {
-                one.stop();
-            }
+        async stop(){
+            await Promise.all(mounted.map(one=>one.stop()));
         },
     };
 }
@@ -684,6 +693,7 @@ const NO_BOTTLE = Object.freeze({
     refetched: ()=>({ blocks: 0, bytes: 0 }),
     ranges: ()=>({ requests: 0, bytes: 0 }),
     decoded: ()=>({ blocks: 0, bytes: 0, ms: 0 }),
+    unpacked: ()=>({ blocks: 0, bytes: 0, opened: 0, lost: 0 }),
     held: ()=>({}),
     registry: Promise.resolve(null),
 });
@@ -751,17 +761,18 @@ function missesNamed(source, layer){
  * @param {{ spec: any, id: string, layer: boolean, events: any, translationStore?: any,
  *     opened: (name: string) => Promise<void>, untimed?: boolean,
  *     home: import('../layers/filesystem/internal/bundle/cache.js').BlocksHome,
+ *     openWorker?: typeof import('../system/open-worker.js').openWorker,
  *     frames: import('../layers/cpu/engine.js').RecordFrames | null }} deps
  *     `spec`: the bundle's options. `opened`: told this bundle's cache's
  *     name once its index is read, and waited on before the cache is opened.
  *     `home`: the run's cache, which its blocks are bodies of. `untimed`: nothing it
  *     fetches is by how long requests take (`clock: 'virtual'`): one at a time, all
- *     waited for.
+ *     waited for. `openWorker`: `createUnpacker`'s `open`.
  * @returns {Promise<MountedBundle>}
  */
 async function mountOneBundle(deps){
     const { spec, id, layer, events, translationStore, opened, home, frames,
-        untimed = false } = deps;
+        openWorker, untimed = false } = deps;
     // Everything below fetches through this, the index included: the first
     // range of the run is as exposed to a dropped connection as the last.
     const retrying = retryingFetch({
@@ -836,6 +847,10 @@ async function mountOneBundle(deps){
         return into;
     };
     const decoded = { blocks: 0, bytes: 0, ms: 0 };
+    // By how long another thread takes, which a run on the virtual clock does not go by.
+    const unpacker = untimed ? null : createUnpacker({
+        memory: home.join().shared.memory, place: bytes=>cache.desk(bytes),
+        give: ()=>cache.deskOver(), open: openWorker });
 
     // The index is deflated, and opening is asynchronous anyway, so it may use
     // the decoder a guest read cannot.
@@ -1146,7 +1161,7 @@ async function mountOneBundle(deps){
             return { block, codec, length, crc, wanted: waitedOn.has(block.index),
                 /** @type {Uint8Array | null} */ room: null, held: false, done: false,
                 /** @type {Uint8Array | null} */ into: null,
-                /** @type {Promise<void> | null} */ landing: null };
+                /** @type {Promise<void> | null} */ landing: null, pinned: false };
         });
         const request = { over: arrival(), stuck: false };
         requests.add(request);
@@ -1161,6 +1176,13 @@ async function mountOneBundle(deps){
                     continue;
                 }
                 const { block } = one;
+                if (has(block.index))
+                {
+                    // Brought at once meanwhile (`bringNow`).
+                    one.done = true;
+                    continue;
+                }
+                coming.set(block.index, one);
                 const room = one.wanted ? roomWanted(one, false, request) : roomOf(one, false);
                 one.room = room instanceof Promise ? await room : room;
                 if (one.room === null || one.codec === Codec.STORED)
@@ -1170,10 +1192,11 @@ async function mountOneBundle(deps){
                 }
                 if (one.codec === Codec.DEFLATE_RAW)
                 {
-                    // The platform's inflate takes no view of shared memory and would
-                    // copy one: a deflated block's packed bytes are an array of the
-                    // block's own, the platform's to read. zstd reads them in place.
-                    one.into = new Uint8Array(block.packed);
+                    // In the run's memory for the unpacker's thread; for this one's, or with
+                    // no room there, an array of the block's own, which its inflate takes.
+                    one.into = unpacker?.takes(one.wanted) ? roomOf(one, true) : null;
+                    one.held = one.into !== null;
+                    one.into ??= new Uint8Array(block.packed);
                     continue;
                 }
                 const into = one.wanted ? roomWanted(one, true, request) : roomOf(one, true);
@@ -1267,6 +1290,14 @@ async function mountOneBundle(deps){
                 {
                     cache.abandon(one.block.index);
                 }
+                if (one.pinned)
+                {
+                    cache.unpin(one.block.index);
+                }
+                if (coming.get(one.block.index) === one)
+                {
+                    coming.delete(one.block.index);
+                }
                 unpacked(one);
             }
             requests.delete(request);
@@ -1283,6 +1314,10 @@ async function mountOneBundle(deps){
      */
     const keep = one=>{
         const { index } = one.block;
+        if (one.done)
+        {
+            return;
+        }
         one.done = true;
         cache.commit(index);
         const waited = inFlight.get(index);
@@ -1308,7 +1343,10 @@ async function mountOneBundle(deps){
             one.landing = Promise.resolve();
             return;
         }
-        one.landing = decode(codec, into, length, room).then(bytes=>{
+        const unpacking = unpacker?.unpack({ codec, from: into, into: room,
+            wanted: waitedOn.has(block.index) }) ?? Promise.resolve(null);
+        one.landing = unpacking.then(made=>(made === length ? room
+            : decode(codec, into, length, room))).then(bytes=>{
             if (bytes.length !== length)
             {
                 // The bundle or the decoder is wrong, not the read.
@@ -1382,21 +1420,25 @@ async function mountOneBundle(deps){
 
     /**
      * Block `name` read from this device and committed before this returns, or false: not
-     * this bundle's, on its way by a request, or refused, said as a loss.
+     * this bundle's, or refused, said as a loss.
      *
      * @type {((space: string, name: string) => boolean) | undefined}
      */
     const bringNow = now && ((space, name)=>{
         const index = blockNamed(space, name);
-        if (index < 0 || cache.has(index) || inFlight.has(index))
+        if (index < 0 || cache.has(index))
         {
-            return index >= 0 && cache.has(index);
+            return index >= 0;
         }
         const { codec, length, offset, packed } = bundle.block(index);
-        const one = { block: { index, offset, packed }, length, wanted: true, done: false };
+        const late = coming.get(index);
+        // On its way: into the room it has there, which stays till its request is over, as
+        // that writes the same bytes in it yet.
+        const one = late?.room ? late
+            : { block: { index, offset, packed }, length, room: null, done: false, pinned: false };
         try
         {
-            const room = roomOf(one, false, URGENT);
+            const room = one.room ?? roomOf(one, false, URGENT);
             if (room === null)
             {
                 throw notKept(null, 'the block');
@@ -1417,6 +1459,11 @@ async function mountOneBundle(deps){
             ranges.requests++;
             ranges.bytes += packed;
             keep(one);
+            if (one === late)
+            {
+                one.pinned = cache.pin(index);
+            }
+            readers?.read(index, { missed: true });
             return true;
         }
         catch (e){
@@ -1426,7 +1473,7 @@ async function mountOneBundle(deps){
         }
         finally
         {
-            if (!one.done)
+            if (!one.done && one !== late)
             {
                 cache.abandon(index);
             }
@@ -1456,6 +1503,8 @@ async function mountOneBundle(deps){
      * @type {Map<number, Arrival>}
      */
     const inFlight = new Map();
+    /** Those of them a request has begun with (`fetchGroup`). @type {Map<number, any>} */
+    const coming = new Map();
 
     /** Blocks brought in ahead of a read, ever. */
     let ahead = 0;
@@ -1696,7 +1745,15 @@ async function mountOneBundle(deps){
                     + ` for an image read where it lies: ${e?.message ?? e}` });
             });
         },
-        ...bringNow ? { bringNow } : {},
+        ...bringNow ? { bringNow } : {
+            /** @param {string} space @param {string[]} names */
+            need(space, names){
+                const own = names.filter(name=>blockNamed(space, name) >= 0)
+                    .map(name=>`${space}/${name}`);
+                own.forEach(home.need);
+                return ()=>own.forEach(home.needNoMore);
+            },
+        },
         /** @param {string} space @param {string} name */
         refusal(space, name){
             const index = blockNamed(space, name);
@@ -1711,6 +1768,7 @@ async function mountOneBundle(deps){
          *  that has to stay at zero. */
         refetched: ()=>({ ...refetched }),
         decoded: ()=>({ ...decoded }),
+        unpacked: ()=>unpacker?.counts() ?? { blocks: 0, bytes: 0, opened: 0, lost: 0 },
         /**
          * What the bundle holds that no account counts: its keeper's index (its
          * blocks are the run's account's, kind `blocks`, `memory-zones.js`).
@@ -1722,7 +1780,9 @@ async function mountOneBundle(deps){
         ranges: ()=>({ ...ranges }),
         stop(){
             filler.stop();
+            const over = unpacker?.close();
             cache.close();
+            return over;
         },
     };
 }

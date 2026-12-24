@@ -531,6 +531,9 @@ export function createSyncFunctions(host){
                 values.eip = Number(view.getBigUint64(CONTEXT64.RIP, true));
                 values.eflags = view.getUint32(CONTEXT64.EFLAGS, true);
             }
+            // The stack it goes on with is said once (`resumeStack`): an APC that ends its wait
+            // moves that, and a second record read then would find the stack of the first.
+            delete gpr[RSP_INDEX];
             // The thread owns its pending image. An update before resume
             // can reuse it without changing the saved processor state.
             const xmm = pending?.xmm ?? (replaceXmm ? new Uint8Array(256)

@@ -52,6 +52,7 @@ import { STORE_FOLDER, forgotten, isOtherStore } from '../layers/cache/store.js'
 import { BLOCK_DIRECTORY } from '../layers/filesystem/internal/bundle/saved.js';
 import { opfsDisk } from '../layers/filesystem/internal/opfs-disk.js';
 import { heldBuffers, markGuest } from '../system/buffers.js';
+import { touchedPages } from './touched-pages.js';
 
 const MIB = 1024 * 1024;
 /** A page of the run's memory, what a space's commit is counted in. */
@@ -115,6 +116,9 @@ function inParts(part){
 
 /** A body idle so long goes: hot is what was used in the last seconds, not the last minute (owner, 30.11). */
 const IDLE_MS = 10_000;
+
+/** The spaces counted as their bodies come and go: the keeper counts 30 prefixes at the most. */
+const COUNTED_SPACES = 24;
 
 /**
  * What the bundles' blocks hold in memory at most, those read last. A level's loading reads
@@ -217,6 +221,7 @@ export function placedPeak(keeper, weigh){
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
  *     onLoss?: (detail: string) => void, onFull?: (reason: string) => void,
  *     sweepMs?: number, blocksHot?: number, now?: () => number,
+ *     watchLeft?: import('@bottlify/cellar').KeeperOptions['watchLeft'],
  *     memory?: import('@bottlify/cellar').KeeperOptions['memory'],
  *     pages?: import('@bottlify/cellar').Pages }} [opened]
  *     `account`: the machine's (`createRunAccount`), by default the keeper's own of
@@ -264,6 +269,7 @@ export async function openRunCache(opened = {}){
         // With no disk one gone for it would be fetched again.
         ...disk ? { hotMost: { [`${BLOCK_DIRECTORY}/`]: blocksHot } } : {},
         ...now ? { now } : {},
+        ...opened.watchLeft ? { watchLeft: opened.watchLeft } : {},
         ...memory ? { memory } : {},
         // The frames' commit comes first of the disk, the cache's bodies keep to the rest.
         ...pages ? { diskCharged: ()=>pages.committedNow() * PAGE_BYTES } : {},
@@ -338,8 +344,11 @@ export async function openRunCache(opened = {}){
         const slash = name.indexOf('/');
         if (slash > 0 && !knownSpace(name))
         {
+            const head = name.slice(0, slash + 1);
             spaces.add(name.slice(0, slash));
-            spaceHeads.push(name.slice(0, slash + 1));
+            // Counted as its bodies come and go: the figures of a run look at no record for it.
+            // Past the prefixes the keeper counts at once, a space is walked.
+            spaceHeads.push(head) <= COUNTED_SPACES && keeper.countUnder(head);
         }
         return keeper.reserve(name, length, flags, place, owner, writer);
     };
@@ -532,6 +541,7 @@ export async function openRunCache(opened = {}){
     const weighSpaces = ()=>Object.fromEntries([...spaces].sort()
         .map(space=>[space, keeper.under(`${space}/`)]));
     const peak = placedPeak(keeper, weighSpaces);
+    const everTouched = pages ? touchedPages(pages) : null;
     const look = ()=>{
         // Asked for: at the peak now, the spaces are weighed at it exactly.
         const most = peak.look();
@@ -608,6 +618,7 @@ export async function openRunCache(opened = {}){
     const sweeping = sweepMs === Infinity ? undefined : setInterval(()=>{
         // Read before the sweep lets idle bodies and empty segments go.
         peak.sweep();
+        everTouched?.sweep();
         sweep.begin();
     }, sweepMs);
     // A run's timer is not what keeps a host's process alive.
@@ -736,6 +747,16 @@ export async function openRunCache(opened = {}){
          */
         under: (/** @type {string} */ prefix)=>keeper.under(prefix),
 
+        /** A body that must not leave for nowhere until it is needed no more, by its name. */
+        need: (/** @type {string} */ name)=>keeper.need(name),
+        needNoMore: (/** @type {string} */ name)=>keeper.needNoMore(name),
+
+        /**
+         * What the memory of each space's bodies is held for (Cellar's `inMemoryFor`): kept by
+         * a reader, or last read within 10, 30, 60 s and longer. A walk of every body.
+         */
+        heldFor: ()=>keeper.inMemoryFor(),
+
         /**
          * The keeper's figures, with its budget and the most it held at once,
          * and by space (`spaces`): each one's bodies, their bytes, those in
@@ -744,6 +765,18 @@ export async function openRunCache(opened = {}){
          * (`spacesPeak`, with `spacesPeakAt` bytes placed).
          */
         figures: ()=>({ ...look(), spaces: weighSpaces(),
+            // What came back from the disk, each space's by how long before it was read: null
+            // for a space past those counted.
+            spacesBack: Object.fromEntries([...spaces].sort()
+                .map(space=>[space, keeper.broughtBackUnder(`${space}/`)])),
+            // What went to the disk, each space's, and of it what left it never read.
+            spacesWritten: Object.fromEntries([...spaces].sort()
+                .map(space=>[space, keeper.diskWritesUnder(`${space}/`)])),
+            // Why the segments hold more than is placed in them, and the memory they lie in: it
+            // never shrinks, so its length and not theirs is what the tab pays for.
+            freeInsideBytes: keeper.freeInsideBytes(), freeEndBytes: keeper.freeEndBytes(),
+            holeBytes: keeper.holeBytes(), memoryBytes: keeper.shared.memory.buffer.byteLength,
+            touched: everTouched?.look() ?? null,
             // What each owner whose names are out but not a channel's holds:
             // a process's in a worker of its own, by its prefix.
             ownersOut: Object.fromEntries([...ownersOut].sort()

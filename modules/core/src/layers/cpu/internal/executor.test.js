@@ -18,7 +18,8 @@ import { Worker, setEnvironmentData } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import { createCorkHost } from './cork-host.js';
 import { TRANSLATION_WEIGHT } from './shared-charge.js';
-import { createBell, createRemoteExecutor, openWorker } from './executor.js';
+import { createBell, createRemoteExecutor } from './executor.js';
+import { LAST_TURN_MS, openWorker } from '../../../system/open-worker.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './unbroken.js';
 import { placeWords } from '../../../system/placed-words.js';
 import * as engine from '../../../../../cork/src/index.js';
@@ -451,6 +452,40 @@ test('an executor gets a native port and returns it on a Cellar recall',
             remote.recallTranslator(15);
             assert.deepEqual(await returned, { done: true });
             assert.deepEqual(posted.slice(messages).map(m=>m.type), ['translator-port']);
+        }
+        finally
+        {
+            port1.close();
+            await remote.close();
+        }
+    });
+
+test('an executor closed has ended its translator before it says it left', { timeout: 20_000 },
+    async()=>{
+        // Its worker is not stopped at once: an answer that came after published into the pages
+        // the next executor of its place was given, cleared.
+        const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+        handle(process);
+        const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+            account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
+            config: { ...CONFIG, executors: 2 } });
+        const { port1, port2 } = new MessageChannel();
+        /** @type {any[]} */
+        const said = [];
+        port1.onmessage = event=>said.push(event.data);
+        try
+        {
+            remote.lendTranslator(port2, 16);
+            while (said.length === 0)
+            {
+                await settle();
+            }
+            await remote.close();
+            for (let turn = 0; turn < 50 && said.length < 2; turn++)
+            {
+                await settle();
+            }
+            assert.deepEqual(said.at(-1), { done: true }, 'the translator lent to it is let go of');
         }
         finally
         {
@@ -1597,6 +1632,97 @@ test('an executor closed on purpose leaves its process nothing to repair, one lo
         finally
         {
             run.close();
+        }
+    });
+
+test('an executor ended by force keeps its place until its worker\'s last turn is over, one that'
+    + ' left waits for nothing', { timeout: 60_000 }, async()=>{
+    const run = await createMemory({ memory: { hot: 64 << 20 } });
+    const config = { ...CONFIG, run, space: 2 ** 31, memorySize: 64 << 20, executors: 3,
+        cork: { ...CONFIG.cork, hashSlots: 1 << 16 } };
+    const host = createCorkHost({ ...config, engine });
+    /** @type {string[]} */
+    const lost = [];
+    const turns = { asked: 0 };
+    /** @type {() => void} */
+    let turnOver = ()=>{};
+    const options = { storeFailed: failOnStore, host, engineUrl: ENGINE_URL, config,
+        account: { ...testAccountCalls, lost: (/** @type {string} */ detail)=>{
+            lost.push(detail);
+        } },
+        open: async(/** @type {URL} */ url, /** @type {string} */ name)=>({
+            ...await openWorker(url, name),
+            // As a page's worker, whose end nothing tells.
+            lastTurn: ()=>new Promise(resolve=>{
+                turns.asked++;
+                turnOver = ()=>resolve(undefined);
+            }) }) };
+    try
+    {
+        const left = await createRemoteExecutor({ ...options, run, index: 1 });
+        await left.close();
+        assert.deepEqual([turns.asked, lost], [0, []]);
+        /** @type {number[]} */
+        const given = [];
+        const asleep = { __proto__: run, leave: async()=>'its thread is asleep in a wait',
+            give(/** @type {number} */ at){
+                given.push(at);
+                run.give(at);
+            } };
+        const forced = await createRemoteExecutor({ ...options, index: 2,
+            run: /** @type {any} */ (asleep) });
+        given.length = 0;
+        let closed = false;
+        const closing = forced.close().then(()=>{
+            closed = true;
+        });
+        while (turns.asked === 0)
+        {
+            await settle();
+        }
+        for (let turn = 0; turn < 20; turn++)
+        {
+            await settle();
+        }
+        assert.deepEqual([closed, given], [false, []], 'its place is its own still');
+        assert.deepEqual(lost, ['executor 2 did not leave the run, and is ended: its thread is'
+            + ' asleep in a wait']);
+        turnOver();
+        await closing;
+        assert.equal(given.length, 1);
+        assert.equal(lost.length, 1);
+    }
+    finally
+    {
+        run.close();
+    }
+});
+
+test('a page\'s worker ended by force may write for its last turn, which a timer alone ends',
+    async t=>{
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const had = globalThis.Worker;
+        globalThis.Worker = /** @type {any} */ (class {
+            addEventListener(){}
+            terminate(){}
+        });
+        try
+        {
+            const worker = await openWorker(new URL('file:///none.js'), 'executor e1');
+            let over = false;
+            const turn = worker.lastTurn().then(()=>{
+                over = true;
+            });
+            t.mock.timers.tick(LAST_TURN_MS - 1);
+            await Promise.resolve();
+            assert.equal(over, false);
+            t.mock.timers.tick(1);
+            await turn;
+            assert.ok(LAST_TURN_MS > 2010, 'past the longest seen of a page');
+        }
+        finally
+        {
+            globalThis.Worker = had;
         }
     });
 

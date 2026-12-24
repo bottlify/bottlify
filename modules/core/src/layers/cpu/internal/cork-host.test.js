@@ -4602,3 +4602,22 @@ test('aligned and block writes keep their byte count past four gigabytes', async
     assert.equal(cpu.readU32(0x20008), 0x04030201);
     assert.ok(bytes < 16, `${bytes} bytes a pair of stores`);
 });
+
+test('the translator is told whether the browser keeps one code for a module\'s bytes', t=>{
+    const told = (/** @type {string} */ agent)=>{
+        t.mock.getter(globalThis, 'navigator', ()=>({ userAgent: agent }));
+        /** @type {any} */
+        let config;
+        host({ engine: { ...engine, createEngine(/** @type {any} */ env){
+            config = env.config;
+            return engine.createEngine(env);
+        } } });
+        t.mock.restoreAll();
+        return config.codeByBytes;
+    };
+    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)'
+        + ' Chrome/140.0.0.0 Safari/537.36'), true);
+    assert.equal(told('Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15'
+        + ' (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1'), false);
+    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'), false);
+});

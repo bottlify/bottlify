@@ -27,9 +27,9 @@ import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { digestBlocks, digestImage, digestRows } from './texel-digests.js';
 import {
-    BUFFER_ROW, Level, LevelBytes, TextureParameters, createTextureObject,
-    dropRgba, forgetRgba, isTextureComplete, keepRgba, levelKey, ownRgba,
-    markDirty as markLevelDirty, replaceBytes, rgbaCache,
+    BUFFER_ROW, Level, LevelBytes, TextureParameters, createTextureObject, dropRgba, forgetRgba,
+    isTextureComplete, keepRgba, levelKey, markDirty as markLevelDirty, noteBlocks,
+    noteFourthColour, ownRgba, replaceBytes, rgbaCache,
 } from './objects.js';
 import { collectDeleted, giveBackTexture } from './deleted-objects.js';
 import { transform } from './matrix.js';
@@ -1658,7 +1658,7 @@ export function installTextureCalls(context, kernel){
      * @returns {import('./objects.js').TextureLevel}
      */
     function sizedLevel(internal, kept, width, height, depth, data, legacyBase, blank = true){
-        return new Level({
+        const level = new Level({
             width, height, depth, internalFormat: internal,
             baseFormat: legacyBase ?? environmentBase(kept),
             sized: kept,
@@ -1666,6 +1666,8 @@ export function installTextureCalls(context, kernel){
                 ? blankStorage(kept, width, height, depth) : null),
             texels: sizedTexels,
         });
+        noteBlocks(level, data);
+        return level;
     }
 
     /** A sized level's RGBA (`sizedLevel`): one for every sized level of the context. */
@@ -1719,6 +1721,7 @@ export function installTextureCalls(context, kernel){
      */
     function writeSizedBox(texture, key, level, box, stored){
         const sized = /** @type {import('./formats.js').SizedFormat} */ (level.sized);
+        noteBlocks(level, stored);
         if (kernel.keepTexels)
         {
             // A level the device holds alone (let go after its upload) gets
@@ -2882,7 +2885,7 @@ export function installTextureCalls(context, kernel){
         // cache (`rgbaCache`). The blocks are read from the level, not held
         // apart: the drawing side may move them into the run's cache while no
         // draw needs them (`gpu.js` `spill`, `processor-levels.js`).
-        return new Level({
+        const level = new Level({
             width, height, internalFormat: internal, border,
             baseFormat: /** @type {number} */ (baseFormatOf(internal)),
             texels: s3tcTexels,
@@ -2890,6 +2893,8 @@ export function installTextureCalls(context, kernel){
             compressedBytes: compressedBytes(internal, width, height),
             compressed: kept ? { format: internal, bytes: kept } : null,
         });
+        noteBlocks(level, kept);
+        return level;
     }
 
     /**
@@ -3467,6 +3472,10 @@ export function installTextureCalls(context, kernel){
         {
             const read = sliceOf(source, srcZ + k);
             const written = sliceOf(destination, dstZ + k);
+            if (written && read?.level.fourthColour)
+            {
+                noteFourthColour(written.level);
+            }
             const raw = read ? readRaw(read.level, { ...from, z: read.z, depth: 1 }) : null;
             if (!written || !raw)
             {
@@ -4033,6 +4042,7 @@ export function installTextureCalls(context, kernel){
             // kept ones, or, where the device holds them alone, sent up alone.
             const box = { x: x0, y: y0, z: 0, width, height, depth: 1 };
             const kept = existing.compressed.bytes;
+            noteBlocks(existing, bytes);
             if (kept)
             {
                 copyBox(kept, blockFormat(format), existing.width, existing.height, box, bytes,

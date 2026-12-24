@@ -496,6 +496,9 @@ function bind(listen){
         // Asked to leave once the loop has ended (`Word.STOPPED`): no slice is run after.
         left: async()=>{
             await served;
+            // Its translator ended first: a browser stops this thread some time after it is asked
+            // to, and by then these pages are the next executor's.
+            running?.release();
             running?.leaveSpace();
             running = null;
         },

@@ -235,7 +235,8 @@ function exclusiveDirectory(){
 function withOrigin(t, directory, asked = ()=>{}){
     const was = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     Object.defineProperty(globalThis, 'navigator', { configurable: true,
-        value: { storage: { getDirectory: async()=>{
+        // The engine's own name stays: what it is known to keep goes by it.
+        value: { userAgent: navigator.userAgent, storage: { getDirectory: async()=>{
             asked();
             return directory;
         } } } });
@@ -258,7 +259,8 @@ test('disk quota counts toward commit only where the run can use a page file', a
     });
     const mib = 1 << 20;
     const env = /** @type {any} */ (globalThis);
-    env.navigator.storage.estimate = async()=>({ quota: 64 * mib, usage: 40 * mib });
+    // The frames are promised half of what is free (`createMemory`): 24 MiB of 48.
+    env.navigator.storage.estimate = async()=>({ quota: 88 * mib, usage: 40 * mib });
     const executable = await readFile(new URL('../test/fixtures/hello.exe', import.meta.url));
     /** @param {false | 'local' | { root: any }} pageFile */
     const extra = async pageFile=>{

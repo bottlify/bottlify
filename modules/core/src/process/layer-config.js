@@ -191,6 +191,7 @@ export async function layerConfig(deps){
             learnExecutors: options.startedBeside !== true,
             executorIdleMs: options.cpu?.executorIdleMs,
             ...options.cpu?.outlived ? { outlived: options.cpu.outlived } : {},
+            executorsAfterMs: options.cpu?.executorsAfterMs,
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,
             engineUrl: corkArtifacts(options.cork).moduleUrl,
@@ -640,6 +641,8 @@ export async function layerConfig(deps){
                 const bundle = blocks();
                 return bundle?.refusal?.(space, name) ?? bundle?.bring?.(space, name) ?? null;
             },
+            need: (/** @type {string} */ space, /** @type {string[]} */ names)=>
+                blocks()?.need?.(space, names) ?? null,
             bringNow: (/** @type {string} */ space, /** @type {string} */ name)=>{
                 const bundle = blocks();
                 if (typeof bundle?.bringNow !== 'function')
@@ -755,6 +758,7 @@ export async function layerConfig(deps){
             // graphics layer above. Every call goes through a thunk for the
             // reason the mixer does: graphics is created after win32.
             graphics: {
+                bringOpengl: ()=>core().api('graphics').bring('OPENGL32.dll'),
                 pixelFormat: {
                     size: ()=>core().api('graphics').opengl().pixelFormat.size(),
                     count: ()=>core().api('graphics').opengl().pixelFormat.count(),

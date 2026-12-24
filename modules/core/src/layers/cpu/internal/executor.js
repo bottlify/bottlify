@@ -25,52 +25,11 @@ import { frameName, openDoorbell, openWords, serveWhileWaiting } from '@bottlify
 import { sharedRecords } from './translation-store.js';
 import { answerStoreAsks } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
+import { openWorker } from '../../../system/open-worker.js';
 import { translatorSender } from '../../../system/translator-loans.js';
 import { reaching } from './cork-host.js';
 import { toldFailure } from '../../../system/error-text.js';
 import { placeWords } from '../../../system/placed-words.js';
-
-/**
- * A worker, as a page's `Worker` or Node's `worker_threads` makes one, named
- * (`executor e2`) so a profiler attached to the page tells the executors apart.
- *
- * @param {URL} url @param {string} name
- */
-export async function openWorker(url, name){
-    if (typeof globalThis.Worker === 'function')
-    {
-        const worker = new globalThis.Worker(url, { type: 'module', name });
-        return {
-            raw: worker,
-            post: (/** @type {any} */ message, /** @type {any[]} */ transfer = [])=>
-                worker.postMessage(message, transfer),
-            // What its worker threw and nothing caught is its loss, not the run's: unhandled,
-            // a page's worker hands it on to the thread that made it, which it ended.
-            onLost: (/** @type {(reason: string) => void} */ handler)=>worker.addEventListener(
-                'error', (/** @type {any} */ event)=>{
-                    event?.preventDefault?.();
-                    handler(event?.message || 'the worker failed');
-                }),
-            // The page's worker runs nothing more once terminated: there is no
-            // exit to wait for.
-            terminate: async()=>worker.terminate(),
-        };
-    }
-    const { Worker } = await import('node:worker_threads');
-    const worker = new Worker(url, { name });
-    return {
-        raw: worker,
-        post: (/** @type {any} */ message, /** @type {any[]} */ transfer = [])=>
-            worker.postMessage(message, transfer),
-        onLost: (/** @type {(reason: string) => void} */ handler)=>{
-            worker.on('error', error=>handler(error?.message ?? String(error)));
-            worker.on('exit', code=>handler(`the worker exited (${code})`));
-        },
-        terminate: async()=>{
-            await worker.terminate();
-        },
-    };
-}
 
 /** A promise settled or failed once, by whichever comes first, and whether it is. */
 const settledOnce = ()=>{
@@ -311,14 +270,20 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     };
     /** @type {Promise<void> | null} */
     let workerEnded = null;
+    /** A worker ended by force: its place is nobody else's until its last turn is over.
+     * @param {Promise<void>} ended */
+    const byForce = ended=>ended.then(()=>{
+        storeAsks.end();
+        return worker.lastTurn();
+    });
     /**
      * A failed worker may still be writing. Keep its rooms until termination,
      * even if nobody closes the lost executor. An exit or a failed attach
      * already ends the attachment.
      * @param {boolean} detached
      */
-    const endWorker = detached=>workerEnded ??= (detached
-        ? worker.terminate() : run.end(worker.raw)).then(()=>storeAsks.end());
+    const endWorker = detached=>workerEnded ??= byForce(detached
+        ? worker.terminate() : run.end(worker.raw));
     /**
      * A worker closed on purpose lets go of the run itself, on its own thread, and is ended
      * with nothing to repair here. One that does not is ended by the run, which repairs, and
@@ -331,8 +296,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         {
             account.lost(`executor ${index} did not leave the run, and is ended: ${left}`);
         }
-        workerEnded ??= (left === null ? worker.terminate()
-            : run.end(worker.raw).catch(()=>worker.terminate())).then(()=>storeAsks.end());
+        workerEnded ??= left === null ? worker.terminate().then(()=>storeAsks.end())
+            : byForce(run.end(worker.raw).catch(()=>worker.terminate()));
         await workerEnded;
     };
     /**

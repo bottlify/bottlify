@@ -45,6 +45,7 @@ export function machine(config = {}, { shared = false, placed = false, now = ()=
     return {
         runtime,
         memory,
+        layout,
         /** @param {number} at @param {number[]} code */
         write(at, code){
             bytes().set(code, layout.ramBase + at);

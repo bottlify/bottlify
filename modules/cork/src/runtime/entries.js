@@ -14,6 +14,7 @@
 
 import { Tables } from './layout.js';
 import { PAGE_MASK, PAGE_SHIFT, PAGE_WORDS, createPagedWords } from './paged-words.js';
+import { createAddressSet } from './address-set.js';
 
 /** The top a region indifferent to the x87 stack is registered under. */
 export const ANY_TOP = 8;
@@ -66,7 +67,7 @@ const ROWS_SHIFT = PAGE_SHIFT - ROW_SHIFT;
 /** An index is a row and the generation it was made in, so one kept past its entry is told
  * from the next entry of that row; a small integer of every engine. */
 const INDEX_ROWS = 22;
-const ROW_OF = (1 << INDEX_ROWS) - 1;
+export const ROW_OF = (1 << INDEX_ROWS) - 1;
 const GENERATIONS = 0xff;
 /** Over the generation in LIFE, one more than where the region's facts lie. */
 const FACTS_SHIFT = 8;
@@ -129,6 +130,7 @@ export const factsIn = (rows, row)=>
 export function createEntries({ memory, hashBase = -1, shift = 16, load: share = 0.75,
     zeroed = false, run = undefined } = {})
 {
+    const identity = run?.identity;
     const hashed = memory !== undefined && hashBase >= 0;
     // As many slots as the shift leaves bits for; past `share` of them live,
     // entries stay in the map alone -- an open-addressed probe grows long as
@@ -138,6 +140,13 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
     const view = ()=>new DataView(/** @type {WebAssembly.Memory} */ (memory).buffer);
     const clear = ()=>new Uint8Array(/** @type {WebAssembly.Memory} */ (memory).buffer)
         .fill(0, hashBase, hashBase + slotCount * Tables.HASH_SLOT);
+    /** How many lived as they were released. @type {number | undefined} */
+    let ended;
+    /**
+     * Whether the hash is this runtime's to write. Released, or its thread said gone from the
+     * run, the memory is another's by then, which a thread not yet stopped does not know.
+     */
+    const mine = ()=>ended === undefined && identity?.fenced() !== true;
     let inHash = 0;
     let removed = 0;
     if (hashed && !zeroed)
@@ -153,7 +162,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
      */
     const insert = (eip, table, label, top, empty)=>{
         // A sentinel would give two entries the same slot on the next collision.
-        if (!hashed || table < 0 || inHash >= load || eip === EMPTY || eip === REMOVED)
+        if (!hashed || table < 0 || inHash >= load || eip === EMPTY || eip === REMOVED || !mine())
         {
             return -1;
         }
@@ -282,19 +291,16 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             }
         }
     };
-    /** @type {Set<number>} addresses with an entry compiled for some top */
-    const specialised = new Set();
+    /** Addresses with an entry compiled for some top. */
+    const specialised = createAddressSet(run);
     /**
      * Block starts some region holds but cannot enter itself -- a block the
      * x87 tracker reached with no known state, or one cut for a second top.
      * A miss at one is a candidate for a region of its own, compiled for the
      * top the machine has (`runtime.entryOf`), not a plain uncached address.
-     * @type {Set<number>}
      */
-    const blocked = new Set();
+    const blocked = createAddressSet(run);
     let live = 0;
-    /** How many lived as they were released. @type {number | undefined} */
-    let ended;
     // The last entry found: the interpreter stops at an address it finds an
     // entry for, and the host's slice loop asks for the same one next.
     let lastEip = -1;
@@ -327,7 +333,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         free = row + 1;
         lastEip = -1;
         live--;
-        if (slot < 0)
+        if (slot < 0 || !mine())
         {
             return;
         }
@@ -532,7 +538,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             fns[row] = fn;
             set(row, TABLE, table);
             const slot = get(row, SLOT) | 0;
-            if (slot >= 0)
+            if (slot >= 0 && mine())
             {
                 view().setUint32(hashBase + slot * Tables.HASH_SLOT + 4, table, true);
             }
@@ -571,6 +577,8 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         release(){
             rows.release();
             keys.release();
+            specialised.release();
+            blocked.release();
             run = undefined;
             ended = live;
             fns.length = 0;
@@ -580,8 +588,14 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         },
         /** The bytes the entries take, in the run's memory and in arrays of their own. */
         bytes(){
-            const [a, b] = [rows.bytes(), keys.bytes()];
-            return { shared: a.shared + b.shared, own: a.own + b.own };
+            const held = { shared: 0, own: 0 };
+            for (const table of [rows, keys, specialised, blocked])
+            {
+                const { shared, own } = table.bytes();
+                held.shared += shared;
+                held.own += own;
+            }
+            return held;
         },
     };
 }

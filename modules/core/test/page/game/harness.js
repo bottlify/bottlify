@@ -1791,7 +1791,7 @@ export function createHarness(canvas, how = {}){
      *           fakeFeatures?: string[],
      *           watch?: { libraries: Record<string, number[] | null>,
      *               strings: number[] }, record?: number, memorySize?: number,
-     *           machineMemory?: number }} request
+     *           machineMemory?: number, watchLeft?: boolean }} request
      * @returns {Promise<any>}
      */
     async function run(request){
@@ -2033,6 +2033,7 @@ export function createHarness(canvas, how = {}){
             record: request.record || 0,
             ...(request.memorySize ? { memorySize: request.memorySize } : {}),
             ...(request.machineMemory ? { machineMemory: request.machineMemory } : {}),
+            ...(request.watchLeft ? { watchLeft: true } : {}),
             // Journal categories on from the first instruction -- a call area
             // a run wants to read back afterwards through `journalRecent`.
             // `logCapacity`/`logBytes` raise the ring above its default when
@@ -2368,6 +2369,9 @@ export function createHarness(canvas, how = {}){
         // The run's, read once: its keeper is on the run's thread, whichever
         // process the report is of.
         result.runCache = app.runCache?.() ?? 'not measured: this engine reports no run cache';
+        // What the run's memory holds beside the cache and the frames, its longest ranges.
+        const places = app.runPlaces?.() ?? null;
+        result.runPlaces = places && { ...places, ranges: places.ranges.slice(0, 16) };
         result.storeModules = app.storeModules?.()
             ?? 'not measured: this engine reports no modules kept for its processes';
         // Every thread's buffers by owner, where the run listed them (`watchBuffers`).
@@ -2396,10 +2400,15 @@ export function createHarness(canvas, how = {}){
         // The address space as the run left it: a fault's address read against it.
         result.layout = metrics('memory').layout ?? [];
         result.instructions = metrics('cpu').instructions ?? null;
+        // Whether its threads would have had work for one executor more, or have it now.
+        result.together = metrics('kernel').parallel ? { ...metrics('kernel').parallel,
+            threads: typeof metrics('kernel').threadTimes === 'string'
+                ? JSON.parse(metrics('kernel').threadTimes) : {} } : null;
         // Whether the run had the executors it was given: how many slices ran
         // on the others, the most threads at once, and why none ran if they did not.
         result.executors = {
             refused: metrics('cpu').executorsRefused ?? null,
+            opened: metrics('cpu').executorsOpened ?? [],
             others: (metrics('cpu').executors ?? []).length,
             slices: metrics('kernel').executorSlices ?? null,
             mostAtOnce: metrics('kernel').mostAtOnce ?? null,
