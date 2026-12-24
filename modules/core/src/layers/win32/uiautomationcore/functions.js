@@ -207,12 +207,12 @@ export function createUiaFunctions(host){
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if (!host.isWindow(hwnd >>> 0))
+                if (!host.isWindow(hwnd))
                 {
                     return E_INVALIDARG;
                 }
                 const object = createComObject(IID_RAW_ELEMENT_PROVIDER_SIMPLE, {
-                    interfaces: [hostDescriptor], state: { hwnd: hwnd >>> 0 } });
+                    interfaces: [hostDescriptor], state: { hwnd } });
                 const pointer = host.vtables.publish(object, IID_RAW_ELEMENT_PROVIDER_SIMPLE);
                 if (pointer === 0)
                 {

@@ -447,7 +447,7 @@ export function createWintrustFunctions(host){
                     host.setLastErrorFor(host.callerThread(), ERROR_FILE_NOT_FOUND);
                     return 0;
                 }
-                return host.handles.open('wintrust-catalog', { path, flags: flags >>> 0 });
+                return host.handles.open('wintrust-catalog', { path, flags });
             },
         },
 

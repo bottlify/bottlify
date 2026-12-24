@@ -245,7 +245,7 @@ export function createCommonDialogFunctions(host){
             sig,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [address])=>{
-                if ((address >>> 0) === 0 || guest.u32(address) !== PRINTDLGEX_SIZE)
+                if (address === 0 || guest.u32(address) !== PRINTDLGEX_SIZE)
                 {
                     return E_INVALIDARG;
                 }
