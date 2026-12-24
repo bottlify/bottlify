@@ -203,6 +203,7 @@ const SS_NOTIFY = 0x100;
 const SS_CENTERIMAGE = 0x200;
 /** A static control's image stretched to the control rather than the control to it. */
 const SS_REALSIZECONTROL = 0x40;
+const SS_REALSIZEIMAGE = 0x0800;
 const SS_SUNKEN = 0x1000;
 const WS_EX_STATICEDGE = 0x00020000;
 const STM_SETICON = 0x170;
@@ -211,6 +212,8 @@ const STM_SETIMAGE = 0x172;
 const STM_GETIMAGE = 0x173;
 const STN_CLICKED = 0;
 const STN_DBLCLK = 1;
+/** The system's icons, IDI_APPLICATION to IDI_SHIELD. */
+const [IDI_FIRST, IDI_LAST] = [32512, 32518];
 /** STM_SETIMAGE's image types. */
 const IMAGE_BITMAP = 0;
 const IMAGE_ICON = 1;
@@ -624,6 +627,8 @@ export const imagePlace = (record, rect, shape)=>{
  * @property {import('../common/guest.js').Guest} guest
  * @property {Drawing | null} draw
  * @property {(handle: number) => import('./cursors.js').CursorPicture | null} [picture]
+ * @property {(instance: number, name: number, type: number, text: import('../common/text.js').Text)
+ *     => number | Promise<number>} [loadImage]  LoadImage, by a number or a name in guest memory
  *           The picture an icon or cursor handle stands for, null for one this
  *           build cannot read: what a static showing an icon draws.
  * @property {(hwnd: number) => any | null} live
@@ -1694,38 +1699,100 @@ export function createControlProcedures(host){
     };
 
     /**
+     * The image a static shows from now on; the one before is the answer.
+     *
+     * @param {any} record @param {number} image @param {number} type @param {unknown} [thread]
+     */
+    const setPicture = (record, image, type, thread)=>{
+        const state = stateOf(record);
+        const previous = state.image ?? 0;
+        state.image = image;
+        state.imageType = type === IMAGE_CURSOR ? IMAGE_ICON : type;
+        host.invalidate(record);
+        // Neither centred nor stretched, the image is the control's
+        // size: it ignores the size it was made with and takes the
+        // image's, so what lies beside it in the template shows.
+        const sized = (record.style & (SS_CENTERIMAGE | SS_REALSIZECONTROL)) === 0
+            ? imageSize(image) : null;
+        const moved = sized && host.move
+            && (sized.width !== record.width || sized.height !== record.height)
+            ? host.move(record.hwnd, record.x, record.y, sized.width, sized.height) : 0;
+        // Drawn at once, its parent asked for the colour again.
+        return after(moved, ()=>after(host.update?.(record, thread) ?? 1, ()=>previous));
+    };
+
+    /**
+     * What a window's name says a resource is: the number behind an 0xFFFF - 0xFF in ANSI, the
+     * number's two bytes after it - else the name itself, where it lies. Zero for no name.
+     *
+     * @param {number} name @param {import('../common/text.js').Text} text
+     */
+    const namedResource = (name, text)=>{
+        const first = name === 0 ? 0 : text.wide ? guest.u16(name) : guest.u8(name);
+        return first === 0 ? 0 : first !== (text.wide ? 0xffff : 0xff) ? name
+            : text.wide ? guest.u16(name + 2) : guest.u8(name + 1) | guest.u8(name + 2) << 8;
+    };
+
+    /**
+     * The picture an SS_BITMAP or SS_ICON static is made with: the one its name says, of the
+     * module it is made for. An icon may be a cursor there, or else one of the system's.
+     *
+     * @param {any} record @param {unknown} [thread]
+     * @returns {number | Promise<number>}
+     */
+    const loadPicture = (record, thread)=>{
+        const kind = record.style & SS_TYPEMASK;
+        const name = record.createText && (kind === SS_BITMAP || kind === SS_ICON)
+            ? namedResource(record.createName, record.createText) : 0;
+        if (name === 0 || !host.loadImage)
+        {
+            return 0;
+        }
+        const system = kind === SS_ICON && name >= IDI_FIRST && name <= IDI_LAST ? name : 0;
+        const types = record.instance === 0 ? [] : kind === SS_BITMAP ? [IMAGE_BITMAP]
+            : (record.style & SS_REALSIZEIMAGE) !== 0 ? [IMAGE_ICON] : [IMAGE_ICON, IMAGE_CURSOR];
+        /** @param {number} [at] @returns {number | Promise<number>} */
+        const load = (at = 0)=>(at === types.length ? system
+            : after(host.loadImage?.(record.instance, name, types[at], record.createText),
+                image=>image || load(at + 1)));
+        return after(load(), image=>(image === 0 ? 0
+            : setPicture(record, image, kind === SS_ICON ? IMAGE_ICON : IMAGE_BITMAP, thread)));
+    };
+
+    /**
+     * An etched line or a sunken static is drawn by its edge: Windows gives it
+     * WS_EX_STATICEDGE, and an etched line is the edge alone - a horizontal one
+     * has no client height, a vertical one no client width. A system class's
+     * procedure is first told WM_CREATE, so the frame is laid again here.
+     *
+     * @param {any} record
+     */
+    const layEdge = record=>{
+        const type = record.style & SS_TYPEMASK;
+        const etched = type === SS_ETCHEDHORZ || type === SS_ETCHEDVERT;
+        if ((!etched && (record.style & SS_SUNKEN) === 0) || !host.move)
+        {
+            return 0;
+        }
+        record.exStyle = (record.exStyle | WS_EX_STATICEDGE) >>> 0;
+        const framed = host.move(record.hwnd, record.x, record.y, record.width, record.height);
+        return !etched ? framed : after(framed, ()=>{
+            const size = host.clientSize(record);
+            return host.move?.(record.hwnd, record.x, record.y,
+                type === SS_ETCHEDVERT ? record.width - size.width : record.width,
+                type === SS_ETCHEDHORZ ? record.height - size.height : record.height);
+        });
+    };
+
+    /**
      * @param {any} record @param {ControlMessage} message @param {unknown} [thread]
      */
     const staticProc = (record, message, thread)=>{
         const state = stateOf(record);
         switch (message.message){
-            case WM_CREATE: {
-                // An etched line or a sunken static is drawn by its edge:
-                // Windows gives it WS_EX_STATICEDGE, and an etched line is the
-                // edge alone - a horizontal one has no client height, a
-                // vertical one no client width. A system class's procedure is
-                // first told WM_CREATE, so the frame is laid again here.
-                const type = record.style & SS_TYPEMASK;
-                const etched = type === SS_ETCHEDHORZ || type === SS_ETCHEDVERT;
-                if ((!etched && (record.style & SS_SUNKEN) === 0) || !host.move)
-                {
-                    return common(record, message, thread);
-                }
-                record.exStyle = (record.exStyle | WS_EX_STATICEDGE) >>> 0;
-                const framed = host.move(record.hwnd, record.x, record.y, record.width,
-                    record.height);
-                return after(framed, ()=>{
-                    if (!etched)
-                    {
-                        return common(record, message, thread);
-                    }
-                    const size = host.clientSize(record);
-                    return after(host.move?.(record.hwnd, record.x, record.y,
-                        type === SS_ETCHEDVERT ? record.width - size.width : record.width,
-                        type === SS_ETCHEDHORZ ? record.height - size.height : record.height),
-                    ()=>common(record, message, thread));
-                });
-            }
+            case WM_CREATE:
+                return after(layEdge(record), ()=>after(loadPicture(record, thread),
+                    ()=>common(record, message, thread)));
             case WM_PAINT:
             case WM_PRINTCLIENT:
                 // An owner-drawn static is its parent's to draw, all of it:
@@ -1774,21 +1841,8 @@ export function createControlProcedures(host){
                 {
                     return 0;
                 }
-                const previous = state.image ?? 0;
-                state.image = (message.message === STM_SETICON
-                    ? message.wParam : message.lParam) >>> 0;
-                state.imageType = asked === IMAGE_CURSOR ? IMAGE_ICON : asked;
-                host.invalidate(record);
-                // Neither centred nor stretched, the image is the control's
-                // size: it ignores the size it was made with and takes the
-                // image's, so what lies beside it in the template shows.
-                const sized = (record.style & (SS_CENTERIMAGE | SS_REALSIZECONTROL)) === 0
-                    ? imageSize(state.image) : null;
-                const moved = sized && host.move
-                    && (sized.width !== record.width || sized.height !== record.height)
-                    ? host.move(record.hwnd, record.x, record.y, sized.width, sized.height) : 0;
-                // Drawn at once, its parent asked for the colour again.
-                return after(moved, ()=>after(host.update?.(record, thread) ?? 1, ()=>previous));
+                return setPicture(record, (message.message === STM_SETICON
+                    ? message.wParam : message.lParam) >>> 0, asked, thread);
             }
             case STM_GETICON:
                 return state.imageType === IMAGE_ICON ? state.image ?? 0 : 0;
