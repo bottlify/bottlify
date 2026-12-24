@@ -29,6 +29,7 @@ import {
     SAMPLE_TABLE, createSampleTable, creditSample, takeDue, topSamples,
 } from './internal/samples.js';
 import { fileNameOf } from './internal/translation-store.js';
+import { readWaited } from '../../system/waited.js';
 
 /**
  * The translator's zone of the tab's memory: its modules and their compiled
@@ -1209,7 +1210,7 @@ export function createCpuModule(){
                      * @param {string} space @param {string} key
                      */
                     const warmBody = (space, key)=>{
-                        if (cache.space(space).with(key, ()=>true, { wait: true }) === true)
+                        if (readWaited(cache.space(space), key, ()=>true) === true)
                         {
                             return true;
                         }
@@ -1224,8 +1225,7 @@ export function createCpuModule(){
                      * @param {string} space @param {string} key
                      */
                     const bringBody = (space, key)=>{
-                        const here = ()=>cache.space(space).with(key, ()=>true, { wait: true })
-                            === true;
+                        const here = ()=>readWaited(cache.space(space), key, ()=>true) === true;
                         return here() || (cache.bringNow(space, key) ? here() : null);
                     };
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
@@ -1653,6 +1653,8 @@ export function createCpuModule(){
                  * @param {number} address @param {number} length
                  */
                 wordsLent: (address, length)=>state.host?.wordsLent?.(address, length),
+                /** Lets go the modules this thread's translator holds, for a tool: how many. */
+                letGoModules: ()=>state.host?.cork().letGoModules?.() ?? 0,
                 /** A frame was presented: marked in a stretch being recorded. */
                 presented: ()=>state.host?.presented?.(),
                 /**
