@@ -53,9 +53,8 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
  * @param {import('../../../core/src/layers/cpu/engine.js').CheckStackStores} [onStackChecks]
  * @param {() => void} [onFramesMapped]  told once flat addressing ends, on every
  *     executor, and whether for what some executor's code left to an interpreter
- * @param {() => void} [onRegionsDropped]  told once such a change took the regions made before it
  */
-export function createVariants(state, onStackChecks, onFramesMapped, onRegionsDropped){
+export function createVariants(state, onStackChecks, onFramesMapped){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { codeShared, entries, layout, memory, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
@@ -252,23 +251,14 @@ export function createVariants(state, onStackChecks, onFramesMapped, onRegionsDr
     };
     /** The regions that wrapped their reads into RAM go. */
     const dropWrapped = ()=>dropWhere(record=>record.wrapped === true);
-    /**
-     * The regions a change of how code is made leaves behind go. Their starts were counted hot
-     * long ago and a count tells of itself at powers of two alone, so the host counts anew
-     * (`onRegionsDropped`): else what ran was interpreted until the counts had cooled.
-     *
-     * @param {(record: import('./state.js').RegionRecord) => boolean} which
-     */
+    /** The regions a change of how code is made leaves behind go.
+     * @param {(record: import('./state.js').RegionRecord) => boolean} which */
     const dropWhere = which=>{
         const on = new Set([...regions].filter(which)
             .flatMap(record=>rt.facts.pages(record.facts)));
         for (const page of on)
         {
             rt.invalidatePage(page);
-        }
-        if (on.size > 0)
-        {
-            onRegionsDropped?.();
         }
     };
 
