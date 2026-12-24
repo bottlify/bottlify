@@ -229,6 +229,7 @@ const BLACK = 0x00000000;
 /** ExtTextOut's clip flag, and the plain copy a bitmap is drawn with. */
 const ETO_CLIPPED = 0x0004;
 const SRCCOPY = 0x00cc0020;
+const SRCINVERT = 0x00660046;
 
 /** GetDeviceCaps indices this layer has an answer for. */
 const DRIVERVERSION = 0;
@@ -5887,6 +5888,33 @@ export function createGdiFunctions(host){
             invert: (hdc, rect, halftone = false)=>{
                 metafiles.drawn.invert(hdc, rect);
                 return drawing.bound(hdc)?.invertRect(hdc >>> 0, rect, halftone) === true;
+            },
+
+            /**
+             * Inverts by a bitmap at a point, each of its pixels exclusive-or'd in: a
+             * monochrome one's black changes nothing and its white inverts. A caret's.
+             *
+             * @param {number} hdc @param {number} x @param {number} y @param {number} bitmap
+             */
+            invertBy: (hdc, x, y, bitmap)=>{
+                const record = drawing.bound(hdc) ? objects.get(bitmap >>> 0) : null;
+                if (record?.type !== 'bitmap')
+                {
+                    return false;
+                }
+                /** @param {string} name @param {...number} args */
+                const call = (name, ...args)=>(/** @type {any} */ (aliased))[name].handler(args);
+                const memory = call('CreateCompatibleDC', hdc);
+                const previous = call('SelectObject', memory, bitmap);
+                const saved = call('SaveDC', hdc);
+                call('SetTextColor', hdc, 0x000000);
+                call('SetBkColor', hdc, 0xffffff);
+                call('BitBlt', hdc, x, y, record.attributes.width,
+                    record.attributes.height, memory, 0, 0, SRCINVERT);
+                call('RestoreDC', hdc, saved);
+                call('SelectObject', memory, previous);
+                call('DeleteDC', memory);
+                return true;
             },
 
             /**

@@ -4403,6 +4403,28 @@ test('a VK_PACKET press translates into the character typed with it', ()=>{
     assert.equal(h.queue.peek({ hwnd: null, first: 0, last: 0, remove: true })?.wParam, 0x436);
 });
 
+test('a VK_PACKET press keeps its character through a MSG of the program\'s own', ()=>{
+    // PuTTY translates a MSG it fills itself, the scan code masked off its lParam.
+    const h = setup();
+    const typed = [0x436, 0x36];
+    for (const character of typed)
+    {
+        const lParam = (1 | (character & 0xff) << 16) >>> 0;
+        h.queue.compose(character, lParam);
+        h.queue.post({ hwnd: 0x40, message: WM_KEYDOWN, wParam: 0xe7, lParam });
+    }
+    for (const character of typed)
+    {
+        const press = h.queue.peek({ hwnd: null, first: WM_KEYDOWN, last: WM_KEYDOWN,
+            remove: true });
+        assert.equal(press?.wParam, 0xe7);
+        h.memory.putU32s(MSG_BUFFER, [0x40, WM_KEYDOWN, 0xe7, 1, 0, 0, 0]);
+        assert.equal(h.fns.TranslateMessage.handler([MSG_BUFFER]), 1);
+        assert.equal(h.queue.peek({ hwnd: null, first: 0x102, last: 0x102, remove: true })?.wParam,
+            character);
+    }
+});
+
 test('a modifier does not take the character meant for the key after it', ()=>{
     // A modifier goes down producing nothing. Handing it the next character in
     // the queue would put it on the wrong press and lose the right one.
