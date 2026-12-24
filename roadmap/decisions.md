@@ -1841,10 +1841,14 @@ runs; whose turn it is among equals on one is A311. Past that tenth, or beside a
 more, the one that runs shorter between its waits goes to the other executor and the longer stays:
 while the longer went, Doom 3's main thread did half its work in play there (12 of 25 thousand
 million instructions in 105 s of the demo's Underground), its draws crossing back; now 0.4 %, as
-with neither rule. One case is left as it is: a thread first run while a visitor has this executor
-goes to its home and is called back only when nothing runs here for `IDLE_RECALL_MS`. Counting short
-visits as idleness was tried for it, ten ms of it undone by each of theirs, and not taken: no program
-has shown the case. One whose engine's thread answers such calls by the ten thousand would.
+with neither rule. Two shapes pay for it, seen in the scheduler's fake and in no program: two threads
+of about 3 ms of work and 3 of wait beside a long one at home on the second executor had 1576 ms of
+work a second between the three and have 1439, the long one sharing the first where it had the second
+to itself; and of two long threads the one here pays for a visitor alone. One case is left as it is:
+a thread first run while a visitor has this executor goes to its home and is called back only when
+nothing runs here for `IDLE_RECALL_MS`. Counting short visits as idleness was tried for it, ten ms of
+it undone by each of theirs, and not taken: no program has shown the case. One whose engine's thread
+answers such calls by the ten thousand would.
 *2026-12-24.*
 
 **Visual C++ 7.1's to 10's x87 transcendentals are the host's functions, not the runtime's SSE2

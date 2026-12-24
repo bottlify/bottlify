@@ -1886,6 +1886,39 @@ test('it is the visitor that goes when a long thread that runs here waits for it
     }
 });
 
+test('a visitor above the long thread that goes for it runs on the other executor at once', ()=>{
+    let wall = 0;
+    const { cpu } = twoExecutors();
+    /** @type {any} */
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000, quantumMs: 3,
+        wall: ()=>wall, now: ()=>wall });
+    const long = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'long' });
+    const visitor = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'visitor' });
+    visitor.priority = 15;
+    long.home = 0;
+    visitor.home = 0;
+    let visits = 0;
+    cpu.runSlice = max=>{
+        wall += sched.current() === visitor ? 5 : 1;
+        if (sched.current() === visitor)
+        {
+            visits++;
+            sched.block(visitor, 'a wait', { deadline: wall + 10 });
+        }
+        return max;
+    };
+    // A visit alone, so it is known to be long.
+    long.suspendCount = 1;
+    sched.runOnce();
+    assert.equal(visits, 1);
+    long.suspendCount = 0;
+    sched.runOnce();
+    sched.wake(visitor);
+    assert.equal(sched.runOnce().ran, long, 'the long one goes on here');
+    assert.equal(sched.processorOf(visitor), 1, 'and the visitor runs in that same turn');
+    assert.equal(visitor.state, ThreadState.RUNNING);
+});
+
 test('a visitor of short visits that fill the executor is not waited for', ()=>{
     for (const home of [0, 1])
     {
