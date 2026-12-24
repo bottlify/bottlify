@@ -47,6 +47,7 @@ import {
     ERROR_PATCH_PACKAGE_OPEN_FAILED, applyPatch, effectivePatches, openPatch,
 } from './patch.js';
 import { finishAsync } from './custom.js';
+import { roomDenied } from '../../../system/byte-range.js';
 import { fieldsOf, fillStream, recordFrom, runCustomAction, serveCustomAction } from './remote.js';
 import { SYSNATIVE_DIRECTORY, WOW64_DIRECTORY } from '../programs/table.js';
 import { parsePe } from '../../loader/internal/pe.js';
@@ -845,10 +846,23 @@ export function createMsiFunctions(host){
             return null;
         }
         const directory = width === 64 ? SYSNATIVE_DIRECTORY : WOW64_DIRECTORY;
-        const code = await serveCustomAction(host.run, { library: path, entry },
-            read=>sessionCalls(owner, thread, read),
-            at=>launch(`"${directory}\\msiexec.exe" -Embedding`, at),
-            detail=>host.divergence?.('MSI', detail));
+        let code;
+        try
+        {
+            code = await serveCustomAction(host.run, { library: path, entry },
+                read=>sessionCalls(owner, thread, read),
+                at=>launch(`"${directory}\\msiexec.exe" -Embedding`, at),
+                detail=>host.divergence?.('MSI', detail));
+        }
+        catch (e){
+            if (!roomDenied(e))
+            {
+                throw e;
+            }
+            // The action failed, and the installation goes back as after any that did.
+            note(`No memory for the custom action server of ${path}.`);
+            return null;
+        }
         if (code === null)
         {
             note('The custom action server for ' + path + ' ended without an answer.');
