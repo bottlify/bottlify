@@ -61,7 +61,13 @@ const short = async()=>{
         h.readPhysical(address, length);
     /** What happens as a section's surface is made. @type {(bits: number) => void} */
     let making = ()=>{};
-    const machine = painted(128, 128, { bits: { window,
+    /** @type {string[]} */
+    const lost = [];
+    /** Whether a section's surface may stand, asked at each look. @type {(bits: number) => boolean} */
+    let looking = ()=>true;
+    const machine = painted(128, 128, { divergence: (api, detail, kind)=>{
+        lost.push(`${api} ${kind}: ${detail}`);
+    }, bits: { window,
         allocate: ()=>{
             const at = next;
             next += 2 * FRAME;
@@ -71,13 +77,20 @@ const short = async()=>{
         // As the graphics layer makes it (`surfaceFor`).
         surfaceFor: bitmap=>{
             making(bitmap.bits);
+            if (bitmap.bitCount !== 32)
+            {
+                return surfaceForDibSection(bitmap, new Uint8Array(FRAME), bitmap.bits);
+            }
             const bytes = window(bitmap.bits, FRAME);
             return Object.assign(surfaceForDibSection(bitmap, bytes, bitmap.bits) ?? {},
-                { stands: ()=>h.viewStands(bytes, bitmap.bits) });
+                { stands: ()=>looking(bitmap.bits) && h.viewStands(bytes, bitmap.bits) });
         } } });
-    return { h, run, machine,
+    return { h, run, machine, lost,
         onSurface: (/** @type {(bits: number) => void} */ what)=>{
             making = what;
+        },
+        onLook: (/** @type {(bits: number) => boolean} */ what)=>{
+            looking = what;
         },
         /** @param {number} at */
         putOut(at){
@@ -135,6 +148,47 @@ test('a blit from a section reads its pixels where they are now, and one whose t
     assert.equal(foreign(), 0);
     assert.deepEqual([first(at), first(from.at)], [[0x66, 0x55, 0x44], [0x66, 0x55, 0x44]]);
 });
+
+test('one the memory never holds both sides of is not drawn, and said as a loss', async()=>{
+    const { machine, lost, onLook } = await short();
+    const { fns, dc, at, section } = machine;
+    const from = section(128, 128);
+    // The target gone at every look, as the source takes its page again and again.
+    let looks = 0;
+    onLook(bits=>bits !== at || ++looks < 0);
+    assert.equal(fns.BitBlt.handler([dc, 0, 0, 128, 128, from.dc, 0, 0, SRCCOPY]), 0);
+    assert.ok(looks > 1 && looks < 40, `${looks} looks`);
+    assert.equal(lost.length, 1);
+    assert.match(lost[0], /^BitBlt loss: the memory cannot hold/);
+    onLook(()=>true);
+    assert.equal(fns.BitBlt.handler([dc, 0, 0, 128, 128, from.dc, 0, 0, SRCCOPY]), 1);
+    assert.equal(lost.length, 1);
+});
+
+test('a blit by a mask whose target goes out as the mask is taken is drawn on the target',
+    async()=>{
+        const { machine, putOut, foreign, first, onSurface } = await short();
+        const { fns, dc, at, section } = machine;
+        const from = section(128, 128);
+        fns.SelectObject.handler([from.dc, fns.CreateSolidBrush.handler([0x665544])]);
+        fns.PatBlt.handler([from.dc, 0, 0, 128, 128, PATCOPY]);
+        fns.PatBlt.handler([dc, 0, 0, 128, 128, BLACKNESS]);
+        const mask = section(128, 128, { bitCount: 1 });
+        let once = true;
+        onSurface(bits=>{
+            if (bits === mask.at && once)
+            {
+                once = false;
+                putOut(at);
+            }
+        });
+        // Where the mask is 0 the background's operation: the source's too.
+        assert.equal(fns.MaskBlt.handler([dc, 0, 0, 128, 128, from.dc, 0, 0, mask.bitmap, 0, 0,
+            (SRCCOPY & 0xffffff) * 256 + SRCCOPY]), 1);
+        assert.equal(once, false, 'the target went out as the mask was taken');
+        assert.equal(foreign(), 0);
+        assert.deepEqual(first(at), [0x66, 0x55, 0x44]);
+    });
 
 test('the screen\'s surfaces, and a window\'s context on one, are taken again once their pages'
     + ' moved', async()=>{

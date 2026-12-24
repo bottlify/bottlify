@@ -540,6 +540,9 @@ const hasAlphaChannel = shape=>shape.bitCount === 32 && (shape.compression !== B
     || [0xff0000, 0x00ff00, 0x0000ff].every((mask, index)=>
         (shape.bitfields?.[index] >>> 0) === mask));
 
+/** How often a blit's pixels are bound until all lie in the memory at once. */
+const BIND_TRIES = 8;
+
 /**
  * @param {Object} options
  * @param {any} options.host
@@ -687,29 +690,38 @@ export function createDrawingFunctions(
     const standing = surface=>(surface.stands ? surface.stands()
         : !surface.bytes || surface.bytes.length > 0);
 
+    /** Whether a DC's pixels, where they are bound, stand. @param {number} handle */
+    const holdsPixels = handle=>{
+        const surface = dcOf(handle)?.boundSurface;
+        return !surface || standing(surface);
+    };
+
     /**
-     * `bound` of a blit's target with its source's pixels bound as well: the source's, read back
-     * from the disk, may have sent the target's there. Null where either has none - a blit whose
-     * source has no pixels cannot happen, it does not read zeroes - or the memory is too short
-     * to hold the two at once.
+     * `bound` of a blit's target with the pixels it reads bound as well: one's, read back from
+     * the disk, may have sent another's there, so all are looked at again. Null where any has
+     * none - a blit whose source has no pixels cannot happen, it does not read zeroes - or the
+     * memory holds them never at once, which is a picture lost and said.
      *
-     * @param {number} dest @param {number} source
+     * @param {number} dest @param {number} source  0 for none
      * @param {boolean} [mapsSource]  its origin alone moves the blit (`pixelsOf`'s `source`)
+     * @param {number} [mask]  the DC its mask is lent, 0 for none
      */
-    const boundWith = (dest, source, mapsSource = false)=>{
-        for (let tries = 0; tries < 8; tries++)
+    const boundWith = (dest, source, mapsSource = false, mask = 0)=>{
+        for (let tries = 0; tries < BIND_TRIES; tries++)
         {
             const interfaces = bound(dest, true, mapsSource ? source : 0);
-            if (!interfaces || !bound(source))
+            if (!interfaces || ((source >>> 0) !== 0 && !bound(source))
+                || ((mask >>> 0) !== 0 && !bound(mask, false)))
             {
                 return null;
             }
-            const surface = dcOf(dest)?.boundSurface;
-            if (!surface || standing(surface))
+            if (holdsPixels(dest) && holdsPixels(source) && holdsPixels(mask))
             {
                 return interfaces;
             }
         }
+        host.divergence?.('BitBlt', 'the memory cannot hold the pixels a blit reads and those it'
+            + ' draws on at once: it is not drawn', 'loss');
         return null;
     };
 
@@ -1826,8 +1838,7 @@ export function createDrawingFunctions(
                 + 'DWORD rop)',
             /** @param {number[]} args */
             handler: ([dest, x, y, cx, cy, source, x1, y1, rop])=>{
-                const interfaces = (source >>> 0) === 0 ? bound(dest)
-                    : boundWith(dest, source, true);
+                const interfaces = boundWith(dest, source, true);
                 if (!interfaces)
                 {
                     return 0;
@@ -1857,14 +1868,12 @@ export function createDrawingFunctions(
                         (rop & 0x00ffffff) >>> 0]);
                 }
                 const record = objects.get(mask);
-                const interfaces = (source >>> 0) === 0 ? bound(dest)
-                    : boundWith(dest, source, true);
-                if (!interfaces || record?.type !== 'bitmap' || record.attributes.bitCount !== 1)
+                if (record?.type !== 'bitmap' || record.attributes.bitCount !== 1)
                 {
                     return 0;
                 }
-                return lend(mask >>> 0, bits=>(bound(bits, false)
-                    && interfaces.maskBlt(dest >>> 0, x | 0, y | 0, cx | 0, cy | 0, source >>> 0,
+                return lend(mask >>> 0, bits=>(boundWith(dest, source, true, bits)
+                    ?.maskBlt(dest >>> 0, x | 0, y | 0, cx | 0, cy | 0, source >>> 0,
                         x1 | 0, y1 | 0, bits >>> 0, xMask | 0, yMask | 0, rop >>> 0) ? 1 : 0));
             },
         },
@@ -4640,9 +4649,8 @@ export function createDrawingFunctions(
             handler: ([dest, points, source, x, y, width, height, mask, maskX, maskY])=>{
                 const dc = dcOf(dest);
                 const from = dcOf(source);
-                const interfaces = boundWith(dest, source);
                 const record = (mask >>> 0) === 0 ? null : objects.get(mask);
-                if (!dc || !from || !interfaces || wholeAddress(points) === 0
+                if (!dc || !from || wholeAddress(points) === 0
                     || ((mask >>> 0) !== 0 && (record?.type !== 'bitmap'
                         || record.attributes.bitCount !== 1)))
                 {
@@ -4651,11 +4659,9 @@ export function createDrawingFunctions(
                 const corners = pointsAt(wholeAddress(points), 3).map(point=>toDevice(dc, point));
                 const area = deviceRect(from, x, y, width, height);
                 /** @param {number} [maskDc] */
-                const blit = maskDc=>interfaces.plgBlt(dest >>> 0, corners, source >>> 0, area,
-                    maskDc, { x: maskX | 0, y: maskY | 0 });
-                const done = record
-                    ? lend(mask, maskDc=>(bound(maskDc, false) ? blit(maskDc) : false))
-                    : blit();
+                const blit = maskDc=>boundWith(dest, source, false, maskDc)?.plgBlt(dest >>> 0,
+                    corners, source >>> 0, area, maskDc, { x: maskX | 0, y: maskY | 0 });
+                const done = record ? lend(mask, blit) : blit();
                 return done ? 1 : 0;
             },
         },

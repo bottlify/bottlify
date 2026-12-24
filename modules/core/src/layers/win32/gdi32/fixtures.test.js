@@ -25,12 +25,13 @@ import { testHold } from '../../cache/testing.fixture.js';
  *     canWrite?: (address: number, length: number) => boolean,
  *     bits?: { allocate: (size: number) => number,
  *         window: (address: number, length: number) => Uint8Array,
- *         surfaceFor: (bitmap: any) => any } }} [options]
+ *         surfaceFor: (bitmap: any) => any },
+ *     divergence?: (api: string, detail: string, kind?: string) => void }} [options]
  *        What the program's callback answers, zero by default; which of its
  *        buffers can be written, every one by default; where the sections' bits lie, in
  *        `bytes` by default.
  */
-export function painted(width, height, { answer = ()=>0, canWrite, bits } = {}){
+export function painted(width, height, { answer = ()=>0, canWrite, bits, divergence } = {}){
     const bytes = new Uint8Array(0x80000);
     const view = new DataView(bytes.buffer);
     let next = 0x40000;
@@ -71,6 +72,7 @@ export function painted(width, height, { answer = ()=>0, canWrite, bits } = {}){
         },
         setLastError: code=>errors.push(code),
         canWrite,
+        divergence,
     });
     const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */ (
         /** @type {unknown} */ (gdi.table));
