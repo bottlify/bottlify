@@ -1716,7 +1716,7 @@ export function createHarness(canvas, how = {}){
      *           fakeFeatures?: string[],
      *           watch?: { libraries: Record<string, number[] | null>,
      *               strings: number[] }, record?: number, memorySize?: number,
-     *           machineMemory?: number }} request
+     *           machineMemory?: number, watchLeft?: boolean }} request
      * @returns {Promise<any>}
      */
     async function run(request){
@@ -1931,6 +1931,7 @@ export function createHarness(canvas, how = {}){
             record: request.record || 0,
             ...(request.memorySize ? { memorySize: request.memorySize } : {}),
             ...(request.machineMemory ? { machineMemory: request.machineMemory } : {}),
+            ...(request.watchLeft ? { watchLeft: true } : {}),
             // Journal categories on from the first instruction -- a call area
             // a run wants to read back afterwards through `journalRecent`.
             // `logCapacity`/`logBytes` raise the ring above its default when
