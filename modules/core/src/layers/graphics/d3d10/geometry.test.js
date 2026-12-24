@@ -11,6 +11,7 @@ import { streamOutWrites } from './geometry.js';
 import { geometryIndexWgsl, streamOutWgsl } from './geometry-wgsl.js';
 import {
     geometryStage, linkGeometry, linkGeometryDraw, passThroughGeometry, translateShader,
+    RETURN,
 } from './wgsl.js';
 import {
     passThroughVertexShader, solidPixelShader, triangleGeometryShader,
@@ -25,7 +26,7 @@ test('a geometry shader reads a vertex of its primitive at a time and emits into
     const gs = translateShader(container);
     assert.deepEqual(gs.unsupported, []);
     assert.equal(gs.inputRegisters, 1, 'v[3][0] is one register of three vertices');
-    const body = gs.body.filter(line=>typeof line === 'string').join('\n');
+    const { body } = gs;
     assert.match(body, /o0 = vgs\[0u\]\[0u\]/);
     assert.equal(body.match(/gsEmit\(0u\);/g)?.length, 3);
     assert.equal(body.match(/gsCut\(0u\);/g)?.length, 1);
@@ -46,9 +47,9 @@ test('a vertex shader\'s bytecode made a geometry shader passes each primitive o
     const { shader, stage } = passThroughGeometry(vs, 2);
     assert.equal(stage.inputVertices, 2);
     assert.equal(stage.outputVertices, 2);
-    const body = shader.body.filter(line=>typeof line === 'string');
-    assert.deepEqual(body, ['    o0 = vgs[0][0];', '    gsEmit(0u);', '    o0 = vgs[1][0];',
-        '    gsEmit(0u);']);
+    assert.deepEqual(shader.body.split('\n'), ['    o0 = vgs[0][0];', '    gsEmit(0u);',
+        '    o0 = vgs[1][0];',
+        '    gsEmit(0u);', RETURN]);
 });
 
 test('what a geometry shader made is drawn by a vertex stage that reads its places', ()=>{

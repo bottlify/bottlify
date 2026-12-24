@@ -2413,6 +2413,37 @@
     ]
   },
   {
+   "path": "tools/lib/gpu-trace.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "What the browser's GPU process did over some seconds, by thread and by Dawn's names, and its main thread's longest tasks (`game.mjs --gpu-trace FROM,TO`)",
+   "command": "",
+   "tests": [
+    "tools/lib/gpu-trace.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/tab-account.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Put a tab's whole memory in one table that adds up to its footprint: the bottle by who has room in it, both threads' heaps by section, the unnamed rest last",
+   "command": "",
+   "tests": [
+    "tools/lib/tab-account.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/take-tab.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Take that table from a run going on (`game.mjs --tab S`)",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/lib/memory-dump.mjs",
    "category": "lib",
    "kind": "library",
@@ -2565,6 +2596,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/once-programs.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Programs that show one picture through one drawing API (OpenGL, Direct3D 7, 8, 9, 11, DirectDraw 7) in a window that owes a paint, then sleep, or let the API go and draw there with GDI",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/vulkan-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
@@ -2634,6 +2674,15 @@
    "browser": false,
    "question": "A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport",
    "command": "node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/d3d9-scene-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 9 program shaped like a game's scene: draws by shader out of dynamic and managed buffers, textures with levels of detail, constants, a blend by a colour, a stencil, a scissor and an occlusion query, in a pass into a texture and one onto the screen, for what the graphics worker allocates a frame",
+   "command": "node tools/fixtures/d3d9-scene-program.mjs OUT.exe [FRAMES] [DRAWS] [RESERVE_MB]",
    "tests": []
   },
   {

@@ -84,9 +84,8 @@ export const PROOFS = {
     // The buffer's size decides.
     glBufferSubDataARB: UNKNOWN,
     glLoadIdentity: FREE,
-    // The stack's depth decides.
-    glPushMatrix: UNKNOWN,
-    glPopMatrix: UNKNOWN,
+    glPushMatrix: by(null, 0, { stack: 1 }),
+    glPopMatrix: by(null, 0, { stack: -1 }),
     glLoadMatrixf: FREE,
     glMultMatrixf: FREE,
     glTranslatef: FREE,
@@ -113,7 +112,7 @@ export const PROOFS = {
     glTexGenfv: by([0, 1], 32, { only: { arg: 1, values: [GL.OBJECT_PLANE, GL.EYE_PLANE] } }),
     glTexParameterf: by([0, 1, 2], 64),
     glTexParameteri: by([0, 1, 2], 64),
-    glBegin: by([0]),
+    glBegin: by([0, ...DRAWN], 32),
     glEnd: by(['DRAW_FRAMEBUFFER', 'BUFFERS'], 16, { primitive: 'inside' }),
     glBlendFuncSeparate: by([0, 1, 2, 3], 32),
     glBlendEquation: by([0]),
@@ -125,8 +124,9 @@ export const PROOFS = {
     glBlendColor: FREE,
     glBindFramebuffer: by([0, 1], 64),
     glBindFramebufferEXT: by([0, 1], 64),
-    // The bound texture's level decides, and the framebuffer it copies.
-    glCopyTexSubImage2D: UNKNOWN,
+    // The level's size is changed by the host's calls alone.
+    glCopyTexSubImage2D: by([1, 2, 3, 6, 7, 'TEXTURE_2D', 'READ_FRAMEBUFFER', 'BUFFERS'], 32,
+        { only: { arg: 0, values: [GL.TEXTURE_2D] } }),
 };
 /** The calls of a family, each like the others of it. */
 function addFamilies(){

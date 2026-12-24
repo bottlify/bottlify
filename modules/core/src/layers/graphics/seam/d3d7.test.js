@@ -35,7 +35,8 @@ import {
     D3DDEVICEDESC7, D3DPRIMCAPS, D3DRECT, D3DVERTEXBUFFERDESC, D3DVIEWPORT7,
 } from './structs.js';
 import { guidBytes } from '../../../system/guid.js';
-import { COMMAND, DRAW, FLAG_STALE, SHADOW, VERTEX_BUFFER7 } from './block.js';
+import { BUFFER, COMMAND, COMMAND_RING_BYTES, DRAW, FLAG_STALE, SHADOW, VERTEX_BUFFER7 }
+    from './block.js';
 import { D3D7_COMMANDS } from '../d3d7/commands.js';
 import { createDirectDraw } from '../ddraw/objects.js';
 import { DDSURFACEDESC2, writeSurfaceDesc } from '../ddraw/structs.js';
@@ -120,6 +121,9 @@ function machine(){
     });
     /** Surfaces and vertex buffers live in the same buffer, from the top half down. */
     let storageNext = 0x80000;
+    let guestNext = 0x200000;
+    /** What is out of `allocateGuest`. @type {Set<number>} */
+    const guestHeld = new Set();
 
     return {
         bytes,
@@ -169,14 +173,15 @@ function machine(){
             return entry.fn.handler([pointer, ...args]) >>> 0;
         },
         /** Guest memory for the device's block, its ring and its routines, apart from the rest. */
-        allocateGuest: (()=>{
-            let guestNext = 0x200000;
-            return (/** @type {number} */ size)=>{
-                const at = guestNext;
-                guestNext += size + 0xfff & ~0xfff;
-                return at;
-            };
-        })(),
+        allocateGuest: (/** @type {number} */ size)=>{
+            const at = guestNext;
+            guestNext += size + 0xfff & ~0xfff;
+            guestHeld.add(at);
+            return at;
+        },
+        /** @param {number} at */
+        freeGuest: at=>assert.ok(guestHeld.delete(at), 'what is freed was held'),
+        guestHeld,
         /** @param {number} pointer @param {number} index */
         argBytesOf(pointer, index){
             const table = memory.readU32(pointer);
@@ -231,6 +236,8 @@ function seamed(made = {}){
         publisher,
         present: ()=>{},
         allocate: made.guest ? box.allocateGuest : undefined,
+        free: made.guest ? box.freeGuest : undefined,
+        ringBytes: COMMAND_RING_BYTES,
     });
     const ddrawDll = libraries.libraries['DDRAW.dll'];
 
@@ -1130,6 +1137,44 @@ test('with guest memory, a device\'s setters and getters run in the guest, and w
         h.box.memory.readU32(block + SHADOW.TARGET_HEIGHT)], [8, 8]);
     assert.equal(h.release(device), 0);
 });
+
+test('a device let go gives its memory back, a vertex buffer that outlives it is another\'s',
+    ()=>{
+        const h = seamed({ guest: true });
+        const d3d = h.direct3D(h.create7());
+        const target = h.surface(h.create7());
+        const desc = 0x6400;
+        [[D3DVERTEXBUFFERDESC.dwSize, D3DVERTEXBUFFERDESC.SIZE], [D3DVERTEXBUFFERDESC.dwCaps, 0],
+            [D3DVERTEXBUFFERDESC.dwFVF, FVF_TL], [D3DVERTEXBUFFERDESC.dwNumVertices, 64]]
+            .forEach(([field, value])=>h.box.memory.writeU32(desc + field, value));
+        /** The heap once a device of each round is gone, its routines placed by the first. */
+        const held = /** @type {number[]} */ ([]);
+        let buffer = 0;
+        const locks = ()=>['Lock', 'Unlock'].map(name=>h.buffer(buffer, name,
+            name === 'Lock' ? [0, 0x6600, 0] : []));
+        for (let round = 0; round < 3; round++)
+        {
+            const { device } = h.createDevice(d3d, target);
+            const block = h.box.memory.readU32(device + 4);
+            assert.equal(h.box.call(d3d, slot(IDIRECT3D7_SLOTS, 'CreateVertexBuffer'),
+                [desc, 0x6500, 0]), D3D_OK);
+            buffer = h.box.memory.readU32(0x6500);
+            const own = h.box.memory.readU32(buffer + 4);
+            assert.deepEqual(locks(), [D3D_OK, D3D_OK]);
+            assert.equal(h.box.memory.readU32(own + BUFFER.DEVICE), block, 'the device took it');
+            assert.equal(h.release(device), 0);
+            assert.equal(h.box.memory.readU32(own + BUFFER.DEVICE), 0, 'and let it go');
+            assert.deepEqual(locks(), [D3D_OK, D3D_OK], 'locked with no device');
+            const next = h.createDevice(d3d, target).device;
+            assert.deepEqual(locks(), [D3D_OK, D3D_OK]);
+            assert.equal(h.box.memory.readU32(own + BUFFER.DEVICE), h.box.memory.readU32(next + 4),
+                'taken by the next');
+            assert.equal(h.release(buffer), 0);
+            assert.equal(h.release(next), 0);
+            held.push(h.box.guestHeld.size);
+        }
+        assert.deepEqual(held, held.map(()=>held[0]));
+    });
 
 test('with guest memory, a vertex buffer\'s block says its vertices and its lock, and a draw from'
     + ' it in the ring is made, the buffer readied first, before the buffer is locked again', ()=>{

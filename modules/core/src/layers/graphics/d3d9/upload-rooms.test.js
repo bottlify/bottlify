@@ -38,7 +38,7 @@ const RAM_BASE = 0x40000000;
  *
  * @type {import('../../cache/scratch.js').Scratch}
  */
-const FRESH = { bytes: length=>new Uint8Array(length), release: ()=>{} };
+const FRESH = { bytes: length=>new Uint8Array(length), release: ()=>{}, shown: ()=>{} };
 const ok = (/** @type {number} */ value)=>assert.equal(value, D3D_OK);
 
 /** @param {number} seed @returns {() => number} 0 up to 2^32 */
