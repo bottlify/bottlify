@@ -902,6 +902,9 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
     const cutNow = ()=>header.cutAt?.[cuts];
     /** The fields that stood otherwise at a cut and told nothing. @type {Set<string>} */
     const excused = new Set();
+    /** Of a cut not met yet: the arrivals at its place, how many had its memory, and of the one
+     * that had the fewest bytes otherwise what those were. */
+    const nearest = { arrivals: 0, sums: 0, bytes: Infinity, what: '' };
     /** Whether the guest stands at that cut. */
     const atCut = (/** @type {NonNullable<ReturnType<typeof cutNow>>} */ cut)=>{
         if (host.readReg32('eip') >>> 0 !== next.eip)
@@ -909,12 +912,23 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
             return false;
         }
         readState(host, state);
-        const told = (/** @type {string} */ field, /** @type {number} */ k)=>
-            state[k] !== cut.state[k] && (!EXCUSED.has(field) || cut.tells.includes(k));
-        if (FIELD_OF.some(told) || sumAt(host, cut.stores) !== cut.sum)
+        const told = FIELD_OF.flatMap((field, k)=>state[k] !== cut.state[k]
+            && (!EXCUSED.has(field) || cut.tells.includes(k)) ? [k] : []);
+        const sum = sumAt(host, cut.stores) === cut.sum;
+        nearest.arrivals++;
+        nearest.sums += Number(sum);
+        if (told.length < nearest.bytes || sum && told.length === nearest.bytes)
+        {
+            nearest.bytes = told.length;
+            nearest.what = `${ahead()} from the count, its memory ${sum ? 'the same' : 'other'}${
+                told.map(k=>`, ${FIELD_OF[k]}+${k - FIELD_OF.indexOf(FIELD_OF[k])} ${
+                    state[k].toString(16)} for ${cut.state[k].toString(16)}`).join('')}`;
+        }
+        if (told.length > 0 || !sum)
         {
             return false;
         }
+        Object.assign(nearest, { arrivals: 0, sums: 0, bytes: Infinity });
         FIELD_OF.forEach((field, k)=>state[k] === cut.state[k] || excused.add(field));
         return true;
     };
@@ -924,7 +938,9 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
         `stretch: not measured, crossing ${crossings} was recorded as ${next.how} of 0x${
             next.value.toString(16)} at 0x${next.eip.toString(16)} after ${next.count
         } instructions, and met as ${how} of 0x${(value >>> 0).toString(16)} at 0x${
-            host.readReg32('eip').toString(16)}, ${-ahead()} past there`);
+            host.readReg32('eip').toString(16)}, ${-ahead()} past there${nearest.arrivals === 0
+            ? '' : `; ${nearest.arrivals} arrivals at the place, ${nearest.sums
+            } with its memory, the nearest ${nearest.what}`}`);
     const stacks = new Stacks();
     const meet = (/** @type {number} */ how, /** @type {number} */ value)=>{
         if (proof)

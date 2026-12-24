@@ -172,7 +172,10 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
         // Words the loop never has.
         const elsewhere = openStretch(new Uint8Array(bytes));
         elsewhere.header.cutAt[0].sum ^= 1;
-        await assert.rejects(played(elsewhere, {}), /stretch: not measured/);
+        await assert.rejects(played(elsewhere, {}), /arrivals at the place, 0 with its memory/);
+        const other = openStretch(new Uint8Array(bytes));
+        other.header.cutAt[0].state[EDI] ^= 0x40;
+        await assert.rejects(played(other, {}), /its memory the same, regs\+28 4 for 44$/);
     });
 }
 
