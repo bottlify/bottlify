@@ -658,11 +658,13 @@ function readWords(state, address){
 
 /**
  * Writes the scratch's two words: a store of a double, or of a quadword the
- * scratch holds.
+ * scratch holds. The whole of it is tested first, here as in every store of
+ * more than one part: one that faults writes nothing.
  *
  * @param {import('./ir.js').EvalState} state @param {number} address
  */
 function writeWords(state, address){
+    state.memory.probeStore?.(address, 8);
     state.memory.write(address, 4, scratchU32[0]);
     state.memory.write(address + 4, 4, scratchU32[1]);
 }
@@ -672,6 +674,7 @@ function writeMem(state, address, size, value){
     const word = BigInt.asUintN(64, BigInt(value));
     if (size === 8)
     {
+        state.memory.probeStore?.(address, 8);
         state.memory.write(address, 4, Number(word & 0xffffffffn));
         state.memory.write(address + 4, 4, Number(word >> 32n));
         return;
@@ -688,6 +691,7 @@ function writeMem(state, address, size, value){
  */
 function writeQuad(state, address, value){
     const high = Math.floor(value / 4294967296);
+    state.memory.probeStore?.(address, 8);
     state.memory.write(address, 4, (value - high * 4294967296) >>> 0);
     state.memory.write(address + 4, 4, high >>> 0);
 }
@@ -793,6 +797,7 @@ function writeF80(state, at, words){
         }
         signExponent |= 15372 - count;
     }
+    state.memory.probeStore?.(at, 10);
     state.memory.write(at, 4, mantissaLow);
     state.memory.write(at + 4, 4, mantissaHigh);
     state.memory.write(at + 8, 2, signExponent & 0xffff);
@@ -968,6 +973,7 @@ function conditionBits(state, a, c, ordered, t1){
 export function fxsave(state, where){
     /** @param {number} offset @param {number} size @param {number} value */
     const put = (offset, size, value)=>state.memory.write(where + offset, size, value >>> 0);
+    state.memory.probeStore?.(where, 512);
     put(0, 2, state.control);
     put(2, 2, statusWord(state));
     put(4, 2, ~state.empty & 0xff);
@@ -1676,6 +1682,7 @@ function stepX87(instruction, state, address){
             // where the processor masks every exception (`emit/x87.js`).
             const save = op === 'fnsave';
             const where = address(dst);
+            state.memory.probeStore?.(where, save ? 108 : 28);
             state.memory.write(where, 4, (state.control | 0xffff0000) >>> 0);
             state.memory.write(where + 4, 4, (statusWord(state) | 0xffff0000) >>> 0);
             state.memory.write(where + 8, 4, (tagWord(state) | 0xffff0000) >>> 0);
@@ -1731,6 +1738,7 @@ function stepX87(instruction, state, address){
             // integer indefinite, as the processor does.
             const value = orIndefinite(stOf(state, 0), guard(state, ONE_SOURCE[0], false));
             const where = address(dst);
+            state.memory.probeStore?.(where, 10);
             const rounded = roundBy(value, state.control);
             const magnitude = Math.abs(rounded);
             if (!(magnitude < 1e18))

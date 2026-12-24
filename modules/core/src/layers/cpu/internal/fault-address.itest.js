@@ -6,7 +6,8 @@
 
 /**
  * The address a page fault names is the lowest byte of the access that is not there: a program
- * reads it in ExceptionInformation[1] and commits that page. Every width, loaded, stored and
+ * reads it in ExceptionInformation[1] and commits that page; and a store that faults has written
+ * nothing, on the page that is there either. Every width, loaded, stored and
  * read-modify-written, inside a page and across two, the first page closed, the second and both,
  * interpreted and translated, at both widths, with one memory and in a space.
  */
@@ -30,13 +31,19 @@ const TURNS = 200;
 /** Where the second page begins: inside a frame, and at one's start. */
 const SEAMS = [0x45000, 0x50000];
 
+/** What both pages hold until a store of the program's reaches them. */
+const HELD = 0x5a;
+const isHeld = (/** @type {number} */ byte)=>byte === HELD;
+
 /** @param {number} value */
 const le = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24];
 
 /**
- * An instruction on [esi], how many bytes it reaches, what leaves the x87 stack as it was.
+ * An instruction on [esi], how many bytes it reaches, what leaves the x87 stack as it was;
+ * `left` for one that long mode leaves to the interpreter (`emit/long-ops.js`).
  *
- * @type {[string, number, number[], { long?: boolean, before?: number[], after?: number[] }?][]}
+ * @type {[string, number, number[], { long?: boolean, left?: boolean,
+ *     before?: number[], after?: number[] }?][]}
  */
 const ACCESSES = [
     ['mov al, m', 1, [0x8a, 0x06]], ['mov ax, m', 2, [0x66, 0x8b, 0x06]],
@@ -54,6 +61,18 @@ const ACCESSES = [
     ['movsd m, x', 8, [0xf2, 0x0f, 0x11, 0x06]], ['movups m, x', 16, [0x0f, 0x11, 0x06]],
     ['fstp m64', 8, [0xdd, 0x1e], { before: [0xd9, 0xe8] }],
     ['fstp m80', 10, [0xdb, 0x3e], { before: [0xd9, 0xe8] }],
+    ['fistp m64', 8, [0xdf, 0x3e], { before: [0xd9, 0xe8] }],
+    ['fisttp m64', 8, [0xdd, 0x0e], { before: [0xd9, 0xe8] }],
+    ['fbstp m80', 10, [0xdf, 0x36], { before: [0xd9, 0xe8], left: true }],
+    ['fnstenv m', 28, [0xd9, 0x36], { left: true }],
+    ['fnsave m', 108, [0xdd, 0x36], { left: true }],
+    ['movq m, mm', 8, [0x0f, 0x7f, 0x06], { after: [0x0f, 0x77] }],
+    ['movhps m, x', 8, [0x0f, 0x17, 0x06]],
+    // [edi], where the loop counts: the address and the count change places round it.
+    ['maskmovdqu', 16, [0x66, 0x0f, 0xf7, 0xc9], { before: [0x66, 0x0f, 0x76, 0xc9, 0x87, 0xfe],
+        after: [0x87, 0xfe], left: true }],
+    ['maskmovq', 8, [0x0f, 0xf7, 0xc9], { before: [0x0f, 0x76, 0xc9, 0x87, 0xfe],
+        after: [0x87, 0xfe, 0x0f, 0x77], left: true }],
     ['add m, al', 1, [0x00, 0x06]], ['add m, ax', 2, [0x66, 0x01, 0x06]],
     ['add m, eax', 4, [0x01, 0x06]], ['add m, rax', 8, [0x48, 0x01, 0x06], { long: true }],
     ['lock add m, eax', 4, [0xf0, 0x01, 0x06]],
@@ -113,7 +132,8 @@ for (const [bits, spaced] of /** @type {[32 | 64, boolean][]} */ ([[32, false], 
             const wrong = [];
             let least = 1;
             let cases = 0;
-            for (const [name, size, access, { long = false, ...round } = {}] of ACCESSES)
+            for (const [name, size, access, { long = false, left = false, ...round } = {}]
+                of ACCESSES)
             {
                 if (long && bits === 32)
                 {
@@ -133,6 +153,7 @@ for (const [bits, spaced] of /** @type {[32 | 64, boolean][]} */ ([[32, false], 
                         h.writePhysical(TABLE, Uint8Array.from(Array.from({ length: TURNS + 1 },
                             (_, turn)=>le(turn === 1 ? start : SAFE)).flat()));
                         h.writePhysical(ENTRY_VECTOR, Uint8Array.from(le(CODE)));
+                        h.writePhysical(seam - PAGE, new Uint8Array(2 * PAGE).fill(HELD));
                         for (const page of closed)
                         {
                             h.pageAccess(seam + (page - 1) * PAGE, PAGE, false);
@@ -144,11 +165,12 @@ for (const [bits, spaced] of /** @type {[32 | 64, boolean][]} */ ([[32, false], 
                         }
                         const fault = h.fault();
                         const { translatedShare } = h.cork().diagnostics();
-                        least = Math.min(least, translatedShare);
+                        least = left && bits === 64 ? least : Math.min(least, translatedShare);
                         // An access that reaches no closed page runs, and the loop to its end.
                         const right = missing === undefined ? h.halted() && !fault
                             : fault?.address === missing && fault.vector === 14
-                                && h.readReg32('eip') === at;
+                                && h.readReg32('eip') === at
+                                && h.readPhysical(seam - PAGE, 2 * PAGE).every(isHeld);
                         if (!right)
                         {
                             wrong.push(`${name} at ${from}, closed ${closed}: ${
