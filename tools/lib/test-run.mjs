@@ -7,7 +7,7 @@
 /**
  * A set of test files run by `node --test` under the progress reporter
  * (test-progress.mjs), which names every failure where it happened and keeps
- * the run's state in `$statusFile.json`. A test that fails is reported and the
+ * the run's state in `$statusFile.<pid>.json` until its end. A test that fails is reported and the
  * run goes on; if the runner itself dies, the files it was running are
  * reported as failed with that cause, and the files not yet run are run by a
  * new runner - a run always reaches its end and says what failed and where.
@@ -25,7 +25,7 @@ import { relative, resolve } from 'node:path';
  */
 
 const REPORTER = new URL('./test-progress.mjs', import.meta.url).href;
-const TURN = new URL('./test-turn.mjs', import.meta.url).href;
+const PRELOAD = new URL('./test-preload.mjs', import.meta.url).href;
 /** How long one file's tests may take together. */
 const FILE_MS = 1_800_000;
 /** What Windows takes on a command line is 32767 characters: the files of one runner there. */
@@ -48,7 +48,8 @@ export function fitting(files, line = LINE){
 export function runTests(set){
     const { files, cwd, root = cwd, statusFile, stage, nodeArgs = [], limitMs = 30_000, concurrency,
         env = {} } = set;
-    const stateFile = `${statusFile}.json`;
+    // This run's own: two runs in one tree share the line to look at, never the verdict.
+    const stateFile = `${statusFile}.${process.pid}.json`;
     rmSync(stateFile, { force: true });
     /** @param {string} file */
     const key = file=>relative(cwd, resolve(cwd, file)).replaceAll('\\', '/');
@@ -60,7 +61,7 @@ export function runTests(set){
     for (;;)
     {
         const now = fitting(left);
-        const run = spawnSync(process.execPath, [...nodeArgs, '--import', TURN, '--test',
+        const run = spawnSync(process.execPath, [...nodeArgs, '--import', PRELOAD, '--test',
             // A whole file's, in the runner: a test's own limit is the reporter's to hold.
             `--test-timeout=${Math.max(limitMs, FILE_MS)}`,
             ...concurrency === undefined ? [] : [`--test-concurrency=${concurrency}`],
@@ -68,7 +69,8 @@ export function runTests(set){
             `--test-reporter=${REPORTER}`, '--test-reporter-destination=stderr',
             ...now],
         { cwd, stdio: ['ignore', 'ignore', 'inherit'], env: { ...outer, ...env,
-            TEST_PROGRESS_FILE: statusFile, TEST_PROGRESS_ROOT: root,
+            TEST_PROGRESS_FILE: statusFile, TEST_PROGRESS_STATE: stateFile,
+            TEST_PROGRESS_ROOT: root,
             TEST_PROGRESS_TOTAL: String(files.length),
             TEST_PROGRESS_STAGE: stage, TEST_PROGRESS_LIMIT_MS: String(limitMs) } });
         /** @type {RunState} */
@@ -84,6 +86,7 @@ export function runTests(set){
             left = left.slice(now.length);
             if (left.length === 0)
             {
+                rmSync(stateFile, { force: true });
                 return state;
             }
             continue;
@@ -113,6 +116,7 @@ export function runTests(set){
         left = left.filter(file=>!counted.has(key(file)));
         if (left.length === 0)
         {
+            rmSync(stateFile, { force: true });
             return state;
         }
     }

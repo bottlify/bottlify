@@ -11,11 +11,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fitting, runTests } from './test-run.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -179,6 +180,64 @@ test('tests a helper declares are those of the file that runs them', ()=>{
         assert.deepEqual([state.pass, state.failures],
             [8, ['FAIL helper.js:5 fails (run by a.test.js) - the reason']]);
         assert.deepEqual(state.done.map(([file])=>file), [join(dir, 'a.test.js')]);
+    }
+    finally
+    {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('what a test\'s after hook holds is let go once it has run', ()=>{
+    const dir = mkdtempSync(join(tmpdir(), 'test-run-'));
+    try
+    {
+        // One group, as a file's cases are, and hooks at both levels.
+        writeFileSync(join(dir, 'a.test.js'), `import { test } from 'node:test';
+            import assert from 'node:assert/strict';
+            const made = [];
+            let ran = 0;
+            const one = t=>{
+                const engine = { bytes: new Uint8Array(1000), dispose(){ ran++; } };
+                made.push(new WeakRef(engine));
+                t.after(()=>engine.dispose());
+            };
+            test('alone', one);
+            test('group', async group=>{
+                for (let k = 0; k < 5; k++) await group.test('case ' + k, one);
+                // A reference taken this turn is held until the next.
+                await new Promise(done=>setTimeout(done, 20));
+                globalThis.gc();
+                assert.equal(ran, 6);
+                assert.equal(made.filter(ref=>ref.deref() !== undefined).length, 0);
+            });`);
+        const state = runTests({ files: ['a.test.js'], cwd: dir, nodeArgs: ['--expose-gc'],
+            statusFile: join(dir, 'status.txt'), stage: 'sample' });
+        assert.deepEqual([state.pass, state.failures], [7, []]);
+    }
+    finally
+    {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('two runs at once over one status file each answer for their own tests', async()=>{
+    const dir = mkdtempSync(join(tmpdir(), 'test-run-'));
+    try
+    {
+        const runner = pathToFileURL(join(ROOT, 'tools/lib/test-run.mjs')).href;
+        const answers = await Promise.all([1, 3].map(async count=>{
+            writeFileSync(join(dir, `${count}.test.js`), `import { test } from 'node:test';
+                for (let k = 0; k < ${count}; k++)
+                    test('part ' + k, ()=>new Promise(done=>setTimeout(done, 300)));`);
+            const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module',
+                '-e', `import { runTests } from ${JSON.stringify(runner)};
+                console.log(JSON.stringify(runTests({ files: ['${count}.test.js'], cwd: '.',
+                    statusFile: 'status.txt', stage: 'sample' })));`], { cwd: dir });
+            const state = JSON.parse(stdout);
+            return [state.pass, state.done.length];
+        }));
+        assert.deepEqual(answers, [[1, 1], [3, 1]]);
+        assert.deepEqual(readdirSync(dir).filter(name=>name.endsWith('.json')), [], 'none left');
     }
     finally
     {

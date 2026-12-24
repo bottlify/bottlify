@@ -1139,11 +1139,11 @@
    ]
   },
   {
-   "path": "tools/lib/test-turn.mjs",
+   "path": "tools/lib/test-preload.mjs",
    "category": "lib",
    "kind": "library",
    "browser": false,
-   "question": "A turn of the event loop after each test, loaded into every test file by test-run.mjs, so that a file whose tests await nothing is heard of while it works",
+   "question": "Loaded into every test file by test-run.mjs: a turn of the event loop after each test, so that a file whose tests await nothing is heard of, and each t.after hook dropped once it has run, so that a file does not hold every engine it made",
    "command": "",
    "tests": [
     "tools/lib/test-run.test.js"

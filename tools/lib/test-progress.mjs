@@ -21,8 +21,8 @@
  * `TEST_PROGRESS_TOTAL` is the number of files (the runner knows it);
  * `TEST_PROGRESS_STAGE` names the stage; `TEST_PROGRESS_LIMIT_MS` is how long a
  * test may run (default 30 000); `TEST_PROGRESS_ROOT` is what files are named from
- * (default the working directory). Its counts at the end are left in
- * `$TEST_PROGRESS_FILE.json` for the runner (tools/lib/test-run.mjs).
+ * (default the working directory). Its counts are left in
+ * `TEST_PROGRESS_STATE` for the runner (tools/lib/test-run.mjs).
  */
 
 import { execFileSync } from 'node:child_process';
@@ -31,6 +31,7 @@ import { relative, resolve } from 'node:path';
 import { inspect } from 'node:util';
 
 const FILE = process.env.TEST_PROGRESS_FILE;
+const STATE = process.env.TEST_PROGRESS_STATE ?? null;
 const TOTAL = Number(process.env.TEST_PROGRESS_TOTAL ?? 0);
 const STAGE = process.env.TEST_PROGRESS_STAGE ?? 'tests';
 const LIMIT = Number(process.env.TEST_PROGRESS_LIMIT_MS ?? 30_000);
@@ -89,7 +90,7 @@ function endProcess(pid){
  * @returns {AsyncGenerator<string>}
  */
 export default async function* progress(source){
-    const state = FILE ? `${FILE}.json` : null;
+    const state = STATE;
     /**
      * @type {{ began: number, done: [string, number, boolean][], pass: number, fail: number,
      *     skipped: number, long: [string, number][], failures: string[] }}
@@ -141,7 +142,7 @@ export default async function* progress(source){
     // The state for the runner as well as the line: what was done and what ran
     // when it was written, so a runner that dies still says where.
     const write = ()=>{
-        if (!FILE)
+        if (!FILE || !STATE)
         {
             return;
         }
@@ -150,8 +151,8 @@ export default async function* progress(source){
             const listed = failures.length === 0 ? ''
                 : `\nfailed (${failures.length}):\n${failures.slice(-20).join('\n')}`;
             writeFileSync(FILE, `${line()}${listed}\n`);
-            writeFileSync(`${FILE}.json`, JSON.stringify({ began, done, pass, fail, skipped, long,
-                failures, running: [...running.keys()] }));
+            writeFileSync(STATE, JSON.stringify({ began, done, pass, fail,
+                skipped, long, failures, running: [...running.keys()] }));
         }
         catch {
             // A status file that cannot be written loses the view, not the run.
