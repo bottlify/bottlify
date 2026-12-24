@@ -19,6 +19,7 @@ import { createMetrics } from '../log/internal/metrics.js';
 import { RoomRefused, createDoorbell, createMemory, openDoorbell, openTable }
     from '@bottlify/cellar';
 import { RunNames } from '../../system/object-names.js';
+import { ListedProcesses, ProcessDirectory } from '../../system/process-directory.js';
 import { testLog, testRun } from '../log/testing.fixture.js';
 import { oneExecutorCpu } from './internal/cpu.fixture.js';
 import { stackByEsp } from '../cpu/stack-pointer.fixture.js';
@@ -1044,8 +1045,8 @@ test('a gone process on this thread gives its names back, and a name another pro
     assert.deepEqual(names(), [], 'the last process gone, every name is free');
 });
 
-test('a process in a worker of its own finds a process of the run by id across the link: its'
-    + ' exit is a stand-in for the run\'s event, and its code is asked there', async t=>{
+test('a process in a worker of its own finds a process in the run\'s list by its id: its exit is'
+    + ' a stand-in for the run\'s event, its code read of the list', async t=>{
     const { objectHandlers } = await import('../../system-objects.js');
     const { createSyncObjects } = await import('./internal/sync.js');
     const run = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
@@ -1054,11 +1055,14 @@ test('a process in a worker of its own finds a process of the run by id across t
         exited: run.createEvent({ manualReset: true, signalled: false, name: 'process 8120' }) };
     const memory = await createMemory({ memory: { hot: 8 << 20 } });
     t.after(()=>memory.close());
+    const directory = new ProcessDirectory(memory);
+    directory.set(record.id, record);
     const { objects } = objectHandlers({ table: new RunNames(memory), run: memory,
-        processes: new Map([[record.id, record]]), wake(){} });
+        processes: directory, wake(){} });
+    const listed = new ListedProcesses(directory.join(), memory);
     const kernel = /** @type {any} */ (await kernelModule.create(
         { stacks: { base: STACK_BASE, size: STACK_SIZE },
-            run: memory, remoteObjects: { ...objects, onWake(){} } },
+            run: memory, remoteObjects: { ...objects, listed, onWake(){} } },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: await withLog(name=>(name === 'cpu' ? fakeCpu() : fakeMemory())),
@@ -1222,13 +1226,14 @@ test('a remote process record lives with its handles, never with the observing m
     setFlagsFromString('--expose-gc');
     const gc = runInNewContext('gc');
     let opens = 0;
-    const remoteObjects = {
+    let ended = false;
+    const remoteObjects = { listed: {
         process(/** @type {number} */ id){
             opens++;
-            return { id: -1 - id, exitCode: null, threadId: id + 1, imagePath: 'image.exe' };
+            return { id, completed: ended, exitCode: ended ? 3 : 259, threadId: id + 1,
+                imagePath: 'image.exe' };
         },
-        exitCode: ()=>3,
-    };
+    } };
     const kernel = /** @type {any} */ (await kernelModule.create(
         { stacks: { base: STACK_BASE, size: STACK_SIZE }, remoteObjects },
         /** @type {any} */ ({
@@ -1251,8 +1256,9 @@ test('a remote process record lives with its handles, never with the observing m
     assert.ok(await letGo(record, gc), 'both handles closed');
     assert.ok(await letGo(peek, gc), 'a lookup without a handle');
     const again = kernel.processes.find(8);
-    assert.equal(again.exitCode, 3);
     assert.equal(opens, 3, 'a new descriptor on reopen');
+    ended = true;
+    assert.equal(again.exitCode, 3);
     assert.equal(kernel.processes.find(8), again, 'an earlier collection cannot evict this record');
     await kernelModule.dispose();
 });

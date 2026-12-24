@@ -9,7 +9,7 @@
  * targets hooked once it is placed.
  */
 
-import { floatBits } from '../system/floats.js';
+import { bitsFloat, floatBits } from '../system/floats.js';
 
 /**
  * @typedef {Object} GuestMemory
@@ -17,7 +17,6 @@ import { floatBits } from '../system/floats.js';
  * @property {(address: number, value: number) => void} writeU8
  * @property {(address: number) => number} readU32
  * @property {(address: number, value: number) => void} writeU32
- * @property {(address: number, count: number, into: number[] | Float32Array) => void} readF32sInto
  * @property {(address: number, length: number) => Uint8Array} window
  */
 
@@ -186,8 +185,6 @@ export async function bindSidecar(deps){
  * @param {GuestMemory} memory
  */
 export function createGuestView(memory){
-    const floatScratch = new Float32Array(1);
-
     /**
      * @param {number} at @param {number} count @param {number} bytesPerElement
      * @param {Float32ArrayConstructor | Int32ArrayConstructor} Ctor
@@ -208,10 +205,7 @@ export function createGuestView(memory){
             memory.writeU8(at, value);
         },
         i32: (/** @type {number} */ at)=>memory.readU32(at) | 0,
-        f32: (/** @type {number} */ at)=>{
-            memory.readF32sInto(at, 1, floatScratch);
-            return floatScratch[0];
-        },
+        f32: (/** @type {number} */ at)=>bitsFloat(memory.readU32(at)),
         writeF32: (/** @type {number} */ at, /** @type {number} */ value)=>{
             memory.writeU32(at, floatBits(value));
         },

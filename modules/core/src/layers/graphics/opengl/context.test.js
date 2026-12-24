@@ -524,9 +524,11 @@ test('a compiled list snapshots a float-vector argument, so a caller reusing its
     scratch.set([9, 9, 9, 9]); // overwritten again, well before the list is ever run
 
     gl.glCallList(list);
-    assert.deepEqual(gl.glGetProgramEnvParameterfvARB(GL.VERTEX_PROGRAM_ARB, 0), [1, 2, 3, 4],
+    assert.deepEqual([...gl.glGetProgramEnvParameterfvARB(GL.VERTEX_PROGRAM_ARB, 0) ?? []],
+        [1, 2, 3, 4],
         'the first call kept the values it had when it was recorded');
-    assert.deepEqual(gl.glGetProgramEnvParameterfvARB(GL.VERTEX_PROGRAM_ARB, 1), [5, 6, 7, 8],
+    assert.deepEqual([...gl.glGetProgramEnvParameterfvARB(GL.VERTEX_PROGRAM_ARB, 1) ?? []],
+        [5, 6, 7, 8],
         'and the second kept its own, not the scratch\'s later contents');
 
     done();

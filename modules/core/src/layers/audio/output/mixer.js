@@ -374,11 +374,11 @@ function createSharedMixer(options){
     };
 
     /**
-     * The device's count of blocks as last seen, and when it was seen to move: from the first
-     * look, as the program's clock may not be there yet when its mixer is made.
+     * The device's count of blocks as last seen, and when it was seen to move. An inherited
+     * output stands before its program has a clock: there it is counted from the first look.
      */
-    let blocksSeen = -1;
-    let movedAt = 0;
+    let blocksSeen = isFresh ? counts.look()[BLOCKS] : -1;
+    let movedAt = isFresh ? clock() : 0;
     /** What `standing` last answered: a track reads it at every write, and no clock for it. */
     let stands = false;
     /** Whether the device takes nothing, and has not for `STANDS_MS`: looked at once a turn. */
