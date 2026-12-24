@@ -138,14 +138,14 @@ export function createForming(state){
      */
     const holding = ()=>settings.holdMs > 0 && workerUrl !== null;
     /** The engine thread's time forming may take now (`holdMs`), refilled at
-     * `HOLD_SHARE` of the time that passes, and when it was last brought up to date. */
-    let credit = settings.holdMs;
-    let creditAt = performance.now();
+     * `HOLD_SHARE` of the time that passes, and when it was last brought up to date. Numbers in
+     * place: a variable the functions share is given a new one at each write. */
+    const credit = Float64Array.of(settings.holdMs, performance.now());
     const creditNow = ()=>{
         const now = performance.now();
-        credit = Math.min(settings.holdMs, credit + (now - creditAt) * HOLD_SHARE);
-        creditAt = now;
-        return credit;
+        credit[0] = Math.min(settings.holdMs, credit[0] + (now - credit[1]) * HOLD_SHARE);
+        credit[1] = now;
+        return credit[0];
     };
     const hasCompile = ()=>toPublish.some(batch=>batch.compile.length > 0);
     const sendNext = ()=>{
@@ -204,6 +204,14 @@ export function createForming(state){
         return top;
     };
 
+    const phasesNow = ()=>PHASES.map(phase=>counts[phase]);
+    /** The turn begun at `startedAt`, by the phase it spent the most on. Apart from
+     * `translateNow`: what an inner function takes of it is an object made at every call.
+     * @param {number[]} before @param {number} startedAt */
+    const notePhases = (before, startedAt)=>{
+        const took = phasesNow().map((ms, k)=>ms - before[k]);
+        noteHeld(PHASES[took.indexOf(Math.max(...took))].slice(0, -2), startedAt);
+    };
     /**
      * One batch: formed here, and emitted here too while no worker takes it.
      * What `translatePending` runs, synchronously throughout; the time it
@@ -217,7 +225,7 @@ export function createForming(state){
             return translateStep();
         }
         const startedAt = performance.now();
-        const before = settings.timings === true ? PHASES.map(phase=>counts[phase]) : null;
+        const before = settings.timings === true ? phasesNow() : null;
         try
         {
             return translateStep();
@@ -225,12 +233,11 @@ export function createForming(state){
         finally
         {
             creditNow();
-            credit -= performance.now() - startedAt;
+            credit[0] -= performance.now() - startedAt;
             armResume();
             if (before !== null)
             {
-                const took = PHASES.map((phase, k)=>counts[phase] - before[k]);
-                noteHeld(PHASES[took.indexOf(Math.max(...took))].slice(0, -2), startedAt);
+                notePhases(before, startedAt);
             }
         }
     };
