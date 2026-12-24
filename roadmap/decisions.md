@@ -3180,7 +3180,9 @@ wait, 89 % before:
 It is no raise by priority, as A305's is: only the place among equals changes. Over mixes of threads
 on one to three executors a ready one stands no longer than 5 ms for each thread and for each pair of
 one that waits and one that computes. One that asks for more than its part still goes behind its
-equals, now more often in its work than at its wait's end.
+equals, now more often in its work than at its wait's end, and theirs are whole quanta then: what
+they ran in its waits paid for it, and counted against them as well it left a computing thread 40 %
+beside one of 3 ms of work and 1 of wait, where 50 is its part.
 *2026-12-22, revised 2026-12-24.*
 
 **A309. An object's value in a D3DX effect is a pointer of the process, a structure's members follow

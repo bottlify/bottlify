@@ -925,10 +925,25 @@ export function createScheduler(options){
 
     const quantumMs = options.quantumMs ?? 0;
     /**
+     * Whether `other` is ready or running in its own place, not ahead of its equals.
+     * @param {any} other
+     */
+    const computes = other=>!other.ahead && (other.state === ThreadState.READY
+        || other.state === ThreadState.RUNNING);
+    /**
      * To the back of the queue, its quantum whole again: what it had is used, or given away.
+     * Behind one that ran ahead the others' are whole too: what they ran in its waits has paid
+     * for it (`paidByWait`), and counted against them as well it left them less than their part.
      * @param {any} thread
      */
     const giveWay = thread=>{
+        for (let i = 0; thread.ahead && i < threads.length; i++)
+        {
+            if (computes(threads[i]))
+            {
+                threadFields.numbers(threads[i])[QUANTUM_USED] = 0;
+            }
+        }
         threadFields.numbers(thread)[QUANTUM_USED] = 0;
         thread.ahead = false;
         moveTo(threads, threads.indexOf(thread), threads.length - 1);
@@ -943,9 +958,7 @@ export function createScheduler(options){
         let computing = 0;
         for (let i = 0; i < threads.length; i++)
         {
-            const other = threads[i];
-            computing += other !== thread && !other.ahead && (other.state === ThreadState.READY
-                || other.state === ThreadState.RUNNING) ? 1 : 0;
+            computing += threads[i] !== thread && computes(threads[i]) ? 1 : 0;
         }
         const processors = cpu.executors().length + 1;
         return Math.max(0, wall() - row[LAST_RAN] - (times[AHEAD] - row[AHEAD_AT]))

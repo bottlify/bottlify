@@ -1833,7 +1833,7 @@ for (const executors of [1, 2])
         executors}`, ()=>{
         for (const equals of [1, 2, 3, 7].slice(executors - 1))
         {
-            for (const [work, wait] of [[0.25, 10], [1, 10], [2.5, 10], [1, 1]])
+            for (const [work, wait] of [[0.25, 10], [1, 10], [2.5, 10], [1, 1], [3, 1]])
             {
                 const { waits, late, worst, share, elsewhere } = besideComputing({
                     waiters: [[work, wait]], equals, executors });
