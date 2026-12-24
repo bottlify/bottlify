@@ -31,7 +31,7 @@ import { INTERVAL, seesWhatItMade } from './check-garbage.mjs';
 
 /** Milliseconds a program runs before it is measured: translated, and its JS compiled. */
 const SETTLE_MS = 3500;
-/** The windows and the length of each. */
+/** The windows and the length of each, of a run not asked for longer ones. */
 const WINDOWS = 3;
 const WINDOW_MS = 600;
 
@@ -60,11 +60,13 @@ const kindOf = name=>(name === MAIN ? 'engine' : name.startsWith('executor') ? '
     : name.startsWith('fake-graphics-worker') ? 'graphics'
         : name.startsWith('translator') ? 'translator' : name);
 
-const [name, what] = process.argv.slice(2);
+const [name, what, longer = '1'] = process.argv.slice(2);
 const scenario = ENDLESS[name];
-if (!scenario || !['objects', 'numbers'].includes(what))
+if (!scenario || !['objects', 'numbers'].includes(what)
+    || !(Number(longer) >= 1))
 {
-    throw new Error(`garbage-run.mjs ${Object.keys(STEPS).join('|')} objects|numbers`);
+    throw new Error(`garbage-run.mjs ${Object.keys(STEPS).join('|')} objects|numbers`
+        + ' [times longer]');
 }
 const heaps = await sampleHeaps({ interval: INTERVAL });
 const gpu = createFakeDevice({ workDone: true, quiet: true });
@@ -136,7 +138,7 @@ for (let window = 0; window < WINDOWS; window++)
     const madeBefore = known.made;
     await heaps.begin();
     const began = performance.now();
-    await sleep(WINDOW_MS);
+    await sleep(WINDOW_MS * Number(longer));
     const ms = performance.now() - began;
     const madeHere = known.made - madeBefore;
     const profiles = await heaps.end();

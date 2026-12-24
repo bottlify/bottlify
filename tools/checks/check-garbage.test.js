@@ -7,7 +7,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-    agreed, anew, judge, medianOf, nodesOwn, refuseOutside, seesWhatItMade, settled, shrink,
+    agreed, anew, decide, doubted, judge, medianOf, nodesOwn, refuseOutside, seesWhatItMade,
+    settled, shrink,
 } from './check-garbage.mjs';
 
 const RUN = 'runHere modules/core/src/threads.js';
@@ -113,7 +114,7 @@ test('a step\'s garbage is in every window, a lump in one', ()=>{
             ({ site: `${site}:7`, bytes, samples })) });
     const found = settled([window({ step: [1000, 20], lump: [90000, 80] }),
         window({ step: [1100, 20] }), window({ step: [900, 19], late: [10, 1] })]);
-    assert.deepEqual(found.get('step'), { bytes: 10, line: 7, steady: true });
+    assert.deepEqual(found.get('step'), { bytes: 10, line: 7, everywhere: true, steady: true });
     assert.equal(found.get('lump')?.steady, false);
     assert.equal(found.get('late')?.steady, false);
 });
@@ -173,4 +174,48 @@ test('what a wait makes, and a thread\'s numbers, are held by the waits a step h
     const both = agreed(run({ [WAIT]: 400 }, 0, 5), run({ [WAIT]: 90 }, 0, 2));
     assert.equal(both.engine.waits, 2);
     assert.equal(anew([run({ [WAIT]: 80 }, 0, 3)]).engine.waits, 3);
+});
+
+/** A site as windows of so many samples show it. @param {number[]} samples */
+const windowsOf = samples=>settled(samples.map(count=>({ steps: 100,
+    sites: count === 0 ? [] : [{ site: `${RUN}:7`, bytes: count * 1000, samples: count }] })));
+/** @param {number[]} samples */
+const sampledIn = samples=>({ engine: { numbers: 0, grain: 0.1, sites: windowsOf(samples) } });
+const NONE = { engine: { sites: {}, numbers: 0 } };
+
+test('an unlisted site in every window with too few samples in one is in doubt, not passed', ()=>{
+    assert.deepEqual(judge(sampledIn([5, 3, 8]), NONE), []);
+    assert.deepEqual(doubted(sampledIn([5, 3, 8]), NONE).map(({ site })=>site), [RUN]);
+    assert.deepEqual(doubted(sampledIn([5, 0, 8]), NONE), [], 'a window without it: no step\'s');
+    assert.deepEqual(doubted(sampledIn([5, 4, 8]), NONE), [], 'accused, not in doubt');
+    assert.deepEqual(doubted(sampledIn([5, 3, 8]),
+        { engine: { sites: { [RUN]: 5 }, numbers: 0 } }), [], 'listed');
+    // One run accused it and the next had it in fewer samples: this passed.
+    const both = agreed(sampledIn([5, 4, 8]), sampledIn([6, 2, 7]));
+    assert.deepEqual(judge(both, NONE), []);
+    assert.equal(doubted(both, NONE).length, 1);
+});
+
+test('longer windows accuse a site in doubt or clear it; one they cannot is said', async()=>{
+    const doubts = doubted(sampledIn([5, 3, 8]), NONE);
+    /** @param {number[][]} runs  the samples of each longer run's windows */
+    const by = async runs=>{
+        /** @type {number[]} */
+        const asked = [];
+        const found = await decide(doubts, async longer=>{
+            asked.push(longer);
+            return { engine: windowsOf(runs[asked.length - 1]) };
+        });
+        return { asked, found };
+    };
+    assert.deepEqual(await by([[20, 24, 19]]), { asked: [4],
+        found: [`engine: ${RUN}:7 allocates 200 bytes a step and is not listed`] });
+    assert.deepEqual(await by([[9, 0, 0]]), { asked: [4], found: [] });
+    assert.deepEqual(await by([[2, 5, 4], [9, 8, 16]]), { asked: [4, 16],
+        found: [`engine: ${RUN}:7 allocates 90 bytes a step and is not listed`] });
+    const { asked, found } = await by([[2, 5, 4], [3, 9, 9]]);
+    assert.deepEqual(asked, [4, 16]);
+    assert.match(found.join(), /^engine: .*:7 is not decided: some 90 bytes a step, not listed/);
+    assert.match((await decide(doubts, async()=>({}))).join(), /not decided/, 'its thread is gone');
+    assert.deepEqual(await decide([], ()=>assert.fail('nothing in doubt, nothing measured')), []);
 });

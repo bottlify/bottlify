@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { globSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT } from '../lib/common.mjs';
-import { PACKAGES, asked, filesOf } from './test-stages.mjs';
+import { PACKAGES, asked, filesOf, summaryOf } from './test-stages.mjs';
 
 test('words name stages and packages, none of either is all, and an unknown one is refused', ()=>{
     const all = Object.keys(PACKAGES);
@@ -30,4 +30,15 @@ test('every test file of the repository is in one stage of one package', ()=>{
     const there = globSync(['modules/**/*.{test,itest}.js', 'tools/**/*.{test,itest}.js'],
         { cwd: REPO_ROOT }).filter(file=>!/node_modules|[/\\](?:dist|reports)[/\\]/.test(file));
     assert.deepEqual(there.filter(file=>!listed.includes(file)), []);
+});
+
+test('a run over another Cellar than the one needed says so at its end, and one over the right'
+    + ' one does not', ()=>{
+    const report = ['[unit cork] 3 files, 9 pass, 0 fail, 0 skipped'];
+    const line = 'Cellar: how it stands';
+    assert.equal(summaryOf({ state: 'right', line }, report), report[0]);
+    for (const state of /** @type {const} */ (['wrong', 'not measured']))
+    {
+        assert.equal(summaryOf({ state, line }, report), `${line}\n${report[0]}`);
+    }
 });
