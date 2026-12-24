@@ -26,12 +26,12 @@ async function run(executable, { audio = {}, ...options } = {}){
     try
     {
         const code = await app.run({ timeoutMs: 60_000 });
-        const bridge = /** @type {any[]} */ (app.diagnostics())
+        const bridge = /** @type {any[]} */ (app.debug.tables())
             .find(layer=>layer.name === 'bridge');
         const crossed = (/** @type {string[]} */ (bridge?.metrics?.byFunction ?? []))
             .filter(line=>/::(GetCurrentPosition|Lock|Unlock) /.test(line))
             .reduce((sum, line)=>sum + Number(line.split(' ')[1]), 0);
-        const { inGuest } = /** @type {any[]} */ (app.diagnostics())
+        const { inGuest } = /** @type {any[]} */ (app.debug.tables())
             .find(layer=>layer.name === 'audio').metrics;
         return { code, crossed, answers: inGuest };
     }

@@ -47,7 +47,6 @@ import { INTERACTIVE_SESSION } from './teb.js';
 import { dropUnclaimed } from './pipes.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 /** Codes this surface reports. */
 const ERROR_SUCCESS = 0;
@@ -605,7 +604,8 @@ export function createSpawnFunctions(host){
      * @param {boolean} wide
      */
     const imageFileName = wide=>({
-        argBytes: 12,
+        sig: 'DWORD K32GetProcessImageFileName(HANDLE hProcess, LPSTR/LPWSTR lpImageFileName, '
+            + 'DWORD nSize)',
         /** @param {number[]} args */
         handler: ([handle, buffer, size])=>{
             const named = imagePathOf(handle);
@@ -641,7 +641,8 @@ export function createSpawnFunctions(host){
      * @param {boolean} wide
      */
     const queryImageName = wide=>({
-        argBytes: 16,
+        sig: 'BOOL QueryFullProcessImageName(HANDLE hProcess, DWORD dwFlags, '
+            + 'LPSTR/LPWSTR lpExeName, PDWORD lpdwSize)',
         /** @param {number[]} args */
         handler: ([handle, flags, buffer, size])=>{
             const named = imagePathOf(handle);
@@ -995,7 +996,6 @@ export function createSpawnFunctions(host){
                 + 'LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL bInheritHandles, '
                 + 'DWORD dwCreationFlags, LPVOID lpEnvironment, LPCSTR lpCurrentDirectory, '
                 + 'LPSTARTUPINFOA lpStartupInfo, LPPROCESS_INFORMATION lpProcessInformation)',
-            argBytes: 40,
             /** @param {number[]} args */
             handler: ([application, commandLine, , , inherit, flags, environment, directory,
                 startup, information])=>create(
@@ -1201,14 +1201,8 @@ export function createSpawnFunctions(host){
 
         ...processMemory,
 
-        QueryFullProcessImageNameA: signed(
-            'BOOL QueryFullProcessImageNameA(HANDLE hProcess, '
-                + 'DWORD dwFlags, LPSTR/LPWSTR lpExeName, PDWORD lpdwSize)',
-            queryImageName(false)),
-        QueryFullProcessImageNameW: signed(
-            'BOOL QueryFullProcessImageNameW(HANDLE hProcess, '
-                + 'DWORD dwFlags, LPSTR/LPWSTR lpExeName, PDWORD lpdwSize)',
-            queryImageName(true)),
+        QueryFullProcessImageNameA: queryImageName(false),
+        QueryFullProcessImageNameW: queryImageName(true),
 
         /**
          * psapi's: the image's path in the object manager's terms
@@ -1216,14 +1210,8 @@ export function createSpawnFunctions(host){
          * terminator; a buffer too small for both is refused with
          * ERROR_INSUFFICIENT_BUFFER (Wine's psapi test_GetProcessImageFileName).
          */
-        K32GetProcessImageFileNameA: signed(
-            'DWORD K32GetProcessImageFileNameA(HANDLE hProcess, '
-                + 'LPSTR/LPWSTR lpImageFileName, DWORD nSize)',
-            imageFileName(false)),
-        K32GetProcessImageFileNameW: signed(
-            'DWORD K32GetProcessImageFileNameW(HANDLE hProcess, '
-                + 'LPSTR/LPWSTR lpImageFileName, DWORD nSize)',
-            imageFileName(true)),
+        K32GetProcessImageFileNameA: imageFileName(false),
+        K32GetProcessImageFileNameW: imageFileName(true),
     };
 }
 

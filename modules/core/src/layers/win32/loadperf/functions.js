@@ -14,6 +14,8 @@
  * taken, said once with its command line, and answers success.
  */
 
+import { partsOf } from '../../../system/signature.js';
+
 const ERROR_SUCCESS = 0;
 
 /** A command line's length to read; longer than any `lodctr` takes. */
@@ -37,19 +39,21 @@ export function createLoadperfFunctions(host){
         }
         return ERROR_SUCCESS;
     };
-    /** @param {string} api @param {boolean} wide */
-    const entry = (api, wide)=>({
-        argBytes: 8,
+    /** @param {string} sig @param {boolean} wide */
+    const entry = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
-        handler: ([line])=>taken(api, line === 0 ? ''
+        handler: ([line])=>taken(partsOf(sig).name, line === 0 ? ''
             : host.guest.text(line, wide, wide ? MAX_LINE * 2 : MAX_LINE)),
     });
     return {
-        // DWORD LoadPerfCounterTextStrings(LPTSTR lpCommandLine, BOOL bQuietModeArg)
-        LoadPerfCounterTextStringsA: entry('LoadPerfCounterTextStringsA', false),
-        LoadPerfCounterTextStringsW: entry('LoadPerfCounterTextStringsW', true),
-        // DWORD UnloadPerfCounterTextStrings(LPTSTR lpCommandLine, BOOL bQuietModeArg)
-        UnloadPerfCounterTextStringsA: entry('UnloadPerfCounterTextStringsA', false),
-        UnloadPerfCounterTextStringsW: entry('UnloadPerfCounterTextStringsW', true),
+        LoadPerfCounterTextStringsA: entry('DWORD LoadPerfCounterTextStringsA('
+            + 'LPCSTR lpCommandLine, BOOL bQuietModeArg)', false),
+        LoadPerfCounterTextStringsW: entry('DWORD LoadPerfCounterTextStringsW('
+            + 'LPCWSTR lpCommandLine, BOOL bQuietModeArg)', true),
+        UnloadPerfCounterTextStringsA: entry('DWORD UnloadPerfCounterTextStringsA('
+            + 'LPCSTR lpCommandLine, BOOL bQuietModeArg)', false),
+        UnloadPerfCounterTextStringsW: entry('DWORD UnloadPerfCounterTextStringsW('
+            + 'LPCWSTR lpCommandLine, BOOL bQuietModeArg)', true),
     };
 }

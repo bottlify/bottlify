@@ -111,7 +111,7 @@ const PLACED = `(async()=>{
     const app = window.__bottlify__.app;
     const ids = [...new Set(((await app.debug?.processes?.()) ?? []).map(one=>one.id))];
     const all = ids.length > 0 ? await Promise.all(ids.map(id=>app.debug.diagnosticsOf(id)))
-        : [await app.diagnostics()];
+        : [await app.debug.tables()];
     const by = {};
     for (const d of all)
     {

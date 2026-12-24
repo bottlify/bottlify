@@ -1496,13 +1496,15 @@ export function createSeh64(host){
 
             /** vcruntime140's names for the two. */
             __intrinsic_setjmp: {
-                convention: 'cdecl', argBytes: 8, addresses: [0, 1],
+                sig: 'int __intrinsic_setjmp(_JUMP_BUFFER *env, void *frame)',
+                convention: 'cdecl',
                 long: ()=>SETJMP64_CODE,
                 /** @param {number[]} args */
                 handler: ([buffer, frame])=>setJump(buffer, frame),
             },
             __intrinsic_setjmpex: {
-                convention: 'cdecl', argBytes: 8, addresses: [0, 1],
+                sig: 'int __intrinsic_setjmpex(_JUMP_BUFFER *env, void *frame)',
+                convention: 'cdecl',
                 long: ()=>SETJMP64_CODE,
                 /** @param {number[]} args */
                 handler: ([buffer, frame])=>setJump(buffer, frame),
@@ -1753,7 +1755,6 @@ export function createSeh64(host){
                     + 'DWORD64 BaseAddress, DWORD Length, '
                     + 'PGET_RUNTIME_FUNCTION_CALLBACK Callback, PVOID Context, '
                     + 'PCWSTR OutOfProcessCallbackDll)',
-                argBytes: 32,
                 /** @param {number[]} args */
                 handler: ([id, idHigh, base, baseHigh, length, callback, context])=>(
                     unwinder.install(joined(id, idHigh), joined(base, baseHigh), length >>> 0,

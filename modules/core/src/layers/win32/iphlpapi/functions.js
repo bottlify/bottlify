@@ -831,7 +831,7 @@ export function createIphlpapiFunctions(host){
         },
 
         /**
-         * DWORD IpReleaseAddress(PIP_ADAPTER_INDEX_MAP AdapterInfo) and
+         * IpReleaseAddress and
          * IpRenewAddress: the address is the network's, handed out with the
          * run rather than leased from a DHCP server this machine could ask
          * again, so neither can be done for the adapter. An index that is no
@@ -844,7 +844,7 @@ export function createIphlpapiFunctions(host){
                 ? ERROR_INVALID_PARAMETER : ERROR_NOT_SUPPORTED),
         },
         IpRenewAddress: {
-            argBytes: 4,
+            sig: 'DWORD IpRenewAddress(PIP_ADAPTER_INDEX_MAP AdapterInfo)',
             /** @param {number[]} args */
             handler: ([map])=>(map === 0 || readU32(wholeAddress(map)) !== INDEX
                 ? ERROR_INVALID_PARAMETER : ERROR_NOT_SUPPORTED),

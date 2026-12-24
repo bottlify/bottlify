@@ -158,6 +158,21 @@
    "read": "A line a run, of the main thread's heap. Live is the heap's size and held its capacity, both less extraMemorySize, each at its most over the readings: held far above live is garbage JavaScriptCore keeps blocks for. extraMemorySize is what it counts outside its heap; it reads several times the rss, so what it means here is not understood and it is no figure of memory. The input program reads its devices in a loop with no frame between, hundreds of thousands of calls a second, far past any game: it shows that garbage alone makes the heap hold several times its live size, not what a game holds. Workers' heaps are not read. Bun is no dependency of this repository; without --bun, or with one that does not run, the tool says not measured and fails."
   },
   {
+   "path": "tools/run/text-look.mjs",
+   "category": "run",
+   "browser": true,
+   "question": "How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside smoothed glyphs laid on whole pixels and a plain cut; and does any letter lose its ink unsmoothed?",
+   "command": "node tools/run/text-look.mjs [--out DIR]",
+   "tests": [],
+   "parts": [
+    "tools/run/text-look/"
+   ],
+   "kind": "instrument",
+   "sample": "Tahoma 8               today   0.60 (H) 0.98  -\nTahoma 8               cut     0.00 (i) 1.04  il\nMS Sans Serif 8        today   0.73 (x) 0.99  -\nMS Sans Serif 8        cut     0.00 (i) 1.03  ilj\n300 glyphs drawn the first time: unsmoothed 4.6 times what smoothed ones take (1.8 to 5.1)",
+   "source": "node tools/run/text-look.mjs, headless Chromium 1243 on Linux with the Liberation faces standing in, 2026-12-24",
+   "read": "A letter's ink unsmoothed over its ink smoothed: 1 is all of it, 0 a letter that is gone, and the last column the letters left with less than half. `today` is the engine's own, laid on whole pixels and cut; `cut` the browser's glyph cut where it lies. It ends with 1 where `today` leaves a letter less than half. The pictures lie in DIR, `-x4` four times as large: black on white, white on blue, grey on a button's face. The faces are the browser's own, so the answer is that machine's: run it on Windows for Tahoma itself. A glyph is drawn once and kept, so the ratio is of a first drawing."
+  },
+  {
    "path": "tools/run/wake-latency.mjs",
    "category": "run",
    "browser": true,
@@ -848,6 +863,18 @@
    "sample": "declarations: 0 exports missing, 0 added, 1682 fields differ\n  KERNEL32.dll!CreateRemoteThread sizes: undefined -> [2]\n  KERNEL32.dll!CreateRemoteThreadEx addresses: undefined -> [1,3,4,6,7]\n  KERNEL32.dll!CreateRemoteThreadEx sizes: undefined -> [2]",
    "source": "diff-declarations.mjs diff old.json new.json --limit 3 (the tree before and after W2 moved the signatures into the specs; every difference is a field the old table did not declare)",
    "read": "The first line is the proof: no export missing or added. Each line after it is one field of one export that differs, before -> after; \"undefined -> [..]\" is a declaration the new tree has and the old did not. A field that is lost (a value -> undefined) is a regression.",
+   "kind": "instrument"
+  },
+  {
+   "path": "tools/checks/diff-handlers.mjs",
+   "category": "checks",
+   "browser": false,
+   "question": "Do two checkouts' win32 handlers do the same for the same calls, each through its own decode of the arguments?",
+   "command": "node tools/checks/diff-handlers.mjs <old checkout> [--bits 32|64] [--only REGEXP] [--calls N] [--seed N]",
+   "tests": [],
+   "sample": "KERNEL32.dll!DeleteAtom: ffffffff was, ffff is: ffffffff:ffffffff ffff\ndiff-handlers: 9414 handlers at 32 bits, 8 calls each: 1 differ, 1 not steady (msvcrt.dll!rand_s), 1 did not come back (msvcrt.dll!_memicmp_l)",
+   "source": "diff-handlers.mjs <97b349e> --bits 32 --calls 8, the bridge's decode by kind at both widths against the tree before it, 2026-12-23",
+   "read": "A line for each function that differs: what it answered in the old tree and in the new, whether the memory it wrote differs, and the slots it was given (high:low). Here DeleteAtom, handed an ATOM with ones above it, answers the sixteen bits. Not steady: two calls of the old tree differ by themselves. Did not come back: stopped after eight seconds, and not compared.",
    "kind": "instrument"
   },
   {
@@ -1708,6 +1735,22 @@
    ],
    "parts": [
     "tools/checks/method-signatures-baseline.json"
+   ]
+  },
+  {
+   "path": "tools/checks/check-signatures.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "How many exports have no signature, name a type of no kind, or patch a parameter's width by hand; each number only falls (--list says which)",
+   "command": "node tools/checks/check-signatures.mjs [--write] [--list [library]]",
+   "tests": [
+    "tools/checks/check-signatures.test.js",
+    "tools/checks/handler-parameters.test.js"
+   ],
+   "parts": [
+    "tools/checks/signatures-baseline.json",
+    "tools/checks/handler-parameters.mjs"
    ]
   },
   {

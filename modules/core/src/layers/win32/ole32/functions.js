@@ -57,7 +57,7 @@ import {
     SIGNATURE as OBJREF_SIGNATURE, beginCustomHeader, decodeObjref, encodeObjref,
 } from './objref.js';
 import { utf16z } from '../common/utf16.js';
-import { signed, partsOf } from '../../../system/signature.js';
+import { partsOf } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
 import { blockLayouts } from '../kernel32/teb.js';
 
@@ -402,10 +402,9 @@ const CLIPBOARD_NAME_UNITS = 256;
 const MEMCTX_TASK = 1;
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
- * All of these are stdcall, which is the bridge's default, so none of them says
- * so. `argBytes` is the size of the argument list the guest compiled against.
+ * All of these are stdcall, which is the bridge's default, so none of them says so.
  *
  * @param {OleHost} host
  */
@@ -1587,26 +1586,23 @@ export function createOleFunctions(host){
         return S_OK;
     };
 
-    const stringFromGuid = {
-        argBytes: 8,
-        /** @param {number[]} args */
-        handler: ([rguid, ppsz])=>{
-            const out = wholeAddress(ppsz);
-            const guid = guidAt(rguid);
-            if (guid === null || out === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const block = host.heap.allocate((GUID_STRING_LENGTH + 1) * 2);
-            guest.setPtr(out, 0);
-            if (block === 0)
-            {
-                return E_OUTOFMEMORY;
-            }
-            writeOleString(block, guid);
-            guest.setPtr(out, block);
-            return S_OK;
-        },
+    /** @param {number[]} args */
+    const stringFromGuid = ([rguid, ppsz])=>{
+        const out = wholeAddress(ppsz);
+        const guid = guidAt(rguid);
+        if (guid === null || out === 0)
+        {
+            return E_INVALIDARG;
+        }
+        const block = host.heap.allocate((GUID_STRING_LENGTH + 1) * 2);
+        guest.setPtr(out, 0);
+        if (block === 0)
+        {
+            return E_OUTOFMEMORY;
+        }
+        writeOleString(block, guid);
+        guest.setPtr(out, block);
+        return S_OK;
     };
 
     /**
@@ -4778,12 +4774,14 @@ export function createOleFunctions(host){
          * The same string as StringFromGUID2, in a block the caller frees
          * with CoTaskMemFree.
          */
-        StringFromCLSID: signed(
-            'HRESULT StringFromCLSID(REFCLSID rclsid, LPOLESTR *ppsz)',
-            stringFromGuid),
-        StringFromIID: signed(
-            'HRESULT StringFromIID(REFIID rclsid, LPOLESTR *ppsz)',
-            stringFromGuid),
+        StringFromCLSID: {
+            sig: 'HRESULT StringFromCLSID(REFCLSID rclsid, LPOLESTR *ppsz)',
+            handler: stringFromGuid,
+        },
+        StringFromIID: {
+            sig: 'HRESULT StringFromIID(REFIID rclsid, LPOLESTR *ppsz)',
+            handler: stringFromGuid,
+        },
 
         /**
          * On Windows this also resolves a ProgID through the registry, which is

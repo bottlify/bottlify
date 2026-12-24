@@ -38,7 +38,7 @@ export function createIeframe(host){
         // open before it lets go of the library.
         SetQueryNetSessionCount: { argBytes: 4,
             handler: ([command])=>browsers.sessionCount(command >>> 0) },
-        DllCanUnloadNow: { argBytes: 0, handler: ()=>S_FALSE },
+        DllCanUnloadNow: { sig: 'HRESULT DllCanUnloadNow(void)', handler: ()=>S_FALSE },
     };
 
     return { functions, navigated: browsers.navigated };

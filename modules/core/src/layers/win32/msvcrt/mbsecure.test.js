@@ -8,13 +8,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMultiByteFunctions } from './mbstring.js';
 import { fakeMemory } from './harness.test.js';
+import { addSecondNames, MSVCRT_SECOND_NAMES } from './second-names.js';
 
 const build = ()=>{
     const memory = fakeMemory();
     /** @type {number[]} */
     const errno = [];
-    const table = /** @type {Record<string, any>} */ (createMultiByteFunctions({},
-        { ...memory, errno: code=>errno.push(code) }));
+    const table = addSecondNames(createMultiByteFunctions({},
+        { ...memory, errno: code=>errno.push(code) }), MSVCRT_SECOND_NAMES);
     /** @param {number[]} values */
     const bytes = values=>{
         const at = memory.allocate(32);

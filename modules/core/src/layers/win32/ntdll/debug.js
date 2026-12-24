@@ -25,7 +25,6 @@ import { STATUS } from './status.js';
 import { createRefusals } from '../common/refusal.js';
 import { blockLayouts } from '../kernel32/teb.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 /** The processor's breakpoint, as DbgBreakPoint raises it. */
 const STATUS_BREAKPOINT = 0x80000003;
@@ -292,18 +291,14 @@ export function createDebugFunctions(host){
             handler: ()=>host.kernel32.RaiseException?.handler([STATUS_BREAKPOINT, 0, 0, 0]) ?? 0,
         },
 
-        DbgUiIssueRemoteBreakin: signed(
-            'NTSTATUS DbgUiIssueRemoteBreakin(HANDLE Process)',
-            refuse('DbgUiIssueRemoteBreakin',
-                { argBytes: 4, answer: STATUS.NOT_IMPLEMENTED, why })),
+        DbgUiIssueRemoteBreakin: refuse('NTSTATUS DbgUiIssueRemoteBreakin(HANDLE Process)',
+            { answer: STATUS.NOT_IMPLEMENTED, why }),
 
         /** The kernel debugger's own channel, of which there is none. */
-        NtSystemDebugControl: signed(
-            'NTSTATUS NtSystemDebugControl(SYSDBG_COMMAND, PVOID, '
-                + 'ULONG, PVOID, ULONG, PULONG)',
-            refuse('NtSystemDebugControl',
-                { argBytes: 24, answer: STATUS.NOT_IMPLEMENTED,
-                    why: 'there is no kernel debugger' })),
+        NtSystemDebugControl: refuse('NTSTATUS NtSystemDebugControl(SYSDBG_COMMAND, PVOID, ULONG, '
+            + 'PVOID, ULONG, PULONG)', {
+            answer: STATUS.NOT_IMPLEMENTED, why: 'there is no kernel debugger',
+        }),
     };
     return functions;
 }

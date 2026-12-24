@@ -779,10 +779,12 @@ export function alphaBlend(options){
     const convert = options.convert ?? null;
     const dest = options.dest;
     const looked = dest.bitCount === 4 || dest.bitCount === 8;
+    // A source with no byte beside its colour is opaque there, and the mix with it.
+    const spare = (options.src?.bitCount ?? 32) < 32 ? 0xff000000 : 0;
     return stretchEach(options, (x, y, src, left, top)=>{
         const read = src.read(left, top);
-        const mixed = blendPixel(convert ? colourOf(dest, convert(read)) : read, dest.read(x, y),
-            constant, perPixel);
+        const mixed = blendPixel((convert ? colourOf(dest, convert(read)) : read) | spare,
+            dest.read(x, y), constant, perPixel);
         dest.write(x, y, looked ? fiveBits(mixed) : mixed);
     });
 }

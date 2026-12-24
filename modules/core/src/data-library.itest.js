@@ -56,7 +56,7 @@ async function read(bits, flags, bundled, flatSpace = true){
     {
         assert.equal(await app.run({ timeoutMs: 30000 }), 0);
         const journal = await app.files.read('C:\\journal.bin');
-        const { sourced, filled } = app.diagnostics().find(
+        const { sourced, filled } = (await app.debug.tables()).find(
             (/** @type {any} */ table)=>table.name === 'cpu').metrics.frames;
         return { words: [...new Uint32Array(journal.buffer, journal.byteOffset,
             journal.length / 4)], sourced, filled };
