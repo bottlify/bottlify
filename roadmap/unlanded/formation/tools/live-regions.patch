@@ -1,0 +1,64 @@
+diff --git a/modules/cork/src/runtime/diagnostics.js b/modules/cork/src/runtime/diagnostics.js
+index 93da5c468..72e95af27 100644
+--- a/modules/cork/src/runtime/diagnostics.js
++++ b/modules/cork/src/runtime/diagnostics.js
+@@ -592,6 +592,8 @@ export function createDiagnostics(state){
+     const diagnostics = kindOf=>{
+         fold();
+         // None once the runtime ended, its regions' facts gone.
++        globalThis.__rt = rt;
++        if (!rt.facts.ended()) { globalThis.__live = [...rt.regions].map(r=>({ entry: r.entry, top: r.anyTop ? -1 : r.entryTop, starts: [...rt.facts.spans(r.facts)].map(x=>[...x]), at: r.slots.map(slot=>rt.entries?.eipOf?.(slot) ?? slot), slots: r.slots.length, blocks: r.blocks, copies: r.copies, ever: rt.entered.ever(r.entry), lately: rt.entered.lately(r.entry), heat: r.heat, target: (r.targets ?? []).length, closed: rt.facts.closed(r.facts).length })); globalThis.__held = [...rt.heldModules.values()].map(h=>({ bytes: h.bytes, functions: h.functions, entries: [...h.records].map(r=>[r.entry, r.anyTop ? -1 : r.entryTop]) })); }
+         const spanned = rt.facts.ended() ? null : [...rt.regions].map(({ entry, facts })=>
+             ({ entry, spans: rt.facts.spans(facts) }));
+         const profiled = import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling ? spanned : null;
+diff --git a/modules/cork/src/runtime/publish.js b/modules/cork/src/runtime/publish.js
+index 372c6acec..93a5f6629 100644
+--- a/modules/cork/src/runtime/publish.js
++++ b/modules/cork/src/runtime/publish.js
+@@ -247,6 +247,7 @@ export function createPublish(state){
+                 unpublish([one.replaces]);
+             }
+         }
++        takeOver(region, record, labels, cut, top);
+         const fn = bindFunction(record, instance, built.exportName ?? 'r0');
+         for (let i = 0; i < labels.length; i += 2)
+         {
+@@ -449,6 +450,38 @@ export function createPublish(state){
+             checked: one.checked, copies: one.copies === true, ...precisionJob(one) };
+     };
+ 
++    const takeOver = (/** @type {any} */ region, /** @type {any} */ record, /** @type {any} */ labels, /** @type {any} */ cut, /** @type {any} */ top)=>{
++        const T = /** @type {any} */ (globalThis).__take ??= { seen: 0, start: 0, head: 0, middle: 0, startKB: 0, headKB: 0, middleKB: 0, publish: 0 };
++        T.publish++;
++        const mode = /** @type {any} */ (settings).takeOver ?? 0;
++        const mine = new Set();
++        for (let i = 0; i < labels.length; i += 2)
++        {
++            if (!cut?.has(labels[i + 1]) && !heldStarts.has(labels[i] * 16 + top)) mine.add(labels[i]);
++        }
++        const olds = new Set();
++        for (const start of mine)
++        {
++            const slot = entries.entryOf(start, top);
++            const old = slot >= 0 ? recordOf.get(slot) : undefined;
++            if (old && regions.has(old)) olds.add(old);
++        }
++        /** @type {Set<number>} */
++        const calls = new Set(), heads = new Set();
++        for (const { start, exit } of region.blocks ?? [])
++        {
++            (exit.kind === 'call' ? calls : heads);
++            if (exit.kind === 'call') exit.targets.forEach((/** @type {number} */ to)=>calls.add(to));
++            else exit.targets.forEach((/** @type {number} */ to)=>{ if (to <= start) heads.add(to); });
++        }
++        for (const old of olds)
++        {
++            if (!old.slots.every((/** @type {number} */ slot)=>mine.has(entries.eipOf(slot)) && entries.topOf(slot) === top)) continue;
++            const kind = calls.has(old.entry) || old.entry === region.entry ? 'start' : heads.has(old.entry) ? 'head' : 'middle';
++            T[kind]++; T[`${kind}KB`] += [...rt.facts.spans(old.facts)].reduce((/** @type {number} */ s, /** @type {any} */ [x, y])=>s + y - x, 0);
++            if (mode === 2 || mode === 1 && kind !== 'middle') unpublish([old]);
++        }
++    };
+     /** The keys asked for again because a copy of their bytes was wrong, and whether one that
+      * was so twice was said. @type {Set<number>} */
+     const misread = new Set();

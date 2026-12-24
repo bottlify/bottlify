@@ -1,0 +1,36 @@
+diff --git a/modules/cork/src/runtime/entry-count.js b/modules/cork/src/runtime/entry-count.js
+index bfd7c06e5..28748823a 100644
+--- a/modules/cork/src/runtime/entry-count.js
++++ b/modules/cork/src/runtime/entry-count.js
+@@ -61,6 +61,7 @@ globalThis.process?.on?.('exit', ()=>{
+         first.filter(({ times })=>times < 1024).length} of ${first.length}`);
+     for (const [entry, tops] of several.sort((a, b)=>b[1].size - a[1].size).slice(0, 12))
+     {
++        for (const top of tops.keys()) lines.push(`    ${entry.toString(16)}/${top} asked: ${(globalThis.__who?.get(`${entry.toString(16)}/${Math.max(top, 0)}`) ?? ['nobody']).join(' | ')}`);
+         lines.push(`${entry.toString(16)}: ${[...tops].map(([top, { times, bytes: size }])=>
+             `top ${top} ${times} times ${size} B`).join(', ')}`);
+     }
+diff --git a/modules/cork/src/runtime/forming.js b/modules/cork/src/runtime/forming.js
+index 90ec8b1ee..645ba6cde 100644
+--- a/modules/cork/src/runtime/forming.js
++++ b/modules/cork/src/runtime/forming.js
+@@ -533,6 +533,7 @@ export function createForming(state){
+                     && !batch.some(([queued])=>queued === keyOf(callee, top)))
+                 {
+                     batch.push([keyOf(callee, top), callee]);
++                    { const W = (globalThis.__who ??= new Map()); const k = `${callee.toString(16)}/${top}`; W.set(k, [...W.get(k) ?? [], `callee of ${eip.toString(16)}/${entryTop} at ${Math.round(rt.corkRetired / 1e3)}K`]); }
+                     if (profiling)
+                     {
+                         calleesBatched.add(callee);
+diff --git a/modules/cork/src/runtime/runtime.js b/modules/cork/src/runtime/runtime.js
+index 2de05c3e0..eedd90be5 100644
+--- a/modules/cork/src/runtime/runtime.js
++++ b/modules/cork/src/runtime/runtime.js
+@@ -494,6 +494,7 @@ export function createCorkRuntime(env){
+          */
+         framesWritten: rt.framesWritten,
+         noteHot(eip, top = 0, hotness = 0){
++            { const W = (globalThis.__who ??= new Map()); const k = `${eip.toString(16)}/${top & 7}`; const l = W.get(k) ?? []; if (l.length < 6) W.set(k, [...l, `noteHot by ${(new Error().stack ?? '').split('\n').slice(2, 4).map(x=>x.trim().split(' ')[1]).join('<')} heat ${hotness} at ${Math.round(rt.corkRetired / 1e3)}K`]); }
+             if (!settings.translate)
+             {
+                 return;

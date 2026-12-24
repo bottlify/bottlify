@@ -1,0 +1,1044 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Publication: a formed or stored region made an entry of the run. A region
+ * is stamped with its pages' generations, read again where the guest ran past
+ * its forming, and published from the instance of its module
+ * (`applyBuilt`); a relinked one is moved to its function in the new module
+ * (`relinkOne`). A batch the store held is instantiated here; one it did not
+ * is emitted on a worker or here and stored (`finishBatch`, `publishBatch`).
+ * Where the work here is bounded (`holdMs`), what is ready waits in
+ * `toPublish` and goes a credit's worth a call (`publishOn`), its store hits'
+ * modules compiled off the thread first (`compileOn`).
+ */
+
+import { Cut } from './cut-module.js';
+import { formationOf, hashRegion, releaseBlocks, withRecords } from '../region.js';
+import { emitBatch, relinkJob } from './emit-built.js';
+import { ANY_TOP, keyOf } from './entries.js';
+import { PageFlag } from './pages.js';
+import { packRegion } from './cache.js';
+import { SUMMARY_PARTS, crtOf, emptyAt, outside, summaryOf, throughStack } from './summary.js';
+import { eachPiece } from './region-words.js';
+import { usesX87 } from './variants.js';
+
+/** @typedef {import('./state.js').RegionRecord} RegionRecord */
+/** @typedef {import('./state.js').Pending} Pending */
+/** @typedef {import('./state.js').Waiting} Waiting */
+/** @typedef {import('./state.js').Publishing} Publishing */
+
+/** @param {Record<string, number>} counted @param {string} label */
+const tally = (counted, label)=>{
+    counted[label] = (counted[label] ?? 0) + 1;
+};
+
+/** @param {Record<string, number>} counted @param {[string, number][] | undefined} pairs */
+function addCounts(counted, pairs){
+    if (!pairs)
+    {
+        return;
+    }
+    for (let i = 0; i < pairs.length; i++)
+    {
+        const pair = pairs[i];
+        counted[pair[0]] = (counted[pair[0]] ?? 0) + pair[1];
+    }
+}
+
+/**
+ * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
+ *     made of what this returns
+ */
+export function createPublish(state){
+    const rt = /** @type {import('./state.js').State} */ (state);
+    const { cacheVersion, clock, codeBase, codePages, codeShared, emitLayout, entries,
+        formOptions, found, read, settings } = /** @type {import('./state.js').Base} */ (state);
+    const { EVICT_HOLD, WATCH_REGIONS, barrenAdd, batchInstances, bindFunction, byPage,
+        checkedAt, closedIn, closedPages, compiledBytes, countExtents, counts, cover, coverKeys,
+        crtFormed, dropped, emitOptions, evictedKeys, freeTranslator, heldStarts,
+        inFlight, instantiate, joinHeld, noteTaken, keepBatch, noteWay, ownKeys,
+        precisionFlags, precisionJob, precisionOf, recordOf, refused, refusedWhy,
+        regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
+        stackPages, stamp, storeKey, storedOf, storeModule, trace,
+        uncoverKeys, unpublish, watch } = rt;
+    // The milliseconds emitted on this thread, read on every build: what a
+    // host's pool takes as a want for a worker (`translatedHere`). The
+    // translator's phase timings are a diagnostic and read 0 in a shipped
+    // build, and a pool going by them never lent a process its worker again
+    // once it had given it back.
+    let emittedHereMs = 0;
+    /** @type {Publishing[]} */
+    const toPublish = [];
+    let workerRequest = 0;
+
+    /** Folds what the emitter left out into the run's refusal maps, the reads of
+     * flags the fast default leaves undefined into theirs, and the x87 status-word
+     * reads it let see what it relaxed into their count.
+     * @param {{ unsupported?: [string, number][], refusals?: [string, number][],
+     *     relaxedReads?: [string, number][], x87RelaxedReads?: number }} built */
+    const foldTranslation = built=>{
+        counts.x87RelaxedReads += built.x87RelaxedReads ?? 0;
+        addCounts(relaxedFlagReads, built.relaxedReads);
+        addCounts(refused, built.unsupported);
+        addCounts(refusedWhy, built.refusals);
+    };
+    /** Batch modules instantiated since the last relink began. */
+    let modulesSinceRelink = 0;
+    /** The records of this relink's regions on their way to the store, for the other
+     * executors to take once there (`relinksStored`). @type {Promise<void>[]} */
+    const relinkPuts = [];
+    // What the translated code had retired when the last of them was published: a
+    // relink waits until none has come for a while (`relinkQuiet`).
+    let modulePublishedAt = 0;
+
+    /** @param {Set<number>} pages */
+    const touched = pages=>{
+        for (const page of pages)
+        {
+            if (dropped.has(page))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    /** @param {number} start @param {number} end */
+    const markPiece = (start, end)=>codePages.markCode(start, end - start);
+    /** @param {import('./summary.js').RegionSummary} summary */
+    const markCode = summary=>eachPiece(summary, 0, SUMMARY_PARTS, markPiece);
+
+    /**
+     * Stamps a built or stored region and publishes every block start as an
+     * entry: its function out of the instance of the module that holds it.
+     * The whole of the publish half of the old batch loop, so a worker's
+     * answer and an inline emission take the same path.
+     *
+     * @param {{ region: import('../region.js').Region, entryTop: number, stamp: string,
+     *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
+     *     frameFallback?: number, ownWindows?: boolean, copies?: boolean,
+     *     loose?: boolean, wrapped?: boolean, flat?: boolean, anyTop?: boolean,
+     *     byHash?: boolean,
+     *     replaces?: RegionRecord, targets?: [number, number[]][], copying?: boolean,
+     *     sites?: number[], waited?: boolean, moduleKey?: string }} one
+     *     moduleKey: the stored module its function is in;
+     *     replaces: the region it is formed again from, with
+     *     the callees of its indirect calls (`targets`), or with copies of the blocks inside
+     *     its loops (`copying`); sites: the indirect calls it was formed again for, each
+     *     spending one of its own reforms;
+     *     waited: the guest ran between its forming and now
+     * @param {Omit<import('./cache.js').CachedRegion, 'module' | 'instructions'>} built
+     * @param {WebAssembly.Instance} instance
+     * @returns {number} 1 when a region was published, 0 when it was dropped
+     */
+    const applyBuilt = (one, built, instance)=>{
+        const { region } = one;
+        inFlight.delete(keyOf(region.entry, one.entryTop));
+        const eip = region.entry;
+        const publishAt = clock();
+        // A store before publication need not move a generation. Recheck
+        // regions the guest ran past and keep sources on previously dropped pages.
+        const keepsSources = region.sources !== undefined && touched(region.pages);
+        const moved = one.stamp !== stamp(region.pages) || one.waited === true || keepsSources;
+        if ((moved && (region.sources !== undefined
+            ? sourcesChanged(region.sources, 0, 0x100000000)
+            : one.stamp !== stamp(region.pages) || hashRegion(read, region) !== region.hash))
+            || ((one.wide === true || one.narrow === true)
+                && precisionOf(region) !== (one.wide === true ? 'wide' : 'narrow'))
+            || (one.floats === true && roundedKeys.has(keyOf(region.entry, one.entryTop)))
+            || (one.loose && !rt.loose)
+            || (one.wrapped && rt.readsChecked)
+            || (one.flat && rt.mapped)
+            || rt.spansSeam(region.entry, one.entryTop, region.stops)
+            || (one.checked !== true && checkedAt(region, one.entryTop))
+            || (((one.frameFallback ?? 0)
+                & (rt.frameFallbacks.get(keyOf(region.entry, one.entryTop)) ?? 0))
+                !== (rt.frameFallbacks.get(keyOf(region.entry, one.entryTop)) ?? 0))
+            || (one.ownWindows !== true && ownKeys.has(keyOf(region.entry, one.entryTop))))
+        {
+            // A page of it was written while the batch was built.
+            counts.publishMs += clock() - publishAt;
+            counts.dropped++;
+            return 0;
+        }
+        const cut = built.cut.length ? new Set(built.cut) : null;
+        const closed = built.closed ?? [];
+        const closedSet = closed.length ? new Set(closed) : null;
+        // Entries for every block start but the cut ones; a region with x87
+        // in it is keyed by the top it was compiled for. A block closed in a
+        // loop is no x87 matter.
+        // One with none is the same code at every top: where a block that is no
+        // entry keys it by one all the same, that is the top it was asked at, not
+        // the one its record was stored under - a store's hit entered at the
+        // stored top left the asked one with no entry, and the exit came again.
+        const withX87 = usesX87(region);
+        const { labels } = built;
+        let entered = 0;
+        let openCut = false;
+        for (let i = 0; i < labels.length; i += 2)
+        {
+            const isCut = cut !== null && cut.has(labels[i + 1]);
+            entered += isCut ? 0 : 1;
+            openCut ||= isCut && !closedSet?.has(labels[i]);
+        }
+        const top = withX87 ? built.entryTop
+            : openCut ? one.entryTop : ANY_TOP;
+        if (entered === 0)
+        {
+            // Every block leaves at once (an instruction the other executor's
+            // first): nothing to enter, nothing to keep.
+            counts.publishMs += clock() - publishAt;
+            barrenAdd(eip, top, 'every block cut');
+            return 0;
+        }
+        // Kept for the record a relink stores this region under again.
+        const summary = summaryOf(region, one.entryTop);
+        if (outside(summary))
+        {
+            // No entry, page or holder has been published at this point.
+            counts.publishMs += clock() - publishAt;
+            barrenAdd(eip, top, 'code outside the translation block');
+            return 0;
+        }
+        /** @type {RegionRecord} */
+        const record = {
+            entry: region.entry, slots: [], table: -1,
+            facts: rt.facts.put(summary, labels, closed),
+            ...settings.summaries === false || rt.summaryStored() ? {} : { summary },
+            entryTop: one.entryTop, hash: region.hash,
+            linked: built.linked === true, wide: one.wide === true, loose: one.loose === true,
+            wrapped: one.wrapped === true, flat: one.flat === true,
+            narrow: one.narrow === true, floats: one.floats === true,
+            frameFallback: one.frameFallback, checked: one.checked === true,
+            ownWindows: one.ownWindows === true,
+            moduleKey: one.moduleKey,
+            copies: one.copies === true, blocks: labels.length / 2,
+            anyTop: one.anyTop ?? !withX87,
+            ...((one.byHash ?? one.replaces?.byHash) === true ? { byHash: true } : {}),
+            ...formationOf(region, one.targets),
+        };
+        if (keepsSources && codeShared === null)
+        {
+            // A store into code met this page before: what forming read is kept,
+            // so the next store there is judged by what it changes (`storedInto`).
+            record.sources = region.sources;
+        }
+        if (one.replaces !== undefined)
+        {
+            // Formed again with its indirect calls' callees, or with copies:
+            // the old region's entries give way to this one's.
+            record.targets = one.targets;
+            record.unformed = one.replaces.unformed;
+            record.reforms = new Map(one.replaces.reforms ?? []);
+            for (const site of one.copying === true ? [] : one.sites ?? [])
+            {
+                record.reforms.set(site, (record.reforms.get(site) ?? 0) + 1);
+            }
+            // The same code for the merges' bounds: formed again, it would
+            // otherwise start over at none.
+            record.merged = one.replaces.merged;
+            record.movedAlone = one.replaces.movedAlone;
+            if (regions.has(one.replaces))
+            {
+                unpublish([one.replaces]);
+            }
+        }
+        const fn = bindFunction(record, instance, built.exportName ?? 'r0');
+        for (let i = 0; i < labels.length; i += 2)
+        {
+            const start = labels[i];
+            const label = labels[i + 1];
+            if (cut !== null && cut.has(label))
+            {
+                continue;
+            }
+            // A block that left held when entered at its start (`heldOnEntry`) is
+            // no entry of a region that formed it in, published again or relinked.
+            if (start !== region.entry && heldStarts.has(start * 16 + top))
+            {
+                entries.noteStart(start);
+                continue;
+            }
+            // An address another region's entry already holds stays that
+            // region's: the record keeps only the entries it made, or a relink
+            // of it would put its function under the other's label (and a drop
+            // of it would take the other's entry away) -- unless there it is
+            // a copy of a block inside a loop (a label past twice its blocks,
+            // `emitCopies`) and here it is not: a run entered there goes on in
+            // this region's loops rather than in a flat dispatch.
+            const empty = settings.emptyCalls !== false ? emptyAt(summary, start) : 0;
+            noteWay(start, 'published');
+            let slot = entries.add(start, fn, label, top, record.table, empty);
+            const holder = recordOf.get(slot);
+            if (entries.fnOf(slot) !== fn && holder !== undefined && entries.topOf(slot) === top
+                && entries.labelOf(slot) >= 2 * (holder.blocks ?? Infinity)
+                && label < labels.length)
+            {
+                entries.remove(slot);
+                recordOf.delete(slot);
+                holder.slots = holder.slots.filter(other=>other !== slot);
+                slot = entries.add(start, fn, label, top, record.table, empty);
+            }
+            // The same function there already -- this region published again
+            // from an instance a running record of it holds -- stays that
+            // record's: an entry two records list is taken away by the first
+            // dropped (`evict`) and named still by the other.
+            const owner = recordOf.get(slot);
+            if (entries.fnOf(slot) === fn && (owner === undefined || !regions.has(owner)))
+            {
+                record.slots.push(slot);
+                recordOf.set(slot, record);
+                entries.hold(slot, record.facts);
+            }
+        }
+        // A cut block start has no entry here: an address the runtime must
+        // answer for with a region of its own at the machine's top, so a miss
+        // there is a candidate, not an unknown address. A block closed in a
+        // loop is this region's to answer for, formed again with copies once
+        // translated code keeps leaving for it (`missAt`); the interpreter
+        // runs through it to the loop's head, which has an entry.
+        if (cut)
+        {
+            for (let i = 0; i < labels.length; i += 2)
+            {
+                const start = labels[i];
+                const label = labels[i + 1];
+                if (cut.has(label) && !closedSet?.has(start))
+                {
+                    entries.noteStart(start);
+                }
+            }
+        }
+        for (const start of closed)
+        {
+            let holders = closedIn.get(start);
+            if (holders === undefined)
+            {
+                holders = new Set();
+                closedIn.set(start, holders);
+                const page = start >>> 12;
+                closedPages.set(page, (closedPages.get(page) ?? 0) + 1);
+                codePages.set(page, PageFlag.CLOSED);
+            }
+            holders.add(record);
+        }
+        markCode(summary);
+        // Only a low code page can coincide with an unchecked stack store.
+        if (codeBase === 0 && rt.loose && (stackPages.size > 0 || codeShared !== null))
+        {
+            for (const page of region.pages)
+            {
+                if (!rt.watchable(page))
+                {
+                    const on = region.blocks.find(block=>block.start >>> 12 === page);
+                    stackCodeSeen('stackCode', `code at 0x${(on?.start ?? page * 4096)
+                        .toString(16)} on a stack, in the region at 0x${
+                        region.entry.toString(16)}`);
+                    // Dropping loose neighbours can clear pages this region just marked.
+                    markCode(summary);
+                    break;
+                }
+            }
+        }
+        for (const page of region.pages)
+        {
+            let set = byPage.get(page);
+            if (!set)
+            {
+                set = new Set();
+                byPage.set(page, set);
+            }
+            set.add(record);
+            watch(page, WATCH_REGIONS);
+        }
+        countExtents(record, 1);
+        regions.add(record);
+        addCounts(crtFormed, crtOf(summary));
+        if (record.loose && !rt.loose && throughStack(summary))
+        {
+            // Its own code lies on a stack (`stackCodeSeen` above, which ran before
+            // it was among the regions): its stores through esp, untested, could
+            // write it. Asked for again, it is formed tested.
+            unpublish([record]);
+            counts.dropped++;
+            counts.publishMs += clock() - publishAt;
+            return 0;
+        }
+        // With other executors, the bytes are read again now that the pages say
+        // there is code on them: a store another executor made before its check
+        // could see that is caught here, one after it by the check. Its own
+        // slices do not tell this one (`waited`), and the store moved no
+        // generation while the pages held no code.
+        if (codeShared !== null && (region.sources !== undefined
+            ? sourcesChanged(region.sources, 0, 0x100000000)
+            : hashRegion(read, region) !== region.hash))
+        {
+            unpublish([record]);
+            counts.dropped++;
+            counts.publishMs += clock() - publishAt;
+            return 0;
+        }
+        rt.transferChecks?.publish(record, summary, built);
+        joinHeld(record, instance);
+        const bounced = evictedKeys.get(keyOf(region.entry, one.entryTop));
+        if (bounced !== undefined && record.held !== undefined)
+        {
+            // Let go and asked for again: what the program runs does not fit
+            // under the ceiling, so its module stays a while, longer each time,
+            // and the return counts as a visit at relink.
+            counts.broughtBack++;
+            record.heat = (record.heat ?? 0) + 1;
+            record.held.keepUntil = Math.max(record.held.keepUntil,
+                rt.corkRetired + EVICT_HOLD * 2 ** Math.min(bounced - 1, 6));
+        }
+        counts.publishMs += clock() - publishAt;
+        return 1;
+    };
+
+    /**
+     * Where the store keeps a batch's module, the time it took counted as the
+     * store's (`storeMs`) whichever path publishes it.
+     *
+     * @param {any} store @param {import('./emit-built.js').BuiltBatch} batch
+     * @returns {string | undefined}
+     */
+    const moduleKey = (store, batch)=>{
+        if (store === null)
+        {
+            return undefined;
+        }
+        const storeAt = clock();
+        const key = storeModule(store, batch);
+        counts.storeMs += clock() - storeAt;
+        return key;
+    };
+
+    /**
+     * A module's instance made live, the one account of it for a fresh batch,
+     * a store hit and a relinked chunk: kept under its key, and, when it is
+     * new translation (`counted`), a step toward the next relink and the
+     * moment its quiet is measured from. A relinked chunk is neither.
+     *
+     * @param {WebAssembly.Instance | null} instance @param {string | undefined} key
+     * @param {boolean} counted
+     */
+    const moduleLive = (instance, key, counted)=>{
+        if (instance !== null && key !== undefined)
+        {
+            keepBatch(key, instance);
+        }
+        if (counted)
+        {
+            modulesSinceRelink++;
+            modulePublishedAt = rt.corkRetired;
+        }
+    };
+
+    /**
+     * A formed region as this thread emits it, with its records (`withRecords`); null,
+     * answered `changed` as a worker answers it, where its code was written as it formed.
+     * @param {any} one
+     */
+    const emitJob = one=>{
+        const region = withRecords(one.region, formOptions, one.targets);
+        return region === null ? null : { region, entryTop: one.entryTop,
+            checked: one.checked, copies: one.copies === true, ...precisionJob(one) };
+    };
+
+    /**
+     * An emitted batch: its module instantiated once, kept under its own key
+     * with a record per region naming it, and every region published from it.
+     *
+     * @param {any[]} metas  the formed regions, in the batch's order
+     * @param {import('./emit-built.js').BuiltBatch} batch
+     * @param {WebAssembly.Module | null} compiled  the module, when the worker compiled it
+     * @param {any} store
+     * @param {boolean} [later]  the regions published a credit's worth a call
+     *     (`publishOn`) rather than in this one
+     * @param {number[]} [covers]  what the regions cover until they are published
+     *     (`coveredOut`)
+     * @returns {number} regions published
+     */
+    const publishBatch = (metas, batch, compiled, store, later = false, covers = [])=>{
+        const built = batch.results.filter(result=>result.ok);
+        /** @type {any[]} */
+        const apart = [];
+        /** @type {import('./emit-built.js').EmitJob[]} */
+        const apartJobs = [];
+        for (let i = 0; i < metas.length; i++)
+        {
+            const result = batch.results[i];
+            const job = !result.ok && result.message === 'changed'
+                && metas[i].stamp === stamp(metas[i].region.pages) ? emitJob(metas[i]) : null;
+            if (job !== null)
+            {
+                // The worker formed it otherwise though nobody wrote its bytes: the
+                // region formed here is the one that runs, emitted here. Barren, it
+                // would never be translated, its bytes never written (CLR's
+                // hottest functions, `relinkBatch`).
+                refused[`formed apart at ${metas[i].region.entry.toString(16)}`] = 1;
+                counts.formedApart++;
+                apart.push(metas[i]);
+                apartJobs.push(job);
+            }
+            else if (!result.ok)
+            {
+                refused[`emit at ${metas[i].region.entry.toString(16)}: ${result.message}`] = 1;
+                // Done with, as a region the emitter took is: left in flight,
+                // a candidate the emitter failed on was sent again once overdue
+                // and failed again, and translated code left for it all the while.
+                // Barren until its page is written, which forms it again.
+                inFlight.delete(keyOf(metas[i].region.entry, metas[i].entryTop));
+                barrenAdd(metas[i].region.entry, metas[i].entryTop, `emit: ${result.message}`);
+                counts.emitFailures++;
+            }
+        }
+        const here = apart.length === 0 ? 0 : publishBatch(apart, emitBatch(apartJobs,
+            emitLayout, found, emitOptions()), null, store);
+        if (built.length === 0)
+        {
+            uncoverKeys(covers);
+            return here;
+        }
+        counts.moduleBytes += batch.module.length;
+        const key = moduleKey(store, batch);
+        const instance = instantiate(compiled ?? batch.module, batch.module.length, key);
+        moduleLive(instance, key, true);
+        let published = 0;
+        /** @type {Waiting[] | null} */
+        const waiting = later && instance !== null ? [] : null;
+        for (let i = 0; i < metas.length; i++)
+        {
+            const result = batch.results[i];
+            if (!result.ok)
+            {
+                continue;
+            }
+            foldTranslation(result.region);
+            (globalThis.__made ??= []).push([metas[i].replaces ? metas[i].copying ? 'copies' : 'callees' : 'first', metas[i].region.entry, metas[i].region.entries, metas[i].region.bytes, batch.module.length / built.length, metas[i].region.stops ?? []]); (globalThis.__why ??= {})[globalThis.__made.length - 1] = metas[i].targets && { lately: rt.entered.lately(metas[i].region.entry), ever: rt.entered.ever(metas[i].region.entry), heat: (metas[i].replaces.slots ?? []).map(s=>s), at: Math.round(rt.corkRetired / 1e6), sites: metas[i].sites?.map(a=>a.toString(16)), targets: metas[i].targets.map(([a, t])=>a.toString(16) + ":" + t.length) };
+            if (store !== null)
+            {
+                metas[i].moduleKey = key;
+                const storeAt = clock();
+                trace('put', metas[i]);
+                store.put(storeKey(metas[i]), packRegion({ ...result.region,
+                    module: new Uint8Array(0), moduleKey: key, options: batch.options,
+                    shape: shapeOf(metas[i]) }, cacheVersion),
+                key === undefined ? undefined : { needs: key }).catch(()=>{});
+                counts.storeMs += clock() - storeAt;
+            }
+            if (waiting !== null)
+            {
+                waiting.push({ one: metas[i], built: result.region, instance });
+            }
+            else if (instance !== null)
+            {
+                published += place(metas[i], result.region, instance);
+            }
+        }
+        if (waiting !== null && waiting.length > 0)
+        {
+            publishLater(waiting, covers);
+        }
+        else
+        {
+            uncoverKeys(covers);
+        }
+        return published + here;
+    };
+
+    /**
+     * A relinked chunk: its module instantiated once, and every region of it
+     * still running switched to its function there with the same labels.
+     * The old batch modules go when no region uses them any more -- in the
+     * store as well: each region's record names the relinked module from then
+     * on, and a batch module no record names is dead there. A later run takes
+     * the relinked regions as they are and relinks only what it adds.
+     *
+     * @param {RegionRecord[]} records  the chunk, in the order its jobs went
+     * @param {import('./emit-built.js').BuiltBatch} batch
+     * @param {WebAssembly.Module | null} compiled
+     * @param {any} store
+     * @param {boolean} [later]  the regions moved a credit's worth a call
+     *     (`publishOn`) rather than in this one
+     */
+    const applyRelink = (records, batch, compiled, store, later = false)=>{
+        // Absent from a module another runtime relinked, taken from the store.
+        for (let i = 0; i < records.length && batch.how !== undefined; i++)
+        {
+            tally(counts.relinkHow, batch.how[i]);
+        }
+        if (!batch.results.some(result=>result.ok))
+        {
+            return;
+        }
+        counts.moduleBytes += batch.module.length;
+        counts.relinkBytes += batch.module.length;
+        const key = moduleKey(store, batch);
+        const instance = instantiate(compiled ?? batch.module, batch.module.length, key);
+        if (instance === null)
+        {
+            return;
+        }
+        moduleLive(instance, key, false);
+        // A region left on its old module until it is moved runs the same
+        // code there: each moves on its own.
+        /** @type {Waiting[] | null} */
+        const waiting = later ? [] : null;
+        for (let i = 0; i < records.length; i++)
+        {
+            const result = batch.results[i];
+            if (!result.ok)
+            {
+                continue;
+            }
+            (globalThis.__made ??= []).push([globalThis.__merging ? 'merge' : 'relink', records[i].entry, rt.facts.starts ? rt.facts.starts(records[i].facts) : null, 0, batch.module.length / batch.results.filter(one=>one.ok).length, []]);
+            if (waiting !== null)
+            {
+                waiting.push({ one: records[i], built: result.region, instance,
+                    relink: { store, key, options: batch.options } });
+                continue;
+            }
+            place(records[i], result.region, instance, { store, key, options: batch.options });
+        }
+        if (waiting !== null && waiting.length > 0)
+        {
+            publishLater(waiting);
+        }
+    };
+
+    /**
+     * Moves a running region to its function in a relinked module, should it
+     * still run the code the relink formed again, and stores it as that.
+     *
+     * @param {RegionRecord} record @param {any} region  its translation in the module
+     * @param {WebAssembly.Instance} instance
+     * @param {NonNullable<Waiting['relink']>} relink  where the store keeps the module
+     */
+    const relinkOne = (record, region, instance, { store, key, options })=>{
+        if (!regions.has(record) || !rt.facts.labelled(record.facts, region.labels))
+        {
+            return;
+        }
+        bindFunction(record, instance, region.exportName);
+        rt.transferChecks?.relink(record, region.privateLabels);
+        joinHeld(record, instance);
+        record.linked = true;
+        record.moduleKey = key;
+        counts.relinked++;
+        // Moved to a module another runtime relinked (`relinkedElsewhere`): nothing to store.
+        if (store === null && key !== undefined)
+        {
+            counts.adopted++;
+        }
+        if (store !== null)
+        {
+            const one = storedOf(record);
+            /** @param {import('./summary.js').RegionSummary | null} kept */
+            const again = kept=>store.put(storeKey(one), packRegion({ ...region,
+                module: new Uint8Array(0), moduleKey: key, options, linked: true,
+                shape: shapeOf({ ...one, summary: kept }) },
+            cacheVersion), key === undefined ? undefined : { needs: key });
+            // Read before the record is put over.
+            const summary = rt.summaryKept(one);
+            const put = (summary instanceof Promise ? summary.then(again) : again(summary))
+                .catch(()=>{});
+            if (codeShared !== null)
+            {
+                relinkPuts.push(put);
+            }
+        }
+    };
+    /**
+     * Publishes one region whose module is instantiated, at once or when its
+     * turn comes (`publishOn`): a relinked one moves to its function there
+     * (`relinkOne`), any other is published from it (`applyBuilt`). A batch
+     * emitted here or on a worker, a relink and a store hit all end here.
+     *
+     * @param {any} one @param {any} built  its translation in the module
+     * @param {WebAssembly.Instance} instance
+     * @param {Waiting['relink']} [relink]  where the store keeps a relinked module
+     * @returns {number} 1 when a region was published, 0 otherwise
+     */
+    const place = (one, built, instance, relink)=>{
+        if (relink !== undefined)
+        {
+            relinkOne(one, built, instance, relink);
+            return 0;
+        }
+        const published = applyBuilt(one, built, instance);
+        releaseBlocks(one.region);
+        return published;
+    };
+
+    /**
+     * A batch's regions to publish a credit's worth a call (`publishOn`). A
+     * store hit whose module this run has not instantiated waits for it to be
+     * compiled off this thread (`compileOn`), once for every hit naming it --
+     * by its batch's key, or by itself for a module of its own.
+     *
+     * @param {Waiting[]} waiting
+     * @param {number[]} [covers]  what the regions cover until they are published
+     *     (`coveredOut`)
+     */
+    const publishLater = (waiting, covers = [])=>{
+        /** @type {Publishing['compile']} */
+        const compile = [];
+        /** Each module's exports to compile ahead. @type {Map<string | object, string[]>} */
+        const named = new Map();
+        /** @type {Publishing['compiled']} */
+        const compiled = new Map();
+        for (const { one, built, instance, source, bytes, relink } of waiting)
+        {
+            if (instance !== null || source === undefined || bytes === undefined)
+            {
+                continue;
+            }
+            let ahead = named.get(source);
+            if (ahead === undefined)
+            {
+                named.set(source, ahead = []);
+                // Compiled already by a runtime sharing the store.
+                if (bytes instanceof WebAssembly.Module)
+                {
+                    compiled.set(source, bytes);
+                }
+                else
+                {
+                    compile.push({ source, bytes, ahead });
+                }
+            }
+            // One the program asked for, or one it runs that another executor relinked.
+            if (relink === undefined || rt.entered.lately(one.entry))
+            {
+                ahead.push(built.exportName ?? 'r0');
+            }
+        }
+        toPublish.push({ waiting, next: 0, ready: compile.length === 0, compile, started: [],
+            compiled, instances: new Map(), covers });
+        queueMicrotask(rt.sendNext);
+    };
+
+    /**
+     * Starts compiling the modules of the first batch with any not started, a
+     * credit's worth a call: `WebAssembly.compile` copies and hashes a module's
+     * bytes on this thread before it lets go, a dozen milliseconds for a
+     * batch's modules started at once. The batch is ready once every one of
+     * them is compiled.
+     *
+     * @returns {number} regions published: none
+     */
+    const compileOn = ()=>{
+        const batch = /** @type {Publishing} */ (toPublish.find(one=>one.compile.length > 0));
+        if (rt.workerClosed)
+        {
+            batch.compile.length = 0;
+            batch.ready = true;
+            return 0;
+        }
+        const left = rt.holding() ? rt.creditNow() : Infinity;
+        if (left <= 0)
+        {
+            counts.heldBack++;
+            rt.resumeWanted = true;
+            return 0;
+        }
+        const until = performance.now() + left;
+        while (batch.compile.length > 0)
+        {
+            const { source, bytes, ahead } = /** @type {Publishing['compile'][number]} */ (
+                batch.compile.shift());
+            counts.compiledApart++;
+            // A module the store reads in place is read again and compiled inside that read.
+            batch.started.push((bytes instanceof Uint8Array
+                ? WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes))
+                : bytes.start())
+                .then(module=>(bytes instanceof Uint8Array || bytes.ahead !== true
+                    ? rt.compiledAhead(module, ahead) : module))
+                .then(module=>{
+                    compiledBytes.set(module, bytes.length);
+                    batch.compiled.set(source, module);
+                    const key = source instanceof Cut ? source.key : source;
+                    if (typeof key === 'string')
+                    {
+                        share(key, module, bytes.length);
+                    }
+                }, (/** @type {unknown} */ e)=>{
+                    refused.batch = (refused.batch ?? 0) + 1;
+                    refused[`batch: ${String(e).slice(0, 120)}`] = 1;
+                    batch.compiled.set(source, null);
+                }));
+            if (performance.now() >= until)
+            {
+                break;
+            }
+        }
+        if (batch.compile.length > 0)
+        {
+            rt.resumeWanted = true;
+            return 0;
+        }
+        Promise.all(batch.started).then(()=>{
+            batch.ready = true;
+            rt.sendNext();
+        });
+        return 0;
+    };
+
+    /**
+     * The instance of a store hit's module, made as the first region naming it
+     * is published: made as each was compiled, a batch's modules were all
+     * instantiated in the turn the last compile came back.
+     *
+     * @param {Publishing} batch @param {string | object | undefined} source
+     * @param {boolean} relinked  another executor's relink: no new translation
+     * @returns {WebAssembly.Instance | null}
+     */
+    const instanceFor = (batch, source, relinked)=>{
+        if (source === undefined)
+        {
+            return null;
+        }
+        let made = batch.instances.get(source);
+        if (made === undefined)
+        {
+            const module = batch.compiled.get(source) ?? null;
+            made = module === null ? null : instantiate(module);
+            batch.instances.set(source, made);
+            if (made !== null)
+            {
+                noteTaken(made);
+            }
+            if (made !== null && (typeof source === 'string' || source instanceof Cut))
+            {
+                moduleLive(made, source instanceof Cut ? source.key : source, !relinked);
+            }
+        }
+        return made;
+    };
+
+    /**
+     * Publishes the batches `toPublish` holds from where it stopped, while
+     * the first is ready, until they are all published or the call has taken
+     * the credit; then the next batch may go.
+     *
+     * @returns {number} regions published
+     */
+    const publishOn = ()=>{
+        const left = rt.holding() ? rt.creditNow() : Infinity;
+        if (left <= 0 && !rt.workerClosed)
+        {
+            counts.heldBack++;
+            rt.resumeWanted = true;
+            return 0;
+        }
+        const until = performance.now() + left;
+        let published = 0;
+        let any = false;
+        while (toPublish[0]?.ready === true)
+        {
+            const batch = toPublish[0];
+            // The machine gone, nothing is published.
+            const end = rt.workerClosed ? batch.next : batch.waiting.length;
+            for (; batch.next < end; batch.next++)
+            {
+                if (any && performance.now() >= until)
+                {
+                    counts.publishedInPart++;
+                    rt.resumeWanted = true;
+                    return published;
+                }
+                any = true;
+                const entry = batch.waiting[batch.next];
+                const { one, built, relink } = entry;
+                const instance = entry.instance
+                    ?? instanceFor(batch, entry.source, built.linked === true);
+                if (instance !== null)
+                {
+                    published += place(one, built, instance, relink);
+                }
+            }
+            uncoverKeys(batch.covers);
+            toPublish.shift();
+        }
+        // The asks owed while they waited: as after a batch the store answered
+        // whole, the next goes after this turn.
+        queueMicrotask(rt.sendNext);
+        return published;
+    };
+
+    /**
+     * The publish half of a batch, when its store lookups are back (or at
+     * once, without a store or with one that answers at once): the regions
+     * the store held are instantiated and published, and the rest are
+     * emitted -- on the worker if there is one, inline otherwise -- stored and
+     * published.
+     *
+     * @param {any[]} formed
+     * @param {any} store
+     * @returns {number} regions published
+     */
+    const finishBatch = (formed, store)=>{
+        if (rt.workerClosed)
+        {
+            // The machine went away while the store's bytes were in flight.
+            return 0;
+        }
+        let published = 0;
+        // Where the work here is bounded (`holding`), the hits wait for `publishOn`:
+        // their modules compiled off this thread, then published a credit's
+        // worth a call. A module compiled here held the thread for its whole
+        // size, ten milliseconds for one of five megabytes.
+        /** @type {Waiting[] | null} */
+        const waiting = rt.holding() ? [] : null;
+        for (const one of formed)
+        {
+            if (one.cached === null)
+            {
+                continue;
+            }
+            // A stored region is a function of its batch's module, instantiated
+            // once for every region of it; a record with a module of its own
+            // is that module alone.
+            const { cut } = one;
+            one.moduleKey = one.cached.moduleKey;
+            // A cut is known by itself: its batch's key names a module with every region.
+            const key = cut ? undefined : one.cached.moduleKey;
+            const bytes = cut ? cut.bytes : key === undefined ? one.cached.module
+                : one.moduleBytes;
+            let instance = cut ? cut.instance ?? undefined : key === undefined ? undefined
+                : one.batchInstance ?? batchInstances.get(key);
+            one.batchInstance = undefined;
+            if (waiting !== null)
+            {
+                // The guest runs before it is published; the entry holds the
+                // instance found until then, as `batchInstance` did.
+                one.waited = true;
+                waiting.push({ one, built: one.cached, instance: instance ?? null,
+                    source: cut ?? key ?? one, bytes });
+                continue;
+            }
+            if (instance === undefined)
+            {
+                instance = instantiate(bytes, undefined, key) ?? undefined;
+                if (instance !== undefined)
+                {
+                    noteTaken(instance);
+                }
+                if (instance !== undefined && cut)
+                {
+                    cut.instance = instance;
+                }
+                if (instance !== undefined && (cut || key !== undefined))
+                {
+                    // Another executor's relink taken up is no new code reached here.
+                    moduleLive(instance, key, one.cached.linked !== true);
+                }
+            }
+            if (instance !== undefined)
+            {
+                published += place(one, one.cached, instance);
+            }
+        }
+        if (waiting !== null && waiting.length > 0)
+        {
+            publishLater(waiting, cover(waiting.flatMap(({ one })=>coverKeys(one))));
+        }
+        const unbuilt = formed.filter(one=>one.cached === null && one.first !== true);
+        const firsts = formed.filter(one=>one.first === true);
+        // Built as the region's precision and the shape tests now say, whatever
+        // they said when formed.
+        for (const one of unbuilt)
+        {
+            Object.assign(one, precisionFlags(one.region, one.entryTop));
+            one.loose = rt.loose;
+            one.wrapped = !rt.readsChecked;
+            one.flat = !rt.mapped;
+            one.checked = checkedAt(one.region, one.entryTop);
+        }
+        const translator = unbuilt.length + firsts.length > 0 ? freeTranslator() : null;
+        if (firsts.length > 0 && translator?.words === undefined)
+        {
+            // The one they were kept for has gone: candidates as any other.
+            for (const { region, entryTop } of firsts.splice(0))
+            {
+                inFlight.delete(keyOf(region.entry, entryTop));
+                rt.runtimeApi?.noteHot(region.entry, entryTop, 256);
+            }
+            return finishBatch(unbuilt, store) + published;
+        }
+        if (translator !== null)
+        {
+            // Keep the entries covered until publication, even while the worker is busy.
+            /** @type {Pending} */
+            const pending = { id: ++workerRequest, metas: [...unbuilt, ...firsts], store,
+                at: performance.now(),
+                ...firsts.length > 0 ? { first: rt.askOf(firsts) } : {},
+                alone: rt.postingAlone,
+                // Made anew while the program runs it.
+                ...rt.postingAlone ? { ahead: unbuilt.map((_, at)=>`r${at}`) } : {},
+                covers: cover([...unbuilt, ...firsts].flatMap(coverKeys)) };
+            for (const one of unbuilt)
+            {
+                one.waited = true;
+                // Publication reads the summary. Only a retry needs blocks, replayed from
+                // the original sources so writes during the wait still invalidate the job.
+                const region = one.region;
+                const summary = summaryOf(region, one.entryTop);
+                const { entry, hash, entries: starts, pages, reads, formable, sources, stops,
+                    bases, bytes } = region;
+                one.region = { entry, hash, entries: starts, pages, reads, formable, sources,
+                    stops, bases, bytes, summary };
+                one.formedRegion = undefined;
+                releaseBlocks(region);
+                // By its block starts: a region a record stands for answers them unformed.
+                for (const start of one.region.entries)
+                {
+                    noteWay(start, 'sent');
+                }
+            }
+            const { given, transfer } = rt.pagesFor(unbuilt.map(one=>one.region.reads
+                ?? one.region.pages));
+            rt.postBatch(translator, pending, {
+                jobs: unbuilt.map(one=>relinkJob(one.region, one, precisionJob(one))),
+                ...given, form: formOptions,
+            }, transfer);
+            return published;
+        }
+        if (unbuilt.length > 0)
+        {
+            // The batch in one module, as the worker would have made it; a
+            // region the emitter fails on is named in the report and the
+            // program runs on without it.
+            const jobs = unbuilt.map(emitJob);
+            const emittedAt = performance.now();
+            const batch = emitBatch(jobs, emitLayout, found, emitOptions());
+            emittedHereMs += performance.now() - emittedAt;
+            counts.emitMs += batch.emitMs;
+            counts.encodeMs += batch.encodeMs;
+            published += publishBatch(unbuilt, batch, null, store);
+        }
+        return published;
+    };
+    return {
+        get emittedHereMs(){ return emittedHereMs; },
+        set emittedHereMs(value){ emittedHereMs = value; },
+        toPublish,
+        get workerRequest(){ return workerRequest; },
+        set workerRequest(value){ workerRequest = value; },
+        get modulesSinceRelink(){ return modulesSinceRelink; },
+        set modulesSinceRelink(value){ modulesSinceRelink = value; },
+        get modulePublishedAt(){ return modulePublishedAt; },
+        publishBatch,
+        applyRelink,
+        publishLater,
+        relinkPuts,
+        compileOn,
+        publishOn,
+        finishBatch,
+    };
+}
