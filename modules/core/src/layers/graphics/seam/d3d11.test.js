@@ -648,8 +648,7 @@ for (const elsewhere of [false, true])
     });
 }
 
-test('a 64-bit process places the immediate context\'s ring routines as x86-64; a FLOAT by value'
-    + ' in XMM3 stays the trap', ()=>{
+test('a 64-bit process places the immediate context\'s ring routines as x86-64', ()=>{
     const s = seamed({ pointerSize: 8, long: true, ring: true });
     const { context } = s.create();
     const view = new DataView(s.bytes.buffer, s.bytes.byteOffset);
@@ -657,7 +656,8 @@ test('a 64-bit process places the immediate context\'s ring routines as x86-64; 
     /** @param {string} name */
     const target = name=>view.getUint32(table + slot(ID3D11DEVICECONTEXT_SLOTS, name) * 8, true);
     for (const [name, routine] of [['Draw', 'Draw'], ['VSSetShader', 'ContextVSSetShader'],
-        ['IASetVertexBuffers', 'IASetVertexBuffers'], ['Map', 'ContextMap']])
+        ['IASetVertexBuffers', 'IASetVertexBuffers'], ['Map', 'ContextMap'],
+        ['ClearDepthStencilView', 'ClearDepthStencilView']])
     {
         const at = target(name);
         assert.ok(!s.registered.has(at), `${name}: code, not a trap`);
@@ -665,7 +665,6 @@ test('a 64-bit process places the immediate context\'s ring routines as x86-64; 
         assert.deepEqual([...s.bytes.subarray(at, at + Math.min(host ?? 32, 32) - 1)],
             [...code.subarray(0, Math.min(host ?? 32, 32) - 1)], `${name}: its x86-64`);
     }
-    assert.ok(s.registered.has(target('ClearDepthStencilView')), 'ClearDepthStencilView: the trap');
 });
 
 test('UpdateSubresource and a deferred unmap hand on the program\'s bytes where they lie; a list'

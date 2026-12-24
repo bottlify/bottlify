@@ -846,3 +846,70 @@ test('a program in a worker of its own whose tables run past what its link gathe
     assert.ok(wide > 0, 'its tables came whole while it ran');
     assert.equal(await running, 7, 'and it ran to its end');
 });
+
+/**
+ * A parent that waits for its child in a worker of its own, which is killed as it stands or told
+ * to end: the pages free once both are gone, and what was lost.
+ *
+ * @param {any} t @param {number} cores @param {boolean} kills
+ */
+const childGone = async(t, cores, kills)=>{
+    /** @type {any} */
+    let run;
+    /** @type {any} */
+    let child = null;
+    /** @type {string[]} */
+    const losses = [];
+    const app = await createApp({
+        executable: waitingParent(),
+        imagePath: 'C:\\parent.exe',
+        concurrency: 2,
+        memorySize: 256 << 20,
+        cpu: { cores },
+        onRunMemory: (/** @type {any} */ memory)=>{
+            run = memory;
+            const { attach } = memory;
+            memory.attach = (/** @type {any} */ worker, /** @type {any} */ how)=>{
+                child = how.extra?.imagePlace === undefined && !how.extra?.imageRange ? child
+                    : worker;
+                return attach(worker, how);
+            };
+        },
+        storage: { load: async()=>({
+            files: [{ path: 'C:\\a.exe', bytes: paintsThenWaits() }],
+        }) },
+    });
+    t.after(()=>app.dispose());
+    app.on('loss', (/** @type {any} */ event)=>losses.push(event.detail));
+    let stood = false;
+    const asking = setInterval(async()=>{
+        const now = await app.standing();
+        if (stood)
+        {
+            kills || app.input.send({ kind: 'key', code: 'KeyA', down: true });
+        }
+        else if (now.length === 2 && now[1].diagnostics)
+        {
+            stood = true;
+            assert.equal(run.pages.figures().spaces, 2);
+            kills && child.terminate();
+        }
+    }, 100);
+    t.after(()=>clearInterval(asking));
+    await app.run({ timeoutMs: 60_000 }).catch(()=>{});
+    assert.ok(stood, 'the child stood');
+    const { spaces, held, committed } = run.pages.figures();
+    return { figures: [spaces, held, committed], free: run.pages.free(), losses };
+};
+
+for (const cores of [1, 3])
+{
+    test(`a child in a worker of its own that is killed leaves the run as much memory as one that`
+        + ` ends, on ${cores} executor(s)`, { timeout: 120000 }, async t=>{
+        const ended = await childGone(t, cores, false);
+        const killed = await childGone(t, cores, true);
+        assert.deepEqual([ended.figures, killed.figures], [[0, 0, 0], [0, 0, 0]]);
+        assert.ok(killed.free >= ended.free - 8, `${killed.free} pages free, ${ended.free}`);
+        assert.deepEqual(killed.losses.filter(one=>/memory stays/.test(one)), []);
+    });
+}

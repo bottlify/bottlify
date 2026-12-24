@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHeldByHolder, heldKind } from './held-bytes.js';
+import { createHeldBy, heldKind } from './held-bytes.js';
 import { D3D10_CPU_ACCESS, D3D10_RESOURCE_DIMENSION } from './constants.js';
 
 test('a resource\'s bytes are counted under what holds them', ()=>{
@@ -30,7 +30,7 @@ test('a resource\'s bytes are counted under what holds them', ()=>{
 });
 
 test('the line says what is held now, how many, and the most it came to', ()=>{
-    const by = createHeldByHolder();
+    const by = createHeldBy();
     assert.equal(by.line(), 'nothing');
     const [one, two, three] = [{}, {}, {}];
     by.held(one, 'texture-given', 2 << 20);

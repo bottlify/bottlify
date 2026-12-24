@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { ringStateOf } from '../seam/ring-state.fixture.js';
 import { test } from 'node:test';
 import { GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -19,7 +20,7 @@ import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
 import { writerOverRing } from './wire.fixture.js';
 import { sharedGuest } from './lending.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from '../d3d9/constants.js';
-import { D3DCLEAR, D3DFMT_INDEX, D3DPT, D3DRS, D3DSBT, D3DTS } from '../d3d8/constants.js';
+import { D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS, D3DSBT, D3DTS } from '../d3d8/constants.js';
 import { D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { commandSlot } from '../d3d9/commands.js';
@@ -41,6 +42,7 @@ const RAM_BASE = 0x40000000;
  * @param {(services: any) => any} factory  the recorded side's
  * @param {Object} [options]
  * @param {(services: any) => any} [options.played]  the played side's factory
+ * @param {boolean} [options.held]  Hold the calls until pump.
  * @param {object} [options.services]  what the recorded root is given besides
  * @param {(played: any) => any} [options.wrap]  the played root as the rings see it
  */
@@ -54,11 +56,12 @@ async function carried(factory, options = {}){
     } };
     const played = playedDirect3D(options.played ?? factory, { ...deviceRooms(), ...memory,
         writeBack: nothingWrittenBack, borrower: shared.borrower });
-    const { sender } = carriedTo(options.wrap ? options.wrap(played) : played,
-        { lending: shared.lent });
-    const d3d = recordedDirect3D(factory, { ...deviceRooms(), ...memory, ...options.services,
+    const { sender, pump } = carriedTo(options.wrap ? options.wrap(played) : played,
+        { lending: shared.lent, held: options.held });
+    const d3d = recordedDirect3D(factory, { ...deviceRooms(), ...memory, watchWrites: null,
+        ...options.services,
         holdPages: shared.holdPages }, sender);
-    return { d3d, sender, shared, ram: shared.ram };
+    return { d3d, sender, shared, ram: shared.ram, pump };
 }
 
 /**
@@ -141,6 +144,11 @@ function toy(sides){
                         return D3D_OK;
                     },
                 };
+                return D3D_OK;
+            },
+            /** One that hands out an object and asks a service. @param {{ create: () => number }} gdi @param {{ dc?: number }} out */
+            GetContext(gdi, out){
+                out.dc = gdi.create();
                 return D3D_OK;
             },
             /** @param {{ thing?: any }} out */
@@ -238,7 +246,7 @@ async function toyLoop(){
     const sides = [];
     const shared = await sharedGuest({ ramBytes: 1 << 16 });
     let next = 0x100;
-    const root = loopbackDirect3D(toy(sides), { ...deviceRooms(), backend: {},
+    const root = loopbackDirect3D(toy(sides), { ...deviceRooms(), backend: {}, watchWrites: null,
         allocate: (/** @type {number} */ bytes)=>{
             const at = next;
             next += bytes;
@@ -288,7 +296,7 @@ async function toyAcross(){
         lending: shared.lent,
         on: { failed: message=>said.push({ type: 'failed', message }) } });
     let views = 0;
-    const root = recordedDirect3D(toy(sides), { ...deviceRooms(), ...services,
+    const root = recordedDirect3D(toy(sides), { ...deviceRooms(), ...services, watchWrites: null,
         guest: { ...services.guest,
             /** @param {number} address @param {number} length */
             view(address, length){
@@ -839,7 +847,7 @@ test('a method the caller wraps is its own: what it calls through is played once
     let wrapped = 0;
     thing.Unlock = ()=>{
         wrapped++;
-        return unlock();
+        return unlock.call(thing);
     };
     assert.equal(thing.Unlock(), D3D_OK);
     assert.equal(wrapped, 1);
@@ -857,6 +865,221 @@ test('a service the caller passes answers the played device as it answered the r
     assert.equal(made, 0x41, 'the caller\'s service is asked once');
     assert.deepEqual(recorded.seen, [0x41]);
     assert.deepEqual(played.seen, [0x41]);
+});
+
+test('a service handed to a call that hands out objects is no object of the device: what is made'
+    + ' after it has one number on both sides', async()=>{
+    const { root, played, ram } = await toyLoop();
+    /** @type {{ dc?: number }} */
+    const context = {};
+    assert.equal(root.GetContext({ create: ()=>0x41 }, context), D3D_OK);
+    assert.equal(context.dc, 0x41);
+    /** @type {{ thing?: any }[]} */
+    const made = [{}, {}];
+    made.forEach(out=>root.CreateThing(out));
+    ram.set([1, 2, 3, 4], made[0].thing.base);
+    ram.set([5, 6, 7, 8], made[1].thing.base);
+    assert.equal(made[1].thing.Peek(), D3D_OK);
+    assert.equal(made[0].thing.Peek(), D3D_OK);
+    assert.deepEqual(played.seen, [[5, 6, 7, 8], [1, 2, 3, 4]]);
+});
+
+/**
+ * A root whose objects know which they are: each side counts what it makes, so the same one has
+ * the same `id` on both, and every call says which it was made on. Wrong ones go to `wrong`.
+ *
+ * @param {string[]} wrong
+ */
+function knowing(wrong){
+    return (/** @type {any} */ services)=>{
+        void services;
+        let ids = 0;
+        /** @type {any[]} */
+        const alive = [];
+        /** Methods of a class, and a count: how Direct3D 9's resources are. */
+        class Counted {
+            id = ++ids;
+            count = createReferenceCount({ implicit: false,
+                onLastRef: ()=>void alive.splice(alive.indexOf(this), 1) });
+            get refCount(){
+                return this.count.value;
+            }
+            get destroyed(){
+                return this.count.destroyed;
+            }
+            addRef(){
+                return this.count.addRef();
+            }
+            release(){
+                return this.count.release();
+            }
+            /** @param {number} id @param {any} [beside] @param {number} [other] */
+            Touch(id, beside, other){
+                if (this.id !== id || beside?.id !== other)
+                {
+                    wrong.push(`${id} beside ${other} was ${this.id} beside ${beside?.id}`);
+                }
+                return D3D_OK;
+            }
+        }
+        /** Methods of its own and no count: how OpenGL's contexts are. */
+        const uncounted = ()=>{
+            const id = ++ids;
+            return { id, Touch: (/** @type {number} */ named)=>{
+                if (named !== id)
+                {
+                    wrong.push(`${named} was ${id}`);
+                }
+                return D3D_OK;
+            } };
+        };
+        const make = (/** @type {number} */ kind)=>{
+            const one = kind === 0 ? uncounted() : new Counted();
+            alive.push(one);
+            return one;
+        };
+        const device = ()=>({
+            ...uncounted(),
+            CreateOne: (/** @type {number} */ kind, /** @type {any} */ out)=>{
+                out.one = make(kind);
+                return D3D_OK;
+            },
+            CreateRefused: (/** @type {any} */ out)=>{
+                out.one = null;
+                return 0x8876086c;
+            },
+            /** @param {any} service @param {any} beside @param {any} out */
+            CreateWith: (service, beside, out)=>{
+                void beside;
+                out.answer = service.answer();
+                out.one = make(1);
+                return D3D_OK;
+            },
+            GetContext: (/** @type {any} */ service, /** @type {any} */ out)=>{
+                out.dc = service.answer();
+                return D3D_OK;
+            },
+            GetSome: (/** @type {number} */ from, /** @type {any} */ out)=>{
+                out.list = alive.slice(from, from + 3);
+                return D3D_OK;
+            },
+            EnumNew: (/** @type {any} */ out)=>{
+                out.one = make(0);
+                out.other = make(1);
+                return D3D_OK;
+            },
+            Present: ()=>D3D_OK,
+        });
+        return { CreateDevice: (/** @type {any} */ out)=>{
+            out.device = device();
+            return D3D_OK;
+        } };
+    };
+}
+
+test('seeded objects made, let go of and made again on two devices, services handed in between:'
+    + ' every call is played on the object it was made on', async()=>{
+    for (let seed = 1; seed <= 24; seed++)
+    {
+        let state = seed * 0x9e3779b1 >>> 0;
+        const next = (/** @type {number} */ below)=>{
+            state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x297a2d39 >>> 0;
+            return (state >>> 8) % below;
+        };
+        /** @type {string[]} */
+        const wrong = [];
+        const { d3d, pump, sender } = await carried(knowing(wrong), { held: seed % 2 === 0 });
+        const devices = [{}, {}].map((/** @type {{ device?: any }} */ out)=>{
+            d3d.CreateDevice(out);
+            return out.device;
+        });
+        /** @type {any[]} */
+        const objects = [];
+        let answers = 0;
+        const service = { answer: ()=>++answers };
+        for (let step = 0; step < 240; step++)
+        {
+            const device = devices[next(2)];
+            /** @type {any} */
+            const out = {};
+            const at = next(objects.length || 1);
+            const one = objects[at];
+            switch (next(9))
+            {
+                case 0:
+                    device.CreateOne(next(2), out);
+                    break;
+                case 1:
+                    device.CreateRefused(out);
+                    break;
+                case 2:
+                    device.CreateWith(service, one ?? null, out);
+                    break;
+                case 3:
+                    device.GetContext(service, out);
+                    break;
+                case 4:
+                    device.GetSome(next(6), out);
+                    out.list.forEach((/** @type {any} */ got)=>got.Touch(got.id));
+                    break;
+                case 5:
+                    device.EnumNew(out);
+                    break;
+                case 6:
+                    device.Present();
+                    break;
+                case 7:
+                    if (one?.release && one.release() === 0)
+                    {
+                        objects.splice(at, 1);
+                    }
+                    break;
+                default:
+                    one?.addRef?.();
+            }
+            objects.push(...[out.one, out.other].filter(Boolean));
+            device.Touch(device.id);
+            const some = objects[next(objects.length || 1)];
+            const beside = objects[next(objects.length || 1)];
+            if (some?.addRef)
+            {
+                some.Touch(some.id, beside, beside.id);
+            }
+            else
+            {
+                some?.Touch(some.id);
+            }
+            if (next(40) === 0)
+            {
+                sender.flush();
+                pump();
+            }
+        }
+        sender.flush();
+        pump();
+        assert.deepEqual(wrong.slice(0, 3), [], `seed ${seed}`);
+    }
+});
+
+test('a call on an object that has no such method on the played side names the object, what it'
+    + ' is there and the call', async()=>{
+    /** @type {any[]} */
+    const sides = [];
+    const { d3d } = await carried(toy(sides), { played: services=>({ ...toy(sides)(services),
+        CreateThing(/** @type {{ thing?: any }} */ out){
+            out.thing = { Draw: ()=>D3D_OK, Finish: ()=>D3D_OK };
+            services.allocate(16);
+            return D3D_OK;
+        } }) });
+    /** @type {{ thing?: any }} */
+    const out = {};
+    d3d.CreateThing(out);
+    // Said where the program next waits on the played side.
+    assert.throws(()=>{
+        out.thing.Peek();
+        d3d.GetData({});
+    },
+    /Peek called on object 1, which is an object with Draw, Finish on the played side/);
 });
 
 test('a call the renderer answers is answered, out-structure and all, by the played device',
@@ -1112,7 +1335,7 @@ function acrossRings(services, shared){
     const sender = createSender({ rings, lending: shared.lent,
         on: { wrote: services.guest.setBytes } });
     const root = recordedDirect3D(createDirect3D9, { ...deviceRooms(), ...services,
-        holdPages: shared.holdPages }, sender);
+        holdPages: shared.holdPages, watchWrites: null }, sender);
     return Object.assign(root, { close: ()=>{
         sender.close();
         receiver?.close();
@@ -1137,6 +1360,51 @@ test('a texture written after its unlock, before a draw samples it, is drawn as 
     played.forEach((frame, index)=>assert.ok(frame === direct[index],
         `frame ${index} asked the same`));
 });
+
+for (const factory of [createDirect3D8, createDirect3D9])
+{
+    test(`${factory.name} lends a buffer's writable span only on its last valid unlock`, async()=>{
+        const { d3d, sender, pump } = await carried(factory, { held: true });
+        /** @type {any} */
+        const out = {};
+        assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+            backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
+        D3D_OK);
+        /** @type {{ buffer?: any }} */
+        const made = {};
+        assert.equal(out.device.CreateVertexBuffer(4096, 0x200, 0, D3DPOOL.DEFAULT, made),
+            D3D_OK);
+        const { buffer } = made;
+        const lent = ()=>sender.lentBy().unlocked ?? 0;
+        const before = lent();
+        const bits = {};
+        assert.equal(buffer.Lock(0, 0, bits, D3DLOCK.READONLY), D3D_OK);
+        assert.equal(buffer.Lock(11, 3, bits, 0), D3D_OK);
+        assert.equal(buffer.Lock(19, 2, bits, D3DLOCK.NOOVERWRITE), D3D_OK);
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(lent(), before);
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 16, 'words covering bytes 11 through 20');
+        assert.equal(buffer.Lock(1, 0, bits, D3DLOCK.READONLY), D3D_OK);
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 16, 'no bytes written');
+        assert.notEqual(buffer.Lock(5000, 2, bits, 0), D3D_OK);
+        assert.notEqual(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 16, 'the failed lock left old bits in its out argument');
+        assert.notEqual(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 16, 'no lock to release');
+
+        // A replay of the guest's own lock has no pointer to hand back.
+        const stashed = sender.lender?.diagnostics().stashed ?? 0;
+        assert.equal(buffer.Lock(12, 4, null, D3DLOCK.NOOVERWRITE), D3D_OK);
+        assert.equal(sender.lender?.diagnostics().stashed, stashed + 1,
+            'the previous lend still needs the bytes about to be written');
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 20);
+        pump();
+    });
+}
 
 test('a buffer locked a few bytes at a time lends those bytes at each unlock, not the rest of it',
     async()=>{
@@ -1229,7 +1497,7 @@ test('the recorder visits D3D8 blocks locally and returns the recorded target', 
     const target = {};
     assert.equal(device.GetRenderTarget(target), D3D_OK);
     const before = sender.sent().bytes;
-    const state = device.ringState();
+    const state = ringStateOf(device);
     /** @type {number[]} */
     const tokens = [];
     state.visitStateBlocks((/** @type {number} */ token)=>tokens.push(token));
@@ -1266,7 +1534,7 @@ test('a getter of plain state answers on the program\'s side and sends nothing',
     const matrix = {};
     assert.equal(device.GetTransform(D3DTS.WORLD, matrix), D3D_OK);
     // What the shadow block mirrors after every entry of the host's.
-    assert.equal(typeof device.ringState().drawable, 'number');
+    assert.equal(typeof ringStateOf(device).drawable, 'number');
     assert.equal(sentBytes(), before, 'nothing sent for the reads');
     assert.equal(device.SetRenderState(D3DRS.LIGHTING, 1), D3D_OK);
     assert.ok(sentBytes() > before, 'a set still is');
@@ -1332,6 +1600,12 @@ test('a run of the command ring is one call recorded, and the played device make
             read: (/** @type {any} */ buffer, /** @type {any} */ each,
                 /** @type {number} */ length, /** @type {number} */ start)=>played.read(buffer,
                 (/** @type {any} */ call)=>{
+                    if (call.m === 'commands')
+                    {
+                        const [bytes, , from, to] = call.a;
+                        assert.equal(bytes.byteOffset, 0);
+                        assert.equal(to - from, records.byteLength);
+                    }
                     names.push(String(call.m));
                     return each(call);
                 }, length, start) }) });
@@ -1346,7 +1620,7 @@ test('a run of the command ring is one call recorded, and the played device make
             commandSlot('LightEnable'), 16, 3, 1,
         ]);
         names.length = 0;
-        assert.equal(out.device.commands(new Uint8Array(records.buffer)), 2);
+        assert.equal(out.device.commands(new Uint8Array(records.buffer), []), 2);
         out.device.BeginScene();
         /** @type {{ viewport?: any }} */
         const viewport = {};

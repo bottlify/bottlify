@@ -1,0 +1,165 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * What an OpenGL call's routine says of the error the call may raise (`opengl/proofs.js`): it
+ * looks its arguments up in the context's block among those seen before, and where they are
+ * not there keeps them and marks the block doubtful (`GL_DOUBT.CALL`).
+ */
+
+import { EAX, argAt, imm32 } from './assemble.js';
+import { GL_BLOCK, GL_DOUBT, GL_PROOFS } from '../block.js';
+
+/** @typedef {import('./assemble.js').Part} Part */
+
+/** A part of a key: an argument, by place, or a word of the block.
+ * @typedef {number | keyof typeof GL_BLOCK | 'BUFFERS'} KeyPart */
+
+/**
+ * `key`: what an error of the call hangs on, null where the block does not hold it; kept in
+ * `places` (a power of two) from `at`. In doubt whatever the key: a call where `primitive`
+ * does not allow it, a negative argument of `signs`, `ordered`'s second below its first, and
+ * a value `only` does not name, under which the call judges what the key does not hold.
+ * @typedef {{ key: readonly KeyPart[] | null, places: number, at: number,
+ *     primitive?: 'outside' | 'inside' | 'any', signs?: readonly number[],
+ *     ordered?: readonly [number, number], only?: Values }} Proof
+ * @typedef {{ arg: number, values: readonly number[] }} Values
+ */
+
+/** How many places in a row a key may lie in, from its own: keys that share one keep both. */
+const PROBES = 4;
+
+/** The golden ratio of 2^32: names given in a row land in places of their own. */
+const SPREAD = 0x9e3779b1;
+
+/**
+ * A part of a key into EAX: an argument, or a word of the block.
+ *
+ * @param {KeyPart} part
+ * @returns {Part}
+ */
+const keyAt = part=>(typeof part === 'number' ? argAt([0x8b], EAX, part) // mov eax, [esp+arg]
+    : [0x8b, 0x81, ...imm32(part === 'BUFFERS' ? GL_DOUBT.BUFFERS : GL_BLOCK[part])]);
+
+/**
+ * The code, with the block in ECX; EAX and EDX are its own. A call the block mirrors is the
+ * host's between glBegin and glEnd (`out`), where the context refuses it and the mirror would
+ * not; nothing else here decides whether the routine takes the call.
+ *
+ * @param {Proof} proof @param {number} slot  the call's
+ * @param {boolean} [mirrored]
+ * @returns {Part[]}
+ */
+export function proofCode(proof, slot, mirrored = false){
+    const { key, at, places, primitive = 'outside', signs = [], ordered, only } = proof;
+    /** @type {Part[]} */
+    const parts = [];
+    if (key && primitive !== 'any')
+    {
+        parts.push(
+            [0x83, 0xb9, ...imm32(GL_BLOCK.PRIMITIVE), 0x00],    // cmp dword [ecx+PRIMITIVE], 0
+            // jne out or doubt; je doubt
+            primitive === 'outside'
+                ? { jcc: 0x75, to: mirrored ? 'out' : 'doubt', near: true }
+                : { jcc: 0x74, to: 'doubt', near: true });
+    }
+    for (const arg of signs)
+    {
+        parts.push(
+            argAt([0x83], 7, arg, [0x00]),                       // cmp dword [esp+arg], 0
+            { jcc: 0x7c, to: 'doubt', near: true });             // jl doubt
+    }
+    if (ordered)
+    {
+        parts.push(
+            argAt([0x8b], EAX, ordered[1]),                      // mov eax, [esp+last]
+            argAt([0x3b], EAX, ordered[0]),                      // cmp eax, [esp+first]
+            { jcc: 0x72, to: 'doubt', near: true });             // jb doubt
+    }
+    if (only)
+    {
+        parts.push(
+            argAt([0x8b], EAX, only.arg),                        // mov eax, [esp+arg]
+            ...only.values.flatMap(value=>/** @type {Part[]} */ ([
+                [0x3d, ...imm32(value)],                         // cmp eax, value
+                { jcc: 0x74, to: 'known' },                      // je known
+            ])),
+            { jcc: 0xeb, to: 'doubt', near: true },              // jmp doubt
+            { label: 'known' });
+    }
+    if (key)
+    {
+        const stride = strideOf(key.length);
+        const base = GL_PROOFS + at;
+        if (key.length === 0)
+        {
+            parts.push([0x8d, 0x91, ...imm32(base)]);            // lea edx, [ecx+base]
+        }
+        else
+        {
+            key.forEach((part, index)=>{
+                parts.push(...(index === 0 ? [keyAt(part)] : [
+                    [0x89, 0xc2],                                // mov edx, eax
+                    keyAt(part),
+                    [0x01, 0xd0],                                // add eax, edx
+                ]), [0x69, 0xc0, ...imm32(SPREAD)]);             // imul eax, eax, SPREAD
+            });
+            parts.push(
+                [0xc1, 0xe8, 32 - Math.log2(places) - Math.log2(stride)], // shr eax, n
+                [0x25, ...imm32((places - 1) * stride)],         // and eax, places * stride
+                [0x8d, 0x94, 0x01, ...imm32(base)]);             // lea edx, [ecx+eax+base]
+        }
+        const probes = key.length === 0 ? 1 : PROBES;
+        for (let probe = 0; probe < probes; probe++)
+        {
+            const from = probe * stride;
+            const next = probe + 1 < probes ? `probe${probe + 1}` : 'store';
+            parts.push(
+                { label: `probe${probe}` },
+                [0x83, 0x7a, from, 0x01],                        // cmp dword [edx+from], 1
+                { jcc: 0x75, to: `free${probe}`, near: true },   // jne free: nothing was kept
+                ...key.flatMap((part, index)=>/** @type {Part[]} */ ([
+                    keyAt(part),
+                    [0x3b, 0x42, from + 4 * index + 4],          // cmp eax, [edx+from+4i+4]
+                    { jcc: 0x75, to: next, near: true },         // jne next
+                ])),
+                { jcc: 0xeb, to: 'proved', near: true });        // jmp proved
+        }
+        for (let probe = probes - 1; probe > 0; probe--)
+        {
+            parts.push(
+                { label: `free${probe}` },
+                [0x83, 0xc2, stride]);                           // add edx, stride
+        }
+        parts.push(
+            // None free: the first is written over.
+            { label: 'free0' },
+            { label: 'store' },
+            [0xc7, 0x02, ...imm32(1)],                           // mov dword [edx], 1
+            ...key.flatMap((part, index)=>/** @type {Part[]} */ ([
+                keyAt(part),
+                [0x89, 0x42, 4 * index + 4],                     // mov [edx+4i+4], eax
+            ])));
+    }
+    parts.push(
+        { label: 'doubt' },
+        [0x83, 0xb9, ...imm32(GL_DOUBT.CALL), 0x00],             // cmp dword [ecx+CALL], 0
+        { jcc: 0x75, to: 'proved' },                             // jne proved
+        [0xc7, 0x81, ...imm32(GL_DOUBT.CALL), ...imm32(slot)],   // mov dword [ecx+CALL], slot
+        { label: 'proved' });
+    return parts;
+}
+
+/**
+ * The bytes a call's places take, with those past the last that its probes reach.
+ *
+ * @param {number} words  of the key @param {number} places
+ */
+export const proofBytes = (words, places)=>(words === 0 ? places : places + PROBES - 1)
+    * strideOf(words);
+
+/** The bytes of a place: a word that says it is taken, then the key. @param {number} words */
+const strideOf = words=>4 << Math.ceil(Math.log2(words + 1));

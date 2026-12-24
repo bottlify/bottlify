@@ -265,7 +265,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     ClearDepthStencilView: {
         convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32', 'u32'],
+        params: ['ptr', 'u32', 'u32', 'f32bits', 'u32'],
         returns: 'u32',
         uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         wide: true,

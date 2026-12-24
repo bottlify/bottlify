@@ -30,7 +30,19 @@ import { lightFromDwords, materialOf } from '../seam/structs.js';
 import { blankLight, blankMaterial } from './state-values.js';
 import { vertexCountOf } from './primitives.js';
 import { sizedList } from '../internal/sized-list.js';
-import { SpanWords } from '../internal/span-words.js';
+import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
+
+/**
+ * What counts the calls of the run being made on this thread, while a seam asked for it
+ * (`seam/ring-tally.js`): the graphics worker's runs, and every other ring's, find none.
+ * @typedef {{ begin: () => void, made: (name: string) => void, end: () => void }} CallCounter
+ */
+/** @type {CallCounter | null} */
+let counting = null;
+/** @param {CallCounter | null} counter */
+export const countCalls = counter=>{
+    counting = counter;
+};
 
 /** Where a record's arguments start, in dwords. */
 const ARGS = 2;
@@ -67,6 +79,18 @@ const first = (kind, length)=>{
     }
     return /** @type {any} */ (firsts[kind][length] ??= all.subarray(0, length));
 };
+
+/**
+ * The guest was told D3D_OK as it made the record. A refusal here means
+ * the checks on the two sides disagree.
+ * @param {(key: string, detail: string) => void} report
+ */
+export function commandRefusals(report){
+    /** @param {string} name @param {number} hr */
+    return (name, hr)=>report(`commands:${name}`, name === 'commands'
+        ? 'a command ring held a record its routines could not have written'
+        : `${name} made in the guest was answered D3D_OK; the device answers ${hr.toString(16)}`);
+}
 
 /**
  * What a method's call is made of: `arg(i)` its arguments as dwords, `object()`
@@ -141,6 +165,7 @@ const first = (kind, length)=>{
  *     and by indices, copied when no element buffer is bound (`commandCode`)
  * @property {readonly import('../seam/routines/assemble.js').Part[]} [mirror]  what the
  *     routine keeps of the state in the block (`commandCode`)
+ * @property {import('../seam/routines/proof.js').Proof} [proof]  what an OpenGL call's error hangs on
  * @property {(arg: (index: number) => number) => number} [copiedObjects]
  *     how many of the copy's first words name objects of the device's, given its
  *     arguments: an array of interfaces a call binds, resolved after `objects`
@@ -288,7 +313,7 @@ const EMPTY_BYTES = new Uint8Array(0);
 const FOUND = /** @type {any[]} */ ([]);
 
 /** The words of `commandObjects`' and `tokensApplied`'s walks, neither made inside the other. */
-const WALKED = new SpanWords();
+const WALKED = lastingSpanWords();
 
 /** The record `argOf` reads: one reader for every run, not one made a run. */
 const READ = { all: /** @type {CommandWords} */ (EMPTY_WORDS), at: 0 };
@@ -427,6 +452,9 @@ export function commandSet(slots, table){
         // rings many times. A run made from inside another (a call that
         // drains a ring) gets one of its own.
         const run = running ? makeRun() : idleRun;
+        // A run made inside another is in that one's time already.
+        const counts = running === 0 ? counting : null;
+        counts?.begin();
         running++;
         try
         {
@@ -435,11 +463,13 @@ export function commandSet(slots, table){
         finally
         {
             running--;
+            counts?.end();
             // Nothing is kept of the records past the run, nor of its objects.
             run.lie.words = NO_INTS;
             run.records = EMPTY_BYTES;
             run.objects = NO_OBJECTS;
             run.part.source = EMPTY_BYTES;
+            run.near.leave();
         }
     };
     let running = 0;
@@ -561,6 +591,10 @@ export function commandSet(slots, table){
                 hr = /** @type {NonNullable<CommandEntry['make']>} */ (entry.make)(device, call);
             }
             made++;
+            if (counting !== null)
+            {
+                counting.made(/** @type {string} */ (names.get(entry)));
+            }
             if (traced.limit > 0)
             {
                 trace(names.get(entry), own, args, entry.args, length - ARGS - entry.args, hr);

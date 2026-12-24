@@ -131,7 +131,9 @@ too).
 | `--graphics-worker` | engine thread | Direct3D and OpenGL drawn in a graphics worker, as the player draws them; a speed run goes with `--worker --graphics-worker --coi --graphics-config {"compressedTextures":true}`, the launcher's configuration (its `config.json` turns block compression on; without `--coi` the guest's RAM is not shared: the clocks are written into it through the checked path every turn, and Direct3D buffers are copied to the worker rather than lent). Frames come back as pictures, as the player's do, and as bytes only with `--use-webgpu-adapter=swiftshader`: bytes cost the program's thread an upload and about 2 MB of garbage a frame, and halved the frame rate measured |
 | `--fake-gpu` | off | a GPU that takes every call and draws nothing, the devices played in a graphics worker over it: a run that measures the engine alone. A software adapter (SwiftShader, where the machine has no GPU) takes the same cores as the engine and holds it waiting for frames, which is not what a person's GPU does; nothing is drawn, so nothing about the picture can be asked of such a run |
 | `--fake-pipeline-ms N` | 0 | with `--fake-gpu`: each pipeline takes N ms to build, as a GPU compiling its shaders does, so frames wait in the graphics worker behind their pipelines while the next ones are recorded |
-| `--graphics-capture FILE` | off | everything the graphics worker is sent, from its start, written to FILE (gzip) when the run ends. The frames to measure are marked while it runs with `captureFrames(n)` (below), and the capture ends n presents after the mark. The guest memory the calls carry (vertices, indices, texels: pieces of 4 KB and more) is kept as zeros and everything else whole, so a run of minutes is tens of megabytes. `tools/read/graphics-replay.mjs` plays it again in node (below) |
+| `--graphics-capture FILE` | off | everything the graphics worker is sent, from its start, written to FILE (gzip) as it is sent. The frames to measure are marked while it runs with `captureFrames(n)` (below), and the capture ends n presents after the mark. The guest memory the calls read (vertices, indices, texels) is not in it unless `--capture-memory` asks for it, so a run of minutes is tens of megabytes. `tools/read/graphics-replay.mjs` plays it again in node (below) |
+| `--capture-memory` | off | with `--graphics-capture`: the program's memory the calls read as well, each range once, so a replay reads what the devices did. The program sees only time by it: what a call is lent is read at once, so a store there waits where it would have been given a copy to write past, and the graphics worker waits for each 4 MB to be written down. **The file then holds the program's own data** (textures, models, text): it stays on the machine that made it, never in the repository, a card or a message |
+| `--capture-limit MB` | 4096 | with `--graphics-capture`: the most it may be before compression. At the limit it stops, whole up to there, and the report says so; a replay holds the memory it keeps |
 | `--stretch FILE` | off | a stretch of a program's run, of either width, written to FILE, and the run ended: the guest's memory and registers where it begins, then what the host did at each crossing. `tools/translator/stretch-play.mjs` checks it and runs the program's own code again from it, with nothing of the engine around it; `pe-count.mjs --stretch` and `translator-bench.mjs --stretch` count what that code costs. It puts the run on the guest's own clock (`clock: 'virtual'`) and one executor. The report's first lines say what was written, or `not measured` and why |
 | `--stretch-after S` | 90 | with `--stretch`: how many seconds into the run it begins |
 | `--stretch-millions N` | 1000 | with `--stretch`: its length in million guest instructions |
@@ -260,7 +262,10 @@ the second is the one a person sees.
 ## [`browser.mjs`](../lib/browser.mjs): launching a browser that has a GPU
 
 `findBrowser()` takes `CDP_TEST_CHROME` or `CHROME_BIN`, then the usual Chrome
-and Edge install paths. Two launchers:
+and Edge install paths, then Playwright's Chromium; never Chromium's headless
+shell where a whole browser is, as its renderer dies of a wasm access out of
+bounds, which a translation worker makes on purpose. What was launched is said
+on stderr and in the report (`browser`). Two launchers:
 
 - `launch()`: headless, `--disable-gpu`. Right for the ping probe, fatal for
   anything that draws.
@@ -382,8 +387,6 @@ Reading it:
   work), and why a dynamic buffer's maps reached the host (`maps`: not a write map, mapped
   already, a DISCARD with no storage free that was `added` one or found the buffer at the count's
   cap (`capped`) or the bytes' (`cappedBytes`, `largest` the biggest such buffer), or `otherwise`); `unattachedMaps` counts maps of buffers with no guest block, by usage.
-- What Direct3D 8 and 9 resources take of the program's memory, by pool: `d3d9Held` on the
-  graphics line. A managed texture's copy is owed by contract, a default one's is not.
 - What Direct3D 10 and 11 resources hold in the bottle, by kind: `d3d10Held` on the graphics line
   for the side that draws, and `heldByName` on the cache line (`d3d10/resource/<kind>`) for the
   program's thread, which with a graphics worker records and holds a copy of its own.
@@ -535,7 +538,7 @@ times, each on a fresh worker; `--profile OUT` writes a CPU profile of the last 
 frames and `--heap OUT` a sampling heap profile of what they allocated, by the function that made
 it (collected objects included); `--all` measures every frame of a capture that was never marked; `--uploads` prints what
 each dynamic buffer and the uniform ring moved over the measured frames (writes, bytes written,
-bytes marked by unlocks and draws), from the device's diagnostics the run asked for in them. The zeroed memory costs what the program's did to move, by its size; what a device does
+bytes marked by unlocks and draws), from the device's diagnostics the run asked for in them. A capture made with `--capture-memory` gives the devices the memory they read in the run; of one without it they read zeros, which cost what the program's did to move, by its size. The first line says which it is, and the commit captured. Such a capture is played once more first, untimed, to hold every read to what it has: the reads with no bytes in it (a checkout that reads more than the one captured), and how many of them in the measured frames, are the last line, and the tool fails. What a device does
 with what it is handed (a real GPU's encoding, its copies) is not here. `--digest OUT` writes one
 line for every batch that presents: a digest of all the device was asked meanwhile (each call,
 the objects it names by the order they were made, the bytes it wrote by their content). Two

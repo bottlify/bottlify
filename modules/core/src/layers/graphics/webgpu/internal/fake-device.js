@@ -13,6 +13,9 @@ const FAKE_TEXTURE = { layer: 'graphics', purpose: 'fake GPU texture' };
 const FAKE_BUFFER = { layer: 'graphics', purpose: 'fake GPU buffer' };
 const FAKE_WRITE = { layer: 'graphics', purpose: 'fake GPU texture write' };
 
+/** What gives a callback a task of its own: node's, or a page's. @type {(run: any) => unknown} */
+const laterTask = globalThis.setImmediate ?? globalThis.setTimeout;
+
 /**
  * A recording stand-in for a WebGPU device and queue.
  *
@@ -39,6 +42,7 @@ const KEPT_FORMATS = /** @type {Record<string, number>} */ ({
     r32float: 4,
     rg32float: 8,
     rgba32float: 16,
+    r8unorm: 1, rgba16uint: 8,
 });
 
 /** GPUBufferUsage's two that let a program map a buffer. */
@@ -1094,8 +1098,11 @@ export function createFakeDevice(options = {}){
         const buffer = object('createBuffer', { descriptor,
             bytes: !empty || mappable || descriptor.mappedAtCreation
                 ? new Uint8Array(ownedBuffer(FAKE_BUFFER, descriptor.size)) : null });
-        buffer.mapAsync = async()=>{
+        // In a task of its own, as a browser's: what is chained to one map is over before a map
+        // asked for after it has settled.
+        buffer.mapAsync = ()=>{
             calls.push({ op: 'mapAsync', buffer });
+            return new Promise(resolve=>laterTask(resolve));
         };
         buffer.getMappedRange = ()=>buffer.bytes.buffer;
         let initial = descriptor.mappedAtCreation;
@@ -1295,7 +1302,8 @@ export function createFakeDevice(options = {}){
                     copy();
                 }
             }
-            calls.push({ op: 'submit', buffers });
+            // As it is now: the list is the caller's, filled again for its next submit.
+            calls.push({ op: 'submit', buffers: buffers.slice() });
             work.submitted++;
         },
     };

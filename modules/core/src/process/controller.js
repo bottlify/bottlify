@@ -143,7 +143,7 @@ export function processController(deps){
             const wakes = [];
             const until = { timer: false, sleep: false, deadlineMs: /** @type {number | null} */ (null),
                 wakes };
-            const idle = { ...pending, others: false };
+            const idle = { ...pending, others: false, ready: false };
             const guest = { instructions: 0 };
             const looking = lookingForAnswer(bridge);
             const answerExecutors = ()=>kernel.answerExecutors?.();
@@ -341,6 +341,10 @@ export function processController(deps){
                     idle.suspended = onHost;
                     idle.spun = spun;
                     idle.others = othersRung !== null;
+                    // What came by now - an answer in the yield, a message a caller found -
+                    // rang before the wait: its thread is ready, and nothing would end the
+                    // wait but the look. Not twice running for one that then ran nothing.
+                    idle.ready = spun > 0 && !idle.ready && kernel.threadReady();
                     const wait = idleWait(idle);
                     if (wait)
                     {
@@ -929,6 +933,13 @@ export function processController(deps){
              * @param {number} [count]
              */
             ringTrace: count=>core.api('graphics').ringTrace?.(count) ?? [],
+            /**
+             * What plays the Direct3D 8 and 9 command rings and where the time goes:
+             * `true` counts from now on, `false` stops; answers the lines so far.
+             *
+             * @param {boolean} [on]
+             */
+            ringPlay: on=>core.api('graphics').ringPlay?.(on) ?? [],
             /**
              * A stretch of the run recorded, to be run again with nothing of the engine
              * around it (the cpu layer's `stretch`; a run begun with `cpu.stretch`).

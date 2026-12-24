@@ -12,7 +12,7 @@
  *
  * Given `look`, lists of bytes, and a `port`, it looks for each in what every submit finds
  * in the device's buffers and textures, and answers a message on the port with which it saw
- * and how many draws were submitted.
+ * and how many draws were submitted. Given `card`, its adapter has that name and those features.
  */
 
 import { parentPort, workerData } from 'node:worker_threads';
@@ -49,10 +49,12 @@ if (!workerData?.look)
         gpu.calls.length = 0;
     }, 1000).unref();
 }
-Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
+/** @type {{ vendor?: string, features?: string[] }} */
+const { vendor, features = [] } = workerData?.card ?? {};
+Object.assign(gpu.device, { queue: gpu.queue, features: new Set(features),
     createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
 joinGraphics({ postMessage: (message, transfer)=>parentPort?.postMessage(message, transfer) }, {
-    gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
+    gpu: { requestAdapter: async()=>({ features: new Set(features), info: { vendor },
         requestDevice: async()=>gpu.device }) },
     canvas: (/** @type {number} */ width, /** @type {number} */ height)=>Object.assign(gpu.canvas,
         { width, height, transferToImageBitmap: ()=>({ width, height, close: ()=>{} }) }),

@@ -161,6 +161,9 @@ export async function serveProcess(start, here, handlers, link, built, loans){
         throw new Error('a process in a worker of its own is started without the run\'s cache');
     }
     const cacheOwners = remoteCache(cache, link);
+    // Its tables are placed before it has a space: room for them is made by this thread, as
+    // those that hold the RAM may all sleep, its parent among them.
+    await here.givesRoom(cacheOwners.pageFile);
     const cacheReader = cacheOwners.reader;
     // The names its pictures are held under while the run's thread shows them.
     const shownAt = display ?? null;
@@ -198,7 +201,8 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     /** What the translator raises with each batch it posts. */
     const postedAt = here.place(4);
     const posted = { index: postedAt / 4,
-        buffer: /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (here.memory.buffer)) };
+        buffer: /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
+            bufferReaching(here.memory, postedAt + 4))) };
     // The page's input, while this process stands, measured on the canvas
     // the run shows it on when the run says how large that is.
     const viewport = { width: 0, height: 0 };
@@ -335,6 +339,9 @@ export async function serveProcess(start, here, handlers, link, built, loans){
             // The translator rings the link's bell after each batch it posts, so
             // the batch is taken at the next turn rather than at the next timed
             // yield, as the engine's thread takes its own.
+            cpu: { ...options.cpu, outlived: {
+                space: (/** @type {number[]} */ ...range)=>tell('process', 'space', range),
+                thread: (/** @type {number} */ id)=>tell('process', 'thread', [id]) } },
             cache: { reader: cacheReader, join: ()=>cache, own: cacheOwners.own,
                 serve: cacheOwners.serve, room: cacheOwners.room, pageFile: cacheOwners.pageFile },
             cork: { ...options.cork, config: { ...options.cork?.config,

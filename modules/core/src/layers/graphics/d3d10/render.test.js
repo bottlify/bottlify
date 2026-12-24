@@ -112,7 +112,7 @@ function harness(options = {}){
         scratches: testScratch,
         device: gpu.device,
         queue: gpu.queue,
-        presentTo: frame=>presented.push(frame),
+        presentTo: frame=>presented.push({ ...frame }),
         now: ()=>0,
     });
     const desc = defaultSwapChainDesc();
@@ -1214,9 +1214,9 @@ test('a frame is written down on asking: each clear and draw a line, handed over
     assert.equal(shaders.length, 2, 'each shader once, before the draw that first uses it');
     assert.match(shaders[1], /^shader ps\d+: in .* out SV_TARGET0@o0\n/);
     const lines = handed[0].lines.filter(line=>!line.startsWith('shader '));
-    assert.match(lines[0], /^clear t\d+:\S+:8x8:nz=0% colour=0,0,1,1$/);
+    assert.match(lines[0], /^clear t\d+:\S+:8x8:on the GPU colour=0,0,1,1$/);
     assert.match(lines[1],
-        /^draw 3 x1 topology=\d+ vs=vs\d+ gs=- ps=ps\d+ rt=\[t\d+:\S+:8x8:nz=\d+%\]/);
+        /^draw 3 x1 topology=\d+ vs=vs\d+ gs=- ps=ps\d+ rt=\[t\d+:\S+:8x8:on the GPU\]/);
     assert.match(lines[1], / blend=5\/6\/1,2\/1\/1:m15 factor=0\.25,0\.5,0\.75,1 cb0=0\.5,0,0,1 vb0=-1,-1,0,1,3,-1,0,1,-1,3,0,1$/,
         'the blend, its factor and the constants the pixel shader is given');
     assert.match(lines.at(-1) ?? '', /^frame \d+: presents back buffer t\d+:/);
@@ -1388,7 +1388,7 @@ test('UpdateSubresource lands a box at its offset and uploads that box alone', (
     assert.ok(diverged(h, 'UpdateSubresource'));
 });
 
-test('CopyResource moves the bytes the program wrote and uploads the destination', async()=>{
+test('CopyResource between textures is the GPU\'s, and into a staging one a read-back', async()=>{
     const h = harness();
     const { device } = h;
     /** @type {{ resource?: any }} */
@@ -1399,10 +1399,13 @@ test('CopyResource moves the bytes the program wrote and uploads the destination
     const destination = {};
     assert.equal(device.CreateTexture2D(TEXTURE_2X2, null, destination), S_OK);
     device.CopyResource(destination.resource, source.resource);
+    await h.present();
     const uploads = h.gpu.of('writeTexture');
-    assert.equal(uploads.length, 2);
-    assert.deepEqual([...uploads[1].bytes], [...TEXELS]);
-    assert.notEqual(uploads[1].destination.texture, uploads[0].destination.texture);
+    assert.equal(uploads.length, 1, 'the GPU has the only copy, and makes the other');
+    const [made] = h.gpu.of('copyTextureToTexture');
+    assert.equal(made.source.texture, uploads[0].destination.texture);
+    assert.notEqual(made.destination.texture, uploads[0].destination.texture);
+    assert.deepEqual([...made.destination.texture.bytes], [...TEXELS]);
     assert.deepEqual(h.divergences, []);
 
     // A staging copy is readable back through a map.
@@ -1415,11 +1418,11 @@ test('CopyResource moves the bytes the program wrote and uploads the destination
     device.CopyResource(staging.resource, source.resource);
     /** @type {{ data?: Uint8Array | null, rowPitch?: number }} */
     const mapped = {};
-    assert.equal(staging.resource.Map(0, D3D10_MAP.READ, 0, mapped), S_OK);
+    assert.equal(await staging.resource.Map(0, D3D10_MAP.READ, 0, mapped), S_OK);
     assert.deepEqual([...(/** @type {Uint8Array} */ (mapped.data))], [...TEXELS]);
     assert.equal(mapped.rowPitch, 8);
     staging.resource.Unmap(0);
-    assert.equal(h.gpu.count('writeTexture'), 2, 'a staging resource is never uploaded');
+    assert.equal(h.gpu.count('writeTexture'), 1, 'a staging resource is never uploaded');
 
     // Out of a render target, the GPU copies what it drew, in its turn.
     /** @type {{ resource?: any }} */
@@ -1429,9 +1432,9 @@ test('CopyResource moves the bytes the program wrote and uploads the destination
     device.CopyResource(destination.resource, target.resource);
     await h.present();
     const copies = h.gpu.of('copyTextureToTexture');
-    assert.equal(copies.length, 1);
-    assert.equal(copies[0].destination.texture, uploads[1].destination.texture);
-    assert.deepEqual(copies[0].size, { width: 2, height: 2, depthOrArrayLayers: 1 });
+    assert.equal(copies.length, 2);
+    assert.equal(copies[1].destination.texture, made.destination.texture);
+    assert.deepEqual(copies[1].size, { width: 2, height: 2, depthOrArrayLayers: 1 });
     assert.ok(!diverged(h, 'copy out of a render target'));
 
     // A copy between resources of different extents is not a copy.
@@ -1439,7 +1442,7 @@ test('CopyResource moves the bytes the program wrote and uploads the destination
     assert.ok(diverged(h, 'different extents'));
 });
 
-test('CopySubresourceRegion places a box at the destination offset', ()=>{
+test('CopySubresourceRegion places a box at the destination offset', async()=>{
     const h = harness();
     const { device } = h;
     /** @type {{ resource?: any }} */
@@ -1452,11 +1455,25 @@ test('CopySubresourceRegion places a box at the destination offset', ()=>{
         destination), S_OK);
     device.CopySubresourceRegion(destination.resource, 0, 2, 1, 0, source.resource, 0,
         { left: 1, top: 0, front: 0, right: 2, bottom: 2, back: 1 });
-    const upload = h.gpu.of('writeTexture')[1];
-    assert.deepEqual([...upload.bytes], [0, 255, 0, 255, 255, 255, 255, 255],
-        'the column copied, and no more');
-    assert.deepEqual(upload.destination.origin, { x: 2, y: 1, z: 0 });
-    assert.deepEqual(upload.size, { width: 1, height: 2, depthOrArrayLayers: 1 });
+    // And one out of a staging texture, whose bytes are here.
+    /** @type {{ resource?: any }} */
+    const staging = {};
+    assert.equal(device.CreateTexture2D({ ...TEXTURE_2X2, Usage: D3D10_USAGE.STAGING, BindFlags: 0,
+        CPUAccessFlags: D3D10_CPU_ACCESS.WRITE }, [{ pSysMem: TEXELS, SysMemPitch: 8 }], staging),
+    S_OK);
+    device.CopySubresourceRegion(destination.resource, 0, 0, 0, 0, staging.resource, 0,
+        { left: 1, top: 0, front: 0, right: 2, bottom: 2, back: 1 });
+    await h.present();
+    const [copy] = h.gpu.of('copyTextureToTexture');
+    assert.deepEqual(copy.source.origin, { x: 1, y: 0, z: 0 });
+    assert.deepEqual(copy.destination.origin, { x: 2, y: 1, z: 0 });
+    assert.deepEqual(copy.size, { width: 1, height: 2, depthOrArrayLayers: 1 });
+    const column = [[0, 255, 0, 255], [255, 255, 255, 255]];
+    const none = [0, 0, 0, 0];
+    assert.deepEqual([...copy.destination.texture.bytes], [column[0], none, none, none,
+        column[1], none, column[0], none, none, none, column[1], none, none,
+        none, none, none].flat(),
+    'each column where it was asked, and no more');
 });
 
 test('a render target view of a volume\'s W slices clears each of them, through a view of the'

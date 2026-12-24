@@ -98,10 +98,10 @@ export function liveDumpOf(worker, control){
             return frames;
         },
         /**
-         * The capture, ended: its gzip bytes and what it counted, or null
-         * bytes when the worker was opened without one.
+         * The capture ended, all of it out, and what it counted; null when the
+         * worker was opened without one.
          *
-         * @returns {Promise<{ bytes: Uint8Array | null, counts: any }>}
+         * @returns {Promise<{ counts: any }>}
          */
         captured: ()=>{
             if (!worker)

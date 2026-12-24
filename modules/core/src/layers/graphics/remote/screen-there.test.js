@@ -114,7 +114,7 @@ async function arm(there){
             { shown(){}, failed: message=>losses.push(message) }));
         presenter = createPresenter({
             display: await displayThere(run, worker, way, 1, placed, ()=>0,
-                holdIn(run), detail=>losses.push(detail), gpu.device, bitmapCanvas(gpu)) });
+                holdIn(run), detail=>losses.push(detail), ()=>gpu.device, bitmapCanvas(gpu)) });
     }
     else
     {
@@ -364,7 +364,7 @@ test('no more than two bitmaps are under way, and the newest is never the one le
     const { screen } = await displayThere(run, { postMessage: (/** @type {any} */ picture)=>
         sent.push(picture.frameIndex) }, { handlers, link: /** @type {any} */ ({ closed: false,
         call: async()=>at, tell(){} }) }, 1, null, ()=>0, null, assert.fail,
-    Object.assign(gpu.device, { queue: gpu.queue }),
+    ()=>Object.assign(gpu.device, { queue: gpu.queue }),
     (width, height)=>{
         const canvas = make(width, height);
         const { transferToImageBitmap } = canvas;

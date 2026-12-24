@@ -8,11 +8,13 @@ import { reportedBufferTotals } from './buffer-totals.js';
 import { createBackend } from './webgpu/backend.js';
 import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss } from './webgpu/loss.js';
-import { blockTexturesOn } from './webgpu/features.js';
+import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
 import { createDirectDraw } from './ddraw/objects.js';
 import { createDirect3D8 } from './d3d8/device.js';
 import { markWorkerFrame, publishFigures } from './figures.js';
 import { ringTrace } from './d3d8/commands.js';
+import { noIndexReads } from './d3d8/drawn.js';
+import { ringPlay } from './seam/ring-tally.js';
 import { createDirect3D9 } from './d3d9/device.js';
 import { createDirect3D10 } from './d3d10/root.js';
 import { profileBehaviour, profileCaps } from './seam/adapter.js';
@@ -478,6 +480,7 @@ export function createGraphicsModule(){
              * the run's: a given one is attached, never disposed here.
              *
              * @type {{ backend: any, factories: any, created: string[], seam: any,
+             *     indexReads: import('./d3d8/drawn.js').IndexReads,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
              *     gammaOwners: Set<any>, remote: any, blockCompression: any,
              *     bring: (library: string) => Promise<void> | null,
@@ -485,6 +488,8 @@ export function createGraphicsModule(){
              *     ledger: ReturnType<typeof trackDevice> | null }}
              */
             const state = {
+                /** The index ranges looked up for Direct3D 8 and 9 draws. */
+                indexReads: noIndexReads(),
                 remote: null,
                 bring: ()=>null,
                 blockCompression: null,
@@ -551,6 +556,12 @@ export function createGraphicsModule(){
             // by the device that draws (`blockTexturesOn`).
             const askedBlocks = config?.compressedTextures === true;
             const ownFeatures = device?.device ? device.device.features ?? new Set() : null;
+            // The GPU that draws, wherever that is, as every process is told of it; null
+            // where nothing draws.
+            /** @type {import('./webgpu/features.js').GpuFacts & { profile?: string } | null} */
+            const gpu = config?.gpu ?? (device?.device
+                ? { ...device.adapter, ...gpuFacts(device.adapter, device.device) } : null);
+            const gpuHas = (/** @type {string} */ feature)=>gpu?.features.includes(feature);
 
             /**
              * The GPU going away. WebGPU settles `device.lost` once, for good; the
@@ -561,11 +572,39 @@ export function createGraphicsModule(){
              * destroyed is the run ending, not the GPU failing under the program.
              */
             const { lose, watch: onDeviceLost } = deviceLoss();
-            if (device?.device)
-            {
+            const watchDevice = ()=>{
                 state.ledger = trackDevice(device.device);
                 state.leaveLoss = lossOf(device.device).watch(lose);
+            };
+            if (device?.device)
+            {
+                watchDevice();
             }
+            /**
+             * Has this thread's own GPU device made: a run whose graphics worker draws and
+             * shows has none until a program asks for what is drawn here. Null, it is there.
+             *
+             * @returns {Promise<void> | null}
+             */
+            const openDevice = ()=>{
+                if (device?.device)
+                {
+                    return null;
+                }
+                return Promise.resolve(device?.openDevice?.()).then(made=>{
+                    if (!made)
+                    {
+                        throw new Error('no GPU device is to be had on this thread');
+                    }
+                    // Two asked at once are given the one.
+                    if (!device.device)
+                    {
+                        device.device = made;
+                        device.queue = made.queue;
+                        watchDevice();
+                    }
+                });
+            };
 
             /**
              * A presenting call queued a frame: what it waits on before it
@@ -598,6 +637,7 @@ export function createGraphicsModule(){
                     device: device?.device,
                     // Shown on the graphics thread, no frame comes back.
                     presentTo: /** @type {any} */ (device)?.shows ? undefined : device?.presentTo,
+                    uploadLayer: config?.presenter?.uploadLayer,
                     framePlayed: config?.framePlayed,
                     guest: memory.port(config?.pointerSize === 8 ? 8 : 4),
                     pointerSize: config?.pointerSize === 8 ? 8 : 4,
@@ -746,6 +786,17 @@ export function createGraphicsModule(){
                  * @param {number} address @param {number} length
                  */
                 watchWrites: (address, length)=>memory.watchWrites(address, length) ?? null,
+                indexReads: state.indexReads,
+                /**
+                 * The number of the last write to a range's pages, for a reader that keeps what
+                 * it worked out of them; null where the engine keeps no watch.
+                 *
+                 * @param {number} address @param {number} length
+                 */
+                lastWrite(address, length){
+                    const written = memory.watchWrites(address, length, true);
+                    return typeof written === 'number' ? written : null;
+                },
                 /**
                  * A diagnostic: each draw from a buffer recorded for the
                  * graphics worker compares what it reads with what the worker
@@ -822,6 +873,7 @@ export function createGraphicsModule(){
                     // A surface's pixels are an address the program writes through
                     // and the presenter reads back, so they come out of the guest's
                     // heap -- not the byte arrays the services hand the others.
+                    divergence: config?.divergence,
                     allocate: config?.allocate,
                     free: config?.free,
                     screenWidth: services.screen.width,
@@ -850,6 +902,8 @@ export function createGraphicsModule(){
                     // What a buffer's unlock uploads, and a recording sends, is
                     // the pages written since: without it every byte is compared.
                     watchWrites: services.watchWrites,
+                    lastWrite: services.lastWrite,
+                    indexReads: services.indexReads,
                     checkDraws: services.checkDraws,
                     createSampler: device ? (/** @type {any} */ descriptor)=>
                         device.device.createSampler(descriptor) : undefined,
@@ -877,7 +931,7 @@ export function createGraphicsModule(){
                     mips: knobs?.mips,
                     nanProbe: knobs?.nanProbe,
                     driverRules: config?.driverRules,
-                    ...profileBehaviour(device?.adapter),
+                    ...profileBehaviour(gpu),
                     verifyDynamic: config?.verifyDynamic,
                     onDeviceLost,
                     // Where a full-screen device's gamma ramp is shown.
@@ -892,7 +946,7 @@ export function createGraphicsModule(){
                 d3d9: (/** @type {any} */ caps)=>direct3d('d3d9', createDirect3D9, {
                     ...caps,
                     // The adapter shown with a profile has that profile's shaders.
-                    ...profileCaps(device?.adapter),
+                    ...profileCaps(gpu),
                     // The answer Direct3D 8 gets. DXT is legal whatever it is
                     // (CheckDeviceFormat): a device told no decodes the blocks.
                     compressedTextures: blocksFor(caps).on,
@@ -909,6 +963,8 @@ export function createGraphicsModule(){
                     guest: services.guest,
                     // The pages written since, as Direct3D 8 is given them.
                     watchWrites: services.watchWrites,
+                    lastWrite: services.lastWrite,
+                    indexReads: services.indexReads,
                     checkDraws: services.checkDraws,
                     createSampler: device
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
@@ -927,7 +983,7 @@ export function createGraphicsModule(){
                     mips: knobs?.mips,
                     nanProbe: knobs?.nanProbe,
                     driverRules: config?.driverRules,
-                    ...profileBehaviour(device?.adapter),
+                    ...profileBehaviour(gpu),
                     verifyDynamic: config?.verifyDynamic,
                     onDeviceLost,
                     gamma: displayGamma,
@@ -1048,15 +1104,12 @@ export function createGraphicsModule(){
                     now: config?.guestNow,
                     // Only a device made with the feature can leave depth
                     // unclipped, which is what DepthClipEnable = FALSE asks.
-                    depthClipControl: device?.device?.features?.has('depth-clip-control') === true,
+                    depthClipControl: gpuHas('depth-clip-control') === true,
                     // What CheckFormatSupport may claim of the formats a GPU
                     // has or draws into only with a feature; with no GPU, all
                     // Direct3D has, as nothing is drawn.
-                    formatsTier1: device?.device
-                        ? device.device.features?.has('texture-formats-tier1') === true : undefined,
-                    rg11b10Renderable: device?.device
-                        ? device.device.features?.has('rg11b10ufloat-renderable') === true
-                        : undefined,
+                    formatsTier1: gpuHas('texture-formats-tier1'),
+                    rg11b10Renderable: gpuHas('rg11b10ufloat-renderable'),
                     frameQueued,
                     // What a program maps lives in its own memory, so a map
                     // hands out an address and an unmap reads what it wrote
@@ -1072,9 +1125,11 @@ export function createGraphicsModule(){
                 vulkan: (/** @type {any} */ options)=>createVulkan({
                     guest: services.guest,
                     backend: ()=>api.backend(),
+                    openDevice,
                     screen: ()=>services.screen,
-                    // Drawn on this thread's device only.
-                    compressedTextures: blockTexturesOn(askedBlocks, ownFeatures).on,
+                    // Told before there is a device to draw it.
+                    compressedTextures: blockTexturesOn(askedBlocks, gpu
+                        && { has: feature=>gpuHas(feature) === true }).on,
                     adapter: ()=>api.adapter(),
                     divergence: config?.divergence,
                     ...options,
@@ -1107,7 +1162,7 @@ export function createGraphicsModule(){
                 backend(){
                     if (!state.backend)
                     {
-                        if (!device)
+                        if (!device?.device)
                         {
                             throw new Error(
                                 'graphics: no GPU device was supplied to this build');
@@ -1154,7 +1209,7 @@ export function createGraphicsModule(){
                  * @returns {{ vendor?: string, architecture?: string, description?: string }
                  *     | null}
                  */
-                adapter: ()=>device?.adapter ?? null,
+                adapter: ()=>gpu,
 
                 /** The card's memory in bytes, as every API reports it. */
                 videoMemory: ()=>videoMemory,
@@ -1527,6 +1582,7 @@ export function createGraphicsModule(){
                 // asked for as zero by zero takes. Only the layer that owns the
                 // windows can measure one, and only here is it asked for.
                 windowClientSize: config?.windowClientSize,
+                windowExists: win32.windowExists,
                 // Whether a window shows what is presented into it. A build
                 // with no windows behind it shows every present.
                 windowShown: win32.windowShown
@@ -1889,6 +1945,14 @@ export function createGraphicsModule(){
                 ringTrace: (/** @type {number | undefined} */ count)=>ringTrace(count),
 
                 /**
+                 * Where the play of the Direct3D 8 and 9 rings goes on this thread, told
+                 * from now on while `on` (`ring-tally.js`): a debugging switch.
+                 *
+                 * @param {boolean} [on]
+                 */
+                ringPlay: (/** @type {boolean | undefined} */ on)=>ringPlay(on),
+
+                /**
                  * Turns the draw check on or off as the program runs: each draw
                  * recorded for the graphics worker from a buffer compares the
                  * bytes it reads with what the worker was sent of them, from
@@ -1911,7 +1975,7 @@ export function createGraphicsModule(){
                 opengl: guarded('opengl', ()=>state.seam.opengl),
 
                 /**
-                 * The Direct3D 8 and 9 command rings played where they hold
+                 * The Direct3D 8 and 9 and OpenGL command rings played where they hold
                  * `RING_DRAIN_BYTES` or more: called between the engine's turns.
                  */
                 drainRings: ()=>state.seam?.drainRings?.(RING_DRAIN_BYTES),
@@ -1966,8 +2030,6 @@ export function createGraphicsModule(){
                     d3d10Rings: ringLine(seam?.direct3d10),
                     // The bytes its resources hold in the bottle where they are drawn; the
                     // recording side's are the cache's `heldByName`.
-                    // Direct3D 8's and 9's, by pool, in the program's own memory: one copy.
-                    d3d9Held: seam?.device?.held ?? null,
                     d3d10Held: seam?.direct3d10?.renderer?.held ?? null,
                     // DXT textures kept as BC blocks on the GPU, or decoded first:
                     // as the device that draws took them, the worker's where it draws.
@@ -1989,6 +2051,8 @@ export function createGraphicsModule(){
                     // State the program set in the guest, and the calls that never
                     // crossed: the saving is a number here, not a belief.
                     shadow: instance.seam.shadow(),
+                    // Draws whose indices were read again, and those that needed not.
+                    indexReads: { ...instance.indexReads },
                     backend: instance.backend ? instance.backend.diagnostics() : null,
                     // The dynamic buffers' uploads as numbers, which a report keeps
                     // where it drops the structure above.

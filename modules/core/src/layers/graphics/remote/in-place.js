@@ -340,7 +340,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             const into = from + at - address;
             if (source >= 0)
             {
-                putBytes(out, into, borrower.memory(), source, end - at);
+                putBytes(out, into, borrower.memory(source + end - at), source, end - at);
             }
             else if (place < 0)
             {
@@ -418,7 +418,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         const at = runAt(address, length);
         if (at >= 0)
         {
-            return borrower.memory().subarray(at, at + length);
+            return borrower.memory(at + length).subarray(at, at + length);
         }
         // Lends made ahead alone: the newest of them, where it holds the range.
         const place = takenCount > 0 && reachesTaken(address, length) ? -1
@@ -445,8 +445,9 @@ export function createInPlace({ borrower, forward, takesIn = false }){
                 at = runAt(from, size);
             }
             seed = at >= borrower.from
-                ? take(seed, done, borrower.past(), at - borrower.from, size)
-                : at >= 0 ? take(seed, done, borrower.memory(), at, size)
+                ? take(seed, done, borrower.past(at - borrower.from + size), at - borrower.from,
+                    size)
+                : at >= 0 ? take(seed, done, borrower.memory(at + size), at, size)
                     : take(seed, done, window(from, size), 0, size);
             done += size;
         }

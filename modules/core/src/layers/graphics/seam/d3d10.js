@@ -35,15 +35,9 @@ import { GuestSpan } from '../internal/guest-span.js';
 import { describe as describeSlots } from './vtables.js';
 import { compiledAt } from '../../../system/guest-code.js';
 import { createDeviceRing } from './d3d10-ring.js';
+import { createPresentedWindow } from './present-window.js';
 import { createDirect3D11Seam } from './d3d11.js';
 import { COMPILED as IN_GUEST } from './d3d10-inguest.calls.js';
-
-/**
- * The routines a 64-bit process leaves to the trap: ClearDepthStencilView's
- * depth is a FLOAT by value, the fourth argument, which the x64 convention
- * passes in XMM3 where the routine reads R9.
- */
-const NARROW = new Set(['ClearDepthStencilView']);
 import { heldToSlots } from '../d3d10/slot-calls.js';
 import { ID3D10DEVICE_SLOTS } from '../d3d10/slots.js';
 import { createEffectSeam } from './d3d10-effect.js';
@@ -128,7 +122,7 @@ export const CONTEXT_RING = Object.freeze({
         'PSSetSamplers', 'GSSetSamplers', 'IASetVertexBuffers', 'IASetIndexBuffer',
         'OMSetRenderTargets', 'OMSetBlendState', 'OMSetDepthStencilState', 'RSSetScissorRects',
         'Draw', 'DrawIndexed', 'DrawInstanced', 'DrawIndexedInstanced', 'ClearRenderTargetView',
-        'ClearDepthStencilView'].map(name=>[name, name])),
+        'ClearDepthStencilView', 'UpdateSubresource'].map(name=>[name, name])),
     VSSetShader: 'ContextVSSetShader',
     PSSetShader: 'ContextPSSetShader',
     GSSetShader: 'ContextGSSetShader',
@@ -1048,14 +1042,13 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         : {};
     /** The device's methods that run in the guest, where a device has a ring. */
     const ringGuests = ringAllocate
-        ? Object.fromEntries(RING_METHODS.filter(name=>!traps.has(name)
-            && !(long && NARROW.has(name))).map(name=>[name, guestOf(name)]))
+        ? Object.fromEntries(RING_METHODS.filter(name=>!traps.has(name))
+            .map(name=>[name, guestOf(name)]))
         : {};
     /** Direct3D 11's immediate context's, into its device's ring. */
     const contextGuests = ringAllocate
         ? Object.fromEntries(Object.entries(CONTEXT_RING)
-            .filter(([name, routine])=>!traps.has(`Context.${name}`)
-                && !(long && NARROW.has(routine))).map(([name, routine])=>[name,
+            .filter(([name])=>!traps.has(`Context.${name}`)).map(([name, routine])=>[name,
                 guestOf(routine)]))
         : {};
     /**
@@ -2235,14 +2228,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /** The device each swap chain presents for, for `GetDevice`. */
     /** @type {WeakMap<object, any>} */
     const swapChainDevices = new WeakMap();
-    /**
-     * The window the last swap chain that showed a frame presents into, and
-     * whether it is full screen: what the screen shows there is that frame,
-     * not the window's own surface (`presentedWindow`). Null until one has.
-     *
-     * @type {{ window: number, fullscreen: boolean } | null}
-     */
-    let presentedInto = null;
+    const picture = createPresentedWindow(shownIn);
     /**
      * A present's answer, the window it showed in remembered: one that only
      * tests (DXGI_PRESENT_TEST) or failed shows nothing. A present held until
@@ -2264,9 +2250,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             if (hr >= 0 && (flags & DXGI_PRESENT_TEST) === 0 && swapChain.GetDesc?.(held) >= 0
                 && held.desc)
             {
-                presentedInto = { window: held.desc.outputWindow >>> 0,
-                    fullscreen: !held.desc.windowed };
-                shownIn?.(presentedInto.window, presentedInto.fullscreen);
+                picture.shownIn(held.desc.outputWindow, !held.desc.windowed);
             }
         };
         if (answer instanceof Promise)
@@ -2346,7 +2330,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             if (address === 0)
             {
                 resource.Unmap(subresource);
-                return { hr: E_INVALIDARG, address: 0, rowPitch: 0, depthPitch: 0 };
+                return { hr: E_OUTOFMEMORY, address: 0, rowPitch: 0, depthPitch: 0 };
             }
             block = { address, data: held.data };
             held2.set(subresource, block);
@@ -5212,7 +5196,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
          * it is full screen, or null: full screen, or windowed over the whole
          * screen, its frames are the screen.
          */
-        presentedWindow: ()=>presentedInto,
+        presentedWindow: picture.read,
         deviceInterfaces,
         swapChainInterfaces,
         factoryInterfaces,

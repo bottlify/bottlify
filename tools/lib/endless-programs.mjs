@@ -23,8 +23,9 @@ const frames = 0x7fffffff;
 const draws = 50;
 
 /** Each program, the cores it wants, whether it draws and whether its sound is played.
+ * `settle`: the milliseconds until it is, where that is longer than the others'.
  * @type {Record<string, { program: () => Uint8Array, cores?: number, graphics?: boolean,
- *     heard?: boolean, windows?: string }>} */
+ *     heard?: boolean, windows?: string, settle?: number }>} */
 export const ENDLESS = {
     // Two threads on executors, each calling into the host, answered on the engine's.
     threads: { program: ()=>threadsProgram({ rounds: frames }), cores: 3 },
@@ -42,7 +43,21 @@ export const ENDLESS = {
     // The same drawn in a sixteen-bit bitmap: points, a masked sprite, a 32-bit picture.
     'gdi-depths': { program: gdiDepthsProgram, graphics: true },
     gl: { program: ()=>glFramesProgram({ frames, draws, stream: true }), graphics: true },
+    // A game's: its state by many small calls, each draw's indices a new list of its own length.
+    'gl-lists': {
+        program: ()=>glFramesProgram({ frames, draws: 100, buffered: true, lists: true }),
+        graphics: true,
+        settle: 9000,
+    },
     d3d8: { program: ()=>d3d8FramesProgram({ frames, draws }), graphics: true },
     d3d9: { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true }),
         graphics: true },
+    // The same with their memory where a game's lies, each address a number V8 boxes.
+    'gl-high': { program: ()=>glFramesProgram({ frames, draws, stream: true, high: true }),
+        graphics: true },
+    // No list has these two yet: the translator leaves their ring routines "held" for seconds,
+    // for as long as the machine is busy (`forcedSteps`), so a run is in one of two states.
+    'd3d8-high': { program: ()=>d3d8FramesProgram({ frames, draws, high: true }), graphics: true },
+    'd3d9-high': { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true,
+        high: true }), graphics: true },
 };

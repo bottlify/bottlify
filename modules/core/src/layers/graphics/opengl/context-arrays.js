@@ -401,7 +401,7 @@ export function installArrayCalls(context, kernel){
     pointers.secondary.normalised = 1;
     let clientActive = 0;
     /** What `drawSources` answers, made once: a draw the ring carries reads it. */
-    const sources = new Uint32Array(5);
+    const sources = new Uint32Array(9);
     /** @type {{ first: number, count: number, epoch: number } | null} */
     let locked = null;
     /** How many locks the arrays have had: the epoch the next one is. */
@@ -1255,6 +1255,12 @@ export function installArrayCalls(context, kernel){
         let held;
         try
         {
+            const other = buffer.held?.refit?.(size, whole);
+            if (other)
+            {
+                buffer.data = other;
+                return true;
+            }
             held = kernel.holdBuffer(size, whole);
         }
         catch (e){
@@ -1493,6 +1499,11 @@ export function installArrayCalls(context, kernel){
             setError(GL.INVALID_OPERATION);
             return;
         }
+        if (!kernel.side.drawComplete())
+        {
+            setError(GL.INVALID_FRAMEBUFFER_OPERATION);
+            return;
+        }
         if (!hasVertexSource() || drawFromArrays(mode, first, count, null, instancing))
         {
             return;
@@ -1534,6 +1545,11 @@ export function installArrayCalls(context, kernel){
         if (kernel.inPrimitive() || !takesMode(mode))
         {
             setError(GL.INVALID_OPERATION);
+            return;
+        }
+        if (!kernel.side.drawComplete())
+        {
+            setError(GL.INVALID_FRAMEBUFFER_OPERATION);
             return;
         }
         const captured = found.captured;
@@ -1583,6 +1599,11 @@ export function installArrayCalls(context, kernel){
         if (kernel.inPrimitive() || !takesMode(mode))
         {
             setError(GL.INVALID_OPERATION);
+            return;
+        }
+        if (!kernel.side.drawComplete())
+        {
+            setError(GL.INVALID_FRAMEBUFFER_OPERATION);
             return;
         }
         if (restarting(name, mode, count, type, indices, from, baseVertex, instancing))
@@ -1793,7 +1814,8 @@ export function installArrayCalls(context, kernel){
     /**
      * What a draw's routine checks in the context's block (`GL_BLOCK`): the array
      * and element buffer bindings, the client-active unit, and by `GL_ARRAY_BIT` the
-     * arrays enabled and those whose pointer is the program's memory. The words are
+     * arrays enabled and those whose pointer is the program's memory; the program in use,
+     * the framebuffers bound, and whether a primitive is open. The words are
      * the context's own, rewritten on each call; the exports read them as the
      * context's `drawSources`, a property, which a recorded context does not send.
      *
@@ -1831,6 +1853,10 @@ export function installArrayCalls(context, kernel){
         sources[2] = clientActive;
         sources[3] = enabled;
         sources[4] = client;
+        sources[5] = record(GL.CURRENT_PROGRAM).values[0];
+        sources[6] = record(GL.FRAMEBUFFER_BINDING).values[0];
+        sources[7] = record(GL.READ_FRAMEBUFFER_BINDING).values[0];
+        sources[8] = kernel.inPrimitive() ? 1 : 0;
         return sources;
     }
     Object.defineProperty(context, 'drawSources', { get: drawSources });
@@ -2076,6 +2102,21 @@ export function installArrayCalls(context, kernel){
          */
         glDrawElements(mode, count, type, indices){
             drawElementsWith('glDrawElements', mode, count, type, indices, 0, ONE_INSTANCE);
+        },
+
+        /**
+         * Whether a draw the command ring carried is a twin's alone. Its routine took it as
+         * reading no array of the program's memory, and its indices lie in the record or a
+         * bound buffer, so on a side that draws nothing it leaves only an error. One that
+         * may, or that finds a buffer the program writes through its map, is made here too.
+         *
+         * @param {number} mode @param {number} count
+         * @param {number} [type]  its indices', where it has them
+         */
+        passedOn(mode, count, type = GL.UNSIGNED_SHORT){
+            return kernel.twinDraws() && count >= 0 && PRIMITIVE_MODES.has(mode)
+                && INDEX_TYPES.has(type) && persistentMaps().size === 0 && takesMode(mode)
+                && kernel.side.drawComplete();
         },
 
         /**

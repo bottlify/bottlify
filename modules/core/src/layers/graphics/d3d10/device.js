@@ -38,7 +38,7 @@ import { byteOf, putBytes } from '../../../system/byte-source.js';
  *   for as long as the device works.
  */
 
-import { attachCom } from './com.js';
+import { ComObject, attachCom } from './com.js';
 import {
     D3D10_APPEND_ALIGNED_ELEMENT, D3D10_BIND, D3D10_CREATE_DEVICE, D3D10_CREATE_DEVICE_MASK,
     D3D10_DRIVER_TYPE,
@@ -144,11 +144,14 @@ const PREDICATE_QUERIES = new Set([
  * @property {boolean} [formatsTier1]  Whether the GPU has texture-formats-tier1: the
  *     16-bit normalised formats, and the snorm ones as targets. Absent, taken as so.
  * @property {boolean} [rg11b10Renderable]  Whether it draws into R11G11B10_FLOAT.
+ * @property {'recorded' | 'played'} [side]  Which half this is of a device drawn elsewhere
+ *     (`remote/d3d10.js`).
  * @property {{ dumpFrames: number, written?: (lines: string[], frame: number) => void }} [liveDump]
  *     Frames the renderer writes down on asking (`app.debug.dumpFrames`).
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
  *     Told of every frame a swap chain's present queues; what it answers is
  *     what the present waits on before it answers the program.
+ * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
  * @property {import('./render.js').GuestStorage} [guest]  Guest memory for the bytes of
  *     the resources a program maps, which a map then hands out as they are.
  * @property {ReturnType<typeof createSharing>} [sharing]  The shared resources of every
@@ -158,7 +161,8 @@ const PREDICATE_QUERIES = new Set([
 /**
  * A device's options: one that draws is handed the run's holds with its backend.
  *
- * @typedef {(name: string, length: number) => import('../../cache/scratch.js').Held} Holds
+ * @typedef {(name: string, length: number, whole?: boolean)
+ *     => import('../../cache/scratch.js').Held} Holds
  * @typedef {DeviceSettings & ({ backend?: null, holds?: Holds } | {
  *     backend: object, holds: Holds })} DeviceOptions
  *     `backend`: the GPU's; without one the device keeps state and never draws. `holds`: where
@@ -688,6 +692,34 @@ function elementAlignment(format){
         ? Math.min(4, bits[0] / 8) : 4;
 }
 
+/** A shader of Direct3D 10 or 11: what it reads as when it is asked for (`container`). */
+class Shader extends ComObject {
+    #container;
+    #read;
+    #deviceInto;
+
+    /**
+     * @param {any} container  read already, or null @param {() => any} read
+     * @param {boolean} passThrough @param {(target: { device?: any }) => number} deviceInto
+     */
+    constructor(container, read, passThrough, deviceInto){
+        super();
+        this.#container = container;
+        this.#read = read;
+        this.#deviceInto = deviceInto;
+        this.passThrough = passThrough;
+    }
+
+    get container(){
+        return this.#container ??= this.#read();
+    }
+
+    /** @param {{ device?: any }} target */
+    GetDevice(target){
+        return this.#deviceInto(target);
+    }
+}
+
 /**
  * @param {DeviceOptions & { flags?: number, api?: 'd3d10' | 'd3d11', featureLevel?: number }}
  *     [options]  `api` is the version whose entry point made it; `featureLevel` the
@@ -748,6 +780,7 @@ function createDevice(options = {}){
         backend: options.backend ?? null,
         createSampler: options.createSampler ?? (()=>null),
         divergence: options.divergence,
+        occlusionCounted: options.occlusionCounted,
         compressedTextures: textureOptions.compressed,
         depthClipControl: options.depthClipControl ?? false,
         formatsTier1: options.formatsTier1,
@@ -756,6 +789,7 @@ function createDevice(options = {}){
         holds: options.holds,
         featureLevel: options.featureLevel,
         liveDump: options.liveDump,
+        side: options.side,
     });
     const statistics = createDrawStatistics();
     /** @type {import('./resources.js').ResourceStorage} */
@@ -763,7 +797,7 @@ function createDevice(options = {}){
         map: (resource, subresource)=>renderer.map(resource, subresource),
         unmap: (resource, subresource, discard, noOverwrite)=>
             renderer.unmap(resource, subresource, discard, noOverwrite),
-        pending: resource=>renderer.pendingReadback(resource),
+        pending: (resource, mapType)=>renderer.pendingReadback(resource, mapType),
         readBack: resource=>renderer.readBack(resource),
         guest: resource=>renderer.guestOf(resource),
         retain: (resource, holder)=>renderer.retain(resource, holder),
@@ -1081,6 +1115,13 @@ function createDevice(options = {}){
         return held;
     };
 
+    /** ID3D10DeviceChild::GetDevice of a shader. @param {{ device?: any }} target */
+    const deviceInto = target=>{
+        retainDevice();
+        target.device = self;
+        return S_OK;
+    };
+
     /**
      * A shader is made from a container holding a program of the kind the
      * create is for. Anything else -- an older shader model's tokens, a pixel
@@ -1124,19 +1165,16 @@ function createDevice(options = {}){
             kept?.release();
             return E_INVALIDARG;
         }
-        out.shader = attachCom({
-            container,
+        // Read again when a renderer asks, from the bytes kept: held, it was the most of what
+        // a shader costs a thread that hands its draws to another.
+        const lasting = made || !kept ? container : null;
+        const read = ()=>parseShaderOfKind(/** @type {any} */ (kept).bytes, kind, shaderModel);
+        const programKind = /** @type {any} */ (container.shader).kind;
+        out.shader = attachCom(new Shader(lasting, read,
             // A geometry shader made of a vertex or domain shader's bytecode
             // to stream its vertices out: no stage of its own.
-            passThrough: /** @type {any} */ (container.shader).kind === SHADER_KIND.VERTEX
-                || /** @type {any} */ (container.shader).kind === SHADER_KIND.DOMAIN,
-            /** @param {{ device?: any }} target */
-            GetDevice(target){
-                retainDevice();
-                target.device = self;
-                return S_OK;
-            },
-        }, {
+            programKind === SHADER_KIND.VERTEX || programKind === SHADER_KIND.DOMAIN,
+            deviceInto), {
             interfaces: [kind >= SHADER_KIND.HULL ? IID.ID3D11DeviceChild : IID.ID3D10DeviceChild,
                 iid],
             onFirstRef: retainDevice,
@@ -2578,9 +2616,10 @@ function createDevice(options = {}){
          * @param {import('../internal/guest-span.js').ByteSource} records  whole records (`d3d8/commands.js`)
          * @param {readonly any[]} objects  what their object arguments name, in order
          * @returns {number} how many calls were made
+         * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
-        commands(records, objects){
-            return D3D10_COMMANDS.runCommands(this, records, objects, ()=>{});
+        commands(records, objects, from, to){
+            return D3D10_COMMANDS.runCommands(this, records, objects, ()=>{}, from, to);
         },
 
         /** @returns {Promise<void>} settled when every presented frame has been submitted */

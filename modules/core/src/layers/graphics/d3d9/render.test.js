@@ -44,6 +44,7 @@ import {
     blendPixel, clear as referenceClear, createReferenceSurface, toBase64,
 } from '../webgpu/internal/reference.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 
 /** Where the harness's allocator hands storage out from, backed by real bytes. */
 const RAM_BASE = 0x40000000;
@@ -79,7 +80,7 @@ function harness(options = {}){
         scratches: testScratch,
         device: gpu.device,
         queue: gpu.queue,
-        presentTo: frame=>presented.push(frame),
+        presentTo: frame=>presented.push({ ...frame }),
         now: ()=>0,
     });
     const ram = new Uint8Array(RAM_SIZE);
@@ -915,6 +916,23 @@ test('a viewport past its target is taken, and draws keep its mapping', async()=
         && args[2] === 8 && args[3] === 16), 'the viewport reaches the pass as it was set');
 });
 
+test('Clear clips just the rectangles named by the count to both limits', async()=>{
+    const h = harness({ width: 8, height: 8 });
+    const { device } = h;
+    assert.equal(device.SetScissorRect({ left: 2, top: 1, right: 20, bottom: 5 }), D3D_OK);
+    assert.equal(device.SetRenderState(D3DRS.SCISSORTESTENABLE, 1), D3D_OK);
+    const areas = [{ x1: 0, y1: 2, x2: 12, y2: 6 }, { x1: 2, y1: 1, x2: 4, y2: 4 }];
+    assert.equal(device.Clear(1, areas, D3DCLEAR.TARGET, 0, 1, 0), D3D_OK);
+    assert.equal(device.Clear(0, null, D3DCLEAR.TARGET, 0, 1, 0), D3D_OK);
+    await h.present();
+    const cuts = device.diagnostics().lastFrame
+        .filter((/** @type {any} */ command)=>command.kind === 'scissor')
+        .map((/** @type {any} */ command)=>command.rect);
+    const whole = { x: 0, y: 0, width: 8, height: 8 };
+    assert.deepEqual(cuts, [{ x: 2, y: 2, width: 6, height: 3 }, whole,
+        { x: 2, y: 1, width: 6, height: 4 }, whole]);
+});
+
 test('a draw under the scissor test is cut to the scissor rectangle, and only then', async()=>{
     // D3DRS_SCISSORTESTENABLE with SetScissorRect "defines the rendering area
     // within the render target" (Microsoft's IDirect3DDevice9::SetScissorRect)
@@ -1188,7 +1206,7 @@ test('a state block applied between two draws is a new preparation for the secon
     assert.equal(device.diagnostics().prepared.built, 2);
     const refs = device.diagnostics().lastFrame
         .filter((/** @type {any} */ command)=>command.kind === 'draw')
-        .map((/** @type {any} */ command)=>Math.round(command.uniforms[UNIFORM_AT.alphaRef] * 255));
+        .map((/** @type {any} */ command)=>Math.round(command.uniforms.floats[UNIFORM_AT.alphaRef] * 255));
     assert.deepEqual(refs, [0, 5]);
 });
 
@@ -2280,6 +2298,37 @@ test('targets smaller than the depth buffer are each drawn through a stand-in of
     assert.notEqual(back[0].destination.texture, back[1].destination.texture);
 });
 
+test('a pass through stand-ins is the frame\'s one more time, not a new one for each', async()=>{
+    const h = harness({ width: 32, height: 32 });
+    const { device } = h;
+    /** @type {any[]} */
+    const targets = [0, 1, 2].map(()=>{
+        /** @type {{ surface?: any }} */
+        const made = {};
+        assert.equal(device.CreateRenderTarget(16, 16, D3DFMT.A8R8G8B8, false, made), D3D_OK);
+        return made.surface;
+    });
+    const frame = async()=>{
+        for (let pass = 0; pass < 40; pass++)
+        {
+            device.SetRenderTarget(0, targets[pass % 2]);
+            // A second target beside every other pair of passes, and none after it.
+            device.SetRenderTarget(1, (pass & 2) === 0 ? targets[2] : null);
+            assert.equal(device.Clear(0, null, D3DCLEAR.TARGET, 0xff0000ff, 0, 0), D3D_OK);
+        }
+        await h.present();
+    };
+    await frame();
+    assert.equal(await bytesMadeIn('/d3d8/render.js', frame, { named: ['widened', 'standInOf'] }),
+        0);
+    assert.deepEqual(h.gpu.errors, []);
+    // Each pass has the targets bound to it, whatever the pass before was filled with.
+    const passes = h.gpu.of('beginRenderPass').filter((/** @type {any} */ { descriptor })=>
+        descriptor.colorAttachments[0].view.texture.descriptor.label === 'colour-stand-in');
+    assert.deepEqual(passes.slice(0, 8).map((/** @type {any} */ call)=>
+        call.descriptor.colorAttachments.length), [2, 2, 1, 1, 2, 2, 1, 1]);
+});
+
 test('a clear clears a target of another size than the first in a pass of its own', async()=>{
     // Wine's d3d9 test_clear_different_size_surfaces.
     const h = harness({ width: 16, height: 16 });
@@ -2355,22 +2404,4 @@ test('a report says what the textures take of the program\'s memory, by pool and
     plain.release();
     assert.deepEqual(device.diagnostics().textureStorage['default, never locked'],
         { count: 0, bytes: 0 });
-});
-
-test('the report counts a managed texture\'s bytes apart from a default one\'s, till it goes', ()=>{
-    const h = harness();
-    const said = ()=>h.device.diagnostics().held;
-    /** @param {number} pool */
-    const texture = pool=>{
-        /** @type {{ texture?: any }} */
-        const out = {};
-        assert.equal(h.device.CreateTexture(512, 512, 1, 0, D3DFMT.A8R8G8B8, pool, out), 0);
-        return out.texture;
-    };
-    const managed = texture(1);
-    texture(0);
-    assert.match(said(), /texture-managed 1: 1\.00 MiB/);
-    assert.match(said(), /texture-default 1: 1\.00 MiB/);
-    managed.release();
-    assert.match(said(), /texture-managed 0: 0\.00 MiB \(most 1\.00\)/);
 });

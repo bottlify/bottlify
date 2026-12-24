@@ -23,11 +23,9 @@
  */
 
 import { createRecording, playedInPlace } from './replay.js';
+import { D3D10_COUNTS } from './counted.js';
 import { createPort, observed } from '../../../system/port.js';
 
-/** D3D10_QUERY_OCCLUSION and _OCCLUSION_PREDICATE: the GPU's counts. */
-const QUERY_OCCLUSION = 1;
-const QUERY_OCCLUSION_PREDICATE = 5;
 /** D3D10_USAGE_STAGING, and D3D10_MAP_READ and _READ_WRITE. */
 const USAGE_STAGING = 3;
 const MAP_READ = 1;
@@ -47,18 +45,14 @@ export function answeredByRenderer10(target, name, args){
         case 'diagnostics':
         case 'idle':
             return true;
-        case 'GetData': {
-            /** @type {{ desc?: { Query?: number } }} */
-            const out = {};
-            target?.GetDesc?.(out);
-            const query = out.desc?.Query;
-            return query === QUERY_OCCLUSION || query === QUERY_OCCLUSION_PREDICATE;
-        }
+        case 'GetData':
+            return D3D10_COUNTS.counts(target);
         case 'Map':
             // A staging resource read back: what the GPU copied into it is
-            // the played device's to say.
+            // the played device's to say, to a program that writes a part of it too.
             return target?.desc?.Usage === USAGE_STAGING
-                && (args[1] === MAP_READ || args[1] === MAP_READ_WRITE);
+                && (args[1] === MAP_READ || args[1] === MAP_READ_WRITE
+                    || target.playedHolds === true);
         case 'OpenDC':
             // Unless the program discards them, the pixels are what the GPU drew.
             return args[0] !== true;
@@ -87,6 +81,7 @@ export function recordedDirect3D10(factory, options, transport){
     const { holdPages, ...given } = options;
     const root = factory({
         ...given,
+        side: 'recorded',
         backend: undefined,
         createSampler: undefined,
         // The played side's renderer paces the frames, through the channel.
@@ -122,6 +117,7 @@ export function recordedDirect3D10(factory, options, transport){
         holdPages,
         transport,
         answered: answeredByRenderer10,
+        counting: D3D10_COUNTS,
         answers: ANSWERS,
     });
     return recording.root;
@@ -147,6 +143,7 @@ export function recordedDirect3D10(factory, options, transport){
 export function playedDirect3D10(factory, options){
     return playedInPlace(memory=>factory({
         ...options,
+        side: 'played',
         guest: {
             // The address the recorded device got; none where it got none, and
             // the resource keeps its bytes on the host on both sides.
@@ -164,5 +161,5 @@ export function playedDirect3D10(factory, options){
             watchWrites: memory.watch,
         },
     }), { write: options.writeBack, pointerSize: options.pointerSize,
-        borrower: options.borrower });
+        borrower: options.borrower, counting: D3D10_COUNTS });
 }

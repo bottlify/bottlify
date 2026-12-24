@@ -57,6 +57,12 @@ const outgrown = [];
 let placedIn = null;
 /** The bytes `placeWorkspaceIn` takes at the first translation. */
 let placedBytes = 0;
+/**
+ * The runs with a runtime on this thread, and how many each has: the workspace goes with a
+ * run's last, or the thread would hold the memory of a run that is over.
+ * @type {Map<WorkspaceRun, number>}
+ */
+const runsHere = new Map();
 /** The most one translation took, for what `grow` asks; this one's most so far, and
  * what it took in ranges it outgrew. */
 let most = 0;
@@ -99,7 +105,7 @@ export function placeWorkspace(at, offset, bytes, grow, give){
         throw new RangeError(`workspace: ${bytes} bytes at ${offset} do not lie in the memory`);
     }
     const run = placedIn;
-    releaseWorkspace();
+    giveRangesBack();
     placedIn = run;
     buffer = at;
     base = offset;
@@ -112,11 +118,33 @@ export function placeWorkspace(at, offset, bytes, grow, give){
 
 /** Gives every range this thread holds back; translating after it is an error. */
 export function releaseWorkspace(){
+    runsHere.clear();
+    giveRangesBack();
+}
+
+/** @type {(() => void)[]} */
+const letGo = [];
+
+/**
+ * Has `forget` called as this thread's workspace leaves a memory: what a module keeps between
+ * translations is not to hold a table of it, and the memory by that.
+ *
+ * @param {() => void} forget
+ */
+export function atWorkspaceEnd(forget){
+    letGo.push(forget);
+}
+
+function giveRangesBack(){
     placedIn = null;
     fixed = false;
     const give = giveRange;
     const held = buffer === null ? -1 : base;
     dropViews();
+    for (const forget of letGo)
+    {
+        forget();
+    }
     buffer = null;
     growRange = null;
     giveRange = null;
@@ -457,6 +485,7 @@ export const WORKSPACE_BYTES = 128 << 10;
  * @param {number} [bytes]
  */
 export function placeWorkspaceIn(run, bytes = WORKSPACE_BYTES){
+    runsHere.set(run, (runsHere.get(run) ?? 0) + 1);
     if (buffer !== null || placedIn !== null)
     {
         return;
@@ -465,6 +494,27 @@ export function placeWorkspaceIn(run, bytes = WORKSPACE_BYTES){
     // translates nothing, and a runtime made in it must not fail for a range.
     placedIn = run;
     placedBytes = bytes;
+}
+
+/**
+ * A runtime `placeWorkspaceIn` was called for is over. With the run's last the workspace
+ * leaves the run's memory, for another run's on this thread where there is one.
+ *
+ * @param {WorkspaceRun} run
+ */
+export function leaveWorkspace(run){
+    const left = (runsHere.get(run) ?? 0) - 1;
+    if (left > 0)
+    {
+        runsHere.set(run, left);
+        return;
+    }
+    runsHere.delete(run);
+    if (placedIn === run)
+    {
+        giveRangesBack();
+        placedIn = runsHere.keys().next().value ?? null;
+    }
 }
 
 /** `placeWorkspaceIn`'s range, taken now. */
