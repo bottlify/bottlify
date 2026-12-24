@@ -50,6 +50,7 @@
  "layers/graphics/d3d8/primitives.js",
  "layers/graphics/d3d8/render.js",
  "layers/graphics/d3d8/renderstates.js",
+ "layers/graphics/d3d8/sampling.js",
  "layers/graphics/d3d8/stage-processing.js",
  "layers/graphics/d3d8/stagestates.js",
  "layers/graphics/d3d8/state-values.js",
