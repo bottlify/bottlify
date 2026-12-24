@@ -1541,7 +1541,11 @@ export function createMessageQueue(options = {}){
                     pending.splice(index, 1);
                     retrieved++;
                     last = entry;
-                    takeInput(running(), entry);
+                    // What a program posts itself presses no key and lets go of none.
+                    if (input.has(entry))
+                    {
+                        takeInput(running(), entry);
+                    }
                     pumped.set(entry.message, (pumped.get(entry.message) ?? 0) + 1);
                 }
                 return entry;

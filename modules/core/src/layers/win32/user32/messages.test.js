@@ -39,6 +39,9 @@ test('an injected message defaults the fields the injector did not supply', ()=>
     });
 });
 
+/** What the input layer's posts have over a program's: where the pointer is. */
+const INPUT = { hwnd: 0, x: 0, y: 0 };
+
 test('a key is held as of the key message taken, not as the keys are now', ()=>{
     // A paste's chord is Control down, V down, V up, Control up, all at once:
     // by the time the program takes the V, Control is already up on the
@@ -48,7 +51,7 @@ test('a key is held as of the key message taken, not as the keys are now', ()=>{
     for (const [message, wParam] of [[WM_KEYDOWN, 0x11], [WM_KEYDOWN, 0x56],
         [0x0101, 0x56], [0x0101, 0x11]])
     {
-        queue.post({ hwnd: 0, message, wParam, lParam: 0 });
+        queue.post({ ...INPUT, message, wParam, lParam: 0 });
     }
     queue.peek(ALL);
     queue.peek(ALL);
@@ -69,13 +72,17 @@ test('GetKeyState\'s state moves as the thread takes its input, buttons and keys
     let thread = main;
     const queue = createMessageQueue({ keyState: vk=>now[vk] ?? 0, currentThread: ()=>thread });
     assert.equal(queue.syncedKeyState(0x01), null, 'nothing taken: the keys as they are');
-    queue.post({ hwnd: 0, message: WM_LBUTTONDOWN, wParam: 1, lParam: 0 });
-    queue.post({ hwnd: 0, message: 0x0202, wParam: 0, lParam: 0 });
-    queue.post({ hwnd: 0, message: WM_KEYDOWN, wParam: 0x14, lParam: 0 });
+    queue.post({ ...INPUT, message: WM_LBUTTONDOWN, wParam: 1, lParam: 0 });
+    queue.post({ ...INPUT, message: 0x0202, wParam: 0, lParam: 0 });
+    queue.post({ ...INPUT, message: WM_KEYDOWN, wParam: 0x14, lParam: 0 });
     queue.peek(ALL);
     assert.equal(queue.syncedKeyState(0x01), 0x8001, 'down as of WM_LBUTTONDOWN, toggled');
     assert.equal(queue.syncedKeyState(0x14), 0x0001, 'Caps Lock\'s toggle, as it was');
     assert.equal(queue.syncedKeyboard()?.[0x01], 0x81);
+    queue.post({ hwnd: 0, message: 0x0202, wParam: 0, lParam: 0 });
+    queue.peek(ALL);
+    assert.equal(queue.syncedKeyState(0x01), 0x8001,
+        'WM_LBUTTONUP posted by the program lets go of nothing (Wine\'s test_DragDetect)');
     queue.peek(ALL);
     assert.equal(queue.syncedKeyState(0x01), 0x0001, 'up, still toggled by the press');
     queue.peek(ALL);
@@ -90,8 +97,8 @@ test('GetKeyState\'s state moves as the thread takes its input, buttons and keys
 
     // A shift, control or alt keeps its side with the name: the input
     // layer's side, or the extended bit of a message that names none.
-    queue.post({ hwnd: 0, message: WM_KEYDOWN, wParam: 0x10, lParam: 0x00010001, side: 0xa1 });
-    queue.post({ hwnd: 0, message: WM_KEYDOWN, wParam: 0x11, lParam: 0x01000001 });
+    queue.post({ ...INPUT, message: WM_KEYDOWN, wParam: 0x10, lParam: 0x00010001, side: 0xa1 });
+    queue.post({ ...INPUT, message: WM_KEYDOWN, wParam: 0x11, lParam: 0x01000001 });
     queue.peek(ALL);
     queue.peek(ALL);
     const table = queue.syncedKeyboard() ?? new Uint8Array(256);

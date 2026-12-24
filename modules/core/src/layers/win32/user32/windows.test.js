@@ -7393,7 +7393,8 @@ test('Ctrl+F6 moves to the next MDI child though Ctrl is up by the time it is ta
             50, 40, client, HINSTANCE, 0]), 0);
         /** The chord's messages, and what each was to the client. @param {number[][]} keys */
         const told = async keys=>{
-            keys.forEach(([message, wParam])=>queue.post({ hwnd: 0, message, wParam, lParam: 0 }));
+            keys.forEach(([message, wParam])=>queue.post({ hwnd: 0, message, wParam, lParam: 0,
+                x: 0, y: 0 }));
             const answers = [];
             while (fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, PM_REMOVE]) !== 0)
             {
