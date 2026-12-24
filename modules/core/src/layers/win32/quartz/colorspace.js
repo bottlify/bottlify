@@ -75,6 +75,8 @@ const sizeOf = type=>type.generate?.bytes ?? type.format.length;
  * @property {number} stride
  * @property {Pick<DataView, 'getUint32'> | null} palette  The header containing the RGBQUADs.
  * @property {number} entries
+ * @property {number} [table]  Candidate indices for each cell of a custom output palette.
+ * @property {(address: number) => number} [read]
  *
  * @param {import('./filter.js').MediaType} type
  * @returns {Layout | null}
@@ -210,6 +212,90 @@ function colorAt(layout, index){
         : defaultColor(index);
 }
 
+/** The first two cube levels are 1 and 51. A tie at 26 goes to the first.
+ * @param {number} component */
+const level = component=>component <= 26 ? 0 : Math.round(component / 51);
+
+/**
+ * A colour can beat the centre's nearest neighbour somewhere in a cell
+ * only if it can do so at its most favourable corner. The difference of
+ * squared distances is linear along each axis.
+ * @param {number} a @param {number} b @param {number} low
+ */
+const closest = (a, b, low)=>(a - b) * (a + b - 2 * (a > b ? low + 15 : low));
+
+/**
+ * Index the negotiated palette by the top four bits of each component.
+ * The table holds indices in palette order so ties still go to the first.
+ * @param {import('./filter.js').FilterHost} host @param {Layout} layout
+ */
+function indexPalette(host, layout){
+    if (!layout.palette)
+    {
+        return S_OK;
+    }
+    const count = layout.entries;
+    if (count === COLORS)
+    {
+        let i = 0;
+        while (i < count && colorAt(layout, i) === defaultColor(i))
+        {
+            i++;
+        }
+        if (i === count)
+        {
+            layout.palette = null;
+            return S_OK;
+        }
+    }
+    const table = host.allocate(4096 * 32);
+    if (!table)
+    {
+        return E_OUTOFMEMORY;
+    }
+    const { guest } = host;
+    try
+    {
+        for (let cell = 0; cell < 4096; cell++)
+        {
+            const red = cell >> 8 << 4;
+            const green = (cell >> 4 & 15) << 4;
+            const blue = (cell & 15) << 4;
+            const centre = (red + 8) << 16 | (green + 8) << 8 | (blue + 8);
+            const best = colorAt(layout, nearestIndex(layout, centre));
+            const at = table + cell * 32;
+            let used = 0;
+            for (let i = 0; i < count; i++)
+            {
+                const c = colorAt(layout, i);
+                if (closest(c >>> 16, best >>> 16, red)
+                    + closest(c >>> 8 & 255, best >>> 8 & 255, green)
+                    + closest(c & 255, best & 255, blue) <= 0)
+                {
+                    if (used === 31)
+                    {
+                        // A crowded cell falls back to the whole palette.
+                        used = 0;
+                        break;
+                    }
+                    guest.set8(at + ++used, i);
+                }
+            }
+            guest.set8(at, used);
+        }
+        layout.table = table;
+        layout.read = guest.u32;
+        return S_OK;
+    }
+    finally
+    {
+        if (!layout.table)
+        {
+            host.free(table);
+        }
+    }
+}
+
 /** @param {Layout} layout @param {number} rgb */
 function nearestIndex(layout, rgb){
     const red = rgb >>> 16;
@@ -217,13 +303,50 @@ function nearestIndex(layout, rgb){
     const blue = rgb & 255;
     let best = 0;
     let least = Infinity;
-    const count = layout.palette ? layout.entries : SYSTEM_COLORS.length + 1;
+    if (!layout.palette)
+    {
+        const r = level(red);
+        const g = level(green);
+        const b = level(blue);
+        best = SYSTEM_COLORS.length + r + 6 * g + 36 * b;
+        const dr = red - LEVELS[r];
+        const dg = green - LEVELS[g];
+        const db = blue - LEVELS[b];
+        least = dr * dr + dg * dg + db * db;
+        // Every cube component is within 25. Only the nearest 0/128 corner
+        // or, in the high corner, the three light colours can beat the cube.
+        const corner = (red >> 6 ? 1 : 0) | (green >> 6 ? 2 : 0) | (blue >> 6 ? 4 : 0);
+        const last = corner === 7 ? SYSTEM_COLORS.length - 1 : corner;
+        for (let i = last; i >= corner; i--)
+        {
+            const color = SYSTEM_COLORS[i];
+            const x = red - (color >>> 16);
+            const y = green - (color >>> 8 & 255);
+            const z = blue - (color & 255);
+            const distance = x * x + y * y + z * z;
+            if (distance <= least)
+            {
+                least = distance;
+                best = i;
+            }
+        }
+        return best;
+    }
+    const read = layout.read;
+    const cell = (red >> 4) << 8 | (green >> 4) << 4 | (blue >> 4);
+    const at = (layout.table ?? 0) + cell * 32;
+    let word = read ? read(at) : 0;
+    const indexed = word & 255;
+    const count = indexed || layout.entries;
     for (let n = 0; n < count; n++)
     {
-        // A regular cube needs just the nearest level on each axis.
-        const index = !layout.palette && n === SYSTEM_COLORS.length
-            ? n + Math.round(red / 51) + 6 * Math.round(green / 51) + 36 * Math.round(blue / 51)
-            : n;
+        let index = n;
+        if (indexed && read)
+        {
+            // The first word holds the count and up to three palette indices.
+            word = (n & 3) === 3 ? read(at + n + 1) : word >>> 8;
+            index = word & 255;
+        }
         const color = colorAt(layout, index);
         const r = (color >>> 16) - red;
         const g = (color >>> 8 & 255) - green;
@@ -544,6 +667,16 @@ export function createColorSpaceConverter(base, host, passThru, objectAt){
     };
 
     /** @param {import('./filter.js').Filter} filter */
+    const clearOutput = filter=>{
+        const state = stateOf(filter);
+        if (state.to?.table)
+        {
+            host.free(state.to.table);
+        }
+        state.to = null;
+    };
+
+    /** @param {import('./filter.js').Filter} filter */
     const outputType = filter=>{
         const state = stateOf(filter);
         /** @param {import('./filter.js').MediaType} type */
@@ -553,6 +686,12 @@ export function createColorSpaceConverter(base, host, passThru, objectAt){
             {
                 return VFW_E_TYPE_NOT_ACCEPTED;
             }
+            const result = indexPalette(host, layout);
+            if (result !== S_OK)
+            {
+                return result;
+            }
+            clearOutput(filter);
             state.to = layout;
             return S_OK;
         };
@@ -683,6 +822,7 @@ export function createColorSpaceConverter(base, host, passThru, objectAt){
     const define = base.defineFilter({
         clsid: CLSID_COLOR_SPACE_CONVERTER,
         state: ()=>({ source: null, from: null, to: null }),
+        destroy: clearOutput,
         pins: filter=>[
             {
                 name: 'Input',
@@ -725,19 +865,9 @@ export function createColorSpaceConverter(base, host, passThru, objectAt){
                     align: 1, prefix: 0 }),
                 interfaces: passThru.seekingFaces(()=>inputOf(filter)?.peer ?? 0,
                     VFW_E_NOT_CONNECTED),
-                connected: (pin, type)=>{
-                    const state = stateOf(pin.filter);
-                    const layout = outputLayout(type, state.from);
-                    if (!state.from || !layout)
-                    {
-                        return state.from ? VFW_E_TYPE_NOT_ACCEPTED : VFW_E_NOT_CONNECTED;
-                    }
-                    state.to = layout;
-                    return S_OK;
-                },
-                disconnected: pin=>{
-                    stateOf(pin.filter).to = null;
-                },
+                connected: (pin, type)=>stateOf(pin.filter).from
+                    ? outputType(pin.filter)(type) : VFW_E_NOT_CONNECTED,
+                disconnected: pin=>clearOutput(pin.filter),
             },
         ],
     });
