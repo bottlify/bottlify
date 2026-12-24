@@ -31,6 +31,7 @@
  * goes.
  */
 
+import { unsmoothed } from '../../win32/gdi32/faces.js';
 import { BS_SOLID, OPAQUE, createPattern, solidPattern } from './brush.js';
 import {
     BLACKONWHITE, STRETCH_MODES, WHITEONBLACK, alphaBlend, bitBlt, patBlt, sourceConversion,
@@ -47,6 +48,7 @@ import {
     isEmptyRect, nearestEntry, pixelToColor, surfaceBounds,
 } from './surface.js';
 import { encodeDib, setDIBitsToDevice, stretchDIBits } from './dib.js';
+import { DEFAULT_FONT } from './fonts.js';
 import { extTextOut, textExtent } from './text.js';
 import { FLOODFILLSURFACE, floodFill } from './flood.js';
 import { gradientFill, meshBounds } from './gradient.js';
@@ -514,7 +516,8 @@ export function createGdiDrawing(options = {}){
         // The engine is asked for the font the program selected; a context
         // with no font record -- one bound outside win32 -- gets its default.
         const record = objects.get(context.state.font);
-        const font = record && record.type === 'font' ? record.attributes : null;
+        const given = record && record.type === 'font' ? record.attributes : DEFAULT_FONT;
+        const font = context.surface.bitCount <= 8 ? unsmoothed(given) : given;
         return { ...cell, glyphs: (text, read, arg)=>fonts.string(text, font, read, arg) };
     };
 

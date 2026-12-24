@@ -197,19 +197,19 @@ threads: 21431 calls a second; JS heap: 55 MB live, 113 MB held (most of 19 read
 
 From `node tools/run/jsc-heap.mjs --bun <bun 1.5.0 from npm> --program input,threads --runs 2, with --root a checkout of 6a8810e, then on e34a3ba, a 4-core Linux VM with the test suites running beside, 2026-12-22 (the checkouts' paths shortened)`. A line a run, of the main thread's heap. Live is the heap's size and held its capacity, both less extraMemorySize, each at its most over the readings: held far above live is garbage JavaScriptCore keeps blocks for. extraMemorySize is what it counts outside its heap; it reads several times the rss, so what it means here is not understood and it is no figure of memory. The input program reads its devices in a loop with no frame between, hundreds of thousands of calls a second, far past any game: it shows that garbage alone makes the heap hold several times its live size, not what a game holds. Workers' heaps are not read. Bun is no dependency of this repository; without --bun, or with one that does not run, the tool says not measured and fails.
 
-### How does a dialog's text look on 32 and on 8 bits as the engine draws it, with Windows' ramp, cut at half a coverage, and cut from glyphs laid on whole pixels; and which letters does a cut lose?
+### How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside smoothed glyphs laid on whole pixels and a plain cut; and does any letter lose its ink unsmoothed?
 
 [`run/text-look.mjs`](run/text-look.mjs): `node tools/run/text-look.mjs [--out DIR]`
 
 ```
-ink left of each letter, lowest and median, letters with less than half:
+Tahoma 8               today   0.60 (H) 0.98  -
 Tahoma 8               cut     0.00 (i) 1.04  il
-Tahoma 8               across  0.71 (H) 0.97  -
-Tahoma 8               both    0.60 (H) 0.99  -
+MS Sans Serif 8        today   0.73 (x) 0.99  -
 MS Sans Serif 8        cut     0.00 (i) 1.03  ilj
+300 glyphs drawn the first time: unsmoothed 4.6 times what smoothed ones take (1.8 to 5.1)
 ```
 
-From `node tools/run/text-look.mjs, headless Chromium 1243 on Linux with the Liberation faces standing in, 2026-12-24`. A letter's ink after the cut over its ink smoothed: 1 is all of it, 0 a letter that is gone, and the last column the letters left with less than half. `cut` cuts the browser's glyph, `across` and `both` one moved up to half a pixel first, sideways or both ways. The pictures lie in DIR, `-x4` four times as large: three columns of black on white, white on blue and grey on a button's face. The faces are the browser's own, so the answer is that machine's: run it on Windows for Tahoma itself.
+From `node tools/run/text-look.mjs, headless Chromium 1243 on Linux with the Liberation faces standing in, 2026-12-24`. A letter's ink unsmoothed over its ink smoothed: 1 is all of it, 0 a letter that is gone, and the last column the letters left with less than half. `today` is the engine's own, laid on whole pixels and cut; `cut` the browser's glyph cut where it lies. It ends with 1 where `today` leaves a letter less than half. The pictures lie in DIR, `-x4` four times as large: black on white, white on blue, grey on a button's face. The faces are the browser's own, so the answer is that machine's: run it on Windows for Tahoma itself. A glyph is drawn once and kept, so the ratio is of a first drawing.
 
 ### What does handing a batch to an idle worker cost in the browser: a post with its buffer transferred, or bytes in shared memory and Atomics.notify to an Atomics.waitAsync?
 

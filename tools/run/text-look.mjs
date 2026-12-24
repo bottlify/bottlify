@@ -5,15 +5,15 @@
  */
 
 /**
- * How a dialog's text looks as the engine draws it and in the ways it might: on 32 bits with
- * Windows' ramp, on 8 bits cut at half a coverage, and cut from glyphs laid on whole pixels
- * first, across or both ways. The engine's own font engine and ExtTextOut draw them in a real
- * browser, with its fonts; the variants live in `text-look/`, not in the engine.
+ * How a dialog's text looks as the engine draws it, in a real browser with its fonts: smoothed on
+ * 32 bits, and on 8 bits unsmoothed, its glyphs laid on whole pixels before they are cut. Beside
+ * them: smoothed glyphs laid whole on 32 bits, and on 8 bits the smoothed text and a plain cut.
  *
  *     node tools/run/text-look.mjs [--out DIR]
  *
  * Writes a PNG of each, one screen pixel a pixel and `-x4` four times as large, and prints how
- * much of each letter's ink a cut leaves: 1 is all of it.
+ * much of each letter's ink is left unsmoothed: 1 is all of it. Ends with 1 where the engine's
+ * own glyphs keep less than half of any letter, which makes it a gate.
  */
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -80,11 +80,26 @@ console.log(`pictures in ${out}: ${result.pictures.map((/** @type {any} */ one)=
 console.log('ink left of each letter, lowest and median, letters with less than half:');
 for (const { font, letters } of result.left)
 {
-    for (const way of ['cut', 'across', 'both'])
+    for (const way of ['today', 'cut'])
     {
-        const sorted = [...letters].sort((a, b)=>a[way] - b[way]);
-        console.log(`${font.padEnd(22)} ${way.padEnd(7)} ${sorted[0][way].toFixed(2)} (${
-            sorted[0].letter}) ${sorted[sorted.length >> 1][way].toFixed(2)}  ${sorted
+        const lowest = [...letters].sort((a, b)=>a[way] - b[way]);
+        console.log(`${font.padEnd(22)} ${way.padEnd(7)} ${lowest[0][way].toFixed(2)} (${
+            lowest[0].letter}) ${lowest[lowest.length >> 1][way].toFixed(2)}  ${lowest
             .filter(one=>one[way] < 0.5).map(one=>one.letter).join('') || '-'}`);
     }
+}
+/** @param {number[]} values */
+const sorted = values=>[...values].sort((a, b)=>a - b);
+const ratios = sorted(result.rounds);
+console.log(`${result.glyphs} glyphs drawn the first time: unsmoothed ${
+    ratios[ratios.length >> 1].toFixed(1)} times what smoothed ones take (${
+    ratios[0].toFixed(1)} to ${ratios[ratios.length - 1].toFixed(1)})`);
+const lost = result.left.flatMap((/** @type {any} */ one)=>one.letters
+    .filter((/** @type {any} */ letter)=>!(letter.today >= 0.5))
+    .map((/** @type {any} */ letter)=>`${letter.letter} of ${one.font}`));
+if (result.left.length === 0 || lost.length > 0)
+{
+    console.error(`text-look: less than half its ink is left of ${lost.join(', ')
+        || 'nothing measured'}`);
+    process.exit(1);
 }
