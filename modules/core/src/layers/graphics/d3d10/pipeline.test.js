@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { copyPipeline, createPipelineState } from './pipeline.js';
+import { SLOT_CALLS, pastSlots } from './slot-calls.js';
 
 test('a resource bound as a target is no stage\'s shader resource, as the runtime forces', ()=>{
     // WebGPU refuses a pass that samples what it renders into, and with it the
@@ -163,3 +164,41 @@ for (const keepsBound of [true, false])
         }) < 8);
     });
 }
+
+test('a setter\'s run past its slots changes nothing, whichever way the call came', ()=>{
+    // A command ring's record comes here without the seam's look at its count.
+    for (const [name, [{ start, slots }, views]] of SLOT_CALLS)
+    {
+        if (name.includes('Get') || name.endsWith('1'))
+        {
+            continue;
+        }
+        /** @type {string[]} */
+        const said = [];
+        const state = createPipelineState({ diverge: detail=>said.push(detail),
+            keepsBound: true, uavSlots: 64 });
+        const methods = /** @type {any} */ (state.methods);
+        const object = { name: 'bound', refCount: 1, resource: {}, Width: 1 };
+        /** @param {number} from @param {number} count */
+        const call = (from, count)=>{
+            const list = new Array(count).fill(object);
+            const numbers = new Array(count).fill(16);
+            methods[name](...views ? [count, list, null, 0, 0, [], []]
+                : start === undefined ? [list, numbers] : [from, list, numbers, numbers]);
+        };
+        call(0, 1);
+        const before = JSON.stringify(plain(state.pipeline));
+        assert.ok(before.includes('"bound"'), name);
+        assert.equal(said.length, 0, name);
+        call(0, slots + 1);
+        if (start !== undefined)
+        {
+            call(slots - 1, 2);
+        }
+        assert.equal(JSON.stringify(plain(state.pipeline)), before, name);
+        assert.ok(said.length > 0 && said.every(line=>line === pastSlots(name)
+            || line.startsWith(name)), `${name}: ${said}`);
+        call(start === undefined ? 0 : slots - 1, 1);
+        assert.notEqual(JSON.stringify(plain(state.pipeline)), start === undefined ? '' : before);
+    }
+});

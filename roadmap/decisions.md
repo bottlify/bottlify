@@ -3240,3 +3240,12 @@ for an object already in the collection. `IGameExplorer` (from Windows Vista) li
 `GameUX\Games` without reading its definition file and lets everybody play. Each says once that
 nothing acts on what was kept. Not there: `HNetCfg.FwPolicy2` and its rules, `gameux`'s
 statistics, and a profile's services, ICMP and remote administration settings. *2026-12-24.*
+
+**A322. A Direct3D 10 or 11 call past the pipeline's slots is ignored whole where it sets, and
+answered for the slots there are where it gets.** The documentation gives each count its range
+(from 0 to the kind's slots less the first) and does not say what a call outside it does; none of
+Wine's tests makes one, and no real Windows was asked. A setter does nothing at all, as the runtime
+does with too many viewports; a getter writes as many places as there are slots at the most, null
+for a slot that is not there, so that a program releasing what it was handed finds nothing of its
+own memory. Each is said once (`d3d10/slot-calls.js`). Direct3D 10.0's sixteen vertex buffers are
+held to 10.1's thirty-two. *2026-12-24.*
