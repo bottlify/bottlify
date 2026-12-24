@@ -479,6 +479,9 @@ export function createSyncFunctions(host){
                 values.eip = rip;
                 values.eflags = eflags;
             }
+            // The stack it goes on with is said once (`resumeStack`): an APC that ends its wait
+            // moves that, and a second record read then would find the stack of the first.
+            delete long.gpr[RSP_INDEX];
             values.long = long;
             // RAX whole goes with the rest; its low dword is what the resume answers.
             values.eax = Number(BigInt.asUintN(32, long.gpr[0]));
