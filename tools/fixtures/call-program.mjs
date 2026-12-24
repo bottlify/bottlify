@@ -25,6 +25,7 @@ const ROUTINE_BYTES = 0x100;
 
 /**
  * @typedef {import('./width-code.mjs').Arg} Arg
+ * @typedef {import('./width-code.mjs').Value} Value
  *
  * @typedef {Object} Routine
  * @property {number} count   its arguments, which a 32-bit one takes off the stack
@@ -38,7 +39,7 @@ const ROUTINE_BYTES = 0x100;
  * @typedef {Object} Writer
  * @property {boolean} long
  * @property {number[]} bytes  the code so far, for what the calls below cannot say
- * @property {(reg: number, value: Arg) => void} load  a value into a register by its number
+ * @property {(reg: number, value: Value) => void} load  a value into a register by its number
  * @property {(low: number) => number} parameter  a value the width of a pointer
  * @property {(name: string) => number} at        a variable's address
  * @property {(name: string) => number} routine   a routine's address
