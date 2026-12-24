@@ -3090,8 +3090,9 @@ the old bytes instead. A frame that cannot be zeroed is mapped again; a reservat
 takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
 `VirtualQuery` answer by blocks and do not change. *2026-12-18.*
 
-**A302. A managed buffer's bytes are guest memory's alone, and a lock waits where a draw not played
-yet has still to read them.** Direct3D keeps a managed resource's system copy and one on the GPU.
+**A302. A Direct3D 8 or 9 buffer's bytes are guest memory's alone unless it is dynamic, and a lock
+waits where a draw not played yet has still to read them.** Direct3D keeps a managed resource's
+system copy and one on the GPU, and a default one's on the GPU, whose memory a lock lends out.
 Here the lock hands out the system copy, guest memory, and the renderer kept a third in the run's
 cache to upload from; now it sends the unlock's bytes straight from guest memory. Reading them back
 from the GPU instead would make a lock wait for a frame. What the processor reads of such a buffer to
@@ -3101,7 +3102,9 @@ bits) among its indices is rewritten too, and looking for one at every strip wou
 indices: they are looked through when the program next locks any of them to write, and if one is there
 the lock returns once the draws before it are played. A lock that finds none costs 5 us at 3000
 indices drawn, 39 at 30000 and 140 to 280 at 100000 (16-bit, median of 200 locks, node 24 over a
-test's shared memory; in a browser not measured). *2026-12-21, indices 2026-12-22.*
+test's shared memory; in a browser not measured). A dynamic buffer keeps the third copy: its many
+small writes gather there for one upload a frame. *2026-12-21, indices 2026-12-22, the default and
+system pools 2026-12-24.*
 
 **A303. Views of one file agree at the edges of a turn, through the file.**
 Windows keeps one copy of a file's pages, which every view and handle reads and writes. Here the

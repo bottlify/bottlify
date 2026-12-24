@@ -198,8 +198,8 @@ flowchart TB
   uniform ring on this side (`webgpu/internal/bindings.js` `createUniformPool`), as large as
   the ring and zeroed when the ring is made, a page for each ring a recorded frame still holds
   (an OpenGL draw's parameters are written straight into the slot it reserves there), each dynamic buffer's copy of its bytes from its
-  first lock (`webgpu/internal/buffers.js`, `room`) - but a managed Direct3D 8 or 9
-  buffer, whose bytes are guest memory's alone and go up from there (decision A302) - and the picture the presenter converts a surface
+  first lock (`webgpu/internal/buffers.js`, `room`) - but a Direct3D 8 or 9
+  buffer that is not dynamic, whose bytes are guest memory's alone and go up from there (decision A302) - and the picture the presenter converts a surface
   in guest memory into on its way up (`webgpu/internal/presenter.js`) are scratches the same
   way, where the graphics layer made them; the run's presenter, which the run makes outside
   the layer, holds them under names of the run's own (`RunCache.scratch`), and the backend in
