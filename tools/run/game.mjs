@@ -35,7 +35,7 @@
  *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--copies]
  *                                  [--heap-walk [SECONDS]]
  *                                  [--allocations]
- *                                  [--memory-dump S[,S...]] [--memory-pressure]
+ *                                  [--memory-dump S[,S...]] [--memory-pressure] [--tab S]
  *                                  [--export-translations FILE]
  *                                  [--watch SECONDS] [--press LABEL|LABEL... [--press-settle MS]]
  *                                  [--route] [--shots-every SECONDS] [--dump-at SECONDS]
@@ -71,6 +71,7 @@ import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
     from '../lib/memory-dump.mjs';
+import { takeTab } from '../lib/take-tab.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
@@ -398,6 +399,9 @@ function parse(argv){
         heapSnapshots: argv.includes('--heap-snapshot')
             ? argv[argv.indexOf('--heap-snapshot') + 1].split(',').map(Number) : [],
         memoryPressure: argv.includes('--memory-pressure'),
+        // At this second the whole tab in one table that adds up: the dump, the bottle by who has
+        // room in it, both threads' heaps by module, what is left unnamed (`tab-account.mjs`).
+        tab: number('--tab', 0),
         // At SECONDS into the run, the renderer's live malloc and PartitionAlloc by the
         // native code that holds it, sampled from the page's load (`native-heap.mjs`); its
         // frames have names in the Electron build of tools/run/electron-sym.mjs.
@@ -1678,6 +1682,27 @@ function describe(result, context, calls, symbols){
                     + ` ${lent.unpinned ?? 'not measured'}), not whole in the memory`
                     + ` ${lent.unplaced}, too long ${lent.tooLong ?? 'not measured'}`);
             }
+            const long = lent?.longWaits;
+            if (lent)
+            {
+                say(`      waits for room or an answer over 20 ms: ${long?.long
+                    ?? 'not measured'}`);
+            }
+            for (const wait of [...long?.longest ?? []].sort((a, b)=>b.ms - a.ms).slice(0, 10))
+            {
+                const mb = (/** @type {any} */ size)=>(Number(size) / 2 ** 20).toFixed(1);
+                const stash = Object.entries(wait.stash)
+                    .sort((a, b)=>Number(b[1]) - Number(a[1]))
+                    .map(([kind, held])=>`${kind} ${mb(held)}`).join(', ');
+                say(`        ${wait.ms} ms for ${wait.for}${wait.bytes === 0 ? ''
+                    : `, a copy of ${wait.bytes} bytes; the stash held ${mb(wait.stashed)} MB:`
+                        + ` ${stash || 'nothing unread'}`}`);
+                for (const one of wait.worker)
+                {
+                    say(`          ${String(one.ms).padStart(5)} ms  ${one.did}${one.short > 0
+                        ? `, after ${one.short} under 1 ms` : ''}`);
+                }
+            }
             if (graphics.callsToWorker)
             {
                 const heaviest = graphics.callsToWorker.split(' | ').slice(0, 8);
@@ -2226,6 +2251,15 @@ function describe(result, context, calls, symbols){
             say(`  ${line}`);
         }
     }
+    if (result.tab)
+    {
+        say('');
+        say(`the tab at ${result.tab.at} s, in MB of 2^20 bytes:`);
+        for (const line of result.tab.lines)
+        {
+            say(`  ${line}`);
+        }
+    }
     const dumps = result.memoryDumps ?? [];
     const spoiled = dumps.length > 0 ? describeSpoiled(context.instruments) : null;
     if (spoiled)
@@ -2692,6 +2726,15 @@ export async function game(options){
         }, at * 1000));
         // One dump at a time: each collects every isolate, and two at once would mix.
         let dumping = Promise.resolve();
+        /** @type {Promise<string[] | string> | null} */
+        let tabTaken = null;
+        const tabTimer = options.tab > 0 ? setTimeout(()=>{
+            const taken = dumping.then(()=>takeTab({ cdp: /** @type {CdpEndpoint} */ (cdp),
+                sessionId, page, path: memoryTrace().replace(/-memory\.json$/, '-tab') }))
+                .catch(e=>`not measured: ${e?.message ?? e}`);
+            dumping = taken.then(()=>undefined);
+            tabTaken = taken;
+        }, options.tab * 1000) : null;
         const memoryTimers = options.memoryDumps.map(at=>setTimeout(()=>{
             const dumped = dumping.then(()=>dumpMemory(cdp, memoryTrace(), page))
                 .catch(e=>`not measured: ${e?.message ?? e}`);
@@ -3094,6 +3137,12 @@ export async function game(options){
                 result.heapSnapshots = await Promise.all(heapSnapshots);
             }
             memoryTimers.forEach(clearTimeout);
+            if (tabTimer !== null)
+            {
+                clearTimeout(tabTimer);
+                const taken = await (tabTaken ?? 'not measured: the run ended first');
+                result.tab = { at: options.tab, lines: [taken].flat() };
+            }
             clearInterval(footprintTimer);
             result.footprint = footprint;
             result.browser = browser.browser;
