@@ -123,7 +123,7 @@ more. One that calls the host ends after a quarter of a millisecond whatever it 
 ready thread of its priority or above waits. Among its equals a thread keeps its place until it has
 used 3 ms of the processor, waits, or gives its turn away (`Sleep(0)`, `SwitchToThread`); one back
 from a wait goes first, unless it has had 5 ms more than the one that had least. A thread with no
-other ready beside it runs on in one turn for up to a millisecond, in pieces of that length: a timed
+other ready beside it runs on in one turn for up to 2 ms, in pieces of that length: a timed
 wait that comes due, a thread made ready or a host call still to answer ends it at the next piece.
 `quantum` (Debugging) fixes every turn at the number given, and each then puts the thread behind its
 equals.

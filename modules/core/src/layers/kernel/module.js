@@ -44,7 +44,7 @@ const LEAD_MS = 5;
  * of 200 ms. A turn for each piece of `TURN_MS`, Doom 3's play had some 2000 a second, nine in ten
  * with nobody to run instead.
  */
-const SOLO_MS = 1;
+const SOLO_MS = 2;
 
 /**
  * Host ms of the processor a starved thread is raised for: two quanta of a Windows client, two
