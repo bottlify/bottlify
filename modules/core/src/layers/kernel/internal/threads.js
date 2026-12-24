@@ -707,11 +707,11 @@ export function createScheduler(options){
     const ready = into=>{
         emptied(into);
         const { taking } = queue;
-        for (let at = 0; at < taking.length; at++)
+        for (let at = 0; at < taking.count; at++)
         {
-            if (isReady(taking[at]))
+            if (isReady(taking.items[at]))
             {
-                into.push(taking[at]);
+                into.push(taking.items[at]);
             }
         }
         return into;
@@ -986,9 +986,9 @@ export function createScheduler(options){
         const priority = queue.level(thread);
         const { taking } = queue;
         let least = Infinity;
-        for (let i = 0; i < taking.length; i++)
+        for (let i = 0; i < taking.count; i++)
         {
-            const other = taking[i];
+            const other = taking.items[i];
             if (other === thread)
             {
                 continue;
@@ -1012,17 +1012,17 @@ export function createScheduler(options){
      */
     const settleReturned = ()=>{
         const { taking } = queue;
-        for (let i = 0; i < taking.length; i++)
+        for (let i = 0; i < taking.count; i++)
         {
-            if (taking[i].away)
+            if (taking.items[i].away)
             {
-                hasHad(taking[i], leastHad(taking[i]));
+                hasHad(taking.items[i], leastHad(taking.items[i]));
             }
         }
         // Those that came back together are none of the ones that stayed.
-        for (let i = 0; i < taking.length; i++)
+        for (let i = 0; i < taking.count; i++)
         {
-            taking[i].away = false;
+            taking.items[i].away = false;
         }
         metReturned = false;
     };
@@ -1286,9 +1286,9 @@ export function createScheduler(options){
         next.passedSuspended = 0;
         queue.resumed(next, false);
         const { passedOver } = queue;
-        for (let i = 0; i < passedOver.length; i++)
+        for (let i = 0; i < passedOver.count; i++)
         {
-            passedOver[i].passedSuspended = (passedOver[i].passedSuspended ?? 0) + 1;
+            passedOver.items[i].passedSuspended = (passedOver.items[i].passedSuspended ?? 0) + 1;
         }
         const held = (remote ? host.at[0] : times[ENDED]) - began;
         const crossed = next.crossings - next.crossingsAt;
@@ -1911,11 +1911,11 @@ export function createScheduler(options){
         // Asked at every turn: into a list the caller keeps.
         emptied(into);
         const { taking } = queue;
-        for (let at = 0; at < taking.length; at++)
+        for (let at = 0; at < taking.count; at++)
         {
-            if (isReady(taking[at]) && !placedElsewhere(taking[at]))
+            if (isReady(taking.items[at]) && !placedElsewhere(taking.items[at]))
             {
-                into.push(taking[at]);
+                into.push(taking.items[at]);
             }
         }
         return into;
@@ -1923,9 +1923,9 @@ export function createScheduler(options){
     /** Whether `runnable` has any thread: one question of the run loop's, with no list. */
     const threadReady = ()=>{
         const { taking } = queue;
-        for (let at = 0; at < taking.length; at++)
+        for (let at = 0; at < taking.count; at++)
         {
-            if (isReady(taking[at]) && !placedElsewhere(taking[at]))
+            if (isReady(taking.items[at]) && !placedElsewhere(taking.items[at]))
             {
                 return true;
             }
@@ -2104,9 +2104,10 @@ export function createScheduler(options){
         }
         const mine = current === raised ? RAISED : queue.level(current);
         const { taking } = queue;
-        for (let i = 0; i < taking.length; i++)
+        for (let i = 0; i < taking.count; i++)
         {
-            if (taking[i] !== current && isReady(taking[i]) && rankOf(taking[i]) >= mine)
+            const other = taking.items[i];
+            if (other !== current && isReady(other) && rankOf(other) >= mine)
             {
                 return true;
             }
@@ -2468,11 +2469,11 @@ export function createScheduler(options){
         readyAtSlice = queue.standing();
         emptied(standing);
         const { taking } = queue;
-        for (let at = 0; at < taking.length; at++)
+        for (let at = 0; at < taking.count; at++)
         {
-            if (isReady(taking[at]) && !taking[at].gaveTurn)
+            if (isReady(taking.items[at]) && !taking.items[at].gaveTurn)
             {
-                standing.push(taking[at]);
+                standing.push(taking.items[at]);
             }
         }
         inSlice = true;
