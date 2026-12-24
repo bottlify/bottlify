@@ -23,7 +23,8 @@ import { DIRECTX_RELEASES } from '../advapi32/registry.js';
 import { createComObject } from './objects.js';
 import { ADAPTER_NAME, ADAPTER_RAM } from './wbem.js';
 import { DISPLAY_DEVICE_NAME } from '../devices.js';
-import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
+import { VARIANT } from '../common/variant.js';
 
 export const CLSID_DXDIAG_PROVIDER = '{A65B8071-3BFE-4213-9A5B-491DA4461CA7}';
 export const IID_IDXDIAG_PROVIDER = '{9C6B4CB0-23F8-49CC-A3ED-45A55000A6D2}';
@@ -31,8 +32,8 @@ export const IID_IDXDIAG_CONTAINER = '{7D0F462F-4064-4862-BC7F-933E5058C10F}';
 
 /** The dxdiag.h an application was built with; Initialize takes this one. */
 export const DXDIAG_DX9_SDK_VERSION = 111;
-/** sizeof(DXDIAG_INIT_PARAMS): dwSize, the header version, bAllowWHQLChecks, pReserved. */
-const INIT_PARAMS_SIZE = 16;
+const INIT_PARAMS = struct([['dwSize', 'u32'], ['dwDxDiagHeaderVersion', 'u32'],
+    ['bAllowWHQLChecks', 'u32'], ['pReserved', 'ptr']]);
 
 const S_OK = 0;
 const E_POINTER = 0x80004003 | 0;
@@ -227,6 +228,8 @@ export function dxDiagTree(windows, screen, directx = DIRECTX_RELEASES[9], physi
  */
 export function registerDxDiagClasses(host){
     const { guest } = host;
+    const PV = VARIANT.at(guest.pointerSize);
+    const PARAMS = INIT_PARAMS.at(guest.pointerSize);
 
     /** @param {string} value @returns {number} a BSTR from the heap, or 0 */
     const allocateBstr = value=>{
@@ -254,7 +257,7 @@ export function registerDxDiagClasses(host){
      * @param {string[]} names @param {number} index @param {number} out @param {number} size
      */
     const enumerate = (names, index, out, size)=>{
-        if ((out >>> 0) === 0 || (size >>> 0) === 0)
+        if (out === 0 || (size >>> 0) === 0)
         {
             return E_INVALIDARG;
         }
@@ -273,7 +276,7 @@ export function registerDxDiagClasses(host){
 
     /** @param {number} out @param {number} value */
     const count = (out, value)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_INVALIDARG;
         }
@@ -296,7 +299,7 @@ export function registerDxDiagClasses(host){
             object.release();
             return E_OUTOFMEMORY;
         }
-        guest.set32(out, pointer);
+        guest.setPtr(out, pointer);
         return S_OK;
     };
 
@@ -319,11 +322,11 @@ export function registerDxDiagClasses(host){
              */
             { sig: 'HRESULT GetChildContainer(LPCWSTR pwszContainer, IDxDiagContainer **)',
                 name: 'GetChildContainer', invoke: (object, [name, out])=>{
-                    if ((name >>> 0) === 0 || (out >>> 0) === 0)
+                    if (name === 0 || out === 0)
                     {
                         return E_INVALIDARG;
                     }
-                    const path = readName(wholeAddress(name));
+                    const path = readName(name);
                     /** @type {DxDiagNode | undefined} */
                     let node = nodeOf(object);
                     for (const part of path.split('.'))
@@ -336,7 +339,7 @@ export function registerDxDiagClasses(host){
                             `no container ${path}`);
                         return E_INVALIDARG;
                     }
-                    return publishContainer(node, out >>> 0);
+                    return publishContainer(node, out);
                 } },
             { sig: 'HRESULT GetNumberOfProps(DWORD *pdwCount)',
                 name: 'GetNumberOfProps', invoke: (object, [out])=>count(out,
@@ -351,20 +354,17 @@ export function registerDxDiagClasses(host){
              */
             { sig: 'HRESULT GetProp(LPCWSTR pwszPropName, VARIANT *pvarProp)',
                 name: 'GetProp', invoke: (object, [name, out])=>{
-                    if ((name >>> 0) === 0 || (out >>> 0) === 0)
+                    if (name === 0 || out === 0)
                     {
                         return E_INVALIDARG;
                     }
-                    const key = readName(wholeAddress(name));
+                    const key = readName(name);
                     const property = nodeOf(object).properties.get(key);
                     if (!property)
                     {
                         host.divergence?.('IDxDiagContainer::GetProp', `no property ${key}`);
                         return E_INVALIDARG;
                     }
-                    const variant = new Uint8Array(16);
-                    const view = new DataView(variant.buffer);
-                    view.setUint16(0, property.vt, true);
                     if (typeof property.value === 'string')
                     {
                         const bstr = allocateBstr(property.value);
@@ -372,13 +372,15 @@ export function registerDxDiagClasses(host){
                         {
                             return E_OUTOFMEMORY;
                         }
-                        view.setUint32(8, bstr, true);
+                        guest.fill(out, 0, PV.SIZE);
+                        guest.setPtr(out + PV.value, bstr);
                     }
                     else
                     {
-                        view.setUint32(8, property.value >>> 0, true);
+                        guest.fill(out, 0, PV.SIZE);
+                        guest.set32(out + PV.value, property.value);
                     }
-                    guest.setBytes(out, variant);
+                    guest.set16(out + PV.vt, property.vt);
                     return S_OK;
                 } },
         ],
@@ -398,11 +400,11 @@ export function registerDxDiagClasses(host){
                      */
                     { sig: 'HRESULT Initialize(DXDIAG_INIT_PARAMS *pParams)',
                         name: 'Initialize', invoke: (_, [params])=>{
-                            if ((params >>> 0) === 0)
+                            if (params === 0)
                             {
                                 return E_POINTER;
                             }
-                            if (guest.u32(params) !== INIT_PARAMS_SIZE
+                            if (guest.u32(params) !== PARAMS.SIZE
                                 || guest.u32(params + 4) !== DXDIAG_DX9_SDK_VERSION)
                             {
                                 return E_INVALIDARG;
@@ -418,11 +420,11 @@ export function registerDxDiagClasses(host){
                             {
                                 return CO_E_NOTINITIALIZED;
                             }
-                            if ((out >>> 0) === 0)
+                            if (out === 0)
                             {
                                 return E_INVALIDARG;
                             }
-                            return publishContainer(tree, out >>> 0);
+                            return publishContainer(tree, out);
                         } },
                 ],
             }],
