@@ -3222,3 +3222,12 @@ included, as 5-5-5 and 4-4-4 are. Under `LAYOUT_RTL`, `FillRect`, `FrameRect`, `
 `Ellipse` and an opaque text rectangle cover their mirrored pixels as `PatBlt` and `Rectangle` do,
 where a region is one column before them. A picture from Windows of any of these settles it.
 *2026-12-24.*
+
+**A319. A sound no device has taken for half a second is played by the clock, one that never
+started as one that stopped.** PlaySound without `SND_ASYNC`, MCI's `play ... wait` and MCI's
+notice end with the sound, and before the person's first click a page's sound context takes
+nothing: a program held until then would stand at its first beep. So the sound ends at its own
+length by the clock, and is dropped, not kept for the click: heard then it would come late, over
+whatever plays by then. A sound still going when the context starts is heard from its beginning,
+and those who wait for it wait to its end. The half second is chosen, not measured; a sound
+shorter than that lasts it (`createCursor`, `winmm/player.js`). *2026-12-24.*
