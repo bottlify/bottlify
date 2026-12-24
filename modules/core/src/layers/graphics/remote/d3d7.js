@@ -721,5 +721,6 @@ export function playedDirect3D7(services){
         tookIn: memory.tookIn,
         presenter: undefined,
     }, surfaces), { write: services.writeBack, pointerSize: services.pointerSize,
-        borrower: services.borrower, takesIn: true });
+        borrower: services.borrower, takesIn: true, lose: services.divergence
+            && (detail=>services.divergence?.('Direct3D 7', detail, 'loss')) });
 }

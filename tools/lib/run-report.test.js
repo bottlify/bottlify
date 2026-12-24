@@ -10,8 +10,9 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeShare,
     describeLinks,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
+    describeMemoryRoad,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
-    describeRunCache, describeRunPlaces,
+    describeRunCache, describeRunPlaces, describeBottle,
     describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeTabMemory,
     describeWriteWatch, liveWriteWatch,
@@ -434,4 +435,22 @@ test('a watch of memory given back says what it looked at, and that it did not',
     assert.equal(describeWatchedLeft({ rooms: { given: 9, looked: 40, found: 0 }, pages: null }),
         'memory given back: 9 rooms of the cache given back, 40 looks, 0 written after;'
             + ' pages NOT WATCHED');
+});
+
+test('a run on the slow road to its memory is said loudly, and one that does not say so too', ()=>{
+    assert.equal(describeMemoryRoad({ oneRun: true }), 'memory: oneRun true, read at a constant');
+    const slow = describeMemoryRoad({ oneRun: false, noRunFor: 'the bottle has too few places' });
+    assert.match(slow, /^!!! oneRun: false, THE SLOW ROAD: .*the bottle has too few places/);
+    assert.match(slow, /under 640 MB/);
+    assert.equal(describeMemoryRoad({}), 'memory: oneRun not measured');
+    assert.equal(describeMemoryRoad(null), 'memory: oneRun not measured');
+});
+
+test('who holds the bottle, by kind, the most first', ()=>{
+    assert.equal(describeBottle(null, {}), 'the bottle\'s pages: not measured');
+    assert.equal(describeBottle({ frames: 167 * MIB, cache: 40 * MIB, taken: 0, placed: 30 * MIB,
+        free: 1 * MIB }, { segmentBytes: 15 * MIB }),
+    'the bottle\'s pages: the programs\' frames 167.0 MB, placed by the engine 30.0 MB, the'
+        + ' processes\' tables and the cache\'s own words 25.0 MB, the cache\'s bodies 15.0 MB,'
+        + ' free 1.0 MB');
 });

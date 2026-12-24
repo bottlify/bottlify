@@ -19,6 +19,7 @@ import { DEVICE_IDS } from '../d3d7/constants.js';
 import {
     DDBLT_COLORFILL, DDBLT_WAIT, DDPCAPS_8BIT, DDPF_RGB, DDPF_ZBUFFER, DDSCAPS2_TEXTUREMANAGE,
     DDSCAPS_3DDEVICE, DDSCAPS_OFFSCREENPLAIN, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE,
+    DDSCAPS_VIDEOMEMORY,
     DDSCAPS_ZBUFFER, DDSCL_NORMAL, DDSD_CAPS, DDSD_HEIGHT, DDSD_LPSURFACE, DDSD_PITCH,
     DDSD_PIXELFORMAT, DDSD_WIDTH,
 } from '../ddraw/constants.js';
@@ -451,6 +452,27 @@ test('a surface over the program\'s memory past 4 GiB is filled there, and its l
         assert.equal(read?.surfacePointer, ONE);
         assert.deepEqual(read?.pixelFormat, XRGB32, 'what lies after the address is in its place');
     });
+
+test('a row in system memory ends at 8 bytes in a 32-bit process and at 4 in a 64-bit one, any'
+    + ' other at 8', async()=>{
+    // Wine's test_create_surface_pitch: 63 pixels of 32 bits.
+    for (const [width, caps, pitch] of /** @type {[4 | 8, number, number][]} */ ([
+        [4, DDSCAPS_SYSTEMMEMORY, 0x100], [8, DDSCAPS_SYSTEMMEMORY, 0xfc],
+        [4, DDSCAPS_VIDEOMEMORY, 0x100], [8, DDSCAPS_VIDEOMEMORY, 0x100]]))
+    {
+        const process = processAt(width, 0x20000000);
+        const table = SURFACE_DESC2.at(width);
+        const desc = surfaceDesc(process, SURFACE_DESC2, DDSCAPS_OFFSCREENPLAIN | caps);
+        process.memory.guest.set32(desc + table.dwWidth, 63);
+        const surface = made(process, IDIRECTDRAW7_SLOTS, draw7(process), 'CreateSurface', desc,
+            OUT, 0);
+        const described = laid(process, SURFACE_DESC2, {});
+        assert.equal(await process.call(surface, slotOf(SURFACE, 'GetSurfaceDesc'),
+            [described]), 0);
+        assert.equal(readSurfaceDesc(process.memory.guest, described, table)?.pitch, pitch,
+            `${width * 8} bits, caps ${caps.toString(16)}`);
+    }
+});
 
 test('an execute buffer over the program\'s memory past 4 GiB is locked there', ()=>{
     const process = processAt(8, FAR);

@@ -333,6 +333,24 @@ export function describeMappings(told){
 }
 
 /**
+ * Whether translated code reads the program's memory at a constant or by the frame table
+ * (`flatSpace`). Loud where by the table: a program that does little but read and write ran 1.45
+ * times slower so (24.12.2026), and figures of two runs on different roads say nothing.
+ *
+ * @param {any} cork  the translator's figures, or null
+ * @returns {string}
+ */
+export function describeMemoryRoad(cork){
+    if (typeof cork?.oneRun !== 'boolean')
+    {
+        return 'memory: oneRun not measured';
+    }
+    return cork.oneRun ? 'memory: oneRun true, read at a constant'
+        : `!!! oneRun: false, THE SLOW ROAD: ${cork.noRunFor ?? 'no reason given'}; a bottle under`
+            + ' 640 MB has none, and its figures are not to be set beside a larger one\'s !!!';
+}
+
+/**
  * The tab's account in one line. It is no measurement: the browser's own part is one
  * constant (app.js) and a translated module its wasm bytes by a factor, so the line says so
  * and names what measures the tab.
@@ -383,6 +401,26 @@ export function describeWatchedLeft({ rooms, pages }){
         ? `${one.given} ${what} given back, ${one.looked} looks, ${one.found} written after`
         : `${what} NOT WATCHED`);
     return `memory given back: ${said('rooms of the cache', rooms)}; ${said('pages', pages)}`;
+}
+
+/**
+ * Who holds the bottle's pages, by kind, the most first (`runPlaces`, `runCache`): what a run
+ * that is refused memory is short of.
+ *
+ * @param {any} places @param {any} cache
+ */
+export function describeBottle(places, cache){
+    if (!places || typeof cache?.segmentBytes !== 'number')
+    {
+        return 'the bottle\'s pages: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
+    const kinds = [['the programs\' frames', places.frames],
+        ['the cache\'s bodies', cache.segmentBytes],
+        ['the processes\' tables and the cache\'s own words', places.cache - cache.segmentBytes],
+        ['placed by the engine', places.placed + places.taken], ['free', places.free]];
+    return `the bottle's pages: ${kinds.sort((a, b)=>b[1] - a[1])
+        .map(([what, bytes])=>`${what} ${mb(bytes)}`).join(', ')}`;
 }
 
 /**
