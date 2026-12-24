@@ -133,16 +133,25 @@ function primitivesOf(topology, count){
     }
 }
 
+/** @typedef {{ width: number, height: number, samples: number }} Extent */
+
+/** Of each view a draw had for its target: a view looks at one level for good. @type {WeakMap<object, Extent>} */
+const EXTENTS = new WeakMap();
+
 /**
  * The extent of the level a view looks at.
  *
- * @param {any} view
- * @returns {{ width: number, height: number, samples: number } | null}
+ * @param {any} view @returns {Extent | null}
  */
 function viewExtent(view){
     if (!view)
     {
         return null;
+    }
+    const known = EXTENTS.get(view);
+    if (known)
+    {
+        return known;
     }
     /** @type {{ resource?: any }} */
     const held = {};
@@ -153,11 +162,25 @@ function viewExtent(view){
     const described = {};
     view.GetDesc(described);
     const level = described.desc.MipSlice ?? 0;
-    return {
+    const extent = {
         width: levelExtent(resource.desc.Width ?? 1, level),
         height: levelExtent(resource.desc.Height ?? 1, level),
         samples: resource.desc.SampleDesc?.Count ?? 1,
     };
+    EXTENTS.set(view, extent);
+    return extent;
+}
+
+/** @param {readonly any[]} targets  views by slot, null for none @returns {any} */
+function firstTarget(targets){
+    for (let slot = 0; slot < targets.length; slot++)
+    {
+        if (targets[slot])
+        {
+            return targets[slot];
+        }
+    }
+    return null;
 }
 
 /**
@@ -188,7 +211,7 @@ export function createDrawStatistics(){
             totals.iaPrimitives += primitives;
             totals.vsInvocations += pipeline.stages.vs.shader ? count * instances : 0;
             const viewport = pipeline.viewports[0];
-            const target = viewExtent(pipeline.renderTargets.find(view=>view))
+            const target = viewExtent(firstTarget(pipeline.renderTargets))
                 ?? viewExtent(pipeline.depthStencilView);
             if (primitives === 0 || !viewport || !target)
             {
