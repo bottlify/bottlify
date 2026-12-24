@@ -33,17 +33,20 @@ const DEVICES_LOST_MS = 60000;
 /**
  * @param {{ scope: any, opened: () => Promise<{ run: RunMemory, device: any }>,
  *     tell: (method: string, args: any[]) => void, clockAt?: ClockAt,
- *     tryCanvas: (width: number, height: number) => any }} options
- *     `scope` the worker's, whose message brings the canvas; `tell`, to the engine's `screen`
+ *     tryCanvas: (width: number, height: number) => any, keptCanvas?: any }} options
+ *     `scope` the worker's, whose message brings the canvas, but where the run before left it
+ *     (`keptCanvas`); `tell`, to the engine's `screen`
  */
-export function screenHere({ scope, opened, tell, clockAt, tryCanvas }){
+export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas = null }){
     /** @type {(canvas: any) => void} */
-    let give;
+    let give = ()=>{};
     /** @type {Promise<any>} */
     const canvas = new Promise(resolve=>{
         give = resolve;
     });
-    scope.addEventListener?.('message', (/** @type {any} */ { data })=>{
+    /** The canvas once it is here. @type {any} */
+    let kept = null;
+    const heard = (/** @type {any} */ { data })=>{
         if (data?.type === 'canvas')
         {
             give(data.canvas);
@@ -52,7 +55,12 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas }){
         {
             takePicture(data);
         }
-    });
+    };
+    scope.addEventListener?.('message', heard);
+    if (keptCanvas)
+    {
+        give(keptCanvas);
+    }
     /** @type {ReturnType<typeof createRunScreen> | null} */
     let screen = null;
     /** @type {ReturnType<typeof windowsReader> | null} */
@@ -235,6 +243,26 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas }){
     return {
         put,
         lost,
+        /**
+         * The run is over here: what waits is shown, everything of the run let go of, and the
+         * canvas answered for the next, null where this worker has none.
+         */
+        async leave(){
+            scope.removeEventListener?.('message', heard);
+            show();
+            // A picture is seen as the task that drew it ends, its device still there.
+            await new Promise(resolve=>setTimeout(resolve));
+            for (const { at, run } of displays.values())
+            {
+                run.give(at);
+            }
+            displays.clear();
+            uploads.forEach(each=>each.dispose());
+            uploads.clear();
+            screen?.dispose();
+            screen = windows = make = device = null;
+            return kept;
+        },
         showing: ()=>make !== null,
         figures: ()=>(screen ? { unseen, ...screen.figures() } : null),
         answers: {
@@ -246,6 +274,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas }){
             /** @param {Range | null} clock */
             async canvas(clock){
                 const [given, { run, ...here }] = await Promise.all([canvas, opened()]);
+                kept = given;
                 const frameClock = clock && clockAt ? clockAt(bufferReaching(run.memory,
                     clock.at + clock.length), clock.at, clock.length) : null;
                 make = on=>{

@@ -30,6 +30,7 @@ import { D3DCLEAR, D3DFMT, D3DPT, D3DSWAPEFFECT, D3D_OK } from '../d3d8/constant
 import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { lendingOver } from './lending.fixture.js';
 import { placeLending } from './lending.js';
+import { SHOWN_BYTES } from './shown.js';
 import { createLendingMemory, lendingBytes } from '@bottlify/cellar';
 import { portOver } from '../../memory/pointers.fixture.js';
 
@@ -1014,6 +1015,59 @@ test('a client link takes roots as the worker does, and is told when the GPU goe
             await linking.close();
         }
     });
+
+test('a worker that leaves a run lets all of it go and keeps the canvas for the next', async()=>{
+    const { canvas, screen } = createFakeDevice();
+    /** @type {Set<(event: any) => void>} */
+    const listeners = new Set();
+    /** @type {any} */
+    const scope = { postMessage(){},
+        addEventListener: (/** @type {string} */ _type, /** @type {any} */ take)=>
+            listeners.add(take),
+        removeEventListener: (/** @type {string} */ _type, /** @type {any} */ take)=>
+            listeners.delete(take) };
+    /** @type {any} */
+    let keptCanvas = null;
+    for (const value of [1, 2])
+    {
+        const gpu = createFakeDevice();
+        /** @type {Set<any>} */
+        const errors = new Set();
+        const said = { destroyed: 0 };
+        Object.assign(gpu.device, { queue: gpu.queue, destroy: ()=>said.destroyed++,
+            addEventListener: (/** @type {string} */ _type, /** @type {any} */ take)=>
+                errors.add(take),
+            removeEventListener: (/** @type {string} */ _type, /** @type {any} */ take)=>
+                errors.delete(take) });
+        const linking = linked();
+        const served = serveGraphics(scope, { hold: roomyHold, run: linking.run, keptCanvas,
+            handlers: linking.handlers, gpu: { requestAdapter: async()=>({ features: new Set(),
+                info: {}, requestDevice: async()=>gpu.device }) } });
+        linking.bridge.handlers.screen = { shown(){}, failed: assert.fail };
+        await linking.handlers.graphics.open({});
+        if (!keptCanvas)
+        {
+            listeners.forEach(take=>take({ data: { type: 'canvas', canvas } }));
+        }
+        await linking.handlers.graphics.canvas(null);
+        const at = await linking.handlers.graphics.surfaces(1);
+        const { run } = lent;
+        const place = run.place(16);
+        new Uint8Array(run.memory.buffer, place, 16).fill(value);
+        linking.handlers.graphics.surface(1, 1, place, 16, 2, 2, 8, 'bgra8unorm', 1, 1);
+        assert.equal(listeners.size, 1);
+        assert.equal(errors.size, 1);
+        keptCanvas = await served.leave();
+        assert.equal(keptCanvas, canvas);
+        assert.ok(screen.getCurrentTexture().bytes.every((/** @type {number} */ b)=>b === value),
+            'what waited was shown first');
+        assert.equal(listeners.size, 0, 'the thread hears nothing for it');
+        assert.equal(errors.size, 0, 'nor does its device, which the canvas keeps');
+        assert.equal(said.destroyed, 1);
+        assert.equal(run.place(SHOWN_BYTES), at, 'its place in the run given back');
+        await linking.close();
+    }
+});
 
 test('the screen\'s next device is of the adapter the run asked for', async()=>{
     /** @type {any[]} */
