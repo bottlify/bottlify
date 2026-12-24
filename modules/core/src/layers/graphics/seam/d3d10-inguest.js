@@ -44,6 +44,7 @@
  *     & Pick<import('../../win32/msvcrt/guest-code.js').Guest, 'pointerBytes'>} Guest
  */
 /** @typedef {import('../../win32/msvcrt/guest-code.js').u32} u32 */
+/** @typedef {import('../../win32/msvcrt/guest-code.js').f32bits} f32bits */
 /** @typedef {import('../../win32/msvcrt/guest-code.js').ptr} ptr */
 
 /** `SHADOW.FLAGS`, `COMMANDS`, `COMMAND_BYTES`, `COMMAND_HEAD` and `HELD`. */
@@ -955,7 +956,7 @@ export function ClearRenderTargetView({ u32, setU32, compareExchange, host, poin
  *
  * @guestCode stdcall
  * @param {Guest} guest @param {ptr} self @param {u32} view @param {u32} flags
- * @param {u32} depth @param {u32} stencil
+ * @param {f32bits} depth @param {u32} stencil
  * @returns {u32}
  */
 export function ClearDepthStencilView({ u32, setU32, compareExchange, host, pointerBytes }, self,
