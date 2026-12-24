@@ -1828,12 +1828,7 @@ process's executor, stays as a debugging switch. *2026-10-31.* A thread at home 
 executor is not sent away for a visitor there that mostly runs under 2 ms between two waits
 (`VISIT_MS`, chosen): a sound thread's few microseconds sent a game's main thread to another
 executor for the whole run, each of its calls crossing back. It waits the visitor out; nothing is
-moved on a reckoned gain. *2026-12-22.* Nor is a thread that ran there last, whatever its home.
-Doom 3's load is one thread's work, that thread at home on the second executor: its sound thread's
-0.3 ms sent it there 477 times, for 84 % of the load's instructions, and the first executor answered
-198 084 of its calls, asleep between them. Now 29 calls and two placements (512 MB, two executors, a
-run each). This says on which executor a thread runs; whose turn it is among equals on one is A311,
-which neither reads nor changes a thread's place among the executors. *2026-12-24.*
+moved on a reckoned gain. *2026-12-22.*
 
 **Visual C++ 7.1's to 10's x87 transcendentals are the host's functions, not the runtime's SSE2
 code.** A call to `_CIsin`, `_CIcos`, `_CItan`, `_CIatan`, `_CIasin`, `_CIacos`, `_CIlog`,
