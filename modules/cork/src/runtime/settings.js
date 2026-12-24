@@ -441,11 +441,13 @@ export const SETTINGS = {
         doc: 'Bytes a callee\'s conditional branch may reach and still be followed; a farther'
             + ' one is a way out to cold code, not part of the callee (0: every branch'
             + ' followed).' },
-    // `PREDICT_AFTER` in relink.js.
-    reformWait: { kind: 'test', value: 2 ** 28, shown: '2^28',
+    // Short at first: a call's first callees are the few seen by then, and until the rest came
+    // in a loop of virtual calls ran at half its speed.
+    reformWait: { kind: 'test', value: 2 ** 16, shown: '2^16',
         doc: 'Translated instructions from a region\'s first forming again for its calls to the'
             + ' next, four times as many from each to the one after; its calls due meanwhile are'
             + ' formed in together (0: each as it is due).' },
+    // `PREDICT_AFTER` in relink.js.
     predictAfter: { kind: 'test', value: 48,
         doc: 'Samples of an indirect call before its callees are looked at.' },
     // At a few hundred readings a second, 64 was a fifth of a second: a site

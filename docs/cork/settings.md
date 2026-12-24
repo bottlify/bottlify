@@ -124,7 +124,7 @@ default is the product's.
 | `maxRegionBlocks` | 128 | Blocks of the largest region. |
 | `leafBytes` | 512 | Bytes of a leaf callee formed in. |
 | `coldReach` | 4096 | Bytes a callee's conditional branch may reach and still be followed; a farther one is a way out to cold code, not part of the callee (0: every branch followed). |
-| `reformWait` | 2^28 | Translated instructions from a region's first forming again for its calls to the next, four times as many from each to the one after; its calls due meanwhile are formed in together (0: each as it is due). |
+| `reformWait` | 2^16 | Translated instructions from a region's first forming again for its calls to the next, four times as many from each to the one after; its calls due meanwhile are formed in together (0: each as it is due). |
 | `predictAfter` | 48 | Samples of an indirect call before its callees are looked at. |
 | `callWindow` | 1024 | The readings an indirect call's samples are kept for. |
 | `relinkAfter` | 16 | Batch modules published before the running regions are gathered into large ones (0: never). |

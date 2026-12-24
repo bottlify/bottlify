@@ -390,7 +390,7 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [callTargets]  Indirect calls sampled and their few small callees formed
  *     in. Default true.
  * @property {number} [reformWait]  Translated instructions from a region's first forming again
- *     for its calls to the next, each time four times as many. Default 2^28.
+ *     for its calls to the next, each time four times as many. Default 2^16.
  * @property {number} [predictAfter]  Samples of one call before its callees are looked at.
  *     Default 48.
  * @property {number} [callWindow]  The window a call's samples are counted in. Default 1024.
