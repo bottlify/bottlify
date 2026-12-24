@@ -2003,10 +2003,13 @@ model 3 beside it, its 2004 Cg compiler knew no newest profile and failed. The n
 Bottlify's everywhere, the driver's file too, whose version is the card's.
 The ids are pci.ids'; subsystem, revision, driver version and date are what DxDiag wrote on one
 machine each, as posted: a GeForce4 Ti 4600 (matrixgames.com, t=69238), a Radeon 9800 Pro
-(matrixgames.com, t=71727), a GeForce 7800 GTX (doom9.org, t-111073) and a GeForce 8800 GTX
-(vistax64.com, 99499). The memory is the board's: 128 MB for the first two (the same reports), 256
-and 768 (Wikipedia's lists of the series). A driver is the card's whatever Windows the bottle has,
+(matrixgames.com, t=71727), a GeForce 7800 GTX (doom9.org, t-111073), a GeForce 8800 GTX
+(vistax64.com, 99499) and a GeForce GTX 480 (community.telltalegames.com, 508676). The memory is the board's: 128 MB for the first two (the same reports), 256,
+768 and 1536 (Wikipedia's lists of the series). A driver is the card's whatever Windows the bottle has,
 so an 8800 on XP names a Vista driver. `graphics.videoMemory` stands above the card's memory.
+A bottle that names no card (`gpuProfile`) is shown one of its graphics' years: the GeForce4 for
+DirectX 7 and 8, the 8800 for 10, the GTX 480 for 11. DirectX 9 and no choice keep the browser's
+card until games have been run with each (`choice.js` `DIRECTX9_CARD`), and so does OpenGL.
 A card changed under a bottle - by its settings or by a later version of this engine - is another
 card to a program at its next start, as a card exchanged in a machine is: one that kept the old
 answer in its settings asks or sets itself up again. SetupAPI has the new one alone. *2026-12-24.*

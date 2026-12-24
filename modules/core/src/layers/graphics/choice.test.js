@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GRAPHICS_CHOICES, graphicsChoice } from './choice.js';
+import { GRAPHICS_CHOICES, graphicsChoice, shownCard } from './choice.js';
+import { VIDEO_CARDS, videoCard } from '../win32/devices.js';
 
 test('a graphics choice is one of six names, none is no choice, and anything else is refused',
     ()=>{
@@ -39,4 +40,22 @@ test('a DirectX choice has every DirectX up to it, OpenGL has itself alone', ()=
             'D3DCompiler_43.dll D3DCOMPILER_47.dll'].join(' '), 'ddraw d3d8 d3d9 d3d10', '9'],
         opengl: ['OPENGL32.dll GLU32.dll', 'opengl', null],
     });
+});
+
+test('a bottle shows a card of its graphics\' years, unless it names one or the browser\'s', ()=>{
+    const { sm1, sm3, sm4, sm5 } = VIDEO_CARDS;
+    const device = { adapter: { vendor: 'intel' } };
+    const browsers = videoCard({ vendor: 'intel' });
+    /** @param {any} options */
+    const shown = options=>videoCard(shownCard({ device, ...options }));
+    assert.deepEqual(Object.keys(GRAPHICS_CHOICES).map(graphicsApi=>shown({ graphicsApi })),
+        [sm1, sm1, browsers, sm4, sm5, browsers]);
+    assert.deepEqual(shown({}), browsers, 'no choice');
+    for (const graphicsApi of [undefined, ...Object.keys(GRAPHICS_CHOICES)])
+    {
+        assert.deepEqual(shown({ graphicsApi, gpuProfile: 'sm3' }), sm3);
+        assert.deepEqual(shown({ graphicsApi, gpuProfile: 'host' }), browsers);
+    }
+    assert.deepEqual(shown({ graphicsApi: 'directx8', graphics: { videoMemory: 64 } }),
+        { ...sm1, memory: 64 * 1024 * 1024 });
 });

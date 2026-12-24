@@ -70,6 +70,10 @@ export const VIDEO_CARDS = Object.freeze({
     sm4: known({ vendorId: 0x10de, deviceId: 0x0191, subsystemId: 0x039c10de,
         revision: 0xa2, driverVersion: '7.15.11.65', driverDate: [2007, 2, 10],
         memory: 768 * MB, vertexShader: version(3, 0), pixelShader: version(3, 0) }),
+    // GeForce GTX 480: model 5 under Direct3D 11.
+    sm5: known({ vendorId: 0x10de, deviceId: 0x06c0, subsystemId: 0x83491043,
+        revision: 0xa3, driverVersion: '8.17.12.7061', driverDate: [2011, 4, 8],
+        memory: 1536 * MB, vertexShader: version(3, 0), pixelShader: version(3, 0) }),
 });
 
 /**
