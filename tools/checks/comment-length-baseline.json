@@ -869,7 +869,7 @@
  "modules/core/src/layers/win32/quartz/allocator.js": 2,
  "modules/core/src/layers/win32/quartz/clip.js": 1,
  "modules/core/src/layers/win32/quartz/clock.js": 1,
- "modules/core/src/layers/win32/quartz/colorspace.js": 2,
+ "modules/core/src/layers/win32/quartz/colorspace.js": 1,
  "modules/core/src/layers/win32/quartz/filesource.js": 2,
  "modules/core/src/layers/win32/quartz/filter.js": 8,
  "modules/core/src/layers/win32/quartz/graph.js": 7,

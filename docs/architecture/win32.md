@@ -242,6 +242,10 @@ sequenceDiagram
   AVI and WAVE pins share seek limits in media time. Each pin converts at its own
   rate. A video pin can use frame numbers. A seek past the end keeps the requested
   positions and delivers no packets. Neither parser provides a preroll interval.
+  The Color Space Converter can infer an omitted bit depth from an RGB subtype.
+  It offers ARGB32, RGB32, RGB24, masked RGB565 and RGB555, then indexed RGB8.
+  It reads the palette in place. Its own RGB8 table combines ten system colors
+  with a six-level color cube.
   The AVI Decompressor checks the input subtype against the bitmap header. Its output pin
   proposes CLJR, UYVY, YUY2 and RGB formats before the codec's current choice. The codec
   decides which proposals it accepts. An output pin tries the receiver's preferred types

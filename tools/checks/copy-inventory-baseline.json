@@ -1781,7 +1781,6 @@
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/quartz/colorspace.js": {
-   "block into block (.set)": 1,
    "guest -> unverified destination": 1,
    "host -> guest (writeMemory)": 1
   },

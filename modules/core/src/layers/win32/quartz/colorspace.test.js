@@ -78,7 +78,11 @@ test('a bottom-up frame into a top-down one is turned over', ()=>{
 
 test('an output type keeps the input\'s size and order, and RGB565 carries its masks', ()=>{
     const input = video(RGB24, 5, -3, 24);
-    const type = rgbType(/** @type {any} */ (layoutOf(input)), '565', input.format);
+    const guest = guestOver(new Uint8Array(0x1000));
+    const base = createFilterBase(/** @type {any} */ ({ guest, allocate: ()=>0x400 }));
+    const proposal = rgbType(guest, /** @type {any} */ (layoutOf(input)), RGB565, input.format);
+    assert.ok(base.writeMediaType(0x100, proposal));
+    const type = base.readMediaType(0x100);
     const layout = layoutOf(type);
     assert.deepEqual([type.sub, layout?.kind, layout?.width, layout?.height, layout?.topDown],
         [RGB565, '565', 5, 3, true]);
@@ -280,5 +284,69 @@ testAtWidths('a sample given with another type is written in its size, order, pl
         Object.assign(sink, { type: video(RGB8, 2, 2, 8), received: 0 });
         assert.equal(await from.spec.receive(from, input) >>> 0, 0x8004022a, 'a type not made');
         assert.equal(sink.received, 0);
+    }
+});
+
+test('the RGB subtype supplies a missing depth even for a top-down DIB', ()=>{
+    const type = video(RGB24, 5, -2, 0);
+    const layout = layoutOf(type);
+    assert.ok(layout);
+    assert.equal(layout.kind, '24');
+    assert.equal(layout.stride, 16);
+    assert.equal(layout.topDown, true);
+    assert.equal(layoutOf(video(RGB24, 5, 2, 32)), null);
+});
+
+test('indexed video reads only the palette entries the format contains', ()=>{
+    const type = video(RGB8, 2, 1, 8, { extra: [0xff112233] });
+    const from = layoutOf(type);
+    const to = layoutOf(video(RGB24, 2, 1, 24));
+    assert.ok(from && to);
+    new DataView(type.format.buffer).setUint32(0x58, 0xff123456, true);
+    const result = convertFrame(new Uint8Array([0, 1, 0, 0]), from, to);
+    assert.deepEqual([...result], [0x56, 0x34, 0x12, 0, 0, 0, 0, 0]);
+});
+
+testAtWidths('the converter offers six layouts and can produce each of them', async width=>{
+    const guest = guestOver(new Uint8Array(0x4000), width);
+    const host = /** @type {import('./filter.js').FilterHost} */ ({
+        guest, currentThread: ()=>null, allocate: ()=>0x1000, free: ()=>{},
+        callGuest: async()=>0, createInstance: ()=>0, publish: ()=>1,
+    });
+    const base = createFilterBase(host);
+    const [[clsid, define]] = createColorSpaceConverter(base, host, createPassThru(base, host));
+    const [input, output] = createComObject(clsid, /** @type {() => any} */ (define)()).state.pins;
+    const short = video(RGB8, 5, -3, 8, { extra: [0] });
+    new DataView(short.format.buffer).setUint32(0x50, 2, true);
+    assert.equal(await input.spec.connected(input, short) >>> 0, 0x80040200);
+    const type = video(RGB24, 5, -3, 24);
+    assert.equal(await input.spec.connected(input, type), 0);
+    const offers = await output.spec.types(output);
+    assert.equal(offers.length, 6);
+    const subtypes = [ARGB32, '{E436EB7E-524F-11CE-9F53-0020AF0BA770}',
+        RGB24, RGB565, RGB555, RGB8];
+    const sizes = [88, 88, 88, 100, 100, 1112];
+    for (const [i, proposal] of offers.entries())
+    {
+        assert.ok(output.spec.accepts(output, proposal));
+        const at = 0x200;
+        assert.ok(base.writeMediaType(at, proposal));
+        const made = base.readMediaType(at);
+        assert.equal(made.sub, subtypes[i]);
+        assert.equal(made.format.length, sizes[i]);
+        assert.ok(output.spec.accepts(output, made));
+        const layout = layoutOf(made);
+        assert.ok(layout);
+        assert.equal(layout.stride * layout.height, made.sampleSize);
+        assert.equal(layout.topDown, true);
+        if (made.sub === RGB8)
+        {
+            const from = layoutOf(type);
+            assert.ok(from);
+            const rgb = new Uint8Array([0x33, 0x66, 0x99]);
+            const indices = convertFrame(rgb, from, layout);
+            const restored = convertFrame(indices, layout, from);
+            assert.deepEqual(restored.subarray(0, 3), rgb);
+        }
     }
 });
