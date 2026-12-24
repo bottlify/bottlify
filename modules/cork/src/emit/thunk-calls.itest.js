@@ -188,7 +188,10 @@ async function runProgram(pieces, config){
     }
 }
 
-for (const [first, budget] of [[1, 10_000_000], [1001, 29]])
+/** A run of seeds in two tests. */
+const HALF = SEEDS / 2;
+for (const [first, budget] of [[1, 10_000_000], [1 + HALF, 10_000_000], [1001, 29],
+    [1001 + HALF, 29]])
 {
     test(`calls to import thunks through their slots leave what the interpreter leaves (seeds ${
         first}.., budget ${budget})`, async()=>{
@@ -196,7 +199,7 @@ for (const [first, budget] of [[1, 10_000_000], [1001, 29]])
         let predicted = 0;
         let apart = 0;
         let faults = 0;
-        for (let seed = first; seed < first + SEEDS; seed++)
+        for (let seed = first; seed < first + HALF; seed++)
         {
             const pieces = generate(seed * 7919);
             const interpreted = await runProgram(pieces, { translate: false });
@@ -214,9 +217,9 @@ for (const [first, budget] of [[1, 10_000_000], [1001, 29]])
                 apart += (ran.mechanisms?.CALL_INDIRECT ?? 0) + (ran.mechanisms?.CALL_LEFT ?? 0);
             }
         }
-        assert.ok(translated > SEEDS * 2, `${translated} runs ran translated code`);
-        assert.ok(predicted > 1000, `${predicted} thunk calls predicted and formed in`);
-        assert.ok(apart > 100, `${apart} thunk calls made apart`);
+        assert.ok(translated > HALF * 2, `${translated} runs ran translated code`);
+        assert.ok(predicted > 500, `${predicted} thunk calls predicted and formed in`);
+        assert.ok(apart > 50, `${apart} thunk calls made apart`);
         assert.ok(faults > 0, `${faults} programs end in a slot read that faults`);
     });
 }

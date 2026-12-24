@@ -12,7 +12,7 @@
 
 import { testTranslatedCorpus } from '../testing/translated-corpus.js';
 
-for (let part = 0; part < 6; part++)
+for (let part = 0; part < 12; part++)
 {
-    testTranslatedCorpus(part, 6, { growing: true });
+    testTranslatedCorpus(part, 12, { growing: true });
 }

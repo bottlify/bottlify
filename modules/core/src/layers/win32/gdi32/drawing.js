@@ -753,6 +753,17 @@ export function createDrawingFunctions(
             ? mappedView(dc, interfaces) : interfaces;
     };
 
+    /**
+     * A region's rectangles on the device, each by its two corners.
+     *
+     * @param {number} handle @param {import('./rects.js').Rect[]} area
+     */
+    const regionPieces = (handle, area)=>area.map(piece=>{
+        const [a, b] = [{ x: piece.left, y: piece.top }, { x: piece.right, y: piece.bottom }]
+            .map(corner=>toDevice(dcOf(handle), corner));
+        return orderedRect(a.x, a.y, b.x, b.y);
+    });
+
     /** Whether text drawn into a path has been reported. */
     let textInPathSaid = false;
 
@@ -925,12 +936,16 @@ export function createDrawingFunctions(
     const mappedView = (dc, interfaces)=>{
         /** @param {number} x @param {number} y */
         const point = (x, y)=>toDevice(dc, { x: x | 0, y: y | 0 });
+        // A mirrored layout maps an edge onto the pixel it begins, so that a rectangle's
+        // pixels, mirrored, are one column on from its mapped edges; a region's are not
+        // moved (`regionPieces`; Wine's dib.c "rtl").
+        const mirrored = (dc.layout & 1) !== 0 ? 1 : 0;
         /** @param {{ left: number, top: number, right: number, bottom: number }} rect */
         const area = rect=>{
             const a = point(rect.left, rect.top);
             const b = point(rect.right, rect.bottom);
-            return { left: Math.min(a.x, b.x), top: Math.min(a.y, b.y),
-                right: Math.max(a.x, b.x), bottom: Math.max(a.y, b.y) };
+            return { left: Math.min(a.x, b.x) + mirrored, top: Math.min(a.y, b.y),
+                right: Math.max(a.x, b.x) + mirrored, bottom: Math.max(a.y, b.y) };
         };
         // A width and height are the far corner's distance, sign and all: a
         // negative extent is a mirrored stretch, which a mapping can make.
@@ -1002,8 +1017,9 @@ export function createDrawingFunctions(
                     maskX, maskY, rop);
             },
             patBlt: (hdc, x, y, width, height, rop)=>{
-                const [dx, dy, dw, dh] = box(x, y, width, height);
-                return interfaces.patBlt(hdc, dx, dy, dw, dh, rop);
+                const { left, top, right, bottom } = area({ left: x | 0, top: y | 0,
+                    right: (x | 0) + (width | 0), bottom: (y | 0) + (height | 0) });
+                return interfaces.patBlt(hdc, left, top, right - left, bottom - top, rop);
             },
             floodFill: (hdc, x, y, color, type)=>{
                 const at = point(x, y);
@@ -1080,13 +1096,14 @@ export function createDrawingFunctions(
      * @param {number} usage  What the colour table holds.
      * @param {any} dc  Whose palette a palette-relative table indexes.
      * @param {number} [lines]  How many rows the bits hold: all of them by default.
-     * @param {boolean} [lazy]  The bits and the colour table read when the drawing
-     *     first asks for them, for a caller that hands the DIB on and is done with it
-     *     before it returns: a picture the clip leaves out is never read.
+     * @param {number} [into]  The bitmap it is drawn into.
      * @returns {{ header: import('./structs.js').BitmapInfoHeaderFields, bits: Uint8Array,
-     *             colors: number[], masks: number[] } | null}
+     *     rows?: (row: number, from: number, length: number, into: Uint8Array,
+     *         at: number) => void, colors: number[], masks: number[] } | null}
+     *     Its bits and colours read as the drawing asks for them, before the call
+     *     returns: a picture the clip leaves out never is.
      */
-    const readDib = (info, bits, usage, dc, lines, lazy = false)=>{
+    const readDib = (info, bits, usage, dc, lines, into = dc?.bitmap)=>{
         const header = readBitmapInfoHeader(guest, info);
         const masked = header.compression === BI_BITFIELDS
             && (header.bitCount === 16 || header.bitCount === 32);
@@ -1114,12 +1131,25 @@ export function createDrawingFunctions(
         const readColors = ()=>(header.bitCount <= 8
             ? readColorTable(info + header.size, count, usage, dc, colorEntryBytes(header))
             : []);
-        // A copy: the bits are kept by the bitmap or read after the call goes on.
-        const readBits = ()=>guest.snapshot(bits, rle ? header.sizeImage : stride * rows);
-        if (!lazy)
-        {
-            return { header, bits: readBits(), colors: readColors(), masks };
-        }
+        const length = rle ? header.sizeImage : stride * rows;
+        const readBits = ()=>guest.snapshot(bits, length);
+        let checked = false;
+        // Read where they lie, all of them known to be there before the first is
+        // drawn. Not into a DIB section: its bits are the guest's own, and may be these.
+        /**
+         * @param {number} row @param {number} from @param {number} run
+         * @param {Uint8Array} target @param {number} at
+         */
+        const readRow = (row, from, run, target, at)=>{
+            if (!checked)
+            {
+                verifyGuestRange(guest, bits, length);
+                checked = true;
+            }
+            guest.snapshot(bits + row * stride + from, run, target, at);
+        };
+        const byRows = rle || (objects.get(into)?.attributes?.section >>> 0) !== 0
+            ? {} : { rows: readRow };
         /** @type {Uint8Array | null} */
         let read = null;
         /** @type {number[] | null} */
@@ -1127,6 +1157,7 @@ export function createDrawingFunctions(
         return {
             header,
             masks,
+            ...byRows,
             get bits(){
                 const bytes = read ?? readBits();
                 read = bytes;
@@ -1160,14 +1191,15 @@ export function createDrawingFunctions(
         const shape = objects.get(bitmap)?.attributes;
         const monochrome = shape?.bitCount === 1 && (shape.section >>> 0) === 0;
         const image = usage === DIB_PAL_INDICES && !monochrome ? null
-            : readDib(info, bits, usage, dc, lines);
+            : readDib(info, bits, usage, dc, lines, bitmap);
         if (!image || image.masks.some(mask=>mask === 0))
         {
             return 0;
         }
         if (usage === DIB_PAL_INDICES)
         {
-            image.colors = image.colors.map((_, index)=>((index & 1) === 0 ? 0 : 0xffffff));
+            Object.defineProperty(image, 'colors', { value: image.colors.map(
+                (_, index)=>((index & 1) === 0 ? 0 : 0xffffff)) });
         }
         const header = image.header;
         const answer = lend(bitmap, target=>bound(target, false)?.setDIBitsToDevice(target, {
@@ -1992,6 +2024,11 @@ export function createDrawingFunctions(
                     return 0;
                 }
                 const interfaces = bound(handle);
+                if (interfaces && (dcOf(handle)?.boundSurface?.bitCount ?? 32) <= 8)
+                {
+                    host.divergence?.('GdiGradientFill',
+                        'at eight bits and fewer a gradient is not dithered');
+                }
                 return interfaces && interfaces.gradientFill(handle >>> 0, used, shapes, mode >>> 0)
                     ? 1 : 0;
             },
@@ -2013,8 +2050,7 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                const image = readDib(wholeAddress(info), bits >>> 0, usage >>> 0, dcOf(dest),
-                    undefined, true);
+                const image = readDib(wholeAddress(info), bits >>> 0, usage >>> 0, dcOf(dest));
                 if (!image)
                 {
                     return 0;
@@ -2127,21 +2163,19 @@ export function createDrawingFunctions(
         },
 
         /**
-         * Answers with the colour actually set, which is not always the one
-         * asked for -- and with CLR_INVALID, not zero, when nothing was set,
-         * because zero is black and a program cannot tell the two apart.
+         * Answers with the colour asked for as the bitmap has it, whatever the
+         * raster operation makes of the pixel -- and with CLR_INVALID, not zero,
+         * when nothing was set, because zero is black and a program cannot tell
+         * the two apart.
          */
         SetPixel: {
             sig: 'COLORREF SetPixel(HDC hdc, int x, int y, COLORREF color)',
             /** @param {number[]} args */
             handler: ([handle, x, y, color])=>{
                 const interfaces = bound(handle);
-                if (!interfaces)
-                {
-                    return 0xffffffff;
-                }
-                interfaces.setPixel(handle >>> 0, x | 0, y | 0, color >>> 0);
-                return interfaces.getPixel(handle >>> 0, x | 0, y | 0) >>> 0;
+                return interfaces
+                    ? interfaces.setPixel(handle >>> 0, x | 0, y | 0, color >>> 0) >>> 0
+                    : 0xffffffff;
             },
         },
 
@@ -3351,12 +3385,12 @@ export function createDrawingFunctions(
             /** @param {number[]} args */
             handler: ([handle, region, brush])=>{
                 const area = areaOfRegion(region);
-                const interfaces = bound(handle);
+                const interfaces = pixelsOf(handle, true, false);
                 if (!area || !interfaces || objects.get(brush)?.type !== 'brush')
                 {
                     return 0;
                 }
-                for (const piece of area)
+                for (const piece of regionPieces(handle, area))
                 {
                     interfaces.fillRect(handle >>> 0, piece, brush >>> 0);
                 }
@@ -3383,12 +3417,12 @@ export function createDrawingFunctions(
             /** @param {number[]} args */
             handler: ([handle, region])=>{
                 const area = areaOfRegion(region);
-                const interfaces = bound(handle);
+                const interfaces = pixelsOf(handle, true, false);
                 if (!area || !interfaces)
                 {
                     return 0;
                 }
-                for (const piece of area)
+                for (const piece of regionPieces(handle, area))
                 {
                     interfaces.invertRect(handle >>> 0, piece);
                 }
@@ -3411,7 +3445,7 @@ export function createDrawingFunctions(
             /** @param {number[]} args */
             handler: ([handle, region, brush, width, height])=>{
                 const area = areaOfRegion(region);
-                const interfaces = bound(handle);
+                const interfaces = pixelsOf(handle, true, false);
                 if (!area || objects.get(brush)?.type !== 'brush' || !interfaces)
                 {
                     return 0;
@@ -3423,7 +3457,8 @@ export function createDrawingFunctions(
                 const inner = [[across, 0], [-across, 0], [0, down], [0, -down]]
                     .reduce((kept, [dx, dy])=>combineAreas(kept, offsetArea(area, dx, dy),
                         RGN_AND) ?? [], area);
-                for (const piece of combineAreas(area, inner, RGN_DIFF) ?? [])
+                for (const piece of regionPieces(handle,
+                    combineAreas(area, inner, RGN_DIFF) ?? []))
                 {
                     interfaces.fillRect(handle >>> 0, piece, brush >>> 0);
                 }

@@ -8,7 +8,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CLR_INVALID, createGdiDrawing } from './context.js';
 import { COLORONCOLOR, HALFTONE } from './blit.js';
-import { DSTINVERT, PATCOPY, SRCCOPY } from './rop.js';
+import {
+    DSTINVERT, PATCOPY, R2_BLACK, R2_COPYPEN, R2_NOT, R2_XORPEN, SRCCOPY,
+} from './rop.js';
 import { BS_HATCHED, BS_SOLID, HS_HORIZONTAL, OPAQUE, TRANSPARENT } from './brush.js';
 import { PS_NULL, PS_SOLID } from './shapes.js';
 import { TA_CENTER, TA_UPDATECP } from './text.js';
@@ -283,9 +285,9 @@ test('a hatched brush honours the background mode and the brush origin', ()=>{
     drawing.setBrushOrgEx(HDC, 0, 1);
 
     drawing.patBlt(HDC, 0, 0, 16, 16, PATCOPY);
-    assert.equal(surface.read(3, 1), RED_PIXEL, 'the hatch line moved with the origin');
-    assert.equal(surface.read(3, 0), BACKGROUND, 'a transparent gap keeps the destination');
-    assert.equal(surface.read(3, 9), RED_PIXEL);
+    assert.equal(surface.read(3, 4), RED_PIXEL, 'the hatch line moved with the origin');
+    assert.equal(surface.read(3, 3), BACKGROUND, 'a transparent gap keeps the destination');
+    assert.equal(surface.read(3, 12), RED_PIXEL);
 
     context.state.bkMode = OPAQUE;
     context.state.bkColor = BLUE_COLOR;
@@ -2253,4 +2255,81 @@ test('Polyline, a curve and a stroked path are one stroke of a dashed pen each',
     fns.ExtCreatePen.handler([7, 1, POINTS, 2, 0x500]);
     fns.ExtCreatePen.handler([0x10001, 5, POINTS, 0, 0]);
     assert.deepEqual(said, ['Ellipse', 'ExtCreatePen', 'ExtCreatePen'], 'what is drawn whole');
+});
+
+test('SetPixel goes through the raster operation and answers the colour asked for', ()=>{
+    // Wine's dib.c "SetPixel": Windows' picture is the pen's operation, row by row.
+    const { drawing, surface, context } = fixture();
+    for (const [rop2, expected] of [[R2_COPYPEN, RED_PIXEL], [R2_XORPEN, BACKGROUND ^ RED_PIXEL],
+        [R2_NOT, ~BACKGROUND], [R2_BLACK, 0]])
+    {
+        surface.write(1, 1, BACKGROUND);
+        context.state.rop2 = rop2;
+        assert.equal(drawing.setPixel(HDC, 1, 1, RED_COLOR), RED_COLOR);
+        assert.equal(surface.read(1, 1) & 0xffffff, expected & 0xffffff, `operation ${rop2}`);
+    }
+});
+
+test('a colour with the low bit of its top byte is a palette index, whatever the others', ()=>{
+    // Wine's dib.c "Colors", every top byte over 256 indices.
+    const { objects, drawing, context } = fixture();
+    context.state.palette = objects.create('palette', { entries: [0x111111, RED_COLOR] });
+    for (const top of [0x01, 0x03, 0x05, 0x11, 0xff])
+    {
+        assert.equal(drawing.setPixel(HDC, 0, 0, (top << 24 | 1) >>> 0), RED_COLOR);
+    }
+    for (const top of [0x00, 0x02, 0x10, 0xfe])
+    {
+        assert.equal(drawing.setPixel(HDC, 0, 0, (top << 24 | 1) >>> 0), 1);
+    }
+});
+
+test('a mirrored DC paints a rectangle on its mirrored pixels, and a region a column before', ()=>{
+    // Wine's dib.c "rtl": PatBlt and Rectangle, and PaintRgn beside them.
+    const { fns, screen } = wiredGdi();
+    const hdc = fns.GetDC.handler([0]);
+    fns.SelectObject.handler([hdc, fns.CreateSolidBrush.handler([RED_COLOR])]);
+    fns.SelectObject.handler([hdc, fns.CreatePen.handler([0, 1, RED_COLOR])]);
+    fns.SetLayout.handler([hdc, 1]);
+    const columns = (/** @type {number} */ y)=>[...new Array(16).keys()]
+        .filter(x=>(screen.read(x, y) & 0xffffff) === RED_PIXEL);
+    fns.PatBlt.handler([hdc, 2, 1, 3, 1, PATCOPY]);
+    fns.PatBlt.handler([hdc, 5, 2, -3, 1, PATCOPY]);
+    fns.Rectangle.handler([hdc, 2, 3, 5, 5]);
+    assert.deepEqual([1, 2, 3].map(columns), [[11, 12, 13], [11, 12, 13], [11, 12, 13]]);
+    const region = fns.CreateRectRgn.handler([2, 6, 5, 7]);
+    fns.PaintRgn.handler([hdc, region]);
+    assert.deepEqual(columns(6), [10, 11, 12]);
+});
+
+test('a gradient at eight bits says once that it is not dithered', ()=>{
+    const { fns, view, said, guest } = wiredGdi();
+    const [VERTICES, MESH] = [0x500, 0x540];
+    guest.setBytes(VERTICES, new Uint8Array(0x60));
+    guest.set32s(VERTICES + 16, [4, 1]);
+    guest.set32s(MESH, [0, 1]);
+    for (const [bitCount, expected] of [[32, 0], [16, 0], [8, 1]])
+    {
+        const dc = fns.CreateCompatibleDC.handler([0]);
+        putInfo(view, { width: 4, height: -1, bitCount, table: [0, 0xffffff] });
+        fns.SelectObject.handler([dc, fns.CreateDIBSection.handler([dc, WIRED_INFO, 0,
+            WIRED_POINTER, 0, 0])]);
+        said.length = 0;
+        assert.equal(fns.GdiGradientFill.handler([dc, VERTICES, 2, MESH, 1, 0]), 1);
+        assert.deepEqual(said, new Array(expected).fill('GdiGradientFill'), `${bitCount} bits`);
+    }
+});
+
+test('StretchDIBits counts its whole rectangle in the bounds, whatever pixels it draws', ()=>{
+    // Wine's dib.c "rle stretchdibits" and "stretchdibits": a negative extent runs back.
+    const { drawing, context } = fixture();
+    context.state.boundsState = 4;
+    // Run-length encoded, and at once at its end: not one pixel.
+    const image = /** @type {any} */ ({ header: { width: 4, height: 4, bitCount: 8,
+        compression: 1, planes: 1 }, bits: Uint8Array.of(0, 1), colors: [0] });
+    const request = { image, xSrc: 0, ySrc: 0, srcWidth: 4, srcHeight: 4, rop: SRCCOPY };
+    drawing.stretchDIBits(HDC, { ...request, xDest: 2, yDest: 3, destWidth: 4, destHeight: 4 });
+    assert.deepEqual(context.state.boundingRect, { left: 2, top: 3, right: 6, bottom: 7 });
+    drawing.stretchDIBits(HDC, { ...request, xDest: 2, yDest: 3, destWidth: -2, destHeight: -2 });
+    assert.deepEqual(context.state.boundingRect, { left: 0, top: 1, right: 6, bottom: 7 });
 });

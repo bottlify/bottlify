@@ -9239,3 +9239,62 @@ test('SC_KEYMENU follows the bar from the keyboard, a letter opening its item', 
     cancel = true;
     assert.deepEqual(await keys(hwnd, ''), [[WM_ENTERMENU, 0], ended]);
 });
+
+test('an item the program draws is offered the system font\'s height', async()=>{
+    // user32's menu tests (test_menu_ownerdraw): as GetDialogBaseUnits says it.
+    const [MEASURE, OWNERDRAW] = [0x002c, 0x100];
+    /** @type {number[]} */
+    const offered = [];
+    const { fns, memory } = listening(({ hwnd, message, lParam })=>{
+        if (message === MEASURE)
+        {
+            offered.push(memory.u32(lParam + 16));
+            return 1;
+        }
+        return message === WM_ENTERIDLE ? fns.SendMessageA.handler([hwnd, WM_CANCELMODE, 0, 0])
+            : undefined;
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const menu = fns.CreatePopupMenu.handler();
+    fns.AppendMenuA.handler([menu, OWNERDRAW, 7, 0]);
+    await fns.TrackPopupMenu.handler([menu, 0x100, 10, 10, 0, hwnd, 0]);
+    assert.deepEqual(offered, [fns.GetDialogBaseUnits.handler([]) >>> 16]);
+});
+
+test('SC_KEYMENU follows the bar from the keyboard, a letter opening its item', async()=>{
+    const [SYSCOMMAND, KEYMENU, SELECT, INITPOPUP] = [0x0112, 0xf100, 0x011f, 0x0117];
+    /** @type {any[]} */
+    let heard = [];
+    let cancel = false;
+    const { fns, memory } = listening(({ hwnd, message, wParam })=>{
+        if ([WM_ENTERMENU, SELECT, INITPOPUP].includes(message))
+        {
+            heard.push([message, wParam & 0xffff]);
+        }
+        return message === WM_ENTERIDLE || cancel && message === WM_ENTERMENU
+            ? fns.SendMessageA.handler([hwnd, WM_CANCELMODE, 0, 0]) : undefined;
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const child = createWindow(fns, memory, { style: WS_VISIBLE | WS_CHILD, parent: hwnd });
+    const [bar, popup] = [fns.CreateMenu.handler(), fns.CreatePopupMenu.handler()];
+    fns.AppendMenuA.handler([popup, 0, 7, 0]);
+    fns.AppendMenuA.handler([bar, 0, 5, memory.putString(CLASS_NAME, '&Go')]);
+    fns.AppendMenuA.handler([bar, 0x10, popup, memory.putString(CLASS_NAME, '&File')]);
+    const keys = async(/** @type {number} */ to, /** @type {string} */ typed)=>{
+        heard = [];
+        assert.equal(await fns.SendMessageA.handler([to, SYSCOMMAND, KEYMENU,
+            typed === '' ? 0 : typed.charCodeAt(0)]), 0);
+        return heard;
+    };
+    assert.deepEqual(await keys(hwnd, ''), [], 'no menu, nothing to follow');
+    fns.SetMenu.handler([hwnd, bar]);
+    const ended = [SELECT, 0];
+    assert.deepEqual(await keys(hwnd, ''), [[WM_ENTERMENU, 0], [SELECT, 5], ended]);
+    assert.deepEqual(await keys(hwnd, ' '), [], 'the window\'s own menu, which is not there');
+    const file = await keys(child, 'f');
+    assert.ok(file.some(([message, of])=>message === INITPOPUP && of === (popup & 0xffff)),
+        'from a control too');
+    // user32's menu tests (test_menu_cancelmode): given up as it begins.
+    cancel = true;
+    assert.deepEqual(await keys(hwnd, ''), [[WM_ENTERMENU, 0], ended]);
+});
