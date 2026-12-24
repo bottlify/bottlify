@@ -158,6 +158,23 @@
    "read": "A line a run, of the main thread's heap. Live is the heap's size and held its capacity, both less extraMemorySize, each at its most over the readings: held far above live is garbage JavaScriptCore keeps blocks for. extraMemorySize is what it counts outside its heap; it reads several times the rss, so what it means here is not understood and it is no figure of memory. The input program reads its devices in a loop with no frame between, hundreds of thousands of calls a second, far past any game: it shows that garbage alone makes the heap hold several times its live size, not what a game holds. Workers' heaps are not read. Bun is no dependency of this repository; without --bun, or with one that does not run, the tool says not measured and fails."
   },
   {
+   "path": "tools/run/text-look.mjs",
+   "category": "run",
+   "browser": true,
+   "question": "How does a dialog's text look on 32 and on 8 bits as the engine draws it, with Windows' ramp, cut at half a coverage, and cut from glyphs laid on whole pixels; and which letters does a cut lose?",
+   "command": "node tools/run/text-look.mjs [--out DIR]",
+   "tests": [
+    "tools/run/text-look.test.js"
+   ],
+   "parts": [
+    "tools/run/text-look/"
+   ],
+   "kind": "instrument",
+   "sample": "ink left of each letter, lowest and median, letters with less than half:\nTahoma 8               cut     0.00 (i) 1.04  il\nTahoma 8               across  0.71 (H) 0.97  -\nTahoma 8               both    0.60 (H) 0.99  -\nMS Sans Serif 8        cut     0.00 (i) 1.03  ilj",
+   "source": "node tools/run/text-look.mjs, headless Chromium 1243 on Linux with the Liberation faces standing in, 2026-12-24",
+   "read": "A letter's ink after the cut over its ink smoothed: 1 is all of it, 0 a letter that is gone, and the last column the letters left with less than half. `cut` cuts the browser's glyph, `across` and `both` one moved up to half a pixel first, sideways or both ways. The pictures lie in DIR, `-x4` four times as large: three columns of black on white, white on blue and grey on a button's face. The faces are the browser's own, so the answer is that machine's: run it on Windows for Tahoma itself."
+  },
+  {
    "path": "tools/run/wake-latency.mjs",
    "category": "run",
    "browser": true,
