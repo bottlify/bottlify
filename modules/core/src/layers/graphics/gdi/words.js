@@ -12,34 +12,42 @@
  */
 
 import { TRANSPARENT_PIXEL } from './brush.js';
-import { combineRow, operationOf, ropUsesPattern, ropUsesSource } from './rop.js';
+import {
+    combineRow, combineWord, ropUsesDestination, ropUsesPattern, ropUsesSource,
+} from './rop.js';
 
 /** The operation that leaves what is there. */
 export const NOTHING = 0xaa;
 
+/** The words of the colours a draw asked a palette for, by a hash of each, and whose draw. */
+const known = { pixels: new Uint32Array(4096), words: new Uint8Array(4096),
+    draws: new Uint32Array(4096) };
+let draw = 0;
+
 /**
- * The word a surface holds for a pixel, asked of it once for each colour of a draw.
+ * The word a surface holds for a pixel, for the length of one draw. In a palette it is a search
+ * of the table, asked once for a colour; at any other depth a few shifts, not worth keeping.
  *
  * @param {import("./contract.js").Surface} surface
  * @returns {(pixel: number) => number}
  */
 export function wordsOf(surface){
     const toWord = /** @type {(pixel: number) => number} */ (surface.toWord);
-    /** @type {Map<number, number>} */
-    const known = new Map();
-    let [last, word] = [-1, 0];
+    if (!surface.palette)
+    {
+        return toWord;
+    }
+    draw = (draw + 1) >>> 0;
+    const { pixels, words, draws } = known;
     return pixel=>{
-        if (pixel !== last)
+        const at = Math.imul(pixel, 0x9e3779b1) >>> 20;
+        if (draws[at] !== draw || pixels[at] !== pixel >>> 0)
         {
-            last = pixel;
-            const held = known.get(pixel);
-            word = held ?? toWord(pixel);
-            if (held === undefined && known.size < 4096)
-            {
-                known.set(pixel, word);
-            }
+            words[at] = toWord(pixel);
+            pixels[at] = pixel;
+            draws[at] = draw;
         }
-        return word;
+        return words[at];
     };
 }
 
@@ -59,34 +67,34 @@ export function sameWords(a, b){
         && one.every((entry, index)=>entry === other[index]);
 }
 
+/** The word `drawPixel` works on. */
+const one = new Uint32Array(1);
+
 /**
- * One pixel at a time through an operation, for what is drawn a pixel at a time. The pattern
- * and the source are pixels, turned into words only where the operation looks at them.
+ * One pixel through an operation, for what is drawn a pixel at a time. The pattern and the
+ * source are pixels.
  *
- * @param {import("./contract.js").Surface} surface @param {number} table
- * @returns {(x: number, y: number, pattern: number, source: number) => void}
+ * @param {import("./contract.js").Surface} surface
+ * @param {((pixel: number) => number) | undefined} toWord  The surface's, or `wordsOf` it.
+ * @param {number} table @param {number} x @param {number} y
+ * @param {number} pattern @param {number} source
  */
-export function pixelOperation(surface, table){
+export function drawPixel(surface, toWord, table, x, y, pattern, source){
     if (table === NOTHING)
     {
-        return ()=>{};
+        return;
     }
-    const operate = operationOf(table);
-    const { loadWords, storeWords } = surface;
-    if (surface.words || !surface.toWord || !loadWords || !storeWords)
+    if (surface.words || !toWord || !surface.loadWords || !surface.storeWords)
     {
-        return (x, y, pattern, source)=>surface.write(x, y,
-            operate(pattern, source, surface.read(x, y)));
+        surface.write(x, y, combineWord(table, pattern, source, surface.read(x, y)));
+        return;
     }
-    const word = wordsOf(surface);
-    const [patterned, sourced] = [ropUsesPattern(table), ropUsesSource(table)];
-    const one = new Uint32Array(1);
-    return (x, y, pattern, source)=>{
-        loadWords(y, x, 1, one, 0);
-        one[0] = operate(patterned ? word(pattern) : 0, sourced ? word(source) : 0,
-            one[0]);
-        storeWords(y, x, 1, one, 0);
-    };
+    // Only what the operation looks at is made a word: in a palette that is a search.
+    const p = ropUsesPattern(table) ? toWord(pattern) : 0;
+    const s = ropUsesSource(table) ? toWord(source) : 0;
+    surface.loadWords(y, x, 1, one, 0);
+    one[0] = combineWord(table, p, s, one[0]);
+    surface.storeWords(y, x, 1, one, 0);
 }
 
 /** The rows a blit works in, kept from one to the next: what is there, pattern, source. */
@@ -131,6 +139,8 @@ export function blitRows(blit){
     const sources = src ? room(2, count) : own;
     const raw = src !== null && !convert && sameWords(src, dest);
     const solid = pattern?.solid;
+    const looks = mask !== null || pattern !== null && solid === undefined
+        || ropUsesDestination(table);
     if (solid !== undefined)
     {
         patterns.fill(toWord(solid), 0, count);
@@ -149,7 +159,10 @@ export function blitRows(blit){
     for (let step = 0; step < area.bottom - area.top; step++)
     {
         const y = backward ? area.bottom - 1 - step : area.top + step;
-        load(y, area.left, count, own, 0);
+        if (looks)
+        {
+            load(y, area.left, count, own, 0);
+        }
         if (src && raw)
         {
             src.loadWords?.(y + shiftY, area.left + shiftX, count, sources, 0);
@@ -173,7 +186,8 @@ export function blitRows(blit){
             continue;
         }
         // Runs of one operation: a hatch's gaps are left alone, a mask names one or the other.
-        let [begun, operation] = [0, NOTHING];
+        let begun = 0;
+        let operation = NOTHING;
         for (let i = 0; i < count; i++)
         {
             const x = area.left + i;
@@ -187,7 +201,8 @@ export function blitRows(blit){
             if (wanted !== operation)
             {
                 run(y, begun, i, operation);
-                [begun, operation] = [i, wanted];
+                begun = i;
+                operation = wanted;
             }
         }
         run(y, begun, count, operation);
