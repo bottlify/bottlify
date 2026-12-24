@@ -11,6 +11,10 @@
   "tables": 0,
   "offsets": 5
  },
+ "layers/audio/dsound/buffer-rows.js": {
+  "tables": 0,
+  "offsets": 4
+ },
  "layers/audio/dsound/effects.js": {
   "tables": 0,
   "offsets": 4
@@ -57,7 +61,7 @@
  },
  "layers/graphics/seam/shadow.js": {
   "tables": 0,
-  "offsets": 12
+  "offsets": 21
  },
  "layers/graphics/seam/structs-legacy.js": {
   "tables": 7,
@@ -118,6 +122,10 @@
  "layers/win32/comctl32/propsheet.js": {
   "tables": 0,
   "offsets": 1
+ },
+ "layers/win32/common/automation.js": {
+  "tables": 0,
+  "offsets": 2
  },
  "layers/win32/crypt32/certificates.js": {
   "tables": 0,

@@ -413,8 +413,19 @@ const POINTER_BYTES = 'pointerBytes';
 const POINTER_LOAD = 'ptr';
 const POINTER_STORE = 'setPtr';
 
+/**
+ * `teb()`, the calling thread's block, a pointer taken as `ptr`'s is: the
+ * block holds its own address, at FS:[0x18] in the i386 and GS:[0x30] in the
+ * x86-64. Its fields are loads of an offset chosen by `pointerBytes`.
+ */
+const THREAD_BLOCK = 'teb';
+
+/** `tscLow()`, the low dword of the time-stamp counter (`rdtsc`): differences of it wrap. */
+const TIME_STAMP = 'tscLow';
+
 const HELPERS = new Set([...Object.keys(LOADS), ...Object.keys(STORES), POINTER_LOAD,
-    POINTER_STORE, 'call', 'callStd', 'copyUp', 'copyDown', 'fill', 'host', 'compareExchange',
+    POINTER_STORE, THREAD_BLOCK, 'call', 'callStd', 'copyUp', 'copyDown', 'fill', 'host',
+    'compareExchange', TIME_STAMP,
     ...X87_WORDS, ...FLOAT_BITS, ...INT64_PARTS, POINTER_BYTES]);
 
 const TABLE_KINDS = /** @type {const} */ ([
@@ -1082,8 +1093,97 @@ class FunctionCompiler {
         return fail(this.scope, node, message);
     }
 
+    /**
+     * What an address is: the terms of its sum in one order, a `const` followed to what it was
+     * declared as, the constants added up. Two addresses written apart compare by it.
+     *
+     * @param {any} address @param {Map<string, any>} names  the `const`s in sight
+     */
+    addressOf(address, names){
+        /** @type {string[]} */
+        const terms = [];
+        let constant = 0;
+        const add = (/** @type {any} */ node, /** @type {number} */ sign)=>{
+            const value = this.fold(node);
+            if (value !== undefined)
+            {
+                constant += sign * value;
+            }
+            else if (node.type === 'Identifier' && names.has(node.name))
+            {
+                add(names.get(node.name), sign);
+            }
+            else if (node.type === 'BinaryExpression' && '+-'.includes(node.operator))
+            {
+                add(node.left, sign);
+                add(node.right, node.operator === '-' ? -sign : sign);
+            }
+            else if (node.type === 'BinaryExpression' && ['>>>', '|'].includes(node.operator)
+                && this.fold(node.right) === 0)
+            {
+                add(node.left, sign);
+            }
+            else
+            {
+                terms.push((sign < 0 ? '-' : '')
+                    + this.scope.text.slice(...node.range).replace(/\s+/g, ''));
+            }
+        };
+        add(address, 1);
+        return [...terms.sort(), constant >>> 0].join(' + ');
+    }
+
+    /**
+     * Refuses a plain store to a word the function takes with
+     * `compareExchange`: on a host that reorders stores another executor may
+     * see the word let go before what was written under it.
+     */
+    checkExchanged(){
+        /** @type {Set<string>} */
+        const taken = new Set();
+        /** @type {{ to: string, node: any }[]} */
+        const stores = [];
+        const visit = (/** @type {any} */ node, /** @type {Map<string, any>} */ names)=>{
+            if (node === null || typeof node !== 'object')
+            {
+                return;
+            }
+            if (node.type === 'VariableDeclaration' && node.kind === 'const')
+            {
+                node.declarations.forEach((/** @type {any} */ { id, init })=>
+                    names.set(id.name, init));
+            }
+            else if (node.type === 'CallExpression' && node.arguments.length > 0)
+            {
+                const { name } = node.callee;
+                if (name === 'compareExchange')
+                {
+                    taken.add(this.addressOf(node.arguments[0], names));
+                }
+                else if (Object.hasOwn(STORES, name) || name === POINTER_STORE)
+                {
+                    stores.push({ to: this.addressOf(node.arguments[0], names), node });
+                }
+            }
+            const inside = node.type === 'BlockStatement' ? new Map(names) : names;
+            Object.values(node).forEach(child=>visit(child, inside));
+        };
+        visit(this.node.body, new Map());
+        for (const { to, node } of stores)
+        {
+            if (taken.has(to))
+            {
+                const written = this.scope.text.slice(...node.arguments[0].range)
+                    .replace(/\s+/g, ' ');
+                this.fail(node, `${written} is taken with compareExchange: a plain store to it `
+                    + 'may be seen before the stores made ahead of it');
+            }
+        }
+    }
+
     /** @returns {CompiledFunction} */
     compile(){
+        this.checkExchanged();
         const { node, doc } = this;
         const name = node.id.name;
         const convention = /@guestCode\s+(cdecl|stdcall|thiscall)\b/.exec(doc)?.[1];
@@ -2685,6 +2785,11 @@ class FunctionCompiler {
                     this.x87Used = true;
                     return;
                 }
+                if (name === 'compareExchange' && this.helpers.has(name))
+                {
+                    this.compareExchange(node);
+                    return;
+                }
                 if (name === 'host' && this.helpers.has(name))
                 {
                     this.fail(node, 'host() is only returned: return host()');
@@ -2694,8 +2799,8 @@ class FunctionCompiler {
                     this.moduleCall(node, name);
                     return;
                 }
-                return this.fail(node, 'a call made for what it does is a store, a copy, a '
-                    + 'fill or call()');
+                return this.fail(node, 'a call made for what it does is a store, an exchange, '
+                    + 'a copy, a fill or call()');
             }
             default:
                 this.fail(node, `${describe(node)} as a statement is not in the subset`);
@@ -4588,10 +4693,16 @@ class FunctionCompiler {
         const name = callee.name;
         if (this.helpers.has(name))
         {
-            if (name === POINTER_LOAD && this.long)
+            if ((name === POINTER_LOAD || name === THREAD_BLOCK) && this.long)
             {
-                this.fail(node, 'ptr() loads a pointer: given to a pointer variable, returned, '
+                this.fail(node, `${name}() loads a pointer: given to a pointer variable, returned, `
                     + 'passed to a call or stored by setPtr');
+            }
+            if (name === THREAD_BLOCK)
+            {
+                this.arity(node, 0);
+                a.emit(0x64, 0xa1, ...le32(0x18));                         // mov eax, fs:[0x18]
+                return { where: 'eax', type: 'u32' };
             }
             if (Object.hasOwn(LOADS, name) || name === POINTER_LOAD)
             {
@@ -4733,6 +4844,14 @@ class FunctionCompiler {
             if (name === 'compareExchange')
             {
                 return this.compareExchange(node);
+            }
+            if (name === TIME_STAMP)
+            {
+                this.arity(node, 0);
+                // EDX, which a variable may have, is put back.
+                a.emit(0x52, 0x0f, 0x31, 0x5a);                            // push edx; rdtsc; pop
+                this.pushedAny = true;
+                return { where: 'eax', type: 'u32' };
             }
             if (name === 'mxcsr')
             {
@@ -5104,6 +5223,13 @@ class FunctionCompiler {
      * @param {any} node
      */
     pointerToRax(node){
+        if (isPointerLoad(node) && node.callee.name === THREAD_BLOCK)
+        {
+            this.arity(node, 0);
+            this.a.emit(0x65, 0x48, 0x8b, 0x04, 0x25, ...le32(0x30));      // mov rax, gs:[0x30]
+            this.loaded = null;
+            return;
+        }
         if (isPointerLoad(node))
         {
             this.arity(node, 1);
@@ -5403,6 +5529,7 @@ class FunctionCompiler {
         /** Whether a declaration is annotated `@type {ptr}`. @param {any} node */
         const declaredPointer = node=>/@type\s+\{ptr\}/.test(leadingDoc(this.scope, node));
         if (![...scopes[0].values()].some(Boolean) && !this.helpers.has(POINTER_LOAD)
+            && !this.helpers.has(THREAD_BLOCK)
             && !/@type\s+\{ptr\}/.test(this.scope.text.slice(...this.node.range)))
         {
             return;
@@ -5512,9 +5639,9 @@ class FunctionCompiler {
                         this.fail(node, `${name} answers a pointer, whole only given to a `
                             + 'pointer variable, returned, passed to a call or stored by setPtr');
                     }
-                    if (helper && name === POINTER_LOAD && context !== 'pointer')
+                    if (helper && isPointerLoad(node) && context !== 'pointer')
                     {
-                        this.fail(node, 'ptr() loads a pointer, whole only given to a pointer '
+                        this.fail(node, `${name}() loads a pointer, whole only given to a pointer `
                             + 'variable, returned, passed to a call or stored by setPtr: its '
                             + '32 bits are u32() of the same address');
                     }
@@ -6292,10 +6419,10 @@ function isNull(node){
     return node.type === 'Literal' && node.value === 0;
 }
 
-/** Whether a node is `ptr(address)`, the load of a pointer. @param {any} node */
+/** Whether a node is `ptr(address)` or `teb()`, the load of a pointer. @param {any} node */
 function isPointerLoad(node){
     return node.type === 'CallExpression' && node.callee.type === 'Identifier'
-        && node.callee.name === POINTER_LOAD;
+        && (node.callee.name === POINTER_LOAD || node.callee.name === THREAD_BLOCK);
 }
 
 /**

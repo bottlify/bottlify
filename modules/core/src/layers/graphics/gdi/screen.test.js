@@ -35,14 +35,12 @@ test('the screen composed is the background and each window over it, whatever on
                 : [{ ...rect, right: middle }, { ...rect, left: Math.min(middle + 2, rect.right) }];
             return { hwnd: index + 1, rect, shown: random(6) > 0, shape };
         });
-        // Half the rounds as a 64-bit space has it, a surface in frames apart: its view is a
-        // copy of its own.
-        const memory = pixelMemory();
-        const bytesAt = round % 2 === 0 ? memory.bytesAt
-            : (/** @type {number} */ at, /** @type {number} */ length)=>
-                memory.bytesAt(at, length).slice();
+        // Half the rounds as a 64-bit space has it, some surfaces in frames apart.
+        const { allocate, memory } = pixelMemory();
+        const apart = (/** @type {number} */ at)=>round % 2 === 1 && (at >>> 4) % 3 !== 0;
         const screen = createScreen({ size: ()=>({ width: WIDTH, height: HEIGHT }),
-            ...memory, bytesAt,
+            allocate, memory: { ...memory, contiguous: (at, length)=>(apart(at) ? null
+                : memory.contiguous(at, length)) },
             windows: ()=>windows });
         const expected = new Uint32Array(WIDTH * HEIGHT);
         const background = /** @type {any} */ (screen.background());
@@ -72,4 +70,31 @@ test('the screen composed is the background and each window over it, whatever on
             Math.floor(at / WIDTH))), [...expected], `round ${round}`);
     }
     assert.ok(filled > 100, 'a window that fills the screen was met often');
+});
+
+test('surfaces made before and after the memory grew are composed by words once more', t=>{
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
+    let next = 64;
+    const made = { views: 0 };
+    const windows = [{ hwnd: 1, rect: { left: 2, top: 1, right: 9, bottom: 7 }, shown: true,
+        shape: [{ left: 2, top: 1, right: 9, bottom: 7 }] }];
+    const screen = createScreen({ size: ()=>({ width: WIDTH, height: HEIGHT }),
+        allocate: bytes=>(next += bytes) - bytes,
+        memory: { ...pixelMemory().memory, contiguous(at, length){
+            made.views++;
+            return new Uint8Array(memory.buffer, at, length);
+        } },
+        windows: ()=>windows });
+    screen.background();
+    const window = /** @type {any} */ (screen.windowSurface(1, windows[0].rect)).surface;
+    memory.grow(1);
+    const rows = t.mock.method(Object.getPrototypeOf(Uint8Array.prototype), 'set');
+    window.write(0, 0, 0x123456);
+    const shown = /** @type {any} */ (screen.compose()).surface;
+    assert.equal(shown.read(2, 1), 0x123456, 'what was drawn through the view of before');
+    assert.equal(rows.mock.callCount(), 0, 'no view a row');
+    const { views } = made;
+    screen.invalidate();
+    screen.compose();
+    assert.equal(made.views, views, 'and none taken again');
 });

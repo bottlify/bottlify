@@ -51,7 +51,7 @@ node tools/bench/serve.mjs                  # the same stand as a page, for any 
   for a process's shared layout and run on its third executor against the hardware
   (`emit/corpus-shared.itest.js`), the corpus made for its process's range at 0 and run with
   the range past the RAM, every byte code that missed the range's place would reach set to all ones
-  (`emit/corpus-placed.itest.js`), the corpus flat over a run with its data and stack in a frame
+  (`emit/corpus-placed-N.itest.js`), the corpus flat over a run with its data and stack in a frame
   elsewhere, each access left to the interpreter (`emit/corpus-away.itest.js`, a slice of it).
 - **Region shapes** ([`src/region-shapes.itest.js`](../../modules/cork/src/region-shapes.itest.js)):
   what a worse region does to a program is only slower, never wrong, so the corpus gates cannot

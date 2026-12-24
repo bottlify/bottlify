@@ -38,6 +38,22 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: [],
         wide: true,
     },
+    GetCurrentProcess: {
+        convention: 'stdcall',
+        sig: 'HANDLE GetCurrentProcess(VOID)',
+        params: [],
+        returns: 'i32',
+        uses: [],
+        wide: true,
+    },
+    GetCurrentThread: {
+        convention: 'stdcall',
+        sig: 'HANDLE GetCurrentThread(VOID)',
+        params: [],
+        returns: 'i32',
+        uses: [],
+        wide: true,
+    },
 });
 
 export const COMPILED = declareGuestCode('layers/win32/kernel32/inguest.js', FUNCTIONS, {

@@ -219,7 +219,7 @@ const PARKED = Object.freeze({ parked: true });
 function paintedHost(fills, presents, clips, scrolls = []){
     return {
         screen: { width: 640, height: 480, bitsPerPixel: 32 },
-        dc: ()=>({ get: ()=>1, background: ()=>1, release: ()=>{} }),
+        dc: ()=>({ get: ()=>1, background: ()=>1, release: ()=>1 }),
         draw: {
             snapshot: (/** @type {any} */ hdc, /** @type {any} */ rect)=>{
                 scrolls.push({ snapshot: rect });
@@ -971,6 +971,10 @@ test('the service says a window is shown only when it and every ancestor is', ()
     fns.ShowWindow.handler([hwnd, SW_HIDE]);
     assert.deepEqual([service.shownWindow(hwnd), service.shownWindow(child)], [false, false],
         'a shown child of a hidden window is not seen');
+    assert.equal(service.windowExists(child), true);
+    fns.DestroyWindow.handler([child]);
+    assert.equal(service.windowExists(child), false);
+    assert.equal(service.windowExists(hwnd), true);
     assert.equal(service.shownWindow(0x9999), false, 'nor is a window that is not there');
 });
 
@@ -2178,6 +2182,145 @@ test('another thread\'s window is read from its caption, not sent WM_GETTEXT', (
     assert.ok(divergences.some(text=>text.startsWith('GetWindowText')));
 });
 
+for (const pointerSize of /** @type {const} */ ([4, 8]))
+{
+    test(`GetDlgItemText, GetDlgItemInt, GetWindowText and its length ask the control itself, ${
+        pointerSize * 8}-bit`, async()=>{
+        // Each is WM_GETTEXT or WM_GETTEXTLENGTH sent to the control, so one that keeps its text
+        // where only it knows answers: an editable combo box in its edit, a program's own class
+        // anywhere. A self-extractor that asks its folder's combo box reads the folder.
+        const main = { id: 1, name: 'main', state: 'running' };
+        const worker = { id: 2, name: 'thread-2', state: 'running' };
+        const caller = { current: /** @type {unknown} */ (main) };
+        const [COMBO, OWN, EMPTY, TRANSLATED] = [0x5aa, 0x5ab, 0x5ac, 0x11400];
+        let own = 0;
+        const { fns, memory, dispatched, tick } = setup({ caller, heap: true, pointerSize,
+            reply: message=>{
+                const kept = message.hwnd === own && own !== 0;
+                return kept && message.message === WM_GETTEXT
+                    ? memory.guest.A.write(message.lParam, '-42 px', message.wParam)
+                    : kept && message.message === 0x000e ? 6 : 1;
+            } });
+        const { A, W } = memory.guest;
+        memory.putString(CLASS_NAME, 'MainWnd');
+        memory.putU32s(CLASS_STRUCT, pointerSize === 8
+            ? [3, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0x11, 0, 0x22, 0, 0x33, 0, 0, 0, CLASS_NAME, 0]
+            : [3, WNDPROC, 0, 0, HINSTANCE, 0x11, 0x22, 0x33, 0, CLASS_NAME]);
+        assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
+        const dialog = await createWindow(fns, memory);
+        memory.putString(TEXT_BUFFER, 'ComboBox');
+        const combo = await createWindow(fns, memory, { className: TEXT_BUFFER,
+            style: WS_CHILD | 2, parent: dialog, menu: COMBO });
+        own = await createWindow(fns, memory, { style: WS_CHILD, parent: dialog, menu: OWN });
+
+        /** What a control's text is by each way to ask it, A and W. @param {number} id */
+        const read = async id=>{
+            const answers = [];
+            const hwnd = fns.GetDlgItem.handler([dialog, id]);
+            for (const [side, text] of /** @type {const} */ ([['A', A], ['W', W]]))
+            {
+                for (const [name, args] of /** @type {[string, number[]][]} */ ([
+                    ['GetDlgItemText', [dialog, id]], ['GetWindowText', [hwnd]]]))
+                {
+                    memory.bytes.fill(0x2a, TEXT_BUFFER, TEXT_BUFFER + 64);
+                    const length = await (/** @type {any} */ (fns))[`${name}${side}`]
+                        .handler([...args, TEXT_BUFFER, 32]);
+                    answers.push([length, text.read(TEXT_BUFFER, 32)]);
+                }
+                answers.push(await fns[`GetWindowTextLength${side}`].handler([hwnd]));
+            }
+            return answers;
+        };
+        /** @param {string} text */
+        const all = text=>[0, 1].flatMap(()=>[[text.length, text], [text.length, text],
+            text.length]);
+
+        memory.putString(TEXT_BUFFER, 'C:\\Games');
+        assert.equal(await fns.SetDlgItemTextA.handler([dialog, COMBO, TEXT_BUFFER]), 1);
+        assert.deepEqual(await read(COMBO), all('C:\\Games'), 'an editable combo box');
+        assert.deepEqual(await read(OWN), all('-42 px'), 'a class of the program\'s');
+
+        /** @param {number} id @param {number} signed */
+        const number = async(id, signed)=>[
+            await fns.GetDlgItemInt.handler([dialog, id, TRANSLATED, signed]) | 0,
+            memory.u32(TRANSLATED)];
+        assert.deepEqual(await number(OWN, 1), [-42, 1]);
+        assert.deepEqual(await number(OWN, 0), [0, 0]);
+        assert.equal(await fns.SetDlgItemInt.handler([dialog, COMBO, 17, 0]), 1);
+        assert.deepEqual(await number(COMBO, 0), [17, 1]);
+
+        // A control that is not there: an empty string where there is room for one.
+        memory.bytes.fill(0x2a, TEXT_BUFFER, TEXT_BUFFER + 4);
+        assert.equal(await fns.GetDlgItemTextW.handler([dialog, EMPTY, TEXT_BUFFER, 0]), 0);
+        assert.equal(memory.u32(TEXT_BUFFER), 0x2a2a2a2a, 'no room, nothing written');
+        assert.equal(await fns.GetDlgItemTextW.handler([dialog, EMPTY, TEXT_BUFFER, 2]), 0);
+        assert.equal(memory.u32(TEXT_BUFFER), 0x2a2a0000);
+        assert.equal(await fns.GetDlgItemTextA.handler([dialog, COMBO, 0, 8]), 0, 'no buffer');
+
+        // From another thread the control's own runs its procedure, as SetDlgItemText has it.
+        for (const [call, args, expected] of /** @type {const} */ ([
+            ['GetDlgItemTextA', [dialog, OWN, TEXT_BUFFER, 32], 6],
+            ['GetDlgItemInt', [dialog, OWN, 0, 1], -42],
+        ]))
+        {
+            caller.current = worker;
+            const told = dispatched.length;
+            const answer = fns[call].handler([...args]);
+            assert.ok(answer instanceof Promise, `${call}: the worker waits`);
+            assert.equal(dispatched.length, told, `${call}: and nothing has run on it`);
+            caller.current = main;
+            fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, PM_REMOVE]);
+            const ran = dispatched.slice(told).find(m=>m.message === WM_GETTEXT);
+            assert.deepEqual([ran?.hwnd, ran?.thread], [own, main], call);
+            await tick();
+            await tick();
+            assert.equal(await answer | 0, expected, call);
+        }
+        assert.notEqual(combo, 0);
+    });
+}
+
+test('a dialog hands its procedure WM_GETTEXT in the dialog\'s width, not the asker\'s', async()=>{
+    // dialog.c test_aw_conversion_dlgproc: one that fills the buffer and answers 0 leaves an
+    // asker of the other width nothing, one of its own the text.
+    const template = 0x10700;
+    /** @type {boolean[]} */
+    const widths = [];
+    const { fns, memory } = setup({ heap: true, reply: message=>{
+        if (message.message !== WM_GETTEXT)
+        {
+            return 0;
+        }
+        widths.push(message.unicode === true);
+        memory.guest.A.write(message.lParam, 'text', message.wParam);
+        return 1;
+    } });
+    memory.putU32s(template, [0x80000000, 0, 0, 0x100010, 0, 0]);
+    const dialog = await fns.CreateDialogIndirectParamA.handler([HINSTANCE, template, 0,
+        WNDPROC, 0]);
+    memory.bytes.fill(0xff, TEXT_BUFFER, TEXT_BUFFER + 8);
+    assert.equal(await fns.GetWindowTextW.handler([dialog, TEXT_BUFFER, 32]), 0);
+    assert.equal(memory.u32(TEXT_BUFFER), 0xffff0000);
+    assert.equal(await fns.GetWindowTextA.handler([dialog, TEXT_BUFFER, 32]), 0);
+    assert.equal(memory.readCString(TEXT_BUFFER, 32), 'text');
+    assert.deepEqual(widths, [false, false]);
+});
+
+test('a text of ours the page cannot hold reaches a wide caller as it is', ()=>{
+    // A control of the system's takes a text through the page, but a template's is wide.
+    const { fns, memory } = setup({ heap: true });
+    const { A, W } = memory.guest;
+    W.write(TEXT_BUFFER, 'Static', 16);
+    W.write(TITLE, 'Пуск', 16);
+    const hwnd = fns.CreateWindowExW.handler([0, TEXT_BUFFER, TITLE, 0, 0, 0, 9, 9, 0, 0,
+        HINSTANCE, 0]);
+    assert.equal(fns.GetWindowTextW.handler([hwnd, TEXT_BUFFER, 32]), 4);
+    assert.equal(W.read(TEXT_BUFFER, 32), 'Пуск');
+    assert.equal(fns.GetWindowTextLengthW.handler([hwnd]), 4);
+    assert.equal(fns.GetWindowTextA.handler([hwnd, TEXT_BUFFER, 32]), 4);
+    assert.equal(A.read(TEXT_BUFFER, 32), '????');
+});
+
 test('a message loop runs until PostQuitMessage ends it', ()=>{
     const { fns, memory, queue, hwnd } = withWindow();
     queue.post({ hwnd, message: WM_USER, wParam: 0, lParam: 0 });
@@ -2504,6 +2647,23 @@ test('a window appearing paints the desktop but does not present it as a frame',
     assert.equal(fills[0].color, 0x808080, 'in the desktop colour');
     assert.equal(fills[0].quiet, true, 'through the paint that does not present');
     assert.deepEqual(presents, [], 'and was not presented as a frame');
+});
+
+test('what is drawn outside a paint stirs the queues: the next look shows it', ()=>{
+    // The guest answers a look at a resting queue by itself, and the look is
+    // what shows the desktop once something was drawn.
+    const { fns, hwnd, presents, queue } = withWindow({ paint: true });
+    fns.ShowWindow.handler([hwnd, SW_SHOW]);
+    pump(fns, hwnd);
+    /** @type {(number | null)[]} */
+    const stirs = [];
+    queue.whenStirred(thread=>stirs.push(thread));
+    presents.length = 0;
+    fns.ReleaseDC.handler([hwnd, fns.GetDC.handler([hwnd])]);
+    assert.ok(stirs.includes(null), 'every queue');
+    assert.deepEqual(presents, [], 'drawn, not shown yet');
+    assert.equal(fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, 0]), 0);
+    assert.equal(presents.length, 1);
 });
 
 test('ShowWindow erases the window, and its children only through clipping parents', ()=>{

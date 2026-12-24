@@ -171,7 +171,7 @@
  *     late to see any of it. `sequenceBase` is set by `createApp` on a rebuilt
  *     machine, `journal` and `now` on every process of the run; none is
  *     something a caller supplies.
- * @property {{ drained?: boolean, sampleRate?: number, mp3?: boolean,
+ * @property {{ drained?: boolean, sampleRate?: number, mp3?: boolean, soundRows?: boolean,
  *     memory?: { table: Uint8Array },
  *     beside?: boolean,
  *     opened?: (memory: { table: Uint8Array }) => void }} [audio]
@@ -182,6 +182,8 @@
  *     set by `createApp` on a rebuilt machine so the storage outlives the
  *     process that made it, and `opened`, told the output a machine made at its
  *     program's first sound device; neither is something a caller supplies.
+ *     `soundRows: false` leaves GetCurrentPosition, Lock and Unlock of a DirectSound buffer
+ *     to the host, the second path of their gates.
  * @property {'win2000' | 'winxp' | 'win7' | 'win10' | 'auto'} [windows]
  *     The Windows the machine is, a bottle's setting: 2000 SP4, XP SP3, 7 SP1
  *     or 10 (build 19045). Every place a program reads the version from agrees
@@ -224,7 +226,7 @@
  *     versions name its DirectX -- 7.0, 8.1, or 9.0c for 9 and 10. Absent,
  *     every library and DirectX 9.0c; any other name is refused.
  * @property {{ network?: any, trustedRoots?: (Uint8Array | string)[],
- *     handleWords?: boolean,
+ *     handleWords?: boolean, userWords?: boolean | string[],
  *     steam?: import('./layers/win32/steamclient/client.js').SteamAccount }} [win32]
  *     `network` is the transport under Winsock, in the shape the win32 layer's
  *     `wsock32/transport.js` names: what a relay client hands back, or an
@@ -236,7 +238,9 @@
  *     nothing. `handleWords: false` leaves out the table of handle words that
  *     WaitForSingleObject, ReleaseMutex, ReleaseSemaphore, SetEvent and ResetEvent
  *     answer from in the guest, so every such call is the host's: the second path
- *     of their gates.
+ *     of their gates. `userWords: true` has user32's GetCursorPos, ShowCursor,
+ *     GetForegroundWindow and PeekMessage answered in the guest from words of
+ *     their own, a list of those names the ones in it; off by default.
  *     `steam` is a signed-in Steam account (its Steam ID, name and the app ids
  *     its licences grant, as the embedder established with the person's own
  *     sign-in): the run then has a Steam client running, which a game's
@@ -252,6 +256,8 @@
  * @property {{ cores?: number, eager?: boolean, placement?: 'spread' | 'concentrate',
  *           executorIdleMs?: number,
  *           stretch?: boolean,
+ *           outlived?: { space: (at: number, page: number, pages: number) => void,
+ *               thread: (id: number) => void },
  *           executorTranslators?: { add: (index: number, reach: any) => void,
  *               remove: (index: number) => void },
  *               executorWorker?: string | URL }} [cpu]
@@ -271,6 +277,8 @@
  *           program is told of stay `cores`.
  *           `stretch`: a stretch of the run can be recorded (`debug.stretch`), for a
  *           32-bit program on one core and the virtual clock: a diagnostic run.
+ *           `outlived`, a process's in a worker of its own: told what the run's thread ends
+ *           for it where it is killed (`process/outlived.js`).
  *           The process's own core is kept for the host's answers while a thread is
  *           pinned to its processor (a game's main thread, pinned to the first): that
  *           processor is played by another core.
@@ -315,6 +323,7 @@
  *           serve?: import('./layers/cache/module.js').Serve | null,
  *           own?: import('./layers/cache/module.js').Own | null,
  *           room?: ((bytes: number) => boolean) | null,
+ *           pageFile?: import('@bottlify/cellar').PageFile | null,
  *           home?: import('./layers/filesystem/internal/bundle/cache.js').BlocksHome,
  *           answerAsked?: (() => void) | null
  *           }} [cache]  The run's
@@ -326,7 +335,8 @@
  *           `serve`, a channel a worker that writes the cache (the graphics worker) calls
  *           the keeper through, `own`, names an owner on the process's thread holds
  *           alone, numbered by the keeper, `room`, room made in the run's account,
- *           cold bodies let go for it, `home`, the cache as the bundles' blocks are
+ *           cold bodies let go for it, `pageFile`, where a process's cold frames go and come
+ *           back from, `home`, the cache as the bundles' blocks are
  *           kept in it, and `answerAsked`, what those channels asked answered at once,
  *           where the keeper is on the process's thread -- all set by the run, not by
  *           its caller.

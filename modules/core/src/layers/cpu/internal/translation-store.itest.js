@@ -265,14 +265,17 @@ test('an empty store\'s first iteration forms and emits what one without a store
     { timeout: 120_000 }, async()=>{
         // A lookup answered a turn later let the program run on interpreted
         // and turn other starts hot: crc-x87 formed and emitted two regions,
-        // in two modules, where without a store it forms one.
+        // in two modules, where without a store it forms one. Both on the wasm interpreter
+        // from the start: the stretch before it is the process's, so the first host alone would
+        // run it, and what has run by the time a region is formed decides what it takes in.
+        const tier = { cork: { wasmInterpreterAfter: 0 } };
         for (const name of ['crc-x87', 'fmath-x87', 'game-x87'])
         {
             const image = imageOf(name);
-            const host = await hostFor(image, null);
+            const host = await hostFor(image, null, tier);
             const eax = await iteration(host);
             const without = host.cork().diagnostics();
-            const empty = await firstIteration(image, null);
+            const empty = await firstIteration(image, null, tier);
             assert.equal(empty.eax, eax, name);
             assert.deepEqual([empty.cork.regions, empty.cork.modules, empty.cork.cacheMisses],
                 [without.regions, without.modules, without.regions], `${name}: regions, modules`);

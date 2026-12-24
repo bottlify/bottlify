@@ -195,6 +195,19 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     };
 
     /**
+     * The lends told over one run of the memory given back.
+     *
+     * @param {number} place @param {number} _ @param {number} take
+     */
+    const letGoAll = (place, _, take)=>{
+        const count = place >= 0 ? lends.over(place, take, over) : 0;
+        for (let k = 0; k < count; k++)
+        {
+            lends.release(over[3 * k]);
+        }
+    };
+
+    /**
      * The device has a copy of its own of `[base, base + length)` and reads it here no more
      * during this call: the lends inside the range are done now, not once the call is played.
      * A call may be a run of a whole frame's draws, and a store of the program's to a page
@@ -327,7 +340,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             const into = from + at - address;
             if (source >= 0)
             {
-                putBytes(out, into, borrower.memory(), source, end - at);
+                putBytes(out, into, borrower.memory(source + end - at), source, end - at);
             }
             else if (place < 0)
             {
@@ -405,7 +418,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         const at = runAt(address, length);
         if (at >= 0)
         {
-            return borrower.memory().subarray(at, at + length);
+            return borrower.memory(at + length).subarray(at, at + length);
         }
         // Lends made ahead alone: the newest of them, where it holds the range.
         const place = takenCount > 0 && reachesTaken(address, length) ? -1
@@ -432,8 +445,9 @@ export function createInPlace({ borrower, forward, takesIn = false }){
                 at = runAt(from, size);
             }
             seed = at >= borrower.from
-                ? take(seed, done, borrower.past(), at - borrower.from, size)
-                : at >= 0 ? take(seed, done, borrower.memory(), at, size)
+                ? take(seed, done, borrower.past(at - borrower.from + size), at - borrower.from,
+                    size)
+                : at >= 0 ? take(seed, done, borrower.memory(at + size), at, size)
                     : take(seed, done, window(from, size), 0, size);
             done += size;
         }
@@ -527,6 +541,16 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             one.length = length;
             one.where = NOT_BEGUN;
             one.in = false;
+        },
+        /**
+         * A block of memory given to a new object of the played device. What an earlier one
+         * there was lent and nobody read is no one's: found by a read of the new one, whose
+         * bytes the memory has, it would be read for them.
+         *
+         * @param {number} address @param {number} length
+         */
+        renewed(address, length){
+            eachRun(wholeAddress(address), length, letGoAll, undefined);
         },
         /**
          * A lend made ahead of the call that reads it, whichever that is: read where

@@ -32,6 +32,7 @@ import { readFileIcons } from '../shell32/icons.js';
 import { bitsFromPicture, pictureFromBits, scaleBits } from './icon-bits.js';
 import { characterOf, codeForScan, codeForVk, keyFor, keyForCharacter } from './keys.js';
 import { displayModes, refreshOf, registryMode } from './display.js';
+import { createUserWords } from './user-words.js';
 import {
     BORDER, CAPTION_HEIGHT, DIALOG_FRAME, MENU_HEIGHT, SCROLLBAR, TOOL_CAPTION_HEIGHT,
     WS_CAPTION, WS_CHILD, WS_THICKFRAME, WS_VISIBLE, frameOf,
@@ -1205,8 +1206,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @type {{ left: number, top: number, right: number, bottom: number } | null}
      */
     let clip = null;
-    /** ShowCursor's display count: the cursor is shown while it is not below zero. */
-    let cursorShowCount = 0;
+    /** The words this library's guest code reads, ShowCursor's display count among them. */
+    const userWords = host.words ?? createUserWords(host);
     /** Whether SetCursor named the null cursor, which hides it whatever the count says. */
     let cursorIsNull = false;
     /** The last picture handed up, so only a change is ever reported. */
@@ -1320,7 +1321,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * calls ShowCursor -- the last report wins.
      */
     const reportCursor = ()=>{
-        const shown = cursorShowCount >= 0 && !cursorIsNull;
+        const shown = userWords.showCount() >= 0 && !cursorIsNull;
         const shape = shown ? cursorPicture(currentCursor) : null;
         if (shown === cursorShown && shape === cursorShape)
         {
@@ -5323,7 +5324,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 }
                 const at = host.cursor?.() ?? { x: 0, y: 0 };
                 SHOWN.put(info, { hCursor: currentCursor,
-                    flags: cursorShowCount >= 0 ? CURSOR_SHOWING : 0 });
+                    flags: userWords.showCount() >= 0 ? CURSOR_SHOWING : 0 });
                 guest.set32s(info + SHOWN.at.ptScreenPos, [at.x, at.y]);
                 return 1;
             },
@@ -5335,29 +5336,30 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * count is one of the two facts the page's cursor is derived from, so
          * every move of it re-derives the picture and reports it if it changed.
          */
-        ShowCursor: {
+        ShowCursor: userWords.inGuest('ShowCursor', {
             sig: 'int ShowCursor(BOOL bShow)',
             /** @param {number[]} args */
             handler: ([show])=>{
-                cursorShowCount += (show >>> 0) !== 0 ? 1 : -1;
+                const count = userWords.addToShowCount((show >>> 0) !== 0 ? 1 : -1);
                 reportCursor();
-                return cursorShowCount;
+                return count;
             },
-        },
+        }),
 
-        GetCursorPos: {
+        GetCursorPos: userWords.inGuest('GetCursorPos', {
             sig: 'BOOL GetCursorPos(LPPOINT lpPoint)',
             /** @param {number[]} args */
             handler: ([point])=>{
                 if (point === 0)
                 {
+                    host.setLastError?.(ERROR_NOACCESS);
                     return 0;
                 }
                 const at = host.cursor?.() ?? { x: 0, y: 0 };
                 guest.set32s(point, [at.x, at.y]);
                 return 1;
             },
-        },
+        }),
 
         /**
          * The cursor GetCursorPos then reports, and the point pointer motion
@@ -6245,13 +6247,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /** The run's: another program's window when another program has it. */
-        GetForegroundWindow: {
+        GetForegroundWindow: userWords.inGuest('GetForegroundWindow', {
             sig: 'HWND GetForegroundWindow(void)',
             handler: ()=>{
                 const run = host.runForeground?.() ?? 0;
                 return run !== 0 ? run : programs(host.active?.() ?? 0);
             },
-        },
+        }),
 
         /**
          * The window the keyboard goes to, which is a control more often
@@ -6636,17 +6638,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 }
                 return ordered().find(record=>record.parent === hwnd)?.hwnd ?? 0;
             },
-        },
-
-        /**
-         * Without the terminator, unlike the buffer size GetWindowTextA takes --
-         * a caller allocates this plus one, and a length that included the
-         * terminator would have it allocate one too many for ever.
-         */
-        GetWindowTextLength: {
-            text: true,
-            sig: 'int GetWindowTextLength(HWND hWnd)',
-            handler: ([hwnd], text)=>text.length((live(hwnd) ?? elsewhere(hwnd))?.title ?? ''),
         },
 
         /**

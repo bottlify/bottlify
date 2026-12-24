@@ -359,3 +359,51 @@ async t=>{
     const { spare, held: left } = scratches.figures();
     assert.deepEqual([under(), spare.rooms, left], [0, 0, 0]);
 });
+
+test('a hold takes another room under it and makes nothing, and one let go of reaches no room given'
+    + ' to another', async()=>{
+    const cache = await testCache({ budget: 4 * MIB, segmentBytes: MIB });
+    let asked = 0;
+    const hold = cache.space('scratch').hold;
+    const scratches = createScratches((key, length, options)=>{
+        asked++;
+        return hold(key, length, options);
+    });
+    const held = scratches.hold('gl/buffer', 8192);
+    // As a stream's store does each frame: a room too large for the small ones, then it again.
+    let wrong = 0;
+    const define = (/** @type {number} */ length)=>{
+        const bytes = held.again?.(length) ?? held.refit?.(length);
+        if (!bytes || bytes.length < length || bytes[0] !== 0 || bytes[length - 1] !== 0)
+        {
+            wrong++;
+            return;
+        }
+        bytes[0] = bytes[length - 1] = 7;
+    };
+    const frame = ()=>{
+        define(32);
+        define(8192);
+    };
+    const made = await bytesPerCall(frame);
+    assert.equal(wrong, 0);
+    // The clock read at each room let go of, two a frame, is a number of 16 bytes at most.
+    assert.ok(made < 48, `${made} bytes a frame`);
+    assert.equal(asked, 2, 'the two rooms, each asked for once');
+    assert.equal(scratches.figures().held, 1);
+    held.release();
+    const next = scratches.hold('gl/buffer', 8192);
+    assert.equal(asked, 2, 'its room is another\'s now');
+    next.bytes.fill(9);
+    held.release();
+    assert.equal(held.again?.(8192), null);
+    assert.equal(held.refit?.(8192), null);
+    assert.equal(scratches.figures().held, 1);
+    assert.ok(next.bytes.every(byte=>byte === 9));
+    // Refused, the hold keeps the room and the bytes it had.
+    assert.throws(()=>next.refit?.(8 * MIB), { name: 'NoRoom' });
+    assert.ok(next.bytes.every(byte=>byte === 9));
+    assert.ok(next.again?.(8192, 0, true)?.subarray(0, 8192).every(byte=>byte === 9));
+    scratches.releaseAll();
+    assert.equal(cache.keeper.under('scratch/').bodies, 0);
+});

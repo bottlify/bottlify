@@ -208,10 +208,10 @@ export function createDiagnostics(state){
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
-        formedApart: 0,
+        formedApart: 0, askedAgain: 0,
         // Regions a translator formed first (`first-asked.js`), and those of them not taken:
         // written since, or their address answered for by another by then.
-        firstsApart: 0, firstsGone: 0,
+        firstsApart: 0, firstsGone: 0, reformsApart: 0,
         onceStops: 0,
         unrunStops: 0,
         formedBlocks: 0,
@@ -245,6 +245,8 @@ export function createDiagnostics(state){
         formedWaiting: 0,
         shapeMisses: 0, shapeChecked: 0, x87RelaxedReads: 0, floatMisses: 0, floatsRounded: 0,
         windowsOwn: 0,
+        runMisses: 0,
+        tabled: 0,
         // Stores into pages of code the runtime was told of (`storedInto`).
         codeStores: 0,
         // The milliseconds of translating, by the part of a batch they are:
@@ -797,6 +799,10 @@ export function createDiagnostics(state){
             // Regions translated again with each access a window of its own after
             // they kept leaving held (`heldMissed`).
             windowsOwn: counts.windowsOwn,
+            // Accesses flat regions left that lie out of the space's run, and the regions made
+            // again reading the frame table for them (`runMissed`).
+            runMisses: counts.runMisses,
+            tabled: counts.tabled,
             // Translated x87 status-word reads that may see what `precise`
             // alone keeps: where a strange result is worth a run with it.
             x87RelaxedReads: counts.x87RelaxedReads,
@@ -832,12 +838,15 @@ export function createDiagnostics(state){
             queueDrops: counts.queueDrops,
             emitFailures: counts.emitFailures,
             formedApart: counts.formedApart,
+            askedAgain: counts.askedAgain,
             firstsApart: counts.firstsApart,
             firstsGone: counts.firstsGone,
+            // Of the regions formed again for their calls, by a translator.
+            reformsApart: counts.reformsApart,
             // Code new regions did not take in because another region held it
             // (`translated-once.js`), and how much of the live regions' code is held twice.
             onceStops: counts.onceStops,
-            // Code new regions did not take in because it never ran (`unrunStops`).
+            // Code new regions did not take in because it never ran (`first-form.js`).
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
             ...spanned ? { overlap: overlapOf(spanned) } : {},

@@ -78,6 +78,9 @@ const SAVED = { ebx: 0x11111111, esi: 0x22222222, edi: 0x33333333, ebp: 0x444444
  * @property {number} [control]       The x87 control word the call is made under.
  * @property {number} [status]        The x87 status word the call finds, its top aside.
  * @property {number} [mxcsr]         MXCSR as the call finds it; 0x1f80, its reset, by default.
+ * @property {number} [teb]           The calling thread's block in the data area, whose own
+ *                                    address is laid in it at each width's place.
+ * @property {number} [tsc]           What the time-stamp counter reads, 0 by default.
  */
 
 /**
@@ -92,6 +95,21 @@ const SAVED = { ebx: 0x11111111, esi: 0x22222222, edi: 0x33333333, ebp: 0x444444
  *     with the x87 arguments (the last in ST0) as the call left them: EAX, an
  *     i64's EDX:EAX as a bigint, or a double that replaces them in ST0.
  */
+
+/**
+ * A case's bytes, the thread's block holding its own address where FS:[0x18]
+ * and GS:[0x30] read it.
+ *
+ * @param {Case} input @returns {[number, ArrayLike<number>][]}
+ */
+const bytesOf = ({ memory = [], teb })=>{
+    if (teb === undefined)
+    {
+        return memory;
+    }
+    const self = new Uint8Array(new BigUint64Array([BigInt(teb)]).buffer);
+    return [...memory, [teb + 0x18, self.subarray(0, 4)], [teb + 0x30, self]];
+};
 
 /** One machine per piece of code run by `runCode`, its translations kept. */
 /** @type {WeakMap<Uint8Array, ReturnType<typeof createTestMachine>>} */
@@ -244,6 +262,8 @@ const spanOf = fn=>(fn.uses.some(use=>use !== 'host') ? DATA_END - DATA : 0);
  *     x86-64 code, empty for none; a declared function has its own.
  */
 export function equivalence(compiled, sources, model, long){
+    /** The count every machine's `rdtsc` answers: the case's. */
+    let counter = 0;
     /** One machine per function: its translations kept from one input to the next. */
     /** @type {Map<string, ReturnType<typeof createTestMachine>>} */
     const machines = new Map();
@@ -295,7 +315,7 @@ export function equivalence(compiled, sources, model, long){
         let m = longMachines.get(name);
         if (!m)
         {
-            m = longMachine();
+            m = longMachine({ rdtsc: ()=>counter });
             const code = fn.code.slice();
             if (fn.host !== undefined)
             {
@@ -313,7 +333,7 @@ export function equivalence(compiled, sources, model, long){
         }
         const span = spanOf(fn);
         m.write(DATA, new Uint8Array(span));
-        for (const [address, bytes] of input.memory ?? [])
+        for (const [address, bytes] of bytesOf(input))
         {
             m.write(address, bytes);
         }
@@ -327,6 +347,8 @@ export function equivalence(compiled, sources, model, long){
             : type === 'ptr' ? BigInt((words[next++] ?? 0) >>> 0)
                 : argumentOf(words[next++] ?? 0, i)));
         const floats = fn.params.map(type=>type === 'f64' || type === 'f32' || type === 'f32bits');
+        counter = input.tsc ?? 0;
+        new DataView(m.bytes().buffer).setBigUint64(m.layout.gsBase, BigInt(input.teb ?? 0), true);
         const before = m.read(DATA, span);
         const { entry, xmm, slots, halted } = callLong(m, CODE_64, { args, floats,
             returnTo: HALT, mxcsr: input.mxcsr });
@@ -366,7 +388,7 @@ export function equivalence(compiled, sources, model, long){
                 `${handed}: the stack's arguments kept`);
             assert.equal(df, false, `${handed}: the direction flag clear`);
             const data = m.read(DATA, span);
-            if (!Buffer.from(data).equals(Buffer.from(before)))
+            if (Buffer.compare(data, before) !== 0)
             {
                 const at = data.findIndex((byte, i)=>byte !== before[i]);
                 assert.fail(`${handed}: memory written before, first at 0x${(DATA + at)
@@ -482,7 +504,7 @@ export function equivalence(compiled, sources, model, long){
         const fn = compiledOf(name);
         if (!m)
         {
-            m = createTestMachine();
+            m = createTestMachine({ rdtsc: ()=>counter });
             const code = fn.code.slice();
             if (fn.host !== undefined)
             {
@@ -502,7 +524,7 @@ export function equivalence(compiled, sources, model, long){
         const view = new DataView(m.memory.buffer);
         const span = spanOf(fn);
         new Uint8Array(m.memory.buffer, m.layout.ramBase + DATA, span).fill(0);
-        for (const [address, bytes] of input.memory ?? [])
+        for (const [address, bytes] of bytesOf(input))
         {
             m.write(address, bytes);
         }
@@ -520,6 +542,8 @@ export function equivalence(compiled, sources, model, long){
             m.setReg(reg, value);
         }
         m.setEflags(2);
+        m.setFsBase(input.teb ?? 0);
+        counter = input.tsc ?? 0;
         view.setUint16(m.layout.x87Control, input.control ?? 0x37f, true);
         view.setUint16(m.layout.x87Status, (input.status ?? 0) & 0xc7ff, true);
         view.setUint32(m.layout.mxcsr, input.mxcsr ?? 0x1f80, true);
@@ -607,7 +631,7 @@ export function equivalence(compiled, sources, model, long){
         pushed.forEach((value, i)=>assert.ok(sameDouble(value, (input.x87 ?? [])[i]),
             `${what}: x87 argument ${i} ${value} where the call left ${(input.x87 ?? [])[i]}`));
         const data = m.read(DATA, before.length);
-        if (!Buffer.from(data).equals(Buffer.from(before)))
+        if (Buffer.compare(data, before) !== 0)
         {
             const at = data.findIndex((byte, i)=>byte !== before[i]);
             assert.fail(`${what}: memory written before, first at 0x${(DATA + at).toString(16)}`);
@@ -649,7 +673,7 @@ export function equivalence(compiled, sources, model, long){
         let mxcsr = input.mxcsr ?? 0x1f80;
         const span = spanOf(compiledOf(name));
         const memory = span > 0 ? SOURCE.fill(0) : new Uint8Array(DATA);
-        for (const [address, bytes] of input.memory ?? [])
+        for (const [address, bytes] of bytesOf(input))
         {
             memory.set(bytes, address);
         }
@@ -678,6 +702,8 @@ export function equivalence(compiled, sources, model, long){
         };
         const entry = guestEntry(source, functionOf(name), {
             pointerSize,
+            tscLow: ()=>(input.tsc ?? 0) % 2 ** 32,
+            ...input.teb === undefined ? {} : { teb: ()=>/** @type {number} */ (input.teb) },
             readMemory: (address, length)=>{
                 reach(address, length, 'read');
                 return memory.subarray(address, address + length);

@@ -661,6 +661,13 @@
     "repeating": 0,
     "reason": "diagnostics read by name when a person or a tool asks (app.debug.figures)"
    }
+  },
+  "core/src/layers/graphics/remote/screen-there.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 1,
+    "reason": "the canvas moves to the graphics worker once a run; a Vulkan frame, drawn on the engine's thread, moves as an ImageBitmap: only a message carries either"
+   }
   }
  }
 }

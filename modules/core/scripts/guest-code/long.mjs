@@ -76,10 +76,10 @@ export const HIGH_64 = 2 ** 32;
  * `config` goes to the translator's runtime (`translate: false`: the
  * interpreter alone).
  *
- * @param {{ space?: number, config?: Record<string, unknown> }} [options]
+ * @param {{ space?: number, config?: Record<string, unknown>, rdtsc?: () => number }} [options]
  * @returns {LongMachine}
  */
-export function longMachine({ space = HIGH_64, config, ...unknown } = {}){
+export function longMachine({ space = HIGH_64, config, rdtsc = ()=>0, ...unknown } = {}){
     for (const name of Object.keys(unknown))
     {
         throw new TypeError(`longMachine: unknown option ${name}`);
@@ -89,7 +89,7 @@ export function longMachine({ space = HIGH_64, config, ...unknown } = {}){
         : ownLayout({ ramSize: 2 * RAM, ramBase: 0, bits: 64, space, codeBase: 0,
             stateAt: 2 * RAM });
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
-    const runner = createRuntimeRunner64({ memory, layout, config });
+    const runner = createRuntimeRunner64({ memory, layout, config, rdtsc });
     // The runtime closed the space past the RAM: the RAM past 4 GiB opened after it.
     const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), space / 4096);
     flags.fill(PageFlag.INACCESSIBLE);
@@ -104,7 +104,7 @@ export function longMachine({ space = HIGH_64, config, ...unknown } = {}){
         table.fill(RAM, HIGH_64 / 0x10000, (HIGH_64 + RAM) / 0x10000);
         markSeams(table, HIGH_64 / 0x10000 - 1, (HIGH_64 + RAM) / 0x10000);
     }
-    const state = blockState64({ memory, layout,
+    const state = blockState64({ memory, layout, rdtsc,
         onCodeWrite: (at, size)=>runner.invalidate(at, size) });
     const view = ()=>new DataView(memory.buffer);
     /**

@@ -42,6 +42,7 @@
  * release is what destroys the chain.
  */
 
+import { SmallMap } from '../../../system/small.js';
 import {
     CLASS_E_NOAGGREGATION,
     DDCKEY_COLORSPACE,
@@ -58,6 +59,7 @@ import {
     DDERR_WRONGMODE,
     DDERR_INVALIDCAPS,
     DDERR_INVALIDPIXELFORMAT,
+    DDERR_OUTOFMEMORY,
     DDERR_INVALIDMODE,
     DDERR_INVALIDOBJECT,
     DDERR_INVALIDPARAMS,
@@ -140,6 +142,7 @@ import {
     validateSurfaceSize,
 } from './caps.js';
 import { bytesPerPixel } from './structs.js';
+import { createRoom } from '../internal/room.js';
 
 /**
  * A DXTn surface's row: one row of 4x4 blocks, eight bytes a block for DXT1
@@ -204,6 +207,53 @@ const OWNING_GENERATIONS = Object.freeze(new Set(['IDirectDraw4', 'IDirectDraw7'
 
 /** The three Direct3D interfaces that predate IDirect3D7 and behave alike. */
 const LEGACY_D3D = Object.freeze(new Set(['IDirect3D', 'IDirect3D2', 'IDirect3D3']));
+
+/**
+ * The reference counting every child object shares. `destroy` runs once,
+ * when the last reference goes, and is where a child sheds what it holds.
+ *
+ * Callers hold this record and expose `refCount` over it rather than
+ * spreading it in: a getter copied by a spread becomes a frozen number,
+ * and every count in the model would then read as one forever.
+ */
+class CountedLife {
+    #destroy;
+
+    /** @param {() => void} destroy */
+    constructor(destroy){
+        this.count = 1;
+        this.dead = false;
+        this.#destroy = destroy;
+    }
+
+    addRef(){
+        this.count++;
+        return this.count;
+    }
+
+    release(){
+        if (this.dead)
+        {
+            return 0;
+        }
+        this.count--;
+        if (this.count > 0)
+        {
+            return this.count;
+        }
+        this.end();
+        return 0;
+    }
+
+    end(){
+        if (!this.dead)
+        {
+            this.count = 0;
+            this.dead = true;
+            this.#destroy();
+        }
+    }
+}
 
 /**
  * @typedef {Object} Rect
@@ -413,9 +463,10 @@ export function depthFormatForDepth(bitDepth){
  *           holds; null for a surface it keeps no copy of.
  * @property {(surface: Surface) => void} written
  *           The guest bytes are newer than the watcher's copy now.
- * @property {(buffer: number) => void} [freed]
- *           The pixels at this address are given back: a copy kept by the
- *           address is of nothing now, and another surface may get it next.
+ * @property {(buffer: number, surface: Surface) => void} [freed]
+ *           The surface is gone, and the pixels at this address given back: a copy
+ *           kept by either is of nothing now, and another surface may get the
+ *           address next.
  */
 
 /** Entries per channel of a DDGAMMARAMP, and its three channels end to end. */
@@ -547,6 +598,8 @@ function sameRect(a, b){
  * @property {() => { width: number, height: number }} [registryMode]
  *           The mode RestoreDisplayMode goes back to: the registry's, read
  *           when it is called. Absent, the screen this object was made on.
+ * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]  told of
+ *     what the heap had no room for
  * @property {(bytes: number) => number} [allocate]
  *           Where a surface's pixels live. Injected so the model is testable
  *           with no backend; the default hands out distinct, page-aligned
@@ -615,14 +668,9 @@ export function createDirectDraw(options = {}){
     const screenWidth = options.screenWidth ?? 640;
     const screenHeight = options.screenHeight ?? 480;
 
-    let nextAddress = 0x40000000;
-    const allocate = options.allocate ?? (bytes=>{
-        const address = nextAddress;
-        nextAddress += (bytes + 0xfff) & ~0xfff;
-        return address;
-    });
-
-    const free = options.free ?? (()=>{});
+    const storage = createRoom({ allocate: options.allocate, free: options.free,
+        lost: detail=>options.divergence?.('DirectDraw', detail, 'loss') });
+    const { allocate, free } = storage;
 
     let nextDc = 0x1000;
     const createDc = options.createDc ?? (()=>{
@@ -798,7 +846,10 @@ export function createDirectDraw(options = {}){
             }
         }
         destroyed = true;
+        tellGone?.();
     }
+    /** Told as the last reference goes. @type {(() => void) | null} */
+    let tellGone = null;
 
     /** @param {string} generation */
     function addRef(generation){
@@ -904,50 +955,8 @@ export function createDirectDraw(options = {}){
      * @property {() => void} end  at once, whatever is counted
      */
 
-    /**
-     * The reference counting every child object shares. `destroy` runs once,
-     * when the last reference goes, and is where a child sheds what it holds.
-     *
-     * Callers hold this record and expose `refCount` over it rather than
-     * spreading it in: a getter copied by a spread becomes a frozen number,
-     * and every count in the model would then read as one forever.
-     *
-     * @param {() => void} destroy
-     * @returns {Life}
-     */
-    function counted(destroy){
-        /** @type {Life} */
-        const life = {
-            count: 1,
-            dead: false,
-            addRef(){
-                life.count++;
-                return life.count;
-            },
-            release(){
-                if (life.dead)
-                {
-                    return 0;
-                }
-                life.count--;
-                if (life.count > 0)
-                {
-                    return life.count;
-                }
-                life.end();
-                return 0;
-            },
-            end(){
-                if (!life.dead)
-                {
-                    life.count = 0;
-                    life.dead = true;
-                    destroy();
-                }
-            },
-        };
-        return life;
-    }
+    /** @param {() => void} destroy @returns {Life} */
+    const counted = destroy=>new CountedLife(destroy);
 
     /**
      * @param {number} paletteCaps
@@ -1215,162 +1224,162 @@ export function createDirectDraw(options = {}){
     let creating;
 
     /**
-     * @param {{ caps: number, caps2: number, width: number, height: number,
+     * What a surface is made as: `mode` is the display mode a primary and its buffers are
+     * the screen in; `version` the generation a mipmap level was created through.
+     *
+     * @typedef {{ caps: number, caps2: number, width: number, height: number,
      *   backBufferCount: number, pixelFormat: import("./structs.js").PixelFormatFields,
      *   owner: string | null, implicit: boolean, mipMapCount?: number,
      *   mode?: { width: number, height: number, bitCount: number },
-     *   version?: 1 | 2 | 4 | 7, userMemory?: { pointer: number, pitch: number } }} spec
-     *   `mode` is the display mode a primary and its buffers are the screen in;
-     *   `version` the generation a mipmap level was created through.
-     * @returns {Surface}
+     *   version?: 1 | 2 | 4 | 7, userMemory?: { pointer: number, pitch: number } }} SurfaceSpec
      */
-    function makeSurface(spec){
-        let caps = spec.caps >>> 0;
+
+    /**
+     * A surface of this DirectDraw object. A class, its methods the prototype's: a literal
+     * with its seventy closures was nearly ten kilobytes, and a texture is one for each level.
+     *
+     * @implements {Surface}
+     */
+    class DrawSurface {
+        #caps;
         // The geometry is the creation's until SetSurfaceDesc hands the
         // surface memory of the program's own, of a size it names.
-        let width = spec.width;
-        let height = spec.height;
-        let pixelFormat = spec.pixelFormat;
-        let bpp = bytesPerPixel(pixelFormat);
+        #width;
+        #height;
+        #pixelFormat;
+        #bpp;
         // A row starts on an eight-byte boundary, as the runtime lays one out
         // (Wine's test_create_surface_pitch: 63 pixels of 32 bits are 0x100).
-        let pitch = spec.userMemory?.pitch ?? blockRowBytes(pixelFormat, width)
-            ?? align(rowBytes(pixelFormat, width, bpp), 8);
-        let ownsBuffer = !spec.userMemory;
-        let buffer = spec.userMemory?.pointer ?? allocate(pitch * height);
-
+        #pitch;
+        #ownsBuffer;
+        #buffer;
         /** @type {Surface | null} */
-        let flipNext = null;
+        #flipNext = null;
         /** @type {Surface | null} */
-        let flipPrev = null;
+        #flipPrev = null;
         /** True when the forward link was made by the runtime and is not the guest's to undo. */
-        let flipImplicit = false;
+        #flipImplicit = false;
         /** @type {Surface | null} */
-        let depth = null;
+        #depth = null;
         /** @type {Surface | null} */
-        let mipNext = null;
+        #mipNext = null;
         /** @type {Surface[]} */
-        let faces = [];
+        #faces = [];
         // A level below the top is the texture's storage and nothing more:
         // its palette and colour keys are the top level's.
-        const sublevel = (spec.caps2 & DDSCAPS2_MIPMAPSUBLEVEL) !== 0;
+        #sublevel;
         /** @type {Palette | null} */
-        let palette = null;
+        #palette = null;
         /** @type {Clipper | null} */
-        let clipper = null;
+        #clipper = null;
         /** @type {{ area: Rect, readOnly: boolean }[]} */
-        const locks = [];
+        #locks = [];
         /** @type {number | null} */
-        let dc = null;
-        let lost = false;
-        /** Colour keys by the DDCKEY flag that names them. @type {Map<number, ColorKey>} */
-        const colorKeys = new Map();
-        /** Each kind's key as last set. @type {Map<number, ColorKey>} */
-        const lastKeys = new Map();
-        let uniqueness = 1;
+        #dc = null;
+        #lost = false;
+        /** Colour keys by the DDCKEY flag that names them. @type {SmallMap<number, ColorKey>} */
+        #colorKeys = new SmallMap();
+        /** Each kind's key as last set. @type {SmallMap<number, ColorKey>} */
+        #lastKeys = new SmallMap();
+        #uniqueness = 1;
         /** @type {Uint16Array | null} */
-        let gammaRamp = null;
-        let priority = 0;
-        /**
-         * Whether this surface can hold a priority: only a texture the
-         * runtime manages has one, and only at its top level.
-         */
-        const priorityRefusal = ()=>{
-            if ((caps & DDSCAPS_TEXTURE) === 0)
-            {
-                return DDERR_INVALIDOBJECT;
-            }
-            // The manager evicts a texture whole: a mip level or a cube face
-            // the runtime made beside the one handed back has no priority of
-            // its own (test_resource_priority).
-            return (spec.caps2 & (DDSCAPS2_TEXTUREMANAGE | DDSCAPS2_D3DTEXTUREMANAGE)) === 0
-                || sublevel || ((spec.caps2 & DDSCAPS2_CUBEMAP) !== 0 && spec.implicit)
-                ? DDERR_INVALIDPARAMS
-                : DD_OK;
-        };
-        /** Whoever keeps a copy of these pixels hears that the guest's bytes changed. */
-        const tellWritten = ()=>{
-            for (const watcher of pixelWatchers)
-            {
-                watcher.written(surface);
-            }
-        };
-
+        #gammaRamp = null;
+        #priority = 0;
         /** The interfaces the depth buffer and the next flip buffer were attached through. */
         /** @type {string | undefined} */
-        let depthVia;
+        #depthVia;
         /** @type {string | undefined} */
-        let flipVia;
+        #flipVia;
         // The interfaces their references are held on: the pointer's the
         // program passed, which need not be the one it called through.
         /** @type {string | undefined} */
-        let depthHeld;
+        #depthHeld;
         /** @type {string | undefined} */
-        let flipHeld;
+        #flipHeld;
         // Whether the link to the buffer behind is that buffer's attachment of
         // this one, a front buffer attached to it: this surface leads the
         // chain, and the reference is the one behind's (ddraw1 test_flip).
-        let flipReversed = false;
+        #flipReversed = false;
         // The counts its interfaces keep, by `surfaceCountOf`'s name: the one
         // it was created through holds the creation's reference and every
         // reference the model takes itself.
         /** The IDirectDraw version it is made through. */
-        const madeBy = spec.version ?? creating ?? 7;
-        const own = String(countVersion(madeBy));
-        /** @type {Map<string, number>} */
-        const interfaceCounts = new Map([[own, 1]]);
-        /** @param {string | undefined} key */
-        const countOf = key=>(key === undefined || !options.surfaceCountOf ? own
-            : options.surfaceCountOf(key, own));
-        const life = counted(()=>{
-            surfaces.delete(surface);
+        #madeBy;
+        #own;
+        /** @type {SmallMap<string, number>} */
+        #interfaceCounts = new SmallMap();
+        #spec;
+        #life;
+
+        /** @param {SurfaceSpec} spec */
+        constructor(spec){
+            this.#spec = spec;
+            this.#caps = spec.caps >>> 0;
+            this.#width = spec.width;
+            this.#height = spec.height;
+            this.#pixelFormat = spec.pixelFormat;
+            this.#bpp = bytesPerPixel(this.#pixelFormat);
+            this.#pitch = spec.userMemory?.pitch ?? blockRowBytes(this.#pixelFormat, this.#width)
+            ?? align(rowBytes(this.#pixelFormat, this.#width, this.#bpp), 8);
+            this.#ownsBuffer = !spec.userMemory;
+            this.#buffer = spec.userMemory?.pointer ?? allocate(this.#pitch * this.#height);
+            this.#sublevel = (spec.caps2 & DDSCAPS2_MIPMAPSUBLEVEL) !== 0;
+            this.#madeBy = spec.version ?? creating ?? 7;
+            this.#own = String(countVersion(this.#madeBy));
+            this.#interfaceCounts.set(this.#own, 1);
+            this.#life = counted(()=>this.#end());
+        }
+
+        /** Its last reference went. */
+        #end(){
+            surfaces.delete(this);
             // Releasing a surface sheds everything it holds: the palette set on
             // it, the clipper, the buffer behind it in the chain and any
             // attached depth buffer. A chain therefore collapses from its front
             // when the front's last reference goes.
-            surface.setPalette(null);
-            surface.setClipper(null);
-            if (flipNext)
+            this.setPalette(null);
+            this.setClipper(null);
+            if (this.#flipNext)
             {
-                flipNext.setFlipPrev(null);
-                if (!flipReversed)
+                this.#flipNext.setFlipPrev(null);
+                if (!this.#flipReversed)
                 {
-                    flipNext.release(flipHeld);
+                    this.#flipNext.release(this.#flipHeld);
                 }
-                flipNext = null;
-                flipReversed = false;
+                this.#flipNext = null;
+                this.#flipReversed = false;
             }
             // A front buffer this one attached lets go of it as it goes.
-            if (flipPrev && flipPrev.reversedLink && flipPrev.flipNext === surface)
+            if (this.#flipPrev && this.#flipPrev.reversedLink && this.#flipPrev.flipNext === this)
             {
-                const front = flipPrev;
+                const front = this.#flipPrev;
                 const heldOn = front.attachedHeld;
                 front.setFlipNext(null, false);
-                flipPrev = null;
+                this.#flipPrev = null;
                 front.release(heldOn);
                 leaveChain(front);
             }
-            if (depth)
+            if (this.#depth)
             {
-                depth.release(depthHeld);
-                depth = null;
+                this.#depth.release(this.#depthHeld);
+                this.#depth = null;
             }
             // A level or a face made with its texture goes with it, whatever references the
             // program took on it: an enumeration's, never given back, kept them listed (Wine's
             // dsurface CubeMapTest).
-            mipNext?.goWithTop();
-            mipNext = null;
-            faces.forEach(face=>face.goWithTop());
-            faces = [];
-            if (spec.owner)
+            this.#mipNext?.goWithTop();
+            this.#mipNext = null;
+            this.#faces.forEach(face=>face.goWithTop());
+            this.#faces = [];
+            if (this.#spec.owner)
             {
-                release(spec.owner);
+                release(this.#spec.owner);
             }
-            if (gammaRamp && (caps & DDSCAPS_PRIMARYSURFACE) !== 0)
+            if (this.#gammaRamp && (this.#caps & DDSCAPS_PRIMARYSURFACE) !== 0)
             {
-                options.gamma?.set(surface, null);
+                options.gamma?.set(this, null);
             }
-            if ((caps & DDSCAPS_PRIMARYSURFACE) !== 0)
+            if ((this.#caps & DDSCAPS_PRIMARYSURFACE) !== 0)
             {
                 noticeScreen();
                 options.onPrimaryGone?.({ window: cooperativeWindow, mode: { ...displayMode } });
@@ -1379,975 +1388,51 @@ export function createDirectDraw(options = {}){
             // chain's members, and each member gives back the one it ends with.
             for (const watcher of pixelWatchers)
             {
-                watcher.freed?.(buffer);
+                watcher.freed?.(this.#buffer, this);
             }
-            if (ownsBuffer)
+            if (this.#ownsBuffer)
             {
-                free(buffer);
+                free(this.#buffer);
             }
-        });
+        }
 
-        const surface = {
-            get refCount(){
-                return life.count;
-            },
-            get destroyed(){
-                return life.dead;
-            },
-            /** The IDirectDraw version it was made through. */
-            get version(){
-                return madeBy;
-            },
-            /** The DirectDraw object that made it, which an attached surface has too. */
-            get directDraw(){
-                return directDraw;
-            },
-            /** @param {string} key  An interface asked for and not had. */
-            refusal: key=>options.surfaceRefusal?.(key, own),
-            /** @param {string} key */
-            supports: key=>options.surfaceSupports?.(key, own) ?? true,
-            /**
-             * A reference the model took for the program, handed out through
-             * `key`: it is that interface's to release, not the creation's.
-             *
-             * @param {string} key
-             */
-            handedAs(key){
-                const name = countOf(key);
-                const held = interfaceCounts.get(own) ?? 0;
-                if (name !== own && held > 0)
-                {
-                    interfaceCounts.set(own, held - 1);
-                    interfaceCounts.set(name, (interfaceCounts.get(name) ?? 0) + 1);
-                }
-            },
-            /** @param {string} [key]  The interface called through. */
-            addRef(key){
-                const name = countOf(key);
-                const count = (interfaceCounts.get(name) ?? 0) + 1;
-                interfaceCounts.set(name, count);
-                life.addRef();
-                return count;
-            },
-            /** @param {string} [key] */
-            release(key){
-                const name = countOf(key);
-                const count = interfaceCounts.get(name) ?? 0;
-                if (count === 0 || life.dead)
-                {
-                    return 0;
-                }
-                interfaceCounts.set(name, count - 1);
-                life.release();
-                return count - 1;
-            },
+        /**
+         * Whether this surface can hold a priority: only a texture the
+         * runtime manages has one, and only at its top level.
+         */
+        #priorityRefusal(){
+            if ((this.#caps & DDSCAPS_TEXTURE) === 0)
+            {
+                return DDERR_INVALIDOBJECT;
+            }
+            // The manager evicts a texture whole: a mip level or a cube face
+            // the runtime made beside the one handed back has no priority of
+            // its own (test_resource_priority).
+            return (this.#spec.caps2 & (DDSCAPS2_TEXTUREMANAGE | DDSCAPS2_D3DTEXTUREMANAGE)) === 0
+                || this.#sublevel
+                || ((this.#spec.caps2 & DDSCAPS2_CUBEMAP) !== 0 && this.#spec.implicit)
+                ? DDERR_INVALIDPARAMS
+                : DD_OK;
+        }
 
-            /** The texture it was made a level or a face of is gone: so is this. */
-            goWithTop(){
-                interfaceCounts.clear();
-                life.end();
-            },
+        /** Whoever keeps a copy of these pixels hears that the guest's bytes changed. */
+        #tellWritten(){
+            for (const watcher of pixelWatchers)
+            {
+                watcher.written(this);
+            }
+        }
 
-            get caps(){
-                return caps;
-            },
-            get caps2(){
-                return spec.caps2;
-            },
-            get width(){
-                return width;
-            },
-            get height(){
-                return height;
-            },
-            get pitch(){
-                return pitch;
-            },
-            get pixelFormat(){
-                return pixelFormat;
-            },
-            get backBufferCount(){
-                // A front the runtime made with its buffers counts the chain
-                // it heads as it is now, buffers added or taken out included;
-                // a chain the program put together counts none.
-                if (spec.backBufferCount === 0 || flipPrev !== null)
-                {
-                    return spec.backBufferCount;
-                }
-                let behind = 0;
-                for (let next = flipNext; next !== null && next !== surface; next = next.flipNext)
-                {
-                    behind++;
-                }
-                return behind;
-            },
-            get mipMapCount(){
-                return spec.mipMapCount ?? 0;
-            },
-            get mipNext(){
-                return mipNext;
-            },
-            mipAbove: /** @type {Surface | null} */ (null),
-            /** @param {Surface | null} next */
-            setMipNext(next){
-                mipNext = next;
-                if (next)
-                {
-                    next.mipAbove = /** @type {Surface} */ (surface);
-                }
-            },
-            /** @param {Surface[]} list */
-            setFaces(list){
-                faces = list;
-            },
-            get buffer(){
-                return buffer;
-            },
-            get implicit(){
-                return spec.implicit;
-            },
-            get palette(){
-                return palette;
-            },
-            get clipper(){
-                return clipper;
-            },
-            get bytesPerPixel(){
-                return bpp;
-            },
-            get locked(){
-                return locks.length > 0;
-            },
-            get dc(){
-                return dc;
-            },
-
-            /**
-             * A key is one colour. Without DDCKEY_COLORSPACE the high value
-             * is not read at all; with it, a range is refused rather than
-             * narrowed, because no device of the era keyed on one.
-             *
-             * @param {number} which  A DDCKEY flag, with DDCKEY_COLORSPACE or without.
-             * @param {ColorKey | null} key  Null removes the key.
-             */
-            setColorKey(which, key){
-                // As with a palette, a level below the top keys on its own
-                // before DirectDraw 7 (Wine's test_ck_complex, each version).
-                if (sublevel && spec.version === 7)
-                {
-                    return DDERR_NOTONMIPMAPSUBLEVEL;
-                }
-                const kind = which & ~DDCKEY_COLORSPACE;
-                if (key === null)
-                {
-                    colorKeys.delete(kind);
-                    return DD_OK;
-                }
-                lastKeys.set(kind, { low: key.low >>> 0, high: key.low >>> 0 });
-                if ((which & DDCKEY_COLORSPACE) !== 0 && key.low >>> 0 !== key.high >>> 0)
-                {
-                    return DDERR_NOCOLORKEYHW;
-                }
-                colorKeys.set(kind, { low: key.low >>> 0, high: key.low >>> 0 });
-                return DD_OK;
-            },
-
-            /** @param {number} which */
-            getColorKey(which){
-                const key = colorKeys.get(which);
-                return key ? { hr: DD_OK, key: { ...key } } : { hr: DDERR_NOCOLORKEY, key: null };
-            },
-
-            /**
-             * The key last set, taken away since or not: what an older
-             * interface's destination-keyed blit still keys by (Wine's ddraw1
-             * and ddraw2 test_ck_operation).
-             *
-             * @param {number} which
-             */
-            lastColorKey(which){
-                const key = lastKeys.get(which);
-                return key ? { ...key } : null;
-            },
-
-            uniquenessValue(){
-                return uniqueness;
-            },
-
-            /** Called by whatever wrote into the surface behind the program's back. */
-            changeUniquenessValue(){
-                uniqueness++;
-                tellWritten();
-            },
-
-            /**
-             * Brings the guest's bytes up to date with a copy kept elsewhere
-             * -- a render target the GPU draws into -- before they are read
-             * or partly overwritten. Null when nobody keeps one: the bytes
-             * are the pixels already.
-             *
-             * @returns {Promise<void> | null}
-             */
-            pixelsCurrent(){
-                const pending = [...pixelWatchers].map(watcher=>watcher.readBack(surface))
-                    .filter(answer=>answer !== null);
-                return pending.length === 0 ? null : Promise.all(pending).then(()=>undefined);
-            },
-
-            /**
-             * What this surface shows may have changed. Only the visible
-             * primary is worth telling anyone about: everything else is seen
-             * through a blit or a flip onto it, which reports on its own.
-             */
-            present(){
-                if ((caps & DDSCAPS_PRIMARYSURFACE) !== 0 && (caps & DDSCAPS_VISIBLE) !== 0)
-                {
-                    onPresent(surface, cooperativeWindow, exclusive());
-                }
-            },
-
-            /**
-             * A depth fill wrote this surface's depth bits.
-             *
-             * @param {Rect | null} rect  Null for all of it.
-             * @param {number} value      The fill, in the surface's own depth bits.
-             */
-            depthFilled(rect, value){
-                for (const watcher of depthFillWatchers)
-                {
-                    watcher(surface, rect, value);
-                }
-            },
-
-            /**
-             * A colour fill of this surface, to whoever keeps its pixels on the
-             * GPU: true when one filled them there.
-             *
-             * @param {Rect | null} rect  Null for all of it.
-             * @param {number} value      The fill, in the surface's own pixel format.
-             */
-            colorFilled(rect, value){
-                return [...colorFillWatchers].some(watcher=>watcher(surface, rect, value));
-            },
-
-            /** @param {number} value */
-            setBuffer(value){
-                buffer = value;
-            },
-            /** @param {number} value */
-            setCaps(value){
-                caps = value >>> 0;
-            },
-            /** @param {Surface | null} previous */
-            setFlipPrev(previous){
-                flipPrev = previous;
-            },
-            get flipNext(){
-                return flipNext;
-            },
-            get flipPrev(){
-                return flipPrev;
-            },
-            /** The generation it was created through: '1', '4' or '7'. */
-            get generation(){
-                return own;
-            },
-            /** The interface the buffer behind it was attached through. */
-            /** Whether its pixels are in memory the program gave it. */
-            get programMemory(){
-                return !ownsBuffer;
-            },
-            get attachedVia(){
-                return flipVia;
-            },
-            /** Whether the runtime made the link to the buffer behind it. */
-            get attachedImplicitly(){
-                return flipImplicit;
-            },
-            /** The interface the reference on the buffer behind it is held on. */
-            get attachedHeld(){
-                return flipHeld;
-            },
-            /** Whether the buffer behind it attached it (`flipReversed`). */
-            get reversedLink(){
-                return flipReversed;
-            },
-            /**
-             * @param {Surface | null} next @param {boolean} isImplicit
-             * @param {string} [via]  The interface the link was made through.
-             * @param {string} [held]  The interface its reference is held on.
-             */
-            setFlipNext(next, isImplicit, via = undefined, held = via, reversed = false){
-                flipNext = next;
-                flipImplicit = isImplicit;
-                flipVia = via;
-                flipHeld = held;
-                flipReversed = reversed;
-            },
-            markLost(){
-                lost = true;
-            },
-
-            isLost(){
-                noticeDeactivation();
-                return lost ? DDERR_SURFACELOST : DD_OK;
-            },
-
-            /**
-             * Gives a lost surface its memory back -- not its contents, which
-             * the program redraws -- with the surfaces created with it: a
-             * flip chain's buffers and a texture's levels come back with the
-             * surface they were made for, one attached later does not. Not
-             * while the screen is another application's.
-             */
-            restore(){
-                noticeDeactivation();
-                if (!canBeLost(surface))
-                {
-                    return DD_OK;
-                }
-                if (screenWithheld())
-                {
-                    return DDERR_WRONGMODE;
-                }
-                if (spec.mode && !sameMode(spec.mode, displayMode))
-                {
-                    return DDERR_WRONGMODE;
-                }
-                lost = false;
-                if (mipNext?.implicit)
-                {
-                    mipNext.restore();
-                }
-                if (flipNext && flipImplicit)
-                {
-                    flipNext.restore();
-                }
-                return DD_OK;
-            },
-
-            /**
-             * Before DirectDraw 7 a level below the top holds a palette of its
-             * own; from 7 on it takes the top level's and refuses one.
-             *
-             * @param {Palette | null} next
-             */
-            setPalette(next){
-                if (sublevel && spec.version === 7)
-                {
-                    return DDERR_NOTONMIPMAPSUBLEVEL;
-                }
-                // A palette of alphas is a texture's (Wine's test_palette_alpha).
-                if (next && (next.caps & DDPCAPS_ALPHA) !== 0 && (caps & DDSCAPS_TEXTURE) === 0)
-                {
-                    return DDERR_INVALIDSURFACETYPE;
-                }
-                if (next && (surface.pixelFormat.flags & DDPF_PALETTEINDEXED_ANY) === 0)
-                {
-                    return DDERR_INVALIDPIXELFORMAT;
-                }
-                if (palette)
-                {
-                    if (caps & DDSCAPS_PRIMARYSURFACE)
-                    {
-                        palette.markPrimary(false);
-                    }
-                    palette.release();
-                }
-                palette = next;
-                if (next)
-                {
-                    next.addRef();
-                    if (caps & DDSCAPS_PRIMARYSURFACE)
-                    {
-                        next.markPrimary(true);
-                    }
-                    surface.present();
-                }
-                return DD_OK;
-            },
-
-            /** @param {Palette} gone */
-            forgetPalette(gone){
-                if (palette === gone)
-                {
-                    palette = null;
-                }
-            },
-
-            getPalette(){
-                if (!palette)
-                {
-                    return { hr: DDERR_NOPALETTEATTACHED, palette: null };
-                }
-                palette.addRef();
-                return { hr: DD_OK, palette };
-            },
-
-            /** @param {Clipper | null} next */
-            setClipper(next){
-                clipper?.release();
-                clipper = next;
-                next?.addRef();
-                return DD_OK;
-            },
-
-            getClipper(){
-                if (!clipper)
-                {
-                    return { hr: DDERR_NOCLIPPERATTACHED, clipper: null };
-                }
-                clipper.addRef();
-                return { hr: DD_OK, clipper };
-            },
-
-            /**
-             * @param {Rect | null} [rect]
-             * @param {number} [flags]  DDLOCK; a read-only lock writes nothing when released.
-             * @returns {{ hr: number, surfacePointer: number | null, pitch: number }}
-             */
-            lock(rect = null, flags = 0){
-                // Every failure below leaves the surface pointer null. A caller
-                // that ignores the return code and follows the pointer anyway
-                // then faults instead of writing into a surface it does not own.
-                const fail = /** @param {number} hr */ hr=>(
-                    { hr, surfacePointer: null, pitch });
-                noticeDeactivation();
-                if (lost)
-                {
-                    return fail(DDERR_SURFACELOST);
-                }
-                // A held device context makes the surface busy for locking, but
-                // not the other way round -- see getDC.
-                if (dc !== null)
-                {
-                    return fail(DDERR_SURFACEBUSY);
-                }
-                const area = wholeSurface(rect, width, height);
-                if (locks.some(held=>sameRect(held.area, area)))
-                {
-                    return fail(DDERR_SURFACEBUSY);
-                }
-                // Only the seventh generation's textures are lenient: made
-                // through an older interface they refuse it like any surface
-                // (Wine's test_lockrect_invalid, each version).
-                if (!rectIsValid(area, width, height)
-                    && (own !== '7' || !acceptsMalformedLockRect(caps, spec.caps2)))
-                {
-                    return fail(DDERR_INVALIDPARAMS);
-                }
-                locks.push({ area, readOnly: (flags & DDLOCK_READONLY) !== 0 });
-                // The pointer names the rectangle's own top-left corner, and the
-                // pitch does not change with it: a partial lock is a window onto
-                // the same rows, not a buffer of its own.
-                return {
-                    hr: DD_OK,
-                    surfacePointer: buffer + (area.top * pitch) + (area.left * bpp),
-                    pitch,
-                };
-            },
-
-            /** @param {Rect | null} [rect] */
-            unlock(rect = null){
-                if (locks.length === 0)
-                {
-                    return DDERR_NOTLOCKED;
-                }
-                // Unlocking without naming a rectangle releases the most recent
-                // lock, which is the only reading that lets a nested pair of
-                // Lock/Unlock calls unwind in the order they were made.
-                const index = rect === null
-                    ? locks.length - 1
-                    : locks.findIndex(held=>sameRect(held.area, rect));
-                if (index < 0)
-                {
-                    return DDERR_NOTLOCKED;
-                }
-                const [released] = locks.splice(index, 1);
-                uniqueness++;
-                if (!released.readOnly)
-                {
-                    tellWritten();
-                }
-                surface.present();
-                return DD_OK;
-            },
-
-            /** @returns {{ hr: number, dc: number | null }} */
-            getDC(){
-                if (dc !== null)
-                {
-                    // The handle the caller passed in is left alone, which is
-                    // what tells it apart from a call that succeeded: there is
-                    // no second DC to hand back and none is invented.
-                    return { hr: DDERR_DCALREADYCREATED, dc: null };
-                }
-                noticeDeactivation();
-                if (lost)
-                {
-                    return { hr: DDERR_SURFACELOST, dc: null };
-                }
-                // GDI draws on RGB and palette pixels only: a luminance, YUV
-                // or compressed surface has no DIB to be (Wine's test_getdc).
-                if ((pixelFormat.flags & (DDPF_RGB | DDPF_PALETTEINDEXED8)) === 0)
-                {
-                    return { hr: DDERR_CANTCREATEDC, dc: null };
-                }
-                const made = createDc({
-                    width: width,
-                    height: height,
-                    pitch,
-                    bitCount: bpp * 8,
-                    bits: buffer,
-                    // The palette as it is now: one changed or set again while
-                    // the DC is held does not reach it (Wine's
-                    // test_palette_gdi). A surface with none of its own draws
-                    // in the primary's, the colours its pixels are shown in
-                    // once blitted there.
-                    palette: bpp === 1
-                        ? (palette ?? primaryPalette())?.pixels.slice() ?? null : null,
-                    format: pixelFormat.greenMask === 0x07e0 ? '565' : '555',
-                    // The section a surface's DC reports: no image size, and a
-                    // 16-bit one laid out by its masks (test_getdc).
-                    sizeImage: 0,
-                    ...(bpp === 2 ? { compression: BI_BITFIELDS, bitfields: [pixelFormat.redMask,
-                        pixelFormat.greenMask, pixelFormat.blueMask] } : {}),
-                });
-                // No DC is a failure, and leaves the surface free: a DC
-                // handed out as zero is never released, and every Lock after
-                // it is DDERR_SURFACEBUSY.
-                if (!made)
-                {
-                    return { hr: DDERR_CANTCREATEDC, dc: null };
-                }
-                dc = made;
-                return { hr: DD_OK, dc };
-            },
-
-            /** @param {number} handle */
-            releaseDC(handle){
-                if (dc === null)
-                {
-                    return DDERR_NODC;
-                }
-                void handle;
-                releaseDc(dc);
-                dc = null;
-                uniqueness++;
-                tellWritten();
-                surface.present();
-                return DD_OK;
-            },
-
-            /**
-             * @param {Surface} other
-             * @param {string} [via]  The interface called through.
-             * @param {string} [held]  The interface `other` was passed as,
-             *        which holds the reference the attachment takes.
-             */
-            addAttachedSurface(other, via, held = via){
-                if (other === surface)
-                {
-                    return DDERR_CANNOTATTACHSURFACE;
-                }
-                // The seventh generation attaches a depth buffer and nothing
-                // else, and a depth buffer of another size is attached by none
-                // (Wine's test_surface_attachment, every version).
-                const seventh = via !== undefined && countOf(via) === '7';
-                if (seventh && (other.caps & DDSCAPS_ZBUFFER) === 0)
-                {
-                    return DDERR_CANNOTATTACHSURFACE;
-                }
-                if (via !== undefined && (other.caps & DDSCAPS_ZBUFFER) !== 0
-                    && (other.width !== width || other.height !== height))
-                {
-                    return DDERR_CANNOTATTACHSURFACE;
-                }
-                if (depth === other && countOf(depthVia) !== countOf(via))
-                {
-                    return DDERR_CANNOTATTACHSURFACE;
-                }
-                // The other way round, the two of a chain of two are attached
-                // already (test_surface_attachment, every version); within a
-                // longer chain it is an attachment to refuse (ddraw1 6494-6495).
-                if (flipNext === other || depth === other
-                    || (other.flipNext === surface && flipNext === null && other.flipPrev === null))
-                {
-                    return DDERR_SURFACEALREADYATTACHED;
-                }
-                if (other.caps & DDSCAPS_ZBUFFER)
-                {
-                    if (depth)
-                    {
-                        return DDERR_CANNOTATTACHSURFACE;
-                    }
-                    depth = other;
-                    depthVia = via;
-                    depthHeld = held;
-                    other.addRef(held);
-                    return DD_OK;
-                }
-                // The screen takes a buffer behind it only from the exclusive
-                // owner of the screen (ddraw1 test_flip, windowed).
-                if ((caps & DDSCAPS_PRIMARYSURFACE) !== 0 && (caps & DDSCAPS_SYSTEMMEMORY) === 0
-                    && !exclusive())
-                {
-                    return DDERR_NOEXCLUSIVEMODE;
-                }
-                // A flip chain is a line: the one being attached must be in no
-                // chain at all. Attached to a surface with a buffer behind it,
-                // it goes in between, and the link it takes over keeps how it
-                // was made (test_surface_attachment: a buffer added to a chain
-                // the runtime made).
-                if (other.flipPrev !== null || other.flipNext !== null)
-                {
-                    return DDERR_CANNOTATTACHSURFACE;
-                }
-                if (other.width !== width || other.height !== height)
-                {
-                    return DDERR_CANNOTATTACHSURFACE;
-                }
-                // A front buffer attached to a lone buffer leads the chain the
-                // two make: it is the one that flips (ddraw1 test_flip).
-                if ((other.caps & DDSCAPS_FRONTBUFFER) !== 0
-                    && flipNext === null && flipPrev === null)
-                {
-                    other.setFlipNext(surface, false, via, held, true);
-                    flipPrev = other;
-                    other.addRef(held);
-                    restyleChain(other);
-                    return DD_OK;
-                }
-                const after = flipNext;
-                if (after !== null)
-                {
-                    other.setFlipNext(after, flipImplicit, flipVia, flipHeld);
-                    after.setFlipPrev(other);
-                }
-                flipNext = other;
-                flipVia = via;
-                flipHeld = held;
-                flipImplicit = false;
-                other.setFlipPrev(surface);
-                other.addRef(held);
-                restyleChain(surface);
-                return DD_OK;
-            },
-
-            /**
-             * Null detaches every surface this one attached. What the runtime
-             * attached stays, as it does when named one at a time.
-             *
-             * @param {Surface | null} other
-             * @param {string} [via]  The interface called through.
-             */
-            deleteAttachedSurface(other, via){
-                if (other === null)
-                {
-                    if (depth)
-                    {
-                        surface.deleteAttachedSurface(depth, depthVia);
-                    }
-                    // Each detach splices the next one up behind this surface.
-                    let next = flipNext;
-                    while (next !== null && surface.deleteAttachedSurface(next, flipVia) === DD_OK)
-                    {
-                        next = flipNext;
-                    }
-                    return DD_OK;
-                }
-                // Attached through one generation, it is not attached for
-                // another (Wine's ddraw7 test_surface_attachment).
-                const asAttached = (/** @type {string | undefined} */ made)=>via === undefined
-                    || made === undefined || countOf(made) === countOf(via);
-                if (depth === other)
-                {
-                    if (!asAttached(depthVia))
-                    {
-                        return DDERR_SURFACENOTATTACHED;
-                    }
-                    depth = null;
-                    other.release(depthHeld);
-                    depthVia = undefined;
-                    depthHeld = undefined;
-                    return DD_OK;
-                }
-                if (mipNext === other)
-                {
-                    return DDERR_CANNOTDETACHSURFACE;
-                }
-                // A front buffer this one attached comes away from this end alone.
-                if (other.flipNext === surface && other.reversedLink)
-                {
-                    const heldOn = other.attachedHeld;
-                    other.setFlipNext(null, false);
-                    flipPrev = null;
-                    other.release(heldOn);
-                    leaveChain(other);
-                    leaveChain(surface);
-                    return DD_OK;
-                }
-                if (flipNext === other && flipReversed)
-                {
-                    return DDERR_CANNOTDETACHSURFACE;
-                }
-                if (flipNext !== other)
-                {
-                    // Attached the other way round by the program, or attached
-                    // only by the closure of the loop, is still attached -- it
-                    // just cannot be taken apart from this end. A link the
-                    // runtime made the other way is none of this surface's
-                    // (test_surface_attachment, ddraw1 6469-6470).
-                    if ((other.flipNext === surface && !other.attachedImplicitly)
-                        || (flipPrev !== null && chainHead() === other))
-                    {
-                        return DDERR_CANNOTDETACHSURFACE;
-                    }
-                    return DDERR_SURFACENOTATTACHED;
-                }
-                if (flipImplicit)
-                {
-                    return DDERR_CANNOTDETACHSURFACE;
-                }
-                if (!asAttached(flipVia))
-                {
-                    return DDERR_SURFACENOTATTACHED;
-                }
-                // Splicing, not truncating: whatever was behind the detached
-                // surface moves up to take its place, and the reference it held
-                // on that successor transfers here rather than being retaken.
-                const successor = other.flipNext;
-                const released = flipHeld;
-                const successorVia = other.attachedVia;
-                const successorHeld = other.attachedHeld;
-                const successorImplicit = other.attachedImplicitly;
-                other.setFlipNext(null, false);
-                other.setFlipPrev(null);
-                flipNext = successor;
-                flipVia = successorVia;
-                flipHeld = successorHeld;
-                flipImplicit = successorImplicit;
-                successor?.setFlipPrev(surface);
-                other.release(released);
-                leaveChain(other);
-                restyleChain(surface);
-                return DD_OK;
-            },
-
-            /**
-             * The first attached surface whose caps hold every bit asked for.
-             * The last buffer of a flip chain counts the front as attached,
-             * which is how a walk down the chain comes round again.
-             *
-             * @param {number} wanted   The DDSCAPS the caller is looking for.
-             * @param {number} [wanted2]  DDSCAPS2, from the wider structure.
-             * @returns {{ hr: number, surface: Surface | null }}
-             */
-            getAttachedSurface(wanted, wanted2 = 0){
-                noticeDeactivation();
-                if (lost)
-                {
-                    return { hr: DDERR_SURFACELOST, surface: null };
-                }
-                const next = flipNext ?? (flipPrev ? chainHead() : null);
-                const found = [mipNext, next, depth, ...faces].find(candidate=>candidate !== null
-                    && candidate !== surface
-                    && (candidate.caps & wanted) === wanted >>> 0
-                    && (candidate.caps2 & wanted2) === wanted2 >>> 0);
-                if (!found)
-                {
-                    return { hr: DDERR_NOTFOUND, surface: null };
-                }
-                found.addRef();
-                return { hr: DD_OK, surface: found };
-            },
-
-            /** @returns {Surface[]} */
-            enumAttachedSurfaces(){
-                // The last made first: a cube map's faces before the level below its first
-                // (Wine's dsurface CubeMapTest).
-                const found = [...faces].reverse();
-                if (mipNext)
-                {
-                    found.push(mipNext);
-                }
-                if (flipNext)
-                {
-                    found.push(flipNext);
-                }
-                if (depth)
-                {
-                    found.push(depth);
-                }
-                return found;
-            },
-
-            /**
-             * @param {Surface | null} [target]
-             * @param {number} [flags]
-             */
-            flip(target = null, flags = 0){
-                void flags;
-                if (!(caps & DDSCAPS_FLIP) || flipNext === null || flipPrev !== null)
-                {
-                    return DDERR_NOTFLIPPABLE;
-                }
-                if (target !== null && (target === surface || !inChain(target)))
-                {
-                    return DDERR_NOTFLIPPABLE;
-                }
-                // A lost surface says so first: one lost by leaving exclusive
-                // mode is lost before it is out of that mode (test_lost_device).
-                noticeDeactivation();
-                if (lost)
-                {
-                    return DDERR_SURFACELOST;
-                }
-                // A primary surface in video memory is the screen, and only the
-                // exclusive owner of the screen may change what it shows. One
-                // held in system memory is a copy and flips regardless.
-                if ((caps & DDSCAPS_PRIMARYSURFACE) && !(caps & DDSCAPS_SYSTEMMEMORY)
-                    && !exclusive())
-                {
-                    return DDERR_NOEXCLUSIVEMODE;
-                }
-                if (target)
-                {
-                    const swapped = buffer;
-                    buffer = target.buffer;
-                    target.setBuffer(swapped);
-                    surface.present();
-                    return DD_OK;
-                }
-                const members = chainMembers();
-                const first = members[0].buffer;
-                for (let index = 0; index < members.length - 1; index++)
-                {
-                    members[index].setBuffer(members[index + 1].buffer);
-                }
-                members[members.length - 1].setBuffer(first);
-                surface.present();
-                return DD_OK;
-            },
-
-            /**
-             * Puts the surface over memory the program owns, with a new size,
-             * pitch or format if it names one. Only a system-memory surface
-             * the runtime does not manage can be moved -- video memory and
-             * the screen are not the program's to point elsewhere -- and that
-             * is decided before the descriptor is read. The memory has to be
-             * named every time: the call hands memory over, it does not
-             * resize. The pitch is the program's word, checked only for being
-             * a positive whole number of dwords. Everything else the surface
-             * has -- keys, palette, attachments -- is kept.
-             *
-             * @param {SurfaceRequest} request
-             * @param {number} flags  The call's own, which are reserved.
-             */
-            setSurfaceDesc(request, flags){
-                if (flags !== 0)
-                {
-                    return DDERR_INVALIDPARAMS;
-                }
-                if ((caps & DDSCAPS_SYSTEMMEMORY) === 0 || (caps & DDSCAPS_PRIMARYSURFACE) !== 0
-                    || (spec.caps2 & (DDSCAPS2_TEXTUREMANAGE | DDSCAPS2_D3DTEXTUREMANAGE)) !== 0)
-                {
-                    return DDERR_INVALIDSURFACETYPE;
-                }
-                const named = request.flags >>> 0;
-                const has = (/** @type {number} */ flag)=>(named & flag) !== 0;
-                if ((named & ~SETTABLE_FIELDS) !== 0 || !has(DDSD_LPSURFACE)
-                    || (request.surfacePointer ?? 0) === 0)
-                {
-                    return DDERR_INVALIDPARAMS;
-                }
-                if (has(DDSD_CAPS) && request.caps !== 0)
-                {
-                    return DDERR_INVALIDCAPS;
-                }
-                const newPitch = (request.pitch ?? 0) | 0;
-                if ((has(DDSD_HEIGHT) && !((request.height ?? 0) > 0))
-                    || has(DDSD_WIDTH) !== has(DDSD_PITCH)
-                    || (has(DDSD_WIDTH) && (!((request.width ?? 0) > 0) || newPitch <= 0
-                        || (newPitch & 3) !== 0)))
-                {
-                    return DDERR_INVALIDPARAMS;
-                }
-                if (ownsBuffer)
-                {
-                    free(buffer);
-                    ownsBuffer = false;
-                }
-                buffer = /** @type {number} */ (request.surfacePointer);
-                if (has(DDSD_WIDTH))
-                {
-                    width = /** @type {number} */ (request.width);
-                    pitch = newPitch;
-                }
-                if (has(DDSD_HEIGHT))
-                {
-                    height = /** @type {number} */ (request.height);
-                }
-                if (has(DDSD_PIXELFORMAT) && request.pixelFormat)
-                {
-                    pixelFormat = request.pixelFormat;
-                    bpp = bytesPerPixel(pixelFormat);
-                }
-                uniqueness++;
-                return DD_OK;
-            },
-
-            /**
-             * The ramp a gamma control on this surface holds. Only the
-             * primary's reaches the screen, and there it is the display's;
-             * another surface's is kept and read back.
-             */
-            get gammaRamp(){
-                return gammaRamp;
-            },
-            getGammaRamp(){
-                return gammaRamp ? gammaRamp.slice() : identityRamp();
-            },
-            /**
-             * @param {(index: number) => number} word  The ramp's words: red,
-             *     green and blue, 256 each.
-             */
-            setGammaRamp(word){
-                gammaRamp = Uint16Array.from({ length: GAMMA_WORDS }, (_, index)=>word(index));
-                if ((caps & DDSCAPS_PRIMARYSURFACE) !== 0)
-                {
-                    const channel = GAMMA_WORDS / 3;
-                    options.gamma?.set(surface, {
-                        red: gammaRamp.subarray(0, channel),
-                        green: gammaRamp.subarray(channel, channel * 2),
-                        blue: gammaRamp.subarray(channel * 2),
-                    });
-                }
-                return DD_OK;
-            },
-
-            /**
-             * The priority the texture manager evicts by. Kept and read back;
-             * nothing is evicted here, so it orders nothing.
-             */
-            getPriority(){
-                const hr = priorityRefusal();
-                return { hr, priority: hr === DD_OK ? priority : 0 };
-            },
-            /** @param {number} value */
-            setPriority(value){
-                const hr = priorityRefusal();
-                if (hr === DD_OK)
-                {
-                    priority = value >>> 0;
-                }
-                return hr;
-            },
-        };
+        /** @param {string | undefined} key */
+        #countOf(key){
+            return key === undefined || !options.surfaceCountOf ? this.#own
+                : options.surfaceCountOf(key, this.#own);
+        }
 
         /** @returns {Surface} the surface at the head of this one's flip chain */
-        function chainHead(){
-            let head = surface;
+        #chainHead(){
+            /** @type {Surface} */
+            let head = this;
             while (head.flipPrev)
             {
                 head = head.flipPrev;
@@ -2356,8 +1441,8 @@ export function createDirectDraw(options = {}){
         }
 
         /** @returns {Surface[]} the chain from its head, in flip order */
-        function chainMembers(){
-            const members = [chainHead()];
+        #chainMembers(){
+            const members = [this.#chainHead()];
             let next = members[0].flipNext;
             while (next)
             {
@@ -2368,11 +1453,1022 @@ export function createDirectDraw(options = {}){
         }
 
         /** @param {Surface} candidate */
-        function inChain(candidate){
-            return chainMembers().includes(candidate);
+        #inChain(candidate){
+            return this.#chainMembers().includes(candidate);
         }
 
-        surfaces.add(surface);
+        get refCount(){
+            return this.#life.count;
+        }
+
+        get destroyed(){
+            return this.#life.dead;
+        }
+
+        /** The IDirectDraw version it was made through. */
+        get version(){
+            return this.#madeBy;
+        }
+
+        /** The DirectDraw object that made it, which an attached surface has too. */
+        get directDraw(){
+            return directDraw;
+        }
+
+        /** @param {string} key  An interface asked for and not had. */
+        refusal(key){
+            return options.surfaceRefusal?.(key, this.#own);
+        }
+
+        /** @param {string} key */
+        supports(key){
+            return options.surfaceSupports?.(key, this.#own) ?? true;
+        }
+
+        /**
+         * A reference the model took for the program, handed out through
+         * `key`: it is that interface's to release, not the creation's.
+         *
+         * @param {string} key
+         */
+        handedAs(key){
+            const name = this.#countOf(key);
+            const held = this.#interfaceCounts.get(this.#own) ?? 0;
+            if (name !== this.#own && held > 0)
+            {
+                this.#interfaceCounts.set(this.#own, held - 1);
+                this.#interfaceCounts.set(name, (this.#interfaceCounts.get(name) ?? 0) + 1);
+            }
+        }
+
+        /** @param {string} [key]  The interface called through. */
+        addRef(key){
+            const name = this.#countOf(key);
+            const count = (this.#interfaceCounts.get(name) ?? 0) + 1;
+            this.#interfaceCounts.set(name, count);
+            this.#life.addRef();
+            return count;
+        }
+
+        /** @param {string} [key] */
+        release(key){
+            const name = this.#countOf(key);
+            const count = this.#interfaceCounts.get(name) ?? 0;
+            if (count === 0 || this.#life.dead)
+            {
+                return 0;
+            }
+            this.#interfaceCounts.set(name, count - 1);
+            this.#life.release();
+            return count - 1;
+        }
+
+        /** The texture it was made a level or a face of is gone: so is this. */
+        goWithTop(){
+            this.#interfaceCounts.clear();
+            this.#life.end();
+        }
+
+        get caps(){
+            return this.#caps;
+        }
+
+        get caps2(){
+            return this.#spec.caps2;
+        }
+
+        get width(){
+            return this.#width;
+        }
+
+        get height(){
+            return this.#height;
+        }
+
+        get pitch(){
+            return this.#pitch;
+        }
+
+        get pixelFormat(){
+            return this.#pixelFormat;
+        }
+
+        get backBufferCount(){
+            // A front the runtime made with its buffers counts the chain
+            // it heads as it is now, buffers added or taken out included;
+            // a chain the program put together counts none.
+            if (this.#spec.backBufferCount === 0 || this.#flipPrev !== null)
+            {
+                return this.#spec.backBufferCount;
+            }
+            let behind = 0;
+            for (let next = this.#flipNext; next !== null && next !== this; next = next.flipNext)
+            {
+                behind++;
+            }
+            return behind;
+        }
+
+        get mipMapCount(){
+            return this.#spec.mipMapCount ?? 0;
+        }
+
+        get mipNext(){
+            return this.#mipNext;
+        }
+
+        mipAbove = (null);
+
+        /** @param {Surface | null} next */
+        setMipNext(next){
+            this.#mipNext = next;
+            if (next)
+            {
+                next.mipAbove = /** @type {Surface} */ (this);
+            }
+        }
+
+        /** @param {Surface[]} list */
+        setFaces(list){
+            this.#faces = list;
+        }
+
+        get buffer(){
+            return this.#buffer;
+        }
+
+        get implicit(){
+            return this.#spec.implicit;
+        }
+
+        get palette(){
+            return this.#palette;
+        }
+
+        get clipper(){
+            return this.#clipper;
+        }
+
+        get bytesPerPixel(){
+            return this.#bpp;
+        }
+
+        get locked(){
+            return this.#locks.length > 0;
+        }
+
+        get dc(){
+            return this.#dc;
+        }
+
+        /**
+         * A key is one colour. Without DDCKEY_COLORSPACE the high value
+         * is not read at all; with it, a range is refused rather than
+         * narrowed, because no device of the era keyed on one.
+         *
+         * @param {number} which  A DDCKEY flag, with DDCKEY_COLORSPACE or without.
+         * @param {ColorKey | null} key  Null removes the key.
+         */
+        setColorKey(which, key){
+            // As with a palette, a level below the top keys on its own
+            // before DirectDraw 7 (Wine's test_ck_complex, each version).
+            if (this.#sublevel && this.#spec.version === 7)
+            {
+                return DDERR_NOTONMIPMAPSUBLEVEL;
+            }
+            const kind = which & ~DDCKEY_COLORSPACE;
+            if (key === null)
+            {
+                this.#colorKeys.delete(kind);
+                return DD_OK;
+            }
+            this.#lastKeys.set(kind, { low: key.low >>> 0, high: key.low >>> 0 });
+            if ((which & DDCKEY_COLORSPACE) !== 0 && key.low >>> 0 !== key.high >>> 0)
+            {
+                return DDERR_NOCOLORKEYHW;
+            }
+            this.#colorKeys.set(kind, { low: key.low >>> 0, high: key.low >>> 0 });
+            return DD_OK;
+        }
+
+        /** @param {number} which */
+        getColorKey(which){
+            const key = this.#colorKeys.get(which);
+            return key ? { hr: DD_OK, key: { ...key } } : { hr: DDERR_NOCOLORKEY, key: null };
+        }
+
+        /**
+         * The key last set, taken away since or not: what an older
+         * interface's destination-keyed blit still keys by (Wine's ddraw1
+         * and ddraw2 test_ck_operation).
+         *
+         * @param {number} which
+         */
+        lastColorKey(which){
+            const key = this.#lastKeys.get(which);
+            return key ? { ...key } : null;
+        }
+
+        uniquenessValue(){
+            return this.#uniqueness;
+        }
+
+        /** Called by whatever wrote into the surface behind the program's back. */
+        changeUniquenessValue(){
+            this.#uniqueness++;
+            this.#tellWritten();
+        }
+
+        /**
+         * Brings the guest's bytes up to date with a copy kept elsewhere
+         * -- a render target the GPU draws into -- before they are read
+         * or partly overwritten. Null when nobody keeps one: the bytes
+         * are the pixels already.
+         *
+         * @returns {Promise<void> | null}
+         */
+        pixelsCurrent(){
+            const pending = [...pixelWatchers].map(watcher=>watcher.readBack(this))
+                .filter(answer=>answer !== null);
+            return pending.length === 0 ? null : Promise.all(pending).then(()=>undefined);
+        }
+
+        /**
+         * What this surface shows may have changed. Only the visible
+         * primary is worth telling anyone about: everything else is seen
+         * through a blit or a flip onto it, which reports on its own.
+         */
+        present(){
+            if ((this.#caps & DDSCAPS_PRIMARYSURFACE) !== 0 && (this.#caps & DDSCAPS_VISIBLE) !== 0)
+            {
+                onPresent(this, cooperativeWindow, exclusive());
+            }
+        }
+
+        /**
+         * A depth fill wrote this surface's depth bits.
+         *
+         * @param {Rect | null} rect  Null for all of it.
+         * @param {number} value      The fill, in the surface's own depth bits.
+         */
+        depthFilled(rect, value){
+            for (const watcher of depthFillWatchers)
+            {
+                watcher(this, rect, value);
+            }
+        }
+
+        /**
+         * A colour fill of this surface, to whoever keeps its pixels on the
+         * GPU: true when one filled them there.
+         *
+         * @param {Rect | null} rect  Null for all of it.
+         * @param {number} value      The fill, in the surface's own pixel format.
+         */
+        colorFilled(rect, value){
+            return [...colorFillWatchers].some(watcher=>watcher(this, rect, value));
+        }
+
+        /** @param {number} value */
+        setBuffer(value){
+            this.#buffer = value;
+        }
+
+        /** @param {number} value */
+        setCaps(value){
+            this.#caps = value >>> 0;
+        }
+
+        /** @param {Surface | null} previous */
+        setFlipPrev(previous){
+            this.#flipPrev = previous;
+        }
+
+        get flipNext(){
+            return this.#flipNext;
+        }
+
+        get flipPrev(){
+            return this.#flipPrev;
+        }
+
+        /** The generation it was created through: '1', '4' or '7'. */
+        get generation(){
+            return this.#own;
+        }
+
+        /** The interface the buffer behind it was attached through. */
+        /** Whether its pixels are in memory the program gave it. */
+        get programMemory(){
+            return !this.#ownsBuffer;
+        }
+
+        get attachedVia(){
+            return this.#flipVia;
+        }
+
+        /** Whether the runtime made the link to the buffer behind it. */
+        get attachedImplicitly(){
+            return this.#flipImplicit;
+        }
+
+        /** The interface the reference on the buffer behind it is held on. */
+        get attachedHeld(){
+            return this.#flipHeld;
+        }
+
+        /** Whether the buffer behind it attached it (`flipReversed`). */
+        get reversedLink(){
+            return this.#flipReversed;
+        }
+
+        /**
+         * @param {Surface | null} next @param {boolean} isImplicit
+         * @param {string} [via]  The interface the link was made through.
+         * @param {string} [held]  The interface its reference is held on.
+         */
+        setFlipNext(next, isImplicit, via = undefined, held = via, reversed = false){
+            this.#flipNext = next;
+            this.#flipImplicit = isImplicit;
+            this.#flipVia = via;
+            this.#flipHeld = held;
+            this.#flipReversed = reversed;
+        }
+
+        markLost(){
+            this.#lost = true;
+        }
+
+        isLost(){
+            noticeDeactivation();
+            return this.#lost ? DDERR_SURFACELOST : DD_OK;
+        }
+
+        /**
+         * Gives a lost surface its memory back -- not its contents, which
+         * the program redraws -- with the surfaces created with it: a
+         * flip chain's buffers and a texture's levels come back with the
+         * surface they were made for, one attached later does not. Not
+         * while the screen is another application's.
+         */
+        restore(){
+            noticeDeactivation();
+            if (!canBeLost(this))
+            {
+                return DD_OK;
+            }
+            if (screenWithheld())
+            {
+                return DDERR_WRONGMODE;
+            }
+            if (this.#spec.mode && !sameMode(this.#spec.mode, displayMode))
+            {
+                return DDERR_WRONGMODE;
+            }
+            this.#lost = false;
+            if (this.#mipNext?.implicit)
+            {
+                this.#mipNext.restore();
+            }
+            if (this.#flipNext && this.#flipImplicit)
+            {
+                this.#flipNext.restore();
+            }
+            return DD_OK;
+        }
+
+        /**
+         * Before DirectDraw 7 a level below the top holds a palette of its
+         * own; from 7 on it takes the top level's and refuses one.
+         *
+         * @param {Palette | null} next
+         */
+        setPalette(next){
+            if (this.#sublevel && this.#spec.version === 7)
+            {
+                return DDERR_NOTONMIPMAPSUBLEVEL;
+            }
+            // A palette of alphas is a texture's (Wine's test_palette_alpha).
+            if (next && (next.caps & DDPCAPS_ALPHA) !== 0 && (this.#caps & DDSCAPS_TEXTURE) === 0)
+            {
+                return DDERR_INVALIDSURFACETYPE;
+            }
+            if (next && (this.pixelFormat.flags & DDPF_PALETTEINDEXED_ANY) === 0)
+            {
+                return DDERR_INVALIDPIXELFORMAT;
+            }
+            if (this.#palette)
+            {
+                if (this.#caps & DDSCAPS_PRIMARYSURFACE)
+                {
+                    this.#palette.markPrimary(false);
+                }
+                this.#palette.release();
+            }
+            this.#palette = next;
+            if (next)
+            {
+                next.addRef();
+                if (this.#caps & DDSCAPS_PRIMARYSURFACE)
+                {
+                    next.markPrimary(true);
+                }
+                this.present();
+            }
+            return DD_OK;
+        }
+
+        /** @param {Palette} gone */
+        forgetPalette(gone){
+            if (this.#palette === gone)
+            {
+                this.#palette = null;
+            }
+        }
+
+        getPalette(){
+            if (!this.#palette)
+            {
+                return { hr: DDERR_NOPALETTEATTACHED, palette: null };
+            }
+            this.#palette.addRef();
+            return { hr: DD_OK, palette: this.#palette };
+        }
+
+        /** @param {Clipper | null} next */
+        setClipper(next){
+            this.#clipper?.release();
+            this.#clipper = next;
+            next?.addRef();
+            return DD_OK;
+        }
+
+        getClipper(){
+            if (!this.#clipper)
+            {
+                return { hr: DDERR_NOCLIPPERATTACHED, clipper: null };
+            }
+            this.#clipper.addRef();
+            return { hr: DD_OK, clipper: this.#clipper };
+        }
+
+        /**
+         * @param {Rect | null} [rect]
+         * @param {number} [flags]  DDLOCK; a read-only lock writes nothing when released.
+         * @returns {{ hr: number, surfacePointer: number | null, pitch: number }}
+         */
+        lock(rect = null, flags = 0){
+            // Every failure below leaves the surface pointer null. A caller
+            // that ignores the return code and follows the pointer anyway
+            // then faults instead of writing into a surface it does not own.
+            const fail = /** @param {number} hr */ hr=>(
+                { hr, surfacePointer: null, pitch: this.#pitch });
+            noticeDeactivation();
+            if (this.#lost)
+            {
+                return fail(DDERR_SURFACELOST);
+            }
+            // A held device context makes the surface busy for locking, but
+            // not the other way round -- see getDC.
+            if (this.#dc !== null)
+            {
+                return fail(DDERR_SURFACEBUSY);
+            }
+            const area = wholeSurface(rect, this.#width, this.#height);
+            if (this.#locks.some(held=>sameRect(held.area, area)))
+            {
+                return fail(DDERR_SURFACEBUSY);
+            }
+            // Only the seventh generation's textures are lenient: made
+            // through an older interface they refuse it like any surface
+            // (Wine's test_lockrect_invalid, each version).
+            if (!rectIsValid(area, this.#width, this.#height)
+                && (this.#own !== '7' || !acceptsMalformedLockRect(this.#caps, this.#spec.caps2)))
+            {
+                return fail(DDERR_INVALIDPARAMS);
+            }
+            this.#locks.push({ area, readOnly: (flags & DDLOCK_READONLY) !== 0 });
+            // The pointer names the rectangle's own top-left corner, and the
+            // pitch does not change with it: a partial lock is a window onto
+            // the same rows, not a buffer of its own.
+            return {
+                hr: DD_OK,
+                surfacePointer: this.#buffer + (area.top * this.#pitch) + (area.left * this.#bpp),
+                pitch: this.#pitch,
+            };
+        }
+
+        /** @param {Rect | null} [rect] */
+        unlock(rect = null){
+            if (this.#locks.length === 0)
+            {
+                return DDERR_NOTLOCKED;
+            }
+            // Unlocking without naming a rectangle releases the most recent
+            // lock, which is the only reading that lets a nested pair of
+            // Lock/Unlock calls unwind in the order they were made.
+            const index = rect === null
+                ? this.#locks.length - 1
+                : this.#locks.findIndex(held=>sameRect(held.area, rect));
+            if (index < 0)
+            {
+                return DDERR_NOTLOCKED;
+            }
+            const [released] = this.#locks.splice(index, 1);
+            this.#uniqueness++;
+            if (!released.readOnly)
+            {
+                this.#tellWritten();
+            }
+            this.present();
+            return DD_OK;
+        }
+
+        /** @returns {{ hr: number, dc: number | null }} */
+        getDC(){
+            if (this.#dc !== null)
+            {
+                // The handle the caller passed in is left alone, which is
+                // what tells it apart from a call that succeeded: there is
+                // no second DC to hand back and none is invented.
+                return { hr: DDERR_DCALREADYCREATED, dc: null };
+            }
+            noticeDeactivation();
+            if (this.#lost)
+            {
+                return { hr: DDERR_SURFACELOST, dc: null };
+            }
+            // GDI draws on RGB and palette pixels only: a luminance, YUV
+            // or compressed surface has no DIB to be (Wine's test_getdc).
+            if ((this.#pixelFormat.flags & (DDPF_RGB | DDPF_PALETTEINDEXED8)) === 0)
+            {
+                return { hr: DDERR_CANTCREATEDC, dc: null };
+            }
+            const made = createDc({
+                width: this.#width,
+                height: this.#height,
+                pitch: this.#pitch,
+                bitCount: this.#bpp * 8,
+                bits: this.#buffer,
+                // The palette as it is now: one changed or set again while
+                // the DC is held does not reach it (Wine's
+                // test_palette_gdi). A surface with none of its own draws
+                // in the primary's, the colours its pixels are shown in
+                // once blitted there.
+                palette: this.#bpp === 1
+                    ? (this.#palette ?? primaryPalette())?.pixels.slice() ?? null : null,
+                format: this.#pixelFormat.greenMask === 0x07e0 ? '565' : '555',
+                // The section a surface's DC reports: no image size, and a
+                // 16-bit one laid out by its masks (test_getdc).
+                sizeImage: 0,
+                ...(this.#bpp === 2 ? { compression: BI_BITFIELDS,
+                    bitfields: [this.#pixelFormat.redMask, this.#pixelFormat.greenMask,
+                        this.#pixelFormat.blueMask] } : {}),
+            });
+            // No DC is a failure, and leaves the surface free: a DC
+            // handed out as zero is never released, and every Lock after
+            // it is DDERR_SURFACEBUSY.
+            if (!made)
+            {
+                return { hr: DDERR_CANTCREATEDC, dc: null };
+            }
+            this.#dc = made;
+            return { hr: DD_OK, dc: this.#dc };
+        }
+
+        /** @param {number} handle */
+        releaseDC(handle){
+            if (this.#dc === null)
+            {
+                return DDERR_NODC;
+            }
+            void handle;
+            releaseDc(this.#dc);
+            this.#dc = null;
+            this.#uniqueness++;
+            this.#tellWritten();
+            this.present();
+            return DD_OK;
+        }
+
+        /**
+         * @param {Surface} other
+         * @param {string} [via]  The interface called through.
+         * @param {string} [held]  The interface `other` was passed as,
+         *        which holds the reference the attachment takes.
+         */
+        addAttachedSurface(other, via, held = via){
+            if (other === this)
+            {
+                return DDERR_CANNOTATTACHSURFACE;
+            }
+            // The seventh generation attaches a depth buffer and nothing
+            // else, and a depth buffer of another size is attached by none
+            // (Wine's test_surface_attachment, every version).
+            const seventh = via !== undefined && this.#countOf(via) === '7';
+            if (seventh && (other.caps & DDSCAPS_ZBUFFER) === 0)
+            {
+                return DDERR_CANNOTATTACHSURFACE;
+            }
+            if (via !== undefined && (other.caps & DDSCAPS_ZBUFFER) !== 0
+                && (other.width !== this.#width || other.height !== this.#height))
+            {
+                return DDERR_CANNOTATTACHSURFACE;
+            }
+            if (this.#depth === other && this.#countOf(this.#depthVia) !== this.#countOf(via))
+            {
+                return DDERR_CANNOTATTACHSURFACE;
+            }
+            // The other way round, the two of a chain of two are attached
+            // already (test_surface_attachment, every version); within a
+            // longer chain it is an attachment to refuse (ddraw1 6494-6495).
+            if (this.#flipNext === other || this.#depth === other
+                || (other.flipNext === this && this.#flipNext === null && other.flipPrev === null))
+            {
+                return DDERR_SURFACEALREADYATTACHED;
+            }
+            if (other.caps & DDSCAPS_ZBUFFER)
+            {
+                if (this.#depth)
+                {
+                    return DDERR_CANNOTATTACHSURFACE;
+                }
+                this.#depth = other;
+                this.#depthVia = via;
+                this.#depthHeld = held;
+                other.addRef(held);
+                return DD_OK;
+            }
+            // The screen takes a buffer behind it only from the exclusive
+            // owner of the screen (ddraw1 test_flip, windowed).
+            if ((this.#caps & DDSCAPS_PRIMARYSURFACE) !== 0
+                && (this.#caps & DDSCAPS_SYSTEMMEMORY) === 0
+                && !exclusive())
+            {
+                return DDERR_NOEXCLUSIVEMODE;
+            }
+            // A flip chain is a line: the one being attached must be in no
+            // chain at all. Attached to a surface with a buffer behind it,
+            // it goes in between, and the link it takes over keeps how it
+            // was made (test_surface_attachment: a buffer added to a chain
+            // the runtime made).
+            if (other.flipPrev !== null || other.flipNext !== null)
+            {
+                return DDERR_CANNOTATTACHSURFACE;
+            }
+            if (other.width !== this.#width || other.height !== this.#height)
+            {
+                return DDERR_CANNOTATTACHSURFACE;
+            }
+            // A front buffer attached to a lone buffer leads the chain the
+            // two make: it is the one that flips (ddraw1 test_flip).
+            if ((other.caps & DDSCAPS_FRONTBUFFER) !== 0
+                && this.#flipNext === null && this.#flipPrev === null)
+            {
+                other.setFlipNext(this, false, via, held, true);
+                this.#flipPrev = other;
+                other.addRef(held);
+                restyleChain(other);
+                return DD_OK;
+            }
+            const after = this.#flipNext;
+            if (after !== null)
+            {
+                other.setFlipNext(after, this.#flipImplicit, this.#flipVia, this.#flipHeld);
+                after.setFlipPrev(other);
+            }
+            this.#flipNext = other;
+            this.#flipVia = via;
+            this.#flipHeld = held;
+            this.#flipImplicit = false;
+            other.setFlipPrev(this);
+            other.addRef(held);
+            restyleChain(this);
+            return DD_OK;
+        }
+
+        /**
+         * Null detaches every surface this one attached. What the runtime
+         * attached stays, as it does when named one at a time.
+         *
+         * @param {Surface | null} other
+         * @param {string} [via]  The interface called through.
+         */
+        deleteAttachedSurface(other, via){
+            if (other === null)
+            {
+                if (this.#depth)
+                {
+                    this.deleteAttachedSurface(this.#depth, this.#depthVia);
+                }
+                // Each detach splices the next one up behind this surface.
+                let next = this.#flipNext;
+                while (next !== null && this.deleteAttachedSurface(next, this.#flipVia) === DD_OK)
+                {
+                    next = this.#flipNext;
+                }
+                return DD_OK;
+            }
+            // Attached through one generation, it is not attached for
+            // another (Wine's ddraw7 test_surface_attachment).
+            const asAttached = (/** @type {string | undefined} */ made)=>via === undefined
+                || made === undefined || this.#countOf(made) === this.#countOf(via);
+            if (this.#depth === other)
+            {
+                if (!asAttached(this.#depthVia))
+                {
+                    return DDERR_SURFACENOTATTACHED;
+                }
+                this.#depth = null;
+                other.release(this.#depthHeld);
+                this.#depthVia = undefined;
+                this.#depthHeld = undefined;
+                return DD_OK;
+            }
+            if (this.#mipNext === other)
+            {
+                return DDERR_CANNOTDETACHSURFACE;
+            }
+            // A front buffer this one attached comes away from this end alone.
+            if (other.flipNext === this && other.reversedLink)
+            {
+                const heldOn = other.attachedHeld;
+                other.setFlipNext(null, false);
+                this.#flipPrev = null;
+                other.release(heldOn);
+                leaveChain(other);
+                leaveChain(this);
+                return DD_OK;
+            }
+            if (this.#flipNext === other && this.#flipReversed)
+            {
+                return DDERR_CANNOTDETACHSURFACE;
+            }
+            if (this.#flipNext !== other)
+            {
+                // Attached the other way round by the program, or attached
+                // only by the closure of the loop, is still attached -- it
+                // just cannot be taken apart from this end. A link the
+                // runtime made the other way is none of this surface's
+                // (test_surface_attachment, ddraw1 6469-6470).
+                if ((other.flipNext === this && !other.attachedImplicitly)
+                    || (this.#flipPrev !== null && this.#chainHead() === other))
+                {
+                    return DDERR_CANNOTDETACHSURFACE;
+                }
+                return DDERR_SURFACENOTATTACHED;
+            }
+            if (this.#flipImplicit)
+            {
+                return DDERR_CANNOTDETACHSURFACE;
+            }
+            if (!asAttached(this.#flipVia))
+            {
+                return DDERR_SURFACENOTATTACHED;
+            }
+            // Splicing, not truncating: whatever was behind the detached
+            // surface moves up to take its place, and the reference it held
+            // on that successor transfers here rather than being retaken.
+            const successor = other.flipNext;
+            const released = this.#flipHeld;
+            const successorVia = other.attachedVia;
+            const successorHeld = other.attachedHeld;
+            const successorImplicit = other.attachedImplicitly;
+            other.setFlipNext(null, false);
+            other.setFlipPrev(null);
+            this.#flipNext = successor;
+            this.#flipVia = successorVia;
+            this.#flipHeld = successorHeld;
+            this.#flipImplicit = successorImplicit;
+            successor?.setFlipPrev(this);
+            other.release(released);
+            leaveChain(other);
+            restyleChain(this);
+            return DD_OK;
+        }
+
+        /**
+         * The first attached surface whose caps hold every bit asked for.
+         * The last buffer of a flip chain counts the front as attached,
+         * which is how a walk down the chain comes round again.
+         *
+         * @param {number} wanted   The DDSCAPS the caller is looking for.
+         * @param {number} [wanted2]  DDSCAPS2, from the wider structure.
+         * @returns {{ hr: number, surface: Surface | null }}
+         */
+        getAttachedSurface(wanted, wanted2 = 0){
+            noticeDeactivation();
+            if (this.#lost)
+            {
+                return { hr: DDERR_SURFACELOST, surface: null };
+            }
+            const next = this.#flipNext ?? (this.#flipPrev ? this.#chainHead() : null);
+            const found = [this.#mipNext, next, this.#depth, ...this.#faces].find(
+                candidate=>candidate !== null
+                && candidate !== this
+                && (candidate.caps & wanted) === wanted >>> 0
+                && (candidate.caps2 & wanted2) === wanted2 >>> 0);
+            if (!found)
+            {
+                return { hr: DDERR_NOTFOUND, surface: null };
+            }
+            found.addRef();
+            return { hr: DD_OK, surface: found };
+        }
+
+        /** @returns {Surface[]} */
+        enumAttachedSurfaces(){
+            // The last made first: a cube map's faces before the level below its first
+            // (Wine's dsurface CubeMapTest).
+            const found = [...this.#faces].reverse();
+            if (this.#mipNext)
+            {
+                found.push(this.#mipNext);
+            }
+            if (this.#flipNext)
+            {
+                found.push(this.#flipNext);
+            }
+            if (this.#depth)
+            {
+                found.push(this.#depth);
+            }
+            return found;
+        }
+
+        /**
+         * @param {Surface | null} [target]
+         * @param {number} [flags]
+         */
+        flip(target = null, flags = 0){
+            void flags;
+            if (!(this.#caps & DDSCAPS_FLIP) || this.#flipNext === null || this.#flipPrev !== null)
+            {
+                return DDERR_NOTFLIPPABLE;
+            }
+            if (target !== null && (target === this || !this.#inChain(target)))
+            {
+                return DDERR_NOTFLIPPABLE;
+            }
+            // A lost surface says so first: one lost by leaving exclusive
+            // mode is lost before it is out of that mode (test_lost_device).
+            noticeDeactivation();
+            if (this.#lost)
+            {
+                return DDERR_SURFACELOST;
+            }
+            // A primary surface in video memory is the screen, and only the
+            // exclusive owner of the screen may change what it shows. One
+            // held in system memory is a copy and flips regardless.
+            if ((this.#caps & DDSCAPS_PRIMARYSURFACE) && !(this.#caps & DDSCAPS_SYSTEMMEMORY)
+                && !exclusive())
+            {
+                return DDERR_NOEXCLUSIVEMODE;
+            }
+            if (target)
+            {
+                const swapped = this.#buffer;
+                this.#buffer = target.buffer;
+                target.setBuffer(swapped);
+                this.present();
+                return DD_OK;
+            }
+            const members = this.#chainMembers();
+            const first = members[0].buffer;
+            for (let index = 0; index < members.length - 1; index++)
+            {
+                members[index].setBuffer(members[index + 1].buffer);
+            }
+            members[members.length - 1].setBuffer(first);
+            this.present();
+            return DD_OK;
+        }
+
+        /**
+         * Puts the surface over memory the program owns, with a new size,
+         * pitch or format if it names one. Only a system-memory surface
+         * the runtime does not manage can be moved -- video memory and
+         * the screen are not the program's to point elsewhere -- and that
+         * is decided before the descriptor is read. The memory has to be
+         * named every time: the call hands memory over, it does not
+         * resize. The pitch is the program's word, checked only for being
+         * a positive whole number of dwords. Everything else the surface
+         * has -- keys, palette, attachments -- is kept.
+         *
+         * @param {SurfaceRequest} request
+         * @param {number} flags  The call's own, which are reserved.
+         */
+        setSurfaceDesc(request, flags){
+            if (flags !== 0)
+            {
+                return DDERR_INVALIDPARAMS;
+            }
+            if ((this.#caps & DDSCAPS_SYSTEMMEMORY) === 0
+                || (this.#caps & DDSCAPS_PRIMARYSURFACE) !== 0
+                || (this.#spec.caps2 & (DDSCAPS2_TEXTUREMANAGE | DDSCAPS2_D3DTEXTUREMANAGE)) !== 0)
+            {
+                return DDERR_INVALIDSURFACETYPE;
+            }
+            const named = request.flags >>> 0;
+            const has = (/** @type {number} */ flag)=>(named & flag) !== 0;
+            if ((named & ~SETTABLE_FIELDS) !== 0 || !has(DDSD_LPSURFACE)
+                || (request.surfacePointer ?? 0) === 0)
+            {
+                return DDERR_INVALIDPARAMS;
+            }
+            if (has(DDSD_CAPS) && request.caps !== 0)
+            {
+                return DDERR_INVALIDCAPS;
+            }
+            const newPitch = (request.pitch ?? 0) | 0;
+            if ((has(DDSD_HEIGHT) && !((request.height ?? 0) > 0))
+                || has(DDSD_WIDTH) !== has(DDSD_PITCH)
+                || (has(DDSD_WIDTH) && (!((request.width ?? 0) > 0) || newPitch <= 0
+                    || (newPitch & 3) !== 0)))
+            {
+                return DDERR_INVALIDPARAMS;
+            }
+            if (this.#ownsBuffer)
+            {
+                free(this.#buffer);
+                this.#ownsBuffer = false;
+            }
+            this.#buffer = /** @type {number} */ (request.surfacePointer);
+            if (has(DDSD_WIDTH))
+            {
+                this.#width = /** @type {number} */ (request.width);
+                this.#pitch = newPitch;
+            }
+            if (has(DDSD_HEIGHT))
+            {
+                this.#height = /** @type {number} */ (request.height);
+            }
+            if (has(DDSD_PIXELFORMAT) && request.pixelFormat)
+            {
+                this.#pixelFormat = request.pixelFormat;
+                this.#bpp = bytesPerPixel(this.#pixelFormat);
+            }
+            this.#uniqueness++;
+            return DD_OK;
+        }
+
+        /**
+         * The ramp a gamma control on this surface holds. Only the
+         * primary's reaches the screen, and there it is the display's;
+         * another surface's is kept and read back.
+         */
+        get gammaRamp(){
+            return this.#gammaRamp;
+        }
+
+        getGammaRamp(){
+            return this.#gammaRamp ? this.#gammaRamp.slice() : identityRamp();
+        }
+
+        /**
+         * @param {(index: number) => number} word  The ramp's words: red,
+         *     green and blue, 256 each.
+         */
+        setGammaRamp(word){
+            this.#gammaRamp = Uint16Array.from({ length: GAMMA_WORDS }, (_, index)=>word(index));
+            if ((this.#caps & DDSCAPS_PRIMARYSURFACE) !== 0)
+            {
+                const channel = GAMMA_WORDS / 3;
+                options.gamma?.set(this, {
+                    red: this.#gammaRamp.subarray(0, channel),
+                    green: this.#gammaRamp.subarray(channel, channel * 2),
+                    blue: this.#gammaRamp.subarray(channel * 2),
+                });
+            }
+            return DD_OK;
+        }
+
+        /**
+         * The priority the texture manager evicts by. Kept and read back;
+         * nothing is evicted here, so it orders nothing.
+         */
+        getPriority(){
+            const hr = this.#priorityRefusal();
+            return { hr, priority: hr === DD_OK ? this.#priority : 0 };
+        }
+
+        /** @param {number} value */
+        setPriority(value){
+            const hr = this.#priorityRefusal();
+            if (hr === DD_OK)
+            {
+                this.#priority = value >>> 0;
+            }
+            return hr;
+        }
+    }
+
+    /** The surfaces of the creation being made, listed once all of them are. @type {Surface[]} */
+    let made = [];
+    /** @param {SurfaceSpec} spec @returns {Surface} */
+    function makeSurface(spec){
+        const surface = new DrawSurface(spec);
+        made.push(surface);
         return surface;
     }
 
@@ -2386,11 +2482,13 @@ export function createDirectDraw(options = {}){
         creating = version;
         try
         {
-            return createSurfaceAs(request, callOptions, version);
+            return storage.whole(()=>createSurfaceAs(request, callOptions, version),
+                { hr: DDERR_OUTOFMEMORY, surface: null }, 'a surface');
         }
         finally
         {
             creating = undefined;
+            made = [];
         }
     }
 
@@ -2591,10 +2689,6 @@ export function createDirectDraw(options = {}){
                 pitch: blockRow ?? given };
         }
         const owner = OWNING_GENERATIONS.has(generation) ? generation : null;
-        if (owner)
-        {
-            addRef(owner);
-        }
 
         // A primary is the screen in the mode it was made in, and its
         // buffers with it: in another mode it cannot be restored.
@@ -2688,6 +2782,12 @@ export function createDirectDraw(options = {}){
             }
         }
 
+        // There is room for all of it: it is the program's from here on.
+        made.forEach(surface=>surfaces.add(surface));
+        if (owner)
+        {
+            addRef(owner);
+        }
         for (const [which, key] of keys)
         {
             front.setColorKey(which, key ?? null);
@@ -2698,6 +2798,10 @@ export function createDirectDraw(options = {}){
     const directDraw = {
         get destroyed(){
             return destroyed;
+        },
+        /** Has `told` called as the last reference goes, a device's or a buffer's included. @param {() => void} told */
+        whenGone(told){
+            tellGone = told;
         },
         get cooperativeLevel(){
             return cooperativeLevel;
@@ -3049,9 +3153,10 @@ export function createDirectDraw(options = {}){
          * guest allocation exactly as a surface is.
          *
          * @param {number} bytes
+         * @returns {number} 0 where the heap has no room
          */
         allocateStorage(bytes){
-            return allocate(bytes);
+            return storage.whole(()=>allocate(bytes), 0, 'a buffer');
         },
 
         /** @param {number} address  What allocateStorage handed out. */

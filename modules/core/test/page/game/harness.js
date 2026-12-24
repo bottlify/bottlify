@@ -23,8 +23,10 @@
  * the engine says about itself and leaves the judgement to whoever is driving.
  */
 
-import { createApp, pagePacing } from '../../../src/app.js';
-import { WORKER_YIELD_MS, placeHooks, watchFrom } from '../../../src/host/serve.js';
+import { createApp } from '../../../src/app.js';
+import { placeHooks, watchFrom } from '../../../src/host/serve.js';
+import { enginePacing } from '../../../src/host/engine-pacing.js';
+import { openEngineEnd, openPageEnd, placePageLink } from '../../../src/host/page-link.js';
 import { rangeFetcher } from '../../../src/bundle-fetch.js';
 import { requireGraphicsWorker } from '../../../src/host/graphics-worker.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
@@ -1567,6 +1569,37 @@ function recordStretch(app, { afterSeconds, to, ...asked }, ended){
 }
 
 /**
+ * A run's waits and its input as the engine's own worker has them (`serve.js`): one pacing
+ * (`enginePacing`) over a link with a page, whose end is here too. Measured on a pacing of the
+ * harness's own, a run said nothing of the sleep an idle machine takes for a player.
+ *
+ * @param {Pick<import('../../../src/host/engine-pacing.js').PacingDeps,
+ *     'run' | 'turn' | 'concurrency' | 'cork'>} deps
+ */
+export function asPlayed(deps){
+    const memory = placePageLink(deps.run);
+    /** @type {((event: any) => void) | null} */
+    let take = null;
+    const engine = openEngineEnd(memory.a, { engine: {
+        input: event=>take?.(event),
+    } }, console.error, deps.run);
+    const page = openPageEnd(memory.b, ()=>{});
+    return {
+        options: enginePacing({ ...deps, link: engine.link, threaded: true, hidden: ()=>false }),
+        /** Puts what the harness sends on the link. @param {{ send: (event: any) => void }} input */
+        inputTo(input){
+            const { send } = input;
+            take = event=>send(event);
+            input.send = event=>page.tell('engine', 'input', [event]);
+        },
+        close(){
+            page.close();
+            engine.close();
+        },
+    };
+}
+
+/**
  * Whether the page's canvas shows each frame as it comes (`--headed`). Not over the stand-in GPU
  * (`--fake-gpu`): it draws nothing, and a canvas takes no device but the browser's own.
  *
@@ -1699,9 +1732,10 @@ export function createHarness(canvas, how = {}){
         // With the fake device the devices are played in a worker of their own
         // over another fake, as the player's split has them.
         // `captureGraphics` has the worker write down everything it is sent,
-        // for `tools/read/graphics-replay.mjs` to play again in node; the capture
-        // is posted to the driver's server at `captureGraphicsTo` at the end.
-        const captureGraphics = request.captureGraphics === true;
+        // for `tools/read/graphics-replay.mjs` to play again in node: posted as it
+        // is made to the driver's server, at the path `to`.
+        const captureGraphics = request.captureGraphics ? { ...request.captureGraphics,
+            to: new URL(request.captureGraphics.to, location.href).href } : null;
         const graphicsWorker = request.fakeGpu
             ? requireGraphicsWorker({ frames: 'count', capture: captureGraphics,
                 url: new URL(`./fake-graphics.worker.js?pipelineMs=${request.fakePipelineMs ?? 0}`
@@ -1865,6 +1899,14 @@ export function createHarness(canvas, how = {}){
             .map(([app, ticket])=>[app, fromBase64(ticket)]));
         const win32 = request.win32?.steam ? { ...request.win32, steam: { ...request.win32.steam,
             ...clientFiles ? { clientFiles } : {}, ownershipTickets } } : request.win32;
+        /** @type {ReturnType<typeof asPlayed> | null} */
+        let player = null;
+        /** @type {NonNullable<import('../../../src/app-options.js').AppOptions['onRunMemory']>} */
+        const onRunMemory = (memory, turn)=>{
+            player = asPlayed({ run: memory, turn,
+                concurrency: request.concurrency ?? undefined, cork: request.cork || undefined });
+            return player.options;
+        };
         const app = await createApp({
             win32: network || win32 ? { ...win32, ...network ? { network } : {} }
                 : undefined,
@@ -1930,14 +1972,7 @@ export function createHarness(canvas, how = {}){
                     ...request.cpu } }
                 : {},
             sample: request.profile || request.quantum ? recordSample : undefined,
-            // In a worker the loop goes to its event loop as often as the engine's own worker
-            // does (`serve.js`): on the page's interval a run measured trips no player makes.
-            onRunMemory: typeof window === 'undefined'
-                ? (/** @type {unknown} */ _run, /** @type {() => Promise<void>} */ macrotask,
-                    /** @type {import('../../../src/app-options.js').Nap} */ nap)=>({
-                    pacing: pagePacing({ macrotask, hidden: ()=>false, nap,
-                        yieldMs: WORKER_YIELD_MS }) })
-                : undefined,
+            onRunMemory: typeof window === 'undefined' ? onRunMemory : undefined,
             device: {
                 device: handle.device,
                 queue: handle.device.queue,
@@ -2090,6 +2125,7 @@ export function createHarness(canvas, how = {}){
         // Published before the run, not after: the whole point of the frame report
         // is to be asked while the frames are still happening.
         running = app;
+        player?.inputTo(app.input);
         // The pointer spec, reachable from outside so a driver can change the
         // intended turn mid-run rather than holding one velocity for the whole
         // run. Null when no pointer was asked for.
@@ -2106,7 +2142,7 @@ export function createHarness(canvas, how = {}){
                 endRun = ()=>done(-1);
             });
             result.exitCode = await Promise.race([app.run({
-                maxTurns: request.maxTurns ?? 200000,
+                maxTurns: request.maxTurns,
                 timeoutMs: request.maxMs ?? null,
             }), stopped]);
             result.stopped = `exited with ${result.exitCode}`;
@@ -2175,18 +2211,9 @@ export function createHarness(canvas, how = {}){
         }
         if (captureGraphics && graphicsWorker)
         {
-            // Hundreds of megabytes: posted to the driver, which writes them
-            // down as they come, rather than carried in the result.
             const captured = await app.debug.captured().catch(notAnswered);
-            const bytes = captured.bytes ?? null;
-            const posted = bytes && typeof request.captureGraphicsTo === 'string'
-                ? await fetch(request.captureGraphicsTo, { method: 'POST', body: bytes })
-                    .then(answer=>(answer.ok ? answer.json()
-                        : { failed: `the driver answered ${answer.status}` }),
-                    (/** @type {any} */ error)=>({ failed: String(error?.message ?? error) }))
-                : null;
-            result.graphicsCapture = { bytes: bytes?.byteLength ?? 0, counts: captured.counts,
-                posted, notAnswered: captured.notAnswered ?? null };
+            result.graphicsCapture = { counts: captured.counts ?? null,
+                notAnswered: captured.notAnswered ?? null };
         }
 
         // A first ask, and a moment for the answers, so what is read is of the run's end; then
@@ -2238,6 +2265,8 @@ export function createHarness(canvas, how = {}){
         // The run's accounts as the cpu layer reads them (`machineMemory`, `tabMemory`): by
         // kind and holder.
         result.machineMemory = metrics('cpu').machineMemory ?? null;
+        const { mappings = null, roomWaits = null } = metrics('cpu').frames ?? {};
+        result.fileMappings = mappings && { mappings, roomWaits };
         result.tabMemory = metrics('cpu').tabMemory ?? null;
         // When the sound played a lap it had played before, host times: a
         // list longer than the table keeps, read beside the translator's stalls.
@@ -2476,6 +2505,7 @@ export function createHarness(canvas, how = {}){
 
         stopPresses();
         await app.dispose();
+        player?.close();
         // Nothing is running any more, and a report asked for now must say
         // so: left set, `frameReport` reaches into a disposed machine and
         // throws, which a driver polling it reads as a page that hangs.

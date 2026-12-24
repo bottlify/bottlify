@@ -9,7 +9,7 @@ import { SETTINGS, processorName } from '../settings.js';
 import { knownRoutines } from '../layers/win32/msvcrt/known-routines.js';
 import { TEB, TEB64 } from '../layers/win32/kernel32/teb.js';
 import {
-    moduleKeyOf, walkFile, WHOLE_READ_BYTES, withLibraryExtension,
+    moduleKeyOf, openFilm, withLibraryExtension,
 } from './libraries.js';
 import { GRAPHICS_CHOICES } from '../layers/graphics/choice.js';
 import { CORK_TSC_MHZ } from '../layers/cpu/machine.js';
@@ -48,7 +48,8 @@ export async function layerConfig(deps){
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
         interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
         mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
-        programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
+        programLoaded, releaseCursor, reportDivergence, retiredAtFrameStart, runPresenter,
+        showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
         translationStore, withoutThreadCalls, markWorkerFrame,
         writtenAtFrameStart,
@@ -189,6 +190,7 @@ export async function layerConfig(deps){
             divergence: reportDivergence,
             learnExecutors: options.startedBeside !== true,
             executorIdleMs: options.cpu?.executorIdleMs,
+            ...options.cpu?.outlived ? { outlived: options.cpu.outlived } : {},
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,
             engineUrl: corkArtifacts(options.cork).moduleUrl,
@@ -248,12 +250,11 @@ export async function layerConfig(deps){
         media: {
             // The starter chooses a decoder. A URL travels to every worker
             // while only a process that plays a clip needs to fetch it.
-            run: options.run,
             wasmUrl: options.media?.wasmUrl,
             wasmBytes: options.media?.wasmBytes,
             // The decoder a machine that replaced this one already made, so
             // this process opens its cinematics over the same compiled module
-            // and linear memory instead of compiling the binary again. Absent
+            // instead of compiling the binary again. Absent
             // on the first process, which makes its own.
             instance: options.media?.instance,
             // The hosted JPEG library reads a program's buffers and writes its
@@ -334,6 +335,10 @@ export async function layerConfig(deps){
             // The run's memory as this thread holds it: the output is placed
             // there, and its arena's spans opened through it.
             run: options.run,
+            // The rate the time-stamp counter runs at against `now`, for the cursors the guest
+            // answers itself; `soundRows: false` keeps every such call the host's.
+            timeStampMhz: CORK_TSC_MHZ,
+            soundRows: options.audio?.soundRows,
             // A 64-bit process's DirectSound structures and out pointers.
             ...long ? { pointerSize: 8 } : {},
             // Whose call a sound provider is answering, read before it awaits
@@ -629,7 +634,7 @@ export async function layerConfig(deps){
         // made one (`app.js`); none, and every space answers a miss.
         cache: { reader: options.cache?.reader ?? null, join: options.cache?.join ?? null,
             serve: options.cache?.serve ?? null, own: options.cache?.own ?? null,
-            room: options.cache?.room ?? null,
+            room: options.cache?.room ?? null, pageFile: options.cache?.pageFile ?? null,
             // A bundle's block found gone by a thread reading it in place, fetched again;
             // waited for here only where the bundle is fetched on another thread.
             bring: (/** @type {string} */ space, /** @type {string} */ name)=>{
@@ -711,6 +716,8 @@ export async function layerConfig(deps){
             trustedRoots: options.win32?.trustedRoots,
             // Off only for a gate's second path (`handleWords`).
             handleWords: options.win32?.handleWords,
+            // Off until asked for (`roadmap/trade-offs.md`).
+            userWords: options.win32?.userWords,
             // The Steam account the embedder signed in with and the games it
             // owns: the run's Steam client answers a game for it.
             steam: options.win32?.steam,
@@ -725,6 +732,7 @@ export async function layerConfig(deps){
                 systemCursor.value = cursor;
                 showCursor();
             },
+            releaseCursor,
             // Sound leaves through the audio layer's mixer, and win32 sits
             // below it. Handed down as a thunk and asked for only when a
             // program opens a device: audio is created after win32, and a build
@@ -819,9 +827,10 @@ export async function layerConfig(deps){
                     }
                     try
                     {
-                        return await media.openFrom(
-                            /** @param {Parameters<typeof walkFile>[4]} put */
-                            put=>walkFile(filesystem(), blocks(), path, WHOLE_READ_BYTES, put));
+                        const file = openFilm(filesystem(), blocks(), path, error=>
+                            reportDivergence('DirectShow', `the film ${path} ends early: ${
+                                error instanceof Error ? error.message : String(error)}`, 'loss'));
+                        return file && await media.open(file);
                     }
                     catch (e){
                         // A film that cannot be read or cannot be decoded is an
@@ -834,6 +843,8 @@ export async function layerConfig(deps){
                 },
             },
             cursor: ()=>core().api('input')?.cursor?.() ?? { x: 0, y: 0 },
+            /** @param {(x: number, y: number) => void} listener */
+            whenCursorMoves: listener=>core().api('input')?.whenCursorMoves?.(listener),
             // The cursor space a program declares with ClipCursor: the input
             // layer scales pointer motion into it, so a menu built for a smaller
             // logical screen than the backbuffer tracks the pointer exactly.

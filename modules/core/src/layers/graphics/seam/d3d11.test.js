@@ -20,7 +20,8 @@ import { createPublisher } from './com.js';
 import { createDirect3D10Seam } from './d3d10.js';
 import { COMPILED as D3D10_LONG } from './d3d10-inguest.x64.js';
 import {
-    ID3D11DEVICE1_SLOTS, ID3D11DEVICECHILD_SLOTS, ID3D11DEVICECONTEXT_SLOTS, ID3D11DEVICE_SLOTS,
+    ID3D11DEVICE1_SLOTS, ID3D11DEVICECHILD_SLOTS, ID3D11DEVICECONTEXT1_SLOTS,
+    ID3D11DEVICECONTEXT_SLOTS, ID3D11DEVICE_SLOTS,
     ID3D11RESOURCEDESC_SLOTS, ID3D11VIEWDESC_SLOTS, miscFlagsIn, miscFlagsOut,
 } from './d3d11.js';
 import {
@@ -37,6 +38,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
+import { callPastSlots } from './slot-runs.fixture.js';
 import { stagingRun } from './staging.fixture.js';
 
 /** @param {readonly [string, number, string?][]} slots @param {string} name */
@@ -646,8 +648,7 @@ for (const elsewhere of [false, true])
     });
 }
 
-test('a 64-bit process places the immediate context\'s ring routines as x86-64; a FLOAT by value'
-    + ' in XMM3 stays the trap', ()=>{
+test('a 64-bit process places the immediate context\'s ring routines as x86-64', ()=>{
     const s = seamed({ pointerSize: 8, long: true, ring: true });
     const { context } = s.create();
     const view = new DataView(s.bytes.buffer, s.bytes.byteOffset);
@@ -655,7 +656,8 @@ test('a 64-bit process places the immediate context\'s ring routines as x86-64; 
     /** @param {string} name */
     const target = name=>view.getUint32(table + slot(ID3D11DEVICECONTEXT_SLOTS, name) * 8, true);
     for (const [name, routine] of [['Draw', 'Draw'], ['VSSetShader', 'ContextVSSetShader'],
-        ['IASetVertexBuffers', 'IASetVertexBuffers'], ['Map', 'ContextMap']])
+        ['IASetVertexBuffers', 'IASetVertexBuffers'], ['Map', 'ContextMap'],
+        ['ClearDepthStencilView', 'ClearDepthStencilView']])
     {
         const at = target(name);
         assert.ok(!s.registered.has(at), `${name}: code, not a trap`);
@@ -663,7 +665,6 @@ test('a 64-bit process places the immediate context\'s ring routines as x86-64; 
         assert.deepEqual([...s.bytes.subarray(at, at + Math.min(host ?? 32, 32) - 1)],
             [...code.subarray(0, Math.min(host ?? 32, 32) - 1)], `${name}: its x86-64`);
     }
-    assert.ok(s.registered.has(target('ClearDepthStencilView')), 'ClearDepthStencilView: the trap');
 });
 
 test('UpdateSubresource and a deferred unmap hand on the program\'s bytes where they lie; a list'
@@ -768,3 +769,16 @@ test('recorded D3D11 textures preserve split initial data and updates on the pla
         assert.deepEqual(sent, [initial, update]);
         assert.deepEqual(s.divergences, []);
     });
+
+test('a run past the slots is held to them before a list is made of its count', async()=>{
+    const s = seamed();
+    const { context } = s.create();
+    const one = s.query(context, IID.ID3D11DeviceContext1);
+    assert.notEqual(one, 0);
+    const names = ID3D11DEVICECONTEXT1_SLOTS.map(([name])=>name);
+    const met = await callPastSlots({ names, place: s.place, readU32: s.memory.readU32,
+        divergences: s.divergences,
+        call: (name, args)=>s.call(one, slot(ID3D11DEVICECONTEXT1_SLOTS, name), args) });
+    // Four kinds of six stages set and got, and the ten of the other parts.
+    assert.equal(met.length, 6 * 4 * 2 + 12);
+});

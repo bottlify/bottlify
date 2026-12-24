@@ -52,10 +52,11 @@ import { createTabWalk } from './tabwalk.js';
 import { WHOLE } from '../common/guest.js';
 import { after } from '../common/after.js';
 import { messageParams, numberOf } from '../common/message.js';
+import { withGuestBlock } from '../common/kept.js';
 import {
     DLGC_BUTTON, DLGC_DEFPUSHBUTTON, DLGC_HASSETSEL, DLGC_WANTALLKEYS,
     DLGC_WANTTAB, DLGWINDOWEXTRA, dialogLongs, IDCANCEL, IDOK, WM_GETDLGCODE, WM_SETFONT,
-    WM_SETTEXT,
+    WM_GETTEXT, WM_SETTEXT,
 } from './controls.js';
 import {
     lowDword, pointerWidth, wholeAddress, wholeNumber,
@@ -248,6 +249,8 @@ const BS_DEFPUSHBUTTON = 0x01;
 const SS_TYPEMASK = 0x1f;
 const SS_ICON = 0x03;
 const SS_BITMAP = 0x0e;
+/** The bytes of a control's text GetDlgItemInt reads: more than any number is long. */
+const NUMBER_ROOM = 256;
 const STM_SETIMAGE = 0x0172;
 const IMAGE_BITMAP = 0;
 const IMAGE_ICON = 1;
@@ -298,6 +301,11 @@ const MAX_RESOURCE_NAME = 256;
  *     => number | Promise<number | null>} [sendAcross]
  *           SendMessage as a program calls it: to another thread's window it
  *           waits for that thread to take it.
+ * @property {(out: number, width: number) => boolean} emptied
+ *           Empties a text buffer of the program's; false where it cannot be written.
+ * @property {(hwnd: number, message: number, room: number, out: number,
+ *     text: import('../common/text.js').Text) => number | Promise<number>} askText
+ *           A window's text by WM_GETTEXT, sent as `sendAcross` sends.
  * @property {(record: any, message: { hwnd: number, message: number, wParam: number,
  *     lParam: number, unicode?: boolean }, thread?: unknown)
  *     => number | Promise<number>} defDlgProc
@@ -1548,6 +1556,8 @@ export function createDialogFunctions(options){
         },
 
         /**
+         * GetWindowText of the control, waited for in another thread too, as
+         * SetDlgItemText is.
          * The buffer is terminated even when there is no control, because the
          * documented failure is a length of zero and a caller that then reads
          * the buffer must find an empty string rather than what was there.
@@ -1555,8 +1565,11 @@ export function createDialogFunctions(options){
         GetDlgItemText: {
             text: true,
             sig: 'UINT GetDlgItemText(HWND hDlg, int nIDDlgItem, LPTSTR lpString, int cchMax)',
-            handler: ([hwnd, id, out, max], text)=>(out === 0 ? 0
-                : text.write(out, controlOf(hwnd, id)?.title ?? '', max)),
+            handler: ([hwnd, id, out, max], text)=>{
+                const control = controlOf(hwnd, id);
+                return max <= 0 || !host.emptied(out, text.unit) || !control ? 0
+                    : host.askText(control.hwnd, WM_GETTEXT, max, out, text);
+            },
         },
 
         /**
@@ -1566,22 +1579,26 @@ export function createDialogFunctions(options){
          * no digits where the number should start, or a number past what an
          * int (signed) or a UINT holds, is the documented failure -- zero,
          * and FALSE in lpTranslated -- so a caller can tell a real zero from
-         * none.
+         * none. The text is asked of the control, as GetDlgItemText asks.
          */
         GetDlgItemInt: {
             sig: 'UINT GetDlgItemInt(HWND hDlg, int nIDDlgItem, BOOL *lpTranslated, BOOL bSigned)',
             /** @param {number[]} args */
             handler: ([hwnd, id, translatedOut, signed])=>{
                 const control = controlOf(hwnd, id);
-                const value = control ? dialogInteger(String(control.title ?? ''), signed !== 0)
-                    : null;
-                if (translatedOut !== 0)
-                {
-                    guest.setBytes(translatedOut,
-                        Uint8Array.of(value === null ? 0 : 1,
-                            0, 0, 0));
-                }
-                return value ?? 0;
+                const at = control ? host.allocate?.(NUMBER_ROOM) ?? 0 : 0;
+                return after(at === 0 ? 0 : withGuestBlock(host, at, ()=>{
+                    guest.fill(at, 0, 1);
+                    return after(host.askText(control.hwnd, WM_GETTEXT, NUMBER_ROOM, at, guest.A),
+                        ()=>dialogInteger(guest.A.read(at, NUMBER_ROOM), signed !== 0));
+                }), read=>{
+                    const value = at === 0 ? null : read;
+                    if (translatedOut !== 0)
+                    {
+                        guest.set32(translatedOut, value === null ? 0 : 1);
+                    }
+                    return value ?? 0;
+                });
             },
         },
 

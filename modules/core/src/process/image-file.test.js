@@ -16,7 +16,10 @@ import { trackedRun } from '../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readProgramImage } from './system-host.js';
-import { localProgramFile, openImageFile, programFile, readWholeFile } from './libraries.js';
+import { decoderFor, films, played } from '../../test/fixtures/films/films.js';
+import {
+    localProgramFile, openFilm, openImageFile, programFile, readWholeFile,
+} from './libraries.js';
 import { borrowImage, CapturedProgram, LibraryImage, readImageNow } from './image-resources.js';
 import { testPageFile } from './page-file.fixture.js';
 import { createMemoryStore } from '../layers/filesystem/internal/memory-store.fixture.js';
@@ -765,4 +768,71 @@ test('capturing a mutable executable never stages the file in a host array', asy
     run.close();
     assert.ok(allocations.every(size=>size < file.length),
         'a hidden file copy would allocate the entire program');
+});
+
+test('a film\'s file is read as it plays: missing blocks fetched as it stands, or named first',
+    async()=>{
+        const { file } = syntheticImage(4);
+        /** @type {Set<number>} */
+        const here = new Set();
+        const filesystem = await createFilesystemModule().create({
+            pageFile: await testPageFile(),
+            drives: { C: { source: bundleFile(file, here) } } }, await logHost());
+        const lost = ()=>assert.fail('nothing is lost');
+        assert.equal(openFilm(filesystem, null, 'C:\\App\\none.avi', lost), null);
+        /** @type {any[]} */
+        const left = [];
+        assert.throws(()=>openFilm({ open: ()=>7, close: (/** @type {any} */ one)=>left.push(one),
+            size(){
+                throw new Error('gone');
+            } }, null, 'C:\\App\\lib.dll', lost), /gone/);
+        assert.deepEqual(left, [7], 'one whose size is not to be had is not left open');
+
+        const arrive = (/** @type {{ index: number }[]} */ blocks)=>
+            blocks.forEach(({ index })=>here.add(index));
+        const into = new Uint8Array(100);
+        const beside = openFilm(filesystem, { fetchNow: arrive }, 'C:\\App\\lib.dll', lost);
+        assert.ok(beside && !beside.missing && !beside.fetch);
+        assert.equal(beside.size, file.length);
+        assert.equal(beside.read(BLOCK - 50, into), 100);
+        assert.deepEqual(into, file.slice(BLOCK - 50, BLOCK + 50));
+        assert.deepEqual([...here], [0, 1], 'those alone');
+        assert.equal(beside.read(file.length - 10, into), 10, 'fewer at the end alone');
+        beside.close();
+
+        here.clear();
+        const own = openFilm(filesystem, { fetch: async(/** @type {any[]} */ blocks)=>
+            arrive(blocks) }, 'C:\\App\\lib.dll', lost);
+        assert.ok(own?.missing && own.fetch);
+        assert.throws(()=>own.read(0, into), { code: 'BLOCK_MISS' });
+        const missing = own.missing(0, 2 * BLOCK) ?? [];
+        assert.deepEqual(missing.map(({ index })=>index), [0, 1]);
+        await own.fetch(missing);
+        assert.equal(own.missing(0, 2 * BLOCK), null);
+        assert.equal(own.read(0, into), 100);
+        assert.deepEqual(into, file.slice(0, 100));
+        own.close();
+        assert.throws(()=>own.read(0, into), 'the handle is closed with it');
+    });
+
+test('a film of a bundle fetched on this very thread plays as the film it is', async t=>{
+    const decoder = await decoderFor(t);
+    if (!decoder)
+    {
+        return;
+    }
+    for (const [name, bytes, film] of await films())
+    {
+        /** @type {Set<number>} */
+        const here = new Set();
+        const filesystem = await createFilesystemModule().create({
+            pageFile: await testPageFile(),
+            drives: { C: { source: bundleFile(bytes, here) } } }, await logHost());
+        const blocks = { fetch: async(/** @type {{ index: number }[]} */ needed)=>
+            needed.forEach(({ index })=>here.add(index)) };
+        const file = openFilm(filesystem, blocks, 'C:\\App\\lib.dll', error=>
+            assert.fail(String(error)));
+        assert.ok(file);
+        assert.deepEqual((await played(await decoder.openFile(file))).film, film, name);
+    }
 });

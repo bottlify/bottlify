@@ -331,33 +331,36 @@ export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
 
 /**
  * Another executor's row of the process's account, as its translator answered last, and
- * the next report asked of it, answered between its slices. One refused is said in the row
- * and counted (`executorReportsRefused`); one still out says since when it was asked and
- * whether a slice is out.
+ * the next report asked of it, unless one is out; it answers between its slices. One refused is
+ * said in the row and counted (`executorReportsRefused`); one still out says since when it was
+ * asked and whether a slice is out.
  *
  * @param {{ figures: any, remoteFigures: Map<number, any>,
  *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number> }} instance
  * @param {any} remote
  */
 export function executorRow(instance, remote){
-    instance.figures?.add(0, EXECUTOR_REPORTS, 1);
     const { remoteAsked } = instance;
-    // The first report out: an answer to any says it is reached.
     const asked = remoteAsked.get(remote.index);
-    remoteAsked.set(remote.index, asked ?? performance.now());
-    remote.diagnostics().then((/** @type {any} */ value)=>{
-        remoteAsked.delete(remote.index);
-        instance.remoteFigures.set(remote.index, value);
-        instance.remoteUnanswered.delete(remote.index);
-    }, (/** @type {any} */ e)=>{
-        remoteAsked.delete(remote.index);
-        // A report its link refused is that report's, said in its row:
-        // the executor and the run go on.
-        instance.figures?.add(0, EXECUTOR_REPORTS_REFUSED, 1);
-        // Its name and message: a stack says only where the answer was read.
-        instance.remoteUnanswered.set(remote.index, `not answered: ${e instanceof Error
-            ? `${e.name}: ${e.message}` : String(e)}`);
-    });
+    // Asked again only once it answered: looks more frequent than its answers would queue.
+    if (asked === undefined)
+    {
+        instance.figures?.add(0, EXECUTOR_REPORTS, 1);
+        remoteAsked.set(remote.index, performance.now());
+        remote.diagnostics().then((/** @type {any} */ value)=>{
+            remoteAsked.delete(remote.index);
+            instance.remoteFigures.set(remote.index, value);
+            instance.remoteUnanswered.delete(remote.index);
+        }, (/** @type {any} */ e)=>{
+            remoteAsked.delete(remote.index);
+            // A report its link refused is that report's, said in its row:
+            // the executor and the run go on.
+            instance.figures?.add(0, EXECUTOR_REPORTS_REFUSED, 1);
+            // Its name and message: a stack says only where the answer was read.
+            instance.remoteUnanswered.set(remote.index, `not answered: ${e instanceof Error
+                ? `${e.name}: ${e.message}` : String(e)}`);
+        });
+    }
     const figures = instance.remoteFigures.get(remote.index);
     const unanswered = instance.remoteUnanswered.get(remote.index) ?? null;
     // What its slices retired is the process's to say, now, and
@@ -786,11 +789,14 @@ export function createCpuModule(){
                 get memory(){
                     return runOf().memory;
                 },
-                /** @param {number} bytes */
-                place(bytes){
+                /** @param {number} bytes @param {{ wait: boolean }} [options]  as the run's `place` */
+                place(bytes, options){
                     const run = runOf();
-                    const at = run.place(bytes);
-                    state.placed.push({ run, at });
+                    const at = run.place(bytes, options);
+                    if (at >= 0)
+                    {
+                        state.placed.push({ run, at });
+                    }
                     return at;
                 },
             };
@@ -1188,6 +1194,7 @@ export function createCpuModule(){
                         // an image mapped from a file is read where it lies there.
                         pageFile: cache.pageFile, onLoss: loss,
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
+                        onSpace: config?.outlived?.space,
                         cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
                         bringBody });
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)
@@ -1244,7 +1251,8 @@ export function createCpuModule(){
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
-                                pageFile: cache.pageFile, lost: loss, warm: warmBody },
+                                pageFile: cache.pageFile, lost: loss, warm: warmBody,
+                                thread: config?.outlived?.thread },
                             storeFailed: loss,
                             config: { ...hostConfig, cork } }).then(remote=>{
                             if (lending === null)
@@ -1436,7 +1444,8 @@ export function createCpuModule(){
 
                 /**
                  * The milliseconds this machine's translator emitted on its own
-                 * thread, ever (`translatedHere` of the engine): a pool reads a
+                 * thread, ever, and the times its work waited for a worker
+                 * (`translatedHere` of the engine): a pool reads a
                  * rise as a process that wants a worker. Zero before the
                  * translator is up, or where it cannot say.
                  *
@@ -1520,6 +1529,9 @@ export function createCpuModule(){
                 /** @param {number} address @param {number} length */
                 contiguousPhysical: (address, length)=>
                     started().contiguousPhysical(address, length),
+                /** @param {Uint8Array} bytes @param {number} address */
+                viewStands: (bytes, address)=>started().viewStands(bytes, address),
+                layoutEpoch: ()=>started().layoutEpoch(),
                 /** @param {number} address @param {number} length */
                 snapshotPhysical: (address, length)=>started().readPhysical(address, length, true),
                 /** @type {import('../../system/port.js').FoldBytes} */
@@ -2373,7 +2385,7 @@ export function createCpuModule(){
                                 }
                                 return epochCounts;
                             },
-                        }) };
+                        }, forLife) };
                     }
                     return whole ? writes.clock.lastWrite(address, length)
                         : writes.clock.watch(address, length);

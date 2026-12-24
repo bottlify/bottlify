@@ -3038,13 +3038,15 @@ test('SetTimer reaches the queue a message loop reads', ()=>{
 // --- input state ---
 
 test('GetCursorPos answers from the host rather than inventing a position', ()=>{
-    const { memory, fns } = setup({ cursor: { x: 320, y: 240 } });
+    const { memory, fns, errors } = setup({ cursor: { x: 320, y: 240 } });
     memory.fill(OUT_BUFFER, 2);
 
     assert.equal(fns.GetCursorPos.handler([OUT_BUFFER]), 1);
     assert.deepEqual([memory.u32(OUT_BUFFER), memory.u32(OUT_BUFFER + 4)], [320, 240]);
 
+    // Wine's test_SetCursorPos: Windows fails a null point with ERROR_NOACCESS.
     assert.equal(fns.GetCursorPos.handler([0]), 0, 'and a null point is a failure');
+    assert.deepEqual(errors, [998]);
 });
 
 test('SetCursorPos puts the cursor where the program says, and says so', ()=>{

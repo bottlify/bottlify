@@ -204,6 +204,29 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
 }
 
 /**
+ * What mapping files (images, views) held the program's thread for, and what its waits for
+ * pages of memory did, in one line.
+ *
+ * @param {{ mappings: { count: number, ms: number, most: number, missed: number,
+ *     left: number },
+ *     roomWaits: { count: number, ms: number, most: number, refused: number } } | null
+ *     | undefined} told  the cpu layer's `frames`
+ * @returns {string}
+ */
+export function describeMappings(told){
+    if (!told)
+    {
+        return 'files mapped: not measured';
+    }
+    const { mappings, roomWaits } = told;
+    return `files mapped: ${mappings.count}, ${mappings.ms.toFixed(0)} ms in all, the longest`
+        + ` ${mappings.most.toFixed(0)} ms; ${mappings.missed} met bytes not here yet,`
+        + ` ${mappings.left} of them left to their first access; the thread waited for pages`
+        + ` ${roomWaits.count} times, ${roomWaits.ms.toFixed(0)} ms in all,`
+        + ` the longest ${roomWaits.most.toFixed(0)} ms, ${roomWaits.refused} refused`;
+}
+
+/**
  * The tab's account in one line. It is no measurement: the browser's own part is one
  * constant (app.js) and a translated module its wasm bytes by a factor, so the line says so
  * and names what measures the tab.
@@ -213,9 +236,35 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
  */
 export function describeTabMemory(figures){
     return 'tab memory, the engine\'s own estimate (a constant for the browser, a factor for'
-        + ' translated modules; what the tab really holds: --memory-dump S, or on Linux the'
-        + ` renderer's Pss in /proc/PID/smaps_rollup): ${
+        + ` translated modules; what the tab really holds is the footprint's line): ${
             figures ? JSON.stringify(figures) : 'not measured'}`;
+}
+
+/**
+ * What the browser's processes really held as the run played, in one line: at the end and at
+ * most, the page's renderer first.
+ *
+ * @param {{ at: number, held?: import('./memory-dump.mjs').Footprint, failed?: string }[]} looks
+ *     `at`: seconds into the run
+ * @returns {string}
+ */
+export function describeFootprint(looks){
+    const read = looks.flatMap(({ at, held })=>(held ? [{ at, ...held }] : []));
+    const failed = looks.filter(one=>one.failed !== undefined);
+    if (read.length === 0)
+    {
+        return `memory really held: not measured, ${failed[0]?.failed
+            ?? 'the run ended before the first look'}`;
+    }
+    const last = read[read.length - 1];
+    const most = read.reduce((one, other)=>((other.renderer ?? 0) > (one.renderer ?? 0)
+        ? other : one));
+    /** @param {number | null} held */
+    const mb = held=>(held === null ? 'not measured' : `${mib(held)} MiB`);
+    return `memory really held (private footprint, ${read.length} looks${failed.length === 0 ? ''
+        : `, ${failed.length} more failed: ${failed[0].failed}`}): the page's renderer`
+        + ` ${mb(last.renderer)} at ${last.at} s, at most ${mb(most.renderer)} at ${most.at} s;`
+        + ` the GPU process ${mb(last.gpu)}; the whole browser ${mb(last.all)}`;
 }
 
 /** The longest call of the disk within a hold. @param {any} call @returns {string} */
@@ -520,4 +569,26 @@ export function liveWriteWatch(live){
         return describeWriteWatch(undefined);
     }
     return describeWriteWatch(watch);
+}
+
+/**
+ * What gives a run more room, where a loss or an error says that its disk is full
+ * (`DISK_FULL`): what a program writes is held in the run's cache where no disk takes it, and
+ * the cache lies in the machine's memory, itself in its RAM. Null for any other.
+ *
+ * @param {{ code?: string } | null | undefined} said
+ * @param {{ memory: number, machine: number }} given  `--memory` and `--machine`, in MB; 0 where
+ *     not given
+ */
+export function describeNoRoom(said, { memory, machine }){
+    if (said?.code !== 'DISK_FULL')
+    {
+        return null;
+    }
+    // The run holds no more than the smaller of the two: more of the other changes nothing.
+    const ram = memory || 1024;
+    return `NO ROOM for what the program writes: give the run more with ${
+        machine > 0 && machine < ram
+            ? `--machine MB, all its processes and its cache together (now ${machine})`
+            : `--memory MB, the RAM they all lie in (now ${ram})`}`;
 }

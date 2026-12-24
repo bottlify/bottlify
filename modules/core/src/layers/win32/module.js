@@ -47,7 +47,7 @@ import { createThreadPool } from './kernel32/pool.js';
 import { DEBUG_ATTACH, DEBUG_BREAK, loadedModules, serveCall } from './kernel32/cross-process.js';
 import { VIRTUAL_MEMORY, accessibleSpan } from './kernel32/process-memory.js';
 import { CURRENT_PROCESS, createProcessTarget } from './kernel32/process-target.js';
-import { reportedVersion, windowsVersion } from './kernel32/versions.js';
+import { reportedVersion, windowsNumber, windowsVersion } from './kernel32/versions.js';
 import { createSystemFunctions, imageBits } from './kernel32/system.js';
 import { wow64View } from './kernel32/wow64-files.js';
 import { wow64Hive } from './advapi32/wow64-registry.js';
@@ -856,7 +856,8 @@ export function createWin32Module(){
             // Told apart from the classes of the libraries a making makes on its way.
             /** @type {Set<string>} */
             const servedInside = new Set();
-            const lazyLibraries = createLazyLibraries({ code: LIBRARY_CODE, windows: windows.major,
+            const lazyLibraries = createLazyLibraries({ code: LIBRARY_CODE,
+                windows: windowsNumber(windows),
                 brought: ()=>loadGuestCode(pointerSize === 8 ? 64 : 32),
                 around: (name, make)=>{
                     const before = new Set(com.registered());
@@ -1039,10 +1040,12 @@ export function createWin32Module(){
              *     modalLoop: import('./user32/windows.js').WindowService['modalLoop'],
              *     painting: () => boolean, refreshContext?: (hdc: number) => void,
              *     surfaceOf?: (hwnd: number) => { hwnd: number, rect: any } | null,
+             *     windowExists: (hwnd: number) => boolean,
              *     modalPump?: (thread: unknown) => number | Promise<number>,
              *     surfaces?: () => { hwnd: number, rect: any, shown: boolean,
              *         shape: any[] }[], shownWindow?: (hwnd: number) => boolean }} */
             let windowService = {
+                windowExists: ()=>false,
                 list: ()=>[], clientRect: ()=>null, place: ()=>false, cover: ()=>{}, active: ()=>0,
                 deactivated: ()=>false, deactivations: ()=>0, rawInput: ()=>{},
                 modalLoop: ()=>0, painting: ()=>false,
@@ -1399,7 +1402,8 @@ export function createWin32Module(){
             leaveWindows = ()=>windowDirectory.detach(processId);
             // A process's windows end with it, for every other process too,
             // and so does the table a handle is duplicated into.
-            endTasks.push(()=>leaveWindows(), ()=>leaveTable(), ()=>leaveNames());
+            endTasks.push(()=>leaveWindows(), ()=>leaveTable(), ()=>leaveNames(),
+                ()=>config?.releaseCursor?.());
             // The guest's clock, because a timer is due against the clock the
             // program itself reads, and the input layer's key state, because a
             // hot key fires on a combination and only the layer that sees the
@@ -3353,6 +3357,21 @@ export function createWin32Module(){
             lazyLibraries.serve('vbscript.dll', ({ registerVBScriptClass })=>
                 registerVBScriptClass(scriptHost));
 
+            /** A file's whole path, its environment variables expanded; null for none. */
+            const imageAt = (/** @type {string} */ path)=>{
+                const whole = filesystem.resolve(/** @type {any} */ (libraries['KERNEL32.dll'])
+                    ?.[EXPAND_ENVIRONMENT]?.(path) ?? path).path;
+                const entry = volume.stat(whole);
+                return entry && !entry.isDirectory ? whole : null;
+            };
+            // What a setup tells Windows of the game it installed: the firewall's
+            // manager and the Games Explorer.
+            lazyLibraries.serve('hnetcfg.dll', ({ registerFirewallClasses })=>
+                registerFirewallClasses({ ...scriptHost, hive, imageAt }));
+            lazyLibraries.serve('gameux.dll', ({ registerGameExplorerClass })=>
+                registerGameExplorerClass({ registry: com, guest, hive, imageAt,
+                    divergence: config?.divergence }));
+
             // One way of starting a program, behind three spellings of asking for
             // one: kernel32's CreateProcess and WinExec, and the shell's launch. A
             // program a self-extractor starts through ShellExecute has to be the one
@@ -4104,10 +4123,7 @@ export function createWin32Module(){
                         },
                         version: reported,
                         setRegisters,
-                        // Actually waiting is the scheduler's, and there is no timed
-                        // wait yet. Crediting the clock is what we can honour, and
-                        // it is what keeps a guest from believing no time passed.
-                        // A real wait: the thread stops and the scheduler moves the
+                        // The thread stops and the scheduler moves the
                         // guest's clock when nothing else can run.
                         /** @param {number} milliseconds */
                         sleep: milliseconds=>kernel.sleep(kernel.currentThread(), milliseconds),
@@ -6137,6 +6153,15 @@ export function createWin32Module(){
                     // are handed down as thunks; a build without one answers what
                     // it answered before, which is that nothing is pressed.
                     cursor: config?.cursor,
+                    whenCursorMoves: config?.whenCursorMoves,
+                    // What user32's guest code reads lies in the program's memory.
+                    userWords: config?.userWords,
+                    // One the run's own thread writes too, where the memory is the run's.
+                    wordsOver: (address, bytes)=>(memory.ramInRun()
+                        ? memory.wordsOver(address, bytes) : null),
+                    allocateCode: bytes=>heap.allocateCode(bytes),
+                    compareExchangeU32: (address, expected, value)=>
+                        memory.compareExchangeU32(address, expected, value),
                     keyState: config?.keyState,
                     // The same state in the other two forms a program reads it:
                     // the async low bit, which the read itself clears, and the
@@ -6958,7 +6983,7 @@ export function createWin32Module(){
             });
 
             // SleepEx(0, FALSE) is Sleep(0), and answered where Sleep's guest code
-            // answers it (`sleepCode`): the entry is the alertable waits', the word
+            // answers it (`sync-guest.js`): the entry is the alertable waits', the word
             // it reads the process functions'.
             const sleep = libraries['KERNEL32.dll'].Sleep;
             const sleepEx = libraries['KERNEL32.dll'].SleepEx;
@@ -6967,6 +6992,7 @@ export function createWin32Module(){
                 libraries['KERNEL32.dll'].SleepEx = {
                     ...sleepEx,
                     guest: (/** @type {any} */ builder)=>sleep.guestEx(builder, sleepEx),
+                    guestLong: true,
                 };
             }
 
@@ -7678,6 +7704,8 @@ export function createWin32Module(){
                  * @param {number} hwnd
                  */
                 windowShown: hwnd=>windowService.shownWindow?.(hwnd) ?? false,
+                /** @param {number} hwnd */
+                windowExists: hwnd=>windowService.windowExists(hwnd),
                 /** The window the program is active through, as GetForegroundWindow answers. */
                 activeWindow: ()=>windowService.active(),
 
@@ -7931,6 +7959,9 @@ export function createWin32Module(){
                     runTables: current ? current.runTables() : null,
                     com: current ? current.comChannel() : null,
                     messages: current ? current.messages() : {},
+                    // Apart from the queues' other figures, which a report leaves out
+                    // as too many and too deep.
+                    looks: current ? current.messages().looks : null,
                     // What is left of the one arena everything the guest is handed
                     // comes out of. A program sizes its own caches from this, so a
                     // layer that takes from it and never gives back does not merely

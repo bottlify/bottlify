@@ -1199,8 +1199,8 @@ export function createShellFunctions(host){
                 host.setLastError?.(code);
                 return 0;
             };
-            const text = guest.W.optional(wholeAddress(line), MAX_COMMAND_LINE);
-            if (text === null || (count >>> 0) === 0)
+            const text = guest.W.optional(line, MAX_COMMAND_LINE);
+            if (text === null || count === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }

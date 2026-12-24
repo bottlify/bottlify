@@ -1,14 +1,17 @@
 # A 64-bit program's memory without a table look-up
 
-Status: plan, no code. 2026-12-23. For whoever decides how translated code reaches a 64-bit
-process's memory. *Measured*, *calculated* and *guessed* are marked; the conditions are at the end.
+Status: 2026-12-24. Step 1 was built and taken out again, step 2 is built (B14 and A288 in
+[`decisions.md`](decisions.md)), step 3 is a plan, no code. For whoever decides how translated code
+reaches a 64-bit process's memory. *Measured*, *calculated* and *guessed* are marked; the conditions
+are at the end.
 
 ## The answer
 
 - **A base, a limit and a delta held in locals, with the table behind them, does not pay as the
   general form.** Of the machine instructions through the table it leaves 1.00 (geomean of seven
   rows; the eighth is below), and 0.97 to 1.04 of the time on three of them.
-- **One run at a constant, as 32-bit code has, does**: 0.72 of the instructions over eight rows, and
+- **One run at a constant, as 32-bit code has, does**: 0.65 of the table's instructions in the
+  guest's own code, 0.72 with the engine's work beside it, over eight rows; and
   0.73, 0.34, 0.80 and 0.73 of the time on four. It takes the 2.05 of 30 November to 1.47. It serves
   what lies in the run - image, stacks, heap - and not the reservations past 4 GiB.
 - **Sixteen reservations of 512 MB cannot each have one base.** They are 8 GiB and the run's memory
@@ -17,8 +20,68 @@ process's memory. *Measured*, *calculated* and *guessed* are marked; the conditi
   has SEAM up, so each access to it by a pointer takes the slow branch. Without the bit `lz` falls
   from 17.0 to 10.2, `api` by 6 % and `spread` by 3 %.
 
-Proposed order: the seam, then one run at 64 bits with a way out to the table, then the pieces, once
-a stretch of a real Unity game is recorded to judge them by.
+The order: the seam, then one run at 64 bits with a way out to the table, then the pieces, once a
+stretch of a real Unity game is recorded to judge them by.
+
+## Counted again: the guest's own code alone (measured)
+
+The tables further down mix translated code with the engine's JavaScript. These part them, by the
+meter of 2026-12-23 (`code`: the guest's translated code after the first 300 million instructions;
+`start`: all the process does in those, V8's compiles too). Same trees and conditions; geomean of
+the eight workloads, over November's.
+
+| | code | start |
+| --- | ---: | ---: |
+| 64 bits, the table (now) | 2.02 | 2.14 |
+| 64 bits, one run | **1.31** | 1.67 |
+| 64 bits, the table, the three rules of forming off | 1.91 | 2.03 |
+| 64 bits, one run, the three rules off | 1.19 | 1.51 |
+| 32 bits SSE, one run (now) | 1.18 | 1.50 |
+| 32 bits SSE, the table | 1.68 | 1.83 |
+| 32 bits x87, one run (now) | 1.20 | 1.43 |
+| 32 bits x87, the table | 1.69 | 1.73 |
+
+- One run takes 0.65 of the table's code at 64 bits, and 0.70 and 0.71 at 32. At 64 bits it leaves a
+  program near where 32 bits stand now.
+- The rules of forming (`unrunStops`, `translateOnce`, no wasm loop past 32 blocks) are 5 % of the
+  table's code and 9 % of one run's.
+- With SEAM never raised, through the table: `lz` 14.98 to 8.12, `api` 8.74 to 7.77, `spread` 7.95 to
+  7.51, `containers` and `vm` level.
+- A base, a limit and a delta in locals: `lz` 7.47, the other four measured 0.96 to 1.03 of the table.
+
+As built, counted the same way, `code` a guest instruction at 64 bits:
+
+| | November | the table | step 1: the first thread a frame lower | step 2: one run | both |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| vm | 4.62 | 8.76 | 8.76 | 7.47 | 7.47 |
+| entities | 7.09 | 12.29 | 11.99 | 9.01 | 9.01 |
+| math | 2.73 | 3.60 | 3.55 | 2.90 | 2.87 |
+| path | 2.96 | 6.59 | 6.59 | 4.41 | 4.41 |
+| lz | 2.88 | 14.98 | 8.11 | 4.21 | 4.20 |
+| containers | 2.73 | 4.78 | 4.77 | 3.20 | 3.20 |
+| spread | 4.73 | 7.95 | 7.57 | 5.72 | 5.72 |
+| api | 4.73 | 8.74 | 7.20 | 6.06 | 5.57 |
+| geomean | 3.83 | 7.73 | 6.91 | **5.02** | 4.96 |
+
+`start` goes 10.69, 22.83, 21.63, 17.91 with step 2. At 32 bits, SSE and x87, step 2 changes no row by
+more than 0.1 % where the first thread begins at the same place. What is left over November is mostly
+the rules of forming and the tests of reads and stores, by the arms below.
+
+Counted again on 2026-12-24 (dev 4815c50f, whose translator had moved on): the table with step 1 6.82,
+step 2 alone 4.89. A program that puts a stack past the bottle's memory has every access through esp
+tested from then on, as if by `looseStacks: false`: 5.53 for 4.89, where the table is 7.60; at 32 bits
+(SSE) 4.79 for 3.87, the table 5.50. Holding esp to the run where it is moved costs the rows nothing.
+
+Step 1 is out because one run needs it no more and a program can see it (B14). What it still gave:
+
+- `api`, 5.57 for 6.06, and 4.75 for 5.33 at 32 bits: `qsort`'s loop that swaps bytes, on an array in
+  the stack's last page. A hoisted loop (`emitStreamWindow`) proves some 4 KiB of its turns ahead,
+  whatever it has left; within a page or two of a closed page the proof fails, and the copy with a
+  test at each access runs to the loop's end. Any loop near the end of mapped memory pays so, on a
+  stack or not. Open: a shorter proof where the long one fails.
+- `copy` of `pieces.c`, 5.74 for 7.74 (7.91 before either step): its regions read the table, where the
+  stack's last frame has SEAM. Open: SEAM looked at for less, as only an access across the frame's
+  end needs it.
 
 ## November against now (measured)
 
@@ -114,15 +177,15 @@ piece of 250 MB in 15 to 17.
 
 ## The form I would build
 
-**1. No seam under a stack.** The frame past a stack's top follows it in the RAM, or the entry's
-SEAM is told apart from CHECK before the slow branch. Not designed further.
+**1. No seam under a stack.** Built as the first thread beginning a frame below its stack's top, and
+taken out once step 2 stood (B14).
 
-**2. One run at 64 bits.** `flatSpace` for a long process: what lies below 2 GiB has its home in
+**2. One run at 64 bits** (built). `flatSpace` for a long process: what lies below 2 GiB has its home in
 the run's window, each access adds the run's constant, and a read makes one unsigned compare of the
 whole 64-bit address, less 64 KiB, with how far the run reaches. The local switch that measured it
 changed Cellar's window (asked for at 64 bits), `inRun`, `flatAddressing` and the emitter's
 addresses. One thing is new against 32 bits: **a miss has to lead to a region that reads the table**
-(a variant, as `frameFallback` makes), not to the interpreter. Today a program that strays has all
+(a variant, as `frameFallback` makes), not to the interpreter. Before, a program that strayed had all
 its code read the table for good. `pieces mixed 11` did so after 222 223 of them, and a Unity
 player would soon lose the form (guessed). It was no slower for it: `rest` read 5.00 for the table's
 5.73 in `mixed`, 4.83 for 5.35 in `shared`; why was not looked into.
@@ -138,6 +201,11 @@ player would soon lose the form (guessed). It was no slower for it: `rest` read 
 It stays in the run's one memory. Its homes are the bottle's own RAM, so a bottle under 640 MiB has
 none, as at 32 bits.
 
+**Threads after the first** begin at their stack's top still, where the frame before a seam is.
+They gain nothing from beginning lower once a process lies in one run: flat code never looks at
+SEAM (`lz` 4.21 over the run with its data there, 8.11 through the table a frame lower). Only a
+process with no run would, for 64 KiB a thread; dropped.
+
 **3. The pieces.** Only where a region's accesses keep missing the run, and only where they stay in
 a stretch: `shared` gains 0.3, `alloc` loses 0.13. A refill by whole stretch, not by frame, needs a
 word or two a frame from Cellar saying how far its stretch goes (1 to 2 MiB for a 16 GiB space,
@@ -145,9 +213,10 @@ calculated). Such a stretch leaves out any frame with CHECK, so a closed, absent
 the table's. The locals would have to be dropped after every host call, as deltas are; my prototype
 did not do that.
 
-## Step 2 before its code: a region goes to the table, not the process
+## How step 2 works: a region goes to the table, not the process
 
-Read from the code on 2026-12-23, nothing of it built. Both widths, one mechanism.
+Written before the code, from what the code was then; built so but where a line says otherwise. Both
+widths, one mechanism. *Today* below is that day's tree.
 
 **A miss** is a flat region's access that finds no memory where the constant says: a read whose
 address is past the run's reach, or a page with `AWAY` (a frame off its home, or none given). It
@@ -161,6 +230,9 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    hour never adds up. A loop that misses every turn is interpreted for eight turns and until the
    new code is there, then never leaves for this again. It does not go back to flat by itself: one
    that did could change sides for ever. A relink may, when no frame is off its home any more.
+   Open: the store keeps the mark, so a region sent to the table once, by one bad pointer, starts
+   there in every later run until its record goes. A relink, or a run in which it would not have
+   missed, should bring it back; a region that reads the table does not know that it would not.
 2. **What tells the two apart.** `flat` is a field of a region's record and `-f` a part of its
    store key already, but every place that forms asks the process (`!rt.mapped`, seven of them);
    they would ask the key. A module's mode is an option of the whole module, and batches, relinks
@@ -187,10 +259,22 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    (`becomeWhole`). A reservation past the run's reach does not raise it, so a program of sixteen
    pieces does not pay it for them. How often games stand in it is not known: `readSwitches` and
    `runHomes` in the diagnostics say it of a run.
-4. **The wasm.** Two variants of one region are never published together, so what is held twice is the
-   old module until its last region goes. The rows of the bench miss nothing. Counted as `tabled`
-   regions and their bytes in the diagnostics, on the rows, `pieces.c` and Doom's record.
-5. **The gate.** `corpus-flat.itest.js` and `flat-space.itest.js` run flat beside the interpreter. New:
+4. **The wasm.** A module goes as its last region leaves it, so a flat function is let go when the
+   table's is published; a cache beside it (`shared-modules.js`) keeps idle modules only for processes
+   sharing a store, which one in a worker of its own does not. Measured in the running regions'
+   modules, KB, the table before against one run: nothing strays in the bench's rows, and they hold 11
+   to 38 % less (`containers` 360 and 255, `api` 187 and 138). `pieces.c`, whose every loop strays:
+   own 98 and 156, shared 42 and 75, mixed 46 and 78, alloc 44 and 76, copy 39 and 70, so 1.6 to 1.8
+   times. Its `code` is the table's: own 2.007 and 2.008, shared 4.326 and 4.325, mixed 4.571 and
+   4.589, alloc 6.548 and 6.548, copy 7.906 and 7.738. The cause of the wasm, seen region by region in
+   `mixed`: a loop's inner blocks have no entry, so after a miss the interpreter goes on round the
+   loop until it is hot and a region is formed from inside it, over the same code. Forming the region
+   again as it was and replacing it when ready was tried and taken out: it held more (`mixed` 90) and
+   missed 380 000 times meanwhile. Open, for after this step: the table's form of a region given one
+   more entry, at the head of the outermost of its loops the missing block lies in, so the interpreter
+   is back within a turn; or, where a region cannot be published so without a new record form, no heat
+   counted for starts inside a region whose table's form is due.
+5. **The gate.** `corpus-flat-N.itest.js` and `flat-space.itest.js` run flat beside the interpreter. New:
    seeded programs at both widths with pointers into the run, past it and past 4 GiB, and between
    turns a frame put out, brought back, laid off its home, unmapped, given again or closed; flat with
    the marks, all on the table and interpreted compared in registers, memory and faults. It has to

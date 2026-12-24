@@ -269,5 +269,10 @@ export function paired(texts, table){
             all[name] = all[`${name}${entry.bare}`];
         }
     }
+    // What the library hands another of ours beside its exports.
+    for (const beside of Object.getOwnPropertySymbols(table))
+    {
+        /** @type {any} */ (all)[beside] = /** @type {any} */ (table)[beside];
+    }
     return /** @type {any} */ (all);
 }

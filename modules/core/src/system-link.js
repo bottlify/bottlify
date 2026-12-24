@@ -22,9 +22,11 @@
  * (`sync.js`).
  */
 
+import { liesIn } from './system/buffer-now.js';
 import { volumeHandlers, remoteVolume } from './layers/filesystem/internal/volume-link.js';
 import { takeId } from './layers/kernel/internal/processes.js';
 import { openWords } from '@bottlify/cellar';
+import { wordsAt } from './system/placed-words.js';
 import { WINDOW_CELLS } from './layers/win32/user32/manager.js';
 import { ObjectNames } from './system/object-names.js';
 import { GuestSpan, putBytes } from './system/byte-source.js';
@@ -60,7 +62,7 @@ export function askSystem(link, run, target, method, args){
     const source = carried.bytes;
     // A synchronous ask can pump another guest call. Only a placement
     // owned for the duration of the outer call survives that re-entry.
-    if (!(source instanceof GuestSpan) && source.buffer === run.memory.buffer)
+    if (!(source instanceof GuestSpan) && liesIn(source, run.memory))
     {
         return link.ask(target, method, args);
     }
@@ -217,6 +219,16 @@ export function systemHandlers(system, askBack, attached){
                 attached?.delete(processId >>> 0);
                 return system.windows.detach(processId);
             },
+            // The word lies in the run's memory, which both sides see: its place crosses.
+            /** @param {number} processId @param {number} at */
+            mirror: (processId, at)=>{
+                const { cells } = system.windows;
+                if (cells)
+                {
+                    const word = wordsAt({ memory: cells.memory, at, count: 1 });
+                    system.windows.mirror(processId, word);
+                }
+            },
         },
     };
 }
@@ -302,6 +314,8 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
                 endpoints.delete(processId >>> 0);
                 return ask('windows', 'detach', [processId]);
             },
+            /** @param {number} processId @param {Int32Array} words */
+            mirror: (processId, words)=>ask('windows', 'mirror', [processId, words.byteOffset]),
         },
         objects: remoteObjects(ask, objectNames),
         // The run's pipes (`system-pipes.js`): what the run answers at once

@@ -28,6 +28,10 @@ import { runChecks } from './run-checks.mjs';
 export const DERIVED = [
     { files: /^modules\/core\/src\/.*\.(?:x86|x64|calls)\.js$/,
         make: 'modules/core/scripts/build-guest-code.mjs' },
+    { files: /^modules\/core\/src\/layers\/win32\/d3dx9\/compiler-version\.js$/,
+        make: 'modules/core/scripts/build-compiler-version.mjs' },
+    { files: /^modules\/core\/src\/process\/library-sizes\.js$/,
+        make: 'modules/core/scripts/build-library-sizes.mjs' },
     { files: /^tools\/README\.md$/, make: 'tools/checks/check-catalog.mjs --write' },
     // Its tables only: the page around them is written by hand, so a conflict there is a source's.
     { files: null, make: 'tools/checks/check-cork-settings.mjs --write' },
@@ -52,6 +56,7 @@ export const BASELINES = {
 
 /** Not made here: what each needs of a person. @type {Record<string, string>} */
 export const JUDGED = {
+    'tools/checks/cellar-commit.json': 'written by hand: the later of the two sides\' commits',
     'tools/checks/control-structs-baseline.json': 'written by hand, a reason for each',
     'tools/checks/emit-density.json': 'check-emit-density.mjs --write, once the density is meant',
     'tools/checks/emit-digest.json': 'emit-digest.mjs --write, once the translation\'s change is'

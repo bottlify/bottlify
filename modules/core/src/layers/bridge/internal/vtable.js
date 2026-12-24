@@ -9,6 +9,7 @@ import { argumentArray } from './dispatch.js';
 import { isDriven } from './drive.js';
 import { Convention } from './conventions.js';
 import { formatGuid } from '../../../system/guid.js';
+import { SmallMap } from '../../../system/small.js';
 import { isDeclared, shapeOf as declaredBy } from '../../../system/signature.js';
 import { wholeAddress } from '../../../system/address.js';
 
@@ -510,7 +511,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         let byInterface = published.get(object);
         if (!byInterface)
         {
-            byInterface = new Map();
+            byInterface = new SmallMap();
             published.set(object, byInterface);
         }
         const already = byInterface.get(interfaceId);

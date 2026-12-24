@@ -37,7 +37,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test --test-timeout=60000 \"src/**/*.test.js\"",
+    "test": "node ../../tools/run/test-stages.mjs unit networking",
     "typecheck": "tsc -p jsconfig.json",
     "relay": "node src/server/cli.js",
     "prepack": "node -e \"require('node:fs').copyFileSync('../../LICENSE', 'LICENSE')\""

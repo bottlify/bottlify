@@ -249,6 +249,8 @@ const HANDOFF_MS = 1000;
 const NORMAL_BASE = 8;
 const THREAD_PRIORITY_IDLE = -15;
 const THREAD_PRIORITY_TIME_CRITICAL = 15;
+/** Windows gives a program no memory below this address. */
+const NO_MEMORY_BELOW = 0x10000;
 /** Above anything a thread can ask for: what a starved thread is raised to for its next turn. */
 const STARVED = 16;
 /** And for the rest of its boost (`boostMs`): Windows' own, level with time-critical threads. */
@@ -421,6 +423,8 @@ function isOpen(remotes, index){
  * @param {'spread' | 'concentrate' | null} [options.placement]  Where a process with
  *        executors of its own runs its threads: each on its own executor (`spread`, and
  *        none), or all taking turns on this one (`concentrate`), a debugging switch.
+ * @param {(thread: any) => void} [options.runsAgain]  Told as a thread that waited for a
+ *        mutex begins a slice (`contention.js`).
  * @param {(count: number) => void} [options.readyChanged]  Told how many ready threads a
  *        Sleep(0) could give its turn to, as that changes (`readyCount`).
  * @param {(address: number) => ({ kind: string, access: string } | undefined)} [options.regionAt]
@@ -765,7 +769,8 @@ export function createScheduler(options){
         {
             noteEscape(thread, esp);
         }
-        if (esp < thread.stackLimit && pastItsStack(esp))
+        // Under 64 KiB no program has memory: esp is a number there, a counter of the code's.
+        if (esp >= NO_MEMORY_BELOW && esp < thread.stackLimit && pastItsStack(esp))
         {
             tellOverflow(thread, esp);
         }
@@ -1613,6 +1618,10 @@ export function createScheduler(options){
     /** @param {any} thread */
     const startsRunning = thread=>{
         thread.state = ThreadState.RUNNING;
+        if (thread.meeting !== null)
+        {
+            options.runsAgain?.(thread);
+        }
     };
 
     /**
@@ -1805,6 +1814,17 @@ export function createScheduler(options){
             }
         }
         return into;
+    };
+    /** Whether `runnable` has any thread: one question of the run loop's, with no list. */
+    const threadReady = ()=>{
+        for (let at = 0; at < threads.length; at++)
+        {
+            if (isReady(threads[at]) && !placedElsewhere(threads[at]))
+            {
+                return true;
+            }
+        }
+        return false;
     };
     /** Whether a thread runs on another executor and may run here too. */
     const placedMayRunHere = ()=>{
@@ -2041,7 +2061,13 @@ export function createScheduler(options){
     /** The placement whose crossing `answerCrossing` answers. @type {any} */
     let answeringOn = null;
     /** The thread and slice the processor had while another's crossing is answered. */
-    const heldProcessor = { thread: /** @type {any} */ (null), inSlice: false };
+    const heldProcessor = { thread: /** @type {any} */ (null), inSlice: false,
+        on: /** @type {Placement | null} */ (null) };
+    /** Takes that thread's registers, from where they are kept (`settle`). */
+    const takeHeld = ()=>{
+        const { thread } = heldProcessor;
+        thread.context = cpu.captureContext(thread.context);
+    };
     /**
      * A crossing of the thread on another executor (`answeringOn`), answered
      * with it as the current thread. One function for every crossing, not a
@@ -2068,6 +2094,7 @@ export function createScheduler(options){
         {
             heldProcessor.thread = was;
             heldProcessor.inSlice = wasInSlice;
+            heldProcessor.on = on;
             onProcessor = heldProcessor;
         }
         current = on.thread;
@@ -2082,6 +2109,7 @@ export function createScheduler(options){
             {
                 onProcessor = null;
                 heldProcessor.thread = null;
+                heldProcessor.on = null;
             }
             inSlice = wasInSlice;
             // Another executor can end this thread during the crossing.
@@ -3007,6 +3035,8 @@ export function createScheduler(options){
                 crossings: 0,
                 crossingsAt: 0,
                 crossRate: 0,
+                /** The mutex it waited for, for the report (`contention.js`). */
+                meeting: null,
                 /** Host ms its calls took this executor (`addHostTime`), a number from the start. */
                 hostTotal: 0,
                 /**
@@ -3184,6 +3214,7 @@ export function createScheduler(options){
 
         /** How many ready threads a Sleep(0) could give its turn to. */
         readyCount: readyNumber,
+        threadReady,
         /** The same for a Sleep(0) that crossed, the guest's word made right on the way. */
         readyNow(){
             publishReady();
@@ -3601,11 +3632,20 @@ export function createScheduler(options){
             const here = onProcessor ?? { thread: current, inSlice };
             if (thread === here.thread && thread !== null)
             {
-                if (here.inSlice)
+                if (here.inSlice || onProcessor !== null && answeringOn !== heldProcessor.on)
                 {
                     return false;
                 }
-                thread.context = cpu.captureContext(thread.context);
+                if (onProcessor === null)
+                {
+                    thread.context = cpu.captureContext(thread.context);
+                }
+                else
+                {
+                    // The processor holds the asker's while its call is answered, and that
+                    // executor's block this thread's: taken off there.
+                    cpu.onExecutor(answeringOn.remote.index, takeHeld);
+                }
                 return true;
             }
             const runs = ()=>placedElsewhere(thread);

@@ -312,11 +312,13 @@ export function localStorageSession(key){
         return local;
     };
 
+    const load = async()=>{
+        const text = store().getItem(key);
+        return text ? unpackSession(fromBase64(text)) : normaliseSession(null);
+    };
+
     return {
-        async load(){
-            const text = store().getItem(key);
-            return text ? unpackSession(fromBase64(text)) : normaliseSession(null);
-        },
+        load,
         /** @param {Session} session */
         async save(session){
             const { files, ...rest } = normaliseSession(session);
@@ -336,7 +338,7 @@ export function localStorageSession(key){
                 catch (e){
                     // All of it is one item: such a file goes on as it was saved last.
                     unread.push(...unreadOf(e));
-                    before ??= await this.load();
+                    before ??= await load();
                     whole.push(...before.files.filter(one=>one.path === file.path));
                 }
             }
@@ -740,9 +742,19 @@ export function opfsSession(key, directory){
          * @param {SessionChange[]} [changes]  what changed since the last save; none for all
          */
         save(session, changes){
-            const normal = normaliseSession(session);
-            const { files, registry } = normal;
-            const links = linksBytes(normal);
+            // A session is not made anew: that would read its registry.
+            const given = session && !Array.isArray(session) ? session : normaliseSession(session);
+            const files = given.files ?? [];
+            const links = linksBytes(given);
+            // Read only where it is written: reading it makes it.
+            const putRegistry = async(/** @type {any} */ into)=>{
+                const { registry } = given;
+                if (registry)
+                {
+                    await put(into, REGISTRY_ENTRY, registryBytes({ registry }));
+                }
+                return Boolean(registry);
+            };
             const linksText = links ? utf8.decode(links) : null;
             /** @type {FilesUnread['files']} */
             const unread = [];
@@ -774,10 +786,9 @@ export function opfsSession(key, directory){
                             await putHere(folder, file);
                         }
                     }
-                    if (registry)
+                    if (await putRegistry(folder))
                     {
                         keep.add(await entryName(REGISTRY_ENTRY));
-                        await put(folder, REGISTRY_ENTRY, registryBytes({ registry }));
                     }
                     if (links)
                     {
@@ -823,10 +834,7 @@ export function opfsSession(key, directory){
                             await putHere(folder, file);
                         }
                     }
-                    if (registry)
-                    {
-                        await put(folder, REGISTRY_ENTRY, registryBytes({ registry }));
-                    }
+                    await putRegistry(folder);
                     if (unread.length === 0)
                     {
                         await drop(dir, legacy);
@@ -837,10 +845,7 @@ export function opfsSession(key, directory){
                 {
                     if (change.kind === 'registry')
                     {
-                        if (registry)
-                        {
-                            await put(folder, REGISTRY_ENTRY, registryBytes({ registry }));
-                        }
+                        await putRegistry(folder);
                         continue;
                     }
                     // A record of the file changed, its number or its attributes,

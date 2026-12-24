@@ -230,8 +230,8 @@ test('text is composited from the glyph coverage in the text colour', ()=>{
     assert.ok(measured);
     const metrics = {
         cellWidth: measured.aveCharWidth, cellHeight: measured.height, ascent: measured.ascent,
-        glyphs: (/** @type {number} */ code, /** @type {any} */ read, /** @type {any} */ arg)=>
-            engine.glyph(code, request, read, arg),
+        glyphs: (/** @type {string} */ text, /** @type {any} */ read, /** @type {any} */ arg)=>
+            engine.string(text, request, read, arg),
     };
     assert.equal(textExtent('AB', metrics), 10, 'the extent is the sum of the advances');
     assert.equal(textExtent('AB', metrics, [7, 7]), 14, 'unless the program supplied them');

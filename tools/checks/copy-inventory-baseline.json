@@ -232,17 +232,16 @@
    "block copied (TypedArray.from)": 5
   },
   "src/layers/graphics/d3d8/render.js": {
-   "block copied (.slice)": 3,
+   "block copied (.slice)": 2,
    "block into a JS array (Array.from)": 1,
    "block into a JS array ([...])": 1,
-   "block into block (.set)": 19,
+   "block into block (.set)": 26,
    "guest -> host (readMemory)": 10,
    "guest -> unverified destination": 5,
    "guest read use": 10
   },
   "src/layers/graphics/d3d8/stateblock.js": {
-   "block copied (TypedArray.from)": 2,
-   "block into block (.set)": 1
+   "block copied (TypedArray.from)": 2
   },
   "src/layers/graphics/d3d8/verify-dynamic.js": {
    "block into a JS array (Array.from)": 1,
@@ -271,8 +270,7 @@
    "block into block (.set)": 3
   },
   "src/layers/graphics/d3d9/stateblock.js": {
-   "block copied (TypedArray.from)": 2,
-   "block into block (.set)": 2
+   "block copied (TypedArray.from)": 2
   },
   "src/layers/graphics/d3d9/wgsl.js": {
    "block into a JS array ([...])": 2
@@ -295,9 +293,6 @@
   },
   "src/layers/graphics/gdi/fonts.js": {
    "block copied (.slice)": 1,
-   "block into block (.set)": 1
-  },
-  "src/layers/graphics/gdi/screen.js": {
    "block into block (.set)": 1
   },
   "src/layers/graphics/gdi/surface.js": {
@@ -402,15 +397,17 @@
    "block copied (.slice)": 2,
    "block into block (.set)": 1
   },
+  "src/layers/graphics/remote/capture-memory.js": {
+   "block into block (.set)": 1,
+   "guest window (may join frames)": 1
+  },
   "src/layers/graphics/remote/capture.js": {
    "block copied (.slice)": 1,
    "block into block (.set)": 2
   },
   "src/layers/graphics/remote/connect.js": {
+   "block into block (.set)": 2,
    "host -> guest (writeMemory)": 1
-  },
-  "src/layers/graphics/remote/draw-check.js": {
-   "guest -> unverified destination": 1
   },
   "src/layers/graphics/remote/in-place.js": {
    "block into block (.set)": 1,
@@ -424,6 +421,9 @@
   },
   "src/layers/graphics/remote/ring.js": {
    "block into block (.set)": 1
+  },
+  "src/layers/graphics/remote/screen-there.js": {
+   "cloned to another thread (postMessage)": 2
   },
   "src/layers/graphics/remote/wire.js": {
    "block copied (.slice)": 1,
@@ -493,9 +493,6 @@
   "src/layers/graphics/seam/shader-validator.js": {
    "host -> guest (writeMemory)": 1
   },
-  "src/layers/graphics/seam/shadow.js": {
-   "block into block (.set)": 1
-  },
   "src/layers/graphics/seam/structs.js": {
    "block copied (.slice)": 2,
    "block into block (.set)": 3,
@@ -530,6 +527,9 @@
    "block copied (.slice)": 2,
    "block copied (new TypedArray)": 2
   },
+  "src/layers/graphics/webgpu/internal/kept-block.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/graphics/webgpu/internal/presenter.js": {
    "block copied (.slice)": 3,
    "block into a JS array ([...])": 2,
@@ -537,7 +537,7 @@
    "guest read use": 1
   },
   "src/layers/graphics/webgpu/internal/programmable.js": {
-   "block into block (.set)": 7
+   "block into block (.set)": 3
   },
   "src/layers/graphics/webgpu/internal/reference.js": {
    "block copied (TypedArray.from)": 1
@@ -547,6 +547,9 @@
   },
   "src/layers/graphics/webgpu/internal/uploadable.js": {
    "block into block (.set)": 1
+  },
+  "src/layers/graphics/webgpu/internal/word-table.js": {
+   "block copied (.slice)": 1
   },
   "src/layers/input/dinput/devices.js": {
    "block into block (.set)": 2
@@ -585,8 +588,7 @@
    "guest read use": 2
   },
   "src/layers/media/internal/decoder.js": {
-   "block copied (.slice)": 1,
-   "block into block (.set)": 2
+   "block copied (.slice)": 1
   },
   "src/layers/media/internal/encoded-image.js": {
    "block into block (.set)": 1
@@ -674,7 +676,6 @@
   },
   "src/layers/win32/advapi32/registry.js": {
    "block copied (.slice)": 2,
-   "block into a JS array ([...])": 1,
    "block into block (.set)": 1
   },
   "src/layers/win32/advapi32/security.js": {
@@ -803,6 +804,9 @@
   "src/layers/win32/comdlg32/open-file-name.js": {
    "guest -> host, string": 2
   },
+  "src/layers/win32/common/automation.js": {
+   "guest -> host, string": 1
+  },
   "src/layers/win32/common/compound-writer.js": {
    "block into block (.set)": 7
   },
@@ -907,7 +911,7 @@
   },
   "src/layers/win32/d3dx9/constants.js": {
    "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 5
+   "host -> guest (writeMemory)": 4
   },
   "src/layers/win32/d3dx9/effect-binary.js": {
    "block copied (.slice)": 3,
@@ -919,7 +923,7 @@
    "guest -> host (readMemory)": 1,
    "guest -> host, string": 2,
    "guest read use": 1,
-   "host -> guest (writeMemory)": 14
+   "host -> guest (writeMemory)": 13
   },
   "src/layers/win32/d3dx9/font.js": {
    "host -> guest (writeMemory)": 2
@@ -1025,6 +1029,9 @@
   "src/layers/win32/dwrite/sfnt.js": {
    "block into block (.set)": 1,
    "host -> guest (writeMemory)": 1
+  },
+  "src/layers/win32/gameux/functions.js": {
+   "guest -> host, string": 1
   },
   "src/layers/win32/gdi32/drawing.js": {
    "block into block (.set)": 1,
@@ -1224,7 +1231,7 @@
   },
   "src/layers/win32/kernel32/process.js": {
    "guest -> host, string": 5,
-   "host -> guest (writeMemory)": 4
+   "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/kernel32/profile.js": {
    "block into block (.set)": 3,
@@ -1289,8 +1296,7 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/kernel32/threading.js": {
-   "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 2
+   "guest -> host, string": 2
   },
   "src/layers/win32/kernel32/timezones.js": {
    "block copied (.slice)": 2
@@ -1999,8 +2005,7 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/user32/dialogs.js": {
-   "guest -> host, string": 1,
-   "host -> guest (writeMemory)": 1
+   "guest -> host, string": 1
   },
   "src/layers/win32/user32/dlgdir.js": {
    "guest -> host, string": 1,
@@ -2169,7 +2174,8 @@
    "block into block (.set)": 1
   },
   "src/system/guest-code.js": {
-   "block copied (new TypedArray)": 1
+   "block copied (new TypedArray)": 1,
+   "host -> guest (writeMemory)": 1
   },
   "src/system/guid.js": {
    "host -> guest (writeMemory)": 1

@@ -25,7 +25,7 @@ import { recordedDirect3D } from './direct3d.js';
 import { recordedDirect3D7 } from './d3d7.js';
 import { recordedOpengl } from './opengl.js';
 import { recordedDirect3D10 } from './d3d10.js';
-import { writeTextureFrom } from '../webgpu/internal/uploadable.js';
+import { framePresenter } from './pictures.js';
 
 /**
  * The run's memory as this thread opened it (Cellar's `createMemory` or `openMemory`).
@@ -35,7 +35,6 @@ import { writeTextureFrom } from '../webgpu/internal/uploadable.js';
  *     entryBytes?: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
  */
 
-/** GPUTextureUsage, here without the browser's global. */
 /**
  * The least time between batches of calls no call waits on: a millisecond
  * keeps the played side fed many times a frame, at a fraction of the
@@ -54,8 +53,6 @@ const BATCH_GAP_MS = 1;
  */
 const OWNS_NAMES = Object.freeze({ opengl: 'texels', d3d8: 'texels', d3d9: 'texels',
     d3d10: 'resources' });
-
-const USAGE = { COPY_SRC: 0x01, COPY_DST: 0x02, TEXTURE_BINDING: 0x04, RENDER_ATTACHMENT: 0x10 };
 
 /**
  * What of a root's services crosses to its twin: the plain values -- the
@@ -273,146 +270,6 @@ export async function attachGraphicsWorker(run, worker, said = console.error, ti
 }
 
 /**
- * @typedef {(frame: { surface: any, frameIndex: number, source?: number }) => void} Present
- * @param {any} device @param {Present | undefined} presentTo @param {() => void} refused
- */
-function framePresenter(device, presentTo, refused){
-    /**
-     * The one texture frames go into, with what a copy into it is handed, made with it.
-     * @type {{ texture: any, view: any, width: number, height: number, format: string,
-     *     destination: { texture: any }, extent: number[] } | null}
-     */
-    let surface = null;
-    let frames = 0;
-    // A copy's source and a write's layout, filled again a frame: the queue reads them
-    // before it returns.
-    /** @type {{ source: any }} */
-    const external = { source: null };
-    const layout = { bytesPerRow: 0 };
-    /**
-     * @param {{ bitmap?: any, pixels?: Uint8Array, bytesPerRow?: number, width?: number,
-     *     height?: number, frameIndex: number, format: string, source?: number }} frame
-     */
-    const present = frame=>{
-        const { bitmap, pixels, bytesPerRow, frameIndex, format, source: drewFor } = frame;
-        if (!device || !presentTo)
-        {
-            bitmap?.close?.();
-            return;
-        }
-        // A frame counted, not sent: presented with no picture to show.
-        if (!bitmap && !pixels)
-        {
-            frames++;
-            presentTo(drewFor === undefined ? { surface: null, frameIndex }
-                : { surface: null, frameIndex, source: drewFor });
-            return;
-        }
-        const width = bitmap ? bitmap.width : /** @type {number} */ (frame.width);
-        const height = bitmap ? bitmap.height : /** @type {number} */ (frame.height);
-        if (!surface || surface.width !== width || surface.height !== height
-            || surface.format !== format)
-        {
-            surface?.texture.destroy();
-            const texture = device.createTexture({
-                label: 'graphics-worker-frame',
-                size: [width, height],
-                format,
-                usage: USAGE.COPY_SRC | USAGE.COPY_DST | USAGE.TEXTURE_BINDING
-                    | USAGE.RENDER_ATTACHMENT,
-            });
-            surface = { texture, view: texture.createView(), width, height, format,
-                destination: { texture }, extent: [width, height] };
-        }
-        // The queue keeps the copy behind the presenter's use of the last
-        // frame, so one texture serves every frame.
-        if (bitmap)
-        {
-            try
-            {
-                external.source = bitmap;
-                device.queue.copyExternalImageToTexture(external, surface.destination,
-                    surface.extent);
-            }
-            catch (e){
-                // Safari refuses a picture taken from the worker's WebGPU
-                // canvas as an external image (InvalidStateError). The worker
-                // sends the frames as bytes from the next on; this one is not
-                // shown.
-                if (/** @type {any} */ (e)?.name !== 'InvalidStateError')
-                {
-                    throw e;
-                }
-                refused();
-                return;
-            }
-            finally
-            {
-                external.source = null;
-                bitmap.close?.();
-            }
-        }
-        else
-        {
-            // Held where there is no bitmap: a frame of neither is not presented.
-            layout.bytesPerRow = bytesPerRow ?? width * 4;
-            writeTextureFrom(device.queue, surface.destination, /** @type {Uint8Array} */ (pixels),
-                layout, surface.extent);
-        }
-        frames++;
-        presentTo(drewFor === undefined ? { surface, frameIndex }
-            : { surface, frameIndex, source: drewFor });
-    };
-
-    return { present, frames: ()=>frames, dispose(){
-        surface?.texture.destroy();
-        surface = null;
-    } };
-}
-
-/**
- * The process holds the pixels until this side has submitted the upload.
- * A final drain on the same link orders their release after the last frame.
- *
- * @param {Pick<import('@bottlify/cellar').MemoryHandle, 'place' | 'memory' | 'give'>} run
- * @param {any} device @param {Present} presentTo
- */
-export function processDisplay(run, device, presentTo){
-    const at = run.place(SHOWN_BYTES);
-    const shown = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
-        run.memory.buffer)), at, true);
-    const presentation = framePresenter(device, presentTo, ()=>{});
-    return {
-        at,
-        handlers: {
-            /**
-             * @param {number} start @param {number} length @param {number} width
-             * @param {number} height @param {number} bytesPerRow @param {string} format
-             * @param {number} frameIndex
-             */
-            frame(start, length, width, height, bytesPerRow, format, frameIndex){
-                try
-                {
-                    const pixels = new Uint8Array(bufferReaching(run.memory, start + length),
-                        start, length);
-                    presentation.present({ pixels, width, height, bytesPerRow, format,
-                        frameIndex });
-                }
-                finally
-                {
-                    shown.show(frameIndex, sharedNow());
-                }
-            },
-            drain: ()=>shown.serial(),
-        },
-        dispose(){
-            presentation.dispose();
-            run.give(at);
-        },
-    };
-}
-
-/**
  * The cache's index and each owner's channel live in the run. The views
  * may have been made before the last growth, so send only their places.
  *
@@ -495,8 +352,7 @@ const showing = connections=>{
  */
 const shownFor = (run, link)=>{
     const at = run.place(SHOWN_BYTES);
-    const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
-    const shown = openShown(buffer, at, true);
+    const shown = openShown(run.memory, at, true);
     link.link.tell('graphics', 'showing', [at]);
     return shown;
 };
@@ -509,7 +365,7 @@ const shownFor = (run, link)=>{
  *
  * @param {RunMemory} run @param {(data: any) => void} frame
  */
-const toldFrames = (run, frame)=>{
+export const toldFrames = (run, frame)=>{
     const back = { count: 0, ms: 0, maxMs: 0, early: 0 };
     /** @type {{ frameIndex: number, source: number | undefined }} */
     const counted = { frameIndex: 0, source: undefined };
@@ -541,12 +397,13 @@ const toldFrames = (run, frame)=>{
                 frame(counted);
                 return;
             }
-            const buffer = run.memory.buffer;
             const length = bytesPerRow * height;
             const { pixels } = readBack;
-            if (pixels.buffer !== buffer || pixels.byteOffset !== at || pixels.length !== length)
+            // A view is right for good: a growth leaves the bytes it shows where they are.
+            if (pixels.byteOffset !== at || pixels.length !== length)
             {
-                readBack.pixels = new Uint8Array(buffer, at, length);
+                readBack.pixels = new Uint8Array(bufferReaching(run.memory, at + length), at,
+                    length);
             }
             readBack.bytesPerRow = bytesPerRow;
             readBack.width = width;
@@ -668,6 +525,8 @@ function join(worker, connection, run, link){
  * @param {(frame: { surface: any, frameIndex: number, source?: number }) => void}
  *     [options.presentTo]  where a frame goes, as the backend of this thread hands its
  *     own on, with the process that drew it where the worker was told
+ * @param {import('./pictures.js').UploadLayer} [options.uploadLayer]
+ *     writes a named picture into its retained layer
  * @param {() => void} [options.framePlayed]  where this thread shows no frames (no
  *     `presentTo`): told each time the worker has played one of its presents, where
  *     its frame ends for the journal
@@ -761,10 +620,58 @@ export function connectGraphicsWorker(options){
     /** @type {ReturnType<typeof createSender>[]} */
     const senders = [];
     const readBack = { sent: 0, shared: 0 };
+    /**
+     * The roots the program let go of whose played side is still catching up, each with its
+     * end. One the program has makes 19 MB of the run's memory its own (`placeRings`,
+     * `placeLending`), so it ends as it is let go of, not with the process.
+     *
+     * @type {Map<ReturnType<typeof createSender>, Promise<void>>}
+     */
+    const ending = new Map();
+    /** @param {ReturnType<typeof createSender>} sender */
+    const end = async sender=>{
+        // Not inside the call that let it go, whose record is not written yet.
+        await Promise.resolve();
+        await sender.finish();
+        ending.delete(sender);
+        lentTo.delete(sender);
+        // The last let go of stays in the reports: often the program's only one.
+        const before = senders.findIndex(one=>one !== sender && one.ended());
+        if (before >= 0)
+        {
+            senders.splice(before, 1);
+        }
+    };
+    /**
+     * The roots that lend: the number the worker knows each by, and the growths it was told.
+     *
+     * @type {Map<ReturnType<typeof createSender>, { id: number, grown: number }>}
+     */
+    const lentTo = new Map();
+    memoryGrown?.(()=>{
+        const now = sharedMemory?.() ?? null;
+        if (now === null)
+        {
+            return;
+        }
+        for (const [sender, one] of lentTo)
+        {
+            if (!sender.closed())
+            {
+                one.grown++;
+                // A lending root's RAM lies in the run's memory (`lendable`): on the
+                // link it goes as its place there. As a view it would span the link's
+                // own stash, which the link copies rather than names.
+                link.link.tell('graphics', 'memory', [one.id, now.byteOffset, now.byteLength,
+                    one.grown]);
+                sender.grew(one.grown);
+            }
+        }
+    });
 
     const presentation = framePresenter(device, presentTo, ()=>{
         link.link.tell('graphics', 'frames', ['pixels']);
-    });
+    }, options.uploadLayer);
 
     /** Frames the worker presented and replaced before they were sent. */
     let dropped = 0;
@@ -866,7 +773,7 @@ export function connectGraphicsWorker(options){
             const plain = { ...plainOf(services), pointerSize };
             const root = { id, api, options: plain, places, source, frameLatency: maxFrameLatency };
             link.link.tell('graphics', 'root', [{ ...root,
-                memory: lending && memory ? { at: memory.byteOffset, length: memory.length }
+                memory: lending && memory ? { at: memory.byteOffset, length: memory.byteLength }
                     : null,
                 lending: lending && { at: lending.at, slots: lending.slots,
                     stash: lending.stash, ...tableShape },
@@ -903,22 +810,10 @@ export function connectGraphicsWorker(options){
             });
             if (lending)
             {
-                let grown = 0;
-                memoryGrown?.(()=>{
-                    const now = sharedMemory?.() ?? null;
-                    if (now !== null && !sender.closed())
-                    {
-                        grown++;
-                        // A lending root's RAM lies in the run's memory (`lendable`): on the
-                        // link it goes as its place there. As a view it would span the link's
-                        // own stash, which the link copies rather than names.
-                        link.link.tell('graphics', 'memory',
-                            [id, now.byteOffset, now.length, grown]);
-                        sender.grew(grown);
-                    }
-                });
+                lentTo.set(sender, { id, grown: 0 });
             }
             senders.push(sender);
+            const letGo = ()=>void ending.set(sender, end(sender));
             switch (api)
             {
                 case 'opengl':
@@ -926,7 +821,8 @@ export function connectGraphicsWorker(options){
                         lending ? holdPages : undefined);
                 case 'd3d7':
                     return recordedDirect3D7(services.ddraw,
-                        { ...services, holdPages: lending ? holdPages : undefined }, sender);
+                        { ...services, gone: letGo,
+                            holdPages: lending ? holdPages : undefined }, sender);
                 case 'd3d10':
                     return recordedDirect3D10(factory,
                         { ...services, holdPages: lending ? holdPages : undefined }, sender);
@@ -935,6 +831,7 @@ export function connectGraphicsWorker(options){
                     // occlusion counts into the query blocks itself.
                     return recordedDirect3D(factory,
                         { ...services,
+                            gone: letGo,
                             countsInGuest: Boolean(lending) && countsInGuest,
                             holdPages: lending ? holdPages : undefined }, sender);
             }
@@ -1077,7 +974,7 @@ export function connectGraphicsWorker(options){
             const ends = [];
             for (const sender of senders)
             {
-                ends.push(sender.finish());
+                ends.push(ending.get(sender) ?? sender.finish());
             }
             await Promise.all(ends);
             presentation.dispose();

@@ -71,7 +71,7 @@ is ignored; `executors`, the older name of `cpu.cores`, is refused.
 
 | Option | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `canvas` | `HTMLCanvasElement` | none | The viewport. Its control is transferred once; a second program in the same canvas reuses the worker. |
+| `canvas` | `HTMLCanvasElement` | none | The viewport. Its control is transferred once; a second program in the same canvas reuses the workers, and needs the graphics worker if the first had it. |
 | `container` | `Element` | none | Instead of `canvas`: a canvas is made inside it. With neither, the run has no display. |
 | `host` | `'worker'` \| `'thread'` | `'worker'` where `Worker` exists | Where the engine runs. `thread` runs it on the calling thread over the same protocol. |
 | `workerUrl` | string \| `URL` | beside the module | Where `engine.worker.js` is loaded from, for a bundler that moves it; its `core-*.js` chunks go with it. |
@@ -81,7 +81,7 @@ is ignored; `executors`, the older name of `cpu.cores`, is refused.
 | `desktop` | `{ picture? }` | none | What the desktop shows where no window is: `picture` is `{ width, height, bits }`, 32 bits a pixel (B, G, R, unused), top row first, scaled to the screen. Absent: the desktop colour. |
 | `maxFps` | number | 60 | The display's refresh rate the program is told, which its vertical sync keeps to; 0 for none. |
 | `graphics` | `{ compressedTextures?, maxFrameLatency?, videoMemory?, driverRules? }` | `false`, 3, the `graphicsApi` preset's, `'legacy'` | The device's settings ([configuration.md](configuration.md#graphics)). |
-| `device.graphicsWorker` | `true` \| `'pixels'` \| `false` | `true` | Draw Direct3D 7–11 and OpenGL in a graphics worker that sends each frame back as an `ImageBitmap` (as bytes on SwiftShader, which makes no picture of a worker's canvas); `'pixels'` sends the frame's bytes instead; `false` draws on the engine thread. |
+| `device.graphicsWorker` | `true` \| `'pixels'` \| `false` | `true` | Draw Direct3D 7–11 and OpenGL in a graphics worker that shows each frame on the canvas itself; on SwiftShader, and with `'pixels'`, it sends the frame's bytes back to the engine thread, which shows them; `false` draws on the engine thread. |
 | `audio` | `{ drained?, sampleRate?, port? }` | `false`, none, none | The sound output, as `openSpeaker().audioOptions()` gives it ([configuration.md](configuration.md#audio)). |
 
 ### Storage, bundles and discs
@@ -148,12 +148,14 @@ what every run uses.
 | `cork.poolPerProcess` | the host's cores less the program's and two, at least 1 | The most translation workers of the run's pool one process gets. |
 | `cork.poolCapacity` | the host's cores less two, at least 1 | The translation workers the run's pool holds for every process together before it lets one more join a process whose translation lags. A process (and each of its other executors) is lent its first past it: one left waiting would interpret. A process whose workers sat idle 5 s gives back its first and translates on its own thread until it is lent one again. |
 | `win32.handleWords` | `true` | `false` leaves every WaitForSingleObject, ReleaseMutex, ReleaseSemaphore, SetEvent and ResetEvent to the host, with no answers in the guest. |
+| `win32.userWords` | `false` | `true` has GetCursorPos, ShowCursor, GetForegroundWindow and PeekMessage answered in the guest where a word of theirs says enough; a list of those names, only the ones in it. Off because one game measured drew fewer frames with it. |
 | `graphics.guestCode` | `true` | `false` traps every Direct3D 8 and 9 call to the host: a fault that goes away with it is in the guest code that keeps the program's state, its calls in order and its reference counts in guest memory. |
 | `graphics.guestTraps` | `[]` | With `guestCode` on, the parts of that guest code kept as traps anyway: methods by name, or the groups `getters`, `ring`, `locks`, `levels`, `counts`, and `moves` (a DISCARD under draws comes to the host instead of moving the buffer onto a spare storage in the guest). |
 | `graphics.draw` | `true` | `false` draws nothing: no API reaches the GPU or the graphics worker, OpenGL is not rasterised, and every API keeps the state a program sets and answers what it asks. A Direct3D 9 occlusion query then counts every pixel of the target, so a program culls nothing it would draw. For measuring a program's own work. |
 | `graphics.raster` | `true` | `false` leaves OpenGL primitives drawn without a GPU unrasterised. |
 | `graphics.verifyDynamic` | `false` | With a graphics worker: every Direct3D draw from a dynamic buffer compares the bytes its indices reach in the worker's copy of guest memory with the buffer's copy as the draw is recorded, and with the GPU buffer it binds once its frame is submitted (4 MB a frame read back); the report's `verifyDynamic` counts the ranges that differ (`copyStale`, `gpuStale`) and the vertices indices reach past a draw's declared range (`beyond`). |
 | `device.*` | | `dumpDraws`, `dumpEvery`, `maxDraws`, `skipTexture`, `probeTexture`, `keepImages`, `digestTexels` (every OpenGL upload's bytes digested for the diagnostics; a production bundle has none), `fog`, `mips`: per-draw dumps and one-variable-off runs of a device on the engine's thread. |
+| `audio.soundRows` | `true` | `false` leaves every GetCurrentPosition, Lock and Unlock of a DirectSound buffer to the host, with no answers in the guest. |
 | `audio.mp3` | `true` | `false`: the program decodes MP3 with the library it ships rather than the engine's provider for Miles. |
 
 While a program runs, `app.debug` switches more of these from that moment on: `checkDraws(on)`
@@ -207,7 +209,7 @@ counts the frames that went so.
 
 | Member | What it does |
 | --- | --- |
-| `run({ maxTurns? })` | Runs the program; resolves with its exit code. Rejects with an error whose `reason` is `stopped` when `stop()` ended it, `disposed` when the run is disposed under it. |
+| `run({ maxTurns?, timeoutMs? })` | Runs the program until it ends or is stopped; resolves with its exit code. There is no limit unless one is named: `maxTurns`, scheduler turns in which the program ran something, or `timeoutMs`, milliseconds by the wall clock whatever it did, both for ending a program that would not end. Rejects with an error whose `reason` is `stopped` when `stop()` ended it, `disposed` when the run is disposed under it, `runaway` at `maxTurns` or `timeoutMs`, `guest-fault` at a fault nothing in the program handles - whatever `concurrency` is. A child ended so ends alone, with the code -1. |
 | `pause()`, `resume()` | Hold the run, and go on from the same place. |
 | `stop()` | Ends the run - the program, paused or not, and every process it started: `run()` rejects once they are gone. No `error` event is told, and the engine still answers (its report, its files) until `dispose()`. Nothing when no run is under way. |
 | `dispose()` | Ends the run - the program and every process it started - and frees the engine; the worker stays with the canvas. |
@@ -221,7 +223,7 @@ counts the frames that went so.
 | `audio.memory()`, `audio.format()` | The output's shared table and `{ sampleRate, channels }`, for the `AudioWorkletNode`; the table is null until the program opens its first sound device, and comes then as `sound-table` with `id: 'run'`. `readSoundTable(table)` from `@bottlify/core/sound-meter` reads the speaker off it without asking the engine: `{ rate, blocks, starvedBlocks, starvedFrames }`, the device's rate and, since the table was made, the output blocks asked for, those found short and the frames they lacked - the gaps heard as a crackle. A sound meter's source. |
 | `adapter` | `{ vendor, architecture, description }` of the GPU the engine opened. |
 | `canvas`, `host` | The viewport and where the engine runs. |
-| `frames()`, `presented()` | Frames shown so far; the history of presents. |
+| `frames()`, `presented()` | Frames shown so far; the history of presents: `{ count, history }`, with `history` null and `notRecorded` saying why where the graphics worker shows the frames. |
 | `frameClock()` | A promise of the run's frame clock: a `Uint8Array` over its range of the run's memory, which the engine writes each frame's time into as it reaches the canvas, every API and path alike; `null` before a program starts, and a new one each run. Open it once with `openFrameClock(memory)` from `@bottlify/core/frame-clock` and `read(since, times)` it on the page's own animation frames, without asking the engine again: it answers the frames shown so far and fills the caller's `times` with the newest 1023 times after the `since`-th frame, milliseconds of the engine's clock - only their gaps mean anything. An fps meter's source. |
 | `files.list(path)`, `files.read(path)` | The volume as the program sees it; `read` is a promise of the whole file (a lazily read bundle's blocks fetched first), null for no file. |
 | `session.export()`, `registry().toJSON()` | After the exit: the files the program wrote (with `collectOnExit`) and its registry. A file with more than one name (a hard link) is in the list under each of its names, with the same bytes. A file of an `opfs` session the program did not write is `{ path, size, read(offset?, length?) }`, its bytes read when asked. On the engine's own thread, one of the bundle's it wrote only a part of has `size` and `read` beside its `bytes`, which throw while some of the bundle's part is not here. Where the bundle cannot be fetched that `read` rejects with an error naming the file; an exit that carries the files (`collectOnExit`) fails whole then, as an installation short of a file is none. |
@@ -246,12 +248,12 @@ counts the frames that went so.
 | `message-box` | `{ id, text, caption, type, buttons, defaultButton, icon }` | The program shows a message box; answer it with `answerMessageBox`. |
 | `program-error` | `{ text, caption, type, trace }` | The program shows a box that reports it is going down: one after it handed an exception to error reporting (`ReportFault`), or one with the stop icon modal to the whole task or system, as the system's and the C runtime's fatal boxes are. The box is still drawn on its desktop; this is for the page to put in front of the person. `trace` is the engine's last account of the run, the exception's among it. |
 | `output` | `{ handle, text }` | The program wrote to a standard handle. |
-| `cursor` | `{ width, height, hotSpot, bgra, shown }` | The program's cursor changed. |
+| `cursor` | `{ width, height, hotSpot, bgra, shown }` | The program's cursor changed. Of several processes the last to change its own is told, and as one ends the last still standing's; the page's own, `{ shown: true }`, once none is left. |
 | `cursor-moved` | `{ x, y }` | The cursor moved, by the pointer or by the program: its position as a fraction of the viewport each way. A locked pointer has no browser cursor, so the page draws the program's here. |
 | `clipboard` | `{ text }` | The program put text on the clipboard. |
 | `open-url` | `{ url }` | The program asked the shell to open an address (a link, a `.url` shortcut); the page decides whether to open it. |
 | `divergence` | `{ api, detail }` | A call answered differently from Windows: accepted, and not all of it done. Said once; journalled as a warning. |
-| `loss` | `{ api, detail, seen? }` | Something the program made did not happen at all: a draw or a frame dropped, an object the GPU refused. Said the first time and every 256th with `seen`, the count; journalled as an error. The program is not stopped. With the engine in a worker, the page says its own as `api: 'page'` (a subscription or the input's attach that failed), on the console where no handler listens. |
+| `loss` | `{ api, detail, seen?, code? }` | Something the program made did not happen at all: a draw or a frame dropped, an object the GPU refused. `code` `'DISK_FULL'`: the run's cache has no room for what the program writes; it holds as much as the smaller of `memorySize` and `machineMemory`. Said the first time and every 256th with `seen`, the count; journalled as an error. The program is not stopped. With the engine in a worker, the page says its own as `api: 'page'` (a subscription or the input's attach that failed), on the console where no handler listens. |
 | `error` | the failure | A failure inside the engine. |
 | `windows` | `{ windows, because }` | `windows: 'auto'` chose this Windows for the run; `because` says what of the program's image decided it. |
 | `present-failed` | the failure | A frame could not be shown. |

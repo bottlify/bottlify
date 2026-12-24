@@ -6,12 +6,15 @@
 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { Worker as NodeWorker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { createApp } from './create.js';
 import { createRemoteApp } from './remote.js';
 import {
-    postAsItIs, serveEngine, watchFrom, WORKER_YIELD_MS,
+    postAsItIs, serveEngine, watchFrom,
 } from './serve.js';
+import { WORKER_YIELD_MS } from './engine-pacing.js';
 import { serveKeeper } from './keeper.js';
 import { openFrameClock } from './frame-clock.js';
 import { PAGE_YIELD_MS } from '../app.js';
@@ -115,6 +118,8 @@ function fakeApp({ capacity = 4096, run = testRun } = {}){
         levels: /** @type {any[]} */ ([]),
         disposed: 0,
         exitWith: /** @type {number | Error} */ (7),
+        /** The options its last run was given. */
+        ranWith: /** @type {any} */ (undefined),
         /** @param {string} name @param {any} payload */
         emit(name, payload){
             events.emit(name, payload);
@@ -135,7 +140,8 @@ function fakeApp({ capacity = 4096, run = testRun } = {}){
         },
         on: (/** @type {string} */ name, /** @type {(payload: any) => void} */ handler)=>
             events.on(name, handler),
-        async run(){
+        async run(/** @type {any} */ options){
+            app.ranWith = options;
             if (app.exitWith instanceof Error)
             {
                 throw app.exitWith;
@@ -361,7 +367,9 @@ function openTestKeeper(){
  * @param {Partial<import('./messages.js').StartOptions>} [options]
  * @param {{ threaded?: boolean, now?: () => number, gpu?: any,
  *     journal?: { capacity?: number },
- *     duringBuild?: (app: any) => void, on?: Record<string, (event: any) => void> }} [deps]
+ *     screenOf?: any,
+ *     duringBuild?: (app: any) => void | Promise<void>,
+ *     on?: Record<string, (event: any) => void> }} [deps]
  */
 async function connect(options = {}, { journal, duringBuild, on, ...deps } = {}){
     const channel = new MessageChannel();
@@ -386,7 +394,7 @@ async function connect(options = {}, { journal, duringBuild, on, ...deps } = {})
             // What `buildApp` does for real: emit before the `start` request's
             // answer is even posted back, let alone before a page's `on()` for
             // that name can run.
-            duringBuild?.(app);
+            await duringBuild?.(app);
             return app;
         },
     });
@@ -990,6 +998,18 @@ test('a message crosses as it is: a refused field leaves the original bytes inta
         assert.equal(seen[2].shared[3], 24);
         assert.deepEqual(seen[2], { kept: 1, shared });
     });
+
+test('a run is given the limits the page named, and none where it named none', async()=>{
+    const { remote, app } = await connect();
+    await remote.run();
+    assert.equal(app.ranWith, undefined);
+    for (const limits of [{ maxTurns: 5 }, { timeoutMs: 300 }])
+    {
+        await remote.run(limits);
+        assert.deepEqual(app.ranWith, limits);
+    }
+    await remote.dispose();
+});
 
 test('a failed run rejects with the reason and trace the page shows', async()=>{
     const { remote, app } = await connect();
@@ -1625,4 +1645,110 @@ test('dense ranges and shared buffers keep their boundaries when rebuilt on the 
     const [received] = remote.session.export();
     assert.equal(received.pieces[0].buffer, received.pieces[5].buffer);
     assert.deepEqual([...received.bytes], [21, 2, 5, 6, 7, 8, 9, 10, 0, 0, 3, 4]);
+});
+
+/**
+ * Graphics workers as the engine makes them, in threads that take the canvas and draw nothing
+ * (`graphics-stays.worker.fixture.js`), and the program's run they join.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {{ leaves: boolean }} how  whether one comes out of its run
+ */
+async function drawingThreads(t, how){
+    const run = await createMemory({ memory: { hot: 16 << 20 } });
+    t.after(()=>run.close());
+    /** @type {{ thread: NodeWorker, canvases: any[] }[]} */
+    const workers = [];
+    /** @type {Record<string, any>} */
+    const globals = globalThis;
+    const before = { Worker: globals.Worker, OffscreenCanvas: globals.OffscreenCanvas };
+    t.after(async()=>{
+        Object.assign(globals, before);
+        await Promise.all(workers.map(({ thread })=>thread.terminate()));
+    });
+    globals.Worker = class extends NodeWorker {
+        constructor(){
+            super(new URL('./graphics-stays.worker.fixture.js', import.meta.url),
+                { workerData: how });
+            workers.push({ thread: this, canvases: [] });
+        }
+
+        /** The canvas here is no transferable. @param {any} message @param {any} [moved] */
+        postMessage(message, moved){
+            if (message?.type === 'canvas')
+            {
+                workers.find(({ thread })=>thread === this)?.canvases.push(message.canvas);
+                return;
+            }
+            super.postMessage(message, moved);
+        }
+    };
+    globals.OffscreenCanvas = class {
+        static [Symbol.hasInstance] = ()=>true;
+    };
+    /** @type {any[]} */
+    const drawings = [];
+    const wire = await connect({}, { screenOf: undefined, duringBuild: async built=>{
+        drawings.push(await built.options.device.openWorker(run));
+    } });
+    /** Another program over the same worker. @param {any} canvas */
+    const next = canvas=>{
+        const keeper = openTestKeeper();
+        opened.push(()=>keeper.close());
+        return createRemoteApp({ worker: wire.worker, canvas, keeper: keeper.port,
+            options: { executable: Uint8Array.of(0x4d, 0x5a), imagePath: 'C:\\App\\a.exe',
+                bundle: { url: 'http://bundle/b.btl', id: 'b', store: null } } });
+    };
+    return { ...wire, run, workers, drawings, next };
+}
+
+for (const { how, dies, said } of [
+    { how: 'keeps a part of its run open', dies: false,
+        said: /did not leave its run, and is ended with the canvas: .*an end of a lending/ },
+    { how: 'died', dies: true, said: /did not leave its run, and is ended with the canvas: / },
+])
+{
+    test(`a graphics worker with the canvas that ${how} is ended, and the next start says why`,
+        async t=>{
+            const { remote, run, app, requested, workers, drawings, next } = await drawingThreads(t,
+                { leaves: false });
+            assert.equal(drawings[0].shows, true, 'it has the canvas');
+            const exited = once(workers[0].thread, 'exit');
+            if (dies)
+            {
+                drawings[0].link.link.tell('graphics', 'die', []);
+                await exited;
+            }
+            const error = t.mock.method(console, 'error', ()=>{});
+            await remote.dispose();
+            await exited;
+            assert.equal(app.disposed, 1);
+            const lines = error.mock.calls.map(call=>String(call.arguments[0]));
+            assert.equal(lines.filter(line=>said.test(line)).length, 1, lines.join('\n'));
+            assert.equal(run.figures().workers, 0, 'the run has no worker left');
+
+            // The engine goes on: it answers, and refuses for the reason there is.
+            const devices = requested.length;
+            await assert.rejects(next(null), new RegExp('the graphics worker that had this canvas'
+                + ' is gone: a program needs a canvas of its own'));
+            assert.equal(requested.length, devices, 'no device asked for in vain');
+            assert.equal(workers.length, 1);
+
+            const own = await next({ width: 7, height: 5 });
+            assert.equal(drawings[1].shows, true, 'with one of its own it starts');
+            assert.deepEqual(workers[1].canvases, [{ width: 7, height: 5 }]);
+            await own.dispose();
+        });
+}
+
+test('another canvas begins anew, and the worker that had the one before is ended', async t=>{
+    const { remote, workers, drawings, next } = await drawingThreads(t, { leaves: true });
+    await remote.dispose();
+    const exited = once(workers[0].thread, 'exit');
+    const second = await next({ width: 7, height: 5 });
+    await exited;
+    assert.equal(drawings[1].shows, true);
+    assert.deepEqual(workers.map(({ canvases })=>canvases),
+        [[{ width: 0, height: 0 }], [{ width: 7, height: 5 }]], 'each drawn on by its own');
+    await second.dispose();
 });

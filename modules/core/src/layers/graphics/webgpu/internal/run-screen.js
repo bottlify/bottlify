@@ -98,6 +98,9 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 `;
 
 
+/** The bytes of a rectangle's pixels. @param {import('./compose.js').Rect} rect */
+export const rectBytes = ({ left, top, right, bottom })=>(right - left) * (bottom - top) * 4;
+
 /** What a picture is counted by. @param {any} surface */
 const labelOf = surface=>surface.holds ?? surface.label ?? 'surface';
 
@@ -235,12 +238,26 @@ export function createRunScreen(options){
     };
 
     /**
-     * The finished frame, onto the canvas. That is configured in the frame's own format the first
-     * time and not again: a reconfigure clears it, and the last frame of a process that ended is
-     * to stay until the next has something to show.
+     * The canvas in a frame's own format, so the copy is a copy and not a conversion. Configured
+     * the first time and not again: a reconfigure clears it, and the last frame of a process that
+     * ended is to stay until the next has something to show.
      *
-     * @param {any} frame
+     * @param {string} format
      */
+    const configured = format=>{
+        if (screenFormat !== format)
+        {
+            screen.configure({
+                device: gpu,
+                format,
+                usage: TEXTURE_USAGE.COPY_DST | TEXTURE_USAGE.RENDER_ATTACHMENT,
+                alphaMode: 'opaque',
+            });
+            screenFormat = format;
+        }
+    };
+
+    /** The finished frame, onto the canvas. @param {any} frame */
     const showNow = frame=>{
         const surface = frame.surface;
         if (!gpu || !queue || !screen)
@@ -262,18 +279,7 @@ export function createRunScreen(options){
                 canvas.width = surface.width;
                 canvas.height = surface.height;
             }
-            if (screenFormat !== surface.format)
-            {
-                // Configured in the frame's own format, so the copy is a
-                // copy and not a conversion.
-                screen.configure({
-                    device: gpu,
-                    format: surface.format,
-                    usage: TEXTURE_USAGE.COPY_DST | TEXTURE_USAGE.RENDER_ATTACHMENT,
-                    alphaMode: 'opaque',
-                });
-                screenFormat = surface.format;
-            }
+            configured(surface.format);
             const encoder = gpu.createCommandEncoder({ label: 'present' });
             const canvasTexture = screen.getCurrentTexture();
             if (gammaInEffect && readable(surface.texture))
@@ -345,6 +351,7 @@ export function createRunScreen(options){
      * @type {Map<number, { texture: any, width: number, height: number, format: string }>}
      */
     const layers = new Map();
+    let disposed = false;
     /** @type {Record<string, number>} frames shown or kept, by the process that drew them */
     const framesFrom = {};
     /** @type {{ texture: any, width: number, height: number, format: string } | null} */
@@ -422,12 +429,17 @@ export function createRunScreen(options){
     };
 
     /**
-     * A copy of a source's frame, as its layer.
+     * The worker can upload straight into the layer. The backend draws
+     * over its own surface again, so that one needs a copy.
      *
      * @param {number} source @param {any} surface
      */
     const keep = (source, surface)=>{
         let layer = layers.get(source);
+        if (layer === surface)
+        {
+            return;
+        }
         if (!layer || layer.width !== surface.width || layer.height !== surface.height
             || layer.format !== surface.format)
         {
@@ -448,7 +460,6 @@ export function createRunScreen(options){
         // The layer names both the destination texture and the extent of the copy.
         encoder.copyTextureToTexture({ texture: surface.texture }, layer, layer);
         /** @type {any} */ (queue).submit([encoder.finish(LAYER)]);
-        counters.layered++;
     };
 
     /**
@@ -552,6 +563,7 @@ export function createRunScreen(options){
         }
         const source = frame.source >>> 0;
         keep(source, frame.surface);
+        counters.layered++;
         const windows = options.windows();
         const showing = visibleProcess(windows);
         if (showing === -1)
@@ -577,15 +589,25 @@ export function createRunScreen(options){
 
         show,
 
+        /** Black until something is shown: a canvas with nothing on it lets the page through. */
+        blank(){
+            configured(FORMAT);
+            const encoder = gpu.createCommandEncoder({ label: 'blank' });
+            encoder.beginRenderPass({ label: 'blank', colorAttachments: [{
+                view: screen.getCurrentTexture().createView(), loadOp: 'clear',
+                clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] }).end();
+            queue.submit([encoder.finish()]);
+        },
+
         /**
-         * A process's windows over its own picture: the desktop it composed, and where on it they
-         * are. Shown again at once: a program stopped in a message box draws no frame to carry it.
+         * A process's windows over its own picture: where they are on its desktop, inside it, and
+         * their pixels one after another. Shown at once: a program stopped in a message box draws
+         * no frame to carry them.
          *
-         * @param {number} source
-         * @param {{ bytes: Uint8Array, width: number, height: number }} desktop
-         * @param {{ left: number, top: number, right: number, bottom: number }[]} rects
+         * @param {number} source @param {{ width: number, height: number }} desktop
+         * @param {import('./compose.js').Rect[]} rects @param {Uint8Array} bytes
          */
-        veil(source, { bytes, width, height }, rects){
+        veil(source, { width, height }, rects, bytes){
             let veil = veils.get(source);
             if (!veil || veil.width !== width || veil.height !== height)
             {
@@ -602,8 +624,16 @@ export function createRunScreen(options){
                 veils.set(source, veil);
             }
             veil.rects = rects;
-            writeTextureFrom(queue, { texture: veil.texture }, bytes, { bytesPerRow: width * 4 },
-                { width, height });
+            let at = 0;
+            for (const rect of rects)
+            {
+                const size = { width: rect.right - rect.left, height: rect.bottom - rect.top };
+                const length = rectBytes(rect);
+                writeTextureFrom(queue,
+                    { texture: veil.texture, origin: { x: rect.left, y: rect.top } },
+                    bytes.subarray(at, at + length), { bytesPerRow: size.width * 4 }, size);
+                at += length;
+            }
             reshow();
         },
 
@@ -614,6 +644,31 @@ export function createRunScreen(options){
                 unveil(source);
                 reshow();
             }
+        },
+
+        /**
+         * A worker picture belongs to this layer until forget, even if the
+         * connection closes. Undefined leaves the upload to the connection.
+         * A refused picture (null) leaves the last good one in place.
+         * @param {any} device @param {number} source @param {any} frame
+         * @param {(previous: any, frame: any) => any} write
+         */
+        uploadLayer(device, source, frame, write){
+            if (disposed || !options.windows || !gpu || device !== gpu || !queue)
+            {
+                return undefined;
+            }
+            const id = source >>> 0;
+            const previous = layers.get(id);
+            // A layer copied from the local backend need not have the
+            // render attachment usage an external image requires.
+            const surface = write(previous && 'destination' in previous ? previous : null, frame);
+            if (surface && surface !== previous)
+            {
+                previous?.texture.destroy?.();
+                layers.set(id, surface);
+            }
+            return surface;
         },
 
         /**
@@ -674,6 +729,7 @@ export function createRunScreen(options){
         }),
 
         dispose(){
+            disposed = true;
             for (const layer of layers.values())
             {
                 layer.texture.destroy?.();

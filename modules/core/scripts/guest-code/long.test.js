@@ -401,9 +401,14 @@ const HELD_ELSEWHERE = Object.freeze({
     // A device's ring and its blocks laid out at both widths.
     'layers/graphics/seam/d3d10-inguest.js': 'a ring and its blocks: '
         + 'graphics/seam/d3d10-inguest.test.js',
+    // A buffer's row behind its interface's word.
+    'layers/audio/dsound/inguest.js': 'a sound buffer\'s row laid out: '
+        + 'audio/dsound/inguest.test.js',
     // A handle's word read through a table its binding places (HANDLE_WORDS).
-    'layers/win32/kernel32/semaphore-guest.js': 'the handle table laid out: '
-        + 'kernel32/semaphore-guest.test.js',
+    'layers/win32/kernel32/sync-guest.js': 'the handle table laid out: '
+        + 'kernel32/sync-guest.test.js',
+    // user32's words, read through a table its binding places (USER_WORDS).
+    'layers/win32/user32/inguest.js': 'the words laid out: user32/inguest.test.js',
     'layers/win32/d3dx9/inguest-matrix.js': 'matrices without NaN: d3dx9/inguest-matrix.test.js',
     'layers/win32/d3dx9/inguest-vector.js': 'vectors without NaN: d3dx9/inguest-vector.test.js',
     'layers/win32/d3dx9/inguest-quaternion.js': 'quaternions without NaN: '

@@ -24,6 +24,8 @@ import { CONTEXT_DEBUG_REGISTERS, debugGroupOf, setDebugRegisters, writeDebugGro
     from './debug-registers.js';
 import { wholeAddress } from '../common/pointers.js';
 import { partsOf } from '../../../system/signature.js';
+import { guestExport } from '../msvcrt/guest-code.js';
+import { COMPILED } from './inguest.calls.js';
 
 /**
  * What the export binding hands an entry that is guest code rather than a
@@ -1076,7 +1078,7 @@ export function createSyncFunctions(host){
         GetCurrentThread: {
             sig: 'HANDLE GetCurrentThread(VOID)',
             handler: ()=>CURRENT_THREAD,
-            code: ()=>Uint8Array.from([0xb8, 0xfe, 0xff, 0xff, 0xff, 0xc3]), // mov eax, -2; ret
+            ...guestExport(COMPILED.GetCurrentThread),
         },
 
         /**

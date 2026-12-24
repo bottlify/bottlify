@@ -84,6 +84,18 @@ export const COMPILED = /** @type {const} */ ({
             0x44, 0x24, 0x18, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x48, 0x98, 0xc3,
         ),
     },
+    GetCurrentProcess: {
+        leaf: true,
+        code: Uint8Array.of(
+            0xb8, 0xff, 0xff, 0xff, 0xff, 0x48, 0x98, 0xc3,
+        ),
+    },
+    GetCurrentThread: {
+        leaf: true,
+        code: Uint8Array.of(
+            0xb8, 0xfe, 0xff, 0xff, 0xff, 0x48, 0x98, 0xc3,
+        ),
+    },
 });
 
 /** The functions with no x86-64 code, their handlers' traps at 64 bits, and why. */

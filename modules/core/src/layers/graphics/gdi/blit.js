@@ -28,16 +28,18 @@
  */
 
 import { combineRow, combineWord, ropTable, ropUsesPattern, ropUsesSource } from './rop.js';
-import { blitRows, drawPixel, wordsOf } from './words.js';
+import { blitRows, cutsColours, drawPixel, fiveBits, wordsOf, monoWhere } from './words.js';
 import { TRANSPARENT_PIXEL } from './brush.js';
 import {
-    MONOCHROME, colorToPixel, createSurface, intersectRect, isEmptyRect, surfaceBounds,
+    colorToPixel, colourOf, createSurface, intersectRect, isEmptyRect, surfaceBounds,
 } from './surface.js';
 
 /** SRCCOPY's table: the source, whatever the destination and the pattern. */
 const SRCCOPY_TABLE = 0xcc;
 /** PATCOPY's: the pattern. */
 const PATCOPY_TABLE = 0xf0;
+/** What an operation on the pattern takes where no brush was given: black. */
+const NO_BRUSH = Object.assign(()=>0, { solid: 0 });
 
 /**
  * How the copies went: by rows, or a pixel at a time and why. A copy whose
@@ -130,7 +132,7 @@ export function sourceConversion({ src, dest, textColor, bkColor, srcBkColor }){
     {
         const background = colorToPixel(srcBkColor);
         const match = src.nearest ? src.nearest(background) : background;
-        return pixel=>((pixel >>> 0) === match ? MONOCHROME[1] : MONOCHROME[0]);
+        return monoWhere(match, src.toWord?.(background));
     }
     return null;
 }
@@ -261,7 +263,8 @@ export function bitBlt(options){
         return true;
     }
     blitRows({ dest, area, src: ropUsesSource(table) || ropUsesSource(background) ? src : null,
-        shiftX, shiftY, backward: backwardY, pattern: usesPattern ? pattern ?? null : null, convert,
+        shiftX, shiftY, backward: backwardY, pattern: usesPattern ? pattern ?? NO_BRUSH : null,
+        convert,
         mask, table, background });
     return true;
 }
@@ -375,7 +378,7 @@ function snapshot(src, left, top, width, height){
             copy.write(x, y, src.read(left + x, top + y));
         }
     }
-    return copy;
+    return Object.assign(copy, { depth: src.depth ?? src.bitCount });
 }
 
 /**
@@ -670,6 +673,7 @@ export function stretchBlt(options){
             && bitBlt(options);
     }
     const toWord = dest.toWord && wordsOf(dest);
+    const cuts = cutsColours(dest, options.src);
     tookPixels(`stretch: ${declined}; to ${shapeOf(dest)}, from ${shapeOf(options.src)}`);
     return stretchEach(options, (x, y, src, left, top, right, bottom)=>{
         const p = usesPattern && pattern ? pattern(x, y) : 0;
@@ -678,7 +682,8 @@ export function stretchBlt(options){
             return;
         }
         const combined = combine(src, left, top, right, bottom, mode);
-        drawPixel(dest, toWord, table, x, y, p, convert ? convert(combined) : combined);
+        const shown = convert ? convert(combined) : combined;
+        drawPixel(dest, toWord, table, x, y, p, cuts ? fiveBits(shown) : shown);
     });
 }
 
@@ -773,9 +778,11 @@ export function alphaBlend(options){
     const perPixel = options.perPixel === true;
     const convert = options.convert ?? null;
     const dest = options.dest;
+    const looked = dest.bitCount === 4 || dest.bitCount === 8;
     return stretchEach(options, (x, y, src, left, top)=>{
         const read = src.read(left, top);
-        dest.write(x, y, blendPixel(convert ? convert(read) : read, dest.read(x, y), constant,
-            perPixel));
+        const mixed = blendPixel(convert ? colourOf(dest, convert(read)) : read, dest.read(x, y),
+            constant, perPixel);
+        dest.write(x, y, looked ? fiveBits(mixed) : mixed);
     });
 }

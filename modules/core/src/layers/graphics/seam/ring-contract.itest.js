@@ -18,6 +18,7 @@
  * added to the ring without its cases here fails too.
  */
 
+import { ringStateOf } from './ring-state.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms } from '../../cache/testing.fixture.js';
@@ -121,7 +122,7 @@ const machine = ()=>{
      * the record it wrote, or null for a call it left to the trap.
      *
      * @param {Uint8Array} routine @param {number} object @param {number[]} args
-     * @param {import('./shadow.js').ShadowRingState} state  the device's, as the host
+     * @param {ReturnType<typeof ringStateOf>} state  the device's, as the host
      *     writes it into the block after each of its own calls
      * @param {Uint8Array} valid  the render states it answers for (`renderStatesOf`)
      */
@@ -133,7 +134,7 @@ const machine = ()=>{
      * A fresh block and ring, holding what the host writes of the device's
      * state after each of its own calls.
      *
-     * @param {import('./shadow.js').ShadowRingState} state @param {Uint8Array} valid
+     * @param {ReturnType<typeof ringStateOf>} state @param {Uint8Array} valid
      */
     const start = (state, valid)=>{
         host.writePhysical(BLOCK, new Uint8Array(SHADOW.SIZE));
@@ -344,7 +345,7 @@ function gate(api, table){
                         : OBJECTS + names.indexOf(arg) * 16);
             host.writePhysical(DATA, new Uint8Array(new Uint32Array(data).buffer));
             const values = args.map(value);
-            const state = device.ringState();
+            const state = ringStateOf(device);
             const valid = renderStatesOf(device);
             const record = shape.self
                 ? run(routine, values[0], values.slice(1), state, valid)
@@ -1062,7 +1063,7 @@ function sequence(api, setup, steps){
     setup(device, made);
     const names = Object.keys(made);
     const pointers = placeObjects(host, made);
-    start(device.ringState(), renderStatesOf(device));
+    start(ringStateOf(device), renderStatesOf(device));
     /** @type {Uint8Array | null} */
     let ring = null;
     steps.forEach(([name, args, expected, data = []], step)=>{
@@ -1416,7 +1417,7 @@ test('Direct3D 7: a draw by pointer carries the program\'s vertices, as wide as 
     // Two formats drawn with, the second wider: each draw copies by its own.
     const WIDE = FVF_TL | 0x80;
     assert.equal(device.DrawPrimitive(4, WIDE, new Uint8Array(3 * 24), 3), D3D_OK);
-    const state = device.ringState();
+    const state = ringStateOf(device);
     assert.deepEqual(state.strides.slice(0, 2), [[WIDE, 24], [FVF_TL, 20]]);
     for (const [fvf, width] of [[FVF_TL, 20], [WIDE, 24]])
     {

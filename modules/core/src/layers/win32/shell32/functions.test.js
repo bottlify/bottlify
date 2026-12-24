@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testPageFile } from '../../../process/page-file.fixture.js';
 import { SHELL32_ORDINALS, createShellFunctions } from './functions.js';
+import { ITEMS_OF_PATHS } from './shellitem.js';
 import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from '../kernel32/vfs.js';
 import { decodeAnsi } from '../kernel32/locale.js';
@@ -1054,4 +1055,13 @@ test('DragAcceptFiles sets and clears the window\'s WS_EX_ACCEPTFILES', ()=>{
     shell.DragAcceptFiles.handler([0x40, 0]);
     assert.equal(style, 0x100);
     assert.deepEqual(set.at(-1), [0x40, -20, 0x100]);
+});
+
+test('the library has the items an item dialog hands a program\'s sink', ()=>{
+    // The dialogs reach them through the finished table (win32/module.js).
+    const shell = /** @type {any} */ (createShellFunctions({ volume: /** @type {any} */ ({}),
+        guest: guestOver(new Uint8Array(0x200)), allocate: ()=>0x100, free: ()=>{},
+        publish: ()=>0x100 }));
+    assert.equal(typeof shell[ITEMS_OF_PATHS]?.item, 'function');
+    assert.equal(typeof shell[ITEMS_OF_PATHS]?.array, 'function');
 });

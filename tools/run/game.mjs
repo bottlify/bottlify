@@ -50,7 +50,8 @@
  * carries is pressed.
  */
 
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync,
+    writeFileSync }
     from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
@@ -61,20 +62,23 @@ import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
+import { commitHere } from '../lib/commit.mjs';
 import { heapSites, siteLines } from '../lib/heap-sites.mjs';
 import { toPng } from '../lib/png.mjs';
 import { HEAP_INTERVAL, describeProfile, heapSnapshot, profileWorkers, summarise,
     workerSnapshots } from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
-import { diffLines, dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
+import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
+    from '../lib/memory-dump.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeRelinked,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeSpoiled, describeStoresOnCode, describeTabMemory, describeWriteWatch,
+    describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
+    describeTabMemory, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -193,6 +197,8 @@ const REPORTS_DIR = join(TOOL_ROOT, 'reports');
 
 /** Lines per round trip when draining the call log. */
 const LOG_CHUNK = 20000;
+/** Between two looks at what the browser's processes hold, a tenth of a second each. */
+const FOOTPRINT_EVERY_MS = 10_000;
 
 /**
  * A compiled shader as text. The reference machine's listing first, which says
@@ -662,10 +668,14 @@ function parse(argv){
             : null,
         // Everything the graphics worker is sent, written to FILE for
         // `tools/read/graphics-replay.mjs`: `--graphics-capture FILE`, with the
-        // frames to keep marked during the run (`captureFrames(n)`).
-        graphicsCapture: argv.includes('--graphics-capture')
-            ? argv[argv.indexOf('--graphics-capture') + 1]
-            : null,
+        // frames to keep marked during the run (`captureFrames(n)`); with
+        // `--capture-memory` the program's memory the calls read as well, and it
+        // stops at `--capture-limit` megabytes before compression.
+        graphicsCapture: argv.includes('--graphics-capture') ? {
+            file: argv[argv.indexOf('--graphics-capture') + 1],
+            memory: argv.includes('--capture-memory'),
+            limit: number('--capture-limit', 4096) * 2 ** 20,
+        } : null,
         // A stretch of the run to run again without the engine: `--stretch FILE`, begun
         // `--stretch-after` seconds in, of `--stretch-millions` million instructions.
         stretch: argv.includes('--stretch') ? {
@@ -1432,6 +1442,7 @@ function describe(result, context, calls, symbols){
             say('    held by the process: not measured');
         }
     }
+    say(`  browser: ${result.browser ?? 'not recorded'}`);
     say(`  adapter: ${JSON.stringify(result.adapter)}`);
     say(`  ran for ${result.elapsedMs}ms, ${result.instructions} guest instructions`);
     say(`stopped: ${result.stopped ?? result.error ?? 'no answer'}`);
@@ -1534,7 +1545,9 @@ function describe(result, context, calls, symbols){
     say(`  ${describeStoreModules(result.storeModules)}`);
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
         : 'not measured'}`);
+    say(`  ${describeFootprint(result.footprint ?? [])}`);
     say(`  ${describeTabMemory(result.tabMemory)}`);
+    say(`  ${describeMappings(result.fileMappings)}`);
     for (const line of describeLinks(result))
     {
         say(`  ${line}`);
@@ -2414,7 +2427,8 @@ export async function game(options){
         port: options.port,
         // What the page hands back that no answer over the protocol carries.
         receive: [...options.graphicsCapture
-            ? [{ path: GRAPHICS_CAPTURE_PATH, file: options.graphicsCapture }] : [],
+            ? [{ path: GRAPHICS_CAPTURE_PATH, file: options.graphicsCapture.file, pieces: true }]
+            : [],
         ...options.stretch ? [{ path: STRETCH_PATH, file: options.stretch.file }] : []],
     });
     const browser = await launchWithGpu({ profileDir: options.userDataDir ?? undefined,
@@ -2569,8 +2583,9 @@ export async function game(options){
             probeTexture: options.probeTexture,
             fog: options.fog,
             graphics: options.graphics,
-            captureGraphics: Boolean(options.graphicsCapture),
-            captureGraphicsTo: options.graphicsCapture ? GRAPHICS_CAPTURE_PATH : undefined,
+            captureGraphics: options.graphicsCapture ? { to: GRAPHICS_CAPTURE_PATH,
+                memory: options.graphicsCapture.memory, limit: options.graphicsCapture.limit,
+                commit: commitHere() } : undefined,
             graphicsApi: options.graphicsApi ?? undefined,
             audio: options.audio ?? undefined,
             captureAudio: options.captureAudio ?? undefined,
@@ -2662,6 +2677,28 @@ export async function game(options){
             dumping = dumped.then(()=>undefined);
             memoryDumped.push({ at, dumped });
         }, at * 1000));
+        /** @type {Parameters<typeof describeFootprint>[0]} */
+        const footprint = [];
+        const footprintFrom = Date.now();
+        let looking = false;
+        const footprintTimer = setInterval(()=>{
+            // Behind a dump of minutes, one look waits and not one for each interval.
+            if (looking)
+            {
+                return;
+            }
+            looking = true;
+            const at = Math.round((Date.now() - footprintFrom) / 1000);
+            // In the dumps' turn: the browser takes one trace at a time.
+            dumping = dumping.then(()=>footprintNow(/** @type {CdpEndpoint} */ (cdp)))
+                .then(held=>void footprint.push({ at, held }),
+                    e=>void footprint.push({ at, failed: e?.message ?? String(e) }))
+                .then(()=>{
+                    looking = false;
+                });
+        }, FOOTPRINT_EVERY_MS);
+        // A run that fails leaves it: it holds the tool no longer than the browser does.
+        footprintTimer.unref();
         const deviceWatched = await device.install({ attach: profiler === null });
         let profilingFrom = Date.now();
         /** @type {{ url: string, name: string, profile: any, allocations: any,
@@ -3036,6 +3073,9 @@ export async function game(options){
                 result.heapSnapshots = await Promise.all(heapSnapshots);
             }
             memoryTimers.forEach(clearTimeout);
+            clearInterval(footprintTimer);
+            result.footprint = footprint;
+            result.browser = browser.browser;
             result.memoryDumps = await Promise.all(options.memoryDumps.map(async at=>({ at,
                 dump: await memoryDumped.find(one=>one.at === at)?.dumped
                     ?? 'not measured: the run ended first' })));
@@ -3065,17 +3105,18 @@ export async function game(options){
             if (options.graphicsCapture && result.graphicsCapture)
             {
                 const capture = result.graphicsCapture;
-                const counts = capture.counts ?? {};
+                const { counts } = capture;
+                const { file } = options.graphicsCapture;
                 const mb = (/** @type {number} */ bytes)=>(bytes / 1048576).toFixed(0);
-                console.log(capture.posted?.bytes > 0
-                    ? `graphics capture: ${options.graphicsCapture} (${
-                        (capture.posted.bytes / 1048576).toFixed(1)} MB; ${counts.batches}`
-                        + ` batches, ${counts.presents} presents, ${mb(counts.sent)} MB sent, ${
-                            mb(counts.zeroed)} MB of it zeroed${
-                            counts.stopped ? '' : '; never marked: the whole run'})`
-                    : `graphics capture: none written (${capture.posted?.failed
-                        ?? capture.notAnswered ?? `${capture.bytes} bytes captured`}${counts.failed
-                        ? `; it stopped: ${counts.failed}` : ''})`);
+                console.log(counts
+                    ? `graphics capture: ${file} (${(statSync(file).size / 1048576).toFixed(1)}`
+                        + ` MB; ${counts.batches} batches, ${counts.presents} presents, ${
+                            mb(counts.sent)} MB sent${options.graphicsCapture.memory
+                            ? `, ${counts.ranges} ranges of memory, ${mb(counts.rangeBytes)} MB`
+                            : ''}${counts.left < 0 ? '; never marked: the whole run' : ''}${
+                            counts.failed ? `; it stopped: ${counts.failed}` : ''})`
+                    : `graphics capture: ${file} is not known to be whole (${
+                        capture.notAnswered ?? 'the graphics worker made none'})`);
             }
         }
         catch (e){
@@ -3430,6 +3471,7 @@ the run as it stands: ${path}`;
             ok: result.ok === true,
             measured: true,
             adapter: gpu.adapter,
+            browser: browser.browser,
             pageUrl,
             report: text,
             reportPath,

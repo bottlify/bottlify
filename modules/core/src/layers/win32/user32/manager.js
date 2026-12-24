@@ -120,6 +120,13 @@ export function createWindowManager({ cells = null } = {}){
     const local = shared ? null : {};
     /** @param {number} at @returns {number} */
     const cell = at=>(shared ? shared.load(at) : local?.[at] ?? 0) >>> 0;
+    /**
+     * The word of each process's own memory its guest code reads the foreground
+     * window from, by process: this one's, written with the run's.
+     *
+     * @type {Map<number, Int32Array>}
+     */
+    const mirrors = new Map();
     /** @param {number} at @param {number} hwnd */
     const put = (at, hwnd)=>{
         if (shared)
@@ -129,6 +136,13 @@ export function createWindowManager({ cells = null } = {}){
         else if (local)
         {
             local[at] = hwnd >>> 0;
+        }
+        if (at === WINDOW_CELLS.foreground)
+        {
+            for (const words of mirrors.values())
+            {
+                Atomics.store(words, 0, hwnd | 0);
+            }
         }
     };
     // The window the keyboard goes to -- the foreground window or one inside
@@ -324,6 +338,23 @@ export function createWindowManager({ cells = null } = {}){
             }
             emit('removed', hwnd);
         },
+
+        /**
+         * Keeps the foreground window in a process's word from now on.
+         *
+         * @param {number} processId @param {Int32Array} words
+         */
+        mirror(processId, words){
+            mirrors.set(processId, words);
+            Atomics.store(words, 0, cell(WINDOW_CELLS.foreground) | 0);
+        },
+
+        /**
+         * Writes a process's word no more: before its memory is given back.
+         *
+         * @param {number} processId
+         */
+        unmirror: processId=>void mirrors.delete(processId),
 
         /** Every window of a process that is gone. @param {number} processId */
         removeProcess(processId){

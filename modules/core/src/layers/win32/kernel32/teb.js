@@ -48,6 +48,8 @@ export const TEB = Object.freeze({
     ACTIVATION_STACK: 0x1a8,
     /** RealClientId: the process and thread ids again, as the kernel made them. */
     REAL_CLIENT_ID: 0x6b4,
+    /** Win32ClientInfo: user32's own words of the thread (`user32/user-words.js`). */
+    WIN32_CLIENT_INFO: 0x6cc,
     /**
      * StaticUnicodeString: a UNICODE_STRING over StaticUnicodeBuffer, the
      * 261 characters after it that ntdll builds names in.
@@ -244,6 +246,7 @@ export const TEB64 = Object.freeze({
     PEB: 0x60,
     LAST_ERROR: 0x68,
     ACTIVATION_STACK: 0x2c8,
+    WIN32_CLIENT_INFO: 0x800,
     DEALLOCATION_STACK: 0x1478,
     TLS_SLOTS: 0x1480,
     DEBUG_OBJECT: 0x16a8,

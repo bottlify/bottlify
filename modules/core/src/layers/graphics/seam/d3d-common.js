@@ -147,7 +147,7 @@ export function createScreenState({ screen, resolution, focusWindows }){
             releaseWatched.add(device);
             const release = device.release;
             device.release = ()=>{
-                const left = release();
+                const left = release.call(device);
                 if (left === 0)
                 {
                     leaveFullScreen(device);

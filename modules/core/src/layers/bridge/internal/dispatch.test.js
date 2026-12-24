@@ -2377,3 +2377,18 @@ test('the second a crossing closes weighs every function without making a thing 
     }, { calls: 8 });
     assert.ok(bytes < 2048, `${bytes} bytes a second weighed`);
 });
+
+test('a report\'s string whose page cannot be brought back is no string, the report whole', ()=>{
+    const { dispatcher } = machine({ args: [0x5000] });
+    dispatcher.register(1, { name: 'X!Named', ...STDCALL, argBytes: 4, handler: ()=>0 });
+    dispatcher.dispatch(1);
+    let error = /** @type {Error} */ (guestAccess('read'));
+    dispatcher.memory = /** @type {any} */ ({ ...dispatcher.memory,
+        find: ()=>({ base: 0x5000, size: 0x1000, access: 'read' }), window: ()=>{
+            throw error;
+        } });
+    const [call] = dispatcher.detailed(1);
+    assert.deepEqual([call.name, call.strings], ['X!Named', [null]]);
+    error = new Error('of the host');
+    assert.throws(()=>dispatcher.peekString(0x5000), /of the host/);
+});

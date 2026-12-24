@@ -31,6 +31,7 @@
 import { createComPublisher, handlersOf, IID_IUNKNOWN, methodsBy } from '../../bridge/com-seam.js';
 import { readGuid, GUID_NULL } from '../../../system/guid.js';
 import { createSoundBuffer, normaliseFormat, DSBSTATUS_PLAYING } from './buffers.js';
+import { createBufferRows } from './buffer-rows.js';
 import {
     createSpatial, IDIRECTSOUND3DLISTENER_SLOTS, IDIRECTSOUND3DBUFFER_SLOTS,
 } from './spatial.js';
@@ -455,6 +456,9 @@ const IDIRECTSOUNDNOTIFY_SLOTS = [
         + 'pcPositionNotifies)',
 ];
 
+/** The calls that hand out a range, take one back or refuse while one is out. */
+const LOOKS_AT_LOCKS = new Set(['Lock', 'Unlock', 'SetFX']);
+
 /**
  * An interface by its methods' signatures, after IUnknown's three.
  *
@@ -514,6 +518,7 @@ function countedApart({ api }, ownCounted){
         // Whether the bridge keeps the pointer at a count of zero: a primary
         // buffer lives as long as its device does.
         reachable: ()=>api.reachable?.() ?? false,
+        guestState: ()=>api.guestState?.() ?? 0,
         // One count for every interface an object answers to, so its last
         // reference ends them all; `reachable` still keeps each.
         destroyed: ()=>api.destroyed === true,
@@ -601,13 +606,17 @@ const CALL_TEXT = {
  * @param {(buffer: any) => void} [deps.played]  Told at each Play, after the
  *        buffer is playing: where the sound device gives it its voice, so the
  *        voice starts where the cursor was put.
+ * @param {Pick<import('./buffer-rows.js').RowsHost, 'ticksPerMs' | 'allocateCode'
+ *     | 'compareExchangeU32' | 'currentThread'>} [deps.clockRow]
+ *        What a buffer's cursors are answered in the
+ *        guest with; left out, every call is the host's.
  * @param {() => boolean} [deps.soundDevice]  The sound device made where it is not yet:
  *        false where there is none, and the default device is DSERR_NODRIVER; a
  *        seam tested alone has one.
  */
 export function createDirectSound({
     run, guest, allocate, free, now, publishInterface, signal, callGuest, callerThread, divergence,
-    mtaUsage,
+    mtaUsage, clockRow = {},
     pointerSize = 4, createInstance, played, soundDevice = ()=>true,
 })
 {
@@ -666,8 +675,25 @@ export function createDirectSound({
     const waking = methods=>Object.fromEntries(Object.entries(methods).map(([name, method])=>
         [name, (/** @type {any} */ buffer, /** @type {number[]} */ args)=>{
             awake.add(buffer);
-            return method(buffer, args);
+            rows.asked(buffer, LOOKS_AT_LOCKS.has(name), name, args);
+            const answer = method(buffer, args);
+            if (answer instanceof Promise)
+            {
+                return answer.then(value=>{
+                    rows.answered(buffer);
+                    return value;
+                });
+            }
+            rows.answered(buffer);
+            return answer;
         }]));
+    const rows = createBufferRows({ guest, bits: pointerSize === 8 ? 64 : 32, now, allocate,
+        free, ...clockRow,
+        // An effect runs over what was written before Unlock returns.
+        locksInGuest: buffer=>(effectsOf.get(buffer)?.length ?? 0) === 0 });
+    /** An interface whose methods the guest answers where the buffer's row says enough. */
+    const answeredInGuest = (/** @type {ReturnType<typeof describe>} */ described)=>(
+        { ...described, methods: described.methods.map(rows.inGuest) });
     let placedOnce = false;
     /** Deferred buffers whose place has been settled. @type {WeakSet<object>} */
     const placedInSoftware = new WeakSet();
@@ -782,10 +808,10 @@ export function createDirectSound({
      *     placed: any } | null} */
     let describedBuffer = null;
     const bufferDescriptors = ()=>describedBuffer ??= {
-        buffer: describe(IID_IDirectSoundBuffer, IDIRECTSOUNDBUFFER_SLOTS,
-            waking(handlersOf(IDIRECTSOUNDBUFFER_SLOTS, bufferMethods))),
-        buffer8: describe(IID_IDirectSoundBuffer8, IDIRECTSOUNDBUFFER8_SLOTS,
-            waking(bufferMethods)),
+        buffer: answeredInGuest(describe(IID_IDirectSoundBuffer, IDIRECTSOUNDBUFFER_SLOTS,
+            waking(handlersOf(IDIRECTSOUNDBUFFER_SLOTS, bufferMethods)))),
+        buffer8: answeredInGuest(describe(IID_IDirectSoundBuffer8, IDIRECTSOUNDBUFFER8_SLOTS,
+            waking(bufferMethods))),
         notify: describe(IID_IDirectSoundNotify, IDIRECTSOUNDNOTIFY_SLOTS, waking(notifyMethods)),
         properties: describe(IID_IKsPropertySet, IKSPROPERTYSET_SLOTS,
             waking(propertySetMethods)),
@@ -1550,8 +1576,10 @@ export function createDirectSound({
     };
 
     /** @param {any} buffer */
-    const publishBuffer = buffer=>
-        publisher.publish(buffer, bufferInterfaces(buffer), IID_IDirectSoundBuffer);
+    const publishBuffer = buffer=>{
+        buffer.guestState = ()=>rows.rowOf(buffer);
+        return publisher.publish(buffer, bufferInterfaces(buffer), IID_IDirectSoundBuffer);
+    };
 
     /** @type {Record<string, (target: any, args: number[]) => number>} */
     const soundMethods = {
@@ -2331,6 +2359,7 @@ export function createDirectSound({
             dropScratch(buffer);
             buffer.dispose();
             awake.delete(buffer);
+            rows.drop(buffer);
             const index = buffers.indexOf(buffer);
             if (index >= 0)
             {
@@ -2364,6 +2393,9 @@ export function createDirectSound({
          * @returns {ReadonlySet<any>}
          */
         awakeBuffers: ()=>awake,
+
+        /** A pump looked at the buffer. @param {any} buffer */
+        pumped: buffer=>rows.pumped(buffer),
 
         /** @param {any} buffer  idle and reachable: nothing to do until it is called */
         rest: buffer=>{
@@ -2539,6 +2571,7 @@ export function createDirectSound({
         diagnostics: ()=>({
             buffers: buffers.length,
             calls,
+            inGuest: rows.answers(),
             events: events.read((what, who, buffer, first, second, third)=>
                 CALL_TEXT[what]?.(buffer, first, second, third) ?? what),
             refusedInterfaces: publisher.refused(),

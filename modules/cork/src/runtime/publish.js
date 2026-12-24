@@ -52,14 +52,16 @@ function addCounts(counted, pairs){
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
+ * @param {(labels: ArrayLike<number>) => void} [onPublished]  told the block starts of a
+ *     region that has entries from now on, each before its label
  */
-export function createPublish(state){
+export function createPublish(state, onPublished){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { cacheVersion, clock, codeBase, codePages, codeShared, emitLayout, entries,
         formOptions, found, read, settings } = /** @type {import('./state.js').Base} */ (state);
     const { EVICT_HOLD, WATCH_REGIONS, barrenAdd, batchInstances, bindFunction, byPage,
-        checkedAt, closedIn, closedPages, compiledBytes, countExtents, counts, cover, coverKeys,
-        crtFormed, dropped, emitOptions, evictedKeys, freeTranslator, heldStarts,
+        askAgain, cameOf, checkedAt, closedIn, closedPages, compiledBytes, countExtents, counts,
+        cover, coverKeys, crtFormed, dropped, emitOptions, evictedKeys, freeTranslator, heldStarts,
         inFlight, instantiate, joinHeld, noteTaken, keepBatch, noteWay, ownKeys,
         precisionFlags, precisionJob, precisionOf, recordOf, refused, refusedWhy,
         regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
@@ -160,11 +162,14 @@ export function createPublish(state){
                 !== (rt.frameFallbacks.get(keyOf(region.entry, one.entryTop)) ?? 0))
             || (one.ownWindows !== true && ownKeys.has(keyOf(region.entry, one.entryTop))))
         {
-            // A page of it was written while the batch was built.
+            // A page of it was written while the batch was built, or code is made otherwise by
+            // now: asked for again, as its start has been counted hot already.
             counts.publishMs += clock() - publishAt;
             counts.dropped++;
+            askAgain(one);
             return 0;
         }
+        cameOf(keyOf(eip, one.entryTop));
         const cut = built.cut.length ? new Set(built.cut) : null;
         const closed = built.closed ?? [];
         const closedSet = closed.length ? new Set(closed) : null;
@@ -295,6 +300,7 @@ export function createPublish(state){
                 entries.hold(slot, record.facts);
             }
         }
+        onPublished?.(labels);
         // A cut block start has no entry here: an address the runtime must
         // answer for with a region of its own at the machine's top, so a miss
         // there is a candidate, not an unknown address. A block closed in a
@@ -449,6 +455,11 @@ export function createPublish(state){
             checked: one.checked, copies: one.copies === true, ...precisionJob(one) };
     };
 
+    /** The keys asked for again because a copy of their bytes was wrong, and whether one that
+     * was so twice was said. @type {Set<number>} */
+    const misread = new Set();
+    let misreadSaid = false;
+
     /**
      * An emitted batch: its module instantiated once, kept under its own key
      * with a record per region naming it, and every region published from it.
@@ -472,8 +483,9 @@ export function createPublish(state){
         for (let i = 0; i < metas.length; i++)
         {
             const result = batch.results[i];
-            const job = !result.ok && result.message === 'changed'
-                && metas[i].stamp === stamp(metas[i].region.pages) ? emitJob(metas[i]) : null;
+            const changed = !result.ok && result.message === 'changed';
+            const unwritten = changed && metas[i].stamp === stamp(metas[i].region.pages);
+            const job = unwritten ? emitJob(metas[i]) : null;
             if (job !== null)
             {
                 // The worker formed it otherwise though nobody wrote its bytes: the
@@ -485,8 +497,31 @@ export function createPublish(state){
                 apart.push(metas[i]);
                 apartJobs.push(job);
             }
+            else if (unwritten && !misread.has(keyOf(metas[i].region.entry, metas[i].entryTop)))
+            {
+                // Its own copy forms otherwise too, though nobody wrote the code: the copy is
+                // wrong, and another is taken.
+                const { region: { entry }, entryTop } = metas[i];
+                misread.add(keyOf(entry, entryTop));
+                counts.askedAgain++;
+                askAgain(metas[i]);
+            }
+            else if (changed && !unwritten)
+            {
+                // Written since it was formed: the code is another now, asked for as such.
+                // Barren until a write that has been already, it was interpreted for good.
+                counts.dropped++;
+                askAgain(metas[i]);
+            }
             else if (!result.ok)
             {
+                if (unwritten && !misreadSaid)
+                {
+                    misreadSaid = true;
+                    settings.onLoss?.(`the code at 0x${metas[i].region.entry.toString(16)} is left`
+                        + ' to the interpreter: a copy of its bytes twice formed otherwise than'
+                        + ' the code, which nobody wrote');
+                }
                 refused[`emit at ${metas[i].region.entry.toString(16)}: ${result.message}`] = 1;
                 // Done with, as a region the emitter took is: left in flight,
                 // a candidate the emitter failed on was sent again once overdue
@@ -961,12 +996,8 @@ export function createPublish(state){
         const translator = unbuilt.length + firsts.length > 0 ? freeTranslator() : null;
         if (firsts.length > 0 && translator?.words === undefined)
         {
-            // The one they were kept for has gone: candidates as any other.
-            for (const { region, entryTop } of firsts.splice(0))
-            {
-                inFlight.delete(keyOf(region.entry, entryTop));
-                rt.runtimeApi?.noteHot(region.entry, entryTop, 256);
-            }
+            // The one they were kept for has gone. A region to form again runs on as it is.
+            firsts.splice(0).filter(one=>one.replaces === undefined).forEach(askAgain);
             return finishBatch(unbuilt, store) + published;
         }
         if (translator !== null)
@@ -978,7 +1009,8 @@ export function createPublish(state){
                 ...firsts.length > 0 ? { first: rt.askOf(firsts) } : {},
                 alone: rt.postingAlone,
                 // Made anew while the program runs it.
-                ...rt.postingAlone ? { ahead: unbuilt.map((_, at)=>`r${at}`) } : {},
+                ...rt.postingAlone
+                    ? { ahead: [...unbuilt, ...firsts].map((_, at)=>`r${at}`) } : {},
                 covers: cover([...unbuilt, ...firsts].flatMap(coverKeys)) };
             for (const one of unbuilt)
             {
