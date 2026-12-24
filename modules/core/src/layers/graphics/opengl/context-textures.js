@@ -658,6 +658,14 @@ export function installTextureCalls(context, kernel){
             kernel.side.texCoordsVersion += changed ? 1 : 0;
         },
         activeUnit: ()=>active,
+        /** @param {number} unit  one there is */
+        selectUnit(unit){
+            if (unit !== active)
+            {
+                active = unit;
+                setValue(GL.ACTIVE_TEXTURE, GL.TEXTURE0 + unit);
+            }
+        },
         /**
          * And a unit's textures bound as `words` have them from `at`.
          *

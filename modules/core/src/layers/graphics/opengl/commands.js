@@ -668,7 +668,7 @@ indexElements();
  * doubt of (`proofs.js`). `unread`: draws, and what only a getter reads that the worker answers.
  * `bound`: also what the block says where the ring's thread stands between two calls
  * (`GL_BOUND`, `GL_POINTERS`), by what the run writes into (`WRITES`), whose binds are played.
- * The unit chosen is always played: a unit's state follows it.
+ * The unit chosen is played where a call follows that may be about a unit (2, `runCommands`).
  */
 const WRITES = Object.freeze({ BUFFER: 1, TEXTURE: 2 });
 const slots = ()=>new Uint8Array(NAMES.length + 3);
@@ -690,7 +690,8 @@ function listPassed(){
             : name === 'glBindTexture' ? WRITES.TEXTURE : 0;
         PASSED.bound.forEach((passed, writes)=>{
             passed[slot] = values.test(name) || said.test(name)
-                || (binds !== 0 && (writes & binds) === 0) ? 1 : 0;
+                || (binds !== 0 && (writes & binds) === 0) ? 1
+                : name.startsWith('glActiveTexture') ? 2 : 0;
         });
     }
 }

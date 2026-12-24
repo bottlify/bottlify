@@ -1899,10 +1899,10 @@ const LEFT = /** @type {Record<string, (first: boolean) => [string, ...number[]]
                 GL.STATIC_DRAW],
         ])),
     'the textures of the units and the programs bound': first=>[
-        ['glActiveTextureARB', GL.TEXTURE0],
+        ['glActiveTextureARB', GL.TEXTURE0 + (first ? 1 : 0)],
         ['glBindTexture', GL.TEXTURE_2D, first ? 1 : 2],
         ['glBindTexture', GL.TEXTURE_CUBE_MAP, first ? 4 : 0],
-        ['glActiveTextureARB', GL.TEXTURE0 + 1],
+        ['glActiveTextureARB', GL.TEXTURE0 + (first ? 0 : 1)],
         ['glBindTexture', GL.TEXTURE_2D, first ? 2 : 1],
         ['glBindProgramARB', GL.VERTEX_PROGRAM_ARB, first ? 5 : 6],
         ['glBindProgramARB', GL.FRAGMENT_PROGRAM_ARB, first ? 7 : 8],
@@ -1925,6 +1925,7 @@ const LEFT = /** @type {Record<string, (first: boolean) => [string, ...number[]]
 });
 /** What `snapshot` reads of neither unit nor array. @type {[string, number[], number][]} */
 const LEFT_READ = [
+    ['glGetIntegerv', [GL.ACTIVE_TEXTURE], 4],
     ...[0, 1].flatMap(unit=>/** @type {[string, number[], number][]} */ ([
         ['glActiveTextureARB', [GL.TEXTURE0 + unit], 0],
         ['glClientActiveTextureARB', [GL.TEXTURE0 + unit], 0],

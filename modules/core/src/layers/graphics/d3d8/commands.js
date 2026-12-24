@@ -445,8 +445,9 @@ export function commandSet(slots, table){
      * @param {(name: string, hr: number) => void} refused  told each call the device refused
      * @param {number} [from]  where in `records` the run begins, in bytes
      * @param {number} [to]  and where it ends
-     * @param {Uint8Array | null} [passed]  by slot: calls not made here, their effect known to
-     *     this side by other means
+     * @param {Uint8Array | null} [passed]  by slot: 1 for a call not made here, its effect
+     *     known to this side by other means; 2 for one the next with a 2 undoes, made only
+     *     before a call that is made
      * @returns {number} how many calls were made
      */
     const runCommands = (device, records, objects, refused, from = 0, to = records.byteLength,
@@ -552,6 +553,9 @@ export function commandSet(slots, table){
         // A batch can end at or beyond byte 2^32 in the run's memory.
         const last = Math.floor(end / 4);
         let made = 0;
+        /** The last call marked 2 and not made, and where the walk goes on once it is. */
+        let waiting = -1;
+        let resume = -1;
         for (let at = Math.floor(from / 4); at < last;)
         {
             const slot = near === null ? placed[base + at] : near.at(at);
@@ -562,11 +566,24 @@ export function commandSet(slots, table){
                 refused('commands', 0);
                 break;
             }
-            if (passed !== null && passed[slot] !== 0)
+            if (passed !== null && resume < 0)
             {
-                made++;
-                at += length;
-                continue;
+                if (passed[slot] !== 0)
+                {
+                    waiting = passed[slot] === 2 ? at : waiting;
+                    made++;
+                    at += length;
+                    continue;
+                }
+                if (waiting >= 0)
+                {
+                    // Counted as it was passed.
+                    made--;
+                    resume = at;
+                    at = waiting;
+                    waiting = -1;
+                    continue;
+                }
             }
             let own = placed;
             let args = base + at + ARGS;
@@ -615,7 +632,8 @@ export function commandSet(slots, table){
             {
                 refused(/** @type {string} */ (names.get(entry)), /** @type {number} */ (hr) >>> 0);
             }
-            at += length;
+            at = resume < 0 ? at + length : resume;
+            resume = -1;
         }
         return made;
     };

@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createOpengl } from './exports.js';
-import { GL_COMMANDS, RING_HANDED, playRing } from './commands.js';
+import { GL_COMMANDS, PASSED, RING_HANDED, playRing } from './commands.js';
 import { GL } from './constants.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -316,7 +316,8 @@ test('a ring run\'s pieces are its records while the run is played, a run inside
         const played = [];
         let inner = /** @type {GuestSpan | null} */ (null);
         const context = {
-            ringMarks: ()=>({ draws: [6, RING_HANDED], count: 2, written: 0 }),
+            ringMarks: ()=>({ draws: [6, RING_HANDED], count: 2, written: 0, writes: 0 }),
+            leaves: ()=>{},
             /** @param {import('../internal/guest-span.js').BytePieces} pieces */
             commands(pieces){
                 const before = read(pieces);
@@ -344,6 +345,29 @@ test('a ring run\'s pieces are its records while the run is played, a run inside
         assert.deepEqual(played, [cut(second), cut(first), cut(third)],
             'each run played its own records, in the order they ran');
     });
+
+test('of the calls that choose a unit a run makes the last before each call that is made', ()=>{
+    /** @param {string} name @param {number[]} args */
+    const record = (name, ...args)=>[GL_COMMANDS.commandSlot(name), 8 + args.length * 4, ...args];
+    const run = Uint32Array.from([
+        ...record('glActiveTexture', 1), ...record('glDisable', 10),
+        ...record('glActiveTexture', 2), ...record('glBindTexture', 20, 21),
+        ...record('glActiveTexture', 3), ...record('glBindTexture', 20, 22),
+        ...record('glDisable', 11), ...record('glDisable', 12),
+        ...record('glActiveTexture', 4), ...record('glBindTexture', 20, 23),
+    ]);
+    /** @type {string[]} */
+    const made = [];
+    const context = {
+        /** @param {number} unit */
+        glActiveTextureARB: unit=>void made.push(`unit ${unit}`),
+        /** @param {number} what */
+        glDisable: what=>void made.push(`disable ${what}`),
+    };
+    assert.equal(GL_COMMANDS.runCommands(context, new Uint8Array(run.buffer), [],
+        name=>assert.fail(name), 0, run.byteLength, PASSED.bound[0]), 10, 'each call counted once');
+    assert.deepEqual(made, ['unit 1', 'disable 10', 'unit 3', 'disable 11', 'disable 12']);
+});
 
 /** The records a garbage test plays a run, and the runs it measures. */
 const RECORDS = 64;

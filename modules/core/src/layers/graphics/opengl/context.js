@@ -905,6 +905,7 @@ export function createGlContext(options = {}){
                 side.bindUnit(unit, words,
                     from + boundAt(GL_BOUND.TEXTURES) + unit * GL_UNIT_WORDS);
             }
+            side.selectUnit(words[from + boundAt(GL_BOUND.ACTIVE_UNIT)]);
         },
         /** The error glGetError would answer, left as it is. */
         get errorFlag(){
