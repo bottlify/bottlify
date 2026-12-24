@@ -7,7 +7,8 @@
 /**
  * What a program reads of a bundle is its file's bytes, in the order it asked, whatever is
  * fetched beside it: seeded programs over a line that is late, uneven and drops, with the
- * background filler and without, and with nothing asked for but what is read.
+ * background filler and without, its blocks unpacked on this thread, on another and on one that
+ * dies of it.
  */
 
 import { test } from 'node:test';
@@ -24,6 +25,7 @@ import { fakeOpfs } from '../layers/filesystem/internal/opfs.fixture.js';
 import { createEvents } from '../events.js';
 import { mountBundle } from './bundle-mount.js';
 import { openRunCache } from './run-cache.js';
+import { openWorker } from '../system/open-worker.js';
 
 const BLOCK = 16 << 10;
 const FILES = { 'a.pak': 300 * BLOCK, 'b.pak': 200 * BLOCK - 77, 'c.txt': 1000 };
@@ -134,9 +136,22 @@ function line(bytes, seed){
  * Two threads of the program, each read's bytes against the file's, and the order they ended.
  *
  * @param {{ files: Record<string, Uint8Array>, bytes: Uint8Array }} made @param {number} seed
- * @param {{ prefetch?: boolean, clock?: string, budget?: number }} way
+ * @param {{ prefetch?: boolean, clock?: string, budget?: number, dies?: boolean }} way  `dies`:
+ *     the thread blocks are unpacked on ends in the middle of its work, each time it is opened
  */
-async function ran(made, seed, { prefetch = false, clock, budget = 8 << 20 }){
+async function ran(made, seed, { prefetch = false, clock, budget = 8 << 20, dies = false }){
+    let deaths = 0;
+    /** @type {typeof openWorker} */
+    const dying = async(url, name)=>{
+        const worker = await openWorker(url, name);
+        return { ...worker, lastTurn: async()=>{}, post: (message, transfer)=>{
+            worker.post(message, transfer);
+            setTimeout(()=>{
+                deaths++;
+                worker.terminate();
+            }, 40 + seed * 7 % 60);
+        } };
+    };
     const home = await openRunCache({ store: fakeOpfs().root, budget });
     const events = createEvents();
     /** @type {any[]} */
@@ -145,9 +160,10 @@ async function ran(made, seed, { prefetch = false, clock, budget = 8 << 20 }){
     {
         events.on(name, (/** @type {any} */ payload)=>wrong.push([name, payload]));
     }
-    const bundle = /** @type {any} */ (await mountBundle({ home, events, options: { clock,
-        bundle: { fetch: line(made.bytes, seed), prefix: '', prefetch,
-            retry: { attempts: 50, baseDelayMs: 0 } } } }));
+    const bundle = /** @type {any} */ (await mountBundle({ home, events,
+        ...dies ? { openWorker: dying } : {}, options: { clock,
+            bundle: { fetch: line(made.bytes, seed), prefix: '', prefetch,
+                retry: { attempts: 50, baseDelayMs: 0 } } } }));
     try
     {
         const threads = [program(seed), program(seed + 1000)];
@@ -179,12 +195,12 @@ async function ran(made, seed, { prefetch = false, clock, budget = 8 << 20 }){
                 order.push(`${name} ${offset} ${length}`);
             }
             return order;
-        })).then(orders=>({ orders, wrong, ahead: bundle.ahead(),
-            blocks: bundle.ranges().requests }));
+        })).then(orders=>({ orders, wrong, deaths, ahead: bundle.ahead(),
+            unpacked: bundle.unpacked().blocks }));
     }
     finally
     {
-        bundle.stop();
+        await bundle.stop();
         home.close();
     }
 }
@@ -194,7 +210,9 @@ test('a program reads the same bytes in the same order with the filler, without 
     const every = await container([Codec.STORED, Codec.DEFLATE_RAW, Codec.ZSTD]);
     // zstd's packed bytes are held in a segment such a cache has no room for.
     const plain = await container([Codec.STORED, Codec.DEFLATE_RAW]);
-    let ahead = 0;
+    // Node itself aborts where a thread ends inside its zlib.
+    const ours = await container([Codec.STORED, Codec.ZSTD]);
+    const total = { ahead: 0, unpacked: 0, deaths: 0 };
     for (let seed = 1; seed <= 24; seed++)
     {
         const ways = [];
@@ -203,14 +221,18 @@ test('a program reads the same bytes in the same order with the filler, without 
             ways.push(await ran(every, seed, way));
         }
         ways.push(await ran(plain, seed, { budget: 6 << 20 }));
+        ways.push(await ran(ours, seed, { dies: true }));
         const asked = [program(seed), program(seed + 1000)].map(reads=>reads.map(
             ({ name, offset, length })=>`${name} ${offset} ${length}`));
-        for (const { orders, wrong } of ways)
+        for (const { orders, wrong, ...counts } of ways)
         {
+            total.ahead += counts.ahead;
+            total.unpacked += counts.unpacked;
+            total.deaths += counts.deaths;
             assert.deepEqual(orders, asked);
             assert.deepEqual(wrong, []);
         }
-        ahead += ways[0].ahead;
     }
-    assert.ok(ahead > 1000, `asked for ahead: ${ahead} blocks, too few to say anything`);
+    assert.ok(total.ahead > 1000 && total.unpacked > 1000 && total.deaths > 20,
+        `${JSON.stringify(total)}: too few to say anything`);
 });
