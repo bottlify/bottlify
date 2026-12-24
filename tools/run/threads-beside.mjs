@@ -119,9 +119,9 @@ export function cell(runs){
 
 function main(){
     const argv = process.argv.slice(2);
-    const roots = option(argv, '--roots', HERE).split(',').map(root=>resolve(root));
+    const roots = String(option(argv, '--roots', HERE)).split(',').map(root=>resolve(root));
     const runs = number(argv, '--runs', 5);
-    const names = option(argv, '--only', Object.keys(ROWS).join(',')).split(',');
+    const names = String(option(argv, '--only', Object.keys(ROWS).join(','))).split(',');
     /** @type {Map<string, (number | null)[][]>} */
     const table = new Map();
     for (const name of names)
