@@ -1,8 +1,8 @@
 # Arguments and answers: how a call crosses into a handler
 
-A Win32 handler is written once, in the 32-bit stdcall layout: `args` is the dwords of the 32-bit
-stack, `this` counted as 0 for a COM method. A 64-bit program calls the same handler, and the
-bridge reads its call back into those dwords. This page is how each side knows what an argument
+A Win32 handler is written once, in the 32-bit stdcall layout: `args` has a place for each dword of
+the 32-bit stack, `this` counted as 0 for a COM method or a C++ one. The bridge puts in it the value
+each argument's type says, whichever width called, so a handler uses an argument as it is. This page is how each side knows what an argument
 or an answer is, and where that is decided.
 
 ## One type parse
@@ -28,10 +28,13 @@ and layer:
   taking that field's place - what a signature cannot say, as a variadic's count. `bridge.register`
   and the COM tables read every spec through it, so a field the signature derives is never
   written twice.
-- `slotsOf` makes an interface's table of its methods' signatures, in vtable order. A COM table
-  (`bridge/internal/vtable.js`) hands a method each address of its signature unsigned and whole,
-  past 4 GiB too, so its handler uses it as it is: a `>>> 0` there would cut it. A method declared
-  by a count of bytes has no addresses, and gets low dwords.
+- `slotsOf` makes an interface's table of its methods' signatures, in vtable order.
+- `signatureIn` is a spec's `sig`, or the one a C++ function's decorated name states:
+  [`system/undname.js`](../../modules/core/src/system/undname.js) reads such a name once, for
+  `__unDName`, for the call (`signatureOfName`) and for the bytes a missing import pops.
+- `isDeclared` says whether a spec has either. One with a count of bytes alone is for a function
+  with no public prototype: a 64-bit program's call to it is a divergence, said once, since an
+  address past 4 GiB among its arguments arrives as its low dword.
 
 A COM table is held to its interface's public header by the sweeps that publish it (167 tables):
 the methods in the header's order, each argument passed as it says
@@ -87,24 +90,28 @@ the older way, a pair in two entries or a width as a flag, and the count may onl
 
 ## The decode
 
-A function's spec declares what its arguments are beyond a dword - `quadwords`, `floats`,
-`structs`, `addresses`, `sizes`, `numbers` - and
 `argumentPlan` ([`bridge/internal/arguments.js`](../../modules/core/src/layers/bridge/internal/arguments.js))
-turns that into one kind per x64 slot when the function is registered. At a 64-bit call,
-`readLongArguments` reads each slot by its kind: the first four in RCX, RDX (kept in R11 by the
-stub), R8 and R9, a float or a double among them in its XMM register, the rest on the stack past
-the return address and the 32 bytes of home space. What the handler gets:
+turns a function's declaration into one kind per slot when it is registered, and `valueOf` is the
+one place a kind is read. `readLongArguments` gives it a 64-bit call's slots: the first four in RCX,
+RDX (kept in R11 by the stub), R8 and R9, a float or a double among them in its XMM register, the
+rest on the stack past the return address and the 32 bytes of home space. `readCall` reads a 32-bit
+call's stack in one span, and `typedArguments` makes each dword the value its kind says. What the
+handler gets:
 
-| Kind | `args` | `args.high` |
-| --- | --- | --- |
-| a dword | the slot's low dword, signed | the slot's high dword |
-| an address | whole where the high dword names one past 4 GiB, else the low dword | the high dword |
-| a size | the largest dword (-1) where the slot is past one, else the low dword | the high dword |
-| a size of a spec that says `wholeSizes` | the number whole, unsigned; a bigint past 2^53 | the high dword |
-| any other pointer-sized integer (a LONG_PTR, a WPARAM) | the number whole, by its sign; a bigint past 2^53 | the high dword |
-| a quadword (an integer or a structure of eight bytes) | its two dwords | the high dword, at its first |
-| a float, a double | its bits: one dword, two | unchanged |
-| a structure past eight bytes | the dwords of the caller's copy, read where its address is | unchanged |
+| Kind | `args` |
+| --- | --- |
+| `i32`, an enum, a dword nothing is declared of | the low dword, by its sign |
+| `u32`, a handle | the low dword, unsigned |
+| `u16`, `i16`, `u8`, `i8` | that many bits of it, whatever the caller left above them |
+| an address | whole where the high dword names one past 4 GiB, else the low dword, unsigned |
+| a size | the low dword, unsigned; the largest (0xffffffff) where the slot is past one |
+| a size of a spec that says `wholeSizes` | the number whole, unsigned; a bigint past 2^53 |
+| any other pointer-sized integer (a LONG_PTR, a WPARAM) | the number whole, by its sign; a bigint past 2^53 |
+| a quadword (an integer or a structure of eight bytes) | its two dwords |
+| a float, a double | its bits: one dword, two |
+| a structure past eight bytes | the dwords of the caller's copy, read where its address is |
+
+A 64-bit call's `args.high` has each slot's high dword beside it.
 
 A size past 4 GiB is legal where nothing is copied for it: a reservation, a view, a protection, a
 range told or watched, another process's memory. Those specs say `wholeSizes` (VirtualAlloc and its
@@ -118,17 +125,18 @@ the largest dword past one; `common/pointers.js`): `>>> 0` throws on a bigint.
 message's WPARAM and LPARAM go on as two dwords with the whole beside them (`messageOf`), and a
 call one export hands to another keeps its high halves (`passedOn`).
 
-At 32 bits the stack is the layout: the arguments are read in one span (`readCall`).
+One decode serves every caller: the dispatcher, and every test and check that calls a handler as
+the bridge does (`callArguments`, `long-call.fixture.js`). Two gates hold it:
 
-One decode serves every caller: the dispatcher, and every test that calls a handler as a 64-bit
-caller (`wholeAddresses`, `long-call.fixture.js`). Its gate,
-[`arguments.test.js`](../../modules/core/src/layers/bridge/internal/arguments.test.js), holds it
-to the decode it replaced (`readLongCall`'s slot list, kept there as it was) on 20000 seeded
-declarations, registers, XMM lanes and stacks, every dword and high half equal; a mutant that
-reads a high dword as signed, or cuts an address to its low dword, fails it.
+- [`arguments.test.js`](../../modules/core/src/layers/bridge/internal/arguments.test.js) to the
+  decode it replaced, with the patch each handler made of an argument at each use (`patched`), on
+  20000 seeded declarations, registers, XMM lanes and stacks and 4000 of a 32-bit stack; a mutant
+  that reads a high dword as signed, cuts an address or keeps what lies above a WORD fails it.
+- `tools/checks/diff-handlers.mjs` calls every export's handler of two checkouts with the same
+  seeded slots, each through its own checkout's decode, and compares the answer, the fault and the
+  memory written.
 
-A handler still takes dwords. Handing it one value per parameter (a quadword as one number, an
-address and its kind) is the next step, and it changes every handler that reads a wide argument.
+A handler still takes a quadword as two dwords.
 
 ## The answer
 

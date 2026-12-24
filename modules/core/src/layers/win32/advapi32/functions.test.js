@@ -23,6 +23,7 @@ import {
 } from './registry.js';
 import { IN_PLACE, externalGrowth, guestOver, readIntoPieces } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { longCall } from '../common/long-call.fixture.js';
 import { readIntoBy } from '../kernel32/vfs.js';
 
 const ERROR_SUCCESS = 0;
@@ -945,6 +946,22 @@ test('a SID is built in guest memory in the layout a program compares byte by by
     assert.equal(fns.AllocateAndInitializeSid.handler(
         [0x100, 9, 0, 0, 0, 0, 0, 0, 0, 0, OUT_HANDLE]), 0, 'nine sub-authorities do not fit');
     assert.deepEqual(errors, [1337], 'ERROR_INVALID_SID');
+});
+
+test('a SID\'s pointer is written whole where a 64-bit caller asks, past 4 GiB', async()=>{
+    const memory = fakeMemory();
+    /** @type {[number, number][]} */
+    const pointers = [];
+    const fns = createRegistryFunctions({
+        guest: { ...memory.guest, setPtr: (/** @type {number} */ at, /** @type {number} */ value)=>{
+            pointers.push([at, value]);
+        } },
+        hive: createRegistryService(createHive()), setLastError: ()=>{},
+        security: new Map(), allocate: ()=>0x800,
+    });
+    assert.equal(await longCall(fns.AllocateAndInitializeSid,
+        [0x100, 2, 32, 544, 0, 0, 0, 0, 0, 0, 0x140000100]), 1n);
+    assert.deepEqual(pointers, [[0x140000100, 0x800]]);
 });
 
 test('a build with nowhere to put a SID says it ran out of memory rather than faulting', ()=>{

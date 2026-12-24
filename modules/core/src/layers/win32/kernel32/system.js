@@ -45,7 +45,6 @@ import { HANDLE_STDERR, HANDLE_STDIN } from './console.js';
 import {
     PROCESSOR_CACHES, PROCESSOR_FEATURES, PROCESSOR_LEVEL, PROCESSOR_REVISION,
 } from './processor.js';
-import { argBytesOf, signed } from '../../../system/signature.js';
 
 /** Error codes this file can produce. */
 const ERROR_CALL_NOT_IMPLEMENTED = 120;
@@ -432,7 +431,7 @@ export function createSystemFunctions(host){
              */
             code(builder){
                 const trap = builder.register({
-                    convention: 'stdcall', sig: this.sig, argBytes: argBytesOf(this),
+                    convention: 'stdcall', sig: this.sig,
                     handler: this.handler,
                 });
                 const code = make(0, 0, /** @type {number} */ (host.ramTop));
@@ -445,7 +444,7 @@ export function createSystemFunctions(host){
              */
             long(builder){
                 const trap = builder.register({
-                    convention: 'stdcall', sig: this.sig, argBytes: argBytesOf(this),
+                    convention: 'stdcall', sig: this.sig,
                     handler: this.handler,
                 });
                 const code = makeLong(/** @type {number} */ (host.ramTop));
@@ -512,10 +511,11 @@ export function createSystemFunctions(host){
     /**
      * lstrcmp in one form: the sign of CompareString's answer.
      *
+     * @param {string} sig
      * @param {boolean} wide @param {number} flags
      */
-    const lstrcmpOf = (wide, flags)=>({
-        argBytes: 8,
+    const lstrcmpOf = (sig, wide, flags)=>({
+        sig,
         /** @param {number[]} args */
         handler: survivesFault(([first, second])=>{
             if ((first >>> 0) === 0 || (second >>> 0) === 0)
@@ -830,10 +830,11 @@ export function createSystemFunctions(host){
      * under WOW64: there the machine beneath is the x64 one, in the 32-bit
      * process's layout.
      *
+     * @param {string} sig
      * @param {boolean} native
      */
-    const systemInfoOf = native=>({
-        argBytes: 4,
+    const systemInfoOf = (sig, native)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [info])=>{
             const wide = host.pointerSize === 8;
@@ -999,7 +1000,7 @@ export function createSystemFunctions(host){
      * @param {boolean} wide  the W form
      */
     const wow64Directory = wide=>({
-        argBytes: 8,
+        sig: 'UINT GetSystemWow64Directory(LPSTR lpBuffer, UINT uSize)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [buffer, size])=>{
             if (host.machine64 !== true)
@@ -1033,10 +1034,10 @@ export function createSystemFunctions(host){
      * was through its pointer; Revert puts that state back; Enable sets it
      * from its BOOLEAN.
      *
-     * @param {'disable' | 'revert' | 'enable'} kind
+     * @param {string} sig @param {'disable' | 'revert' | 'enable'} kind
      */
-    const redirection = kind=>({
-        argBytes: 4,
+    const redirection = (sig, kind)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [argument])=>{
             if (!wow64)
@@ -1079,9 +1080,7 @@ export function createSystemFunctions(host){
             handler: ([feature])=>PROCESSOR_FEATURES.get(feature >>> 0) === true ? 1 : 0,
         },
 
-        GetSystemInfo: signed(
-            'VOID GetSystemInfo(LPSYSTEM_INFO lpSystemInfo)',
-            systemInfoOf(false)),
+        GetSystemInfo: systemInfoOf('VOID GetSystemInfo(LPSYSTEM_INFO lpSystemInfo)', false),
 
         /**
          * Zero: the processor here has no large pages to give, which is how
@@ -1097,9 +1096,8 @@ export function createSystemFunctions(host){
          * What the machine is beneath WOW64; with no WOW64 on a 32-bit
          * system, the same machine GetSystemInfo reports.
          */
-        GetNativeSystemInfo: signed(
-            'VOID GetNativeSystemInfo(LPSYSTEM_INFO lpSystemInfo)',
-            systemInfoOf(true)),
+        GetNativeSystemInfo: systemInfoOf(
+            'VOID GetNativeSystemInfo(LPSYSTEM_INFO lpSystemInfo)', true),
 
         /**
          * A ULONG64 of idle cycles for each processor. Nothing here counts the
@@ -1293,8 +1291,8 @@ export function createSystemFunctions(host){
          * program takes for "this is not a 64-bit system".
          */
         Wow64DisableWow64FsRedirection: {
-            sig: 'BOOL Wow64DisableWow64FsRedirection(PVOID *OldValue)',
-            ...redirection('disable'),
+            ...redirection('BOOL Wow64DisableWow64FsRedirection('
+            + 'PVOID *OldValue)', 'disable'),
             // The native forms, over the same answer: on a 32-bit system
             // there is no redirection to turn off (STATUS_NOT_IMPLEMENTED).
             natives: {
@@ -1329,20 +1327,12 @@ export function createSystemFunctions(host){
                 },
             },
         },
-        Wow64RevertWow64FsRedirection: signed(
-            'BOOL Wow64RevertWow64FsRedirection(PVOID OldValue)',
-            redirection('revert')),
-        Wow64EnableWow64FsRedirection: signed(
-            'BOOLEAN Wow64EnableWow64FsRedirection(BOOLEAN Wow64FsEnableRedirection)',
-            redirection('enable')),
-        GetSystemWow64DirectoryA: signed(
-            'UINT GetSystemWow64DirectoryA(LPSTR lpBuffer, '
-                + 'UINT uSize)',
-            wow64Directory(false)),
-        GetSystemWow64DirectoryW: signed(
-            'UINT GetSystemWow64DirectoryW(LPWSTR lpBuffer, '
-                + 'UINT uSize)',
-            wow64Directory(true)),
+        Wow64RevertWow64FsRedirection: redirection('BOOL Wow64RevertWow64FsRedirection('
+            + 'PVOID OldValue)', 'revert'),
+        Wow64EnableWow64FsRedirection: redirection('BOOLEAN Wow64EnableWow64FsRedirection('
+            + 'BOOLEAN Wow64FsEnableRedirection)', 'enable'),
+        GetSystemWow64DirectoryA: wow64Directory(false),
+        GetSystemWow64DirectoryW: wow64Directory(true),
 
         /**
          * Rounded rather than truncated, and computed at full width: the whole
@@ -1707,7 +1697,6 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * DWORD GetThreadErrorMode(void) and
          * The calling thread's own mode, kept where Windows keeps it, in its
          * block, in ntdll's bits (RtlGetThreadErrorMode reads the same word).
          * Only SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX and
@@ -1868,22 +1857,14 @@ export function createSystemFunctions(host){
          * longer the buffer but a pointer to where the address of one goes, and
          * a caller that passes it will call LocalFree on what it finds there.
          */
-        FormatMessageA: signed(
-            'DWORD FormatMessageA(DWORD dwFlags, LPCVOID lpSource, '
-                + 'DWORD dwMessageId, DWORD dwLanguageId, LPSTR lpBuffer, DWORD nSize, '
-                + 'va_list *Arguments)',
-            formatMessage(false)),
+        FormatMessageA: formatMessage(false),
 
         /**
          * The A form in UTF-16: the source string and a bare `%n` insert are
          * wide, nSize and the answer count characters, and an allocated
          * buffer is sized for them.
          */
-        FormatMessageW: signed(
-            'DWORD FormatMessageW(DWORD dwFlags, LPCVOID lpSource, '
-                + 'DWORD dwMessageId, DWORD dwLanguageId, LPWSTR lpBuffer, DWORD nSize, '
-                + 'va_list *Arguments)',
-            formatMessage(true)),
+        FormatMessageW: formatMessage(true),
 
         /**
          * Appends in place, and cannot check the destination has room -- the
@@ -2026,10 +2007,12 @@ export function createSystemFunctions(host){
          * form under NORM_IGNORECASE; a NULL string is less than any other,
          * the empty one among them.
          */
-        lstrcmpA: signed('int lstrcmpA(LPCSTR, LPCSTR)', lstrcmpOf(false, 0)),
-        lstrcmpiA: lstrcmpOf(false, NORM_IGNORECASE),
-        lstrcmpW: signed('int lstrcmpW(LPCSTR, LPCSTR)', lstrcmpOf(true, 0)),
-        lstrcmpiW: lstrcmpOf(true, NORM_IGNORECASE),
+        lstrcmpA: lstrcmpOf('int lstrcmpA(LPCSTR, LPCSTR)', false, 0),
+        lstrcmpiA: lstrcmpOf('int lstrcmpiA(LPCSTR lpString1, '
+            + 'LPCSTR lpString2)', false, NORM_IGNORECASE),
+        lstrcmpW: lstrcmpOf('int lstrcmpW(LPCSTR, LPCSTR)', true, 0),
+        lstrcmpiW: lstrcmpOf('int lstrcmpiW(LPCWSTR lpString1, '
+            + 'LPCWSTR lpString2)', true, NORM_IGNORECASE),
     };
 
     // The undecorated names are kernel32's own exports beside the ANSI ones

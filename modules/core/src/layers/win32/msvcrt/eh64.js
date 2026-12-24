@@ -59,8 +59,8 @@
 
 import { EXCEPTION_NONCONTINUABLE } from '../kernel32/seh.js';
 import { Disposition } from '../kernel32/seh64.js';
+import { frameHandlerSig } from './eh.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 /** The exception code every C++ throw raises: 0xE0 followed by "msc". */
 const EH_EXCEPTION_NUMBER = 0xe06d7363;
@@ -925,7 +925,7 @@ export function createCxxExceptions64(host){
      * @param {3 | 4} format @param {string} name
      */
     const handedOn = (format, name)=>({
-        argBytes: 16,
+        sig: frameHandlerSig(name),
         lastError: false,
         /** @param {number[]} args */
         handler: ([, , , dispatcher])=>{
@@ -977,10 +977,7 @@ export function createCxxExceptions64(host){
              * that finds the walk. `__CxxFrameHandler` and `2` read the same
              * tables.
              */
-            __CxxFrameHandler: signed(
-                'EXCEPTION_DISPOSITION __CxxFrameHandler3(record, '
-                    + 'frame, context, dispatcher)',
-                handedOn(3, '__CxxFrameHandler')),
+            __CxxFrameHandler: handedOn(3, '__CxxFrameHandler'),
             __CxxFrameHandler2: handedOn(3, '__CxxFrameHandler2'),
             __CxxFrameHandler3: handedOn(3, '__CxxFrameHandler3'),
             /** The compressed tables' handler, vcruntime140_1's. */

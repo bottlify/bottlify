@@ -6,7 +6,6 @@
 
 import { verifyGuestRange } from '../../../system/port.js';
 import { pointerArg } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 /**
  * The RTL_BITMAP routines: a bitmap is { ULONG SizeOfBitMap; PULONG Buffer; },
@@ -90,9 +89,9 @@ export function createBitmapFunctions({ guest }){
         };
     };
 
-    /** @param {boolean} on */
-    const all = on=>({
-        argBytes: 4,
+    /** @param {string} sig @param {boolean} on */
+    const all = (sig, on)=>({
+        sig,
         /** @param {number[]} args */
         handler: args=>{
             const header = pointerArg(args, 0);
@@ -104,9 +103,9 @@ export function createBitmapFunctions({ guest }){
         },
     });
 
-    /** @param {boolean} on */
-    const range = on=>({
-        argBytes: 12,
+    /** @param {string} sig @param {boolean} on */
+    const range = (sig, on)=>({
+        sig,
         /** @param {number[]} args */
         handler: args=>{
             const [, start, count] = args;
@@ -119,9 +118,9 @@ export function createBitmapFunctions({ guest }){
         },
     });
 
-    /** @param {boolean} on */
-    const are = on=>({
-        argBytes: 12,
+    /** @param {string} sig @param {boolean} on */
+    const are = (sig, on)=>({
+        sig,
         /** @param {number[]} args */
         handler: args=>{
             const [, start, count] = args;
@@ -143,9 +142,9 @@ export function createBitmapFunctions({ guest }){
         },
     });
 
-    /** @param {boolean} on */
-    const number = on=>({
-        argBytes: 4,
+    /** @param {string} sig @param {boolean} on */
+    const number = (sig, on)=>({
+        sig,
         /** @param {number[]} args */
         handler: args=>{
             const header = pointerArg(args, 0);
@@ -187,9 +186,12 @@ export function createBitmapFunctions({ guest }){
         return NOT_FOUND;
     };
 
-    /** @param {boolean} on @param {boolean} flip  set (or clear) what was found */
-    const finder = (on, flip)=>({
-        argBytes: 12,
+    /**
+     * @param {string} sig @param {boolean} on
+     * @param {boolean} flip  set (or clear) what was found
+     */
+    const finder = (sig, on, flip)=>({
+        sig,
         /** @param {number[]} args */
         handler: args=>{
             const [, count, hint] = args;
@@ -229,9 +231,9 @@ export function createBitmapFunctions({ guest }){
         return runs;
     };
 
-    /** @param {boolean} on */
-    const findRuns = on=>({
-        argBytes: 16,
+    /** @param {string} sig @param {boolean} on */
+    const findRuns = (sig, on)=>({
+        sig,
         /** @param {number[]} args */
         handler: args=>{
             const [, , most, longest] = args;
@@ -248,9 +250,9 @@ export function createBitmapFunctions({ guest }){
         },
     });
 
-    /** @param {boolean} on */
-    const nextRun = on=>({
-        argBytes: 12,
+    /** @param {string} sig @param {boolean} on */
+    const nextRun = (sig, on)=>({
+        sig,
         /** @param {number[]} args */
         handler: args=>{
             const from = args[1];
@@ -262,9 +264,9 @@ export function createBitmapFunctions({ guest }){
         },
     });
 
-    /** @param {boolean} on */
-    const longestRun = on=>({
-        argBytes: 8,
+    /** @param {string} sig @param {boolean} on */
+    const longestRun = (sig, on)=>({
+        sig,
         /** @param {number[]} args */
         handler: args=>{
             const startOut = pointerArg(args, 1);
@@ -279,10 +281,9 @@ export function createBitmapFunctions({ guest }){
         },
     });
 
-    /** @param {boolean} most */
-    const significant = most=>({
-        argBytes: 8,
-        quadwords: [0],
+    /** @param {string} sig @param {boolean} most */
+    const significant = (sig, most)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([low, high])=>{
             const value = BigInt(high >>> 0) << 32n | BigInt(low >>> 0);
@@ -313,51 +314,47 @@ export function createBitmapFunctions({ guest }){
                 return 0;
             },
         },
-        RtlSetAllBits: all(true),
-        RtlClearAllBits: all(false),
-        RtlSetBits: signed(
-            'VOID RtlSetBits(PRTL_BITMAP, ULONG StartingIndex, '
-                + 'ULONG NumberToSet)',
-            range(true)),
-        RtlClearBits: range(false),
-        RtlAreBitsSet: signed(
-            'BOOLEAN RtlAreBitsSet(PRTL_BITMAP, ULONG StartingIndex, '
-                + 'ULONG Length)',
-            are(true)),
-        RtlAreBitsClear: are(false),
+        RtlSetAllBits: all('VOID RtlSetAllBits(PRTL_BITMAP BitMapHeader)', true),
+        RtlClearAllBits: all('VOID RtlClearAllBits(PRTL_BITMAP BitMapHeader)', false),
+        RtlSetBits: range('VOID RtlSetBits(PRTL_BITMAP, ULONG StartingIndex, '
+            + 'ULONG NumberToSet)', true),
+        RtlClearBits: range('VOID RtlClearBits(PRTL_BITMAP BitMapHeader, ULONG StartingIndex, '
+            + 'ULONG NumberToClear)', false),
+        RtlAreBitsSet: are('BOOLEAN RtlAreBitsSet(PRTL_BITMAP, ULONG StartingIndex, '
+            + 'ULONG Length)', true),
+        RtlAreBitsClear: are('BOOLEAN RtlAreBitsClear(PRTL_BITMAP BitMapHeader, '
+            + 'ULONG StartingIndex, ULONG Length)', false),
         RtlCheckBit: {
             sig: 'BOOLEAN RtlCheckBit(PRTL_BITMAP, ULONG BitPosition)',
             /** @param {number[]} args */
             handler: args=>(open(pointerArg(args, 0)).get(args[1] >>> 0) ? 1 : 0),
         },
-        RtlNumberOfSetBits: number(true),
-        RtlNumberOfClearBits: number(false),
-        RtlFindSetBits: signed(
-            'ULONG RtlFindSetBits(PRTL_BITMAP, ULONG NumberToFind, '
-                + 'ULONG HintIndex)',
-            finder(true, false)),
-        RtlFindClearBits: finder(false, false),
-        RtlFindSetBitsAndClear: finder(true, true),
-        RtlFindClearBitsAndSet: finder(false, true),
-        RtlFindSetRuns: signed(
-            'ULONG RtlFindSetRuns(PRTL_BITMAP, PRTL_BITMAP_RUN RunArray, '
-                + 'ULONG SizeOfRunArray, BOOLEAN LocateLongestRuns)',
-            findRuns(true)),
-        RtlFindClearRuns: findRuns(false),
-        RtlFindNextForwardRunSet: signed(
-            'ULONG RtlFindNextForwardRunSet(PRTL_BITMAP, '
-                + 'ULONG FromIndex, PULONG StartingRunIndex)',
-            nextRun(true)),
-        RtlFindNextForwardRunClear: nextRun(false),
-        RtlFindLongestRunSet: signed(
-            'ULONG RtlFindLongestRunSet(PRTL_BITMAP, '
-                + 'PULONG StartingIndex)',
-            longestRun(true)),
-        RtlFindLongestRunClear: longestRun(false),
-        /** CCHAR RtlFindMostSignificantBit(ULONGLONG), and the least: -1 for none. */
-        RtlFindMostSignificantBit: signed(
-            'CCHAR RtlFindMostSignificantBit(ULONGLONG)',
-            significant(true)),
-        RtlFindLeastSignificantBit: significant(false),
+        RtlNumberOfSetBits: number('ULONG RtlNumberOfSetBits(PRTL_BITMAP BitMapHeader)', true),
+        RtlNumberOfClearBits: number('ULONG RtlNumberOfClearBits(PRTL_BITMAP BitMapHeader)', false),
+        RtlFindSetBits: finder('ULONG RtlFindSetBits(PRTL_BITMAP, ULONG NumberToFind, '
+            + 'ULONG HintIndex)', true, false),
+        RtlFindClearBits: finder('ULONG RtlFindClearBits(PRTL_BITMAP BitMapHeader, '
+            + 'ULONG NumberToFind, ULONG HintIndex)', false, false),
+        RtlFindSetBitsAndClear: finder('ULONG RtlFindSetBitsAndClear(PRTL_BITMAP BitMapHeader, '
+            + 'ULONG NumberToFind, ULONG HintIndex)', true, true),
+        RtlFindClearBitsAndSet: finder('ULONG RtlFindClearBitsAndSet(PRTL_BITMAP BitMapHeader, '
+            + 'ULONG NumberToFind, ULONG HintIndex)', false, true),
+        RtlFindSetRuns: findRuns('ULONG RtlFindSetRuns(PRTL_BITMAP, PRTL_BITMAP_RUN RunArray, '
+            + 'ULONG SizeOfRunArray, BOOLEAN LocateLongestRuns)', true),
+        RtlFindClearRuns: findRuns('ULONG RtlFindClearRuns(PRTL_BITMAP BitMapHeader, '
+            + 'PRTL_BITMAP_RUN RunArray, ULONG SizeOfRunArray, BOOLEAN LocateLongestRuns)', false),
+        RtlFindNextForwardRunSet: nextRun('ULONG RtlFindNextForwardRunSet(PRTL_BITMAP, '
+            + 'ULONG FromIndex, PULONG StartingRunIndex)', true),
+        RtlFindNextForwardRunClear: nextRun('ULONG RtlFindNextForwardRunClear('
+            + 'PRTL_BITMAP BitMapHeader, ULONG FromIndex, PULONG StartingRunIndex)', false),
+        RtlFindLongestRunSet: longestRun('ULONG RtlFindLongestRunSet(PRTL_BITMAP, '
+            + 'PULONG StartingIndex)', true),
+        RtlFindLongestRunClear: longestRun('ULONG RtlFindLongestRunClear('
+            + 'PRTL_BITMAP BitMapHeader, PULONG StartingIndex)', false),
+        /** -1 for none. */
+        RtlFindMostSignificantBit: significant(
+            'CCHAR RtlFindMostSignificantBit(ULONGLONG Set)', true),
+        RtlFindLeastSignificantBit: significant(
+            'CCHAR RtlFindLeastSignificantBit(ULONGLONG Set)', false),
     };
 }

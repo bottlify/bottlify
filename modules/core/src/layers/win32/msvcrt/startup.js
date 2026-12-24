@@ -340,11 +340,10 @@ export function createStartupFunctions(host){
         let wide = 0;
         const narrowPath = ()=>(narrow ||= publish(imagePath()));
         const widePath = ()=>(wide ||= publishWide(imagePath()));
-        /** @param {() => number} pointer */
-        const getter = pointer=>({
+        /** @param {string} sig @param {() => number} pointer */
+        const getter = (sig, pointer)=>({
+            sig,
             convention: /** @type {'cdecl'} */ ('cdecl'),
-            argBytes: 4,
-            addresses: [0],
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)
@@ -359,8 +358,8 @@ export function createStartupFunctions(host){
         return {
             _pgmptr: { data: ()=>width.bytes(narrowPath()) },
             _wpgmptr: { data: ()=>width.bytes(widePath()) },
-            _get_pgmptr: getter(narrowPath),
-            _get_wpgmptr: getter(widePath),
+            _get_pgmptr: getter('errno_t _get_pgmptr(char **pValue)', narrowPath),
+            _get_wpgmptr: getter('errno_t _get_wpgmptr(wchar_t **pValue)', widePath),
         };
     };
 
@@ -536,9 +535,8 @@ export function createStartupFunctions(host){
         },
 
         __p__fmode: {
-            returns: 'pointer',
+            sig: 'int *__p__fmode(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>cell('fmode', 0),
         },
 
@@ -556,9 +554,8 @@ export function createStartupFunctions(host){
         },
 
         __doserrno: {
-            returns: 'pointer',
+            sig: 'unsigned long *__doserrno(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>cell('doserrno', 0),
         },
 
@@ -772,8 +769,8 @@ export function createStartupFunctions(host){
         },
 
         _exit: {
+            sig: 'void _exit(int status)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([code])=>host.exitProcess(code >>> 0),
         },
@@ -800,7 +797,7 @@ export function createStartupFunctions(host){
                 return onExit.length === 0 ? close() : runOnExit().then(close);
             },
         },
-        _c_exit: { convention: 'cdecl', argBytes: 0, handler: ()=>0 },
+        _c_exit: { sig: 'void _c_exit(void)', convention: 'cdecl', handler: ()=>0 },
 
         /**
          * The runtime giving up before `main`, which it does only for a failure

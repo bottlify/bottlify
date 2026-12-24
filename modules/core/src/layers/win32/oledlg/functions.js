@@ -20,7 +20,7 @@
  * library builds it for no object: a greyed "&Object" item.
  */
 
-import { signed } from '../../../system/signature.js';
+import { partsOf } from '../../../system/signature.js';
 
 /** OLEUI_* answers (oledlg.h). */
 const OLEUI_FALSE = 0;
@@ -109,7 +109,8 @@ export function createOledlgFunctions(host){
         const api = `OleUI${name}${wide ? 'W' : 'A'}`;
         const size = STRUCTURE_SIZES[name][pointer][wide];
         return {
-            argBytes: 4,
+            sig: `UINT ${api}(LPOLEUI${name === 'ObjectProperties' ? 'OBJECTPROPS'
+                : name.toUpperCase()}${wide ? 'W' : 'A'} structure)`,
             /** @param {number[]} args */
             handler: ([structure])=>{
                 if (!structure)
@@ -127,18 +128,14 @@ export function createOledlgFunctions(host){
     };
 
     /**
-     * BOOL OleUIAddVerbMenu(LPOLEOBJECT lpOleObj, LPCSTR lpszShortType, HMENU hMenu,
-     *     UINT uPos, UINT uIDVerbMin, UINT uIDVerbMax, BOOL bAddConvert, UINT idConvert,
-     *     HMENU *lphMenu)
-     *
      * The item at uPos becomes the greyed "&Object" the library puts there for
      * no object, *lphMenu gets no cascade, and the answer is FALSE. With an
      * object the library would list its verbs; the same greyed item stands in.
      *
-     * @param {0 | 1} wide
+     * @param {string} sig @param {0 | 1} wide
      */
-    const addVerbMenu = wide=>({
-        argBytes: 36,
+    const addVerbMenu = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([object, , menu, position, , , , , cascade])=>{
             if (cascade !== 0)
@@ -155,7 +152,7 @@ export function createOledlgFunctions(host){
             }
             if (object !== 0)
             {
-                host.divergence?.(wide ? 'OleUIAddVerbMenuW' : 'OleUIAddVerbMenuA',
+                host.divergence?.(partsOf(sig).name,
                     'the object\'s verbs are not listed: a greyed "Object" item stands in');
             }
             return OLEUI_FALSE;
@@ -163,16 +160,12 @@ export function createOledlgFunctions(host){
     });
 
     return {
-        OleUIAddVerbMenuA: signed(
-            'BOOL OleUIAddVerbMenuA(LPOLEOBJECT lpOleObj, '
-                + 'LPCSTR lpszShortType, HMENU hMenu, UINT uPos, UINT uIDVerbMin, UINT uIDVerbMax, '
-                + 'BOOL bAddConvert, UINT idConvert, HMENU *lphMenu)',
-            addVerbMenu(0)),
-        OleUIAddVerbMenuW: signed(
-            'BOOL OleUIAddVerbMenuW(LPOLEOBJECT lpOleObj, '
-                + 'LPCSTR lpszShortType, HMENU hMenu, UINT uPos, UINT uIDVerbMin, UINT uIDVerbMax, '
-                + 'BOOL bAddConvert, UINT idConvert, HMENU *lphMenu)',
-            addVerbMenu(1)),
+        OleUIAddVerbMenuA: addVerbMenu('BOOL OleUIAddVerbMenuA(LPOLEOBJECT lpOleObj, '
+            + 'LPCSTR lpszShortType, HMENU hMenu, UINT uPos, UINT uIDVerbMin, UINT uIDVerbMax, '
+            + 'BOOL bAddConvert, UINT idConvert, HMENU *lphMenu)', 0),
+        OleUIAddVerbMenuW: addVerbMenu('BOOL OleUIAddVerbMenuW(LPOLEOBJECT lpOleObj, '
+            + 'LPCSTR lpszShortType, HMENU hMenu, UINT uPos, UINT uIDVerbMin, UINT uIDVerbMax, '
+            + 'BOOL bAddConvert, UINT idConvert, HMENU *lphMenu)', 1),
         ...Object.fromEntries(Object.keys(STRUCTURE_SIZES).flatMap(name=>[
             [`OleUI${name}A`, dialog(name, 0)], [`OleUI${name}W`, dialog(name, 1)]])),
 
@@ -191,43 +184,40 @@ export function createOledlgFunctions(host){
          * Updates every link while showing progress; no link is updated
          * here, which the answer FALSE says.
          */
-        OleUIUpdateLinksA: signed(
-            'BOOL OleUIUpdateLinks(LPOLEUILINKCONTAINER lpOleUILinkCntr, '
-                + 'HWND hwndParent, LPSTR lpszTitle, int cLinks)',
-            updateLinks('OleUIUpdateLinksA')),
-        OleUIUpdateLinksW: signed(
-            'BOOL OleUIUpdateLinksW(LPOLEUILINKCONTAINER lpOleUILinkCntr, '
-                + 'HWND hwndParent, LPSTR lpszTitle, int cLinks)',
-            updateLinks('OleUIUpdateLinksW')),
+        OleUIUpdateLinksA: updateLinks('BOOL OleUIUpdateLinksA('
+            + 'LPOLEUILINKCONTAINER lpOleUILinkCntr, HWND hwndParent, LPSTR lpszTitle, '
+            + 'int cLinks)'),
+        OleUIUpdateLinksW: updateLinks('BOOL OleUIUpdateLinksW('
+            + 'LPOLEUILINKCONTAINER lpOleUILinkCntr, HWND hwndParent, LPWSTR lpszTitle, '
+            + 'int cLinks)'),
 
         /**
          * A message box from one of the library's templates: the button the
          * user pressed, IDCANCEL for a prompt nobody saw.
          */
-        OleUIPromptUserA: signed(
-            'int OleUIPromptUser(int nTemplate, HWND hwndParent, ...)',
-            promptUser('OleUIPromptUserA')),
-        OleUIPromptUserW: promptUser('OleUIPromptUserW'),
+        OleUIPromptUserA: promptUser('int OleUIPromptUserA(int nTemplate, HWND hwndParent, ...)'),
+        OleUIPromptUserW: promptUser('int OleUIPromptUserW(int nTemplate, HWND hwndParent, ...)'),
     };
 
-    /** @param {string} api */
-    function updateLinks(api){
+    /** @param {string} sig */
+    function updateLinks(sig){
         return {
-            argBytes: 16,
+            sig,
             handler: ()=>{
-                host.divergence?.(api, 'no link is updated', 'loss');
+                host.divergence?.(partsOf(sig).name, 'no link is updated', 'loss');
                 return 0;
             },
         };
     }
 
-    /** @param {string} api */
-    function promptUser(api){
+    /** @param {string} sig */
+    function promptUser(sig){
         return {
             convention: 'cdecl',
-            argBytes: 8,
+            sig,
             handler: ()=>{
-                host.divergence?.(api, 'the prompt is not shown: answered as cancelled', 'loss');
+                host.divergence?.(partsOf(sig).name,
+                    'the prompt is not shown: answered as cancelled', 'loss');
                 return IDCANCEL;
             },
         };
