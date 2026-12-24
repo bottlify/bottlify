@@ -61,7 +61,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const { code, calls } = await run(executable, CROSSED);
             const upper = bits === 64 ? 0 : DIRTY;
             assert.equal(code, folded([0, 1, 1, 0, upper, upper, 2, 1, 0]));
-            assert.equal(calls, bits === 64 ? 0 : 7);
+            assert.equal(calls, bits === 64 ? 1 : 7, 'at 64 bits InitializeSListHead alone');
         });
 
     test(`threads on three executors take entries off one list and put them back, none lost, at`

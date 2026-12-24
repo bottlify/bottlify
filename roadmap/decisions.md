@@ -3158,3 +3158,12 @@ it is given, else `lpstrInitialDir`, else where a file was last chosen, else the
 Windows 7 and later look at the program's history first, which is not kept from run to run. A
 hook, a template and the Help button are left out until their step in `roadmap/file-dialogs.md`,
 and each call that asks for them says so. *2026-12-22.*
+
+**A316. At 64 bits a fault inside our guest code reaches the program's `__except` only from a
+leaf.** Temporary, until the compiler of guest code says where each routine keeps the registers it
+saves. An x86-64 routine of ours carries no unwind data, so one is unwound only if it declares
+that it moved neither the stack nor a kept register (`leaf`: the interlocked calls and the SLists);
+a fault in any other - `strlen` of a bad pointer - ends the program, where Windows enters the
+handler. Entering it with wrong registers would be worse. One case differs for the SLists: a pop
+reads the `Next` of an entry another thread may have popped and unmapped meanwhile; Windows starts
+the pop again, here it is that thread's access violation. *2026-12-24.*

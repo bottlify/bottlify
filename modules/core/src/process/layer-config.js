@@ -989,7 +989,8 @@ export async function layerConfig(deps){
                  * The image an address lies in, its base and size and its
                  * exception directory, for the x64 unwinder (`imageOf`): the
                  * `.pdata` table is an RVA and a size in the fourth data
-                 * directory, read off the image a module carries.
+                 * directory, read off the image a module carries. One of ours
+                 * carries none, and is one where its code is a leaf.
                  *
                  * @param {number} address
                  */
@@ -999,12 +1000,17 @@ export async function layerConfig(deps){
                     const at = wholeAddress(address);
                     for (const module of modules.all())
                     {
-                        if (module.loaded === false || !module.image
+                        if (module.loaded === false
                             || at < module.base || at >= module.base + (module.size ?? 0))
                         {
                             continue;
                         }
-                        const directory = module.image.directories?.[DIR_EXCEPTION];
+                        if (!module.image && !module.leaves?.some(
+                            (/** @type {[number, number]} */ [from, to])=>at >= from && at < to))
+                        {
+                            return null;
+                        }
+                        const directory = module.image?.directories?.[DIR_EXCEPTION];
                         return {
                             base: module.base,
                             size: module.size ?? 0,

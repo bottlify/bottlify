@@ -5,6 +5,8 @@
  */
 
 import { SLIST_LONG } from './slist-long.js';
+import { guestException } from '../common/raise.js';
+import { STATUS } from '../ntdll/status.js';
 import { wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
 import { signed } from '../../../system/signature.js';
@@ -54,7 +56,7 @@ export function createSListFunctions(host){
     const long = host.pointerSize === 8;
 
     /** A name's x86-64, for a 64-bit process. @param {keyof typeof SLIST_LONG} name */
-    const inGuest = name=>({ long: ()=>SLIST_LONG[name] });
+    const inGuest = name=>({ long: ()=>SLIST_LONG[name], leaf: true });
 
     /** The header's fields, out of its quadword read once. @param {bigint} quad */
     const fieldsOf = quad=>({
@@ -182,9 +184,12 @@ export function createSListFunctions(host){
     return {
         InitializeSListHead: {
             sig: 'VOID InitializeSListHead(PSLIST_HEADER ListHead)',
-            ...inGuest('InitializeSListHead'),
             /** @param {number[]} args */
             handler: ([header])=>{
+                if (long && (wholeAddress(header) & 15) !== 0)
+                {
+                    throw guestException(STATUS.DATATYPE_MISALIGNMENT);
+                }
                 guest.fill(wholeAddress(header), 0, long ? HEADER_64.SIZE : HEADER.SIZE);
                 return 0;
             },

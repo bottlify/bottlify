@@ -315,7 +315,8 @@ export function createSyncFunctions(host){
             ? INTERLOCKED[/** @type {keyof typeof INTERLOCKED} */ (name)]
             : INTERLOCKED_64[/** @type {keyof typeof INTERLOCKED_64} */ (name)];
         const { long } = spec;
-        return { argBytes: argBytesOf(spec), guest: ()=>interlockedAt(name), long: ()=>long };
+        return { argBytes: argBytesOf(spec), guest: ()=>interlockedAt(name), long: ()=>long,
+            leaf: true };
     };
 
     /**

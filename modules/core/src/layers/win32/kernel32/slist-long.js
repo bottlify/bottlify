@@ -16,29 +16,42 @@ import { assemble } from '../msvcrt/guest-code.js';
 
 /** @typedef {Parameters<typeof assemble>[0]} Pieces */
 
-/** The header's address kept in R10, its two quadwords in RDX:RAX. */
+/**
+ * The header's address kept in R10, its two quadwords in RDX:RAX. Each routine
+ * is a leaf to an unwinder, which finds the caller's registers in a fault as
+ * they are: nothing is pushed, RBX waits in the home space and holds another
+ * value for the exchange alone, and a header off its 16 bytes faults first.
+ *
+ * @type {Pieces}
+ */
 const LOAD = [
-    0x53,                                           // push rbx
-    0x49, 0x89, 0xca,                               // mov r10, rcx
-    0x49, 0x8b, 0x02,                               // mov rax, [r10]
-    0x49, 0x8b, 0x52, 0x08,                         // mov rdx, [r10+8]
+    [0xf6, 0xc1, 0x0f],                             // test cl, 15
+    { jump: [0x74], to: 'aligned', short: true },   // jz
+    [0xf0, 0x48, 0x0f, 0xc7, 0x09],                 // lock cmpxchg16b [rcx]: its fault
+    'aligned',
+    [0x49, 0x89, 0xca],                             // mov r10, rcx
+    [0x48, 0x89, 0x5c, 0x24, 0x08],                 // mov [rsp+8], rbx
+    [0x49, 0x8b, 0x02],                             // mov rax, [r10]
+    [0x49, 0x8b, 0x52, 0x08],                       // mov rdx, [r10+8]
 ];
 /**
- * RCX:RBX put there if the header is still RDX:RAX, which holds what is there
+ * RCX:R8 put there if the header is still RDX:RAX, which holds what is there
  * now where it is not: again, then. The entry that was first is the answer.
  *
  * @type {Pieces}
  */
 const SWAP = [
+    [0x4c, 0x89, 0xc3],                             // mov rbx, r8
     [0xf0, 0x49, 0x0f, 0xc7, 0x0a],                 // lock cmpxchg16b [r10]
+    [0x48, 0x8b, 0x5c, 0x24, 0x08],                 // mov rbx, [rsp+8]
     { jump: [0x75], to: 'again', short: true },     // jnz
     [0x48, 0x89, 0xd0, 0x48, 0x83, 0xe0, 0xf0],     // mov rax, rdx; and rax, -16
-    [0x5b, 0xc3],                                   // pop rbx; ret
+    [0xc3],                                         // ret
 ];
 /** @type {Pieces} */
 const EMPTY = [
     'empty',
-    [0x31, 0xc0, 0x5b, 0xc3],                       // xor eax, eax; pop rbx; ret
+    [0x31, 0xc0, 0xc3],                             // xor eax, eax; ret
 ];
 
 /** The chain from RDX to R8, of R9D entries, put in front. @type {Pieces} */
@@ -46,21 +59,19 @@ const PUSH = [
     [0x45, 0x0f, 0xb7, 0xc9],                       // movzx r9d, r9w
     [0x49, 0x81, 0xc1, 0x00, 0x00, 0x01, 0x00],     // add r9, 10000h: and one to the sequence
     [0x49, 0x89, 0xd3],                             // mov r11, rdx
-    LOAD,
+    [0x4c, 0x89, 0x44, 0x24, 0x18],                 // mov [rsp+24], r8
+    ...LOAD,
     'again',
-    [0x48, 0x89, 0xd3, 0x48, 0x83, 0xe3, 0xf0],     // mov rbx, rdx; and rbx, -16
-    [0x49, 0x89, 0x18],                             // mov [r8], rbx: the last's Next
-    [0x4a, 0x8d, 0x1c, 0x08],                       // lea rbx, [rax+r9]
+    [0x48, 0x89, 0xd1, 0x48, 0x83, 0xe1, 0xf0],     // mov rcx, rdx; and rcx, -16
+    [0x4c, 0x8b, 0x44, 0x24, 0x18],                 // mov r8, [rsp+24]
+    [0x49, 0x89, 0x08],                             // mov [r8], rcx: the last's Next
+    [0x4e, 0x8d, 0x04, 0x08],                       // lea r8, [rax+r9]
     [0x4c, 0x89, 0xd9],                             // mov rcx, r11
     ...SWAP,
 ];
 
 /** Each export's code, by its name. */
 export const SLIST_LONG = Object.freeze({
-    InitializeSListHead: assemble([
-        [0x31, 0xc0, 0x48, 0x89, 0x01],             // xor eax, eax; mov [rcx], rax
-        [0x48, 0x89, 0x41, 0x08, 0xc3],             // mov [rcx+8], rax; ret
-    ]),
     QueryDepthSList: assemble([
         [0x0f, 0xb7, 0x01, 0xc3],                   // movzx eax, word [rcx]; ret
     ]),
@@ -71,25 +82,25 @@ export const SLIST_LONG = Object.freeze({
     ]),
     RtlInterlockedPushListSListEx: assemble(PUSH),
     InterlockedPopEntrySList: assemble([
-        LOAD,
+        ...LOAD,
         'again',
         [0x48, 0x89, 0xd1, 0x48, 0x83, 0xe1, 0xf0], // mov rcx, rdx; and rcx, -16
         { jump: [0x74], to: 'empty', short: true }, // jz
         [0x48, 0x8b, 0x09],                         // mov rcx, [rcx]: its Next
-        // lea rbx, [rax+0ffffh]: one off the depth, one to the sequence
-        [0x48, 0x8d, 0x98, 0xff, 0xff, 0x00, 0x00],
+        // lea r8, [rax+0ffffh]: one off the depth, one to the sequence
+        [0x4c, 0x8d, 0x80, 0xff, 0xff, 0x00, 0x00],
         ...SWAP,
         ...EMPTY,
     ]),
     InterlockedFlushSList: assemble([
-        LOAD,
+        ...LOAD,
         'again',
         [0x48, 0x83, 0xfa, 0x10],                   // cmp rdx, 16
         { jump: [0x72], to: 'empty', short: true }, // jb: no entry
         [0x31, 0xc9],                               // xor ecx, ecx
-        [0x48, 0x89, 0xc3],                         // mov rbx, rax
-        [0x48, 0x81, 0xe3, 0x00, 0x00, 0xff, 0xff], // and rbx, not 0ffffh
-        [0x48, 0x81, 0xc3, 0x00, 0x00, 0x01, 0x00], // add rbx, 10000h
+        [0x49, 0x89, 0xc0],                         // mov r8, rax
+        [0x49, 0x81, 0xe0, 0x00, 0x00, 0xff, 0xff], // and r8, not 0ffffh
+        [0x49, 0x81, 0xc0, 0x00, 0x00, 0x01, 0x00], // add r8, 10000h
         ...SWAP,
         ...EMPTY,
     ]),
