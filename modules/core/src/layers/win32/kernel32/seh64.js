@@ -37,6 +37,7 @@
  * was entered, as the system's consolidation frame makes it.
  */
 
+import { createDebugStop } from './debug-stop.js';
 import { guestFields } from '../../../system/port.js';
 import { EXCEPTION_NONCONTINUABLE, STATUS, eflagsOf } from './seh.js';
 import { createRoutineFaults } from './routine-faults.js';
@@ -381,7 +382,7 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  */
 
 /**
- * @param {Seh64Host} host
+ * @param {Seh64Host & import('./debug-stop.js').DebugStopHost} host
  */
 export function createSeh64(host){
     const { guest } = host;
@@ -406,6 +407,9 @@ export function createSeh64(host){
     const joined = (low, high)=>(high >>> 0) * 2 ** 32 + (low >>> 0);
     /** @param {number} at @param {number | bigint} value */
     const writeQuad = (at, value)=>guest.set64(wholeAddress(at), quadOf(value));
+
+    const { debugging, taken: takenByDebugger } = createDebugStop(host, (context, by)=>
+        guest.setPtr(context + CONTEXT64.RIP, addressAt(context + CONTEXT64.RIP) + by));
 
     /** The last top-level filter SetUnhandledExceptionFilter installed. */
     let topLevelFilter = 0;
@@ -1092,7 +1096,8 @@ export function createSeh64(host){
      * exception to each frame's handler until one takes it.
      *
      * @param {{ code: number, flags?: number, address: number,
-     *     parameters?: (number | bigint)[] }} what
+     *     parameters?: (number | bigint)[], trap?: number }} what  `trap` an int3's
+     *     length (`debug-stop.js`)
      * @param {UnwindContext} faultContext
      * @returns {Promise<{ handled: boolean, continuation?: any, laid?: LaidException }>}
      */
@@ -1133,6 +1138,11 @@ export function createSeh64(host){
             }
         }
         const context = copyContext(faultContext);
+        // A debuggee's debugger hears of it before any handler.
+        if (await takenByDebugger(what, thread, laid.context, true))
+        {
+            return { handled: true, continuation: resumeOwned(readContext(laid.context)) };
+        }
         // The vectored handlers before any frame, and before it is known there is one.
         if (await offered(host.vectored?.exception ?? [], pass.pointers, pass.floor, thread))
         {
@@ -1221,15 +1231,25 @@ export function createSeh64(host){
      * An exception nothing took: the last-chance filter, then the process
      * ends with the exception's code.
      *
-     * @param {{ code: number, flags?: number, address: number }} what
+     * @param {{ code: number, flags?: number, address: number,
+     *     parameters?: (number | bigint)[] }} what
      * @param {LaidException} [laid]  As the dispatch laid it; none where the
      *     thread had no stack left for it.
      * @returns {Promise<{ handled: boolean, continuation?: any }>}
      */
     const lastChance = async(what, laid)=>{
-        if (topLevelFilter !== 0 && laid)
+        // A debuggee's unhandled exception is its debugger's second chance, and the
+        // program's own filter is not asked.
+        const thread = host.currentThread();
+        if (laid && debugging())
         {
-            const thread = host.currentThread();
+            if (await takenByDebugger(what, thread, laid.context, false))
+            {
+                return { handled: true, continuation: resumeOwned(readContext(laid.context)) };
+            }
+        }
+        else if (topLevelFilter !== 0 && laid)
+        {
             const answer = await host.callFunclet({ entry: topLevelFilter, rcx: laid.pointers,
                 stack: laid.floor, thread }).then(eaxOf);
             if (answer === EXCEPTION_CONTINUE_EXECUTION
@@ -1457,17 +1477,18 @@ export function createSeh64(host){
                     fault.vector === 13 ? 0xffffffff : wholeAddress(fault.address ?? 0)]
                 : code === STATUS.IN_PAGE_ERROR ? [(fault.errorCode ?? 0) & 2 ? 1 : 0,
                     wholeAddress(fault.address ?? 0), fault.inPage ?? 0] : [];
-            const result = await dispatch({ code, address: faultContext.rip, parameters },
+            const what = { code, address: faultContext.rip, parameters };
+            const result = await dispatch(fault.vector === 3 ? { ...what, trap: 1 } : what,
                 faultContext);
             if (result.handled)
             {
                 return result;
             }
-            if (topLevelFilter === 0)
+            if (topLevelFilter === 0 && !debugging())
             {
                 return { handled: false };
             }
-            return lastChance({ code, address: faultContext.rip }, result.laid);
+            return lastChance(what, result.laid);
         },
 
         /**

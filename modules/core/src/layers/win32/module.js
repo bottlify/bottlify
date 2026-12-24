@@ -21,7 +21,7 @@ import {
 } from './kernel32/heap.js';
 import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
-import { SKIP_THREAD_ATTACH, TEB, blockLayouts } from './kernel32/teb.js';
+import { SKIP_THREAD_ATTACH, blockLayouts } from './kernel32/teb.js';
 import { createModuleFunctions } from './kernel32/modules.js';
 import { CLOSE_HANDLE, createFileFunctions, searchDirectories, withSystemLibraries }
     from './kernel32/files.js';
@@ -2699,6 +2699,10 @@ export function createWin32Module(){
                 commitGuard: (/** @type {number} */ page)=>Boolean(/** @type {any} */ (
                     libraries['KERNEL32.dll'])?.[GUARD_PAGES]?.commitGuard(page)),
             };
+            /** The debugger both dispatchers tell of an exception (`debug-stop.js`). */
+            const hearsDebugger = config?.debugger ? { debugged: ()=>debuggerNow() !== null,
+                debugReport: (/** @type {any} */ report)=>
+                    /** @type {any} */ (debuggerEar).report(report) } : {};
             const seh = createSeh({
                 guest,
                 isMapped,
@@ -2726,9 +2730,7 @@ export function createWin32Module(){
                 /** @param {string} text */
                 trace: text=>trace(text),
                 // Its debugger, when its parent debugs it (`debug-events.js`).
-                ...config?.debugger ? { debugReport: (/** @type {any} */ report)=>
-                    /** @type {any} */ (debuggerEar).report(report), debugged: ()=>debuggerNow() !== null }
-                    : {},
+                ...hearsDebugger,
                 // What Windows does once nothing handled an exception and the
                 // last-chance filter declined it: the process ends, with the
                 // exception's code as its exit code.
@@ -2785,6 +2787,7 @@ export function createWin32Module(){
                 ? createSeh64({
                     guest,
                     unwinder,
+                    ...hearsDebugger,
                     longState: ()=>cpuRegisters.long(),
                     vectored: seh.vectored,
                     /** @param {any} call */
@@ -3861,20 +3864,17 @@ export function createWin32Module(){
                 breakIn,
                 terminateChild: (/** @type {any} */ child, /** @type {number} */ code)=>
                     config?.terminate?.(child, code) === true,
-                // DbgSsReserved[1] of the calling thread's block; a 64-bit
-                // thread's has no slot here yet, and keeps none.
+                // DbgSsReserved[1] of the calling thread's block.
                 threadDebugObject: {
                     get: ()=>{
-                        const block = pointerSize === 8 ? 0
-                            : kernel.currentThread()?.tebAddress ?? 0;
-                        return block === 0 ? 0 : guest.u32(block + TEB.DEBUG_OBJECT);
+                        const block = kernel.currentThread()?.tebAddress ?? 0;
+                        return block === 0 ? 0 : guest.u32(block + blocks.teb.DEBUG_OBJECT);
                     },
                     set: (/** @type {number} */ handle)=>{
-                        const block = pointerSize === 8 ? 0
-                            : kernel.currentThread()?.tebAddress ?? 0;
+                        const block = kernel.currentThread()?.tebAddress ?? 0;
                         if (block !== 0)
                         {
-                            guest.set32(block + TEB.DEBUG_OBJECT, handle);
+                            guest.setPtr(block + blocks.teb.DEBUG_OBJECT, handle);
                         }
                     },
                 },

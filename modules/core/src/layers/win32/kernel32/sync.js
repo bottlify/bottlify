@@ -1336,7 +1336,7 @@ export function createSyncFunctions(host){
                 const own = thread === host.currentThread();
                 // A thread stopped at a debug event for an exception goes on
                 // from the context its exception carries: that is its context.
-                if (!own && handleSize === 4 && thread.debugStop)
+                if (!own && thread.debugStop)
                 {
                     mergeContextGroups(guest, wholeAddress(out), wholeAddress(thread.debugStop),
                         wholeAddress(out));
@@ -1399,7 +1399,7 @@ export function createSyncFunctions(host){
                 }
                 // Stopped at a debug event for an exception, it goes on from the
                 // exception's context once continued: that is what is replaced.
-                if (thread !== host.currentThread() && handleSize === 4 && thread.debugStop)
+                if (thread !== host.currentThread() && thread.debugStop)
                 {
                     mergeContextGroups(guest, wholeAddress(thread.debugStop),
                         wholeAddress(context));

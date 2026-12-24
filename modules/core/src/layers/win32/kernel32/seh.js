@@ -38,7 +38,7 @@
  */
 
 import { guestFields } from '../../../system/port.js';
-import { DBG_CONTINUE, DEBUG_EVENT } from './debug-events.js';
+import { createDebugStop } from './debug-stop.js';
 import { privilegedAt, storeMachineStatus } from './machine-status.js';
 import { createRoutineFaults } from './routine-faults.js';
 import { callerFrameAt, registersAtEntry } from './routine-frames.js';
@@ -271,11 +271,6 @@ const hex = value=>`0x${(value >>> 0).toString(16)}`;
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {(text: string) => void} [trace]
  * @property {(what: { code: number, address: number }) => void} [terminate]
- * @property {(report: import('./debug-events.js').DebugReport) => Promise<number>}
- *     [debugReport]  This process's debugger, when its parent debugs it: told of an
- *     exception first and again once nothing handled it, answering how to go on.
- * @property {() => boolean} [debugged]  Whether a debugger hears this process now:
- *     from its start, or since one attached; absent, whenever `debugReport` is given.
  *           Ends the process for an exception nothing handled, with the
  *           exception's code as its exit code -- what Windows does once the
  *           last-chance filter has had its say.
@@ -291,7 +286,7 @@ const GENERAL = Object.freeze(['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 
 const EXCEPTION_CONTINUE_EXECUTION = -1;
 
 /**
- * @param {SehHost} host
+ * @param {SehHost & import('./debug-stop.js').DebugStopHost} host
  */
 export function createSeh(host){
     const { guest } = host;
@@ -689,60 +684,8 @@ export function createSeh(host){
         };
     };
 
-    /** Whether a debugger hears this process now. */
-    const debugging = ()=>Boolean(host.debugReport) && (host.debugged?.() ?? true);
-
-    /**
-     * Tells this process's debugger of an exception, the thread stopped until
-     * it answers: meanwhile the context the exception carries is the thread's
-     * (`debugStop`), which the debugger reads and may change. Null when no
-     * debugger debugs this process.
-     *
-     * A breakpoint the processor raised (`trap`, an int3's length) shows its
-     * debugger the thread past the instruction, as Windows' does - the
-     * address is the int3's, Eip the next - and goes on from there when
-     * continued; declined, the handlers see Eip at the int3 again.
-     *
-     * @param {{ code: number, flags?: number, address: number, parameters?: number[],
-     *     trap?: number }} what
-     * @param {any} thread @param {number} context @param {boolean} firstChance
-     * @returns {Promise<number | null>}
-     */
-    const toDebugger = async(what, thread, context, firstChance)=>{
-        const report = host.debugReport;
-        if (!report || !debugging())
-        {
-            return null;
-        }
-        if (thread)
-        {
-            thread.debugStop = context;
-        }
-        const past = what.trap ?? 0;
-        if (past !== 0)
-        {
-            guest.set32(context + CONTEXT.EIP, guest.u32(context + CONTEXT.EIP) + past);
-        }
-        try
-        {
-            const answer = await report({ code: DEBUG_EVENT.EXCEPTION,
-                threadId: (thread?.id ?? 0) >>> 0, exception: {
-                    code: what.code >>> 0, flags: what.flags ?? 0, address: what.address >>> 0,
-                    parameters: what.parameters ?? [], firstChance } });
-            if (past !== 0 && answer !== DBG_CONTINUE)
-            {
-                guest.set32(context + CONTEXT.EIP, guest.u32(context + CONTEXT.EIP) - past);
-            }
-            return answer;
-        }
-        finally
-        {
-            if (thread)
-            {
-                thread.debugStop = null;
-            }
-        }
-    };
+    const { debugging, taken } = createDebugStop(host, (context, by)=>
+        guest.set32(context + CONTEXT.EIP, guest.u32(context + CONTEXT.EIP) + by));
 
     /**
      * Walks the chain, calling every handler in order until one takes the
@@ -751,7 +694,7 @@ export function createSeh(host){
      * @param {{ code: number, flags?: number, address: number, parameters?: number[],
      *     raisedFrom?: number, call?: string, trap?: number }} what  `raisedFrom` the
      *     return address of RaiseException's caller, `call` the host function it was
-     *     met in, `trap` an int3's length (`toDebugger`)
+     *     met in, `trap` an int3's length (`debug-stop.js`)
      * @param {Record<string, number>} [given]  The registers at the exception,
      *        when they are not the processor's right now -- a fault is
      *        reported from a stub that has already moved the stack and spent
@@ -796,7 +739,7 @@ export function createSeh(host){
         // A debuggee's debugger hears of it before any handler, and may
         // take it: continued with DBG_CONTINUE, the thread goes on from the
         // context as the debugger left it.
-        if (await toDebugger(what, asked, at.context, true) === DBG_CONTINUE)
+        if (await taken(what, asked, at.context, true))
         {
             return { handled: true, registers: continuation(at.context, flags, asked, images) };
         }
@@ -1091,7 +1034,7 @@ export function createSeh(host){
         // UnhandledExceptionFilter declines when a debugger is attached.
         if (laid && debugging())
         {
-            if (await toDebugger(what, at.asked, at.context, false) === DBG_CONTINUE)
+            if (await taken(what, at.asked, at.context, false))
             {
                 return { handled: true,
                     registers: continuation(at.context, at.flags, at.asked, at.images) };
@@ -1277,7 +1220,7 @@ export function createSeh(host){
                     ...code === STATUS.IN_PAGE_ERROR ? [fault.inPage ?? 0] : []]
                 : fault.vector === DEBUG_SERVICE
                     ? [registers.eax >>> 0, registers.ecx >>> 0, registers.edx >>> 0] : [];
-            // An int3 the debugger continues goes on past it (`toDebugger`).
+            // An int3 the debugger continues goes on past it (`debug-stop.js`).
             const trap = fault.vector === 3 ? 1 : 0;
             const result = await dispatch({ code, address: registers.eip, parameters,
                 ...trap ? { trap } : {} }, registers);
