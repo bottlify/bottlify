@@ -1931,7 +1931,8 @@ export function createThreadingFunctions(host){
                 {
                     if ((child.threadId >>> 0) === wanted || child.threads?.has(wanted))
                     {
-                        return kernel.handles.open('process-thread', childThread(child, wanted));
+                        return kernel.handles.open('process-thread', childThread(
+                            kernel.processes.find(child.id) ?? child, wanted));
                     }
                 }
                 host.setLastError(ERROR_INVALID_PARAMETER);
