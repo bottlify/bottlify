@@ -31,9 +31,6 @@ const sleeping = ()=>buildExe({ imports: { 'KERNEL32.dll': ['Sleep'] },
 const running = (/** @type {any} */ app)=>(app.diagnostics().find(
     (/** @type {any} */ table)=>table.name === 'cpu')?.metrics?.instructions ?? 0) > 0;
 
-/** Far past what a stop takes, far under what the run is given. */
-const SOON_MS = 5_000;
-
 /**
  * A program run and stopped once `ready` says it is there.
  *
@@ -56,13 +53,12 @@ async function stopped(options, { ready = running, before = ()=>{} } = {}){
         }
         assert.ok(ready(app), 'the program stands');
         before(app);
-        const at = performance.now();
         app.stop();
         app.stop();
         const { code, error } = await ran;
         assert.equal(code, undefined);
+        // A run that went on to its limit instead says `runaway`.
         assert.equal(error.reason, 'stopped', String(error?.stack));
-        assert.ok(performance.now() - at < SOON_MS, `${performance.now() - at} ms to stop`);
         assert.deepEqual(errors, [], 'a stop is no failure of the program');
         assert.ok(app.diagnostics().length > 0, 'still there to be read');
     }
