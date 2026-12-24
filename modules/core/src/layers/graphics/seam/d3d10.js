@@ -887,6 +887,25 @@ export function updateSpan(packed, depth, rowPitch, depthPitch){
     return depthPitch * (depth - 1) + rowPitch * (packed.rows - 1) + packed.rowPitch;
 }
 
+/** What a device makes, says of itself or of what it made, and what a program keeps on either. */
+const APART = new Set(['GetPrivateData', 'SetPrivateData', 'SetPrivateDataInterface', 'GetDevice',
+    'GetDesc', 'GetDesc1', 'GetType', 'GetResource', 'GetDataSize', 'GetFeatureLevel',
+    'GetCreationFlags', 'CheckFormatSupport', 'CheckMultisampleQualityLevels', 'CheckCounterInfo',
+    'CheckCounter', 'CheckFeatureSupport']);
+const MADE = new RegExp('^Create(Buffer|Texture|\\w+View|\\w+Shader|InputLayout|\\w+State|Query'
+    + '|Predicate|Counter|ClassLinkage)');
+/** A pipeline of the context's own, which holds what the rings have bound. */
+const HELD_STATE = 'CreateDeviceContextState';
+
+/**
+ * Whether a method, by its name, neither reads nor changes anything a ring's records do - the
+ * bindings, the bytes of buffers and textures, the counts -, so that a call of it before they are
+ * made is the same call. A count is lowered after them wherever it is (`settleGuestRefs`).
+ *
+ * @param {string} name
+ */
+export const apartFromRings = name=>APART.has(name) || (MADE.test(name) && name !== HELD_STATE);
+
 /**
  * @param {Deps} deps
  */
@@ -936,12 +955,13 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         }
     };
     /**
-     * Each method of a map, after the rings are played, and none past the pipeline's slots.
+     * Each method of a map, after the rings are played where it meets what they do
+     * (`apartFromRings`), and none past the pipeline's slots.
      *
      * @template {Record<string, any>} T @param {T} implemented @returns {T}
      */
     const synced = implemented=>/** @type {T} */ (Object.fromEntries(Object.entries(implemented)
-        .map(([name, method])=>[name, typeof method !== 'function' ? method
+        .map(([name, method])=>[name, typeof method !== 'function' || apartFromRings(name) ? method
             : heldToSlots(name, (/** @type {any} */ target, /** @type {number[]} */ args)=>{
                 syncRings();
                 return method(target, args);
