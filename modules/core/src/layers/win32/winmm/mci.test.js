@@ -24,9 +24,9 @@ const twoSeconds = new Uint8Array(new Uint32Array([0x46464952, 36 + 16000, 0x455
 /**
  * winmm's MCI calls over one file, `C:\\sound.wav`, on a clock the test moves.
  *
- * @param {4 | 8} [width]
+ * @param {4 | 8} [width] @param {() => object} [device]  what its tracks have besides
  */
-function machine(width = 4){
+function machine(width = 4, device = ()=>({})){
     const memory = new Uint8Array(0x40000);
     const guest = guestOver(memory, width);
     let now = 0;
@@ -57,7 +57,7 @@ function machine(width = 4){
         postMessage: (hwnd, message, flag, id)=>posted.push([hwnd, message, flag, id]),
         output: ()=>({
             open(){
-                const track = { written: 0, closed: false,
+                const track = { written: 0, closed: false, ...device(),
                     write(/** @type {Uint8Array} */ bytes){
                         track.written += bytes.length;
                     },
@@ -151,6 +151,27 @@ test('a wait lasts the play, or until another call cuts it short', async()=>{
     m.advance(1);
     assert.equal(await m.send('status s mode'), 'stopped');
     assert.deepEqual(m.posted, [[HWND, MM_MCINOTIFY, SUCCESSFUL, 1]], 'the play\'s, at its end');
+});
+
+test('a call that waits for a sound returns though the page\'s sound never starts', async()=>{
+    const m = machine(4, ()=>({ pending: ()=>16000 }));
+    await m.send('open C:\\sound.wav alias s');
+    m.guest.writeAnsi(0x600, 'C:\\sound.wav');
+    for (const [what, call] of /** @type {[string, () => Promise<any>][]} */ ([
+        ['play s from 0 wait', ()=>m.send('play s from 0 wait')],
+        ['PlaySound', ()=>m.table.PlaySoundA.handler([0x600, 0, 0x20000])]]))
+    {
+        let over = false;
+        const waited = call().then(()=>{
+            over = true;
+        });
+        await new Promise(resolve=>void setImmediate(resolve));
+        m.advance(1999);
+        await new Promise(resolve=>void setImmediate(resolve));
+        assert.equal(over, false, what);
+        m.advance(1);
+        await waited;
+    }
 });
 
 test('a play\'s notice waits for its end through a pause and through a play to the same end',

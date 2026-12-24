@@ -29,8 +29,41 @@ import { expandG711, WAVE_FORMAT_ALAW } from './wave.js';
  * @property {number} align   bytes a sample frame takes
  * @property {number} perMs   bytes a millisecond plays
  * @property {number} since   the guest's clock as it started
+ * @property {ReturnType<typeof createCursor>} cursor
  * @property {(completed: boolean) => void} over  told once: it played to its end, or was stopped
  */
+
+/** How long a device takes nothing of what it was given before it counts as not there. */
+const ABSENT_MS = 500;
+
+/**
+ * How far a sound has played, in bytes: what the device has taken of it, however late, while
+ * it takes any; once it has taken nothing for `ABSENT_MS` - a page's sound before the first
+ * click, or gone for good - on by the clock, so that nobody waits for a device that is not
+ * there. One that takes again is waited for again, and the count never goes back.
+ *
+ * @param {number} began  the guest's clock as the sound started
+ */
+export function createCursor(began){
+    let [taken, movedAt, from, reached] = [0, began, 0, 0];
+    /** @param {number} now */
+    const absent = now=>now - movedAt >= ABSENT_MS;
+    return {
+        absent,
+        /**
+         * @param {number} now @param {number} count  what the device has taken
+         * @param {number} perMs  bytes a millisecond plays
+         */
+        at(now, count, perMs){
+            if (count > taken)
+            {
+                [taken, movedAt, from] = [count, now, Math.max(reached, count)];
+            }
+            reached = Math.max(reached, absent(now) ? from + (now - movedAt) * perMs : taken);
+            return reached;
+        },
+    };
+}
 
 /** @param {import('./wave.js').WaveFormat} format  bytes a sample frame takes */
 export const frameBytes = format=>format.channels * format.bitsPerSample / 8;
@@ -125,15 +158,15 @@ export function createPlayer({ guest, now, output, gain }){
     };
 
     /**
-     * How many bytes of a clip that plays once were heard: what the device has
-     * played, and never more than the clock allows, which a track nobody
-     * drains would.
+     * How many bytes of a clip that plays once were heard (`createCursor`), and never more
+     * than the clock allows, which a track that keeps no count would.
      *
      * @param {Clip} clip
      */
     const position = clip=>{
-        const { track, piece } = clip;
-        const heard = track?.pending ? piece.fed - track.pending() * clip.align : piece.length;
+        const { track, piece, cursor } = clip;
+        const heard = track?.pending ? cursor.at(now(), piece.fed - track.pending() * clip.align,
+            clip.perMs) : piece.length;
         return Math.max(0, Math.min(piece.length, heard, elapsed(clip)));
     };
 
@@ -141,6 +174,11 @@ export function createPlayer({ guest, now, output, gain }){
     const stop = (clip, completed = false)=>{
         if (clips.delete(clip))
         {
+            // Of a device that comes back later, what is over by then is not heard.
+            if (!clip.loop && clip.track?.pending && clip.cursor.absent(now()))
+            {
+                clip.track.reset?.();
+            }
             clip.track?.close();
             clip.over(completed);
         }
@@ -168,7 +206,8 @@ export function createPlayer({ guest, now, output, gain }){
             const align = frameBytes(format);
             /** @type {Clip} */
             const clip = { track, piece: { at: at + from, length: to - from, fed: 0 }, loop, align,
-                perMs: align * format.sampleRate / 1000, since: now(), over };
+                perMs: align * format.sampleRate / 1000, since: now(),
+                cursor: createCursor(now()), over };
             try
             {
                 keepFed(clip);
