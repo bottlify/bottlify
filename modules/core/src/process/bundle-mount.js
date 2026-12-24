@@ -16,6 +16,7 @@ import { createBlockCache, resolveBlockStore } from '../layers/filesystem/intern
 import { BLOCK_DIRECTORY, blockCacheName } from '../layers/filesystem/internal/bundle/saved.js';
 import { NOT_MEASURED } from '../memory-zones.js';
 import { createFiller } from './bundle-filler.js';
+import { createForwardReaders } from './forward-readers.js';
 import { createLineMeasure } from './line-measure.js';
 import { isVirtual } from './process-layout.js';
 import { BLOCK_MISS, createBundleSource } from '../layers/filesystem/internal/bundle/source.js';
@@ -51,7 +52,11 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
 
 /** @typedef {{ promise: Promise<void>, done: () => void, fail: (e: any) => void }} Arrival */
 
-/** A promise and what settles it, its failure heard whether or not anybody waits. @returns {Arrival} */
+/**
+ * A promise and what settles it, its failure heard whether or not anybody waits.
+ *
+ * @returns {Arrival}
+ */
 function arrival(){
     /** @type {any} */
     const one = {};
@@ -70,24 +75,26 @@ function arrival(){
  *
  * @param {import('../bundle-fetch.js').BundleFetch} fetch @param {number} offset
  * @param {import('../bundle-fetch.js').Places} places @param {number} stallMs
- * @param {(place: number) => void} [filled]
+ * @param {{ filled?: (place: number) => void, left?: AbortSignal }} asked
  * @returns {Promise<import('./line-measure.js').RequestTimes>}
  */
-async function unlessStalled(fetch, offset, places, stallMs, filled){
+async function unlessStalled(fetch, offset, places, stallMs, { filled, left }){
     const stopped = new AbortController();
+    const leave = ()=>stopped.abort(left?.reason);
+    left?.addEventListener('abort', leave);
     const began = performance.now();
     let last = began;
     let first = 0;
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timer;
     const look = ()=>{
-        const left = last + stallMs - performance.now();
-        if (left <= 0)
+        const patience = last + stallMs - performance.now();
+        if (patience <= 0)
         {
             stopped.abort(new Error(`nothing arrived for ${stallMs} ms`));
             return;
         }
-        timer = setTimeout(look, left);
+        timer = setTimeout(look, patience);
     };
     look();
     try
@@ -107,6 +114,7 @@ async function unlessStalled(fetch, offset, places, stallMs, filled){
     finally
     {
         clearTimeout(timer);
+        left?.removeEventListener('abort', leave);
     }
 }
 
@@ -136,10 +144,11 @@ async function unlessStalled(fetch, offset, places, stallMs, filled){
  *
  * @param {any} deps
  * @returns {(offset: number, places: import('../bundle-fetch.js').Places,
- *            verify?: () => string | null, filled?: (place: number) => void) =>
- *            Promise<import('./line-measure.js').RequestTimes>}
+ *            verify?: () => string | null, asked?: { filled?: (place: number) => void,
+ *            left?: AbortSignal }) => Promise<import('./line-measure.js').RequestTimes>}
  *     how the attempt that brought them went; `filled` may put a count in the place of a view
- *     it was told of (`FetchWatch`), which no later attempt then writes
+ *     it was told of (`FetchWatch`), which no later attempt then writes; aborted by `left`,
+ *     nobody wants them any more: it fails, and is not made again
  */
 export function retryingFetch({ fetch, events, retry }){
     const attempts = retry?.attempts ?? 6;
@@ -147,7 +156,7 @@ export function retryingFetch({ fetch, events, retry }){
     const maxDelayMs = retry?.maxDelayMs ?? 10000;
     const stallMs = retry?.stallMs ?? 20000;
 
-    return async(offset, places, verify, filled)=>{
+    return async(offset, places, verify, asked = {})=>{
         const length = placesLength(places);
         /** @type {any} */
         let failure = null;
@@ -155,7 +164,7 @@ export function retryingFetch({ fetch, events, retry }){
         {
             try
             {
-                const times = await unlessStalled(fetch, offset, places, stallMs, filled);
+                const times = await unlessStalled(fetch, offset, places, stallMs, asked);
                 // Checked here rather than by the caller so that bytes which
                 // arrived damaged are asked for again, like any other failure.
                 // Damage is what a retry is for; a caller outside this loop
@@ -168,6 +177,7 @@ export function retryingFetch({ fetch, events, retry }){
                 return times;
             }
             catch (e){
+                asked.left?.throwIfAborted();
                 failure = e;
                 if (attempt === attempts)
                 {
@@ -262,8 +272,8 @@ export function groupBlocks(blocks){
 
 /**
  * How much a miss brings in beyond what the read wanted: the aligned window of
- * the container it falls in, and past a forward reader's miss, this many more
- * packed bytes of what follows.
+ * the container it falls in. What a forward reader comes to next is asked for
+ * apart (`createForwardReaders`).
  *
  * A miss is one round trip whatever its size, and on a real title a start is
  * a hundred of them for a few megabytes: latency, not bandwidth. Two mebibytes
@@ -272,6 +282,14 @@ export function groupBlocks(blocks){
  * much extra at most.
  */
 export const READ_AHEAD_BYTES = 2 << 20;
+
+/**
+ * How much is kept ahead of a forward reader (`createForwardReaders`): four times what the
+ * line carries in a round trip, so that half of it on its way fills the line. Ahead of all of
+ * them together no more than half of what the blocks may hold in memory (`BLOCKS_HOT`).
+ */
+const MIN_AHEAD_BYTES = 4 << 20;
+const MAX_AHEAD_BYTES = 16 << 20;
 
 /**
  * The round trip below which a bundle is near: a disk, or a server on the
@@ -386,46 +404,6 @@ export function refetchedIn(group, bundle, resident){
         }
     }
     return { blocks, bytes };
-}
-
-/**
- * Extends a miss with the blocks that follow it in the container.
- *
- * Only when the miss continues where the last fetch stopped: that is a program
- * reading forward, and reaching past it turns the run into a few requests.
- * Measured on a real title's cinematic, one block a request for two hundred
- * and forty blocks. A miss anywhere else gets its window and no more. Blocks
- * already resident count against the reach but are not asked for again.
- *
- * @param {any[]} absent  Wanted and not resident, ascending by offset.
- * @param {{ block: (index: number) => any, blockCount: number }} bundle
- * @param {(index: number) => boolean} resident
- * @param {number[]} expected
- *        The blocks a forward reader would want next: one per recent fetch,
- *        because a program streams one file while it reads another, and the
- *        two runs take turns at missing.
- * @param {number} [bytes]
- * @returns {any[]} the same blocks, then the ones reached, ascending
- */
-export function withReadAhead(absent, bundle, resident, expected, bytes = READ_AHEAD_BYTES){
-    if (absent.length === 0 || !expected.includes(absent[0].index))
-    {
-        return absent;
-    }
-    const last = absent[absent.length - 1];
-    /** @type {any[]} */
-    const reached = [];
-    let reach = 0;
-    for (let index = last.index + 1; index < bundle.blockCount && reach < bytes; index++)
-    {
-        const block = bundle.block(index);
-        reach += block.packed;
-        if (!resident(index))
-        {
-            reached.push({ index, offset: block.offset, packed: block.packed, ahead: true });
-        }
-    }
-    return reached.length === 0 ? absent : [...absent, ...reached];
 }
 
 /** The system directory, on the volume, without its drive or a trailing separator. */
@@ -939,7 +917,10 @@ async function mountOneBundle(deps){
         device,
         atOnce: now !== undefined,
         blocks: cache,
-        reached: index=>filler.read(index),
+        reached(index){
+            filler.read(index);
+            readers?.read(index);
+        },
         // A game lives in a directory of its own, the way an installation does.
         // At the root of the volume a program's own directory and the system
         // root are the same place, so every answer to "where do I live" happens
@@ -1045,28 +1026,54 @@ async function mountOneBundle(deps){
     }
 
     /**
-     * A block's room in the run's cache, or its `packed` bytes' memory there.
-     * One fetched ahead asks plain room, null where there is none. One a read
-     * waits on asks room that must be had (Cellar's urgent room, which pages
-     * cold frames out for it), and refused even so it is lost: said as a loss
-     * and thrown, so the read fails as a read error - never held elsewhere.
+     * The requests out now, `over` once each has let go of what it held; `stuck` while one
+     * waits for another's room.
      *
-     * @param {{ block: any, length: number, wanted: boolean }} one @param {boolean} packed
-     * @returns {Uint8Array | null}
+     * @type {Set<{ over: Arrival, stuck: boolean }>}
      */
-    const roomOf = (one, packed)=>{
-        const { block } = one;
-        if (!one.wanted)
-        {
-            return packed ? cache.packed(block.index, block.packed)
-                : cache.room(block.index, one.length);
-        }
+    const requests = new Set();
+    /** Aborted, it ends what nobody waits for: its room is wanted (`roomWanted`). */
+    let spared = new AbortController();
+    /**
+     * Room for a read that found none: what nobody waits for is let go of, and what the
+     * requests out hold waited for. False where there are none but those that wait so too.
+     */
+    const makeWay = async()=>{
+        const others = [...requests].filter(one=>!one.stuck);
+        spared.abort();
+        spared = new AbortController();
+        await Promise.all(others.map(one=>one.over.promise));
+        return others.length > 0;
+    };
+
+    /**
+     * A block's room in the run's cache, or its `packed` bytes' memory there: null, or
+     * thrown where it was asked as `URGENT`, where there is none.
+     *
+     * @param {{ block: any, length: number }} one @param {boolean} packed
+     * @param {{ urgent?: boolean }} [asked]
+     */
+    const roomOf = ({ block, length }, packed, asked)=>(packed
+        ? cache.packed(block.index, block.packed, asked)
+        : cache.room(block.index, length, asked));
+
+    /**
+     * Room a read waits on, which must be had (Cellar's urgent room, which pages cold frames
+     * out for it). A request's own rooms leave for nobody, so where they take the cache way
+     * is made (`makeWay`). Refused with none left it is lost: said as a loss and thrown, so
+     * the read fails as a read error - never held elsewhere.
+     * Answered at once where there is room: what is waited for goes out before the rest.
+     *
+     * @param {{ block: any, length: number }} one @param {boolean} packed
+     * @param {{ stuck: boolean }} request
+     * @returns {Uint8Array | Promise<Uint8Array>}
+     */
+    const roomWanted = (one, packed, request)=>{
         /** @type {unknown} */
         let refusal = null;
         try
         {
-            const room = packed ? cache.packed(block.index, block.packed, URGENT)
-                : cache.room(block.index, one.length, URGENT);
+            const room = roomOf(one, packed, URGENT);
             if (room !== null)
             {
                 return room;
@@ -1075,13 +1082,32 @@ async function mountOneBundle(deps){
         catch (e){
             refusal = e;
         }
-        const lost = notKept(refusal, `block ${block.index} of bundle ${id}${packed
-            ? `, its ${block.packed} packed bytes,` : ` (${one.length} bytes)`}`);
-        if (lost !== refusal)
+        return roomMade(one, packed, request, refusal);
+    };
+    /**
+     * `roomWanted` past a refusal.
+     *
+     * @param {{ block: any, length: number }} one @param {boolean} packed
+     * @param {{ stuck: boolean }} request @param {unknown} refusal
+     * @returns {Promise<Uint8Array>}
+     */
+    const roomMade = async(one, packed, request, refusal)=>{
+        const lost = notKept(refusal, `block ${one.block.index} of bundle ${id}${packed
+            ? `, its ${one.block.packed} packed bytes,` : ` (${one.length} bytes)`}`);
+        if (lost === refusal)
         {
-            events.emit('loss', { api: 'bundle', detail: /** @type {Error} */ (lost).message });
+            throw lost;
         }
-        throw lost;
+        request.stuck = true;
+        const made = await makeWay();
+        request.stuck = false;
+        if (!made)
+        {
+            events.emit('loss', { api: 'bundle',
+                detail: /** @type {Error} */ (lost).message });
+            throw lost;
+        }
+        return roomWanted(one, packed, request);
     };
 
     /**
@@ -1094,7 +1120,7 @@ async function mountOneBundle(deps){
      * of its own, which the platform's inflate takes as it is; a compressed
      * block is decoded into its room once its bytes are in. A block a read
      * waits on is given room first,
-     * room that must be had (`roomOf`), and one refused even so fails the
+     * room that must be had (`roomWanted`), and one refused even so fails the
      * request, a loss: a room given ahead of it first would be this request's
      * own, which no wait lets go of. One fetched ahead with no room is passed
      * over, and not asked for at either end of the request: it is fetched
@@ -1109,8 +1135,9 @@ async function mountOneBundle(deps){
      * in another waits for that request's commit of it (`inFlight`).
      *
      * @param {{ start: number, end: number, blocks: any[] }} group
+     * @param {AbortSignal} [left]  aborted where nobody wants them any more
      */
-    const fetchGroup = async group=>{
+    const fetchGroup = async(group, left)=>{
         const landings = group.blocks.map(block=>{
             const { codec, length, crc } = bundle.block(block.index);
             if (codec === Codec.STORED && block.packed !== length)
@@ -1125,6 +1152,8 @@ async function mountOneBundle(deps){
                 /** @type {Uint8Array | null} */ into: null,
                 /** @type {Promise<void> | null} */ landing: null };
         });
+        const request = { over: arrival(), stuck: false };
+        requests.add(request);
         try
         {
             // Two passes, those a read waits for first.
@@ -1136,7 +1165,8 @@ async function mountOneBundle(deps){
                     continue;
                 }
                 const { block } = one;
-                one.room = roomOf(one, false);
+                const room = one.wanted ? roomWanted(one, false, request) : roomOf(one, false);
+                one.room = room instanceof Promise ? await room : room;
                 if (one.room === null || one.codec === Codec.STORED)
                 {
                     one.into = one.room;
@@ -1150,7 +1180,8 @@ async function mountOneBundle(deps){
                     one.into = new Uint8Array(block.packed);
                     continue;
                 }
-                one.into = roomOf(one, true);
+                const into = one.wanted ? roomWanted(one, true, request) : roomOf(one, true);
+                one.into = into instanceof Promise ? await into : into;
                 one.held = one.into !== null;
                 if (one.into === null)
                 {
@@ -1216,7 +1247,7 @@ async function mountOneBundle(deps){
                     }
                 }
                 return null;
-            }, place=>{
+            }, { left, filled: place=>{
                 const one = placed.get(place);
                 const wrong = damage(one);
                 if (wrong !== null)
@@ -1226,7 +1257,7 @@ async function mountOneBundle(deps){
                 // Its room is the program's to read from here on.
                 places[place] = one.block.packed;
                 land(one);
-            });
+            } });
             landings.filter(waitsYet).forEach(land);
             await Promise.all(landings.map(one=>one.landing));
         }
@@ -1242,6 +1273,8 @@ async function mountOneBundle(deps){
                 }
                 unpacked(one);
             }
+            requests.delete(request);
+            request.over.done();
         }
     };
 
@@ -1297,9 +1330,13 @@ async function mountOneBundle(deps){
      * Asks for `blocks`, none here or on its way: each is on its way from here on
      * until it is kept or its request is over. Settles with the last request.
      *
-     * @param {any[]} blocks @param {number} [atOnce]  how many requests
+     * @param {any[]} blocks
+     * @param {{ atOnce?: number, spare?: boolean, left?: AbortSignal }} [how]  how many
+     *     requests; `spare`: nobody waits for them, and their room is a read's that does
      */
-    const send = async(blocks, atOnce = MAX_CONCURRENT_REQUESTS)=>{
+    const send = async(blocks, { atOnce = MAX_CONCURRENT_REQUESTS, spare = false, left } = {})=>{
+        const gone = !spare ? undefined
+            : left ? AbortSignal.any([left, spared.signal]) : spared.signal;
         const sent = blocks.map(({ index })=>({ index, one: arrival() }));
         for (const { index, one } of sent)
         {
@@ -1309,7 +1346,10 @@ async function mountOneBundle(deps){
         let failure = null;
         try
         {
-            await inParallel(groupBlocks(blocks), atOnce, fetchGroup);
+            await inParallel(groupBlocks(blocks), atOnce, async group=>{
+                gone?.throwIfAborted();
+                await fetchGroup(group, gone);
+            });
         }
         catch (e){
             failure = e;
@@ -1353,7 +1393,11 @@ async function mountOneBundle(deps){
         const one = { block: { index, offset, packed }, length, wanted: true, done: false };
         try
         {
-            const room = /** @type {Uint8Array} */ (roomOf(one, false));
+            const room = roomOf(one, false, URGENT);
+            if (room === null)
+            {
+                throw notKept(null, 'the block');
+            }
             const plain = codec === Codec.STORED;
             const into = plain ? room : new Uint8Array(packed);
             // A browser reads into no growable memory: an array of the block's own then.
@@ -1412,20 +1456,16 @@ async function mountOneBundle(deps){
 
     /** Blocks brought in ahead of a read, ever. */
     let ahead = 0;
-    /**
-     * The block after each of the last few fetches: where a forward reader's
-     * next miss lands. A few rather than one, because two files streamed at
-     * once take turns at missing and each turn would otherwise start over.
-     */
-    /** @type {number[]} */
-    const expected = [];
-    const EXPECTED_KEPT = 4;
-
     /** @param {any[]} needed */
     const demand = async needed=>{
         for (const block of needed)
         {
             cache.demanded(block.index);
+        }
+        if (needed.some(({ index })=>cache.has(index) && cache.with(index, ()=>true) !== true))
+        {
+            // On the disk, and no room to bring it back to.
+            await makeWay();
         }
         const absent = [...new Map(needed
             .filter(block=>!cache.has(block.index))
@@ -1441,18 +1481,10 @@ async function mountOneBundle(deps){
         // A stored block of a bottle read from the device is read there when it
         // is wanted: brought in ahead, it would be a body no read takes.
         const asked = new Set(absent.map(block=>block.index));
-        const reaching = withWindow(withReadAhead(absent, bundle, has, expected, window),
-            bundle, has, window).filter(block=>!device || asked.has(block.index)
-            || bundle.block(block.index).codec !== Codec.STORED);
+        const reaching = withWindow(absent, bundle, has, window)
+            .filter(block=>!device || asked.has(block.index)
+                || bundle.block(block.index).codec !== Codec.STORED);
         ahead += reaching.length - absent.length;
-        if (reaching.length > 0)
-        {
-            expected.push(reaching[reaching.length - 1].index + 1);
-            if (expected.length > EXPECTED_KEPT)
-            {
-                expected.shift();
-            }
-        }
         // A read waits for its own blocks, not for what comes with them. Over a line
         // they lead one request with what follows them; what its window has before
         // them is another. A file on this device costs no round trip: they alone are
@@ -1470,13 +1502,17 @@ async function mountOneBundle(deps){
         {
             const others = absent.filter(block=>inFlight.has(block.index))
                 .map(block=>inFlight.get(block.index)?.promise);
-            const request = send(first, untimed ? 1 : MAX_CONCURRENT_REQUESTS);
+            const request = send(first, untimed ? { atOnce: 1 } : {});
             const own = untimed ? [request] : first.filter(block=>asked.has(block.index))
                 .map(block=>inFlight.get(block.index)?.promise);
-            for (const one of [request, send(behind)])
+            for (const one of [request, send(behind, { spare: true })])
             {
                 // What nobody waits for is asked for again by the read that wants it.
                 one.catch(()=>{});
+            }
+            for (const { index } of absent)
+            {
+                readers?.read(index, first.at(-1)?.index);
             }
             // Another read's request that fails is that read's failure to
             // report; this one comes back for the block if it is still absent.
@@ -1492,6 +1528,46 @@ async function mountOneBundle(deps){
         }
     };
 
+    /** The bundle's files by where their blocks begin, one with none left out. */
+    const inOrder = bundle.files.filter(file=>file.blocks > 0)
+        .sort((left, right)=>left.firstBlock - right.firstBlock);
+    /** The last block of the file block `index` is of. @param {number} index */
+    const lastOf = index=>{
+        let low = 0;
+        for (let high = inOrder.length; low < high;)
+        {
+            const middle = low + high >> 1;
+            if (inOrder[middle].firstBlock <= index)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+        const file = inOrder[low - 1];
+        return file ? Math.max(index, file.firstBlock + file.blocks - 1) : index;
+    };
+    // By how long requests take, which a run on the virtual clock does not go by.
+    const readers = untimed ? null : createForwardReaders({
+        block: index=>bundle.block(index),
+        // A stored block of a bottle on this device is read there, not brought.
+        absent: index=>!has(index) && !inFlight.has(index)
+            && !(device && bundle.block(index).codec === Codec.STORED),
+        lastOf,
+        // Where blocks go cold to no disk, one ahead has another let go of for it; from this
+        // device they come at once.
+        depth: ()=>((cache.backed || home.disk) && spec.local !== true
+            ? Math.max(MIN_AHEAD_BYTES, 4 * line.carried()) : READ_AHEAD_BYTES),
+        most: MAX_AHEAD_BYTES,
+        ask(blocks, left){
+            ahead += blocks.length;
+            // One that fails is asked for again by the read that wants it.
+            send(blocks, { spare: true, left }).catch(()=>{});
+        },
+    });
+
     const filler = createFiller({
         count: bundle.blockCount,
         block: index=>bundle.block(index),
@@ -1502,7 +1578,14 @@ async function mountOneBundle(deps){
         full: ()=>cache.full(),
         order: cache.order(),
         async bring(blocks){
-            await send(blocks, 1);
+            const { signal } = spared;
+            await send(blocks, { atOnce: 1, spare: true }).catch(e=>{
+                // Let go of for a read's room: that read's to bring.
+                if (!signal.aborted)
+                {
+                    throw e;
+                }
+            });
             events.emit('bundle-prefetch', {
                 resident: cache.diagnostics().resident,
                 blocks: bundle.blockCount,
