@@ -251,7 +251,8 @@ async function play(seed, there, apart){
         },
     };
     const often = /** @type {(keyof typeof steps)[]} */ (['surface', 'surface', 'frame', 'frame',
-        'frame', 'drawnHere', 'overlay', 'overlay', 'overlaySecond', 'overlaySecond', 'gamma', 'windows', 'windows', 'forget']);
+        'frame', 'drawnHere', 'overlay', 'overlay', 'overlaySecond',
+        'overlaySecond', 'gamma', 'windows', 'windows', 'forget']);
     /** @type {{ step: string, size: string, ramped: string, picture: string }[]} */
     const seen = [];
     let passes = 0;
