@@ -180,6 +180,7 @@
     "src/system/owned-bytes.js",
     "src/system/port.js",
     "src/system/records.js",
+    "src/system/seqlock-copy.js",
     "src/system/signature.js",
     "src/system/small.js",
     "src/system/text.js",
