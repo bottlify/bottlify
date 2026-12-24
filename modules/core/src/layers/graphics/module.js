@@ -1318,8 +1318,7 @@ export function createGraphicsModule(){
             // attachment answers, so none of it outlives the machine.
             state.shown = state.presenter.attach({
                 backend: ()=>api.backend(),
-                readMemory: services.readMemory,
-                windowMemory: services.windowMemory,
+                foldRuns: services.guest.foldRuns,
                 ...(typeof config?.processId === 'number' ? { source: config.processId } : {}),
             });
 
@@ -1367,10 +1366,10 @@ export function createGraphicsModule(){
                         + rect.left * bytesPerPixel;
                     const span = (rect.bottom - rect.top - 1) * surface.pitch
                         + width * bytesPerPixel;
-                    const rows = services.windowMemory(begins, span);
-                    // Straight into its bytes where both lie in the memory at once, else a row
-                    // at a time by the memory's own calls.
-                    const whole = target.surface.words && target.surface.stands?.()
+                    const rows = pixelMemory.contiguous(begins, span);
+                    // Straight into its bytes where both lie in the memory in one piece, else a
+                    // row at a time by the memory's own calls.
+                    const whole = rows && target.surface.words && target.surface.stands?.()
                         && stillLies(pixelMemory, rows, begins) ? target.surface.bytes : null;
                     const words = whole ? null : new Uint32Array(width);
                     const out = whole ?? new Uint8Array(/** @type {any} */ (words).buffer);
@@ -1379,7 +1378,7 @@ export function createGraphicsModule(){
                     for (let y = rect.top; y < rect.bottom; y++)
                     {
                         const lies = (y - rect.top) * surface.pitch;
-                        const row = line ?? rows;
+                        const row = line ?? /** @type {Uint8Array} */ (rows);
                         if (line)
                         {
                             pixelMemory.readInto(begins + lies, line.length, line);
