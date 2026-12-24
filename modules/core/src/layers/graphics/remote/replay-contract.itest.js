@@ -259,12 +259,20 @@ async function rig(version, way, caps = {}){
     {
         const over = memory.over;
         /**
-         * What the twin writes outside a call -- pixels read back -- reaches
-         * the guest as the worker sends it: in place where memory is shared.
+         * What the twin writes outside a call -- pixels read back -- reaches the guest as the
+         * worker sends it, in its turn among the answers.
          *
-         * @type {(message: any) => void}
+         * @type {(address: number, bytes: Uint8Array) => void}
          */
-        let toSender = ()=>{};
+        let writeBack = ()=>{};
+        /** @param {number} address @param {Uint8Array} bytes */
+        const wrote = (address, bytes)=>{
+            if (memory.gone(address))
+            {
+                losses.push(`pixels read back into 0x${address.toString(16)}, given back`);
+            }
+            memory.guest.setBytes(address, bytes);
+        };
         /** Told when the GPU has counted, as the worker tells its receiver. */
         let counted = ()=>{};
         const played = playedDirect3D(factory, { ...deviceRooms(), ...caps,
@@ -272,19 +280,8 @@ async function rig(version, way, caps = {}){
             occlusionCounted: ()=>counted(),
             createSampler,
             borrower: over?.borrower,
-            writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
-                if (memory.gone(address))
-                {
-                    losses.push(`pixels read back into 0x${address.toString(16)}, given back`);
-                }
-                if (lend)
-                {
-                    memory.raw.setBytes(address, bytes);
-                    toSender({ type: 'wrote', writes: [{ address, length: bytes.length }] });
-                    return;
-                }
-                toSender({ type: 'wrote', writes: [{ address, bytes: bytes.slice() }] });
-            },
+            writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
+                writeBack(address, bytes),
         });
         // Every call the played device is given, as it is given it.
         const play = played.play;
@@ -299,7 +296,7 @@ async function rig(version, way, caps = {}){
                 served: true,
                 later: ()=>{},
                 now: ()=>0,
-                on: { wrote: memory.guest.setBytes, adopted: ()=>{},
+                on: { wrote, adopted: ()=>{},
                     divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
                         void losses.push(detail) },
                 lending: over?.lent,
@@ -307,7 +304,7 @@ async function rig(version, way, caps = {}){
             const { sender, receiver, pump } = carried;
             meanwhile = pump;
             counted = ()=>receiver.counted();
-            toSender = message=>receiver.post(message);
+            writeBack = receiver.writeBack;
             release = ()=>{
                 sender.flush();
                 pump();
@@ -332,7 +329,7 @@ async function rig(version, way, caps = {}){
             const sender = createSender({
                 rings,
                 now: ()=>0,
-                on: { wrote: memory.guest.setBytes, adopted: ()=>{},
+                on: { wrote, adopted: ()=>{},
                     divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
                         void losses.push(detail) },
                 lending: over?.lent,
@@ -342,7 +339,7 @@ async function rig(version, way, caps = {}){
                 receiver.take();
             };
             counted = ()=>receiver.counted();
-            toSender = message=>receiver.post(message);
+            writeBack = receiver.writeBack;
             // A small ring's records wait for room a turn at a time.
             settle = async()=>{
                 sender.flush();
@@ -3133,6 +3130,68 @@ test('pixels on their way back to surfaces the program has let go of are written
             }
         }
     }
+});
+
+test('Direct3D 8: a target cleared between two copies out of it, with nothing waited on, leaves'
+    + ' each surface the picture of its own copy, and a texture drawn after its copy that one',
+async()=>{
+    await same(8, async run=>{
+        const { device, vertices, indices } = await device8(run);
+        /** @type {{ surface?: any }} */
+        const target = {};
+        await run.call('CreateRenderTarget', ()=>device.CreateRenderTarget(16, 16,
+            D3DFMT.X8R8G8B8, false, target), [target]);
+        /** @type {{ surface?: any }} */
+        const back = {};
+        await run.call('GetRenderTarget', ()=>device.GetRenderTarget(back), [back]);
+        const images = [];
+        for (let index = 0; index < 3; index++)
+        {
+            /** @type {{ surface?: any }} */
+            const image = {};
+            await run.call('CreateImageSurface', ()=>device.CreateImageSurface(16, 16,
+                D3DFMT.X8R8G8B8, image), [image]);
+            images.push(image.surface);
+        }
+        /** @type {{ texture?: any }} */
+        const texture = {};
+        await run.call('CreateTexture', ()=>device.CreateTexture(16, 16, 1, 0, D3DFMT.X8R8G8B8,
+            D3DPOOL.MANAGED, texture), [texture]);
+        /** @type {{ surface?: any }} */
+        const level = {};
+        await run.call('GetSurfaceLevel', ()=>texture.texture.GetSurfaceLevel(0, level), [level]);
+        await run.call('BeginScene', ()=>device.BeginScene());
+        for (const [index, into] of [...images, level.surface].entries())
+        {
+            await run.call('SetRenderTarget', ()=>device.SetRenderTarget(target.surface, null));
+            await run.call('Clear', ()=>device.Clear(0, null, D3DCLEAR.TARGET,
+                0xff102030 + index * 0x202020, 1, 0));
+            await run.call('SetRenderTarget back', ()=>device.SetRenderTarget(back.surface, null));
+            /** @type {{ moves?: any[] }} */
+            const held = {};
+            await run.call(`Copy ${index}`, ()=>device.CopyRects(target.surface, null, 0, into,
+                null, held));
+            applyMoves(run, held);
+        }
+        await run.call('SetTexture', ()=>device.SetTexture(0, texture.texture));
+        await run.call('SetVertexShader', ()=>device.SetVertexShader(FVF_LIT));
+        await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, STRIDE));
+        await run.call('SetIndices', ()=>device.SetIndices(indices, 0));
+        await run.call('Draw', ()=>device.DrawIndexedPrimitive(D3DPT.TRIANGLELIST, 0, 4, 0, 2));
+        await run.call('EndScene', ()=>device.EndScene());
+        for (const [index, image] of images.entries())
+        {
+            /** @type {{ pBits?: number }} */
+            const pixels = {};
+            await run.call(`LockRect ${index}`,
+                ()=>image.LockRect(pixels, null, D3DLOCK.READONLY), [pixels]);
+            run.bytes(`image ${index}`, /** @type {number} */ (pixels.pBits), 16 * 16 * 4);
+            await run.call('UnlockRect', ()=>image.UnlockRect());
+        }
+        await run.call('Present', ()=>device.Present(null, null, 0, null));
+        await run.call('idle', ()=>device.idle());
+        await run.look('end');
+    });
 });
 
 test('Direct3D 8: a small target read back every frame, drawn into only now and then, leaves'

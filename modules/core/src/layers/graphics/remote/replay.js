@@ -406,10 +406,12 @@ function visit(value, bind){
  *
  * @typedef {Object} Transport
  * @property {ReturnType<typeof import('./wire.js').createWriter>} writer
- * @property {(wait: number, name: string, result?: any) => any} called
+ * @property {(wait: number, name: string, result?: any, arrived?: (reply: any) => void)
+ *     => any} called
  *     the call just written is whole but for how it is waited for, which this
  *     writes: what it gives back is a waited call's `PlayedAnswer` (or a
- *     promise of one), and for a paced call a promise when the caller is held
+ *     promise of one), and for a paced call a promise when the caller is held. `arrived`
+ *     has the answer as it is read, before what the played side did after it
  * @property {() => void} recorded  a record that is not a call was written
  * @property {(detail: string) => void} [lost]  a range read outside any call that could not
  *     be lent even after a fence: not copied, a loss said
@@ -589,9 +591,10 @@ export function createRecording(options){
      *
      * @param {number} wait @param {string} name
      * @param {any} [result]  what a paced call's promise settles with
+     * @param {(reply: any) => void} [arrived]  `Transport.called`'s
      */
-    const called = (wait, name, result = undefined)=>{
-        const answer = transport.called(wait, name, result);
+    const called = (wait, name, result = undefined, arrived = undefined)=>{
+        const answer = transport.called(wait, name, result, arrived);
         if (fenceDue)
         {
             fenceDue = false;
@@ -694,9 +697,9 @@ export function createRecording(options){
      * @type {Set<Promise<unknown>>}
      */
     const unanswered = new Set();
-    /** @param {string} name */
-    const ask = name=>{
-        const reply = called(WAIT.ANSWER, name);
+    /** @param {string} name @param {(reply: PlayedAnswer) => void} [arrived]  see `Transport.called` */
+    const ask = (name, arrived)=>{
+        const reply = called(WAIT.ANSWER, name, undefined, arrived);
         if (reply instanceof Promise)
         {
             outstanding(reply);
@@ -1632,7 +1635,12 @@ export function createRecording(options){
      * @type {WeakMap<object, Promise<void>>}
      */
     const readbacks = new WeakMap();
-    /** The render targets a copy asked the pixels of, until they have come. @type {WeakMap<object, Promise<any>>} */
+    /**
+     * The render targets a copy asked the pixels of, until they have come: when that is, and the
+     * moves of later copies out of the same picture, made then too.
+     *
+     * @type {WeakMap<object, { filled: Promise<any>, moves: any[] }>}
+     */
     const pixelsComing = new WeakMap();
     /**
      * Whether a copy into this surface can be answered before it is made:
@@ -2240,13 +2248,14 @@ export function createRecording(options){
                 ? pixelsComing.get(applied[0]) : undefined;
             if (coming)
             {
-                fillLater(applied[3], movesAfter(coming, applied[5].moves));
+                coming.moves.push(...applied[5].moves);
                 applied[5].moves = [];
             }
             if (!mayAnswer || !answered(target, name, applied))
             {
                 called(WAIT.NONE, name);
-                return typeof result === 'object' ? answerOf(result) : result;
+                return coming ? filledLater(applied[3], coming.filled)
+                    : typeof result === 'object' ? answerOf(result) : result;
             }
             if (name === 'GetRenderTargetData' && applied[1])
             {
@@ -2263,19 +2272,13 @@ export function createRecording(options){
             // that copies its targets.
             if (name === 'CopyRects' && applyMoves && copiesBack(applied[3]))
             {
-                const into = applied[3];
-                const filled = movesLater(ask(name), applyMoves);
-                until(pixelsComing, [applied[0]], filled);
-                fillLater(into, filled);
                 // The copies are made when the pixels come; made now, they
                 // would copy what the target's memory held before.
                 if (args[5] && typeof args[5] === 'object')
                 {
                     args[5].moves = [];
                 }
-                // Not the recorded device's own answer: it reads the target
-                // back too, a promise the caller would wait on.
-                return result instanceof Promise ? 0 : result;
+                return filledLater(applied[3], askCopy(applied[0], name));
             }
             if (name === 'GetData' && /** @type {any} */ (target)?.type === D3DQUERYTYPE_OCCLUSION)
             {
@@ -2377,17 +2380,45 @@ export function createRecording(options){
     const tookLater = (reply, args)=>reply.then(played=>took(args, played));
 
     /**
-     * A copy back from the GPU made once its answer comes.
+     * Asks for a render target's pixels and the copies out of them, made as the answer is read:
+     * the target's memory is written again by the next answer, which may be read right after.
      *
-     * @param {PlayedAnswer | Promise<PlayedAnswer>} reply
-     * @param {(moves: any[]) => void} apply
+     * @param {object} source @param {string} name
+     * @returns {Promise<any>} settled once the copies are made
      */
-    const movesLater = (reply, apply)=>Promise.resolve(reply).then(played=>{
-        if (played.answer === 0)
+    const askCopy = (source, name)=>{
+        /** @type {{ filled: Promise<any>, moves: any[] }} */
+        const copies = { filled: Promise.resolve(), moves: [] };
+        const reply = ask(name, ({ answer, outs })=>{
+            if (pixelsComing.get(source) === copies)
+            {
+                pixelsComing.delete(source);
+            }
+            if (answer === 0)
+            {
+                applyMoves?.(outs[5]?.moves ?? []);
+                applyMoves?.(copies.moves);
+            }
+        });
+        copies.filled = Promise.resolve(reply).then(NOTHING_DONE, NOTHING_DONE);
+        if (reply instanceof Promise)
         {
-            apply(played.outs[5]?.moves ?? []);
+            pixelsComing.set(source, copies);
         }
-    }, NOTHING_DONE);
+        return copies.filled;
+    };
+
+    /**
+     * What a copy into `into`, filled later, answers the program: at once where only a call of
+     * its own reads the surface; where a draw may, once it is filled, as the played side takes
+     * a texture's bytes at the draw.
+     *
+     * @param {any} into @param {Promise<any>} filled @returns {number | Promise<number>}
+     */
+    const filledLater = (into, filled)=>{
+        fillLater(into, filled);
+        return inSystemMemory(into) ? 0 : filled.then(()=>0);
+    };
 
     /**
      * A surface a copy back fills until `filled`, and the texture its level is read through
@@ -2397,33 +2428,22 @@ export function createRecording(options){
      */
     const fillLater = (into, filled)=>{
         outstanding(filled);
-        until(readbacks, [into, into.container].filter(
-            one=>one !== null && typeof one === 'object'), filled);
-    };
-    /**
-     * Keeps `settled` by each of `keys` until it settles, or a later one is kept there.
-     *
-     * @param {WeakMap<object, Promise<any>>} kept @param {object[]} keys
-     * @param {Promise<any>} settled
-     */
-    const until = (kept, keys, settled)=>{
-        for (const key of keys)
+        const filledNow = [into, into.container].filter(
+            one=>one !== null && typeof one === 'object');
+        for (const one of filledNow)
         {
-            kept.set(key, settled);
+            readbacks.set(one, filled);
         }
-        settled.then(()=>{
-            for (const key of keys)
+        filled.then(()=>{
+            for (const one of filledNow)
             {
-                if (kept.get(key) === settled)
+                if (readbacks.get(one) === filled)
                 {
-                    kept.delete(key);
+                    readbacks.delete(one);
                 }
             }
         });
     };
-    /** Copies made here once `coming` has brought their source. @param {Promise<any>} coming @param {any[]} moves */
-    const movesAfter = (coming, moves)=>coming.then(()=>applyMoves?.(moves));
-
     /**
      * An occlusion query's count asked for: told (`whenCounted`) as it comes, and answered
      * from here to every poll after.

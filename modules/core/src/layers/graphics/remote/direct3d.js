@@ -284,8 +284,19 @@ export function playedAtOnce(played, { lent, calls }){
     return {
         writer,
         lender,
-        called(wait, _name, result){
+        called(wait, _name, result, arrived){
             const back = playAll(wait);
+            if (arrived)
+            {
+                if (back instanceof Promise)
+                {
+                    return back.then(reply=>{
+                        arrived(reply);
+                        return reply;
+                    });
+                }
+                arrived(back);
+            }
             return wait === WAIT.PACED && back instanceof Promise
                 ? back.then(()=>result) : back;
         },
