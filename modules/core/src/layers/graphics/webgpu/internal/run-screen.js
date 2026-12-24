@@ -98,6 +98,9 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 `;
 
 
+/** The bytes of a rectangle's pixels. @param {import('./compose.js').Rect} rect */
+export const rectBytes = ({ left, top, right, bottom })=>(right - left) * (bottom - top) * 4;
+
 /** What a picture is counted by. @param {any} surface */
 const labelOf = surface=>surface.holds ?? surface.label ?? 'surface';
 
@@ -578,14 +581,14 @@ export function createRunScreen(options){
         show,
 
         /**
-         * A process's windows over its own picture: the desktop it composed, and where on it they
-         * are. Shown again at once: a program stopped in a message box draws no frame to carry it.
+         * A process's windows over its own picture: where they are on its desktop, inside it, and
+         * their pixels one after another. Shown at once: a program stopped in a message box draws
+         * no frame to carry them.
          *
-         * @param {number} source
-         * @param {{ bytes: Uint8Array, width: number, height: number }} desktop
-         * @param {{ left: number, top: number, right: number, bottom: number }[]} rects
+         * @param {number} source @param {{ width: number, height: number }} desktop
+         * @param {import('./compose.js').Rect[]} rects @param {Uint8Array} bytes
          */
-        veil(source, { bytes, width, height }, rects){
+        veil(source, { width, height }, rects, bytes){
             let veil = veils.get(source);
             if (!veil || veil.width !== width || veil.height !== height)
             {
@@ -602,8 +605,16 @@ export function createRunScreen(options){
                 veils.set(source, veil);
             }
             veil.rects = rects;
-            writeTextureFrom(queue, { texture: veil.texture }, bytes, { bytesPerRow: width * 4 },
-                { width, height });
+            let at = 0;
+            for (const rect of rects)
+            {
+                const size = { width: rect.right - rect.left, height: rect.bottom - rect.top };
+                const length = rectBytes(rect);
+                writeTextureFrom(queue,
+                    { texture: veil.texture, origin: { x: rect.left, y: rect.top } },
+                    bytes.subarray(at, at + length), { bytesPerRow: size.width * 4 }, size);
+                at += length;
+            }
             reshow();
         },
 

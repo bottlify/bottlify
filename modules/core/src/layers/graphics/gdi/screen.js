@@ -81,8 +81,8 @@ export function createScreen(options){
         }
         return held;
     };
-    /** Whether a surface's view is of the run's memory. @param {HeldSurface} held */
-    const inPlace = held=>held.surface.bytes.buffer instanceof SharedArrayBuffer;
+    /** Whether a surface's view is of a shared run's memory, no copy. @param {HeldSurface} held */
+    const inPlace = held=>!(held.surface.bytes.buffer instanceof ArrayBuffer);
     /**
      * Two surfaces seen through the one buffer the memory has now: grown between
      * the two, it has another over the same bytes, and their rows would go view

@@ -105,7 +105,7 @@ machine's data. Run `node tools/run/ui-layout.mjs [card regex] (launcher running
 run -> 1
 ```
 
-From `node tools/run/install-watch.mjs --bundle wine-d3d8 --args stateblock --every 5 --minutes 1`. Each line is seconds since the start and what happened: OUT is what the program printed, divergence a call answered otherwise than Windows would, then how each process ended. Here Wine's stateblock test ran 9283 checks and one failed (render state 0x9b read back 1.0, expected 0).
+From `node tools/run/install-watch.mjs --bundle wine-d3d8 --args stateblock --every 5 --minutes 1`. Each line is seconds since the start and what happened: OUT is what the program printed, divergence a call answered otherwise than Windows would, then how each process ended. `loss` is something the program made that did not happen; NO ROOM names the option that gives a setup larger than its machine the room. Here Wine's stateblock test ran 9283 checks and one failed (render state 0x9b read back 1.0, expected 0).
 
 ### What does each thread of the shipped build hold while a program runs: its heap, its buffers, the source it loaded?
 
@@ -878,6 +878,22 @@ converted  30000 calls  1833.83 ns/call
 ```
 
 From `core d61680c6d, Node 26.15.0 on a shared 8 GB arm64 Mac, 2026-12-21`. One warm pass then one timed pass. The assumed tables have 8, 128 or 4096 disjoint routines. Lookups alternate between an interior address and a return below the table. Spin time includes the initial drain amortised over eleven quiet polls per wait on a simulated clock. Event times include conversion, delivery through Cellar and the receiver pump for a frame, eight report rows and a nested bigint with float samples. For comparisons with older senders the tool calls their separate shared handle check when exported. Compare repeated runs in alternating checkouts.
+
+### What does it cost to ask which pages of a buffer were written since the last look?
+
+[`bench/write-looks.mjs`](bench/write-looks.mjs): `node tools/bench/write-looks.mjs [--tree <dir>] [--bytes 2097152] [--rounds 60]`
+
+```
+/checkouts/write-looks, a buffer of 512 pages, 60 rounds, node 24.22.3
+1 clean pages: 0.080 us a look (0.049 to 0.207), 0 pages answered
+5 clean pages: 0.058 us a look (0.054 to 0.098), 0 pages answered
+50 clean pages: 0.152 us a look (0.143 to 0.189), 0 pages answered
+200 clean pages: 0.480 us a look (0.464 to 0.555), 0 pages answered
+512 clean pages: 1.152 us a look (1.109 to 1.210), 0 pages answered
+512 pages, 128 of them written since: 12.448 us a look (12.186 to 13.893), 128 pages answered
+```
+
+From `node tools/bench/write-looks.mjs on a shared cloud container of 4 cores, node 24.22.3, 2026-12-24: the shape of the output, not a figure to cite`. Every buffer, texture and constant drawn from the program's memory asks this. A line a case: the median over the last two thirds of the rounds, the lowest and highest round, and the pages the last look answered, which must be the same in both trees. The watch is the engine's write clock over the real cork host's marks; the process's other executor is in a run of guest code at every look, each time another, so a page found written is answered once more at the next look. The last line includes marking its pages written. Compare two checkouts in turn with --tree, three times each: the times are a machine's, the pages answered are not.
 
 ### What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, and does the played frame ask the GPU what a device of its own asks?
 

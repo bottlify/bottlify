@@ -786,11 +786,14 @@ export function createCpuModule(){
                 get memory(){
                     return runOf().memory;
                 },
-                /** @param {number} bytes */
-                place(bytes){
+                /** @param {number} bytes @param {{ wait: boolean }} [options]  as the run's `place` */
+                place(bytes, options){
                     const run = runOf();
-                    const at = run.place(bytes);
-                    state.placed.push({ run, at });
+                    const at = run.place(bytes, options);
+                    if (at >= 0)
+                    {
+                        state.placed.push({ run, at });
+                    }
                     return at;
                 },
             };
@@ -2374,7 +2377,7 @@ export function createCpuModule(){
                                 }
                                 return epochCounts;
                             },
-                        }) };
+                        }, forLife) };
                     }
                     return whole ? writes.clock.lastWrite(address, length)
                         : writes.clock.watch(address, length);
