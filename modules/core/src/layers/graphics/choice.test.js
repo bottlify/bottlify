@@ -44,10 +44,10 @@ test('a DirectX choice has every DirectX up to it, OpenGL has itself alone', ()=
 
 test('a bottle shows a card of its graphics\' years, unless it names one or the browser\'s', ()=>{
     const { sm1, sm3, sm4, sm5 } = VIDEO_CARDS;
-    const device = { adapter: { vendor: 'intel' } };
+    const gpu = { vendor: 'intel' };
     const browsers = videoCard({ vendor: 'intel' });
     /** @param {any} options */
-    const shown = options=>videoCard(shownCard({ device, ...options }));
+    const shown = options=>videoCard(shownCard({ gpu, ...options }));
     assert.deepEqual(Object.keys(GRAPHICS_CHOICES).map(graphicsApi=>shown({ graphicsApi })),
         [sm1, sm1, browsers, sm4, sm5, browsers]);
     assert.deepEqual(shown({}), browsers, 'no choice');
