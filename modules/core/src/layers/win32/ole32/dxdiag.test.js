@@ -14,7 +14,7 @@ import {
     IID_IDXDIAG_CONTAINER, IID_IDXDIAG_PROVIDER, dxDiagTree, registerDxDiagClasses,
 } from './dxdiag.js';
 import { DIRECTX_RELEASES } from '../advapi32/registry.js';
-import { ADAPTER_NAME, ADAPTER_RAM } from './wbem.js';
+import { VIDEO_ADAPTER_NAME } from '../devices.js';
 
 const S_OK = 0;
 const E_POINTER = 0x80004003 | 0;
@@ -288,12 +288,12 @@ test('the display device says how much video memory there is, and the mode Initi
         const value = host.view.getUint32(VARIANT + 8, true);
         return vt === VT_BSTR ? host.wideAt(value) : value;
     };
-    assert.equal(prop('szDisplayMemoryEnglish'), `${(ADAPTER_RAM / 1048576).toFixed(1)} MB`,
+    assert.equal(prop('szDisplayMemoryEnglish'), '256.0 MB',
         'the figure WMI and GetAvailableTextureMem give');
     assert.equal(prop('szDisplayMemoryLocalized'), '256.0 MB');
     assert.equal(prop('szDisplayModeEnglish'), '1024 x 768 (32 bit) (60Hz)');
     assert.equal(prop('dwWidth'), 1024);
-    assert.equal(prop('szDescription'), ADAPTER_NAME);
+    assert.equal(prop('szDescription'), VIDEO_ADAPTER_NAME);
     assert.equal(prop('b3DAccelerationEnabled'), 0xffff);
     assert.equal(prop('bNoHardware'), 0);
 

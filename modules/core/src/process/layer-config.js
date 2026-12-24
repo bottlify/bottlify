@@ -11,7 +11,7 @@ import { TEB, TEB64 } from '../layers/win32/kernel32/teb.js';
 import {
     moduleKeyOf, walkFile, WHOLE_READ_BYTES, withLibraryExtension,
 } from './libraries.js';
-import { GRAPHICS_CHOICES } from '../layers/graphics/choice.js';
+import { GRAPHICS_CHOICES, shownCard } from '../layers/graphics/choice.js';
 import { CORK_TSC_MHZ } from '../layers/cpu/machine.js';
 import { DIR_EXCEPTION } from '../layers/loader/internal/pe.js';
 import { wholeAddress } from '../system/address.js';
@@ -444,6 +444,7 @@ export async function layerConfig(deps){
                 },
             } : {},
             choice: options.graphicsApi,
+            card: shownCard(options),
             // The run's memory: a root's rings lie there, and where the RAM lies in it (as
             // the cpu's above) a root lends from it, its lending placed there.
             run: options.run,
@@ -498,10 +499,6 @@ export async function layerConfig(deps){
             device: options.device
                 ? {
                     ...options.device,
-                    // The profile the adapter is shown with (`seam/adapter.js`).
-                    adapter: options.gpuProfile && options.gpuProfile !== 'host'
-                        ? { ...options.device.adapter, profile: options.gpuProfile }
-                        : options.device.adapter,
                     /** @param {any} frame */
                     presentTo: frame=>{
                         closeFrame();
@@ -665,6 +662,7 @@ export async function layerConfig(deps){
             directx: options.graphicsApi
                 ? GRAPHICS_CHOICES[options.graphicsApi].directx ?? undefined : undefined,
             compatibility: compatibilityOf(options.executable),
+            videoCard: shownCard(options),
             // The speed the registry reports: the rate the engine's rdtsc
             // advances at.
             processorMhz: CORK_TSC_MHZ,

@@ -36,6 +36,7 @@ import { createCriticalSections } from './kernel32/critical.js';
 import { CRITICAL_SECTION } from './kernel32/lock-code.js';
 import { createLocaleFunctions, decodeAnsi, encodeAnsi } from './kernel32/locale.js';
 import { createGuest } from './common/guest.js';
+import { videoCard } from './devices.js';
 import { guestEntry } from './msvcrt/guest-code.js';
 import * as kernel32InGuest from './kernel32/inguest.js';
 import { COMPILED as KERNEL32_COMPILED } from './kernel32/inguest.calls.js';
@@ -512,6 +513,8 @@ export function createWin32Module(){
             /** @type {import('./kernel32/process-memory.js').PageState} */
             const pageState = address=>/** @type {any} */ (libraries['KERNEL32.dll'])[
                 PAGE_STATE](address);
+            // The machine's one video card, whoever is asked for it.
+            const card = videoCard(config?.videoCard);
             const guest = createGuest(/** @type {import('./common/guest.js').GuestMemory} */ (
                 /** @type {unknown} */ (memory)), pointerSize,
             (address, length)=>accessibleSpan(pageState, address, length, 'direct') === length);
@@ -2999,6 +3002,7 @@ export function createWin32Module(){
                     registry: com, vtables: comVtables, heap, guest,
                     physicalMemory, processors: processors.count(), windows: reported,
                     divergence: config?.divergence, processorMhz: config?.processorMhz,
+                    card,
                 });
             });
 
@@ -3055,6 +3059,7 @@ export function createWin32Module(){
                 registerDxDiagClasses({
                     registry: com, vtables: comVtables, heap, guest,
                     windows, directx, screen: config?.screen, physicalMemory,
+                    card,
                     divergence: config?.divergence,
                 });
             });
@@ -4945,6 +4950,7 @@ export function createWin32Module(){
                     files: volume,
                     windows,
                     directx: directx?.version,
+                    videoCard: card,
                 }),
 
                 'LZ32.dll': ({ createLzFunctions })=>
@@ -5458,6 +5464,7 @@ export function createWin32Module(){
                 // program's own callback on the thread that asked.
                 'SETUPAPI.dll': ({ createSetupapiFunctions })=>createSetupapiFunctions({
                     guest,
+                    videoCard: card,
                     setLastError: setError,
                     setLastErrorFor: setErrorOn,
                     files: volume,
@@ -5985,6 +5992,7 @@ export function createWin32Module(){
                     // program picks its mode from this and would otherwise be
                     // offered one the device it then creates does not have.
                     screen: config?.screen,
+                    videoCard: card,
                     // The user's profile SystemParametersInfo keeps settings in.
                     registry: hive,
                     // The desktop's background where no window is, when the

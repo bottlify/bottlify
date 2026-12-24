@@ -295,7 +295,6 @@
  "modules/core/src/layers/graphics/remote/ring.js": 2,
  "modules/core/src/layers/graphics/remote/wire.js": 4,
  "modules/core/src/layers/graphics/remote/worker.js": 5,
- "modules/core/src/layers/graphics/seam/adapter.js": 1,
  "modules/core/src/layers/graphics/seam/block.js": 3,
  "modules/core/src/layers/graphics/seam/com.js": 4,
  "modules/core/src/layers/graphics/seam/cursor.js": 1,

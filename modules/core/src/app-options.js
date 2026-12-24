@@ -117,7 +117,7 @@
  *     `forceFallbackAdapter`) in place of the GPU: pictures judged on a renderer a driver
  *     cannot distort. The browser has to offer one (Chrome: --enable-unsafe-swiftshader).
  * @property {'sm1' | 'sm2' | 'sm3' | 'sm4' | 'host'} [gpuProfile]  The profile the
- *     video adapter is shown with (`GPU_PROFILES` in `layers/graphics/seam/adapter.js`):
+ *     video adapter is shown with (`VIDEO_CARDS` in `layers/win32/devices.js`):
  *     a known card of that shader model, by its PCI ids and with its shader versions,
  *     for a program that picks its render path from the cards it knows and takes its
  *     weakest on one it does not. 'host' or absent, the adapter is shown with the
@@ -371,7 +371,7 @@
  *           nonzero code is the page's error report instead.
  * @property {any} [device]          The GPU to draw on, when there is one.
  * @property {{ presenter?: any, compressedTextures?: boolean, maxFrameLatency?: number,
- *     guestCode?: boolean, guestTraps?: string[], worker?: any,
+ *     videoMemory?: number, guestCode?: boolean, guestTraps?: string[], worker?: any,
  *     driverRules?: 'legacy' | 'current', display?: { send: (frame: any) => void,
  *     bytes: (length: number) => Uint8Array | null, figures?: () => Record<string, number> } }}
  *           [graphics]

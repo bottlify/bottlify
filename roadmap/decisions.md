@@ -187,7 +187,7 @@ the method's own trap. Measured on one title's menu; the block takes a dedicated
 writing it never evicts compiled guest code sitting next to the routines that write it. *2026-09-10,
 `109d90f6`.*
 
-**A29. Video memory is a constant 256 MiB that creating a surface or texture never reduces.**
+**A29. Video memory is a constant, the card's, that creating a surface or texture never reduces.**
 `GetAvailableTextureMem` (Direct3D 8 and 9) and `GetAvailableVidMem` (DirectDraw) answer the same
 number however much has been created, and WMI's `Win32_VideoController.AdapterRAM` gives the
 same figure, where Wine's tests (`d3d9/tests/device.c`, `ddraw/tests/ddraw7.c` and its older
@@ -195,7 +195,7 @@ siblings) see it fall as render targets are made. A program
 asks to size a cache, and what it does with a falling answer is evict and reload; here nothing is
 ever evicted, because a texture's storage is the guest's own memory and its GPU copy lives as long
 as it does, so a shrinking figure would make a program work around a pressure that does not exist.
-The figure sits well below a signed 32-bit boundary so a caller treating it as signed cannot go
+Every card's figure sits below a signed 32-bit boundary so a caller treating it as signed cannot go
 negative. Revisit if a program is found that checks the figure falls, or that refuses to run when
 it doesn't. *Recorded 2026-09-26; the choice predates this repository's history (`7a469c3`).*
 
@@ -1992,17 +1992,24 @@ installed effect compiler then made fx_2_0 bytecode our D3DXCreateEffect was ask
 (the installed runtime in `system32` is what loads): for a name the table answers, it is not,
 whichever way the library is reached. *2026-10-11.*
 
-**The video adapter is shown with a profile: a known card of a shader model, by its PCI ids and
-with its shader versions; the launcher shows model 2 (a Radeon 9800 Pro) unless a bottle
-chooses another.** The adapter keeps its own name. A program that picks its render path from a
+**The machine has one card, one record that everyone who is asked reads.** `win32/devices.js`
+(`VIDEO_CARDS`) holds a known card a shader model - PCI vendor, device, subsystem and revision, the
+driver's version and date, the memory, the shader versions - and DirectDraw, Direct3D 8 to 11,
+DXGI, the driver's file, EnumDisplayDevices, SetupAPI and the registry, WMI and DxDiag answer from
+it (`video-card.itest.js` asks each, at both widths). A program that picks its render path from a
 card database knows the cards of its years and takes its weakest path on one it does not: shown
-the browser's vendor (Apple, or none) with device id zero, Far Cry took a GeForce 4 path with
-pixel shaders 1.1; shown a GeForce 6800 it took a TNT2 one with no pixel shaders; shown a Radeon
-9800 with model 3 beside it, its 2004 Cg compiler, asked for the newest profile, knew none and
-failed. Model 2 is the card most games of DirectX 9's years know; a title that wants another
-gets it from the bottle's "Shader profile" (`gpuProfile` sm1-sm4, or `host` for the browser's
-vendor and model 3, the engine's own default). Which card real Windows reports is the card's;
-none was measured against hardware. *2026-10-12.*
+the browser's vendor with device id zero, Far Cry took a GeForce 4 path; shown a Radeon 9800 with
+model 3 beside it, its 2004 Cg compiler knew no newest profile and failed. The name stays
+Bottlify's everywhere, the driver's file too, whose version is the card's.
+The ids are pci.ids'; subsystem, revision, driver version and date are what DxDiag wrote on one
+machine each, as posted: a GeForce4 Ti 4600 (matrixgames.com, t=69238), a Radeon 9800 Pro
+(matrixgames.com, t=71727), a GeForce 7800 GTX (doom9.org, t-111073) and a GeForce 8800 GTX
+(vistax64.com, 99499). The memory is the board's: 128 MB for the first two (the same reports), 256
+and 768 (Wikipedia's lists of the series). A driver is the card's whatever Windows the bottle has,
+so an 8800 on XP names a Vista driver. `graphics.videoMemory` stands above the card's memory.
+A card changed under a bottle - by its settings or by a later version of this engine - is another
+card to a program at its next start, as a card exchanged in a machine is: one that kept the old
+answer in its settings asks or sets itself up again. SetupAPI has the new one alone. *2026-12-24.*
 
 **On XP the DirectX libraries carry the system's build, not the DirectX version.** DirectX 9.0c is
 part of Windows XP, and its files there are at the system's build: Service Pack 3's 5.3.2600.5512
