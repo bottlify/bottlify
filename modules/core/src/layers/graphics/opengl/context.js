@@ -831,6 +831,7 @@ export function createGlContext(options = {}){
         gpuBacked: ()=>gpu !== null && attached,
         twinDraws: ()=>drawsElsewhere && attached && plain(),
         keepTexels: options.keepTexels !== false,
+        storesElsewhere: drawsElsewhere,
         levels: gpu ? null : options.levels ?? null,
         holdTexels: holding('gl/rgba'),
         holdBuffer: holding('gl/buffer'),
@@ -2011,6 +2012,17 @@ export function createGlContext(options = {}){
             if (!PRIMITIVE_MODES.has(mode))
             {
                 setError(GL.INVALID_ENUM);
+                return;
+            }
+            // As a draw by arrays (3.0 section 2.6.1, 3.2 section 2.12.1).
+            if (kernel.side.takesMode?.(mode) === false)
+            {
+                setError(GL.INVALID_OPERATION);
+                return;
+            }
+            if (!kernel.side.drawComplete())
+            {
+                setError(GL.INVALID_FRAMEBUFFER_OPERATION);
                 return;
             }
             if (packs)

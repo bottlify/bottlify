@@ -220,3 +220,45 @@ for (const bits of /** @type {const} */ ([32, 64]))
         });
     }
 }
+
+/**
+ * The bottom of the thread's stack as a conservative collector looks for it (Boehm's, in every
+ * Unity player): from StackBase down, while VirtualQuery says the page below is writable and no
+ * guard. Leaves 1 in eax where the stack pointer lies above what it found, 0 where the collector
+ * would scan nothing of the stack and free what only it holds.
+ *
+ * @param {32 | 64} bits
+ */
+const collectorsWalk = bits=>(/** @type {(at: number, name: string) => number[]} */ call)=>{
+    // sub esp, 0x40; mov edi, ebx - and as rsp, rdi, rbx with room for a call
+    const start = bits === 32 ? [0x83, 0xec, 0x40, 0x89, 0xdf]
+        : [0x48, 0x83, 0xec, 0x68, 0x48, 0x89, 0xdf];
+    // VirtualQuery(edi - 1, &told, its size)
+    const args = bits === 32
+        ? [0x6a, 28, 0x8d, 0x44, 0x24, 0x04, 0x50, 0x8d, 0x47, 0xff, 0x50]
+        : [0x48, 0x8d, 0x4f, 0xff, 0x48, 0x8d, 0x54, 0x24, 0x20, 0x41, 0xb8, ...u32(48)];
+    const asked = [...args, ...call(start.length + args.length, 'VirtualQuery'),
+        // mov ecx, told.Protect; and ecx, PAGE_GUARD | PAGE_READWRITE; cmp ecx, PAGE_READWRITE
+        0x8b, 0x4c, 0x24, bits === 32 ? 20 : 0x44, 0x81, 0xe1, ...u32(0x104), 0x83, 0xf9, 0x04];
+    // mov edi, told.BaseAddress
+    const down = bits === 32 ? [0x8b, 0x3c, 0x24] : [0x48, 0x8b, 0x7c, 0x24, 0x20];
+    const round = [...asked, 0x75, down.length + 2, ...down];
+    return [...start, ...round, 0xeb, -(round.length + 2) & 0xff,
+        // xor eax, eax; cmp edi, esp; setbe al; and the stack as it was
+        0x31, 0xc0, ...bits === 32 ? [0x39, 0xe7, 0x0f, 0x96, 0xc0, 0x83, 0xc4, 0x40]
+            : [0x48, 0x39, 0xe7, 0x0f, 0x96, 0xc0, 0x48, 0x83, 0xc4, 0x68]];
+};
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    for (const second of [false, true])
+    {
+        test(`a collector finds the ${second ? 'second' : 'first'} thread's stack by VirtualQuery,`
+            + ` ${bits}-bit`, { timeout: 60_000 }, async t=>{
+            const executable = programOf(bits, collectorsWalk(bits), second);
+            const app = await createApp({ executable });
+            t.after(()=>app.dispose());
+            assert.equal(await app.run({ timeoutMs: 40_000 }), 1);
+        });
+    }
+}

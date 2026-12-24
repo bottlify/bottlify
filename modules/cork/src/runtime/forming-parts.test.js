@@ -743,7 +743,8 @@ test('an idle feed checks the workers and hot buckets in place', async()=>{
     const { translateNow } = createForming({
         settings: { translate: true }, profileAt: 0, sampleCalls(){}, readModules(){},
         translators: [translator], freeTranslator: ()=>translator, batchesOut: ()=>false,
-        toPublish: [], leaveOut: new Set(), copiesWanted: new Set(), queue: new Map(),
+        toPublish: [], uncompiled: new Set(),
+        leaveOut: new Set(), copiesWanted: new Set(), queue: new Map(),
         buckets: Array.from({ length: 16 }, ()=>new Map()), HOT_BUCKET: 10,
         reformStep: ()=>false, relinkStep: ()=>false,
     });

@@ -38,6 +38,7 @@
 import { ByteWindow, GuestSpan, putBytes, sourceFields, viewOf } from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { wordsOf } from '../internal/buffer-words.js';
+import { bufferKind, createHeldBy, inGuestAlone } from '../internal/held-by.js';
 import { writeRange } from '../../../system/port.js';
 import { floatBits } from '../../../system/floats.js';
 import { createFrameHistory } from './frame-history.js';
@@ -3736,6 +3737,8 @@ export function createRenderer(options){
     const dirtyTargets = new WeakSet();
     /** @type {WeakMap<object, any>} d3d8 buffer -> { gpu, held } */
     const buffers = new WeakMap();
+    /** What was made for each on the GPU and is not given back, for the report. @type {Set<any>} */
+    const madeBuffers = new Set();
     /** @type {WeakMap<object, any>} d3d8 texture -> { gpu, dirty, ... } */
     const textures = new WeakMap();
     /**
@@ -5517,7 +5520,7 @@ export function createRenderer(options){
             guest.foldBytes(source.base + drawBase, UNSENT_SPANS[index + 1] - drawBase,
                 rewriteDraw, gpu);
         }
-        // A managed buffer has no copy here: a later draw of the run may read it again.
+        // One in guest memory alone has no copy here: a later draw of the run may read it again.
         if (count > 0 && !system)
         {
             tookIn?.(source.base, source.length);
@@ -5859,6 +5862,12 @@ export function createRenderer(options){
      */
     const surfaceFor = surface=>{
         const record = textures.get(surface);
+        if (record && FORMAT_INFO[record.format]?.driver === 'NULL')
+        {
+            const level = surfaceLevels.get(surface) ?? 0;
+            return (record.none ??= [])[level] ??= noTarget(levelExtent(record.width, level),
+                levelExtent(record.height, level));
+        }
         if (record)
         {
             uploadIfDirty(record.texture);
@@ -6263,6 +6272,17 @@ export function createRenderer(options){
         return out;
     };
 
+    /** What the backend keeps beside the program's memory for the buffers made now. */
+    const shadowsHeld = ()=>{
+        const by = createHeldBy();
+        for (const { kind, gpu } of madeBuffers)
+        {
+            const { shadow } = gpu.held;
+            shadow > 0 && by.took(kind, shadow);
+        }
+        return by.line(false);
+    };
+
     /** @param {any} buffer a d3d8 vertex or index buffer */
     const bufferFor = buffer=>buffers.get(buffer) ?? madeBuffer(buffer);
     /**
@@ -6272,14 +6292,14 @@ export function createRenderer(options){
      */
     const madeBuffer = buffer=>{
         const index = buffer.format !== undefined;
-        // A managed buffer's bytes are guest memory's alone, where Direct3D keeps the system
-        // copy: what a draw's processor reads of them it is sent (`drawn.js`
-        // reportProcessorReads), and a strip's restart values are noted as they go up. A
-        // buffer with no watch says of a large unlock only by comparing what changed.
-        const system = buffer.pool === D3DPOOL.MANAGED && options.watchWrites
+        // Bytes that are guest memory's alone: what a draw's processor reads of them it is sent
+        // (`drawn.js` reportProcessorReads), and a strip's restart values are noted as they go
+        // up. A buffer with no watch says of a large unlock only by comparing what changed.
+        const system = inGuestAlone(buffer) && options.watchWrites
             && typeof buffer.base === 'number';
         const made = {
             system,
+            kind: bufferKind(buffer.pool, buffer.usage),
             gpu: backend.createDynamicBuffer({
                 size: buffer.length,
                 usage: (index ? BufferUsage.INDEX : BufferUsage.VERTEX) | BufferUsage.COPY_DST
@@ -6288,13 +6308,14 @@ export function createRenderer(options){
                 ...(system ? { source: ()=>rooms.managed.bytes(buffer.length) } : {}),
             }),
             held: null,
-            /** Where a managed index buffer names WebGPU's restart value, in order. @type {number[]} */
+            /** Where such an index buffer names WebGPU's restart value, in order. @type {number[]} */
             restarts: [],
             // A managed or system-memory buffer: what Direct3D first copies
             // where the GPU reads it is the whole of its system copy.
             fresh: buffer.pool === D3DPOOL.MANAGED || buffer.pool === D3DPOOL.SYSTEMMEM,
         };
         buffers.set(buffer, made);
+        madeBuffers.add(made);
         // The last release gives the buffer's GPU memory back, as a texture's
         // does: once no stream binds it and the frames that drew from it are
         // replayed. A program that loads a level makes and drops buffers by
@@ -6316,7 +6337,7 @@ export function createRenderer(options){
     };
 
     /**
-     * `[from, to)` of a managed buffer out of guest memory, laid at its place in the
+     * `[from, to)` of a buffer out of guest memory, which alone has it, laid at its place in the
      * room all such buffers are sent from, in the whole words the queue takes.
      *
      * @param {any} buffer @param {number} from @param {number} to
@@ -6366,7 +6387,7 @@ export function createRenderer(options){
         }
     };
     /**
-     * Whether an index of `[first, last)` of a managed buffer is a restart value.
+     * Whether an index of `[first, last)` of such a buffer is a restart value.
      *
      * @param {{ restarts: number[] }} entry @param {number} first @param {number} last
      */
@@ -6403,7 +6424,7 @@ export function createRenderer(options){
             : indicesFrom(entry.gpu.bytes(from, length), size);
     };
     /**
-     * Sends `[from, to)` of a managed buffer now. The backend's lock is of what is
+     * Sends `[from, to)` of such a buffer now. The backend's lock is of what is
      * sent and no longer: a draw not yet submitted that reads any of it keeps what it read.
      *
      * @param {any} buffer @param {any} gpu @param {number} from @param {number} to
@@ -6682,6 +6703,14 @@ export function createRenderer(options){
         if (!record)
         {
             throw new Error('graphics/d3d8: a texture from another device was bound');
+        }
+        if (!record.gpu && FORMAT_INFO[record.format]?.driver === 'NULL')
+        {
+            // Sampled all the same, it is one empty texel: there is nothing in it to read.
+            record.gpu = backend.createSurface({ width: 1, height: 1, format: COLOR_FORMAT,
+                label: 'placeholder',
+                usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
+            return record;
         }
         if (!record.gpu)
         {
@@ -7005,8 +7034,8 @@ export function createRenderer(options){
 
     /**
      * The depth attachment for the model's targets: the bound depth surface
-     * when it is at least the target's size, a stand-in of the target's
-     * size when it is smaller either way, and none when there is none.
+     * when it is at least the target's size, or the target is none; a stand-in
+     * of the target's size when it is smaller either way, and none when there is none.
      *
      * @param {RenderModel} model
      * @param {import('../webgpu/contract.js').Surface} target
@@ -7017,7 +7046,8 @@ export function createRenderer(options){
             return null;
         }
         const depth = surfaceFor(model.depthStencil);
-        if (depth.width >= target.width && depth.height >= target.height)
+        if ((depth.width >= target.width && depth.height >= target.height)
+            || (target.view === null && !model.extraTargets?.length))
         {
             return depth;
         }
@@ -7273,10 +7303,10 @@ export function createRenderer(options){
 
     /**
      * The scissor a draw runs under: under D3DRS_SCISSORTESTENABLE the
-     * scissor rectangle cut to the viewport, which is what the draw may
-     * touch; otherwise the viewport's own, which setting the viewport set.
-     * The recording remembers which is in force (null for the viewport's),
-     * so a run of draws under one scissor sets it once.
+     * scissor rectangle cut to the viewport, otherwise the viewport's own, which
+     * setting it set. Beside a depth buffer larger than the target a draw ends at the
+     * target's edges, its depth too (Wine's d3d9 test_null_format). The recording
+     * remembers which is in force (null for the viewport's), to set each once.
      *
      * @param {RenderModel} model
      * @param {any} frame  the recording, with the model's viewport applied
@@ -7287,7 +7317,11 @@ export function createRenderer(options){
             && (model.renderStates.get(D3DRS9.SCISSORTESTENABLE) ?? 0) !== 0;
         const view = model.viewport.rect;
         const last = frame.scissor;
-        if (!on)
+        const { target, depth } = frame.pass;
+        const past = depth !== null && target.view !== null
+            && ((depth.width > target.width && view.x + view.width > target.width)
+                || (depth.height > target.height && view.y + view.height > target.height));
+        if (!on && !past)
         {
             if (last !== null)
             {
@@ -7298,10 +7332,14 @@ export function createRenderer(options){
             }
             return;
         }
-        const x = Math.max(view.x, scissor.left);
-        const y = Math.max(view.y, scissor.top);
-        const width = Math.max(0, Math.min(view.x + view.width, scissor.right) - x);
-        const height = Math.max(0, Math.min(view.y + view.height, scissor.bottom) - y);
+        const x = on ? Math.max(view.x, scissor.left) : view.x;
+        const y = on ? Math.max(view.y, scissor.top) : view.y;
+        const right = Math.min(view.x + view.width, on ? scissor.right : Infinity,
+            past ? target.width : Infinity);
+        const bottom = Math.min(view.y + view.height, on ? scissor.bottom : Infinity,
+            past ? target.height : Infinity);
+        const width = Math.max(0, right - x);
+        const height = Math.max(0, bottom - y);
         // Asked at every draw, and mostly the one set: compared before anything is made.
         if (last !== null && last.x === x && last.y === y && last.width === width
             && last.height === height)
@@ -12279,6 +12317,7 @@ export function createRenderer(options){
                     {
                         releasedBuffers.delete(buffer);
                         buffers.delete(buffer);
+                        madeBuffers.delete(entry);
                         const gpu = entry.gpu;
                         chain = chain.then(()=>backend.releaseDynamicBuffer?.(gpu))
                             .catch(failure);
@@ -12427,6 +12466,8 @@ export function createRenderer(options){
                 ...verify ? { verifyDynamic: verify.figures() } : {},
                 // What the uploads waiting for their frames keep, and where.
                 keptTexels: texelStore.figures(),
+                // The copies kept beside the program's own memory, by the buffers' kind.
+                shadows: shadowsHeld(),
                 statesNamed: counters.statesNamed,
                 programs: programs.stats(),
                 // The fixed-function pipelines the backend built, and the GPU's

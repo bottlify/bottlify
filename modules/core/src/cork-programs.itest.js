@@ -29,7 +29,7 @@ import { assemble } from './layers/win32/msvcrt/guest-code.js';
  * @param {any} app @param {string} name
  * @returns {any}
  */
-const layerOf = (app, name)=>app.diagnostics()
+const layerOf = (app, name)=>app.debug.tables()
     .find((/** @type {any} */ layer)=>layer.name === name);
 
 /** @param {string} name */

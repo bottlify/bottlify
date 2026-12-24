@@ -11,17 +11,18 @@
  * in doubt and by which call, and what programs ask the context and how long they wait.
  */
 
-import { GL_PROOFS } from '../seam/block.js';
+import { GL_DOUBT } from '../seam/block.js';
 import { GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
-import { ASKS, ASKS_BY_ENUM, HARMLESS, PROOF_BYTES } from './proofs.js';
+import { ASKS, ASKS_BY_ENUM, HARMLESS } from './proofs.js';
 
 /**
- * A context's ring as this needs it. `proved`: its table may hold something; `unsure`: a run
- * since the last glGetError was in doubt or raised an error.
+ * A context's ring as this needs it. `epoch`: `GL_DOUBT.EPOCH` as last written; `proved`: keys
+ * may have been kept under it; `unsure`: a run since the last glGetError was in doubt or
+ * raised an error.
  *
- * @typedef {{ block: number, reader: { raised: () => number }, proved: boolean,
- *     unsure: boolean }} Doubted
+ * @typedef {{ block: number, reader: { raised: () => number }, epoch: number,
+ *     proved: boolean, unsure: boolean }} Doubted
  */
 
 /** The calls' names by their records' slot. */
@@ -57,7 +58,7 @@ export function createDoubts({ guest, divergence }){
     const empty = (ring, why)=>{
         if (ring.proved)
         {
-            guest.fill(ring.block + GL_PROOFS, 0, PROOF_BYTES);
+            guest.set32(ring.block + GL_DOUBT.EPOCH, ++ring.epoch);
             ring.proved = false;
             count(emptied, why);
         }

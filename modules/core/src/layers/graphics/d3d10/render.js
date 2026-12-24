@@ -29,7 +29,7 @@
  */
 
 import { createHeldByHolder, heldKind } from './held-bytes.js';
-import { noteRead, putBytes, putRows } from '../internal/guest-span.js';
+import { GuestSpan, noteRead, putBytes, putRows } from '../internal/guest-span.js';
 import {
     D3D10_BIND, D3D10_MAP,
     D3D10_BLEND, D3D10_BLEND_OP, D3D10_CLEAR, D3D10_COMPARISON, D3D10_CULL_MODE,
@@ -50,6 +50,12 @@ const MOST_CONSTANT_BYTES = 65536;
 const NO_VIEWS = Object.freeze([]);
 /** The strides of a draw that fetches no vertex. @type {number[]} */
 const NO_STRIDES = [];
+/** What the last look at a mapped resource found changed (`guestWritten`). */
+const CHANGED = { start: 0, end: 0 };
+/** Of a draw with no stage before the rasterizer. */
+const NO_FACTS = Object.freeze({ positioned: false, layered: false, routed: false });
+/** What each group a draw binds is said to be of. */
+const STAGE_LABELS = Object.freeze(['d3d10:vs', 'd3d10:ps', 'd3d10:ds', 'd3d10:undefined']);
 
 /**
  * The most bytes an input element reads past its slot's stride: a 32-bit
@@ -65,6 +71,7 @@ import {
     MIPS_GENERATED, gpuRenderable, isDepthFormat, resolvable, textureStorage, viewFormatOf,
 } from './gpuformats.js';
 import { levelExtent } from './validity.js';
+import { BindingRun, DrawRecords, IdList } from './draw-records.js';
 import { blendPart } from '../webgpu/internal/blend-part.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import { createShaderTexts } from '../webgpu/internal/shader-text.js';
@@ -865,6 +872,31 @@ export function createRenderer(services){
      */
     const pendingClears = new Map();
 
+    /**
+     * What became of each pipeline a command waits for, once: nearly every draw's was built
+     * frames before.
+     *
+     * @type {WeakMap<Promise<any>, PromiseSettledResult<any>>}
+     */
+    const settledPipelines = new WeakMap();
+    /** @param {any} command @returns {any} */
+    const settledOf = command=>settledPipelines.get(command.pipeline);
+
+    /** Whether a clear waits for a pass on a texture, by its backing's id. @param {number} id */
+    const clearWaits = id=>{
+        if (pendingClears.size > 0)
+        {
+            for (const key of pendingClears.keys())
+            {
+                if (key.startsWith(`${id}:`))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
     const liveDump = services.liveDump ?? null;
     /**
      * The frame being written down (`liveDump`), a line a draw, clear and
@@ -972,7 +1004,7 @@ export function createRenderer(services){
     };
     /**
      * The first sixteen floats a draw's vertices start at in each bound
-     * vertex buffer.
+     * vertex buffer the program maps; the GPU alone has the others'.
      *
      * @param {PipelineSnapshot} pipeline @param {number} first
      */
@@ -980,7 +1012,7 @@ export function createRenderer(services){
         const bytes = buffer && backingOf(buffer).looked ? backingOf(buffer).bytes : null;
         if (!bytes)
         {
-            return [];
+            return buffer && backingOf(buffer).unkept ? [` vb${slot}=on the GPU`] : [];
         }
         const from = Math.min(bytes.length, (pipeline.vertexOffsets[slot] ?? 0)
             + first * (pipeline.vertexStrides[slot] ?? 0));
@@ -1190,13 +1222,148 @@ export function createRenderer(services){
     };
 
     /**
+     * First bytes put where a map finds them: a resource kept in the program's memory alone.
+     *
+     * @param {any} backing @param {number} at  the subresource's offset in the resource
+     * @param {LevelGeometry} geometry @param {import('../internal/guest-span.js').ByteSource} data
+     * @param {number} pitch @param {number} slicePitch
+     */
+    const guestGiven = (backing, at, geometry, data, pitch, slicePitch)=>{
+        const guest = /** @type {GuestStorage} */ (services.guest);
+        const { rowPitch, depthPitch } = geometry;
+        const most = Math.min(geometry.rows, Math.max(1, Math.floor(PASSING_BYTES / rowPitch)));
+        const room = holds('d3d10/passing', most * rowPitch, true);
+        try
+        {
+            for (let z = 0; z < geometry.depth; z++)
+            {
+                for (let row = 0; row < geometry.rows; row += most)
+                {
+                    const rows = Math.min(most, geometry.rows - row);
+                    putRows(room.bytes, 0, rowPitch, data, z * slicePitch + row * pitch, pitch,
+                        rowPitch, rows);
+                    guest.memory.setBytes(backing.guest.base + at + z * depthPitch + row * rowPitch,
+                        room.bytes, 0, rows * rowPitch);
+                }
+            }
+        }
+        finally
+        {
+            room.release();
+        }
+        const { tracked, base, length } = backing.guest;
+        // These are no writes of the program's.
+        tracked && writtenSpans(tracked, base, length, 0, length);
+    };
+
+    /**
+     * What the program wrote of `[at, at + length)` of a resource kept in its memory since it was
+     * last looked at: start and end of each span, in the resource. All of it with no watch.
+     *
+     * @param {any} backing @param {number} at @param {number} length
+     * @returns {number}  how many numbers it left in `WRITTEN_SPANS`
+     */
+    const guestSpans = (backing, at, length)=>{
+        const { base, tracked } = backing.guest;
+        if (tracked)
+        {
+            return writtenSpans(tracked, base, backing.guest.length, at, at + length);
+        }
+        WRITTEN_SPANS[0] = at;
+        WRITTEN_SPANS[1] = at + length;
+        return 2;
+    };
+
+    /**
+     * What the program wrote into a buffer, put into the backend's copy under a lock of it: a
+     * rename that the lock makes first sends what that copy held.
+     *
+     * @param {any} backing @param {number} flags  LockFlags
+     */
+    const takeWritten = (backing, flags)=>{
+        const count = guestSpans(backing, 0, backing.size);
+        if (count === 0)
+        {
+            return;
+        }
+        const guest = /** @type {GuestStorage} */ (services.guest);
+        const { bytes } = backing;
+        const start = WRITTEN_SPANS[0];
+        const lock = backing.gpu.lock(start, WRITTEN_SPANS[count - 1] - start, flags);
+        for (let index = 0; index < count; index += 2)
+        {
+            const from = WRITTEN_SPANS[index];
+            guest.memory.snapshot(backing.guest.base + from, WRITTEN_SPANS[index + 1] - from,
+                bytes, from);
+        }
+        backing.gpu.unlock(lock);
+    };
+
+    /**
+     * The whole of a mapped buffer as a deferred context's map left it, put where its command
+     * list plays: where a map finds it, and in the copy its uploads go from.
+     *
+     * @param {any} backing @param {import('../internal/guest-span.js').ByteSource} data
+     * @param {number} pitch
+     */
+    const writeMapped = (backing, data, pitch)=>{
+        if (backing.inGuest)
+        {
+            guestGiven(backing, 0, backing.layout.levels[0], data, pitch, pitch);
+            return;
+        }
+        const { bytes } = backing;
+        const lock = backing.gpu.lock(0, backing.size, LockFlags.NONE);
+        putBytes(bytes, 0, data, 0, backing.size);
+        backing.gpu.unlock(lock);
+        backing.hostNewer = true;
+    };
+
+    /**
+     * What the program wrote into a texture's subresource, sent out of its memory: a span is the
+     * end of a row, whole rows and the start of one.
+     *
+     * @param {any} resource @param {number} subresource @param {number} at @param {number} length
+     */
+    const sendWritten = (resource, subresource, at, length)=>{
+        const backing = backingOf(resource);
+        const { layout } = backing;
+        const { level } = subresourceOf(resource, subresource);
+        const { rowPitch, depthPitch, rows } = layout.levels[level];
+        const edge = layout.blockEdge;
+        const spans = WRITTEN_SPANS.slice(0, guestSpans(backing, at, length));
+        const { memory } = /** @type {GuestStorage} */ (services.guest);
+        for (let index = 0; index < spans.length; index += 2)
+        {
+            const end = spans[index + 1] - at;
+            for (let from = spans[index] - at; from < end;)
+            {
+                const z = Math.floor(from / depthPitch);
+                const row = Math.floor((from % depthPitch) / rowPitch);
+                const into = from % rowPitch;
+                // Whole rows of this slice, or what there is of one.
+                const whole = into === 0 ? Math.min(rows - row, Math.floor((end - from) / rowPitch))
+                    : 0;
+                const taken = whole > 0 ? whole * rowPitch : Math.min(rowPitch - into, end - from);
+                sendPassing(resource, subresource, {
+                    left: into / layout.texelBytes * edge, top: row * edge, front: z,
+                    right: (whole > 0 ? rowPitch : into + taken) / layout.texelBytes * edge,
+                    bottom: (row + Math.max(whole, 1)) * edge, back: z + 1,
+                }, new GuestSpan(memory, backing.guest.base + at + from, taken), rowPitch, 0);
+                from += taken;
+            }
+        }
+    };
+
+    /**
      * The bytes the program wrote into a guest-backed subresource taken into
      * the host's: the pages written since the last look where the engine
      * watches, all of the subresource otherwise.
      *
      * @param {any} backing
      * @param {number} at @param {number} length  the subresource, in the resource
-     * @returns {{ start: number, end: number } | null}  what changed, in the resource
+     * @returns {{ start: number, end: number } | null}  what changed, in the resource: read
+     *     before the next call
      */
     const guestWritten = (backing, at, length)=>{
         const guest = /** @type {GuestStorage} */ (services.guest);
@@ -1204,7 +1371,9 @@ export function createRenderer(services){
         if (!tracked)
         {
             guest.memory.snapshot(base + at, length, backing.bytes.subarray(at, at + length));
-            return { start: at, end: at + length };
+            CHANGED.start = at;
+            CHANGED.end = at + length;
+            return CHANGED;
         }
         const count = writtenSpans(tracked, base, backing.guest.length, at, at + length);
         if (count === 0)
@@ -1218,7 +1387,9 @@ export function createRenderer(services){
             const end = WRITTEN_SPANS[index + 1];
             guest.memory.snapshot(base + start, end - start, backing.bytes.subarray(start, end));
         }
-        return { start: WRITTEN_SPANS[0], end: WRITTEN_SPANS[count - 1] };
+        CHANGED.start = WRITTEN_SPANS[0];
+        CHANGED.end = WRITTEN_SPANS[count - 1];
+        return CHANGED;
     };
 
     /**
@@ -1292,16 +1463,22 @@ export function createRenderer(services){
         /** @type {import('../../cache/scratch.js').Held | null} */
         let held = null;
         let forgotten = false;
+        /** Those of a buffer the program maps: the backend's copy, which its uploads go from. */
+        let mapped = /** @type {Uint8Array | null} */ (null);
         const kind = heldKind(resource, layout, given);
         backing = {
             id: nextBacking++, layout, gpu: null, texture: null, surface: null,
             size: length,
             /** Whether its bytes are held yet: a dump looks without holding them. */
             get looked(){
-                return held !== null;
+                return held !== null || mapped !== null;
             },
             /** The program's copy of its bytes, held from the first look at them. */
             get bytes(){
+                if (this.shared)
+                {
+                    return mapped ??= this.gpu.bytes(0, length);
+                }
                 if (!held)
                 {
                     if (forgotten)
@@ -1315,8 +1492,14 @@ export function createRenderer(services){
                 }
                 return held.bytes;
             },
+            /** The buffer on the GPU is another, its copy with it. @param {any} gpu */
+            moveTo(gpu){
+                this.gpu = gpu;
+                mapped = null;
+            },
             /** Its bytes back to the bottle: nothing reaches them any more. */
             forget(){
+                mapped = null;
                 if (held)
                 {
                     held.release();
@@ -1334,11 +1517,12 @@ export function createRenderer(services){
             maker: isShared(desc) ? services.backend : backend,
             holders: 0,
         };
-        if (services.side === 'recorded' && !mappable(resource)
-            && resource.dimension !== D3D10_RESOURCE_DIMENSION.BUFFER)
-        {
-            backing.unkept = true;
-        }
+        const buffer = resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER;
+        const elsewhere = services.side === 'recorded';
+        backing.unkept = buffer ? (elsewhere || !!backend) && !keptBuffer(resource)
+            : elsewhere && !mappable(resource);
+        // What a program maps lies in its memory: a recorded device keeps no other copy.
+        backing.inGuest = elsewhere && backing.guest !== null;
         if (!backend)
         {
             backings.set(resource, backing);
@@ -1352,7 +1536,9 @@ export function createRenderer(services){
                     label: `d3d10:buffer#${desc.ByteWidth}`,
                     size: desc.ByteWidth,
                     usage: bufferUsageOf(desc),
+                    ...(backing.unkept ? { gpuOnly: true } : {}),
                 });
+                backing.shared = backing.guest !== null;
             }
         }
         else if (layout.format && desc.Usage !== D3D10_USAGE.STAGING)
@@ -1429,12 +1615,15 @@ export function createRenderer(services){
             // What the GPU keeps as the program gave it is not kept here too: the GPU's copy is
             // the only one, as a drawn target's is (`gpuDirty`).
             const storage = /** @type {import('./gpuformats.js').TextureStorage} */ (layout.storage);
-            const mapped = desc.CPUAccessFlags !== 0 || desc.Usage === D3D10_USAGE.DYNAMIC;
-            if (!mapped && !storage.depth && !storage.conversion && !layout.opaque
+            // A texture written through a map lies in the program's memory, and goes up from there.
+            const elsewhereKept = !mappable(resource)
+                || (desc.Usage === D3D10_USAGE.DYNAMIC && backing.guest !== null);
+            if (elsewhereKept && !storage.depth && !storage.conversion && !layout.opaque
                 && backing.sampleCount === 1 && !DEPTH_FAMILIES.has(desc.Format))
             {
                 backing.unkept = true;
                 backing.gpuDirty = true;
+                backing.inGuest = backing.guest !== null;
             }
             // The surface a swap chain shows: the whole of level zero.
             backing.surface = {
@@ -1518,6 +1707,12 @@ export function createRenderer(services){
      *     first: number, count: number, written: boolean, whole: boolean }>}
      */
     let twinUses = new Map();
+    const forgetTwins = ()=>{
+        if (twinUses.size > 0)
+        {
+            twinUses = new Map();
+        }
+    };
 
     /**
      * @param {any} backing @param {any} twin
@@ -1758,7 +1953,10 @@ export function createRenderer(services){
      *
      * @param {any} resource @param {string} what  the call
      */
-    const hasBytes = (resource, what)=>asLoss(what, ()=>void backingOf(resource).bytes);
+    const hasBytes = (resource, what)=>backings.get(resource)?.looked === true
+        || holdsBytes(resource, what);
+    /** Apart, as the closure is the first look's alone. @param {any} resource @param {string} what */
+    const holdsBytes = (resource, what)=>asLoss(what, ()=>void backingOf(resource).bytes);
 
     /**
      * @param {any} resource
@@ -1770,6 +1968,14 @@ export function createRenderer(services){
         return { level: subresource % levels, slice: Math.floor(subresource / levels) };
     };
 
+    /** @param {any} resource @param {number} subresource @returns {LevelGeometry} */
+    const levelOf = (resource, subresource)=>
+        backingOf(resource).layout.levels[subresource % resource.desc.MipLevels];
+    /** Where a subresource is in its resource's bytes. @param {any} resource @param {number} subresource */
+    const startOf = (resource, subresource)=>
+        Math.floor(subresource / resource.desc.MipLevels) * backingOf(resource).layout.sliceBytes
+            + levelOf(resource, subresource).offset;
+
     /**
      * @param {any} resource
      * @param {number} subresource
@@ -1778,9 +1984,8 @@ export function createRenderer(services){
      */
     const subresourceBytes = (resource, subresource)=>{
         const backing = backingOf(resource);
-        const { level, slice } = subresourceOf(resource, subresource);
-        const geometry = backing.layout.levels[level];
-        const at = slice * backing.layout.sliceBytes + geometry.offset;
+        const geometry = levelOf(resource, subresource);
+        const at = startOf(resource, subresource);
         return {
             bytes: backing.bytes.subarray(at, at + geometry.depthPitch * geometry.depth),
             rowPitch: geometry.rowPitch,
@@ -1925,7 +2130,7 @@ export function createRenderer(services){
                 return;
             }
             const lock = backing.gpu.lock(start, end - start, flags);
-            lock.data.set(backing.bytes.subarray(start, end));
+            lock.put(backing.bytes, start, end);
             backing.gpu.unlock(lock);
             return;
         }
@@ -2083,6 +2288,53 @@ export function createRenderer(services){
         }
     };
 
+    /** Where a subresource begins in its resource's bytes, and its level. */
+    const placeOf = (/** @type {any} */ resource, /** @type {number} */ subresource)=>{
+        const { layout } = backingOf(resource);
+        const { level, slice } = subresourceOf(resource, subresource);
+        const geometry = layout.levels[level];
+        return { at: slice * layout.sliceBytes + geometry.offset, geometry,
+            length: geometry.depthPitch * geometry.depth };
+    };
+
+    /**
+     * A map of a resource kept in the program's memory alone.
+     *
+     * @param {any} resource @param {any} backing @param {number} subresource
+     */
+    const mapInGuest = (resource, backing, subresource)=>{
+        backing.guest ??= guestStorageOf(resource.desc, backing.size);
+        if (!backing.guest)
+        {
+            return null;
+        }
+        const { at, geometry, length } = placeOf(resource, subresource);
+        return { data: null, rowPitch: geometry.rowPitch, depthPitch: geometry.depthPitch,
+            address: backing.guest.base + at, bytes: length };
+    };
+
+    /**
+     * What was written in one: sent to the GPU, or read alone, on a recorded device, so that the
+     * one that draws is lent it.
+     *
+     * @param {any} resource @param {any} backing @param {number} subresource
+     */
+    const unmapInGuest = (resource, backing, subresource)=>{
+        const { at, length } = placeOf(resource, subresource);
+        if (backing.texture)
+        {
+            asLoss('Unmap', ()=>sendWritten(resource, subresource, at, length));
+            return;
+        }
+        const count = guestSpans(backing, at, length);
+        for (let index = 0; index < count; index += 2)
+        {
+            const from = WRITTEN_SPANS[index];
+            noteRead(new GuestSpan(/** @type {GuestStorage} */ (services.guest).memory,
+                backing.guest.base + from, WRITTEN_SPANS[index + 1] - from));
+        }
+    };
+
     /** Whether what runs now is a frame's end (`behindFrame`). */
     let landing = false;
     /**
@@ -2098,7 +2350,11 @@ export function createRenderer(services){
         // A map of the source after this may write what the copy has yet to read.
         const waits = [waitingOn(to), ...from.readback ? [waitingOn(from)] : []];
         let delivered = false;
-        touch(to);
+        if (to.gpu || to.texture)
+        {
+            // What is written there after this comes after it.
+            wroteOnGpu(to);
+        }
         record({ kind: 'behind',
             /** @param {any} done  null where the frame was lost */
             deliver(done){
@@ -2178,21 +2434,205 @@ export function createRenderer(services){
      */
     const orderedWrite = (backing, start, end)=>{
         const from = start & ~3;
-        const size = Math.min(backing.gpu.size, Math.ceil(end / 4) * 4) - from;
+        const size = Math.min(backing.gpu.size, backing.size, Math.ceil(end / 4) * 4) - from;
+        if (size > 0)
+        {
+            orderedBytes(backing, from, backing.bytes, from, size);
+        }
+    };
+
+    /**
+     * @param {any} backing @param {number} at  a whole word
+     * @param {import('../internal/guest-span.js').ByteSource} data @param {number} from
+     * @param {number} length  up to a whole word, or the buffer's end
+     */
+    const orderedBytes = (backing, at, data, from, length)=>{
+        const size = roundUp(length, 4);
+        const staged = backend.createDynamicBuffer({
+            label: 'd3d10:ordered-write', size, usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
+            keep: false, gpuOnly: true,
+        });
+        staged.replace(data, from, length);
+        staged.markRead();
+        record({ kind: 'copyBuffer', source: staged.gpu, sourceOffset: 0,
+            destination: backing.gpu.gpu, destinationOffset: at, size, release: staged });
+    };
+
+    /**
+     * The program's bytes into a buffer whose bytes are the GPU's alone, read where they lie.
+     *
+     * @param {any} resource @param {number} start
+     * @param {import('../internal/guest-span.js').ByteSource} data @param {number} from
+     * @param {number} length @param {boolean} [fresh]  nothing recorded names the buffer yet
+     */
+    const sendBytes = (resource, start, data, from, length, fresh = false)=>{
+        const backing = backingOf(resource);
+        if (!backing.gpu)
+        {
+            // A recorded device's: the one that plays the call reads the bytes.
+            noteRead(data);
+            return;
+        }
+        const end = start + length;
+        if (length <= 0)
+        {
+            return;
+        }
+        if (!(data instanceof GuestSpan || data instanceof Uint8Array)
+            || (start & 3) !== 0 || ((end & 3) !== 0 && end !== backing.size))
+        {
+            const room = holds('d3d10/passing', length, true);
+            putBytes(room.bytes, 0, data, from, length);
+            mergeBehind(resource, resource, start, length, ()=>room.bytes, room.release);
+            return;
+        }
+        if (!fresh && gpuWritten(resource))
+        {
+            orderedBytes(backing, start, data, from, length);
+            return;
+        }
+        backing.gpu.replace(data, from, length, start);
+    };
+
+    /**
+     * Bytes into a buffer on the GPU at the frame's end, any number of them at any place: the
+     * words they begin and end in are read back for the bytes beside them, as the GPU writes whole
+     * words alone.
+     *
+     * @param {any} destination @param {any} source  what `bytesOf` answers out of
+     * @param {number} start @param {number} length
+     * @param {() => Uint8Array | null} bytesOf @param {() => void} [ended]  as `behindFrame`'s
+     */
+    const mergeBehind = (destination, source, start, length, bytesOf, ended)=>{
+        const to = backingOf(destination);
+        const first = start & ~3;
+        const last = (start + length - 1) & ~3;
+        /** @type {Uint8Array[] | null} */
+        let around = null;
+        to.gpu.markRead();
+        record({
+            kind: 'readbackBuffer',
+            ranges: [first, last].map(offset=>({ buffer: to.gpu.gpu, offset, size: 4 })),
+            /** @param {Uint8Array[] | null} results */
+            deliver(results){
+                around ??= results;
+            },
+        });
+        behindFrame(destination, source, ()=>{
+            const bytes = bytesOf();
+            if (!bytes || !around)
+            {
+                return;
+            }
+            const room = holds('d3d10/passing', last + 4 - first, true);
+            try
+            {
+                putBytes(room.bytes, last - first, around[1]);
+                putBytes(room.bytes, 0, around[0]);
+                putBytes(room.bytes, start - first, bytes, 0, length);
+                if (!to.unkept)
+                {
+                    putBytes(to.bytes, start, bytes, 0, length);
+                }
+                to.gpu.land(first, room.bytes, last + 4 - first);
+            }
+            finally
+            {
+                room.release();
+            }
+        }, ended);
+    };
+
+    /**
+     * One element over and over from `start` to `end` of a buffer, in its turn.
+     *
+     * @param {any} resource @param {number} start @param {number} end @param {Uint8Array} element
+     */
+    const fillBytes = (resource, start, end, element)=>{
+        const most = Math.min(end - start, PASSING_BYTES);
+        const room = holds('d3d10/passing', most, true);
+        try
+        {
+            for (let at = 0; at < most; at++)
+            {
+                room.bytes[at] = element[at % element.length];
+            }
+            for (let at = start; at < end; at += most)
+            {
+                sendBytes(resource, at, room.bytes, 0, Math.min(most, end - at));
+            }
+        }
+        finally
+        {
+            room.release();
+        }
+    };
+
+    /**
+     * A copy between buffers: the GPU's where both are there and it is of whole words, else
+     * through the processor, once the bytes a frame under way brings either are there.
+     *
+     * @param {any} destination @param {number} offset
+     * @param {any} source @param {Box | null} box
+     */
+    const bufferCopy = (destination, offset, source, box)=>{
+        const from = backingOf(source);
+        const to = backingOf(destination);
+        const left = box ? box.left : 0;
+        const size = Math.min((box ? box.right : from.size) - left, to.size - offset,
+            from.size - left);
         if (size <= 0)
         {
             return;
         }
-        const staged = backend.createDynamicBuffer({
-            label: 'd3d10:ordered-write', size, usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
-            keep: false,
+        if (from.gpu && (from.unkept || gpuWritten(source)))
+        {
+            if (gpuBufferCopy(destination, to, offset, from, left, size))
+            {
+                return;
+            }
+            /** @type {Uint8Array[] | null} */
+            let read = null;
+            from.gpu.markRead();
+            record({ kind: 'readbackBuffer', ranges: [{ buffer: from.gpu.gpu, offset: left, size }],
+                /** @param {Uint8Array[] | null} results */
+                deliver(results){
+                    read ??= results;
+                } });
+            mergeBehind(destination, source, offset, size, ()=>read && read[0]);
+            return;
+        }
+        asLoss('a copy', ()=>{
+            /** @param {Uint8Array} bytes @param {number} at */
+            const put = (bytes, at)=>{
+                if (to.unkept)
+                {
+                    sendBytes(destination, offset, bytes, at, size);
+                    return;
+                }
+                putBytes(to.bytes, offset, bytes, at, size);
+                upload(destination, 0, LockFlags.NONE, null, { start: offset, end: offset + size });
+            };
+            if (!from.readback && !to.readback)
+            {
+                put(from.bytes, left);
+                return;
+            }
+            // The bytes a frame under way brings come first. The program may write the source
+            // meanwhile, unless it waits for it too.
+            const room = from.readback ? null : holds('d3d10/passing', size, true);
+            if (room)
+            {
+                putBytes(room.bytes, 0, from.bytes, left, size);
+            }
+            const bytesOf = ()=>(room ? room.bytes : from.bytes.subarray(left, left + size));
+            if (to.gpu)
+            {
+                mergeBehind(destination, source, offset, size, bytesOf, room?.release);
+                return;
+            }
+            behindFrame(destination, source, ()=>put(bytesOf(), 0), room?.release);
         });
-        const lock = staged.lock(0, size, LockFlags.DISCARD);
-        lock.data.set(backing.bytes.subarray(from, from + size));
-        staged.unlock(lock);
-        staged.markRead();
-        record({ kind: 'copyBuffer', source: staged.gpu, sourceOffset: 0,
-            destination: backing.gpu.gpu, destinationOffset: from, size, release: staged });
     };
 
     /** Whether the GPU keeps a compressed format as its blocks. @param {ResourceLayout} layout */
@@ -2951,16 +3391,47 @@ export function createRenderer(services){
 
     const keys = createPipelineKeys();
     const { idOf } = keys;
+    /** The draws of the frame being recorded, used again once it is over. */
+    const drawRecords = new DrawRecords();
+    /** What a draw's targets are found in: read into its record before the next. @type {any[]} */
+    const boundTargets = [];
+    /** @type {any[]} */
+    const colourList = [];
+    /** @type {WeakMap<object, { positioned: boolean, layered: boolean, routed: boolean }>} */
+    const rasterFacts = new WeakMap();
+    /** What the stage before the rasterizer says of its vertices. @param {any} shader */
+    const rasterFactsOf = shader=>{
+        let facts = rasterFacts.get(shader);
+        if (!facts)
+        {
+            const outputs = shader.container?.outputs ?? [];
+            const writes = (/** @type {number} */ value)=>outputs.some(
+                (/** @type {any} */ element)=>element.systemValue === value);
+            facts = { positioned: writes(SYSTEM_VALUE.POSITION),
+                layered: writes(SYSTEM_VALUE.RENDER_TARGET_ARRAY_INDEX),
+                routed: writes(SYSTEM_VALUE.VIEWPORT_ARRAY_INDEX) };
+            rasterFacts.set(shader, facts);
+        }
+        return facts;
+    };
     /** The state of the draw being recorded, filled anew at each: a draw keeps none of it. */
     const drawState = createDrawState();
 
     /** @param {any} state @returns {any} */
     const stateDesc = state=>{
-        /** @type {{ desc?: any }} */
-        const held = {};
-        state.GetDesc(held);
-        return held.desc;
+        let desc = stateDescs.get(state);
+        if (desc === undefined)
+        {
+            /** @type {{ desc?: any }} */
+            const held = {};
+            state.GetDesc(held);
+            ({ desc } = held);
+            stateDescs.set(state, desc);
+        }
+        return desc;
     };
+    /** What each state or view was made as, for good. @type {WeakMap<object, any>} */
+    const stateDescs = new WeakMap();
 
     /**
      * Every target's blend, from a blend state of either version: a 10.0 one
@@ -3529,7 +4000,7 @@ export function createRenderer(services){
      *
      * @param {{ pull: import('./wgsl.js').VertexPull, slots: number[] }} pulling
      * @param {PipelineSnapshot} pipeline @param {any} draw
-     * @returns {object[]}
+     * @returns {{ binding: number, resource: any }[]}
      */
     const pulledBindings = (pulling, pipeline, draw)=>{
         const streams = pulling.slots.length;
@@ -3538,7 +4009,7 @@ export function createRenderer(services){
             size: 16 * 32, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST, keep: false });
         const lock = pullParams.lock(0, bytes, LockFlags.DISCARD);
         const words = new Uint32Array(bytes / 4);
-        /** @type {object[]} */
+        /** @type {{ binding: number, resource: any }[]} */
         const entries = [];
         pulling.slots.forEach((slot, k)=>{
             const resource = pipeline.vertexBuffers[slot];
@@ -3633,18 +4104,24 @@ export function createRenderer(services){
      * @param {any} stage  The device's per-stage bindings.
      * @param {import('./wgsl.js').BindGroupLayoutEntry[]} entries
      * @param {readonly any[]} [uavs]  What the stage writes through, by slot.
-     * @returns {object[]}
+     * @param {BindingRun} [run]  the draw's own, cleared: what holds them, else one for this call
+     * @returns {any[]}
      */
-    const bindingsFor = (stage, entries, uavs = NO_VIEWS)=>{
+    const bindingsFor = (stage, entries, uavs = NO_VIEWS, run = new BindingRun())=>{
         const fallback = placeholdersOf();
-        return entries.map(entry=>{
+        run.begin(entries.length);
+        for (let index = 0; index < entries.length; index++)
+        {
+            const entry = entries[index];
             if (entry.binding >= BINDING.UAV)
             {
-                return uavBinding(uavs, entry, fallback);
+                run.put(entry.binding, uavBinding(uavs, entry, fallback).resource);
+                continue;
             }
             if (entry.buffer && entry.binding >= BINDING.TEXTURE)
             {
-                return bufferViewBinding(stage, entry, fallback);
+                run.put(entry.binding, bufferViewBinding(stage, entry, fallback).resource);
+                continue;
             }
             if (entry.buffer)
             {
@@ -3659,13 +4136,9 @@ export function createRenderer(services){
                 // reads (UpdateSubresource between draws), as a vertex
                 // buffer's does.
                 backing?.gpu?.markRead();
-                return {
-                    binding: entry.binding,
-                    resource: backing && backing.gpu
-                        ? { buffer: backing.gpu.gpu, offset: 0,
-                            size: Math.max(buffer.desc.ByteWidth, declared) }
-                        : { buffer: fallback.buffer.gpu, offset: 0, size: declared },
-                };
+                run.putBuffer(entry.binding, (backing?.gpu ?? fallback.buffer).gpu, 0,
+                    backing?.gpu ? Math.max(buffer.desc.ByteWidth, declared) : declared);
+                continue;
             }
             if (entry.texture)
             {
@@ -3681,7 +4154,8 @@ export function createRenderer(services){
                 {
                     diverge(`a ${gpu.sampleType} texture bound where the shader reads a`
                         + ` ${entry.texture.sampleType} one is read as an empty texture`);
-                    return { binding: entry.binding, resource: fallback.view(entry.texture) };
+                    run.put(entry.binding, fallback.view(entry.texture));
+                    continue;
                 }
                 // WebGPU refuses the whole bind group over a view of another
                 // shape, where Direct3D leaves only that read undefined.
@@ -3689,22 +4163,22 @@ export function createRenderer(services){
                 {
                     diverge(`a ${gpu.multisampled ? 'multisampled' : 'one-sample'} texture bound`
                         + ' where the shader reads the other kind is read as an empty texture');
-                    return { binding: entry.binding, resource: fallback.view(entry.texture) };
+                    run.put(entry.binding, fallback.view(entry.texture));
+                    continue;
                 }
                 if (gpu && gpu.dimension !== entry.texture.viewDimension)
                 {
                     diverge(`a ${gpu.dimension} view bound where the shader reads a`
                         + ` ${entry.texture.viewDimension} one is read as an empty texture`);
-                    return { binding: entry.binding, resource: fallback.view(entry.texture) };
+                    run.put(entry.binding, fallback.view(entry.texture));
+                    continue;
                 }
                 if (gpu)
                 {
                     reads.add(gpu.backing.id);
                 }
-                return {
-                    binding: entry.binding,
-                    resource: gpu ? gpu.view : fallback.view(entry.texture),
-                };
+                run.put(entry.binding, gpu ? gpu.view : fallback.view(entry.texture));
+                continue;
             }
             const sampler = stage.samplers[entry.binding - BINDING.SAMPLER];
             const comparison = entry.sampler?.type === 'comparison';
@@ -3714,13 +4188,11 @@ export function createRenderer(services){
                     + ' or not, is replaced by a point sampler of the declared kind');
             }
             const nearest = entry.sampler?.type === 'non-filtering';
-            return {
-                binding: entry.binding,
-                resource: sampler && comparison === isComparisonSampler(sampler)
-                    ? samplerOf(sampler, nearest)
-                    : comparison ? fallback.comparison : fallback.sampler,
-            };
-        });
+            run.put(entry.binding, sampler && comparison === isComparisonSampler(sampler)
+                ? samplerOf(sampler, nearest)
+                : comparison ? fallback.comparison : fallback.sampler);
+        }
+        return run.list;
     };
 
     /**
@@ -3733,17 +4205,32 @@ export function createRenderer(services){
      * @param {any} buffer @param {any} backing @param {number} declared
      */
     const roomFor = (buffer, backing, declared)=>{
-        leave({ buffer: backing.gpu, maker: backing.maker });
-        backing.gpu = backing.maker.createDynamicBuffer({
+        const was = backing.gpu;
+        const { bytes } = backing;
+        backing.moveTo(backing.maker.createDynamicBuffer({
             label: `d3d10:buffer#${buffer.desc.ByteWidth}+`,
             size: declared,
             usage: bufferUsageOf(buffer.desc),
-        });
-        upload(buffer, 0);
+        }));
+        const lock = backing.gpu.lock(0, backing.size, LockFlags.NONE);
+        putBytes(lock.data, 0, bytes);
+        backing.gpu.unlock(lock);
+        leave({ buffer: was, maker: backing.maker });
     };
 
     /** Whether the program can map a resource. @param {any} resource */
     const mappable = ({ desc })=>desc.CPUAccessFlags !== 0;
+
+    /**
+     * Whether a buffer's bytes are held here too: what the program maps, a constant buffer, which
+     * is written whole and may be bound past its end, and the arguments of an indirect draw, which
+     * are read here.
+     *
+     * @param {any} resource
+     */
+    const keptBuffer = resource=>mappable(resource)
+        || (resource.desc.BindFlags & D3D10_BIND.CONSTANT_BUFFER) !== 0
+        || ((resource.desc.MiscFlags11 ?? 0) & D3D11_RESOURCE_MISC.DRAWINDIRECT_ARGS) !== 0;
 
     /**
      * Whether a copy is the played device's alone, on the recorded one: a staging resource that is
@@ -3753,23 +4240,25 @@ export function createRenderer(services){
      * @param {any} destination @param {any} source
      */
     const playedCopy = (destination, source)=>{
-        // A texture whose bytes the recorded one does not keep is written by the played one.
-        if (services.side === 'recorded' && backingOf(destination).unkept)
+        if (!services.side)
         {
-            return true;
+            return false;
         }
-        if (!services.side || destination.desc.Usage !== D3D10_USAGE.STAGING
-            || (mappable(source) && !source.playedHolds && !destination.playedHolds))
+        const recorded = services.side === 'recorded';
+        const to = backingOf(destination);
+        const from = backingOf(source);
+        // What the recorded one keeps no bytes of is written, and read, by the played one.
+        if (destination.desc.Usage !== D3D10_USAGE.STAGING)
+        {
+            return recorded && (to.unkept || from.unkept || from.inGuest);
+        }
+        if (!to.guest && mappable(source) && !source.playedHolds && !destination.playedHolds)
         {
             return false;
         }
         destination.playedHolds = true;
-        if (services.side === 'recorded')
-        {
-            backingOf(destination).hostNewer = false;
-            return true;
-        }
-        return false;
+        to.hostNewer &&= !recorded;
+        return recorded;
     };
 
     /**
@@ -3890,10 +4379,6 @@ export function createRenderer(services){
         const from = backingOf(source);
         const to = backingOf(destination);
         touch(from);
-        if (source.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
-        {
-            return gpuBufferCopy(destination, to, at.x, from, box);
-        }
         // One depth texture into another of its format: WebGPU copies a depth
         // subresource whole, which is the only copy Direct3D makes of one.
         if (from.texture && from.layout.storage.depth && to.texture
@@ -4296,21 +4781,10 @@ export function createRenderer(services){
      * a map of it waits for.
      *
      * @param {any} destination @param {any} to @param {number} offset
-     * @param {any} from @param {Box | null} box
+     * @param {any} from @param {number} left @param {number} size
      * @returns {boolean} whether the GPU makes it
      */
-    const gpuBufferCopy = (destination, to, offset, from, box)=>{
-        const left = box ? box.left : 0;
-        const size = Math.min((box ? box.right : from.size) - left,
-            to.size - offset, from.size - left);
-        if (!from.gpu)
-        {
-            return false;
-        }
-        if (size <= 0)
-        {
-            return true;
-        }
+    const gpuBufferCopy = (destination, to, offset, from, left, size)=>{
         if (to.gpu)
         {
             if (((left | offset | size) & 3) !== 0)
@@ -4643,6 +5117,385 @@ export function createRenderer(services){
         return out;
     };
 
+    /** The first there is of a draw's targets, by slot. @param {readonly any[]} list */
+    const firstOf = list=>{
+        for (let slot = 0; slot < list.length; slot++)
+        {
+            if (list[slot])
+            {
+                return list[slot];
+            }
+        }
+        return null;
+    };
+
+    /**
+     * The stand-ins of a draw's targets, as large as its depth buffer.
+     *
+     * @param {any[]} colour @param {any} depth
+     */
+    const standInsOf = (colour, depth)=>colour.map((entry, slot)=>entry
+        && standInOf(entry, slot, depth));
+
+    /**
+     * A draw's pipeline once those of the passes before it are there.
+     *
+     * @param {Promise<any>} pipeline @param {Promise<any>[]} waits
+     */
+    const behindPasses = (pipeline, waits)=>Promise.all([pipeline, ...waits]).then(([one])=>one);
+
+    /**
+     * A draw into the targets' layer `layerPass` names, or into their first where its primitives
+     * name none; through the viewport `viewportPass` names where they name one.
+     *
+     * @param {PipelineSnapshot} pipeline @param {any} draw
+     * @param {any} geometry  what its geometry shader made (`geometry.js`)
+     * @param {{ index: number, count: number } | null} layerPass
+     * @param {{ index: number, count: number } | null} viewportPass
+     */
+    const rasterize = (pipeline, draw, geometry, layerPass, viewportPass)=>{
+        const geometryShader = pipeline.stages.gs?.shader ?? null;
+        const drawnGeometry = geometryShader && !geometryShader.passThrough
+            ? geometry.drawn : null;
+        // Every bound render target, by slot, and the depth target: the
+        // first of them sizes the pass, and a draw with a depth target and
+        // no colour one draws depth alone.
+        let depth = targetAtLayer(pipeline.depthStencilView, layerPass?.index ?? 0);
+        const bound = boundTargets;
+        bound.length = pipeline.renderTargets.length;
+        /** The first target, else the depth: what sizes the pass. @type {any} */
+        let sizing = null;
+        for (let slot = 0; slot < bound.length; slot++)
+        {
+            bound[slot] = targetAtLayer(pipeline.renderTargets[slot],
+                layerPass?.index ?? 0);
+            sizing ??= bound[slot];
+        }
+        // With neither, a pixel shader that writes through views draws over
+        // the viewport alone.
+        const field = pipeline.viewports[0];
+        if (!sizing && !depth && field && field.Width > 0
+            && field.Height > 0 && (pipeline.pixelViews ?? []).some(view=>view))
+        {
+            sizing = blindTarget(Math.min(16384, Math.ceil(field.TopLeftX + field.Width)),
+                Math.min(16384, Math.ceil(field.TopLeftY + field.Height)));
+            bound[0] = sizing;
+        }
+        sizing ??= depth;
+        if (!sizing)
+        {
+            counters.skipped.noTarget++;
+            return;
+        }
+        const colour = colourList;
+        colour.length = 0;
+        for (let slot = 0; slot < bound.length; slot++)
+        {
+            const entry = bound[slot];
+            if (entry && (entry.surface.width !== sizing.surface.width
+                || entry.surface.height !== sizing.surface.height))
+            {
+                lose('a render target of another size than the first is not drawn into:'
+                    + ' the targets of a pass are one size');
+                continue;
+            }
+            if (entry)
+            {
+                // Slots with nothing up to it; none past the last bound.
+                while (colour.length < slot)
+                {
+                    colour.push(null);
+                }
+                colour.push(entry);
+            }
+        }
+        // Direct3D draws where the targets and the depth buffer overlap,
+        // whatever their sizes; WebGPU takes attachments of one size. A
+        // depth buffer the draw neither tests nor writes is left out; one
+        // it does is drawn with stand-ins of the depth buffer's size for
+        // the colour targets, their overlap copied in and back out.
+        /** @type {any[] | null} */
+        let standIns = null;
+        const first = firstOf(colour);
+        if (depth && first && (depth.surface.width !== first.surface.width
+            || depth.surface.height !== first.surface.height))
+        {
+            const tests = pipeline.depthStencilState
+                ? stateDesc(pipeline.depthStencilState)
+                : DEFAULT_DEPTH_STENCIL;
+            if (!tests.DepthEnable && !tests.StencilEnable)
+            {
+                depth = null;
+            }
+            else if (first.sampleCount > 1)
+            {
+                lose('a multisampled draw with a depth buffer of another size than its'
+                    + ' targets is skipped');
+                return;
+            }
+            else
+            {
+                standIns = standInsOf(colour, depth);
+            }
+        }
+        const target = standIns ? firstOf(standIns) : first;
+        const viewport = pipeline.viewports[viewportPass?.index ?? 0];
+        if (!viewport || !(viewport.Width > 0) || !(viewport.Height > 0))
+        {
+            counters.skipped.noViewport++;
+            return;
+        }
+        // Without a pixel shader the draw still runs: it writes depth and
+        // stencil and no render target, as a depth-only pass expects.
+        if (!pipeline.stages.vs.shader)
+        {
+            counters.skipped.noShader++;
+            return;
+        }
+        // Through the tessellator: compute passes, then a draw of the
+        // domain shader over what they made (`tessellation.js`).
+        const tessellating = !drawnGeometry && (pipeline.stages.hs?.shader
+            || pipeline.stages.ds?.shader || pipeline.topology >= FIRST_PATCH_LIST);
+        const tessellated = tessellating ? tessellationOf().prepare(pipeline, draw) : null;
+        if (tessellating && !tessellated)
+        {
+            counters.skipped.stage++;
+            return;
+        }
+        const topology = drawnGeometry ? drawnGeometry.topology
+            : tessellated ? tessellated.topology : TOPOLOGY[pipeline.topology];
+        if (!topology)
+        {
+            diverge(`primitive topology ${pipeline.topology} cannot be drawn`);
+            return;
+        }
+        const indexFormat = INDEX_FORMAT[pipeline.indexFormat] ?? null;
+        const state = drawState;
+        state.vertexShader = tessellated ? pipeline.stages.ds.shader
+            : pipeline.stages.vs.shader;
+        state.hullShader = tessellated ? pipeline.stages.hs.shader : null;
+        state.pixelShader = pipeline.stages.ps.shader;
+        // No layout feeds no attribute: the draw runs on what the
+        // vertex shader makes of its system values alone.
+        state.inputLayout = tessellated || drawnGeometry ? NO_INPUT_LAYOUT
+            : pipeline.inputLayout ?? NO_INPUT_LAYOUT;
+        state.blendState = pipeline.blendState;
+        state.depthStencilState = pipeline.depthStencilState;
+        state.rasterizerState = pipeline.rasterizerState;
+        state.topology = topology;
+        state.targetFormats.length = state.targetWriteMasks.length = colour.length;
+        for (let slot = 0; slot < colour.length; slot++)
+        {
+            state.targetFormats[slot] = colour[slot] ? colour[slot].format : null;
+            state.targetWriteMasks[slot] = colour[slot] ? colour[slot].writeMask : 0;
+        }
+        state.depthFormat = depth ? depth.format : null;
+        state.depthReadOnly = depth?.readOnly ?? 0;
+        state.sampleMask = pipeline.sampleMask;
+        state.sampleCount = sizing.sampleCount;
+        state.strides = tessellated || drawnGeometry ? NO_STRIDES : pipeline.vertexStrides;
+        state.indexFormat = draw.indexCount === undefined || tessellated || drawnGeometry
+            ? null : indexFormat;
+        state.layerPass = layerPass ? `${layerPass.index}/${layerPass.count}` : '';
+        state.viewportPass = viewportPass
+            ? `${viewportPass.index}/${viewportPass.count}` : '';
+        // An indirect draw's first instance is on the GPU: its
+        // per-instance streams are read by the vertex stage from there.
+        state.indirect = !!draw.indirect && !tessellated && !drawnGeometry;
+        state.geometry = drawnGeometry ? { shader: geometryShader, gs: geometry.gs,
+            stage: geometry.stage, stream: drawnGeometry.stream } : null;
+        state.vsVariant = variantOf(tessellated ? pipeline.stages.ds
+            : pipeline.stages.vs);
+        state.psVariant = variantOf(pipeline.stages.ps, pipeline.pixelViews ?? NO_VIEWS);
+        state.earlyDepth = '';
+        const early = !tessellated && !drawnGeometry && depth
+            ? earlyDepthOf(state, depth, pipeline) : null;
+        if (early)
+        {
+            depth = early.target;
+            state.depthReadOnly = early.target.readOnly;
+            state.earlyDepth = early.key;
+        }
+        const rasterizer = pipeline.rasterizerState
+            ? stateDesc(pipeline.rasterizerState)
+            : DEFAULT_RASTERIZER;
+        const scissorRect = pipeline.scissorRects[viewportPass?.index ?? 0];
+        // A viewport past the scissor rectangles set has an empty one.
+        if (rasterizer.ScissorEnable && viewportPass && !scissorRect)
+        {
+            return;
+        }
+        const scissor = rasterizer.ScissorEnable && scissorRect ? scissorRect : null;
+        const key = keys.of(state);
+        if (key.pulling === undefined)
+        {
+            key.pulling = tessellated || drawnGeometry ? null
+                : vertexPullOf(state.inputLayout, state.strides, state.indirect,
+                    state.vertexShader);
+        }
+        const { pulling } = key;
+        const command = drawRecords.take();
+        for (let slot = 0; slot < pipeline.vertexBuffers.length; slot++)
+        {
+            const buffer = pipeline.vertexBuffers[slot];
+            const gpu = buffer ? backingOf(buffer).gpu : null;
+            // The bytes this draw reads have to survive a later write into
+            // the same buffer, which is what makes such a write rename.
+            gpu?.markRead();
+            if (!drawnGeometry)
+            {
+                command.stream(slot, gpu?.gpu ?? null, pipeline.vertexOffsets[slot],
+                    pipeline.vertexStrides[slot]);
+            }
+        }
+        const indexBacking = pipeline.indexBuffer ? backingOf(pipeline.indexBuffer) : null;
+        if (indexBacking && indexBacking.gpu && pipeline.indexBuffer)
+        {
+            indexBacking.gpu.markRead();
+        }
+        // Counts the GPU reads from a buffer it wrote: the instances then
+        // start where the arguments say, which needs the device feature
+        // that lets them.
+        const argumentBuffer = draw.indirect ? backingOf(draw.indirect.buffer) : null;
+        argumentBuffer?.gpu.markRead();
+        const asked = argumentBuffer
+            ? { gpu: argumentBuffer.gpu.gpu, offset: /** @type {any} */ (draw.indirect).offset }
+            : null;
+        counters.draws++;
+        for (const counter of occluding.size > 0 ? occluding : NO_VIEWS)
+        {
+            if (!recordingCounters.has(counter))
+            {
+                recordingCounters.add(counter);
+                counter.outstanding++;
+            }
+        }
+        const copiedOut = standIns ? standInsIn(colour, standIns,
+            /** @type {any} */ (depth)) : null;
+        // What the GPU draws into is newer there than the host's bytes.
+        for (let slot = 0; slot <= colour.length; slot++)
+        {
+            const drawn = slot < colour.length ? colour[slot] : depth;
+            if (drawn?.backing)
+            {
+                drawn.backing.gpuDirty = true;
+            }
+        }
+        const drawStage = tessellated ? pipeline.stages.ds : pipeline.stages.vs;
+        reads = command.reads;
+        // A geometry shader's vertices come from storage: no stage reads them here.
+        if (!drawnGeometry)
+        {
+            bindingsFor(drawStage, entriesOf(state.vertexShader, state.vsVariant, STAGE.VERTEX),
+                NO_VIEWS, command.vertexStage);
+        }
+        else
+        {
+            command.vertexStage.begin(0);
+        }
+        if (pulling)
+        {
+            for (const { binding, resource } of pulledBindings(pulling, pipeline, draw))
+            {
+                command.vertexStage.put(binding, resource);
+            }
+        }
+        bindingsFor(pipeline.stages.ps, entriesOf(state.pixelShader, state.psVariant,
+            STAGE.FRAGMENT), pipeline.pixelViews ?? NO_VIEWS, command.pixelStage);
+        if (early)
+        {
+            command.pixelStage.put(BINDING.EARLY_DEPTH, early.view);
+        }
+        command.bind(tessellated?.group, drawnGeometry?.group);
+        syncTwins(false);
+        tessellated?.commands.forEach(record);
+        if (!pulling)
+        {
+            pulledFirst = [];
+        }
+        const indirect = asked && state.indirect
+            ? indirectOf(asked, draw.indexCount !== undefined) : asked ?? draw.auto ?? null;
+        // Not drawn when a pass before it could not be built: its
+        // arguments would be whatever the buffer last held.
+        command.pipeline = tessellated || drawnGeometry
+            ? behindPasses(pipelineFor(state, key), (tessellated ?? geometry).waits)
+            : pipelineFor(state, key);
+        command.target = target;
+        command.into(standIns ?? colour);
+        command.depth = depth;
+        reads = passReads;
+        reads.clear();
+        if (drawnGeometry)
+        {
+            command.indexBuffer = drawnGeometry.indexBuffer;
+        }
+        else if (indexBacking?.gpu && indexFormat)
+        {
+            command.indices(indexBacking.gpu.gpu, indexFormat, pipeline.indexOffset);
+        }
+        command.layout = state.inputLayout.elements;
+        const area = command.viewport;
+        area.x = cornerOf(viewport.TopLeftX);
+        area.y = cornerOf(viewport.TopLeftY);
+        area.width = viewport.Width;
+        area.height = viewport.Height;
+        area.minDepth = viewport.MinDepth;
+        area.maxDepth = viewport.MaxDepth;
+        if (standIns && first && depth)
+        {
+            // Nothing is drawn past the overlap, which is what is copied back.
+            const right = Math.min(first.surface.width, depth.surface.width);
+            const bottom = Math.min(first.surface.height, depth.surface.height);
+            command.cut(scissor ? scissor.left : 0, scissor ? scissor.top : 0,
+                scissor ? Math.min(scissor.right, right) : right,
+                scissor ? Math.min(scissor.bottom, bottom) : bottom);
+        }
+        else if (scissor)
+        {
+            command.cut(scissor.left, scissor.top, scissor.right, scissor.bottom);
+        }
+        command.topology = topology;
+        const made = tessellated || drawnGeometry;
+        command.vertexCount = made ? 0 : draw.vertexCount;
+        command.startVertex = made ? 0 : draw.startVertex;
+        command.instanceCount = made ? 1 : draw.instanceCount ?? 1;
+        command.startInstance = made ? 0 : draw.startInstance ?? 0;
+        command.stencilRef = pipeline.stencilRef;
+        for (let channel = 0; channel < 4; channel++)
+        {
+            command.blendFactor[channel] = pipeline.blendFactor[channel];
+        }
+        command.occlusion = occluding.size > 0 ? [...occluding] : null;
+        command.indexCount = drawnGeometry ? 0 : tessellated ? null : draw.indexCount ?? null;
+        command.startIndex = drawnGeometry ? 0 : draw.startIndex ?? 0;
+        command.baseVertex = drawnGeometry ? 0 : draw.baseVertex ?? 0;
+        command.indirect = drawnGeometry ? drawnGeometry.args : tessellated ? tessellated.args
+            : indirect;
+        record(command);
+        if (copiedOut)
+        {
+            copiedOut.forEach(record);
+            lastStandIns = { copies: copiedOut,
+                key: copiedOut.map(copy=>copy.key).join('|') };
+        }
+        syncTwins(true);
+        forgetTwins();
+        // Counted once the draw is recorded: a read of a depth
+        // twin before it, in it, was filled with what it tests
+        // against (`fillDepthFloats`); one after it is filled again.
+        for (let slot = 0; slot < colour.length; slot++)
+        {
+            if (colour[slot]?.backing)
+            {
+                rewritten(colour[slot].backing);
+            }
+        }
+        if (depth?.backing && (depth.readOnly & D3D11_DSV_FLAG.READ_ONLY_DEPTH) === 0)
+        {
+            rewritten(depth.backing);
+        }
+    };
+
     // --- compute and unordered access ---
 
     /** @type {Set<string> | null} */
@@ -4919,9 +5772,10 @@ export function createRenderer(services){
     /**
      * The textures the bindings being made read through views, by backing
      * id: a clear still waiting for a pass on one is made before the read.
-     * @type {Set<number>}
      */
-    let reads = new Set();
+    let reads = new IdList();
+    /** What bindings made for no draw's record read: a compute or a geometry pass's. */
+    const passReads = reads;
 
     /**
      * A binding of what a shader writes through: the view's buffer or
@@ -5135,6 +5989,9 @@ export function createRenderer(services){
                 }
                 backing.guest = null;
                 backing.guestReleased = true;
+                // Where it lay went; the device that draws has what it held.
+                resource.playedHolds ||= services.side !== undefined
+                    && resource.desc.Usage === D3D10_USAGE.STAGING;
             }
         },
 
@@ -5160,7 +6017,7 @@ export function createRenderer(services){
             }
             // What a program maps has its bytes from the start, or is not made. The rest may never
             // be looked at: a render target's stay with the GPU.
-            if (mappable(resource))
+            if (mappable(resource) && !backing.inGuest)
             {
                 void backing.bytes;
             }
@@ -5175,6 +6032,24 @@ export function createRenderer(services){
                 const source = initialData[index];
                 if (!source || !source.pSysMem)
                 {
+                    continue;
+                }
+                if (backing.inGuest)
+                {
+                    const { slice } = subresourceOf(resource, index);
+                    const geometry = backing.layout.levels[index % levels];
+                    const pitch = source.SysMemPitch || geometry.rowPitch;
+                    guestGiven(backing, slice * backing.layout.sliceBytes + geometry.offset,
+                        geometry, source.pSysMem, pitch,
+                        source.SysMemSlicePitch || pitch * geometry.rows);
+                    if (!backing.unkept || !backing.texture)
+                    {
+                        continue;
+                    }
+                }
+                if (backing.unkept && resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
+                {
+                    sendBytes(resource, 0, source.pSysMem, 0, resource.desc.ByteWidth, true);
                     continue;
                 }
                 if (backing.unkept)
@@ -5201,16 +6076,21 @@ export function createRenderer(services){
         /**
          * @param {any} resource
          * @param {number} subresource
-         * @returns {{ data: Uint8Array, rowPitch: number, depthPitch: number } | null}
+         * @returns {{ data: Uint8Array | null, rowPitch: number, depthPitch: number,
+         *     address?: number, bytes?: number } | null}
          *     none where there is no room for its bytes
          */
         map(resource, subresource){
+            const backing = backingOf(resource);
+            if (backing.inGuest)
+            {
+                return mapInGuest(resource, backing, subresource);
+            }
             if (!hasBytes(resource, 'Map'))
             {
                 return null;
             }
             const held = subresourceBytes(resource, subresource);
-            const backing = backingOf(resource);
             if (backing.guestReleased && !backing.guest)
             {
                 backing.guest = guestStorageOf(resource.desc, backing.size);
@@ -5236,12 +6116,23 @@ export function createRenderer(services){
                 upload(resource, subresource, flags);
                 return;
             }
+            if (backing.inGuest)
+            {
+                unmapInGuest(resource, backing, subresource);
+                return;
+            }
             if (!hasBytes(resource, 'Unmap'))
             {
                 return;
             }
-            const held = subresourceBytes(resource, subresource);
-            const changed = guestWritten(backing, offsetIn(backing, held.bytes), held.bytes.length);
+            if (backing.shared)
+            {
+                takeWritten(backing, flags);
+                return;
+            }
+            const geometry = levelOf(resource, subresource);
+            const changed = guestWritten(backing, startOf(resource, subresource),
+                geometry.depthPitch * geometry.depth);
             if (changed)
             {
                 upload(resource, subresource, flags, null,
@@ -5302,14 +6193,42 @@ export function createRenderer(services){
          * @param {number} depthPitch
          */
         updateSubresource(resource, subresource, box, data, rowPitch, depthPitch){
-            if (backingOf(resource).unkept)
+            const backing = backingOf(resource);
+            if (backing.guest && (backing.inGuest || backing.shared))
             {
-                asLoss('UpdateSubresource', ()=>sendPassing(resource, subresource, box, data,
-                    rowPitch, depthPitch));
+                asLoss('a write mapped on a deferred context', ()=>
+                    writeMapped(backing, data, rowPitch));
+                return;
+            }
+            if (backing.unkept)
+            {
+                asLoss('UpdateSubresource', ()=>{
+                    if (resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
+                    {
+                        const { left, right } = box ?? { left: 0, right: resource.desc.ByteWidth };
+                        sendBytes(resource, left, data, 0, right - left);
+                        return;
+                    }
+                    sendPassing(resource, subresource, box, data, rowPitch, depthPitch);
+                });
                 return;
             }
             if (!hasBytes(resource, 'UpdateSubresource'))
             {
+                return;
+            }
+            if (resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
+            {
+                const { bytes, size } = backingOf(resource);
+                const left = box ? box.left : 0;
+                const row = !box || (box.top < box.bottom && box.front < box.back
+                    && box.top === 0 && box.front === 0);
+                const length = row ? Math.max(0, Math.min(box ? box.right : size, size) - left) : 0;
+                putRows(bytes, left, length, data, 0, rowPitch, length, 1);
+                if (length > 0)
+                {
+                    upload(resource, 0, LockFlags.NONE, box);
+                }
                 return;
             }
             const held = subresourceBytes(resource, subresource);
@@ -5352,6 +6271,11 @@ export function createRenderer(services){
         {
             if (playedCopy(destination, source))
             {
+                return;
+            }
+            if (source.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
+            {
+                bufferCopy(destination, at.x, source, box);
                 return;
             }
             if (backend && gpuWritten(source))
@@ -5408,7 +6332,8 @@ export function createRenderer(services){
             const from = backingOf(source);
             const to = backingOf(destination);
             const count = (source.desc.MipLevels ?? 1) * from.layout.slices;
-            if (to.unkept || from.readback || to.readback || (backend && gpuWritten(source)))
+            if (to.unkept || from.unkept || from.readback || to.readback
+                || (backend && gpuWritten(source)))
             {
                 for (let index = 0; index < count; index++)
                 {
@@ -5598,11 +6523,20 @@ export function createRenderer(services){
          */
         bufferBytes(resource){
             const backing = backingOf(resource);
-            if (backing.guest)
+            if (backing.unkept)
+            {
+                return null;
+            }
+            if (backing.guest && backing.shared && hasBytes(resource, 'an indirect call'))
+            {
+                takeWritten(backing, LockFlags.NOOVERWRITE);
+            }
+            else if (backing.guest && !backing.inGuest)
             {
                 guestWritten(backing, 0, backing.size);
             }
-            return hasBytes(resource, 'an indirect call') ? backing.bytes : null;
+            return !backing.inGuest && hasBytes(resource, 'an indirect call') ? backing.bytes
+                : null;
         },
 
         /**
@@ -5630,7 +6564,7 @@ export function createRenderer(services){
             const key = Object.entries(formats).map(entry=>entry.join(':')).join(',');
             const { linked } = computeOf(shader, formats, key);
             writes = new Set();
-            reads = new Set();
+            reads.clear();
             twinUses = new Map();
             const entries = bindingsFor(pipeline.stages.cs, linked.entries, written);
             const indirect = 'buffer' in groups ? backingOf(groups.buffer) : null;
@@ -5640,7 +6574,7 @@ export function createRenderer(services){
             record({
                 kind: 'dispatch',
                 what: 'a dispatch was skipped',
-                ids: [...writes, ...reads],
+                ids: [...writes, ...reads.all()],
                 pipeline: computePipelineFor(`cs:${idOf(shader)}|${key}`, linked.text,
                     linked.entries, `d3d10:cs#${idOf(shader)}`, linked.unsupported),
                 entries,
@@ -5664,7 +6598,8 @@ export function createRenderer(services){
             const resource = view.resource;
             const backing = backingOf(resource);
             const desc = stateDesc(view);
-            const onHost = view.dimensionName === 'BUFFER' ? !!backend : !backing.texture;
+            const onHost = view.dimensionName === 'BUFFER' ? !!backend && !backing.unkept
+                : !backing.texture;
             if (onHost && !hasBytes(resource, 'a clear of an unordered access view'))
             {
                 return;
@@ -5704,6 +6639,12 @@ export function createRenderer(services){
                 }
                 const start = desc.FirstElement * desc.elementBytes;
                 const end = start + desc.NumElements * desc.elementBytes;
+                if (backing.unkept)
+                {
+                    asLoss('a clear of an unordered access view', ()=>
+                        fillBytes(resource, start, end, element));
+                    return;
+                }
                 for (let at = start; at < end; at += element.length)
                 {
                     backing.bytes.set(element.subarray(0, Math.min(element.length, end - at)), at);
@@ -5798,9 +6739,10 @@ export function createRenderer(services){
             // The count is a buffer of one word on the GPU, copied as any
             // buffer the GPU wrote is: into a buffer it keeps, or read back
             // into a staging one.
-            const counted = { gpu: { gpu: counterOf(view), markRead(){} },
-                bytes: new Uint8Array(4) };
-            if (!gpuBufferCopy(destination, backingOf(destination), offset, counted, null))
+            const counted = { gpu: { gpu: counterOf(view), markRead(){} } };
+            const room = Math.min(4, backingOf(destination).size - offset);
+            if (room > 0
+                && !gpuBufferCopy(destination, backingOf(destination), offset, counted, 0, room))
             {
                 diverge('a structure count copied to an unaligned offset is not copied');
                 return;
@@ -5871,7 +6813,7 @@ export function createRenderer(services){
                     + dumpVertices(pipeline, draw.indexCount !== undefined ? draw.baseVertex ?? 0
                         : draw.startVertex ?? 0));
             }
-            twinUses = new Map();
+            forgetTwins();
             // A geometry shader runs, and streams out, whether or not the draw
             // then rasterizes anything (`geometry.js`); a vertex shader's
             // bytecode made one to stream out draws as if none were bound.
@@ -5913,8 +6855,8 @@ export function createRenderer(services){
             // rasterizer off). Its stream output has been made above.
             const rasterStage = drawnGeometry ? geometryShader
                 : pipeline.stages.ds?.shader ?? pipeline.stages.vs.shader;
-            if (rasterStage && !(rasterStage.container?.outputs ?? []).some(
-                (/** @type {any} */ element)=>element.systemValue === SYSTEM_VALUE.POSITION))
+            const facts = rasterStage ? rasterFactsOf(rasterStage) : NO_FACTS;
+            if (rasterStage && !facts.positioned)
             {
                 counters.skipped.unpositioned++;
                 if (pipeline.stages.ps?.shader)
@@ -5924,341 +6866,18 @@ export function createRenderer(services){
                 }
                 return;
             }
-            /**
-             * The draw into the targets' layer `layerPass` names, or into
-             * their first where its primitives name none.
-             *
-             * Through the viewport `viewportPass` names where its primitives
-             * name one, keeping theirs.
-             *
-             * @param {{ index: number, count: number } | null} layerPass
-             * @param {{ index: number, count: number } | null} [viewportPass]
-             */
-            const rasterize = (layerPass, viewportPass = null)=>{
-                // Every bound render target, by slot, and the depth target: the
-                // first of them sizes the pass, and a draw with a depth target and
-                // no colour one draws depth alone.
-                let depth = targetAtLayer(pipeline.depthStencilView, layerPass?.index ?? 0);
-                const bound = pipeline.renderTargets.map(view=>targetAtLayer(view,
-                    layerPass?.index ?? 0));
-                // With neither, a pixel shader that writes through views draws over
-                // the viewport alone.
-                const field = pipeline.viewports[0];
-                if (!bound.some(entry=>entry) && !depth && field && field.Width > 0
-                    && field.Height > 0 && (pipeline.pixelViews ?? []).some(view=>view))
-                {
-                    bound[0] = blindTarget(Math.min(16384, Math.ceil(field.TopLeftX + field.Width)),
-                        Math.min(16384, Math.ceil(field.TopLeftY + field.Height)));
-                }
-                const sizing = bound.find(entry=>entry) ?? depth;
-                if (!sizing)
-                {
-                    counters.skipped.noTarget++;
-                    return;
-                }
-                const colour = bound.map(entry=>(entry
-                    && (entry.surface.width !== sizing.surface.width
-                        || entry.surface.height !== sizing.surface.height)
-                    ? null
-                    : entry));
-                if (colour.some((entry, index)=>entry !== bound[index]))
-                {
-                    lose('a render target of another size than the first is not drawn into:'
-                        + ' the targets of a pass are one size');
-                }
-                while (colour.length > 0 && !colour[colour.length - 1])
-                {
-                    colour.pop();
-                }
-                // Direct3D draws where the targets and the depth buffer overlap,
-                // whatever their sizes; WebGPU takes attachments of one size. A
-                // depth buffer the draw neither tests nor writes is left out; one
-                // it does is drawn with stand-ins of the depth buffer's size for
-                // the colour targets, their overlap copied in and back out.
-                /** @type {any[] | null} */
-                let standIns = null;
-                const first = colour.find(entry=>entry) ?? null;
-                if (depth && first && (depth.surface.width !== first.surface.width
-                    || depth.surface.height !== first.surface.height))
-                {
-                    const tests = pipeline.depthStencilState
-                        ? stateDesc(pipeline.depthStencilState)
-                        : DEFAULT_DEPTH_STENCIL;
-                    if (!tests.DepthEnable && !tests.StencilEnable)
-                    {
-                        depth = null;
-                    }
-                    else if (first.sampleCount > 1)
-                    {
-                        lose('a multisampled draw with a depth buffer of another size than its'
-                            + ' targets is skipped');
-                        return;
-                    }
-                    else
-                    {
-                        standIns = colour.map((entry, slot)=>entry && standInOf(entry, slot,
-                            /** @type {any} */ (depth)));
-                    }
-                }
-                const target = (standIns ?? colour).find(entry=>entry) ?? null;
-                const viewport = pipeline.viewports[viewportPass?.index ?? 0];
-                if (!viewport || !(viewport.Width > 0) || !(viewport.Height > 0))
-                {
-                    counters.skipped.noViewport++;
-                    return;
-                }
-                // Without a pixel shader the draw still runs: it writes depth and
-                // stencil and no render target, as a depth-only pass expects.
-                if (!pipeline.stages.vs.shader)
-                {
-                    counters.skipped.noShader++;
-                    return;
-                }
-                // Through the tessellator: compute passes, then a draw of the
-                // domain shader over what they made (`tessellation.js`).
-                const tessellating = !drawnGeometry && (pipeline.stages.hs?.shader
-                    || pipeline.stages.ds?.shader || pipeline.topology >= FIRST_PATCH_LIST);
-                const tessellated = tessellating ? tessellationOf().prepare(pipeline, draw) : null;
-                if (tessellating && !tessellated)
-                {
-                    counters.skipped.stage++;
-                    return;
-                }
-                const topology = drawnGeometry ? drawnGeometry.topology
-                    : tessellated ? tessellated.topology : TOPOLOGY[pipeline.topology];
-                if (!topology)
-                {
-                    diverge(`primitive topology ${pipeline.topology} cannot be drawn`);
-                    return;
-                }
-                const indexFormat = INDEX_FORMAT[pipeline.indexFormat] ?? null;
-                const state = drawState;
-                state.vertexShader = tessellated ? pipeline.stages.ds.shader
-                    : pipeline.stages.vs.shader;
-                state.hullShader = tessellated ? pipeline.stages.hs.shader : null;
-                state.pixelShader = pipeline.stages.ps.shader;
-                // No layout feeds no attribute: the draw runs on what the
-                // vertex shader makes of its system values alone.
-                state.inputLayout = tessellated || drawnGeometry ? NO_INPUT_LAYOUT
-                    : pipeline.inputLayout ?? NO_INPUT_LAYOUT;
-                state.blendState = pipeline.blendState;
-                state.depthStencilState = pipeline.depthStencilState;
-                state.rasterizerState = pipeline.rasterizerState;
-                state.topology = topology;
-                state.targetFormats.length = state.targetWriteMasks.length = colour.length;
-                for (let slot = 0; slot < colour.length; slot++)
-                {
-                    state.targetFormats[slot] = colour[slot] ? colour[slot].format : null;
-                    state.targetWriteMasks[slot] = colour[slot] ? colour[slot].writeMask : 0;
-                }
-                state.depthFormat = depth ? depth.format : null;
-                state.depthReadOnly = depth?.readOnly ?? 0;
-                state.sampleMask = pipeline.sampleMask;
-                state.sampleCount = sizing.sampleCount;
-                state.strides = tessellated || drawnGeometry ? NO_STRIDES : pipeline.vertexStrides;
-                state.indexFormat = draw.indexCount === undefined || tessellated || drawnGeometry
-                    ? null : indexFormat;
-                state.layerPass = layerPass ? `${layerPass.index}/${layerPass.count}` : '';
-                state.viewportPass = viewportPass
-                    ? `${viewportPass.index}/${viewportPass.count}` : '';
-                // An indirect draw's first instance is on the GPU: its
-                // per-instance streams are read by the vertex stage from there.
-                state.indirect = !!draw.indirect && !tessellated && !drawnGeometry;
-                state.geometry = drawnGeometry ? { shader: geometryShader, gs: geometry.gs,
-                    stage: geometry.stage, stream: drawnGeometry.stream } : null;
-                state.vsVariant = variantOf(tessellated ? pipeline.stages.ds
-                    : pipeline.stages.vs);
-                state.psVariant = variantOf(pipeline.stages.ps, pipeline.pixelViews ?? NO_VIEWS);
-                state.earlyDepth = '';
-                const early = !tessellated && !drawnGeometry && depth
-                    ? earlyDepthOf(state, depth, pipeline) : null;
-                if (early)
-                {
-                    depth = early.target;
-                    state.depthReadOnly = early.target.readOnly;
-                    state.earlyDepth = early.key;
-                }
-                const rasterizer = pipeline.rasterizerState
-                    ? stateDesc(pipeline.rasterizerState)
-                    : DEFAULT_RASTERIZER;
-                const scissorRect = pipeline.scissorRects[viewportPass?.index ?? 0];
-                // A viewport past the scissor rectangles set has an empty one.
-                if (rasterizer.ScissorEnable && viewportPass && !scissorRect)
-                {
-                    return;
-                }
-                let scissor = rasterizer.ScissorEnable && scissorRect ? scissorRect : null;
-                if (standIns && first && depth)
-                {
-                    // Nothing is drawn past the overlap, which is what is copied back.
-                    const right = Math.min(first.surface.width, depth.surface.width);
-                    const bottom = Math.min(first.surface.height, depth.surface.height);
-                    scissor = scissor
-                        ? { left: scissor.left, top: scissor.top,
-                            right: Math.min(scissor.right, right),
-                            bottom: Math.min(scissor.bottom, bottom) }
-                        : { left: 0, top: 0, right, bottom };
-                }
-                const key = keys.of(state);
-                if (key.pulling === undefined)
-                {
-                    key.pulling = tessellated || drawnGeometry ? null
-                        : vertexPullOf(state.inputLayout, state.strides, state.indirect,
-                            state.vertexShader);
-                }
-                const { pulling } = key;
-                const vertexBuffers = pipeline.vertexBuffers.map((buffer, slot)=>{
-                    const backing = buffer ? backingOf(buffer) : null;
-                    if (!backing || !backing.gpu)
-                    {
-                        return null;
-                    }
-                    // The bytes this draw reads have to survive a later write into
-                    // the same buffer, which is what makes such a write rename.
-                    backing.gpu.markRead();
-                    return { gpu: backing.gpu.gpu, offset: pipeline.vertexOffsets[slot],
-                        stride: pipeline.vertexStrides[slot] };
-                });
-                const indexBacking = pipeline.indexBuffer ? backingOf(pipeline.indexBuffer) : null;
-                if (indexBacking && indexBacking.gpu && pipeline.indexBuffer)
-                {
-                    indexBacking.gpu.markRead();
-                }
-                // Counts the GPU reads from a buffer it wrote: the instances then
-                // start where the arguments say, which needs the device feature
-                // that lets them.
-                const argumentBuffer = draw.indirect ? backingOf(draw.indirect.buffer) : null;
-                argumentBuffer?.gpu.markRead();
-                const asked = argumentBuffer
-                    ? { gpu: argumentBuffer.gpu.gpu, offset: /** @type {any} */ (draw.indirect).offset }
-                    : null;
-                counters.draws++;
-                for (const counter of occluding)
-                {
-                    if (!recordingCounters.has(counter))
-                    {
-                        recordingCounters.add(counter);
-                        counter.outstanding++;
-                    }
-                }
-                const copiedOut = standIns ? standInsIn(colour, standIns,
-                    /** @type {any} */ (depth)) : null;
-                // What the GPU draws into is newer there than the host's bytes.
-                for (const drawn of [...colour, depth])
-                {
-                    if (drawn?.backing)
-                    {
-                        drawn.backing.gpuDirty = true;
-                    }
-                }
-                const drawStage = tessellated ? pipeline.stages.ds : pipeline.stages.vs;
-                reads = new Set();
-                // A geometry shader's vertices come from storage: no stage reads them here.
-                const vertexBound = drawnGeometry ? [] : bindingsFor(drawStage,
-                    entriesOf(state.vertexShader, state.vsVariant, STAGE.VERTEX));
-                const groups = [
-                    pulling ? [...vertexBound, ...pulledBindings(pulling, pipeline, draw)]
-                        : vertexBound,
-                    [...bindingsFor(pipeline.stages.ps,
-                        entriesOf(state.pixelShader, state.psVariant, STAGE.FRAGMENT),
-                        pipeline.pixelViews ?? NO_VIEWS),
-                    ...(early ? [{ binding: BINDING.EARLY_DEPTH, resource: early.view }] : [])],
-                    ...(tessellated ? [tessellated.group] : []),
-                    ...(drawnGeometry ? [drawnGeometry.group] : []),
-                ];
-                syncTwins(false);
-                tessellated?.commands.forEach(record);
-                if (!pulling)
-                {
-                    pulledFirst = [];
-                }
-                const indirect = asked && state.indirect
-                    ? indirectOf(asked, draw.indexCount !== undefined) : asked ?? draw.auto ?? null;
-                record({
-                    kind: 'draw',
-                    // Not drawn when a pass before it could not be built: its
-                    // arguments would be whatever the buffer last held.
-                    pipeline: tessellated || drawnGeometry
-                        ? Promise.all([pipelineFor(state, key),
-                            ...(tessellated ?? geometry).waits]).then(([one])=>one)
-                        : pipelineFor(state, key),
-                    target,
-                    targets: standIns ?? colour,
-                    depth,
-                    groups,
-                    reads: [...reads],
-                    vertexBuffers: drawnGeometry ? [] : vertexBuffers,
-                    indexBuffer: drawnGeometry ? drawnGeometry.indexBuffer
-                        : indexBacking && indexBacking.gpu && indexFormat
-                            ? { gpu: indexBacking.gpu.gpu, format: indexFormat,
-                                offset: pipeline.indexOffset }
-                            : null,
-                    layout: state.inputLayout.elements,
-                    viewport: {
-                        x: cornerOf(viewport.TopLeftX),
-                        y: cornerOf(viewport.TopLeftY),
-                        width: viewport.Width,
-                        height: viewport.Height,
-                        minDepth: viewport.MinDepth,
-                        maxDepth: viewport.MaxDepth,
-                    },
-                    scissor: scissor
-                        ? { x: scissor.left, y: scissor.top, width: scissor.right - scissor.left,
-                            height: scissor.bottom - scissor.top }
-                        : null,
-                    topology,
-                    vertexCount: tessellated || drawnGeometry ? 0 : draw.vertexCount,
-                    startVertex: tessellated || drawnGeometry ? 0 : draw.startVertex,
-                    instanceCount: tessellated || drawnGeometry ? 1 : draw.instanceCount ?? 1,
-                    startInstance: tessellated || drawnGeometry ? 0 : draw.startInstance ?? 0,
-                    stencilRef: pipeline.stencilRef,
-                    blendFactor: [...pipeline.blendFactor],
-                    occlusion: occluding.size > 0 ? [...occluding] : null,
-                    indexCount: drawnGeometry ? 0 : tessellated ? null : draw.indexCount ?? null,
-                    startIndex: drawnGeometry ? 0 : draw.startIndex ?? 0,
-                    baseVertex: drawnGeometry ? 0 : draw.baseVertex ?? 0,
-                    indirect: drawnGeometry ? drawnGeometry.args : tessellated ? tessellated.args
-                        : indirect,
-                });
-                if (copiedOut)
-                {
-                    copiedOut.forEach(record);
-                    lastStandIns = { copies: copiedOut,
-                        key: copiedOut.map(copy=>copy.key).join('|') };
-                }
-                syncTwins(true);
-                twinUses = new Map();
-                // Counted once the draw is recorded: a read of a depth
-                // twin before it, in it, was filled with what it tests
-                // against (`fillDepthFloats`); one after it is filled again.
-                for (const drawn of colour)
-                {
-                    if (drawn?.backing)
-                    {
-                        rewritten(drawn.backing);
-                    }
-                }
-                if (depth?.backing && (depth.readOnly & D3D11_DSV_FLAG.READ_ONLY_DEPTH) === 0)
-                {
-                    rewritten(depth.backing);
-                }
-            };
             // Primitives a shader sends to layers of array targets are drawn
             // once a layer, each keeping its own (`linkProgram`'s `layerPass`).
-            const rasterOutputs = (drawnGeometry ? geometryShader : pipeline.stages.ds?.shader
-                ?? pipeline.stages.vs.shader)?.container?.outputs ?? [];
-            const layers = rasterOutputs.some((/** @type {any} */ element)=>element.systemValue
-                === SYSTEM_VALUE.RENDER_TARGET_ARRAY_INDEX) ? layersOf(pipeline) : 1;
+            const layers = facts.layered ? layersOf(pipeline) : 1;
             // And those it sends to viewports, once a viewport.
-            const routed = rasterOutputs.some((/** @type {any} */ element)=>
-                element.systemValue === SYSTEM_VALUE.VIEWPORT_ARRAY_INDEX);
-            const viewports = routed ? Math.max(1, pipeline.viewports.length) : 1;
+            const viewports = facts.routed ? Math.max(1, pipeline.viewports.length) : 1;
             for (let layer = 0; layer < layers; layer++)
             {
                 for (let index = 0; index < viewports; index++)
                 {
-                    rasterize(layers > 1 ? { index: layer, count: layers } : null,
-                        routed ? { index, count: viewports } : null);
+                    rasterize(pipeline, draw, geometry,
+                        layers > 1 ? { index: layer, count: layers } : null,
+                        facts.routed ? { index, count: viewports } : null);
                 }
             }
         },
@@ -6651,6 +7270,25 @@ export function createRenderer(services){
         return chain;
     }
 
+    /** @param {readonly any[]} recorded */
+    async function pipelinesOf(recorded){
+        /** @type {Set<Promise<any>> | null} */
+        let waited = null;
+        for (let index = 0; index < recorded.length; index++)
+        {
+            const { pipeline } = recorded[index];
+            if (pipeline && !settledPipelines.has(pipeline))
+            {
+                (waited ??= new Set()).add(pipeline);
+            }
+        }
+        if (waited)
+        {
+            const asked = [...waited];
+            const settled = await Promise.allSettled(asked);
+            settled.forEach((one, index)=>settledPipelines.set(asked[index], one));
+        }
+    }
     /**
      * @param {any[]} recorded
      * @param {any} surface
@@ -6658,8 +7296,7 @@ export function createRenderer(services){
      */
     async function replay(recorded, surface, cut){
         const began = performance.now();
-        const pipelinesNeeded = await Promise.allSettled(
-            recorded.map(command=>command.pipeline ?? null));
+        await pipelinesOf(recorded);
         counters.pipelineWaitMs += performance.now() - began;
         const frame = backend.beginFrame({ cut });
         /** @type {{ read: (() => Promise<any>) | null, command: any }[]} */
@@ -6671,17 +7308,32 @@ export function createRenderer(services){
         let readCounts = null;
         /** @type {any} */
         let pass = null;
-        /** @type {string | null} */
-        let passTargets = null;
+        /** The targets of the pass, by slot: each one's key, '' for none. @type {string[]} */
+        const passTargets = [];
         /** @type {any} */
         let passDepth = null;
         let passStencil = 0;
-        let passBlend = '';
+        const passBlend = [0, 0, 0, 0];
 
         const closePass = ()=>{
             pass = null;
-            passTargets = null;
             passDepth = null;
+        };
+
+        /** Whether the pass open is over these targets. @param {any[]} targetList */
+        const passIsOver = targetList=>{
+            if (passTargets.length !== targetList.length)
+            {
+                return false;
+            }
+            for (let slot = 0; slot < targetList.length; slot++)
+            {
+                if (passTargets[slot] !== (targetList[slot]?.key ?? ''))
+                {
+                    return false;
+                }
+            }
+            return true;
         };
 
         /**
@@ -6692,12 +7344,11 @@ export function createRenderer(services){
          * @param {any[]} targetList
          * @param {any} depth
          */
-        const passFor = (targetList, depth)=>{
-            const key = targetList.map(entry=>(entry ? entry.key : '-')).join('|');
-            if (pass && passTargets === key && passDepth === depth)
-            {
-                return pass;
-            }
+        const passFor = (targetList, depth)=>(pass && passDepth === depth && passIsOver(targetList)
+            ? pass : openPass(targetList, depth));
+
+        /** @param {any[]} targetList @param {any} depth @returns {any} */
+        const openPass = (targetList, depth)=>{
             // A clear still waiting for a depth buffer this pass attaches
             // read-only is made first, by a pass of the depth buffer alone.
             const waiting = depth?.readOnly ? pendingClears.get(depth.key) : undefined;
@@ -6765,12 +7416,16 @@ export function createRenderer(services){
                     }
                     : {}),
             });
-            passTargets = key;
+            passTargets.length = targetList.length;
+            for (let slot = 0; slot < targetList.length; slot++)
+            {
+                passTargets[slot] = targetList[slot]?.key ?? '';
+            }
             passDepth = depth;
             // What a new pass compares against, and blends by, until a draw
             // says otherwise.
             passStencil = 0;
-            passBlend = '0,0,0,0';
+            passBlend.fill(0);
             return pass;
         };
 
@@ -6795,8 +7450,9 @@ export function createRenderer(services){
 
         try
         {
-            for (const [position, command] of recorded.entries())
+            for (let position = 0; position < recorded.length; position++)
             {
+                const command = recorded[position];
                 if (command.kind === 'clear')
                 {
                     closePass();
@@ -6867,7 +7523,7 @@ export function createRenderer(services){
                     // The backend ends the open render pass for the compute
                     // one: the next draw opens another.
                     closePass();
-                    const built = pipelinesNeeded[position];
+                    const built = settledOf(command);
                     if (built.status === 'rejected')
                     {
                         counters.skipped[built.reason?.untranslatable ? 'untranslatable'
@@ -6888,7 +7544,7 @@ export function createRenderer(services){
                 if (command.kind === 'depthWrite')
                 {
                     command.ids.forEach(settleClears);
-                    const built = pipelinesNeeded[position];
+                    const built = settledOf(command);
                     if (built.status === 'rejected')
                     {
                         lose(`${command.what}: ${built.reason && built.reason.message
@@ -6922,7 +7578,7 @@ export function createRenderer(services){
                 if (command.kind === 'blit')
                 {
                     command.ids.forEach(settleClears);
-                    const built = pipelinesNeeded[position];
+                    const built = settledOf(command);
                     if (built.status === 'rejected')
                     {
                         lose(`${command.what}: ${built.reason && built.reason.message
@@ -6960,14 +7616,14 @@ export function createRenderer(services){
                 }
                 // A texture the draw reads that a clear still waits on is
                 // cleared first: the clear meets no pass of the draw's.
-                for (const id of command.reads ?? [])
+                for (let index = 0; index < command.reads.count; index++)
                 {
-                    if ([...pendingClears.keys()].some(key=>key.startsWith(`${id}:`)))
+                    if (clearWaits(command.reads.at(index)))
                     {
-                        settleClears(id);
+                        settleClears(command.reads.at(index));
                     }
                 }
-                const settled = pipelinesNeeded[position];
+                const settled = settledOf(command);
                 if (settled.status === 'rejected')
                 {
                     counters.skipped[settled.reason?.untranslatable
@@ -6985,24 +7641,30 @@ export function createRenderer(services){
                 {
                     current.setScissor(command.scissor);
                 }
-                pipeline.groupLayouts.forEach(
-                    (/** @type {any} */ layout, /** @type {number} */ index)=>{
-                        current.setBindings(index, layout, command.groups[index],
-                            `d3d10:${['vs', 'ps', 'ds'][index]}`);
-                    });
+                for (let index = 0; index < pipeline.groupLayouts.length; index++)
+                {
+                    current.setBindings(index, pipeline.groupLayouts[index],
+                        command.groups[index], STAGE_LABELS[index]);
+                }
                 if (passStencil !== command.stencilRef)
                 {
                     current.setStencilReference(command.stencilRef);
                     passStencil = command.stencilRef;
                 }
-                const blendFactor = command.blendFactor.join(',');
-                if (passBlend !== blendFactor)
+                const { blendFactor } = command;
+                if (passBlend[0] !== blendFactor[0] || passBlend[1] !== blendFactor[1]
+                    || passBlend[2] !== blendFactor[2] || passBlend[3] !== blendFactor[3])
                 {
-                    const [r, g, b, a] = command.blendFactor;
+                    for (let channel = 0; channel < 4; channel++)
+                    {
+                        passBlend[channel] = blendFactor[channel];
+                    }
+                    const [r, g, b, a] = passBlend;
                     current.setBlendConstant({ r, g, b, a });
-                    passBlend = blendFactor;
                 }
-                pipeline.slots.forEach((/** @type {number} */ slot, /** @type {number} */ index)=>{
+                for (let index = 0; index < pipeline.slots.length; index++)
+                {
+                    const slot = pipeline.slots[index];
                     const buffer = command.vertexBuffers[slot];
                     const instanced = pipeline.steps[index] === 'instance';
                     if (buffer)
@@ -7012,7 +7674,7 @@ export function createRenderer(services){
                         // it: the per-instance streams start there instead.
                         const skipped = instanced ? command.startInstance * buffer.stride : 0;
                         current.setVertexBuffer(index, buffer.gpu, buffer.offset + skipped);
-                        return;
+                        continue;
                     }
                     // A slot the layout reads and nothing is bound to reads
                     // zeros in Direct3D; WebGPU refuses the frame over a slot
@@ -7024,7 +7686,7 @@ export function createRenderer(services){
                             : 0;
                     current.setVertexBuffer(index,
                         zeroVertices(stride * elements + UNBOUND_ATTRIBUTE_BYTES), 0);
-                });
+                }
                 if (command.indexCount !== null)
                 {
                     if (!command.indexBuffer)
@@ -7127,6 +7789,8 @@ export function createRenderer(services){
                 }
             }
         }
+        // The frame before it is nobody's any more: its draws go to the next.
+        drawRecords.give(lastFrame);
         lastFrame = recorded;
     }
 }

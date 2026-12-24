@@ -517,7 +517,7 @@ const unseen = ()=>{};
  * @returns {PortMemory}
  */
 export function observed(port, { read = unseen, writing = unseen, wrote = unseen }){
-    const { readInto } = port;
+    const { readInto, assertRange } = port;
     /** @type {Port['setBytes']} */
     const store = (address, bytes, from = 0, length = bytes.length - from)=>{
         writing(address, length);
@@ -576,6 +576,14 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
             read(address, length);
             return port.view(address, length);
         },
+        // Whoever checks a range it does not copy has another side read it (`verifyGuestRange`).
+        assert: assertRange && ((address, length, mode)=>{
+            if (mode !== 'write')
+            {
+                read(address, length);
+            }
+            assertRange(address, length, mode);
+        }),
         writeBytes: store,
         writeFrom: store,
         writeInto: (address, length, make, preserve)=>{

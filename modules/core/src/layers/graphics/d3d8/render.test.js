@@ -940,7 +940,7 @@ test('a watched unlock fills GPU staging from individual guest pages at a lock o
     };
     /** @type {{ buffer?: any }} */
     const out = {};
-    assert.equal(h.device.CreateVertexBuffer(0x12000, 0, FVF_QUAD, D3DPOOL.DEFAULT, out),
+    assert.equal(h.device.CreateVertexBuffer(0x12000, 0x200, FVF_QUAD, D3DPOOL.DEFAULT, out),
         D3D_OK);
     /** @type {{ pBits?: number }} */
     const locked = {};
@@ -5762,4 +5762,30 @@ test('the report counts a managed texture\'s bytes apart from a default one\'s, 
     assert.match(said(), /texture-default 1: 1\.00 MiB/);
     managed.release();
     assert.match(said(), /texture-managed 0: 0\.00 MiB \(most 1\.00\)/);
+});
+
+test('the report counts a default buffer by its being dynamic, and the copy kept beside it', ()=>{
+    const h = harness();
+    /** @param {number} usage @param {number} pool */
+    const buffer = (usage, pool)=>{
+        /** @type {any} */
+        const out = {};
+        assert.equal(h.device.CreateVertexBuffer(1 << 20, usage, 0, pool, out), 0);
+        const made = out.buffer ?? out.vertexBuffer;
+        /** @type {any} */
+        const lock = {};
+        assert.equal(made.Lock(0, 0, lock, 0), 0);
+        made.Unlock();
+        return made;
+    };
+    const [fixed] = [buffer(0, 0), buffer(0x200, 0), buffer(0, 1)];
+    const { held, shadows } = h.device.diagnostics();
+    for (const kind of ['buffer-default-static', 'buffer-default-dynamic', 'buffer-managed'])
+    {
+        assert.match(held, new RegExp(`${kind} 1: 1\\.00 MiB`));
+    }
+    assert.match(shadows, /buffer-default-static 1: 1\.00 MiB/);
+    assert.match(shadows, /buffer-default-dynamic 1: 1\.00 MiB/);
+    fixed.release();
+    assert.match(h.device.diagnostics().held, /buffer-default-static 0: 0\.00 MiB/);
 });

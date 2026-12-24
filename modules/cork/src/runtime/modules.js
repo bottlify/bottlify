@@ -304,7 +304,8 @@ export function createModules(state){
         return fn;
     };
 
-    /** The regions let go, past `cacheBytes` or for being quiet, and those that came back. */
+    /** The regions let go, past `cacheBytes` or for not being entered (`coldMs`), and those that
+     * came back. */
     const goneRegions = createGoneRegions(rt.nowMs);
     /** Translated instructions a module brought back is kept whatever its mark, twice as
      * many each time again. */
@@ -682,6 +683,7 @@ export function createModules(state){
         joinHeld,
         leaveHeld,
         releaseModules,
+        readMarks,
         evictCold,
         instantiate,
         batchInstances,

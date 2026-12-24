@@ -246,7 +246,8 @@ const DXGI_LIBRARIES = ['D3D10.dll', 'D3D10_1.dll', 'D3D11.dll', 'DXGI.dll',
  *             figures: () => import('../figures.js').FrameFigures | null,
  *             drainRings: (least: number) => number,
  *             shadow: () => any, screenHeld: () => number,
- *             presentedWindow: () => { window: number, fullscreen: boolean } | null }}
+ *             presentedWindow: () => { window: number, fullscreen: boolean } | null,
+ *             shownIn: import('./present-window.js').ShownIn, windowRepainted: () => void }}
  */
 export function createGraphicsLibraries(
     { graphics, only, memory, publishInterface, unpublishInterface, screen, gdi, present,
@@ -430,7 +431,7 @@ export function createGraphicsLibraries(
             answering })
         : null;
     // The desktop follows the last picture shown through any graphics API.
-    const { shownIn, read: presentedWindow } = createPresentedWindow();
+    const { shownIn, read: presentedWindow, clear: windowRepainted } = createPresentedWindow();
     // Where SetPrivateData keeps the bytes it is given: the process heap.
     const privateHeap = allocate && free ? { allocate, free } : undefined;
     const d3d8 = built('D3D8.dll', ()=>createDirect3D8Seam({
@@ -1025,6 +1026,8 @@ export function createGraphicsLibraries(
                 // Client-index draws that named the indices by address.
                 openglRingIndices: gl ? gl.ringIndices : null,
                 openglDoubts: gl ? gl.doubts : null,
+                // Buffer objects' bytes this side asked the worker for, by the call.
+                openglStoresAsked: gl ? gl.storesAsked : null,
                 // Of the host time OpenGL's entry points took, what playing the
                 // ring before each cost and what the calls themselves did.
                 openglRingMs: gl ? gl.ringMs : 0,
@@ -1053,5 +1056,7 @@ export function createGraphicsLibraries(
          * or not: a DXGI swap chain's, or a Direct3D 8 or 9 device's or chain's.
          */
         presentedWindow,
+        shownIn,
+        windowRepainted,
     };
 }

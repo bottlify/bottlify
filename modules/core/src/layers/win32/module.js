@@ -4149,6 +4149,9 @@ export function createWin32Module(){
                             memory.compareExchangeU64(address, expected, value),
                         currentThread: ()=>kernel.currentThread(),
                         park: (/** @type {any} */ thread)=>bridge.park(thread),
+                        goesOnAt: (/** @type {any} */ thread)=>bridge.goesOnAt(thread),
+                        sendOn: (/** @type {any} */ thread, /** @type {any} */ where)=>
+                            bridge.sendOn(thread, where),
                         critical,
                         /** @param {number} bytes */
                         allocate: bytes=>heap.allocate(bytes),
@@ -7684,6 +7687,8 @@ export function createWin32Module(){
                  * one particular thing, and a count of messages does not say which.
                  */
                 messages: ()=>queue.diagnostics(),
+                /** What was drawn with GDI on render targets (`gdi32/target-draws.js`). */
+                targetDraws: ()=>gdi.targetDraws(),
 
                 /**
                  * Which messages a window procedure is still inside.
@@ -7737,6 +7742,9 @@ export function createWin32Module(){
                  * calls it still learns of a deactivation that came and went.
                  */
                 applicationDeactivations: ()=>windowService.deactivations(),
+                /** Whether each page there may be written, by its protection: what a system
+                 * probes an out-pointer for. */
+                writable,
 
                 /**
                  * One event of the mouse or the keyboard as the device reported
@@ -7968,6 +7976,7 @@ export function createWin32Module(){
                     // Apart from the queues' other figures, which a report leaves out
                     // as too many and too deep.
                     looks: current ? current.messages().looks : null,
+                    targetDraws: current ? current.targetDraws() : null,
                     // What is left of the one arena everything the guest is handed
                     // comes out of. A program sizes its own caches from this, so a
                     // layer that takes from it and never gives back does not merely
@@ -7975,11 +7984,14 @@ export function createWin32Module(){
                     heap: current ? current.heap().diagnostics() : null,
                     mappings: current ? current.mappings() : null,
                     refusedOpens: current ? current.refusedOpens() : [],
+                    exitCode: current ? current.exitCode() : null,
+                },
+                whole: ()=>({
+                    // Of all the handles, the pipes'; every window, and the messages each is in.
                     pipes: current ? current.pipes() : [],
                     windows: current ? current.windows() : [],
                     windowProcedures: current ? current.windowProcedures() : [],
-                    exitCode: current ? current.exitCode() : null,
-                },
+                }),
             };
         },
 

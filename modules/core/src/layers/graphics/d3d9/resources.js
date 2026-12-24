@@ -695,7 +695,7 @@ const D3DTEXF_LINEAR = 2;
  * @typedef {Object} SurfaceGdi  How a device context over guest pixels is made and unmade.
  * @property {(attributes: { width: number, height: number, pitch: number, bitCount: number,
  *   bits: number, palette: null, format: '565' | '555', sizeImage?: number,
- *   compression?: number, bitfields?: number[] }) => number} createSurfaceDc
+ *   compression?: number, bitfields?: number[], target?: boolean }) => number} createSurfaceDc
  * @property {(handle: number) => void} deleteSurfaceDc
  */
 
@@ -764,13 +764,11 @@ const BI_BITFIELDS = 3;
 /**
  * @typedef {Object} TargetPixels
  * @property {(surface: Surface) => Promise<void> | null} readBack
- *           Settles once the surface's guest bytes hold what the GPU holds; null where they do,
- *           or on a device that draws elsewhere, whose played one answers with them.
- * @property {(surface: Surface) => boolean} asked
- *           Whether the last `readBack` found them other than the GPU's.
+ *           Settles once its guest bytes are what the GPU holds; null where they are, or where
+ *           the played device answers.
+ * @property {(surface: Surface) => boolean} asked  whether the last `readBack` had to ask
  * @property {(surface: Surface) => void} lost  what was asked for did not come
- * @property {(surface: Surface) => void} written
- *           The guest bytes are newer than the GPU's now.
+ * @property {(surface: Surface) => void} written  the guest bytes are newer than the GPU's now
  */
 
 /**
@@ -1117,6 +1115,7 @@ class ResourceSurface {
             // The section GetObject describes says no image size, and a
             // 16-bit one its masks (Wine's test_getdc).
             sizeImage: 0,
+            target: how.type === SURFACE_TYPE.RENDER_TARGET,
             ...(layout.bitfields ? { compression: BI_BITFIELDS, bitfields: layout.bitfields }
                 : {}),
         });

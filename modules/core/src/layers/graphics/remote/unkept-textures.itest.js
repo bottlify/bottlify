@@ -120,6 +120,13 @@ async function run(seed, recorded, eleven, bits){
             texels: [], id: ids++,
             ...like && { width: like.width, height: like.height, levels: like.levels,
                 slices: like.slices } };
+        if (usage === D3D10_USAGE.DYNAMIC)
+        {
+            one.levels = one.slices = 1;
+            // Over several pages, which the write watch tells apart, its rows across them.
+            one.width = 4 * (1 + pick.below(24));
+            one.height = 4 * (1 + pick.below(10));
+        }
         const count = one.levels * one.slices;
         const given = usage === D3D10_USAGE.IMMUTABLE || pick.below(2) === 0;
         const data = [];
@@ -141,12 +148,14 @@ async function run(seed, recorded, eleven, bits){
             }
         }
         const staging = usage === D3D10_USAGE.STAGING;
+        const access = staging ? D3D10_CPU_ACCESS.READ | D3D10_CPU_ACCESS.WRITE
+            : usage === D3D10_USAGE.DYNAMIC ? D3D10_CPU_ACCESS.WRITE : 0;
         const out = /** @type {any} */ ({});
         assert.equal(device.CreateTexture2D({ Width: one.width, Height: one.height,
             MipLevels: one.levels, ArraySize: one.slices, Format: kind.format,
             SampleDesc: { Count: 1, Quality: 0 }, Usage: usage,
             BindFlags: staging ? 0 : D3D10_BIND.SHADER_RESOURCE,
-            CPUAccessFlags: staging ? D3D10_CPU_ACCESS.READ | D3D10_CPU_ACCESS.WRITE : 0,
+            CPUAccessFlags: access,
             MiscFlags: 0 }, given ? data : null, out), S_OK);
         returned();
         one.resource = out.resource;
@@ -216,6 +225,35 @@ async function run(seed, recorded, eleven, bits){
     /** @param {One} one */
     const named = one=>`t${one.id}(${one.kind.format}/${one.usage} ${one.width}x${one.height}`
         + ` ${one.levels}l${one.slices}s)`;
+    /**
+     * A dynamic texture written in part, at any texel, after a DISCARD: what was not written is
+     * what it was. Now and then nothing is written, or a frame goes while it is mapped.
+     *
+     * @param {One} one
+     */
+    const rewrite = async one=>{
+        const out = /** @type {any} */ ({});
+        assert.equal(await one.resource.Map(0, D3D10_MAP.WRITE_DISCARD, 0, out), S_OK);
+        const { columns, rows } = shape(one, 0);
+        const row = columns * one.kind.bytes;
+        const times = pick.below(3);
+        trace.push(`rewrite ${named(one)} ${times} times`);
+        for (let time = 0; time < times; time++)
+        {
+            const y = pick.below(rows);
+            const x = pick.below(columns) * one.kind.bytes;
+            const fresh = bytes(row - x);
+            guest.store(out.pData + y * out.rowPitch + x, fresh);
+            one.texels[0].set(fresh, y * row + x);
+            if (pick.below(4) === 0)
+            {
+                trace.push('flush while it is mapped');
+                context.Flush();
+            }
+        }
+        one.resource.Unmap(0);
+    };
+
     for (let step = 0; step < 90; step++)
     {
         const choice = pick.below(12);
@@ -224,7 +262,7 @@ async function run(seed, recorded, eleven, bits){
         if (!one || choice < 2 || live.length < 3)
         {
             make(pick.pick([D3D10_USAGE.DEFAULT, D3D10_USAGE.DEFAULT, D3D10_USAGE.IMMUTABLE,
-                D3D10_USAGE.STAGING]));
+                D3D10_USAGE.DYNAMIC, D3D10_USAGE.STAGING]));
         }
         else if (choice < 3)
         {
@@ -241,6 +279,10 @@ async function run(seed, recorded, eleven, bits){
             returned();
             put(one, at, box, source, 0, pitch, box.w, box.h);
         }
+        else if (choice < 7 && one.usage === D3D10_USAGE.DYNAMIC)
+        {
+            await rewrite(one);
+        }
         else if (choice < 7 && one.usage === D3D10_USAGE.STAGING)
         {
             await map(one, at, true);
@@ -248,7 +290,8 @@ async function run(seed, recorded, eleven, bits){
         else if (choice < 10)
         {
             const others = live.filter(other=>other !== one
-                && other.usage !== D3D10_USAGE.IMMUTABLE && (other.kind === one.kind
+                && other.usage !== D3D10_USAGE.IMMUTABLE && other.usage !== D3D10_USAGE.DYNAMIC
+                && (other.kind === one.kind
                     // Blocks to texels as wide is Direct3D 10.1's and later.
                     || (eleven && (other.kind.with === one.kind.format
                         || one.kind.with === other.kind.format))));
@@ -314,8 +357,7 @@ async function run(seed, recorded, eleven, bits){
     const kept = live.some(one=>one.usage !== D3D10_USAGE.STAGING && one.kind.kept);
     assert.deepEqual(held.filter(name=>!/mapped-texture$/.test(name)
         && !(kept && /texture-(converted|given|later)$/.test(name))), [], `seed ${seed}`);
-    assert.ok(Object.keys(own.figures().byName).every(name=>/mapped-texture$/.test(name)),
-        'the recording side keeps what is mapped alone');
+    assert.deepEqual(Object.keys(own.figures().byName), [], 'the recording side keeps nothing');
 }
 
 for (const recorded of [false, true])

@@ -63,7 +63,7 @@ import { storageCalls } from './storages.js';
 import { applyBlock, captureBlock, emptyBlock, fillBlock } from './stateblock.js';
 import { processStreams } from './process.js';
 import { createBufferLocks } from './buffer-locks.js';
-import { BUFFERS_BY_POOL, TEXTURES_BY_POOL } from '../internal/held-by.js';
+import { TEXTURES_BY_POOL, bufferKind } from '../internal/held-by.js';
 import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
 import { TargetPictures } from '../internal/target-pictures.js';
 import { POSITION_MASK, decodeFvf } from '../webgpu/internal/vertexformat.js';
@@ -1382,7 +1382,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      *           format?: number }} spec
      */
     const createBuffer = spec=>{
-        const storages = [allocate(spec.length, true, BUFFERS_BY_POOL[spec.pool])];
+        const storages = [allocate(spec.length, true, bufferKind(spec.pool, spec.usage))];
         // Its storages go back with its last reference, as a Direct3D 9
         // buffer's do.
         const bufferCount = explicitCount(spec.pool, ()=>storages.forEach(free), spec.length);
@@ -1460,7 +1460,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         });
         Object.assign(buffer, storageCalls(buffer, storages,
             { allocate: bytes=>storage.whole(()=>allocate(bytes, true,
-                BUFFERS_BY_POOL[spec.pool]), 0), renderer,
+                bufferKind(spec.pool, spec.usage)), 0), renderer,
             left: services.leftStorage }));
         return buffer;
     };

@@ -6,8 +6,9 @@
 
 /**
  * A DirectDraw 7 program built from one source at both widths (`test/fixtures/src/ddraw.c` says
- * which calls): its own checks pass, and the picture it puts on the screen is the same, byte for
- * byte. It asks for d3d8.dll as well, which a 64-bit program does not find (`libraries-32.js`).
+ * which calls): its own checks pass, a surface handed to a pointer it cannot write refused among
+ * them, and the picture it puts on the screen is the same, byte for byte. It asks for d3d8.dll as
+ * well, which a 64-bit program does not find (`libraries-32.js`).
  */
 
 import { test } from 'node:test';
@@ -50,8 +51,8 @@ async function pictureOf(name, checks){
 }
 
 test('a DirectDraw program shows the same picture at both widths', { timeout: 120000 }, async()=>{
-    const narrow = await pictureOf('ddraw', 11);
-    const wide = await pictureOf('ddraw64', 12);
+    const narrow = await pictureOf('ddraw', 15);
+    const wide = await pictureOf('ddraw64', 17);
     /** @param {number} x @param {number} y */
     const pixel = (x, y)=>[...narrow.subarray((y * WIDTH + x) * 4, (y * WIDTH + x) * 4 + 3)];
     assert.deepEqual(pixel(10, 10), [0x60, 0x40, 0x20], 'the fill');
