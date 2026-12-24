@@ -165,8 +165,9 @@ void mainCRTStartup(void)
     low("a handle", CreateEventA(0, 0, 0, 0));
 
     block = CreateThread(0, 0, second, 0, 0, 0);
-    low("a thread's handle", block);
+    /* It prints too: waited for first, or the two lines mix. */
     WaitForSingleObject(block, 0xffffffff);
+    low("a thread's handle", block);
 
     block = Direct3DCreate9(32);
     low("Direct3D 9's object", block);
