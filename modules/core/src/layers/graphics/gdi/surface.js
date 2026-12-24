@@ -149,6 +149,21 @@ export function ddbPitch(width, bitCount){
 }
 
 /**
+ * A colour, or a pixel, that names an index of the bitmap's own table: this and the index. A
+ * DIBINDEX is drawn as the index it is, past the end of the table too (Wine's dib.c "Colors" on
+ * palettes of 5 and 236 entries), which no colour could say.
+ */
+export const INDEXED = 2 ** 32;
+
+/**
+ * The colour of a pixel meant for a surface, for who computes with it instead of writing it.
+ *
+ * @param {import("./contract.js").Surface} surface @param {number} pixel
+ */
+export const colourOf = (surface, pixel)=>(pixel >= INDEXED && surface.nearest
+    ? surface.nearest(pixel) : pixel);
+
+/**
  * A COLORREF is 0x00bbggrr and a 32bpp pixel is 0x00rrggbb: the conversion is a
  * red/blue swap, not a copy, and getting it wrong is a bug whose only symptom
  * is that everything is the wrong colour in a plausible way.
@@ -157,6 +172,10 @@ export function ddbPitch(width, bitCount){
  * @returns {number}
  */
 export function colorToPixel(color){
+    if (color >= INDEXED)
+    {
+        return color;
+    }
     const value = color >>> 0;
     return (((value & 0xff) << 16) | (value & 0xff00) | ((value >>> 16) & 0xff)) >>> 0;
 }
@@ -360,7 +379,8 @@ export function createSurface(options){
     };
 
     /** The word a pixel is held as: the nearest index, a packed word. @type {(pixel: number) => number} */
-    const toWord = bitCount <= 8 ? pixel=>indexOf(pixel >>> 0) & ((1 << bitCount) - 1)
+    const toWord = bitCount <= 8 ? pixel=>(pixel >= INDEXED ? pixel - INDEXED
+        : indexOf(pixel >>> 0)) & ((1 << bitCount) - 1)
         : channels ? pixel=>packPixel(pixel >>> 0, channels)
             : bitCount === 16 ? pixel=>narrow16(pixel >>> 0, format)
                 : bitCount === 24 ? pixel=>pixel & 0xffffff : pixel=>pixel >>> 0;
