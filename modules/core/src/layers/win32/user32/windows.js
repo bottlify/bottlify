@@ -9145,6 +9145,26 @@ export function createWindowFunctions(host){
         },
 
         /**
+         * Without the terminator, unlike the buffer size GetWindowText takes. WM_GETTEXTLENGTH,
+         * sent where GetWindowText sends WM_GETTEXT: a combo box's text is its edit's, and one
+         * told to be empty here is read no further.
+         */
+        GetWindowTextLength: {
+            text: true,
+            sig: 'int GetWindowTextLength(HWND hWnd)',
+            handler: ([hwnd], text)=>{
+                const record = live(hwnd);
+                const elsewhere = record ? null : directory.describe(hwnd, processId);
+                if (!record || ownedElsewhere(record))
+                {
+                    return text.length((elsewhere ?? record)?.title ?? '');
+                }
+                return (/** @type {any} */ (table))[`SendMessage${text.wide ? 'W' : 'A'}`]
+                    .handler([record.hwnd, WM_GETTEXTLENGTH, 0, 0]);
+            },
+        },
+
+        /**
          * The text the window manager keeps for the window, read without a
          * message.
          */
