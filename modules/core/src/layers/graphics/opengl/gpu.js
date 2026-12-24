@@ -6523,8 +6523,7 @@ export function createGpuRenderer(services){
      * @param {number} from @param {number} index
      * @param {{ first: number, count: number, epoch: number } | null} lock
      * @param {number} instances @param {number} baseInstance @param {number} min
-     * @param {number} max @param {CheckedRange[] | null} checks
-     * @param {boolean} whole  taken to read all of its buffer objects (`readsWhole`)
+     * @param {number} max @param {CheckedRange[] | null} checks @param {boolean} whole  `readsWhole`
      * @returns {{ gpu: any, offset: number }}
      */
     const slotBound = (context, request, slot, from, index, lock, instances, baseInstance,
