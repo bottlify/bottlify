@@ -63,8 +63,7 @@ import {
 } from './d3d10-effect.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { createGraphicsLibraries } from './exports.js';
-import { PCI_VENDOR_IDS } from './adapter.js';
-import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
+import { PCI_VENDOR_IDS, VIDEO_ADAPTER_NAME, videoCard } from '../../win32/devices.js';
 import { REFRESH_HZ, displayModes } from '../../win32/user32/display.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -589,7 +588,8 @@ test('DXGI 1.2 and later: every factory version, a window\'s swap chain from two
     const infoAt = h.box.allocate(32);
     assert.equal(h.box.call(adapter, slot(IDXGIADAPTER3_SLOTS, 'QueryVideoMemoryInfo'),
         [0, 0, infoAt]), S_OK);
-    assert.equal(h.box.memory.readU32(infoAt), 1 << 30, 'the local budget, the adapter\'s memory');
+    assert.equal(h.box.memory.readU32(infoAt), 256 << 20,
+        'the local budget, the adapter\'s memory');
 });
 
 test('DXGI: a factory enumerates its adapter and outputs, and parents lead back', ()=>{
@@ -614,7 +614,7 @@ test('DXGI: a factory enumerates its adapter and outputs, and parents lead back'
     assert.equal(h.box.call(adapter, slot(IDXGIADAPTER_SLOTS, 'GetDesc'), [descAt]), S_OK);
     assert.equal(h.box.memory.readU32(descAt), 0x006f0042,
         'the description starts "Bo", as wide characters');
-    assert.equal(h.box.memory.readU32(descAt + 0x110), 1 << 30, 'DedicatedVideoMemory');
+    assert.equal(h.box.memory.readU32(descAt + 0x110), 256 << 20, 'DedicatedVideoMemory');
 
     const outputAt = h.box.place([0]);
     assert.equal(h.box.call(adapter, slot(IDXGIADAPTER_SLOTS, 'EnumOutputs'), [0, outputAt]),
@@ -2639,6 +2639,7 @@ test('the libraries hand DXGI the window\'s client area for a swap chain asked f
                         createSampler: (/** @type {any} */ descriptor)=>({ descriptor }) })
                     : null),
                 available: ()=>false,
+                card: ()=>videoCard(),
             },
             only: ['D3D10.dll', 'DXGI.dll'],
             memory: box.services,
@@ -2701,7 +2702,7 @@ test('DXGI names the adapter, the output and the monitor as user32 and Direct3D 
         scratches: testScratch,
         graphics: { create: (/** @type {string} */ name, /** @type {any} */ caps)=>
             createDirect3D10({ ...deviceRooms(), ...caps }), available: ()=>false,
-        adapter: ()=>({ vendor: 'nvidia' }), videoMemory: ()=>null },
+        card: ()=>videoCard({ vendor: 'nvidia' }) },
         only: ['D3D10.dll', 'DXGI.dll'],
         memory: box.services,
         publishInterface: box.publishInterface,

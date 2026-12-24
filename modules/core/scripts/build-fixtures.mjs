@@ -254,6 +254,9 @@ const PROGRAMS = [
     // DirectDraw at both widths, from one source.
     { name: 'ddraw', source: 'ddraw.c', cxx: false },
     { name: 'ddraw64', source: 'ddraw.c', cxx: false, x64: true },
+    // Which card the machine has, asked of every API at both widths.
+    { name: 'card', source: 'card.c', cxx: false },
+    { name: 'card64', source: 'card.c', cxx: false, x64: true },
     { name: 'addr64', source: 'addr64.c', cxx: false, x64: true },
     // The out-of-process servers again at 64 bits, from the same sources.
     { name: 'com64', source: 'com.c', cxx: false, x64: true },

@@ -1692,7 +1692,7 @@ export function createHarness(canvas, how = {}){
      *           commandLine?: string,
      *           concurrency?: import('../../../src/concurrency.js').Concurrency,
      *           windows?: 'win2000' | 'winxp' | 'win7' | 'win10',
-     *           gpuProfile?: 'sm1' | 'sm2' | 'sm3' | 'sm4' | 'host',
+     *           gpuProfile?: 'sm1' | 'sm2' | 'sm3' | 'sm4' | 'sm5' | 'host',
      *           sidecarHooks?: { spec: any, source: string },
      *           logCategories?: Record<string, string>,
      *           logCapacity?: number, logBytes?: number, journalLines?: number,

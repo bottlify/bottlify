@@ -203,6 +203,12 @@ const OWN_CODE = {
             import('./offline/functions.js'),
             import('./netapi32/workstation.js')),
     },
+    'nvapi.dll': {
+        code: ()=>import('./nvapi/functions.js'),
+    },
+    'nvapi64.dll': {
+        code: ()=>import('./nvapi/functions.js'),
+    },
     'ODBC32.dll': {
         code: ()=>import('./odbc32/functions.js'),
         ordinals: (/** @type {any} */ code)=>code.ODBC32_ORDINALS,

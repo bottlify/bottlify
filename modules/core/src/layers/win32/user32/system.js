@@ -58,7 +58,9 @@ import { textAs } from './unicode.js';
 import { HWND_BROADCAST, createWindowDirectory } from './directory.js';
 import { LOGFONT, logFontBytes, logFontWith, readLogFont } from '../gdi32/structs.js';
 import { ANY_WINDOW, threadIdOf } from './messages.js';
-import { DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME } from '../devices.js';
+import {
+    DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME, videoCard, videoHardwareId,
+} from '../devices.js';
 import { createRefusals } from '../common/refusal.js';
 import { afterWait } from './after-wait.js';
 import { paired } from '../common/text.js';
@@ -2857,7 +2859,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const who = adapter
             ? { name: DISPLAY_DEVICE_NAME, description: VIDEO_ADAPTER_NAME,
                 flags: DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE,
-                id: '' }
+                id: videoHardwareId(host.videoCard ?? videoCard()) }
             : { name: '', description: 'Default Monitor',
                 flags: DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_ACTIVE,
                 id: DEFAULT_MONITOR_ID };

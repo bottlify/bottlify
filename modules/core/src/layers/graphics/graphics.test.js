@@ -1308,24 +1308,6 @@ test('a hidden cooperative window leaves the picture to the program\'s topmost s
         'a shown cooperative window under the game window is covered as before');
 });
 
-test('the card\'s memory is the choice\'s era, and a configured figure overrides it', async()=>{
-    const MB = 1024 * 1024;
-    /** @param {any} config */
-    const reported = async config=>{
-        const api = await graphicsModule.create(config, await hostWith(fakeMemory()));
-        const figures = { module: api.videoMemory() };
-        await graphicsModule.dispose();
-        return figures;
-    };
-    assert.equal((await reported({ choice: 'directx7' })).module, 64 * MB);
-    assert.equal((await reported({ choice: 'directx8' })).module, 128 * MB);
-    assert.equal((await reported({ choice: 'directx9' })).module, 256 * MB);
-    assert.equal((await reported({ choice: 'directx10' })).module, 1024 * MB);
-    assert.equal((await reported({})).module, 256 * MB, 'no choice is a DirectX 9 card');
-    const configured = await reported({ choice: 'directx10', videoMemory: 512 });
-    assert.equal(configured.module, 512 * MB, 'the configuration names the figure');
-});
-
 test('a swap chain\'s window that has the screen shows its frame with the windows over it laid'
     + ' over it, not its own surface', ()=>{
     // A box over a DXGI picture that had the screen stood on the window's own

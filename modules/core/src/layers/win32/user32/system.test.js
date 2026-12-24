@@ -28,6 +28,7 @@ import { createRegistryService } from '../advapi32/registry-service.js';
 import { png } from '../../media/internal/png.fixture.js';
 import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { videoCard, videoHardwareId } from '../devices.js';
 
 const [DEVMODEA, DEVMODEW] = [DEVMODE.at(4, 1), DEVMODE.at(4, 2)];
 const [DISPLAY_DEVICEA, DISPLAY_DEVICEW] = [DISPLAY_DEVICE.at(4, 1), DISPLAY_DEVICE.at(4, 2)];
@@ -1235,8 +1236,8 @@ test('the display device enumeration names the adapter and the monitor on it', (
         'on the desktop, and the one the desktop is on');
     assert.ok(memory.readCString(DEVICE_BUFFER + DISPLAY_DEVICEA.DeviceString, 128).length > 0,
         'a description a program may show');
-    assert.equal(memory.readCString(DEVICE_BUFFER + DISPLAY_DEVICEA.DeviceID, 128), '',
-        'no plug-and-play path: a card database keyed by one asks Direct3D instead');
+    assert.equal(memory.readCString(DEVICE_BUFFER + DISPLAY_DEVICEA.DeviceID, 128),
+        videoHardwareId(videoCard()), 'the card SetupAPI and Direct3D name');
     assert.equal(memory.bytes[DEVICE_BUFFER + DISPLAY_DEVICEA.DeviceName + 31], 0,
         'the field is written whole, so the caller\'s own stack cannot answer through it');
 

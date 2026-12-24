@@ -29,7 +29,7 @@
 import { dwordBytes } from '../shlwapi/text.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { msToFileTime } from '../kernel32/filetime.js';
-import { VIDEO_DEVICE_ID } from '../devices.js';
+import { VIDEO_ADAPTER_NAME, videoCard, videoDeviceId } from '../devices.js';
 
 const HKEY_LOCAL_MACHINE = 0x80000002;
 const REG_SZ = 1;
@@ -72,16 +72,23 @@ const STANDARD_CLASSES = Object.freeze([
     ['{745a17a0-74d3-11d0-b6fe-00a0c90f57da}', 'HIDClass'],
 ]);
 
-/** The hardware every machine here has, present from the start. */
-const MACHINE_DEVICES = Object.freeze([
+/** Who provides the machine's own drivers, by which its own hardware is known again. */
+const MACHINE_PROVIDER = 'Bottlify';
+
+/**
+ * The hardware every machine here has, present from the start.
+ *
+ * @param {import('../devices.js').VideoCard} card
+ */
+const machineDevices = card=>[
     {
-        id: VIDEO_DEVICE_ID,
+        id: videoDeviceId(card),
         classGuid: '{4d36e968-e325-11ce-bfc1-08002be10318}',
         className: 'Display',
-        description: 'WebGPU Display Adapter',
+        description: VIDEO_ADAPTER_NAME,
         // Its driver is the browser's: what the driver key says of it.
-        driver: { description: 'WebGPU Display Adapter', provider: 'Bottlify',
-            version: '1.0.0.0', date: [2026, 1, 1] },
+        driver: { description: VIDEO_ADAPTER_NAME, provider: MACHINE_PROVIDER,
+            version: card.driverVersion, date: card.driverDate },
         interfaces: ['{5b45201d-f2f2-4f3b-85bb-30ff1f953599}',
             '{1ca05180-a699-450a-9a0c-de4fbe3ddd89}'],
     },
@@ -92,7 +99,7 @@ const MACHINE_DEVICES = Object.freeze([
         description: 'Default Monitor',
         interfaces: ['{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}'],
     },
-]);
+];
 
 /**
  * @typedef {Object} DeviceInterface
@@ -213,6 +220,13 @@ export function createDeviceStore(hive){
         const phantom = hive.getValue(key, 'Phantom')?.data;
         return !(phantom instanceof Uint8Array && phantom.length >= 4
             && new DataView(phantom.buffer, phantom.byteOffset).getUint32(0, true) !== 0);
+    };
+
+    /** Who provides an instance's driver, '' for one with none. @param {string} id */
+    const providerOf = id=>{
+        const path = store.driverPath(id);
+        const key = path ? open(path) : null;
+        return key ? textOf(hive.getValue(key, 'ProviderName')?.data) : '';
     };
 
     /** The class an instance's key names, GUID_NULL for none. @param {string} id */
@@ -524,10 +538,24 @@ export function createDeviceStore(hive){
         /**
          * The machine's own hardware, there unless the registry already has
          * it: laid as the machine's own keys (`asMachine`), furnished and
-         * announced as no change of the program's.
+         * announced as no change of the program's. A card the machine was shown with
+         * before is taken out: it has one.
+         *
+         * @param {import('../devices.js').VideoCard} [card]
          */
-        seedMachine(){
+        seedMachine(card = videoCard()){
+            const devices = machineDevices(card);
             hive.asMachine(()=>{
+                for (const id of store.allInstances())
+                {
+                    if (id.startsWith('PCI\\VEN_') && id !== videoDeviceId(card)
+                        && (providerOf(id) === MACHINE_PROVIDER
+                            // From before the card had a driver.
+                            || id === videoDeviceId(videoCard())))
+                    {
+                        store.removeInstance(id);
+                    }
+                }
                 for (const [guid, name] of STANDARD_CLASSES)
                 {
                     const { key: installed } = hive.create(machine(), `${CLASS_KEY}\\${guid}`);
@@ -536,7 +564,7 @@ export function createDeviceStore(hive){
                         hive.setValue(installed, 'Class', REG_SZ, sz(name));
                     }
                 }
-                for (const device of MACHINE_DEVICES)
+                for (const device of devices)
                 {
                     if (!store.exists(device.id))
                     {

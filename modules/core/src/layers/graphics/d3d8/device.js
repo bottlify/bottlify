@@ -4038,12 +4038,12 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
 
 /** @param {number} format @returns {boolean} a format this layer lays out, and a colour one */
 function isColourFormat(format){
-    return FORMAT_INFO[format] !== undefined && !FORMAT_INFO[format].depth;
+    return FORMAT_INFO[format]?.depth === false && !FORMAT_INFO[format].driver;
 }
 
 /** @param {number} format */
 function isDepthFormat(format){
-    return FORMAT_INFO[format] !== undefined && FORMAT_INFO[format].depth === true;
+    return FORMAT_INFO[format]?.depth === true && !FORMAT_INFO[format].driver;
 }
 
 /**
