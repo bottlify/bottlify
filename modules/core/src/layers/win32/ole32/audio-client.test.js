@@ -77,6 +77,8 @@ function fakeTrack(){
     return {
         /** @type {Uint8Array[]} */
         written: [],
+        /** Where in the guest each piece was read. @type {number[]} */
+        from: [],
         heard: 0,
         paused: false,
         gain: 1,
@@ -87,6 +89,13 @@ function fakeTrack(){
         write(data){
             this.written.push(data);
             return data.length / BLOCK;
+        },
+        /** @param {number} length @param {Function} produce @param {number} source */
+        writeMade(length, produce, source){
+            const data = new Uint8Array(length);
+            produce(source, length, data, 0);
+            this.from.push(source);
+            return this.write(data);
         },
         pending(){
             return this.written.reduce((sum, data)=>sum + data.length, 0) / BLOCK - this.heard / BLOCK;
@@ -599,9 +608,7 @@ test('render borrows the guest queue through wrap, partial silence and the last 
     const [track] = s.tracks;
     track.capacityFrames = 6000;
     s.write(render, 24000);
-    const first = track.written[0];
-    assert.equal(first.buffer === s.bytes.buffer, true, 'the mixer read a guest view');
-    const at = first.byteOffset;
+    const [at] = track.from;
     track.heard = 3000 * BLOCK;
     assert.equal(s.call(render, 'GetBuffer', [3000, OUT]), S_OK);
     assert.equal(s.view.getUint32(OUT, true), at);
@@ -614,7 +621,7 @@ test('render borrows the guest queue through wrap, partial silence and the last 
     }
     const last = track.written.at(-1);
     assert.equal(last.byteLength, 2000 * BLOCK);
-    assert.equal(last.byteOffset, at);
+    assert.equal(track.from.at(-1), at);
     assert.ok(last.every((/** @type {number} */ b)=>b === 0));
     assert.ok(track.written.at(-2).every((/** @type {number} */ b)=>b === 0x11));
     assert.equal(s.clients.diagnostics()[0].queuedBytes, 0);
@@ -632,7 +639,7 @@ test('render compacts only a split loan and can drain during GetBuffer', ()=>{
     const [track] = s.tracks;
     track.capacityFrames = 6000;
     s.write(render, 14000);
-    const at = track.written[0].byteOffset;
+    const [at] = track.from;
     s.bytes.fill(7, at + 10000 * BLOCK, at + 14000 * BLOCK);
     track.heard = 4000 * BLOCK;
     assert.equal(s.call(render, 'GetBuffer', [14000, OUT]), S_OK);
@@ -641,10 +648,10 @@ test('render compacts only a split loan and can drain during GetBuffer', ()=>{
     assert.equal(s.padding(client), 4000);
     assert.ok(track.written.at(-1).every((/** @type {number} */ b)=>b === 7));
     assert.equal(s.call(render, 'ReleaseBuffer', [14000, 0]), S_OK);
-    assert.equal(track.written.at(-1).byteOffset, at + 4000 * BLOCK);
+    assert.equal(track.from.at(-1), at + 4000 * BLOCK);
     assert.equal(s.clients.diagnostics()[0].queuedBytes, 12000 * BLOCK);
     assert.equal(s.call(client, 'Reset'), S_OK);
     assert.equal(s.clients.diagnostics()[0].queuedBytes, 0);
     s.write(render, 1);
-    assert.equal(track.written.at(-1).byteOffset, at);
+    assert.equal(track.from.at(-1), at);
 });

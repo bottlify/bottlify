@@ -18,12 +18,8 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
-import { launchWithGpu, shutdown } from '../lib/browser.mjs';
-import { CdpEndpoint } from '../lib/cdp.mjs';
-import { serveStatic } from '../lib/server.mjs';
+import { onGatePage, sound } from './gate-page.mjs';
 import { PATCH_BYTES, TESSELLATOR_BINDINGS, TESSELLATOR_WGSL }
     from '../../modules/core/src/layers/graphics/d3d10/tessellator-wgsl.js';
 import { parseDxbc } from '../../modules/core/src/layers/graphics/d3d10/dxbc.js';
@@ -38,7 +34,6 @@ import { HULL_BINDING, linkHull } from '../../modules/core/src/layers/graphics/d
 import { tessellate } from '../../modules/core/src/layers/graphics/d3d10/tessellator.js';
 import { isMain } from '../lib/common.mjs';
 
-const TOOL_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
 const CORPUS = new URL('../../modules/core/src/layers/graphics/d3d10/tess-corpus.json.gz',
     import.meta.url);
 /** Patches a dispatch, so no answer outgrows what one evaluation hands back. */
@@ -48,7 +43,7 @@ const BATCH = 100;
 function pageRunner(){
     const page = /** @type {any} */ (globalThis);
     page.tessDevice = (async()=>{
-        const adapter = await navigator.gpu?.requestAdapter();
+        const adapter = await /** @type {any} */ (navigator).gpu?.requestAdapter();
         if (!adapter)
         {
             return { error: 'no adapter' };
@@ -56,10 +51,6 @@ function pageRunner(){
         return { device: await adapter.requestDevice(),
             info: { vendor: adapter.info?.vendor, architecture: adapter.info?.architecture } };
     })();
-    /**
-     * @param {string} source @param {any} bindings @param {number} patchBytes
-     * @param {number[]} words  the patches' 32-bit words
-     */
     /**
      * A hull program over `patchCount` patches of `inputs` (the input control
      * points' words), its records then tessellated on the device as they
@@ -81,7 +72,7 @@ function pageRunner(){
         const MAP_READ = 0x1;
         /** @param {number} size @param {number} usage */
         const make = (size, usage)=>device.createBuffer({ size: Math.max(16, size), usage });
-        /** @param {GPUBuffer} buffer @param {number} size @returns {Promise<ArrayBuffer>} */
+        /** @param {any} buffer @param {number} size @returns {Promise<ArrayBuffer>} */
         const readBack = async(buffer, size)=>{
             const out = make(size, COPY_DST | MAP_READ);
             const encoder = device.createCommandEncoder();
@@ -124,8 +115,8 @@ function pageRunner(){
             entryPoint: 'tessellatePatches' } });
         const counts = make(patchCount * 8, STORAGE | COPY_SRC);
         /**
-         * @param {number} write @param {GPUBuffer} offsets @param {GPUBuffer} pointsOut
-         * @param {GPUBuffer} indicesOut
+         * @param {number} write @param {any} offsets @param {any} pointsOut
+         * @param {any} indicesOut
          */
         const tess = (write, offsets, pointsOut, indicesOut)=>{
             const p = make(16, UNIFORM | COPY_DST);
@@ -174,6 +165,10 @@ function pageRunner(){
         const invalid = await device.popErrorScope();
         return invalid ? { error: `validation: ${invalid.message}` } : result;
     };
+    /**
+     * @param {string} source @param {any} bindings @param {number} patchBytes
+     * @param {number[]} words  the patches' 32-bit words
+     */
     page.tessRun = async(source, bindings, patchBytes, words)=>{
         const opened = await page.tessDevice;
         if (opened.error)
@@ -196,7 +191,7 @@ function pageRunner(){
         const patches = make(words.length * 4, STORAGE | COPY_DST);
         device.queue.writeBuffer(patches, 0, new Uint32Array(words));
         const counts = make(count * 8, STORAGE | COPY_SRC);
-        /** @param {GPUBuffer} buffer @param {number} size @returns {Promise<ArrayBuffer>} */
+        /** @param {any} buffer @param {number} size @returns {Promise<ArrayBuffer>} */
         const readBack = async(buffer, size)=>{
             const out = make(size, COPY_DST | MAP_READ);
             const encoder = device.createCommandEncoder();
@@ -208,8 +203,8 @@ function pageRunner(){
             return copy;
         };
         /**
-         * @param {number} write @param {GPUBuffer} offsets @param {GPUBuffer} points
-         * @param {GPUBuffer} indices
+         * @param {number} write @param {any} offsets @param {any} points
+         * @param {any} indices
          */
         const dispatch = (write, offsets, points, indices)=>{
             const params = make(16, UNIFORM | COPY_DST);
@@ -286,30 +281,16 @@ function patchWords(one){
 /**
  * The hull fixture on two patches, its records tessellated on the device.
  *
- * @param {CdpEndpoint} cdp @param {string} sessionId
+ * @param {import('./gate-page.mjs').Call} call
  * @returns {Promise<number>} how many checks failed
  */
-async function hullCase(cdp, sessionId){
+async function hullCase(call){
     const linked = linkHull(/** @type {any} */ (parseDxbc(forkPhaseHullShader())));
     const bits = (/** @type {number} */ value)=>new Uint32Array(new Float32Array([value]).buffer)[0];
     const corners = [[0, 0, 0, 1], [0, 2, 0, 1], [2, 0, 0, 1], [2, 2, 0, 1]];
     const inputs = [[1, 2, 3, 0], [-1, -1, 0, 0]];
-    const answer = await cdp.send('Runtime.evaluate', {
-        expression: `hullRun(${JSON.stringify(linked.code)}, ${JSON.stringify(HULL_BINDING)}, ${
-            JSON.stringify(inputs.flat().map(bits))}, 2, ${JSON.stringify(linked.stage)}, ${
-            JSON.stringify(TESSELLATOR_WGSL)}, ${JSON.stringify(TESSELLATOR_BINDINGS)})`
-            + '.then(r => JSON.stringify(r))',
-        awaitPromise: true, returnByValue: true,
-    }, sessionId);
-    if (answer.exceptionDetails)
-    {
-        throw new Error(`page threw: ${JSON.stringify(answer.exceptionDetails)}`);
-    }
-    const got = JSON.parse(answer.result.value);
-    if (got.error)
-    {
-        throw new Error(got.error);
-    }
+    const got = sound(await call('hullRun', linked.code, HULL_BINDING, inputs.flat().map(bits), 2,
+        linked.stage, TESSELLATOR_WGSL, TESSELLATOR_BINDINGS));
     const expectedPoints = inputs.flatMap(input=>corners.flatMap(corner=>
         corner.map((value, k)=>bits(value + input[k]))));
     const expectedConstants = inputs.flatMap(input=>{
@@ -339,63 +320,16 @@ async function hullCase(cdp, sessionId){
 
 async function main(){
     const corpus = JSON.parse(gunzipSync(readFileSync(CORPUS)).toString());
-    // The core's sources at /src/: the draw case runs the engine's own device.
-    const server = await serveStatic({ sandboxDir: TOOL_ROOT,
-        srcDir: resolve(TOOL_ROOT, '../../modules/core/src') });
-    const extraFlags = process.argv.flatMap((arg, at)=>(arg === '--chrome-flag'
-        ? [process.argv[at + 1]] : []));
-    const browser = await launchWithGpu({ headed: process.argv.includes('--headed'), extraFlags });
-    /** @type {CdpEndpoint | null} */
-    let cdp = null;
     let failed = 0;
     let points = 0;
-    try
-    {
-        cdp = new CdpEndpoint(browser.browserWs);
-        await cdp.open();
-        const { targetId } = await cdp.send('Target.createTarget',
-            { url: `http://127.0.0.1:${server.port}/sandbox/shader-gate.html` });
-        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-        await cdp.send('Runtime.enable', {}, sessionId);
-        for (let tries = 0; ; tries++)
-        {
-            const loaded = await cdp.send('Runtime.evaluate', {
-                expression: 'location.pathname.endsWith(\'shader-gate.html\')'
-                    + ' && document.readyState === \'complete\'',
-                returnByValue: true,
-            }, sessionId);
-            if (loaded.result?.value === true)
-            {
-                break;
-            }
-            if (tries > 100)
-            {
-                throw new Error('the gate page did not load');
-            }
-            await new Promise(done=>setTimeout(done, 100));
-        }
-        await cdp.send('Runtime.evaluate', { expression: `(${pageRunner.toString()})();`
-            + ` (${drawPageRunner.toString()})(); null` }, sessionId);
+    await onGatePage([pageRunner, drawPageRunner], async call=>{
         let adapter = null;
         for (let from = 0; from < corpus.cases.length; from += BATCH)
         {
             const batch = corpus.cases.slice(from, from + BATCH);
             const words = batch.flatMap(patchWords);
-            const answer = await cdp.send('Runtime.evaluate', {
-                expression: `tessRun(${JSON.stringify(TESSELLATOR_WGSL)}, ${
-                    JSON.stringify(TESSELLATOR_BINDINGS)}, ${PATCH_BYTES}, ${
-                    JSON.stringify(words)}).then(r => JSON.stringify(r))`,
-                awaitPromise: true, returnByValue: true,
-            }, sessionId);
-            if (answer.exceptionDetails)
-            {
-                throw new Error(`page threw: ${JSON.stringify(answer.exceptionDetails)}`);
-            }
-            const ran = JSON.parse(answer.result.value);
-            if (ran.error)
-            {
-                throw new Error(ran.error);
-            }
+            const ran = sound(await call('tessRun', TESSELLATOR_WGSL,
+                TESSELLATOR_BINDINGS, PATCH_BYTES, words));
             adapter = ran.adapter;
             batch.forEach((/** @type {any} */ one, /** @type {number} */ k)=>{
                 const got = ran.results[k];
@@ -421,27 +355,21 @@ async function main(){
         }
         console.log(`${corpus.cases.length - failed}/${corpus.cases.length} patches as the`
             + ` reference, ${points} points; adapter ${JSON.stringify(adapter)}`);
-        failed += await hullCase(cdp, sessionId);
-        failed += await scanCases(cdp, sessionId);
-        failed += await fetchCases(cdp, sessionId);
+        failed += await hullCase(call);
+        failed += await scanCases(call);
+        failed += await fetchCases(call);
         for (const way of ['direct', 'indexed, indirect', 'indirect'])
         {
-            failed += await drawCase(cdp, sessionId, { vs: passThroughVertexShader(),
+            failed += await drawCase(call, { vs: passThroughVertexShader(),
                 // Fractional odd at 4: five segments a side, two of them thin.
                 hs: quadHullShader({ factor: 4, partitioning: 3,
                     corners: [[0, 0], [0, 2], [1, 0], [1, 2]] }),
                 ds: quadDomainShader(), ps: colouredPixelShader() }, way);
         }
-        failed += await cullCases(cdp, sessionId, passQuadHullShader, {
+        failed += await cullCases(call, passQuadHullShader, {
             vs: passThroughVertexShader(), ds: lerpQuadDomainShader(),
             ps: colouredPixelShader() });
-    }
-    finally
-    {
-        cdp?.close();
-        await shutdown(browser);
-        await server.close();
-    }
+    });
     process.exitCode = failed === 0 ? 0 : 1;
 }
 
