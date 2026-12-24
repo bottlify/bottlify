@@ -18,7 +18,8 @@ import * as engine from '../../../../cork/src/index.js';
 import { scrambleFrames } from '../../../../cork/src/testing/frames.js';
 import { createPort } from '../../system/port.js';
 import { createCorkHost } from '../cpu/internal/cork-host.js';
-import { backDisjoint, testAccount, testRun } from '../cpu/testing.fixture.js';
+import { backDisjoint } from '../cpu/disjoint-frames.fixture.js';
+import { testAccount, testRun } from '../cpu/testing.fixture.js';
 import { createAccessors } from './internal/accessors.js';
 import { Access, RegionKind, createRegionMap } from './internal/regions.js';
 

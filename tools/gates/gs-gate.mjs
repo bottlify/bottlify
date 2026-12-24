@@ -24,24 +24,19 @@
  * Exits 1 on any difference.
  */
 
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { launchWithGpu, shutdown } from '../lib/browser.mjs';
-import { CdpEndpoint } from '../lib/cdp.mjs';
-import { serveStatic } from '../lib/server.mjs';
+import { onGatePage } from './gate-page.mjs';
 import {
     passThroughVertexShader, triangleGeometryShader,
 } from '../../modules/core/src/layers/graphics/d3d10/shader-fixtures.js';
 import { isMain } from '../lib/common.mjs';
 
-const TOOL_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
 const NO_RASTERIZED_STREAM = 0xffffffff;
 
 /** What runs in the page: a scene drawn through the engine's device, and what it streamed. */
 function pageRunner(){
     const page = /** @type {any} */ (globalThis);
     page.gsDevice = (async()=>{
-        const adapter = await navigator.gpu?.requestAdapter();
+        const adapter = await /** @type {any} */ (navigator).gpu?.requestAdapter();
         return adapter ? { device: await adapter.requestDevice() } : { error: 'no adapter' };
     })();
     /** @param {any} scene */
@@ -52,39 +47,10 @@ function pageRunner(){
             return { error: opened.error };
         }
         const device = opened.device;
-        const { D3D11CreateDevice } = await import('/src/layers/graphics/d3d10/device.js');
-        const { createBackend } = await import('/src/layers/graphics/webgpu/backend.js');
-        // The backend's rooms, held in a real cache as a run's are.
-        const { testScratch } = await import('/src/layers/cache/testing.fixture.js');
-        /** @type {string[]} */
-        const said = [];
-        device.pushErrorScope('validation');
-        const backend = createBackend({ scratches: testScratch,
-            device, queue: device.queue, presentTo: ()=>{} });
-        /** @type {any} */
-        const out = { wantDevice: true, wantContext: true };
-        const hr = D3D11CreateDevice(null, 1, null, 0, [0xb000], out, {
-            backend,
-            createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
-            createTexture: (/** @type {any} */ descriptor)=>device.createTexture(descriptor),
-            divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
-                said.push(detail),
-        });
-        if (hr !== 0)
-        {
-            return { error: `D3D11CreateDevice answered ${hr}` };
-        }
-        const d3d = out.device;
-        const context = out.context;
+        const { openDrawingDevice } = await import('/sandbox/drawing-device.mjs');
+        const { d3d, context, said, check, failure } = openDrawingDevice(device);
         /** @type {any} */
         const made = {};
-        /** @param {string} what @param {number} answer */
-        const check = (what, answer)=>{
-            if (answer !== 0)
-            {
-                throw new Error(`${what} answered ${answer >>> 0}`);
-            }
-        };
         const shader = (/** @type {number[]} */ words)=>new Uint8Array(words);
         check('CreateTexture2D', d3d.CreateTexture2D({ Width: 16, Height: 8, MipLevels: 1,
             ArraySize: 1, Format: 28, SampleDesc: { Count: 1, Quality: 0 }, Usage: 0,
@@ -154,23 +120,10 @@ function pageRunner(){
                 ? [Number(view.getBigUint64(0, true)), Number(view.getBigUint64(8, true))]
                 : [view.getUint32(0, true)]);
         }
-        const failure = await device.popErrorScope();
-        return { words, answers, said, error: failure?.message ?? null,
+        const refused = await failure();
+        return { words, answers, said, error: refused,
             geometry: d3d.diagnostics().geometry, failures: d3d.diagnostics().failures };
     };
-}
-
-/** @param {any} cdp @param {string} sessionId @param {string} expression */
-async function evaluate(cdp, sessionId, expression){
-    const answer = await cdp.send('Runtime.evaluate', {
-        expression: `${expression}.then(r => JSON.stringify(r))`,
-        awaitPromise: true, returnByValue: true,
-    }, sessionId);
-    if (answer.exceptionDetails)
-    {
-        throw new Error(`page threw: ${JSON.stringify(answer.exceptionDetails)}`);
-    }
-    return JSON.parse(answer.result.value);
 }
 
 /** Four vertices, each its own position: (k, k + 0.25, k + 0.5, 1). */
@@ -200,44 +153,13 @@ const CASES = [
 ];
 
 async function main(){
-    const server = await serveStatic({ sandboxDir: TOOL_ROOT,
-        srcDir: resolve(TOOL_ROOT, '../../modules/core/src') });
-    const extraFlags = process.argv.flatMap((arg, at)=>(arg === '--chrome-flag'
-        ? [process.argv[at + 1]] : []));
-    const browser = await launchWithGpu({ headed: process.argv.includes('--headed'), extraFlags });
-    /** @type {CdpEndpoint | null} */
-    let cdp = null;
     let failed = 0;
-    try
-    {
-        cdp = new CdpEndpoint(browser.browserWs);
-        await cdp.open();
-        const { targetId } = await cdp.send('Target.createTarget',
-            { url: `http://127.0.0.1:${server.port}/sandbox/shader-gate.html` });
-        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-        await cdp.send('Runtime.enable', {}, sessionId);
-        for (let tries = 0; ; tries++)
-        {
-            const loaded = await cdp.send('Runtime.evaluate', {
-                expression: 'document.readyState === \'complete\'', returnByValue: true,
-            }, sessionId);
-            if (loaded.result?.value === true)
-            {
-                break;
-            }
-            if (tries > 100)
-            {
-                throw new Error('the gate page did not load');
-            }
-            await new Promise(done=>setTimeout(done, 100));
-        }
-        await cdp.send('Runtime.evaluate', { expression: `(${pageRunner.toString()})(); null` },
-            sessionId);
+    await onGatePage([pageRunner], async call=>{
         for (const one of CASES)
         {
             const scene = { ...one.scene, vs: [...passThroughVertexShader()],
                 gs: [...one.scene.gs], vertices: VERTICES, entries: POSITION_OUT, strides: [16] };
-            const got = await evaluate(cdp, sessionId, `gsRun(${JSON.stringify(scene)})`);
+            const got = await call('gsRun', scene);
             const words = got.words?.slice(0, one.words.length) ?? [];
             const rest = got.words?.slice(one.words.length) ?? [];
             const fine = !got.error && got.said.length === 0
@@ -251,13 +173,7 @@ async function main(){
             } against ${JSON.stringify({ words: one.words,
                 answers: one.answers })}`}`);
         }
-    }
-    finally
-    {
-        cdp?.close();
-        await shutdown(browser);
-        await server.close();
-    }
+    });
     process.exitCode = failed === 0 ? 0 : 1;
 }
 
