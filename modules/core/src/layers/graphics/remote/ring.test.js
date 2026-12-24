@@ -230,6 +230,30 @@ test('a close ends the reader\'s serving, once what was written before is read',
     assert.equal(out.publish(KIND.BATCH, 0), 0, 'nothing written, nothing sent');
 });
 
+test('a record that cannot be taken fails the serving, at once or after a wait', async t=>{
+    for (const waits of [false, true])
+    {
+        const { out, into } = pair(16 << 10, ()=>{
+            throw new Error('not played');
+        });
+        t.after(()=>out.close());
+        const send = ()=>{
+            out.writer.value(1, NONE);
+            out.publish(KIND.BATCH, 0);
+        };
+        if (!waits)
+        {
+            send();
+        }
+        const served = into.serve();
+        if (waits)
+        {
+            send();
+        }
+        await assert.rejects(served, /not played/);
+    }
+});
+
 test('two offsets reopen both rings and the shared bell after memory growth', async()=>{
     const run = await createMemory({ memory: { hot: 4 << 20 } });
     const { places } = placeRings(run, { calls: 16384, replies: 4096 });
