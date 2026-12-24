@@ -1120,6 +1120,15 @@ export function createBackend(options){
      * @param {any} texture
      */
     const destroyTexture = texture=>{
+        // Texels still waiting for the next frame's encoder go with it: a copy into a texture
+        // destroyed meanwhile has the whole frame refused.
+        for (let at = pendingCopies.length - 1; at >= 0; at--)
+        {
+            if (pendingCopies[at].destination.texture === texture)
+            {
+                pendingCopies.splice(at, 1)[0].source.buffer.destroy();
+            }
+        }
         texture.destroy();
         profiler.count('surfacesDestroyed');
     };
