@@ -314,8 +314,44 @@ export const GL_DOUBT = Object.freeze({
     EPOCH: 72,
 });
 
+/** The texture targets a unit binds, in the order of its words in `GL_BOUND.TEXTURES`. */
+export const GL_TEXTURE_SLOTS = Object.freeze([0x0de1, 0x8513, 0x806f, 0x0de0, 0x84f5, 0x8c1a,
+    0x8c18, 0x9009, 0x8c2a, 0x9100, 0x9102]);
+/** The units that have words there, and the words of each. */
+export const GL_UNITS = 16;
+export const GL_UNIT_WORDS = 16;
+
+/**
+ * And what is bound and selected beside what a draw's routine checks: kept by the routines, and
+ * written by the host after a call of its own that may change it (`boundWords`), all in a row.
+ */
+export const GL_BOUND = Object.freeze({
+    /** The active texture unit, from 0. */
+    ACTIVE_UNIT: 128,
+    VERTEX_PROGRAM: 132,
+    FRAGMENT_PROGRAM: 136,
+    MATRIX_MODE: 140,
+    /** How many matrices each stack has saved: the modelview's, the projection's, a unit's. */
+    MODELVIEW_DEPTH: 144,
+    PROJECTION_DEPTH: 148,
+    TEXTURE_DEPTHS: 152,
+    /** Each unit's texture of each of `GL_TEXTURE_SLOTS`. */
+    TEXTURES: 152 + GL_UNITS * 4,
+    END: 152 + GL_UNITS * 4 + GL_UNITS * GL_UNIT_WORDS * 4,
+});
+
+/**
+ * A byte a name of each kind, set where a routine binds it, which may make the object: the
+ * host hands out no such name (`glGen*`). A name past them is found by the object alone.
+ */
+export const GL_NAMES = Object.freeze({
+    TEXTURES: { at: PAGE, most: 16384 },
+    BUFFERS: { at: PAGE + 16384, most: 4096 },
+    PROGRAMS: { at: PAGE + 20480, most: 4096 },
+});
+
 /** Where a context's proved arguments begin (`opengl/proofs.js`), from its block. */
-export const GL_PROOFS = PAGE;
+export const GL_PROOFS = PAGE + 24576;
 
 /**
  * Each array's bit in `GL_BLOCK.ARRAYS` and `CLIENT_ARRAYS`: a generic

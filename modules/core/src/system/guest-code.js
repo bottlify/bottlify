@@ -23,6 +23,7 @@ import { createParts } from './parts.js';
  * @property {readonly ('i32' | 'u32' | 'ptr' | 'f64' | 'f32' | 'f32bits' | 'x87' | 'i64')[]} params
  * @property {'i32' | 'u32' | 'ptr' | 'f64' | 'f32' | 'i64' | 'void'} returns
  * @property {readonly string[]} uses
+ * @property {string} [sig]  its C prototype, `RET Name(params)`, where its comment has one
  */
 
 /**
@@ -101,8 +102,8 @@ export async function loadGuestCode(bits){
  * @returns {GuestFunction}
  */
 export function guestFunctionOf(i386, long){
-    const { convention, params, returns, uses } = i386;
-    return Object.freeze({ convention, params, returns, uses, wide: long !== undefined,
+    const { convention, params, returns, uses, sig } = i386;
+    return Object.freeze({ convention, params, returns, uses, sig, wide: long !== undefined,
         at: (/** @type {32 | 64} */ bits)=>(bits === 64 ? long : i386) });
 }
 

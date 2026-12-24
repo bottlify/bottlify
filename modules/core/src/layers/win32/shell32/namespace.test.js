@@ -489,4 +489,6 @@ test('in a 64-bit process a folder\'s items, their attributes and its outs are p
         m.put(0x150, SFGAO_FOLDER);
         assert.equal(m.call(drive, FOLDER.GetAttributesOf, [2, 0x160, 0x150]), S_OK);
         assert.equal(m.u32(0x150), 0, 'the folder and the file have no attribute in common');
+        assert.equal(m.call(drive, FOLDER.GetDisplayNameOf, [at(0x168), 0, 0x180]), S_OK);
+        assert.equal(m.string(0x188), 'readme.txt', 'STRRET has its union at eight');
     });

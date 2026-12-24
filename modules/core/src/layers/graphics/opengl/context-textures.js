@@ -31,6 +31,7 @@ import {
     dropRgba, forgetRgba, isTextureComplete, keepRgba, levelKey, ownRgba,
     markDirty as markLevelDirty, replaceBytes, rgbaCache,
 } from './objects.js';
+import { GL_TEXTURE_SLOTS } from '../seam/block.js';
 import { collectDeleted, giveBackTexture } from './deleted-objects.js';
 import { transform } from './matrix.js';
 import { CONVENTIONAL_UNITS, TEXTURE_UNITS } from './state.js';
@@ -657,6 +658,17 @@ export function installTextureCalls(context, kernel){
             kernel.side.texCoordsVersion += changed ? 1 : 0;
         },
         activeUnit: ()=>active,
+        /**
+         * A unit's texture of each of `GL_TEXTURE_SLOTS`, into `words` from `at`.
+         *
+         * @param {number} unit @param {Uint32Array} words @param {number} at
+         */
+        unitTextures(unit, words, at){
+            for (let slot = 0; slot < GL_TEXTURE_SLOTS.length; slot++)
+            {
+                words[at + slot] = units[unit].bindings.get(GL_TEXTURE_SLOTS[slot]) ?? 0;
+            }
+        },
 
         /**
          * @param {number} query

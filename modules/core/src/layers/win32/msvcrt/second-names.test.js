@@ -7,6 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { addSecondNames, MSVCRT_SECOND_NAMES, UCRTBASE_SECOND_NAMES } from './second-names.js';
+import { createInvalidParameterRuntime, createInvalidParameterWatch, watchedExports }
+    from './invalid-parameter.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 /** @param {number} argBytes */
@@ -42,5 +44,20 @@ test('an entry the table has already keeps its own, and printf\'s locale forms a
     {
         assert.deepEqual(names.filter(name=>/printf|scanf/.test(name) && !name.startsWith('_o_')),
             [], 'their locale comes before the variadic arguments');
+    }
+});
+
+test('an _l form says its locale, over a table another runtime watches too', ()=>{
+    const watch = createInvalidParameterWatch();
+    const runtime = createInvalidParameterRuntime({ library: 'TEST.dll', callGuest: undefined,
+        exitProcess: undefined, report: undefined });
+    const isalpha = { sig: 'int isalpha(int c)', convention: 'cdecl', handler: ()=>1 };
+    const table = addSecondNames({ ...watchedExports({ isalpha }, watch, runtime) },
+        ['_isalpha_l', '_o__isalpha_l']);
+    const watched = watchedExports(table, watch, runtime);
+    for (const name of ['_isalpha_l', '_o__isalpha_l'])
+    {
+        assert.equal(watched[name].sig, 'int _isalpha_l(int c, _locale_t locale)', name);
+        assert.equal(argBytesOf(watched[name]), 8, name);
     }
 });

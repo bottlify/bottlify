@@ -63,17 +63,13 @@ const SCRATCH = new DataView(new ArrayBuffer(8));
  * it reads the result off the FPU stack and never looks at EAX at all.
  *
  * @param {FloatHost} fpu
- * @param {number} argBytes
+ * @param {string} sig  `RET Name(params)`
  * @param {(args: number[]) => number} compute
- * @param {Record<number, 'f32' | 'f64'>} [floats]  Its floating-point
- *     arguments by their first dword (the bridge's `floats`), which a 64-bit
- *     caller passes in XMM registers.
  */
-export function returningDouble(fpu, argBytes, compute, floats){
+export function returningDouble(fpu, sig, compute){
     return {
+        sig,
         convention: 'cdecl',
-        argBytes,
-        ...floats ? { floats } : {},
         /** @param {number[]} args */
         handler: args=>{
             fpu.setResult(compute(args));
@@ -86,15 +82,13 @@ export function returningDouble(fpu, argBytes, compute, floats){
  * The same for a float result.
  *
  * @param {FloatHost} fpu
- * @param {number} argBytes
+ * @param {string} sig  `RET Name(params)`
  * @param {(args: number[]) => number} compute
- * @param {Record<number, 'f32' | 'f64'>} [floats]
  */
-export function returningSingle(fpu, argBytes, compute, floats){
+export function returningSingle(fpu, sig, compute){
     return {
+        sig,
         convention: 'cdecl',
-        argBytes,
-        ...floats ? { floats } : {},
         /** @param {number[]} args */
         handler: args=>{
             setSingle(fpu, compute(args));

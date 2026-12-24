@@ -214,7 +214,10 @@ flowchart TB
   draws take their blocks from and its replay reads, is memory held in the run's cache
   (`d3d8/render.js` `createUniformArena`, `cache/scratch.js` `hold`), one hold a generation:
   outgrown mid-frame, it holds a larger one and lets the old go only at its next reset, after
-  the frame that read it replayed, and all of them when the device goes. A draw takes a block
+  the frame that read it replayed, and all of them when the device goes. What a level's load
+  needed goes back as the game is played, by one rule (`cache/scratch.js` `Use`): once in 120
+  frames shown, an upload's room, an arena or a page of the uniform ring that is over twice the
+  most asked of it in them is let go of, and an arena no frame took in them. A draw takes a block
   there only where its constants hold other bits than the last draw's of the frame
   (`webgpu/internal/kept-block.js`): each forms its block whole, a shader stage's float
   registers up to the last its shader reads and the few the renderer adds, or the fixed
@@ -227,7 +230,10 @@ flowchart TB
   again with it added. Named by what they hold (a family a program added a face to is named by
   that face's bytes), they are shared by the run's processes; one the cache lets go of is drawn
   again as it is asked for, and one it has no room for is read where it was built for that
-  read and drawn again at the next, counted (`pagesRefused`). A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
+  read and drawn again at the next, counted (`pagesRefused`). A font asked for
+  unsmoothed, any font on a surface of eight bits a pixel and fewer, and GetGlyphOutline's one-bit
+  bitmap have glyphs of their own: laid where the strokes fill whole pixels (`gdi/whole-pixels.js`)
+  and then cut at half a coverage. A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
   GetGlyphOutline, DirectWrite's system faces and D3DX's font read its coverage inside the
   read, and D3DX's font reads it again when it writes its page of the device. An OpenGL sized level's RGBA, which a read-back or a copy makes from its
   bytes on a device, is made again at each read and not kept; the processor's rasteriser keeps
@@ -367,7 +373,10 @@ flowchart TB
   whether an error is possible at all: each keeps the arguments it has seen, with the words of
   the block an error of the call hangs on, and marks the block doubtful at any it has not
   (`opengl/proofs.js`). A run that raised no error proves what it kept; an error, or a call of
-  the host's that may change what an error hangs on, empties the table. With a graphics worker the
+  the host's that may change what an error hangs on, empties the table. Beside that the block
+  keeps what is bound and selected (`GL_BOUND`: the units' textures, the assembly programs, the
+  matrix mode and its stacks' depths) and marks each name a routine binds, which may make an
+  object (`GL_NAMES`), so that `glGen*` hands out none of them. With a graphics worker the
   engine's own context makes no draw of the ring that could leave nothing there but an error it
   can rule out (`passedOn`): the worker's alone does. A draw whose copied
   indices the engine's write watch finds unwritten since before the ring was last read names

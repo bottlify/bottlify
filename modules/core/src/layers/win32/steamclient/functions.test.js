@@ -16,7 +16,7 @@ import { createVolume } from '../kernel32/vfs.js';
 import { createHive } from '../advapi32/registry.js';
 import { createRegistryService } from '../advapi32/registry-service.js';
 import { logHost } from '../../log/testing.fixture.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { argBytesOf, shapeOf } from '../../../system/signature.js';
 
 const ACCOUNT = { steamId: '76561197960287930', accountName: 'someone', apps: [400, 620],
     appId: 620 };
@@ -244,7 +244,7 @@ test('steamclient64.dll: eight-byte slots, eight-byte arguments in one slot, a w
     assert.deepEqual(license.fn.quadwords, [1], 'the CSteamID after this');
     assert.equal(license.fn.handler([user, 0x1234, 0x01100001, 620]), 0,
         'k_EUserHasLicenseResultHasLicense');
-    assert.deepEqual(fns.Steam_GetAPICallResult.quadwords, [1],
+    assert.deepEqual(shapeOf(fns.Steam_GetAPICallResult).quadwords, [1],
         'the handle of the call, after the pipe');
 
     const stats = method(client, 13).fn.handler([client, 1, 1,

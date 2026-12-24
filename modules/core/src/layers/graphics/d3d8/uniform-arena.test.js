@@ -19,7 +19,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createUniformArena } from './render.js';
-import { createScratches } from '../../cache/scratch.js';
+import { SETTLE_FRAMES, createScratches } from '../../cache/scratch.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { ownedSpace } from '../../cache/module.js';
 import { testCache } from '../../cache/testing.fixture.js';
@@ -239,3 +239,48 @@ test('a block taken again in a later frame forgets where the ring laid it', asyn
     assert.equal(block.laying, 0, 'other bytes: laid again');
     arena.release();
 });
+
+test('an arena a level\'s load made large goes back to what its frames take, and stays there',
+    async()=>{
+        const cache = await testCache();
+        const rooms = createScratches(cache.space('scratch').hold);
+        /** The rooms the arena holds now. @type {Set<Uint8Array>} */
+        const live = new Set();
+        const arena = createUniformArena(1024, (name, length)=>{
+            const held = rooms.hold(name, length);
+            live.add(held.bytes);
+            return { bytes: held.bytes, until: held.until, release: ()=>{
+                live.delete(held.bytes);
+                held.release();
+            } };
+        });
+        /** @param {number} draws */
+        const frame = draws=>{
+            arena.reset();
+            const blocks = Array.from({ length: draws }, (_, draw)=>{
+                const { floats } = arena.block(64);
+                assert.ok(floats.every(value=>value === 0));
+                assert.ok([...live].some(({ buffer, byteOffset, byteLength })=>
+                    buffer === floats.buffer && byteOffset <= floats.byteOffset
+                    && floats.byteOffset + 256 <= byteOffset + byteLength), 'in a room held');
+                return floats.fill(draw + 1);
+            });
+            blocks.forEach((floats, draw)=>assert.ok(floats.every(value=>value === draw + 1)));
+        };
+        frame(1000);
+        const loaded = rooms.figures().heldBytes;
+        for (let shown = 0; shown < 2 * SETTLE_FRAMES; shown++)
+        {
+            frame(100);
+        }
+        const { heldBytes, spare } = rooms.figures();
+        assert.ok(loaded >= 1000 * 256 && heldBytes <= 2 * 100 * 256, `${loaded}, ${heldBytes}`);
+        for (let shown = 0; shown < 5 * SETTLE_FRAMES; shown++)
+        {
+            frame(80 + shown % 20);
+        }
+        assert.equal(rooms.figures().byName['d3d/uniforms'].bytes, heldBytes);
+        assert.equal(rooms.figures().spare.asked['d3d/uniforms'], spare.asked['d3d/uniforms'],
+            'no room asked for in play');
+        arena.release();
+    });

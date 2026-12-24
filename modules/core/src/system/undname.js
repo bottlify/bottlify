@@ -18,6 +18,9 @@
  *
  * What cannot be read is answered with the name itself, as the runtime
  * answers a name it does not understand.
+ *
+ * A function's decorated name is its declaration as well: `signatureOfName`
+ * writes the call it states as the C signature every other export has.
  */
 
 /** `__unDName`'s flags. */
@@ -97,6 +100,81 @@ const ACCESS = ['private', 'protected', 'public'];
 
 class Unreadable extends Error {}
 
+/** The types a signature has another word for. @type {Record<string, string>} */
+const SIZED_NAMES = { 'long double': 'double', __int8: 'char', 'unsigned __int8': 'unsigned char',
+    __int16: 'short', 'unsigned __int16': 'unsigned short', __int32: 'int',
+    'unsigned __int32': 'unsigned int' };
+/** What a 64-bit compiler's name has for the integers of a pointer's width. */
+const WIDE_NAMES = /** @type {Record<string, string>} */ ({ __int64: 'ptrdiff_t',
+    'unsigned __int64': 'size_t' });
+
+/** A class passed or returned by value, as a signature names one. */
+export const BY_VALUE = 'class_by_value';
+
+/**
+ * A type of the tree as a signature names it (`kindOf`): any pointer or reference an address,
+ * a 64-bit name's __int64 the size_t or ptrdiff_t it was compiled from.
+ *
+ * @param {Type} type @param {boolean} wide
+ */
+function typeName(type, wide){
+    if (type.kind !== 'basic')
+    {
+        return 'void *';
+    }
+    const { name } = type;
+    // A class's size and an enumeration's name say nothing of the call.
+    if (/^(?:class|struct|union) /.test(name))
+    {
+        return BY_VALUE;
+    }
+    return name.startsWith('enum ') ? 'int' : (wide ? WIDE_NAMES[name] : undefined)
+        ?? SIZED_NAMES[name] ?? name;
+}
+
+/**
+ * The call a C++ function's decorated name states: its convention, whether it is made on an
+ * object, and its types as a signature names them (`typeName`).
+ *
+ * @param {string} mangled
+ * @returns {{ convention: string, instance: boolean, kind: string, args: string[],
+ *     result: string } | null}  null for a name that is no function's
+ */
+export function callOf(mangled){
+    const reader = createReader(mangled, 0);
+    try
+    {
+        reader.symbol();
+        return reader.done() ? reader.call() : null;
+    }
+    catch (e){
+        if (e instanceof Unreadable || e instanceof RangeError)
+        {
+            return null;
+        }
+        throw e;
+    }
+}
+
+/**
+ * That call as a signature, `RET call(params)`: `this` first but for a thiscall's, which is in
+ * ECX, then the address a class returned by value is written to.
+ *
+ * @param {string} mangled @param {{ thiscall?: boolean }} [form]
+ * @returns {string | null}
+ */
+export function signatureOfName(mangled, { thiscall = false } = {}){
+    const call = callOf(mangled);
+    if (call === null)
+    {
+        return null;
+    }
+    const byValue = call.result === BY_VALUE;
+    const params = [...call.instance && !thiscall ? ['void *'] : [], ...byValue ? ['void *'] : [],
+        ...call.args];
+    return `${byValue ? 'void *' : call.result} call(${params.join(', ')})`;
+}
+
 /**
  * The text of a decorated name.
  *
@@ -158,8 +236,22 @@ function createReader(s, flags){
     let names = [];
     /** How many of `names` are current. */
     let top = 0;
-    /** The argument types read so far, which a digit refers back to. @type {string[]} */
+    /**
+     * The argument types read so far, which a digit refers back to: each as the runtime
+     * writes it, and as a signature names it.
+     *
+     * @type {{ text: string, type: () => string }[]}
+     */
     let argTypes = [];
+    /** Whether a 64-bit pointer was read: the name is a 64-bit compiler's. */
+    let wide = false;
+    /**
+     * The function the whole name is.
+     *
+     * @type {{ convention: string, list: typeof argTypes, returns: Type | null,
+     *     instance: boolean, kind: string } | null}
+     */
+    let called = null;
 
     const fail = ()=>{
         throw new Unreadable(s);
@@ -315,7 +407,7 @@ function createReader(s, flags){
         {
             return 'void';
         }
-        return argumentType();
+        return argumentType().text;
     };
 
     /**
@@ -504,6 +596,7 @@ function createReader(s, flags){
             if (consume('E'))
             {
                 found.ptr64 = true;
+                wide = true;
             }
             else if (consume('F'))
             {
@@ -543,12 +636,12 @@ function createReader(s, flags){
 
     /** A function's argument list, to its `@` or its closing `Z`. */
     const argumentList = ()=>{
+        /** @type {typeof argTypes} */
+        const args = [];
         if (consume('X'))
         {
-            return 'void';
+            return [{ text: 'void', type: ()=>'void' }];
         }
-        /** @type {string[]} */
-        const args = [];
         while (peek() !== '@' && peek() !== 'Z')
         {
             if (at >= s.length)
@@ -559,11 +652,11 @@ function createReader(s, flags){
         }
         if (consume('Z'))
         {
-            args.push('...');
-            return args.join(',');
+            args.push({ text: '...', type: ()=>'...' });
+            return args;
         }
         next();
-        return args.join(',');
+        return args;
     };
 
     /** The throw specification after the arguments: `Z`, none. */
@@ -583,12 +676,13 @@ function createReader(s, flags){
             return argTypes[c.charCodeAt(0) - 0x30] ?? fail();
         }
         const start = at;
-        const text = render(typeNode(), '');
+        const node = typeNode();
+        const read = { text: render(node, ''), type: ()=>typeName(node, wide) };
         if (at - start > 1 && argTypes.length < 10)
         {
-            argTypes.push(text);
+            argTypes.push(read);
         }
-        return text;
+        return read;
     };
 
     /** A function's convention, return type, arguments and throw spec. @param {string} suffix */
@@ -599,10 +693,10 @@ function createReader(s, flags){
         {
             returns = returnType();
         }
-        const args = argumentList();
+        const list = argumentList();
         throwSpec();
-        return /** @type {Type} */ ({ kind: 'function', convention, returns, args,
-            thisSuffix: suffix });
+        return { kind: /** @type {const} */ ('function'), convention, returns, list,
+            args: list.map(one=>one.text).join(','), thisSuffix: suffix };
     };
 
     /** A return type: `?` and a qualifier before a class's, the type otherwise. */
@@ -890,9 +984,9 @@ function createReader(s, flags){
         {
             const adjustment = number();
             return `[thunk]:${functionDeclaration(`${name}\`adjustor{${adjustment}}' `, kind,
-                access(group), 'virtual', suffix)}`;
+                access(group), 'virtual', suffix, true)}`;
         }
-        return functionDeclaration(name, kind, access(group), prefix, suffix);
+        return functionDeclaration(name, kind, access(group), prefix, suffix, member !== 1);
     };
 
     /**
@@ -900,13 +994,11 @@ function createReader(s, flags){
      *
      * @param {string} name @param {string} kind @param {string} access
      * @param {string} prefix @param {string} suffix
+     * @param {boolean} [instance]  Called on an object, a `this` before its arguments.
      */
-    const functionDeclaration = (name, kind, access, prefix, suffix)=>{
+    const functionDeclaration = (name, kind, access, prefix, suffix, instance = false)=>{
         const fn = functionNode(suffix);
-        if (fn.kind !== 'function')
-        {
-            return fail();
-        }
+        called = { ...fn, instance, kind };
         let label = name;
         let returns = fn.returns;
         if (kind === 'cast' && returns !== null)
@@ -1012,10 +1104,23 @@ function createReader(s, flags){
         const cv = CV[next()] ?? fail();
         const label = `${name}\`${extended ? 'vtordispex' : 'vtordisp'}{${values.join(',')}}' `;
         return `[thunk]:${functionDeclaration(label, '', access(group), 'virtual',
-            thisSuffix(cv, mods))}`;
+            thisSuffix(cv, mods), true)}`;
     };
 
     return {
+        /** The call the symbol read states; null for one that is no function. */
+        call(){
+            if (called === null)
+            {
+                return null;
+            }
+            const { convention, list, returns, instance, kind } = called;
+            return { convention, instance, kind,
+                args: list.map(one=>one.type()).filter(type=>type !== 'void'),
+                result: returns !== null ? typeName(returns, wide)
+                    : kind === 'constructor' ? 'void *' : 'void' };
+        },
+
         /** A symbol: `?` and a name, or `?$` and a template's name alone. */
         symbol(){
             if (!consume('?'))

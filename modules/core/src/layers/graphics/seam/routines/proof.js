@@ -11,22 +11,26 @@
  */
 
 import { EAX, argAt, imm32 } from './assemble.js';
-import { GL_BLOCK, GL_DOUBT, GL_PROOFS } from '../block.js';
+import { GL } from '../../opengl/constants.js';
+import { STACK_LIMITS } from '../../opengl/matrix.js';
+import { GL_BLOCK, GL_BOUND, GL_DOUBT, GL_PROOFS, GL_UNIT_WORDS } from '../block.js';
 
 /** @typedef {import('./assemble.js').Part} Part */
 
-/** A part of a key: an argument, by place, or a word of the block.
- * @typedef {number | keyof typeof GL_BLOCK | 'BUFFERS'} KeyPart */
+/** A part of a key: an argument, by place, a word of the block, or
+ * the active unit's 2D texture.
+ * @typedef {number | keyof typeof GL_BLOCK | 'BUFFERS' | 'TEXTURE_2D'} KeyPart */
+
+/** @typedef {{ arg: number, values: readonly number[] }} Values */
 
 /**
- * `key`: what an error of the call hangs on, null where the block does not hold it; kept in
- * `places` (a power of two) from `at`. In doubt whatever the key: a call where `primitive`
- * does not allow it, a negative argument of `signs`, `ordered`'s second below its first, and
- * a value `only` does not name, under which the call judges what the key does not hold.
+ * `key`: what an error of the call hangs on, null where the block does not hold it, kept in
+ * `places` (a power of two) from `at`. In doubt whatever the key: outside `primitive`, a
+ * negative one of `signs`, `ordered`'s second below its first, a value `only` does not name.
+ * `stack`: a matrix saved or taken back, no error while there is room or one.
  * @typedef {{ key: readonly KeyPart[] | null, places: number, at: number,
  *     primitive?: 'outside' | 'inside' | 'any', signs?: readonly number[],
- *     ordered?: readonly [number, number], only?: Values }} Proof
- * @typedef {{ arg: number, values: readonly number[] }} Values
+ *     ordered?: readonly [number, number], only?: Values, stack?: 1 | -1 }} Proof
  */
 
 /** How many places in a row a key may lie in, from its own: keys that share one keep both. */
@@ -39,10 +43,46 @@ const SPREAD = 0x9e3779b1;
  * A part of a key into EAX: an argument, or a word of the block.
  *
  * @param {KeyPart} part
- * @returns {Part}
+ * @returns {Part[]}
  */
-const keyAt = part=>(typeof part === 'number' ? argAt([0x8b], EAX, part) // mov eax, [esp+arg]
-    : [0x8b, 0x81, ...imm32(part === 'BUFFERS' ? GL_DOUBT.BUFFERS : GL_BLOCK[part])]);
+const keyAt = part=>(typeof part === 'number' ? [argAt([0x8b], EAX, part)] // mov eax, [esp+arg]
+    : part === 'TEXTURE_2D' ? [
+        [0x8b, 0x81, ...imm32(GL_BOUND.ACTIVE_UNIT)],            // mov eax, [ecx+ACTIVE_UNIT]
+        [0xc1, 0xe0, Math.log2(GL_UNIT_WORDS * 4)],              // shl eax, log2 of a unit's bytes
+        [0x8b, 0x84, 0x01, ...imm32(GL_BOUND.TEXTURES)],         // mov eax, [ecx+eax+TEXTURES]
+    ] : [[0x8b, 0x81, ...imm32(part === 'BUFFERS' ? GL_DOUBT.BUFFERS : GL_BLOCK[part])]]);
+
+/**
+ * The depth of the selected matrix stack raised or lowered; in doubt where the stack is full or
+ * holds none, and of another mode.
+ *
+ * @param {1 | -1} by @returns {Part[]}
+ */
+const stackCode = by=>[
+    [0x8b, 0x81, ...imm32(GL_BOUND.MATRIX_MODE)],                // mov eax, [ecx+MATRIX_MODE]
+    ...[[GL.MODELVIEW, GL_BOUND.MODELVIEW_DEPTH, STACK_LIMITS.modelview],
+        [GL.PROJECTION, GL_BOUND.PROJECTION_DEPTH, STACK_LIMITS.projection],
+        [GL.TEXTURE, GL_BOUND.TEXTURE_DEPTHS, STACK_LIMITS.texture],
+    ].flatMap(([mode, depth, limit])=>/** @type {Part[]} */ ([
+        [0x3d, ...imm32(mode)],                                  // cmp eax, mode
+        { jcc: 0x75, to: `mode${mode}`, near: true },            // jne next
+        ...mode === GL.TEXTURE ? [
+            [0x8b, 0x91, ...imm32(GL_BOUND.ACTIVE_UNIT)],        // mov edx, [ecx+ACTIVE_UNIT]
+            [0x8d, 0x94, 0x91, ...imm32(depth)],                 // lea edx, [ecx+edx*4+depth]
+        ] : [[0x8d, 0x91, ...imm32(depth)]],                     // lea edx, [ecx+depth]
+        ...by === 1 ? [
+            [0x83, 0x3a, limit - 1],                             // cmp dword [edx], limit - 1
+            { jcc: 0x73, to: 'doubt', near: true },              // jae doubt
+            [0xff, 0x02],                                        // inc dword [edx]
+        ] : [
+            [0x83, 0x3a, 0x00],                                  // cmp dword [edx], 0
+            { jcc: 0x74, to: 'doubt', near: true },              // je doubt
+            [0xff, 0x0a],                                        // dec dword [edx]
+        ],
+        { jcc: 0xeb, to: 'proved', near: true },                 // jmp proved
+        { label: `mode${mode}` },
+    ])),
+];
 
 /**
  * The code, with the block in ECX; EAX and EDX are its own. A call the block mirrors is the
@@ -54,10 +94,10 @@ const keyAt = part=>(typeof part === 'number' ? argAt([0x8b], EAX, part) // mov 
  * @returns {Part[]}
  */
 export function proofCode(proof, slot, mirrored = false){
-    const { key, at, places, primitive = 'outside', signs = [], ordered, only } = proof;
+    const { key, at, places, primitive = 'outside', signs = [], ordered, only, stack } = proof;
     /** @type {Part[]} */
     const parts = [];
-    if (key && primitive !== 'any')
+    if ((key || stack) && primitive !== 'any')
     {
         parts.push(
             [0x83, 0xb9, ...imm32(GL_BLOCK.PRIMITIVE), 0x00],    // cmp dword [ecx+PRIMITIVE], 0
@@ -90,7 +130,11 @@ export function proofCode(proof, slot, mirrored = false){
             { jcc: 0xeb, to: 'doubt', near: true },              // jmp doubt
             { label: 'known' });
     }
-    if (key)
+    if (stack)
+    {
+        parts.push(...stackCode(stack));
+    }
+    else if (key)
     {
         const stride = strideOf(key.length);
         const base = GL_PROOFS + at;
@@ -101,9 +145,9 @@ export function proofCode(proof, slot, mirrored = false){
         else
         {
             key.forEach((part, index)=>{
-                parts.push(...(index === 0 ? [keyAt(part)] : [
+                parts.push(...(index === 0 ? keyAt(part) : [
                     [0x89, 0xc2],                                // mov edx, eax
-                    keyAt(part),
+                    ...keyAt(part),
                     [0x01, 0xd0],                                // add eax, edx
                 ]), [0x69, 0xc0, ...imm32(SPREAD)]);             // imul eax, eax, SPREAD
             });
@@ -112,7 +156,7 @@ export function proofCode(proof, slot, mirrored = false){
                 [0x25, ...imm32((places - 1) * stride)],         // and eax, places * stride
                 [0x8d, 0x94, 0x01, ...imm32(base)]);             // lea edx, [ecx+eax+base]
         }
-        const probes = key.length === 0 ? 1 : PROBES;
+        const probes = probesOf(key.length);
         for (let probe = 0; probe < probes; probe++)
         {
             const from = probe * stride;
@@ -123,7 +167,7 @@ export function proofCode(proof, slot, mirrored = false){
                 [0x39, 0x42, from],                              // cmp [edx+from], eax
                 { jcc: 0x75, to: `free${probe}`, near: true },   // jne free: nothing kept
                 ...key.flatMap((part, index)=>/** @type {Part[]} */ ([
-                    keyAt(part),
+                    ...keyAt(part),
                     [0x3b, 0x42, from + 4 * index + 4],          // cmp eax, [edx+from+4i+4]
                     { jcc: 0x75, to: next, near: true },         // jne next
                 ])),
@@ -140,7 +184,7 @@ export function proofCode(proof, slot, mirrored = false){
             { label: 'free0' },
             { label: 'store' },
             ...key.flatMap((part, index)=>/** @type {Part[]} */ ([
-                keyAt(part),
+                ...keyAt(part),
                 [0x89, 0x42, 4 * index + 4],                     // mov [edx+4i+4], eax
             ])),
             // Last: the host may raise it from another thread meanwhile.
@@ -161,8 +205,11 @@ export function proofCode(proof, slot, mirrored = false){
  *
  * @param {number} words  of the key @param {number} places
  */
-export const proofBytes = (words, places)=>(words === 0 ? places : places + PROBES - 1)
-    * strideOf(words);
+export const proofBytes = (words, places)=>(places + probesOf(words) - 1) * strideOf(words);
+
+/** A key of no words has one place; one of many reaches as far as a byte's displacement. */
+const probesOf = (/** @type {number} */ words)=>(words === 0 ? 1
+    : Math.min(PROBES, Math.floor(128 / strideOf(words))));
 
 /** The bytes of a place: the epoch it was kept under, then the key. @param {number} words */
 const strideOf = words=>4 << Math.ceil(Math.log2(words + 1));

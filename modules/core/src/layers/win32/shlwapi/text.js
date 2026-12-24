@@ -17,6 +17,7 @@
 
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { utf16, utf16z } from '../common/utf16.js';
+import { partsOf } from '../../../system/signature.js';
 
 /**
  * How far a string a program hands these is looked through for its
@@ -71,6 +72,30 @@ export function createWidths(host){
     };
     return { A, W };
 }
+
+/**
+ * A function of one spelling: its signature, and its body told which.
+ *
+ * @template T
+ * @param {string} sig  `RET Name(params)`
+ * @param {T} width
+ * @param {(width: T, args: number[]) => any} body
+ */
+export const one = (sig, width, body)=>({ sig,
+    handler: (/** @type {number[]} */ args)=>body(width, args) });
+
+/**
+ * A family's two exports, NameA and NameW, of one signature that names the family.
+ *
+ * @template T
+ * @param {T} A @param {T} W  what each spelling's body is told
+ * @returns {(sig: string, body: (width: T, args: number[]) => any)
+ *     => Record<string, { sig: string, handler: (args: number[]) => any }>}
+ */
+export const bothOf = (A, W)=>(sig, body)=>{
+    const { name } = partsOf(sig);
+    return { [`${name}A`]: one(sig, A, body), [`${name}W`]: one(sig, W, body) };
+};
 
 /** @param {number} value @returns {Uint8Array} a little-endian DWORD */
 export const dwordBytes = value=>Uint8Array.of(value & 0xff, value >>> 8 & 0xff,

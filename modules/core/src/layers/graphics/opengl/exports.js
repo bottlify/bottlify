@@ -70,7 +70,8 @@ import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { DEVICE_RING_BYTES, GL_BLOCK, GL_DOUBT, GL_PROOFS } from '../seam/block.js';
+import { DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_PROOFS } from '../seam/block.js';
+import { markedNames, verifyWords } from './block-words.js';
 import { createDoubts } from './doubts.js';
 import { ASKS, PROOF_BYTES } from './proofs.js';
 import { READS_STORES } from './context-arrays.js';
@@ -207,10 +208,6 @@ export const ARGUMENT_WORDS = Object.freeze(Object.fromEntries(
             ...(EXTENSION_WORDS[Number(words)] ?? []),
         ]])));
 
-/** The words each export takes, by name. */
-const WORDS_OF = new Map(Object.entries(ARGUMENT_WORDS)
-    .flatMap(([words, names])=>names.map(name=>[name, Number(words)])));
-
 /**
  * WGL's functions as `registry.js` has OpenGL's, `return:arguments`, a letter each, from
  * wingdi.h's prototypes and the WGL extensions': Khronos' registry of OpenGL has none.
@@ -262,51 +259,25 @@ const WGL_SIGNATURES = Object.freeze({
     wglUseFontOutlinesW: 'i:iiiiffip',
 });
 
+/** A type of the kind each letter of a signature stands for (`registry.js`). */
+const LETTER_TYPES = /** @type {Record<string, string>} */ ({ i: 'GLint', f: 'GLfloat',
+    d: 'GLdouble', l: 'GLuint64', p: 'void *', z: 'size_t', v: 'void' });
+
 /**
- * What the bridge has to know of an export to call it for a 64-bit caller, who passes each
- * argument in one register or stack slot of eight bytes where the handler takes the 32-bit
- * layout: which words are floats and doubles, 64-bit integers, addresses and sizes, and
- * whether it answers an address. Read from the one declaration of the export's prototype.
+ * An export's declaration, as every other library's is written: the registry says its types by
+ * their width alone, so one of 32 bits stands as a GLint whatever its name there.
  *
  * @param {string} name
- * @returns {{ floats?: Record<number, 'f32' | 'f64'>, quadwords?: number[],
- *     addresses?: number[], sizes?: number[], returns?: 'pointer' }}
  */
-export function argumentShape(name){
+export function declarationOf(name){
     const signature = GL_SIGNATURES[name] ?? WGL_SIGNATURES[name];
     if (signature === undefined)
     {
         throw new Error(`opengl: ${name} has no signature`);
     }
     const [back, letters] = signature.split(':');
-    /** @type {ReturnType<typeof argumentShape>} */
-    const shape = back === 'p' ? { returns: 'pointer' } : {};
-    let at = 0;
-    for (const letter of letters)
-    {
-        if (letter === 'f' || letter === 'd')
-        {
-            (shape.floats ??= {})[at] = letter === 'f' ? 'f32' : 'f64';
-        }
-        else if (letter === 'l')
-        {
-            (shape.quadwords ??= []).push(at);
-        }
-        else if (letter === 'p')
-        {
-            (shape.addresses ??= []).push(at);
-        }
-        else if (letter === 'z')
-        {
-            (shape.sizes ??= []).push(at);
-        }
-        at += letter === 'd' || letter === 'l' ? 2 : 1;
-    }
-    if (at !== WORDS_OF.get(name))
-    {
-        throw new Error(`opengl: ${name}'s arguments take ${at} words, not ${WORDS_OF.get(name)}`);
-    }
-    return shape;
+    return `${LETTER_TYPES[back]} ${name}(${
+        [...letters].map(letter=>LETTER_TYPES[letter]).join(', ')})`;
 }
 
 /** Where the handles this layer hands out start. Nothing else mints these. */
@@ -549,6 +520,9 @@ const LIST_TYPES = new Map([
  *           Told of every frame a swap queues on the device; what it answers
  *           is what the swap waits on before it answers the program. Absent,
  *           a swap never waits.
+ * @property {boolean} [verifyBlock]
+ *           Hold what the routines keep in a context's block against the context at each call
+ *           into the host, and say where they differ: for a run under observation.
  * @property {boolean} [dumpDraws]
  *           Describe every draw of the last frame in the diagnostics: a
  *           per-draw account is a thing only the assembling caller decides it
@@ -832,7 +806,8 @@ export function createOpengl(services){
         {
             return made ?? null;
         }
-        const span = services.scratch.allocate(DEVICE_RING_BYTES + PROOF_BYTES + 3 * RING_PAGE);
+        const span = services.scratch.allocate(
+            GL_PROOFS + PROOF_BYTES + DEVICE_RING_BYTES + 2 * RING_PAGE);
         if (span === 0)
         {
             return null;
@@ -853,7 +828,7 @@ export function createOpengl(services){
             refuse: detail=>services.divergence?.('OpenGL', detail),
         });
         const entry = { span, block, reader, since: 0, epoch: 1, proved: false,
-            unsure: false };
+            unsure: false, wrong: true };
         guest.set32(block + GL_DOUBT.EPOCH, entry.epoch);
         rings.set(context, entry);
         return entry;
@@ -882,6 +857,11 @@ export function createOpengl(services){
             if (own)
             {
                 doubts.settle(own, before, context.errorFlag, ringCalls !== calls);
+                if (services.verifyBlock && !own.wrong && !context.listOpen)
+                {
+                    verifyWords(guest, own.block, context,
+                        detail=>services.divergence?.('OpenGL', detail, 'loss'));
+                }
             }
         }
     };
@@ -946,12 +926,28 @@ export function createOpengl(services){
      * calling thread's context as the context holds it, after each entry into
      * the host: the routines keep it only for the calls they take.
      */
-    const publishSources = ()=>{
+    const publishSources = (stand = false)=>{
         const context = current();
-        const block = context ? rings.get(context)?.block : undefined;
-        if (block !== undefined)
+        const ring = context ? rings.get(context) : undefined;
+        if (ring !== undefined)
         {
-            guest.set32s(block + GL_BLOCK.ARRAY_BUFFER, context.drawSources);
+            guest.set32s(ring.block + GL_BLOCK.ARRAY_BUFFER, context.drawSources);
+            if (!stand || ring.wrong)
+            {
+                guest.set32s(ring.block + GL_BOUND.ACTIVE_UNIT, context.boundWords);
+            }
+            ring.wrong = context.errorFlag !== GL.NO_ERROR;
+        }
+    };
+    /** The blocks of the contexts of a sharing group current on a thread. @param {any} group */
+    const blocksOf = function* (group){
+        for (const context of tebsOf.keys())
+        {
+            const ring = context.shareGroup === group ? rings.get(context) : undefined;
+            if (ring)
+            {
+                yield ring.block;
+            }
         }
     };
     /**
@@ -978,6 +974,9 @@ export function createOpengl(services){
         if (context && ring)
         {
             tebsOf.set(context, teb);
+            const group = context.shareGroup;
+            markedNames(guest, group, ()=>blocksOf(group));
+            ring.wrong = true;
         }
     };
 
@@ -1838,7 +1837,12 @@ export function createOpengl(services){
         wglShareLists: ([source, destination])=>{
             const from = contexts.get(source >>> 0);
             const to = contexts.get(destination >>> 0);
-            return from && to && wgl.wglShareLists(from, to) ? 1 : 0;
+            if (!from || !to || !wgl.wglShareLists(from, to))
+            {
+                return 0;
+            }
+            markedNames(guest, to.shareGroup, ()=>blocksOf(to.shareGroup));
+            return 1;
         },
 
         wglCopyContext: ([source, destination, mask])=>(wgl.wglCopyContext(
@@ -2680,16 +2684,14 @@ export function createOpengl(services){
     }
 
     /**
-     * @type {Record<string, { argBytes?: number, sig?: string,
-     *     handler: (args: number[]) => number | Promise<number> }>}
+     * @type {Record<string, { handler: (args: number[]) => number | Promise<number> }>}
      */
     const table = {};
-    for (const [words, names] of Object.entries(ARGUMENT_WORDS))
+    for (const names of Object.values(ARGUMENT_WORDS))
     {
         for (const name of names)
         {
             table[name] = {
-                argBytes: Number(words) * 4,
                 handler: ()=>{
                     services.divergence?.('OpenGL', `${name} is not implemented: answered 0`,
                         'loss');
@@ -2783,6 +2785,7 @@ export function createOpengl(services){
     {
         const own = entry.handler;
         const asks = ASKS.test(name);
+        const stand = doubts.wordsStand(name);
         const handler = doubts.harmless(name) ? own : (/** @type {number[]} */ args)=>{
             try
             {
@@ -2803,7 +2806,7 @@ export function createOpengl(services){
                 }
                 finally
                 {
-                    publishSources();
+                    publishSources(stand);
                 }
             }
             untilTimed = TIMED_EVERY;
@@ -2816,7 +2819,7 @@ export function createOpengl(services){
             }
             finally
             {
-                publishSources();
+                publishSources(stand);
                 timed.ringMs += (drained - began) * TIMED_EVERY;
                 timed.callMs += (performance.now() - drained) * TIMED_EVERY;
             }

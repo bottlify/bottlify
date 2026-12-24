@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { addSecondNames, CRTDLL_SECOND_NAMES } from './second-names.js';
+
 /**
  * CRTDLL.DLL, the C runtime Windows NT 3.x and 95 shipped before msvcrt.dll:
  * the same functions, so the same entries rather than a second copy of each,
@@ -17,7 +19,7 @@
  */
 export function createCrtdllFunctions(crt){
     return {
-        ...crt,
+        ...addSecondNames({ ...crt }, CRTDLL_SECOND_NAMES),
 
         /** char *_acmdln_dll: msvcrt's `_acmdln` under its older name. */
         _acmdln_dll: crt._acmdln,

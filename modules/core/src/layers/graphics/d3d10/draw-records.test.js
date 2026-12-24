@@ -49,7 +49,7 @@ const fill = (record, streams)=>{
     record.vertexStage.put(1, gpu('view'));
     record.pixelStage.put(3, gpu('sampler'));
     record.pixelStage.putBuffer(4, gpu('more constants'), 16, 32);
-    record.bind();
+    record.bind([gpu('tessellated')], [gpu('geometry')]);
     record.reads.add(7);
     record.occlusion = [gpu('counter')];
     record.indirect = { gpu: gpu('arguments'), offset: 0 };
@@ -61,7 +61,8 @@ test('a draw\'s record used again holds nothing of the frame before, and says th
         const record = records.take();
         fill(record, 3);
         // What the record keeps for its next draw, reached while it is handed out.
-        const kept = [record.groups.flat(), [...record.vertexBuffers], record.indexBuffer];
+        const kept = [record.groups.slice(0, 2).flat(), [...record.vertexBuffers],
+            record.indexBuffer];
         assert.equal(heldIn(kept).length, 7);
         const clear = { kind: 'clear', target: gpu('cleared') };
         records.give([clear, record]);
@@ -89,3 +90,23 @@ test('a draw\'s record used again holds nothing of the frame before, and says th
             again.reads.all()], [null, null, null, null, []]);
         assert.notEqual(records.take(), record, 'and is one draw\'s at a time');
     });
+
+test('no more records are kept than the larger of the last two frames had draws', ()=>{
+    const records = new DrawRecords();
+    /** A frame of so many draws; how many of its records were used before. @param {number} draws */
+    const frame = draws=>{
+        const taken = Array.from({ length: draws }, ()=>records.take());
+        const known = taken.filter(record=>seen.has(record)).length;
+        taken.forEach(record=>seen.add(record));
+        records.give(taken);
+        return known;
+    };
+    /** @type {Set<DrawRecord>} */
+    const seen = new Set();
+    assert.equal(frame(5000), 0);
+    assert.equal(frame(300), 300);
+    assert.equal(frame(300), 300, 'the frame before had more, and they are let go of now');
+    assert.equal(frame(5000), 300);
+    assert.equal(frame(300), 300);
+    assert.equal(frame(5000), 5000, 'two sizes in turn keep the larger');
+});
