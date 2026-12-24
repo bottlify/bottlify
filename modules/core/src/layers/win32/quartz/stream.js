@@ -243,9 +243,14 @@ export function createStreaming(host){
      */
     const seek = async(thread, filters, slot, args, seconds = false)=>{
         const setting = slot === VTABLE.SeekingSetPositions;
+        const capabilities = slot === VTABLE.SeekingGetCapabilities;
         const out = args[0];
         if (!filters.length)
         {
+            if (capabilities)
+            {
+                return answerOut(out, 0);
+            }
             if (!setting)
             {
                 guest.set64(out, 0n);
@@ -263,6 +268,7 @@ export function createStreaming(host){
             const current = setting ? guest.i64(out) : 0n;
             const stop = setting ? guest.i64(args[2]) : 0n;
             let latest = null;
+            let common = null;
             for (let i = filters.length - 1; i >= 0; --i)
             {
                 const hr = await queryInto(thread, filters[i], iid);
@@ -300,6 +306,12 @@ export function createStreaming(host){
                     {
                         return result;
                     }
+                    if (capabilities)
+                    {
+                        const mask = guest.u32(out);
+                        common = common === null ? mask : common & mask;
+                        continue;
+                    }
                     const time = guest.i64(out);
                     if (setting || latest === null || time > latest)
                     {
@@ -310,6 +322,10 @@ export function createStreaming(host){
                 {
                     await call(thread, seeking, VTABLE.Release);
                 }
+            }
+            if (capabilities)
+            {
+                return answerOut(out, common ?? 0);
             }
             if (latest === null)
             {

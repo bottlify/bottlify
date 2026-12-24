@@ -70,6 +70,17 @@ const AM_SEEKING_RELATIVE = 2;
 const AM_SEEKING_INCREMENTAL = 3;
 const AM_SEEKING_RETURN_TIME = 0x8;
 
+/**
+ * CheckCapabilities returns only the requested bits the stream can supply.
+ * @param {import('../common/guest.js').Guest} guest @param {number} out
+ * @param {number} asked @param {number} supported
+ */
+export function checkCapabilities(guest, out, asked, supported){
+    const have = (asked & supported) >>> 0;
+    guest.set32(out, have);
+    return !have ? E_FAIL : have === asked ? S_OK : S_FALSE;
+}
+
 /** A REFERENCE_TIME is a hundred nanoseconds. */
 const UNITS = 10_000_000;
 
@@ -780,14 +791,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            const asked = guest.u32(caps);
-            const have = asked & clock.capabilities;
-            guest.set32(caps, have);
-            if (have && have === asked)
-            {
-                return S_OK;
-            }
-            return have !== 0 ? S_FALSE : E_FAIL;
+            return checkCapabilities(guest, caps, guest.u32(caps), clock.capabilities);
         },
         IsFormatSupported: (pin, [format])=>{
             if (format === 0)

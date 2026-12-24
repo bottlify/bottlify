@@ -47,7 +47,7 @@ import { createFileSource, IID_IFILE_SOURCE_FILTER } from './filesource.js';
 import { dispatch } from './automation.js';
 import { audioControls, basicAudio, levelAudio } from './controls.js';
 import { createRenderers } from './renderers.js';
-import { createParsers } from './splitters.js';
+import { checkCapabilities, createParsers } from './splitters.js';
 import { createTransforms } from './transforms.js';
 import { createColorSpaceConverter } from './colorspace.js';
 import { createAcmWrapper } from './acmwrapper.js';
@@ -2017,6 +2017,16 @@ function createQuartz(host, base){
         return S_OK;
     };
 
+    /** @param {FilterGraphState} graph @param {number[]} args */
+    const capabilities = (graph, args)=>{
+        if (!args[0])
+        {
+            return E_POINTER;
+        }
+        return streaming && !graph.loaded ? streaming.seek(host.stream?.currentThread(),
+            graph.filters, VTABLE.SeekingGetCapabilities, args) : answerLong(args[0], 0);
+    };
+
     /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
     const mediaSeeking = {
         /** HRESULT IsFormatSupported(const GUID *pFormat) */
@@ -2050,13 +2060,20 @@ function createQuartz(host, base){
             }
             return answerTime(target, (high | 0) * 0x1_0000_0000 + (low >>> 0));
         },
-        /**
-         * HRESULT GetCapabilities(DWORD *pCapabilities)
-         *
-         * None. A program that reads this before seeking learns not to, which
-         * is why the time-format methods below it can stay unimplemented.
-         */
-        GetCapabilities: (graph, [out])=>answerLong(out, 0),
+        /** HRESULT GetCapabilities(DWORD *pCapabilities) */
+        GetCapabilities: capabilities,
+
+        /** HRESULT CheckCapabilities(DWORD *pCapabilities) */
+        CheckCapabilities: async(graph, args)=>{
+            const out = args[0];
+            if (!out)
+            {
+                return E_POINTER;
+            }
+            const asked = guest.u32(out);
+            const hr = await capabilities(graph, args);
+            return hr === S_OK ? checkCapabilities(guest, out, asked, guest.u32(out)) : hr;
+        },
 
         /** HRESULT GetDuration(LONGLONG *pDuration) */
         GetDuration: (graph, [out])=>seekLimit(graph, VTABLE.SeekingGetDuration, out),

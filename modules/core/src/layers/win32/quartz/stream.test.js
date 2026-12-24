@@ -1810,3 +1810,56 @@ testAtWidths('GetState reports the requested state and checks what each filter r
         await check(2, 0x8007000e);
         await releaseAll(graph);
     });
+
+testAtWidths('a graph offers the seeking capabilities shared by every stream', async width=>{
+    const { m, guest, stream, graph, object } = graphAt(width, IID_IMEDIA_SEEKING);
+    const builder = stream.publish(object, IID_IGRAPH_BUILDER);
+    const out = m.allocate(8);
+    guest.set32(out + 4, 0x12345678);
+    const read = ()=>m.invoke(graph, 'GetCapabilities', [out]);
+    /** @param {number} request @param {number} expected @param {number} result */
+    const check = async(request, expected, result)=>{
+        guest.set32(out, request);
+        assert.equal(await m.invoke(graph, 'CheckCapabilities', [out]) >>> 0, result);
+        assert.equal(guest.u32(out), expected);
+        assert.equal(guest.u32(out + 4), 0x12345678);
+    };
+    assert.equal(await read(), S_OK);
+    assert.equal(guest.u32(out), 0);
+    await check(1, 0, 0x80004005);
+    assert.equal(await m.invoke(graph, 'CheckCapabilities', [0]) >>> 0, 0x80004003);
+    let held = 0;
+    const add = ()=>++held;
+    const drop = ()=>--held;
+    const ignored = ()=>E_NOTIMPL;
+    const caps = [0x81, 0x89];
+    for (let i = 0; i < caps.length; i++)
+    {
+        const seeking = m.guestObject([ignored, add, drop,
+            ([, at])=>(guest.set32(at, caps[i]), S_OK)]);
+        /** @param {number[]} args */
+        const query = ([, iid, at])=>{
+            if (guest.guid(iid) !== IID_IMEDIA_SEEKING)
+            {
+                return E_NOINTERFACE;
+            }
+            guest.setPtr(at, seeking);
+            add();
+            return S_OK;
+        };
+        const member = m.guestObject([query, add, drop, ignored, ignored, ignored, ignored,
+            ignored, ignored, ignored, ignored, ignored, ignored, ()=>S_OK]);
+        assert.equal(await m.invoke(builder, 'AddFilter', [member, 0]), S_OK);
+    }
+    assert.equal(await read(), S_OK);
+    assert.equal(guest.u32(out), 0x81);
+    await check(0x81, 0x81, S_OK);
+    await check(0x88, 0x80, S_FALSE);
+    await check(8, 0, 0x80004005);
+    await check(0, 0, 0x80004005);
+    caps[1] = 8;
+    assert.equal(await read(), S_OK);
+    assert.equal(guest.u32(out), 0);
+    await releaseAll(object);
+    assert.equal(held, 0);
+});

@@ -278,6 +278,9 @@ sequenceDiagram
   duration and stop position separately. Each is the latest time reported
   by any stream. If none can answer, the graph returns E_NOTIMPL.
   IMediaPosition expresses the same limits in seconds.
+  The graph advertises the seeking capabilities shared by all responding
+  streams. CheckCapabilities leaves the supported part of the request in
+  the caller's mask and returns S_FALSE for a partial match.
   The current position follows the graph clock from the start passed to Run.
   It stays at zero during the startup lead and freezes on Pause. After
   completion it reports the stream's stop position. SetPositions pauses
