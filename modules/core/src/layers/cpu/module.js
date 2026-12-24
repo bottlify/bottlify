@@ -427,6 +427,8 @@ export function closedRow(instance, remote, why = 'closed, no thread on it any m
         ? 'never answered a report' : 'its last report is from before'}`;
     return { index: remote.index, closed: true, instructions: remote.retired?.() ?? null,
         said: remote.waits?.() ?? null, answer,
+        opened: remote.opened?.() ?? null, ahead: remote.ahead?.() ?? null,
+        ended: remote.ended?.() ?? null,
         ...figures === undefined ? {} : { retired: figures.retired, spent: figures.spent,
             cork: figures, unanswered: answer } };
 }
@@ -956,12 +958,15 @@ export function createCpuModule(){
                 executorsHeld();
                 state.closedIdle++;
                 state.retiredClosed += remote.retired();
-                state.closedRows.set(index, closedRow(state, remote));
+                const row = closedRow(state, remote);
+                state.closedRows.set(index, row);
                 state.remoteFigures.delete(index);
                 state.remoteAnswered.delete(index);
                 state.remoteUnanswered.delete(index);
                 state.remoteAsked.delete(index);
-                state.closing.set(index, remote.close().then(()=>{
+                const going = remote.close();
+                row.ended = remote.ended?.() ?? null;
+                state.closing.set(index, going.then(()=>{
                     openAccount(settings.memoryBudget.tab, { holder: settings.memoryHolder })
                         .give(EXECUTOR_BYTES, 'engine');
                 }, (/** @type {any} */ error)=>{

@@ -55,6 +55,19 @@ export function describeOpening({ opened, ahead }){
 }
 
 /**
+ * How an executor closed: how long that took and the longest it held the engine's thread at a
+ * stretch. A worker that did not leave the run is repaired after, at its exit: not in it.
+ *
+ * @param {{ ended?: { ms: number, heldMs: number, heldBy: string } | null }} row
+ * @returns {string}
+ */
+export function describeClosing({ ended }){
+    return ended ? `closed in ${ended.ms.toFixed(0)} ms, holding the engine's thread for`
+        + ` ${ended.heldMs.toFixed(1)} ms at most (${ended.heldBy})`
+        : 'its closing: not measured';
+}
+
+/**
  * How much of what an executor retired its translated code did. A part of more than there was,
  * or of nothing, is no share: it says what was counted instead.
  *

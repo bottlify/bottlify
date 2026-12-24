@@ -74,7 +74,7 @@ import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describePageFile, describeOpening, describeRelinked, describeShare,
+    describePageFile, describeClosing, describeOpening, describeRelinked, describeShare,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
@@ -1376,9 +1376,14 @@ function describe(result, context, calls, symbols){
         for (const one of executors.remotes ?? [])
         {
             const spent = one.spent;
+            const lived = ()=>{
+                say(`      ${describeOpening(one)}`);
+                one.closed && say(`      ${describeClosing(one)}`);
+            };
             if (!spent || one.retired === null)
             {
                 say(`    e${one.index}: ${one.answer ?? 'not answered yet'}`);
+                lived();
                 continue;
             }
             if (one.unanswered)
@@ -1387,7 +1392,6 @@ function describe(result, context, calls, symbols){
                     + ` ${seconds(one.answeredMsAgo)} old:`);
             }
             const computing = spent.slicesMs - spent.answerWaitMs;
-            say(`      ${describeOpening(one)}`);
             // Where this executor's interpreter spent its instructions (`timings`).
             const from = (one.interpretedFrom ?? []).slice(0, 12).map((/** @type {any} */ at)=>
                 `0x${(at.address >>> 0).toString(16)} ${(at.count / 1e6).toFixed(2)} M`
@@ -1396,6 +1400,7 @@ function describe(result, context, calls, symbols){
                 + ` answer waits ${seconds(spent.answerWaitMs)} (${spent.traps} traps), idle`
                 + ` ${seconds(spent.idleMs)}; retired ${(one.retired / 1e9).toFixed(1)} G,`
                 + ` ${rate(one.retired, computing)} computing`);
+            lived();
             // The answer waits by cause, and the translating its slices did themselves:
             // what is left of `computing` is the translated code and the interpreter.
             const translating = one.cork?.translateMs ?? null;

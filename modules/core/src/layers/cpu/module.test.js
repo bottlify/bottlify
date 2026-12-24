@@ -110,7 +110,8 @@ test('an executor that does not answer says since when and what it does, and one
     assert.ok(Number(ms) >= 20, `since it was asked: ${ms} ms`);
     assert.equal(answers.length, 1, 'not asked again before it answered');
     assert.deepEqual(closedRow(instance, remote), { index: 2, closed: true, instructions: 40,
-        said: null, answer: 'closed, no thread on it any more; never answered a report' });
+        said: null, answer: 'closed, no thread on it any more; never answered a report',
+        opened: null, ahead: null, ended: null });
     assert.match(closedRow(instance, remote, 'its worker went (memory)').answer,
         /^its worker went \(memory\); never answered a report$/);
     answers.forEach(answer=>answer({ retired: 30, spent: { traps: 1 } }));

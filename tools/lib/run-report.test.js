@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
-    describeOpening, describeShare,
+    describeClosing, describeOpening, describeShare,
     describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describePageFile, describeStart, describeCodeMarks,
@@ -219,6 +219,13 @@ test('the opening line says what held the engine\'s thread and what was taken ah
         + ' (its setup sent); 670 regions taken of 674 the process ran, in 180 ms');
     assert.match(describeOpening({ opened, ahead: null }), /; no region taken ahead$/);
     assert.equal(describeOpening({}), 'its opening: not measured');
+});
+
+test('the closing line says what held the engine\'s thread', ()=>{
+    assert.equal(describeClosing({ ended: { ms: 24.7, heldMs: 1.404,
+        heldBy: 'its worker told to leave' } }), 'closed in 25 ms, holding the engine\'s thread for'
+        + ' 1.4 ms at most (its worker told to leave)');
+    assert.equal(describeClosing({ ended: null }), 'its closing: not measured');
 });
 
 test('the share line is of what its own executor retired, no share of more than there was', ()=>{

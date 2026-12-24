@@ -48,3 +48,20 @@ test('an executor opened in mid-run has the process\'s code before its first thr
         assert.ok(cork.invalidations < FUNCTIONS / 10 && interpreted < PASS / 10,
             `${cork.invalidations} regions let go, ${interpreted} instructions interpreted`);
     });
+
+test('an executor closed in mid-run says how long that took and what of it held the thread',
+    { timeout: 120_000 }, async t=>{
+        const app = await createApp({ executable: manyFunctionsProgram({ functions: FUNCTIONS,
+            frames: 900, until: 400 }), cpu: { cores: 2, executorIdleMs: 250 },
+        cork: { config: { workerUrl: WORKER } } });
+        t.after(()=>app.dispose());
+        assert.equal(await app.run({ timeoutMs: 100_000 }), 0);
+        const { metrics } = /** @type {any} */ (app.diagnostics().find(
+            (/** @type {any} */ layer)=>layer.name === 'cpu'));
+        const [row] = metrics.executorsGone;
+        assert.ok(row?.closed && row.ended.ms > 0, JSON.stringify(row?.ended));
+        assert.ok(row.ended.heldMs > 0 && row.ended.heldMs <= row.ended.ms);
+        assert.match(row.ended.heldBy,
+            /^its (link closed|worker told to leave|room given back)$/);
+        assert.ok(row.opened.ms > 0, 'the row of one gone keeps how it opened');
+    });
