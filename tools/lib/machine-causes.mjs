@@ -7,18 +7,21 @@
 /**
  * What the machine instructions of translated code are for, told from the code itself: x86-64
  * as objdump prints it, a straight run of it at a time. A look before an access, a register
- * moved between the machine and the state block, an address cut to 32 bits, a value parked on
- * the machine's stack: each has a shape V8 gives it. By shape, so an instruction V8 moved far
- * from the rest of its own is counted for what it is alone; a share is good to a per cent or so.
+ * moved between the machine and the state block, an access's address cut to 32 bits, a value
+ * parked on the machine's stack: each has a shape V8 gives it. By shape, so an instruction V8
+ * moved far from the rest of its own is counted for what it is alone; a share is good to a per
+ * cent or so.
  */
 
 /** The causes, in the order they are told. */
 export const CAUSES = /** @type {const} */ ([
-    'state block', 'state parked on the stack', 'address cut to 32 bits', 'look: page flags',
+    'state block', 'state parked on the stack', 'address of an access', 'look: page flags',
     'look: run\'s end', 'look: alignment', 'stack slots', 'registers moved', 'guest memory',
     'vectors and floats', 'arithmetic', 'compares and branches', 'other']);
 /** @typedef {typeof CAUSES[number]} Cause */
 
+/** How far on an address is looked for in an access. */
+const ADDRESS_WAITS = 14;
 /** Where the run of a flat process lies in the memory: its guest addresses begin there. */
 const RUN = 1 << 27;
 const MEMORY = /\[([^\]]+)\]/;
@@ -145,6 +148,25 @@ export function causesOf(code, { state, flags, end }){
             }
         }
     });
+    parts.forEach((one, i)=>{
+        // Summed or copied in 32 bits, for an access soon after or the program's own.
+        if (!one.dword || one.memory || one.op !== 'lea' && (one.op !== 'mov' || one.literal))
+        {
+            return;
+        }
+        for (let k = i + 1; k < Math.min(parts.length, i + ADDRESS_WAITS); k++)
+        {
+            if (parts[k].memory && parts[k].registers.includes(one.to))
+            {
+                causes[i] ??= 'address of an access';
+                return;
+            }
+            if (parts[k].to === one.to && !/^(cmp|test)$/.test(parts[k].op))
+            {
+                return;
+            }
+        }
+    });
     causes.length = code.length;
     return parts.map((one, i)=>causes[i] ?? causeAlone(one, onStack(one)));
 }
@@ -164,11 +186,11 @@ function causeAlone(one, onStack){
     }
     if (op === 'lea')
     {
-        return one.dword ? 'address cut to 32 bits' : 'arithmetic';
+        return 'arithmetic';
     }
     if (op === 'mov')
     {
-        return one.literal ? 'other' : one.dword ? 'address cut to 32 bits' : 'registers moved';
+        return one.literal ? 'other' : 'registers moved';
     }
     if (/^vmov(aps|apd|dqa)$/.test(op))
     {

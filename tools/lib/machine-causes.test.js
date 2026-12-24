@@ -30,7 +30,7 @@ test('a function\'s entry: the state block\'s fields, those parked, and those th
 
 test('an access: its address, its looks, and the memory itself', ()=>{
     holds([
-        ['lea ecx,[r9+0xc]', 'address cut to 32 bits'],
+        ['lea ecx,[r9+0xc]', 'address of an access'],
         ['vmovss xmm1,DWORD PTR [r15+rcx*1]', 'guest memory'],
         ['lea r11,[rsi-0xffe0]', 'look: run\'s end'],
         ['cmp r9,r11', 'look: run\'s end'],
@@ -40,7 +40,8 @@ test('an access: its address, its looks, and the memory itself', ()=>{
         ['jne 0x4ec7a0', 'look: alignment'],
         ['shr r12d,0xc', 'look: page flags'],
         ['movzx r11d,WORD PTR [r11+r12*1+0x10000]', 'look: page flags'],
-        ['mov eax,ebx', 'address cut to 32 bits'],
+        ['mov eax,ebx', 'registers moved'],
+        ['lea edx,[rbx+0x1]', 'arithmetic'],
         ['test r11d,0x81818181', 'look: page flags'],
         ['jne 0x4ec7a0', 'look: page flags'],
         ['cmp eax,ebx', 'compares and branches'],
