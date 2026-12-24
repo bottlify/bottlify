@@ -86,6 +86,40 @@ test('a claim leaves the lends it does not overlap to be read in place', async()
     assert.equal(lender.diagnostics().stashed, 0);
 });
 
+test('a block let go of is given back once every lend made of it is read, a stashed one too',
+    async()=>{
+        const { lender, read } = await pair();
+        /** @type {string[]} */
+        const given = [];
+        lender.whenRead(0x4000, 0x1000, ()=>given.push('never lent'));
+        assert.deepEqual(given, ['never lent'], 'at once');
+        const lends = [lender.lend(0x0800, 0x900), lender.lend(0x1800, 0x100),
+            lender.lend(0x1a00, 0x100, 'unlocked', false, true)];
+        const beside = lender.lend(0x2000, 0x100);
+        lender.whenRead(0x1000, 0x1000, ()=>given.push('block'));
+        for (const lend of lends)
+        {
+            lender.sent();
+            lender.giveHeard();
+            assert.equal(given.length, 1, 'something of it is unread');
+            read(lend, 0);
+        }
+        lender.giveHeard();
+        assert.equal(given.length, 1, 'nothing heard of since: not looked at');
+        lender.played();
+        assert.equal(given.length, 1, 'nor given back from inside the hearing');
+        assert.equal(lender.leaving(), 1);
+        lender.giveHeard();
+        assert.deepEqual([given.slice(1), lender.leaving()], [['block'], 0]);
+        assert.equal(lender.settled(beside), false, 'what lies beside it held nothing up');
+
+        lender.lend(0x3000, 4);
+        lender.whenRead(0x3000, 4, ()=>given.push('at the end'));
+        assert.equal(given.length, 2);
+        lender.close();
+        assert.deepEqual(given.slice(2), ['at the end']);
+    });
+
 test('a range outside the RAM or of no bytes is not lent; one longer than the stash is',
     async()=>{
         const { lender } = await pair();
