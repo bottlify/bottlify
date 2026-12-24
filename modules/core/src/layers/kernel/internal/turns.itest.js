@@ -24,17 +24,21 @@ import { ThreadState } from './threads.js';
  * thread stood, and the share of the processors' time the computing ones had.
  *
  * @param {{ waiters: [work: number, wait: number][], equals: number, idle?: number,
- *     executors?: number, ms?: number, away?: number }} how  Each one's work and its wait, in
- *     ms; `idle` more threads compute at THREAD_PRIORITY_IDLE; the computing ones are suspended
- *     for the first `away` ms, and what is said is of the time after.
+ *     executors?: number, ms?: number, away?: number, gone?: number,
+ *     critical?: boolean }} how  Each one's work and its wait, in ms. `idle` more threads
+ *     compute at THREAD_PRIORITY_IDLE. `gone` of the computing ones are suspended for the first
+ *     `away` ms, and what is said is of the time after. `critical`: one more, of 0.25 ms every
+ *     10 at THREAD_PRIORITY_TIME_CRITICAL, as a sound's.
  */
 function besideComputing(how){
-    const { waiters, equals, idle = 0, executors = 1, ms: length = 2000, away = 0 } = how;
+    const { waiters, equals, idle = 0, executors = 1, ms: length = 2000, away = 0,
+        gone = equals, critical = false } = how;
     let wall = 0;
     let waits = 0;
     let late = 0;
     let worst = 0;
     let longest = 0;
+    let heard = 0;
     let computed = 0;
     let elsewhere = 0;
     /** What each thread does and since when it is ready. @type {Map<any, any>} */
@@ -43,6 +47,10 @@ function besideComputing(how){
     const begins = thread=>{
         const its = doing.get(thread);
         const stood = wall - its.ready;
+        if (thread.priority > 0)
+        {
+            heard = Math.max(heard, stood);
+        }
         longest = Math.max(longest, stood);
         if (its.waited && wall < away)
         {
@@ -112,11 +120,13 @@ function besideComputing(how){
             return skipped;
         } });
     const computing = Array.from({ length: equals + idle }, ()=>[Infinity, 0]);
-    for (const [at, [work, wait]] of [...waiters, ...computing].entries())
+    for (const [at, [work, wait]] of [...waiters, ...computing,
+        ...critical ? [[0.25, 10]] : []].entries())
     {
         const thread = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000 + at * 0x1000,
             name: `t${at}` });
-        thread.priority = at < waiters.length + equals ? 0 : -15;
+        thread.priority = at < waiters.length + equals ? 0
+            : at < waiters.length + equals + idle ? -15 : 15;
         doing.set(thread, { work, wait, left: work, ready: 0, waited: false });
     }
     cpu.runSlice = (/** @type {number} */ max)=>{
@@ -127,7 +137,7 @@ function besideComputing(how){
         return max;
     };
     const goesOn = ()=>wall < length;
-    const computes = [...doing].filter(([, its])=>its.work === Infinity);
+    const computes = [...doing].filter(([, its])=>its.work === Infinity).slice(0, gone);
     for (const [thread] of away > 0 ? computes : [])
     {
         thread.suspendCount = 1;
@@ -145,7 +155,7 @@ function besideComputing(how){
     {
         longest = Math.max(longest, thread.state === ThreadState.BLOCKED ? 0 : wall - its.ready);
     }
-    return { waits, late, worst, longest, share: computed / (wall * executors), elsewhere };
+    return { waits, late, worst, longest, heard, share: computed / (wall * executors), elsewhere };
 }
 
 /**
@@ -206,6 +216,20 @@ test('a thread that was suspended has saved no time up: the waits beside it are 
     assert.equal(late, 0, `late of ${waits}, the worst ${worst} ms`);
 });
 
+test('nor where one of the lowest priority is always ready and others left it nothing', ()=>{
+    for (const executors of [1, 2])
+    {
+        for (const [equals, gone] of [[1, 1], [2, 1], [3, 1], [3, 3]])
+        {
+            const { waits, late, worst } = besideComputing({ waiters: [[1, 10]], equals, gone,
+                idle: 1, away: 1000, executors });
+            const which = `${gone} of ${equals} back on ${executors}`;
+            assert.ok(waits > 50, `${which}: ${waits} waits`);
+            assert.equal(late, 0, `${which}: late of ${waits}, the worst ${worst} ms`);
+        }
+    }
+});
+
 test('no ready thread stands long in the mixes that a wait paid for by its length left one in',
     ()=>{
         for (const [executors, waiters] of /** @type {[number, [number, number][]][]} */ ([
@@ -220,6 +244,24 @@ test('no ready thread stands long in the mixes that a wait paid for by its lengt
             standsNoLonger(waiters, 1, executors, 2000);
         }
     });
+
+test('a thread of time-critical priority, a sound\'s, does not stand for those below it', ()=>{
+    const next = random(9);
+    const one = (/** @type {number[]} */ of)=>of[Math.floor(next() * of.length)];
+    for (const executors of [1, 2, 3])
+    {
+        for (let mix = 0; mix < 100; mix++)
+        {
+            const waiters = Array.from({ length: one([1, 2, 3, 4]) }, ()=>
+                /** @type {[number, number]} */ ([one([0.25, 1, 4.75, 12]), one([0, 0.5, 2, 10])]));
+            const { heard } = besideComputing({ waiters, equals: one([1, 3, 5]), executors,
+                ms: 400, critical: true });
+            // The turn that runs when it wakes, no more.
+            assert.ok(heard <= 0.25, `${heard} ms on ${executors} beside ${
+                JSON.stringify(waiters)}`);
+        }
+    }
+});
 
 for (const executors of [1, 2, 3])
 {
