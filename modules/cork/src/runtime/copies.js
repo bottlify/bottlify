@@ -29,17 +29,16 @@ const CAUSES = ['again', 'callee', 'after', 'loop', 'middle', 'joined'];
  * of, one made inside another or a second time, and a caller it was formed into last. */
 const OWN = 0, PATH = 1, WITHIN = 2, CALLED = 3;
 
+/** @typedef {{ bytes: number, blocks: number, crossed: number }} Copied  `crossed`: how often the
+ * program would have come to such code by a way between regions, had it only the one */
 /**
  * @param {Iterable<Region>} regions  the live ones
  * @param {Map<number, number>} [ran]  how often each block ran, by its start, where a profile says
- * @param {{ top: number, form: string }[]} [made]  by region, the x87 top it was compiled for
- *     and how it was compiled
- * @returns {{ bytes: number, distinct: number,
+ * @param {{ top: number, form: string }[]} [made]  by region, its x87 top and how it was compiled
+ * @returns {{ bytes: number, distinct: number, copies: Record<string, Copied>,
  *     again: Record<string, { regions: number, bytes: number }>,
- *     copies: Record<string, { bytes: number,
- *     blocks: number, crossed: number }>, within: Record<string, number> }}  `within`: the
- *     regions that start inside another, by the same causes; `crossed`: how often the program
- *     would have come to such a copy's code by a way between regions, had it only the one
+ *     within: Record<string, number> }}  `within`: the regions that start inside another, by
+ *     the same causes
  */
 export function copiesOf(regions, ran = new Map(), made = []){
     /** By block start: its length, and its holders with how each holds it.

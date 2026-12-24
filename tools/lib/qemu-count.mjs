@@ -454,7 +454,7 @@ function countPlugin(dir, machine = 'x86_64'){
  * @param {string[]} args  the script and its arguments
  * @param {Record<string, string>} [env]
  * @param {Target} [target]  the counted machine, this node's own unless given
- * @param {{ named?: boolean }} [how]  named: code V8 made is told by its names, else all of it
+ * @param {{ named?: boolean, second?: number }} [how]  named: code V8 made is told by its names, else all of it
  *     counts as `other`: a run of hundreds of marks would write every block at each; second: the
  *     caches are modelled too, the second level of so many KB
  * @returns {Promise<{ marks: (Kinds & { unlisted: number })[], out: string,
