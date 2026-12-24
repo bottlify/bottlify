@@ -352,10 +352,15 @@ async function run(profiler = null){
     const [interactionVp, interactionFp, shadowVp] = [0, 1, 2].map(k=>
         view.getUint32(0x3100 + k * 4, true));
     const programs = [
-        [GL.VERTEX_PROGRAM_ARB, interactionVp, '!!ARBvp1.0\nMOV result.position, vertex.position;\n'
+        // Each reads the parameters the frame writes for it: one it does not read has its block
+        // made again for nothing, and a draw's uniforms and binds are then the bench's own.
+        [GL.VERTEX_PROGRAM_ARB, interactionVp, '!!ARBvp1.0\nTEMP t;\n'
+            + 'MOV t, program.env[4];\n'
+            + Array.from({ length: 12 }, (_, k)=>`ADD t, t, program.env[${5 + k}];\n`).join('')
+            + 'MOV result.position, vertex.position;\n'
             + 'MOV result.texcoord[0], vertex.attrib[8];\n'
             + 'MOV result.texcoord[1], vertex.attrib[9];\n'
-            + 'MOV result.color, program.env[17];\nEND\n'],
+            + 'MOV result.color, t;\nEND\n'],
         [GL.FRAGMENT_PROGRAM_ARB, interactionFp, '!!ARBfp1.0\nTEMP c, d;\n'
             + 'TEX c, fragment.texcoord[1], texture[0], CUBE;\n'
             + 'TEX d, fragment.texcoord[0], texture[1], 2D;\nMUL c, c, d;\n'
@@ -364,7 +369,7 @@ async function run(profiler = null){
             + 'TEX d, fragment.texcoord[0], texture[4], 2D;\nMUL c, c, d;\n'
             + 'TEX d, fragment.texcoord[0], texture[5], 2D;\nMUL c, c, d;\n'
             + 'TEX d, fragment.texcoord[0], texture[6], 2D;\n'
-            + 'MUL result.color, c, d;\nEND\n'],
+            + 'MUL c, c, d;\nMAD result.color, c, program.env[0], program.env[1];\nEND\n'],
         [GL.VERTEX_PROGRAM_ARB, shadowVp, '!!ARBvp1.0\nTEMP p;\n'
             + 'SUB p, vertex.position, program.env[4];\n'
             + 'MAD result.position, vertex.position.wwww, vertex.position, p;\nEND\n'],
