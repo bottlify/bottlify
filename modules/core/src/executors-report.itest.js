@@ -45,5 +45,7 @@ test('two executors that run translated code have what they ran in the report, a
         assert.ok(row.retired > 100_000 && row.regions > 0,
             `executor ${row.index}: ${row.retired} retired, ${row.regions} regions`);
         assert.equal(row.cork.regions, row.regions, 'its translator\'s own account');
+        assert.ok(row.translatedShare > 0 && row.translatedShare <= 1,
+            `share ${row.translatedShare} of ${row.cork.allRetired}`);
     }
 });

@@ -78,11 +78,14 @@ import { grainsOf } from '@bottlify/cellar';
  * @typedef {Object} WritableStoreMethods
  * @property {(path: string, offset: number, bytes: Uint8Array, urgent?: boolean)
  *     => void} write
- * @property {(path: string, length: number, read: (put: Put) => void) => void} append
- *           Makes a file longer by what `read` hands, straight to the memory that
- *           keeps it; zeroes where it hands nothing. The new part lies in one piece.
- *           The file is as it was where `read` throws.
  * @property {(path: string, size: number) => void} truncate
+ * @property {(path: string, source: SourceStore, at: string, size: number) => void} over
+ *           Makes a file of the source's at `at`, `size` bytes long, to be changed here: the
+ *           source never is. A store may read its bytes from there until they are written
+ *           over, and a read or a change of it throws the source's miss then, nothing changed.
+ * @property {(path: string) => void} bringIn
+ *           Takes in what such a file reads from its source still. A miss leaves what was
+ *           taken in, and it is asked again.
  * @property {(path: string) => void} remove
  * @property {(path: string) => void} mkdir
  * @property {(path: string) => Uint8Array} [share]  A file's whole contents, which
@@ -125,20 +128,12 @@ import { grainsOf } from '@bottlify/cellar';
  *           a copy, or undefined for one never written (zeroes).
  * @property {(offset: number, length: number) => Uint8Array} read
  * @property {() => void} release
+ * @property {boolean} [sourced]  A piece is a source's still: a read may throw its miss.
  */
 
 /** @typedef {SourceStore & WritableStoreMethods} WritableStore */
 
-/**
- * Where a read's bytes go, part by part: a view of where they lie and where
- * in the range it goes, valid only inside the call and never written to. A
- * synchronous device may fill the destination itself: every view returned by
- * `into` ends with `adopted`, length zero if the device declined it.
- *
- * @typedef {((bytes: Uint8Array, at: number) => void) & {
- *     into?: (at: number, length: number) => Uint8Array | null,
- *     adopted?: (at: number, length: number) => void }} Put
- */
+/** @typedef {import('../../../system/put.js').Put} Put */
 
 /** Zeroes a part of a file never written is handed as; made at the first such part. @type {Uint8Array | null} */
 let zeroPiece = null;

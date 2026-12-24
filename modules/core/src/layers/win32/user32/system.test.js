@@ -207,6 +207,7 @@ function fakeContexts(){
  *        The bitmap a packed DIB in guest memory is made into.
  * @param {(width: number, height: number, depth: number, pixels: Uint8Array) => number}
  *     [options.bitmapFromBits]  The bitmap made of an icon's plane.
+ * @param {Record<string, (...args: any[]) => any>} [options.gdi]  Any other of GDI's calls.
  * @param {4 | 8} [options.pointerSize]
  * @param {any} [options.files]  The volume, for an image loaded from a file.
  * @param {(bytes: number) => number} [options.allocate]
@@ -222,7 +223,7 @@ function setup(
     { cursor, keyState, asyncKeyState, keyboardState, setKeyboardState,
         findResource, loadString, dispatch = ()=>0, screen, regionBox,
         moduleBase, bitmapFromDib, files, allocate, release, call, draw, callerThread,
-        processExists, registry, memorySize, pointerSize, bitmapFromBits } = {})
+        processExists, registry, memorySize, pointerSize, bitmapFromBits, gdi } = {})
 {
     screen ??= { ...SCREEN, displayWidth: SCREEN.width, displayHeight: SCREEN.height };
     const memory = fakeMemory(memorySize, pointerSize);
@@ -265,6 +266,7 @@ function setup(
         moduleBase,
         bitmapFromDib,
         bitmapFromBits,
+        ...gdi,
         files,
         allocate,
         release,
@@ -1446,6 +1448,29 @@ test('a bitmap resource is made from its packed DIB, past the header and its col
         'IMAGE_BITMAP, by name');
     assert.deepEqual(made[1], [base + 0x800, base + 0x800 + 40]);
     assert.equal(fns.LoadBitmapA.handler([HINSTANCE, 999]), 0, 'and one it does not carry is null');
+});
+
+test('LoadImage with LR_CREATEDIBSECTION loads the DIB as a section, at the size asked for', ()=>{
+    /** @type {any[][]} */
+    const calls = [];
+    const { memory, fns } = setup({
+        findResource: ()=>({ rva: 0x100 }), moduleBase: ()=>0x8000,
+        bitmapFromDib: ()=>assert.fail('a device bitmap has lost the colours'),
+        gdi: {
+            sectionFromDib: (info, bits)=>calls.push(['section', info, bits]) && 0x7001,
+            bitmapSize: ()=>({ width: 16, height: 8 }),
+            copyBitmap: (...args)=>calls.push(['copy', ...args]) && 0x7002,
+            deleteObject: handle=>calls.push(['delete', handle]),
+        },
+    });
+    memory.putU32s(0x8100, [40, 16, 8, 8 << 16 | 1]);
+    const [IMAGE_BITMAP, SECTION] = [0, 0x2000];
+    const made = ['section', 0x8100, 0x8100 + 40 + 256 * 4];
+    assert.equal(fns.LoadImageA.handler([HINSTANCE, 101, IMAGE_BITMAP, 0, 0, SECTION]), 0x7001);
+    assert.equal(fns.LoadImageA.handler([HINSTANCE, 101, IMAGE_BITMAP, 16, 0, SECTION]), 0x7001);
+    assert.deepEqual(calls.splice(0), [made, made], 'its own size');
+    assert.equal(fns.LoadImageW.handler([HINSTANCE, 101, IMAGE_BITMAP, 0, 4, SECTION]), 0x7002);
+    assert.deepEqual(calls, [made, ['copy', 0x7001, 16, 4, SECTION], ['delete', 0x7001]]);
 });
 
 /**

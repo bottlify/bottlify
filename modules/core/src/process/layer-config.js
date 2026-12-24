@@ -242,6 +242,8 @@ export async function layerConfig(deps){
             // the first stands on the first one's, its writes and all, rather
             // than on a copy of it.
             volume: options.system?.volume,
+            // What a file read as it is saved misses of the bundle under it.
+            fetchBlocks: fetchBundleBlocks,
             watchReads: options.watchFileReads === true,
         },
         media: {
@@ -1140,6 +1142,13 @@ export async function layerConfig(deps){
                     module.place?.();
                     return borrowImage(/** @type {any} */ (memory()), module);
                 },
+                /**
+                 * Has the code a library's image is made of brought, where the image is not
+                 * made yet; null where nothing is to wait for.
+                 *
+                 * @param {string} name
+                 */
+                bringSystemImage: name=>modules.bring(modules.named(moduleKeyOf(name))),
                 /**
                  * A synthesised library's image, which its file holds where it
                  * stands in its folder (`withSystemLibraries`): read out of

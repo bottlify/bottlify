@@ -918,7 +918,8 @@ export function createProcessPolicyFunctions(host){
     };
 
     /** A thread's cycles: its processor time at the processor's rate. @param {any} thread */
-    const cyclesOf = thread=>BigInt(Math.round((thread?.cpuMs ?? 0) * PROCESSOR.mhz * 1000));
+    const cyclesOf = thread=>BigInt(Math.round(
+        (thread ? kernel.threadCpuMs(thread) : 0) * PROCESSOR.mhz * 1000));
 
     /**
      * What SetProcessInformation was given, by class: the kernel's own values,

@@ -39,6 +39,20 @@ export function describeRelinked(cork){
 }
 
 /**
+ * How much of what an executor retired its translated code did. A part of more than there was,
+ * or of nothing, is no share: it says what was counted instead.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeShare(cork){
+    const { translatedShare: share, retired = 0, allRetired = 'not measured' } = cork;
+    return share >= 0 && share <= 1 && allRetired > 0
+        ? `share ${(share * 100).toFixed(1)}% (retired ${retired})`
+        : `share not measured (retired ${retired} of ${allRetired})`;
+}
+
+/**
  * Where the translator's batches were made, in one line (cork's `batchRooms`): in ranges of
  * the run's free pages, or in arrays of their own.
  *
@@ -213,9 +227,35 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
  */
 export function describeTabMemory(figures){
     return 'tab memory, the engine\'s own estimate (a constant for the browser, a factor for'
-        + ' translated modules; what the tab really holds: --memory-dump S, or on Linux the'
-        + ` renderer's Pss in /proc/PID/smaps_rollup): ${
+        + ` translated modules; what the tab really holds is the footprint's line): ${
             figures ? JSON.stringify(figures) : 'not measured'}`;
+}
+
+/**
+ * What the browser's processes really held as the run played, in one line: at the end and at
+ * most, the page's renderer first.
+ *
+ * @param {{ at: number, held?: import('./memory-dump.mjs').Footprint, failed?: string }[]} looks
+ *     `at`: seconds into the run
+ * @returns {string}
+ */
+export function describeFootprint(looks){
+    const read = looks.flatMap(({ at, held })=>(held ? [{ at, ...held }] : []));
+    const failed = looks.filter(one=>one.failed !== undefined);
+    if (read.length === 0)
+    {
+        return `memory really held: not measured, ${failed[0]?.failed
+            ?? 'the run ended before the first look'}`;
+    }
+    const last = read[read.length - 1];
+    const most = read.reduce((one, other)=>((other.renderer ?? 0) > (one.renderer ?? 0)
+        ? other : one));
+    /** @param {number | null} held */
+    const mb = held=>(held === null ? 'not measured' : `${mib(held)} MiB`);
+    return `memory really held (private footprint, ${read.length} looks${failed.length === 0 ? ''
+        : `, ${failed.length} more failed: ${failed[0].failed}`}): the page's renderer`
+        + ` ${mb(last.renderer)} at ${last.at} s, at most ${mb(most.renderer)} at ${most.at} s;`
+        + ` the GPU process ${mb(last.gpu)}; the whole browser ${mb(last.all)}`;
 }
 
 /** The longest call of the disk within a hold. @param {any} call @returns {string} */

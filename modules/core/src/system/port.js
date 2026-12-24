@@ -905,7 +905,7 @@ function copyPart(out, offset, bytes){
  * @param {Uint8Array} out @param {number} at @param {Uint8Array} bytes
  */
 export function writeRange(out, at, bytes){
-    if (out.buffer === bytes.buffer && at >= 0 && at + bytes.length <= out.length
+    if (out.buffer === bytes.buffer && at >= 0 && at + bytes.byteLength <= out.byteLength
         && out.byteOffset + at === bytes.byteOffset)
     {
         return;

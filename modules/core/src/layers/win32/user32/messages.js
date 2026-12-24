@@ -985,6 +985,9 @@ export function createMessageQueue(options = {}){
      */
     const paintProbe = { hwnd: ANY_WINDOW, first: 0, last: 0, remove: false, thread: null };
 
+    /** Written out at a call, `-Infinity` is a sum: a number made at each. */
+    const EVER = -Infinity;
+
     /**
      * Every class waiting to be retrieved now, the synthesised ones included.
      *
@@ -994,8 +997,10 @@ export function createMessageQueue(options = {}){
         const asking = whose(thread);
         releaseLater();
         let inQueue = 0;
-        for (const entry of pending)
+        // By index: an iterator is garbage wherever the engine has not optimised it away.
+        for (let at = 0; at < pending.length; at++)
         {
+            const entry = pending[at];
             if (belongs(entry, asking))
             {
                 inQueue |= classOf(entry.message);
@@ -1014,7 +1019,7 @@ export function createMessageQueue(options = {}){
         {
             inQueue |= QS_PAINT;
         }
-        if (timerDue(asking, -Infinity))
+        if (timerDue(asking, EVER))
         {
             inQueue |= QS_TIMER;
         }

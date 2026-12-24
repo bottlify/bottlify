@@ -265,7 +265,8 @@ sequenceDiagram
   them the interlocked calls, critical sections, slim reader/writer locks, one-time
   initialisation, a 64-bit process's SLists, the heap's small blocks (up to 1 KiB), and events,
   mutexes and semaphores nobody waits on. An event has a word of its own in program memory:
-  SetEvent and ResetEvent change it and WaitForSingleObject takes a signalled one with `lock cmpxchg`, and a poll of one that is not
+  SetEvent and ResetEvent change it and WaitForSingleObject takes a signalled one with
+  `lock cmpxchg`, and a poll of one that is not
   signalled times out there, so a thread on another executor handing work to another, or polling
   for it, does not wait for the process's executor to answer. The host takes the word over (one
   flag) while a thread is queued on the event, since only the host wakes a waiter. A mutex nobody

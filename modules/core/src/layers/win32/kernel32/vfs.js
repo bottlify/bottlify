@@ -23,6 +23,7 @@
 import { writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { foldName } from '../../../system/text.js';
+import { putAt } from '../../../system/put.js';
 
 /**
  * The volume as it is here: a block not here yet is thrown (`whenHere`).
@@ -113,6 +114,40 @@ export const ERROR_DISK_FULL = 112;
 
 /** @param {unknown} error */
 export const diskFull = error=>/** @type {{code?: string}} */ (error)?.code === 'DISK_FULL';
+
+/** A device that failed: here, blocks of a bundle that could not be fetched. */
+export const ERROR_IO_DEVICE = 1117;
+
+/**
+ * A file's length set, as every call that sets one answers it: 0, ERROR_DISK_FULL, or a promise
+ * of either while the blocks a copy up needs are fetched. One that fails is a loss, which `lost`
+ * says, and ERROR_IO_DEVICE.
+ *
+ * @param {() => unknown} set @param {(why: string) => void} lost
+ * @returns {number | Promise<number>}
+ */
+export const lengthSet = (set, lost)=>{
+    try
+    {
+        const done = /** @type {any} */ (set());
+        return typeof done?.then !== 'function' ? 0
+            : done.then(()=>0, (/** @type {any} */ e)=>{
+                if (diskFull(e))
+                {
+                    return ERROR_DISK_FULL;
+                }
+                lost(String(e?.message ?? e));
+                return ERROR_IO_DEVICE;
+            });
+    }
+    catch (e){
+        if (diskFull(e))
+        {
+            return ERROR_DISK_FULL;
+        }
+        throw e;
+    }
+};
 
 /**
  * A synchronous volume write keeps its short count. Refusal by the page
@@ -656,7 +691,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         const fetched = new Set();
         // Counted only when the operation asks again for nothing but blocks
         // it had fetched: one that misses blocks it never asked for has gone
-        // further - a copy up stops at each piece it lacks (`tree.js`) and
+        // further - a session's file brought in stops at each piece it lacks (`tree.js`) and
         // goes on from there - and would otherwise fail at its fifth piece.
         for (let fetches = 1; ;)
         {
@@ -716,14 +751,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             const wanted = Math.min(FETCHED_PIECE_BYTES, length - from);
             const piece = ()=>{
                 fs.seek(node, offset + from, SeekFrom.BEGIN);
-                /** @type {typeof put} */
-                const part = (bytes, at)=>put(bytes, from + at);
-                if (put.into && put.adopted)
-                {
-                    part.into = (at, size)=>put.into?.(from + at, size) ?? null;
-                    part.adopted = (at, size)=>put.adopted?.(from + at, size);
-                }
-                return fs.readInto(node, wanted, part);
+                return fs.readInto(node, wanted, putAt(put, from));
             };
             let count;
             try
@@ -1412,7 +1440,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
 
         /**
          * truncate for a caller that can park: a file the bundle holds is
-         * copied up first, as for a write, and absent blocks under it are
+         * laid over it first, as for a write, and absent blocks under it are
          * fetched; the answer is then a promise.
          *
          * @param {any} node @param {number} size

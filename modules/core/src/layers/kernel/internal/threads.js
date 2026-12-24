@@ -3184,8 +3184,14 @@ export function createScheduler(options){
          * @returns {readonly any[]} */
         walk: ()=>threads,
 
-        /** The processor time the process's threads have taken, in milliseconds. */
-        cpuMs: ()=>times[CPU_MS],
+        /**
+         * The processor time a thread has taken, or the process's threads together, in
+         * milliseconds: this executor's running slice so far with it.
+         *
+         * @param {any} [thread]
+         */
+        cpuMs: thread=>(thread ? thread.cpuMs : times[CPU_MS])
+            + (inSlice && (!thread || thread === current) ? wall() - times[BEGAN] : 0),
 
         /** How many ready threads a Sleep(0) could give its turn to. */
         readyCount: readyNumber,

@@ -191,6 +191,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     };
     /** @type {Uint8Array | null} */
     let cachedBytes = null;
+    /** Its end, held: a length past 2^31 is a number made at each ask. */
+    let cachedEnd = 0;
     /**
      * The guest's bytes `[address, end)` where they lie in the memory, or null
      * where a byte is past RAM and only `read` answers it: what compares a
@@ -218,11 +220,12 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
         // A shared memory that grew keeps its old buffer whole, only shorter
         // than the memory now is: taken again once a range reaches past it.
         if (cachedBytes === null || cachedBytes.buffer.byteLength === 0
-            || cachedBytes.length < stop)
+            || cachedEnd < stop)
         {
             cachedBytes = new Uint8Array(ramOf.buffer);
+            cachedEnd = cachedBytes.byteLength;
         }
-        return cachedBytes.length < stop ? null : cachedBytes.subarray(start, stop);
+        return cachedEnd < stop ? null : cachedBytes.subarray(start, stop);
     };
     const counterWord = ()=>view().getUint32(layout.counter, true);
     /** Whether every block counts its executions (`blockProfile`). */
@@ -420,9 +423,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
 /**
  * The state the runtime's parts are made over: the base and every part's
  * members, and what runtime.js lends the parts of its own (`Lent`): the
- * instructions translated code retired, which its run loop counts.
+ * instructions translated code retired and all there were, which its run loop counts.
  *
- * @typedef {{ readonly corkRetired: number }} Lent
+ * @typedef {{ readonly corkRetired: number, allRetired: () => number }} Lent
  * @typedef {ReturnType<typeof baseState>} Base  the base alone: what a part takes of it is
  *     typed by this, which no part's own return is in
  * @typedef {ReturnType<typeof baseState>

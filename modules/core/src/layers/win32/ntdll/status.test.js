@@ -126,6 +126,7 @@ test('every status translated here answers what Wine\'s ntdll error tests expect
         [STATUS.OBJECT_PATH_NOT_FOUND, 3],
         [STATUS.SHARING_VIOLATION, 32],
         [STATUS.DISK_FULL, 112],
+        [STATUS.IO_DEVICE_ERROR, 1117],
         [STATUS.INSUFFICIENT_RESOURCES, 1450],
         [STATUS.NOT_SUPPORTED, 50],
         [STATUS.INVALID_PARAMETER_2, 87],
