@@ -212,13 +212,6 @@ const ctype1 = (code, its)=>{
             type |= C1_DIGIT;
         }
     }
-    for (const [first, last, bits] of C1_EXCEPTIONS)
-    {
-        if (code >= first && code <= last)
-        {
-            type |= bits;
-        }
-    }
     return type;
 };
 
@@ -364,6 +357,14 @@ const tableOf = infoType=>{
     for (let code = 0; code < 0x10000; code++)
     {
         table[code] = type(code, properties[code]);
+    }
+    // Once a range, not a walk of the list for each character: 25 MB of iterators in Chrome.
+    for (const [first, last, bits] of infoType === CT_CTYPE1 ? C1_EXCEPTIONS : [])
+    {
+        for (let code = first; code <= last; code++)
+        {
+            table[code] |= bits;
+        }
     }
     return table;
 };
