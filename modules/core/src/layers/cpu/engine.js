@@ -986,7 +986,7 @@ export function engineContractProblem(engineModule, url){
  * @property {(kindOf?: import('@bottlify/cellar').Frames['kindOf']) => EngineDiagnostics}
  *     diagnostics  The whole snapshot, for a report: it
  *     sorts and explains the exit targets, so it is not for a slice.
- * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations'
+ * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations' | 'heldBytes'
  *     | 'translatedShare' | 'retired' | 'translateMs' | 'exits' | 'transferChecks'>
  *     & { timed: boolean }} counters
  *     The slice-cheap subset, read by the frame counters every slice: one record the

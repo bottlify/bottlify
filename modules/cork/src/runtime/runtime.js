@@ -759,9 +759,10 @@ export function createCorkRuntime(env){
                     for (let at = records.length - 1; at >= 0; at--)
                     {
                         const share = wasmShare(records[at]);
+                        // One too large for the room left takes none of the others' place.
                         if (bytes + share > most)
                         {
-                            break;
+                            continue;
                         }
                         bytes += share;
                         keys.push(keyOf(records[at].entry, records[at].entryTop));

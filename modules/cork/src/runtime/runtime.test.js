@@ -433,6 +433,19 @@ test('what another executor takes is weighed in bytes, and what ran of it is tol
     assert.deepEqual([some.keys.length, some.of, some.ofBytes], [2, 3, all.bytes]);
     assert.ok(some.bytes <= all.bytes * 0.7);
 
+    // One published last that weighs more than the others together, and has no room.
+    const large = CODE + 0x1000;
+    m.write(large, [...Array.from({ length: 400 }, ()=>[0x81, 0x35, 0, 0, 5, 0, 1, 0, 0, 0]).flat(),
+        ...COUNTDOWN]);
+    m.runtime.noteHot(large);
+    await m.runtime.translatePending();
+    m.runtime.run(m.runtime.entryOf(large), 1);
+    const heaviest = walk().taken(Infinity);
+    assert.equal(heaviest.of, 4);
+    const room = heaviest.bytes - all.bytes - 1;
+    assert.ok(room > all.bytes, 'it alone does not fit');
+    assert.deepEqual(new Set(walk().taken(room).keys), new Set(all.keys));
+
     const other = machine();
     starts.forEach(at=>other.write(at, COUNTDOWN));
     other.setReg(4, 0x80000);
@@ -545,6 +558,16 @@ test('a translated loop counts past a word without boxing the total on each run'
     });
     assert.equal(m.runtime.counters().retired, 2 ** 32 + m.counter());
     assert.ok(bytes < 8, `${bytes.toFixed(1)} bytes a run`);
+});
+
+test('the slice counters say the wasm held, which a process that ends has collected', async()=>{
+    const m = machine();
+    assert.equal(m.runtime.counters().heldBytes, 0);
+    m.write(CODE, COUNTDOWN);
+    m.runtime.noteHot(CODE);
+    await m.runtime.translatePending();
+    assert.ok(Number(m.runtime.counters().heldBytes) > 0);
+    assert.equal(m.runtime.counters().heldBytes, m.runtime.diagnostics().heldBytes);
 });
 
 test('the slice counters are one record filled in place', async()=>{
