@@ -576,6 +576,22 @@ for (const stands of [true, false])
     });
 }
 
+test('a store made smaller through another context of the group, one after the other on a thread',
+    async()=>{
+        const part = [inRing('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, DATA[0]),
+            atHost('glFlush'), atHost('glGetError')];
+        /** @param {number} size */
+        const given = size=>[inRing('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            inRing('glBufferDataARB', GL.ARRAY_BUFFER, size, 0, GL.STATIC_DRAW)];
+        const outcome = await play([
+            { on: 1, host: 'wglMakeCurrent', args: [0, 0] },
+            ...given(32), ...part, ...part,
+            atHost('wglMakeCurrent', HDCS[1], 'B'), ...given(8),
+            atHost('wglMakeCurrent', HDCS[0], 'A'), ...part, ...given(32), ...part,
+        ], true, 'worker');
+        assert.deepEqual(outcome.wrong, []);
+    });
+
 test('a call that was an error between turns is not proved by it', async()=>{
     // No glGen* gave the name: an error every time.
     const refused = inRing('glBindFramebuffer', GL.FRAMEBUFFER, 7);

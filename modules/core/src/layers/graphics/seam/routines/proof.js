@@ -92,6 +92,16 @@ const STORES = 512;
 export const STORE_BYTES = STORES * 16;
 
 /**
+ * A store the host gave, kept as its routine keeps one: a call too large for a ring is the
+ * host's, and may come to it by no routine.
+ *
+ * @param {import('../../../../system/port.js').Port} guest @param {number} block
+ * @param {number} epoch @param {number} name  the buffer's @param {number} size
+ */
+export const keepStore = (guest, block, epoch, name, size)=>guest.set32s(
+    block + GL_PROOFS + (name & STORES - 1) * 16, [epoch, name, size]);
+
+/**
  * What an error of a call that writes a buffer's store hangs on: whether the buffer bound was
  * written with none since the host last changed it, and whether a part ends within what its
  * store is known to hold. In doubt otherwise, and kept either way: a part that was no error

@@ -73,6 +73,7 @@ import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
     GL_PROOFS } from '../seam/block.js';
 import { verifyWords } from './block-words.js';
+import { keepStore } from '../seam/routines/proof.js';
 import { createDoubts } from './doubts.js';
 import { ASKS, PROOF_BYTES } from './proofs.js';
 import { READS_STORES } from './context-arrays.js';
@@ -2899,7 +2900,21 @@ export function createOpengl(services){
         const own = entry.handler;
         const asks = ASKS.test(name);
         const stand = doubts.wordsStand(name);
-        const handler = doubts.harmless(name) ? own : (/** @type {number[]} */ args)=>{
+        const gives = /^glBufferData(ARB)?$/.test(name);
+        const handler = gives ? (/** @type {number[]} */ args)=>{
+            const answered = own(args);
+            const context = current();
+            const ring = context && rings.get(context);
+            const element = args[0] === GL.ELEMENT_ARRAY_BUFFER;
+            if (ring && (element || args[0] === GL.ARRAY_BUFFER))
+            {
+                // One refused is proved no more with the rest (`takeError`).
+                ring.proved = true;
+                keepStore(guest, ring.block, ring.epoch, context.drawSources[element ? 1 : 0],
+                    args[1]);
+            }
+            return answered;
+        } : doubts.harmless(name) ? own : (/** @type {number[]} */ args)=>{
             try
             {
                 return own(args);
