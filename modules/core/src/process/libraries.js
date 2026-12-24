@@ -425,7 +425,8 @@ export function libraryCandidates(name, imagePath, currentDirectory, how = {}){
 /**
  * Whose each pair of runtimes is, asked once as a process starts: the bottle's where it has the
  * C runtime's file, the engine's where not. A C++ library throws and allocates through the C
- * runtime under it, so a process has one C runtime of a pair, never two.
+ * runtime under it, so a process has one C runtime of a pair, never two. A file a setup puts in
+ * place while a process runs counts from the next process on.
  *
  * @param {readonly RuntimePair[]} pairs
  * @param {(name: string) => boolean} carried  Whether the bottle has a file of the name.

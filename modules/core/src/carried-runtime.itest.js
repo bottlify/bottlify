@@ -276,6 +276,66 @@ test('a 32-bit program on a 64-bit Windows finds SysWOW64\'s files', { timeout: 
         'the 64-bit files alone are none of its');
 });
 
+/**
+ * A setup: copies the pair from its folder to system32, loads a library that imports it, then
+ * runs a program that does. Exits with the library's answer and, times sixteen, the program's.
+ *
+ * @param {Runtime} runtime @param {string} folder  The program's.
+ */
+function installing({ c, cxx }, folder){
+    const copies = [c, cxx].flatMap((name, index)=>[
+        [`from${index}`, text(`C:\\Setup\\${name}`)], [`to${index}`, text(SYSTEM32 + name)]]);
+    return buildExe({ codeSize: 0x100,
+        imports: { 'KERNEL32.dll': ['CopyFileA', 'LoadLibraryA', 'GetProcAddress',
+            'CreateProcessA', 'WaitForSingleObject', 'GetExitCodeProcess', 'ExitProcess'] },
+        data: { ...Object.fromEntries(copies), library: text('user.dll'), routine: text('probe'),
+            child: text(`${folder}child.exe`), startup: [68, ...new Array(67).fill(0)],
+            process: new Array(16).fill(0), exit: new Array(4).fill(0) },
+        code: places=>{
+            const { iat, at } = places;
+            const a = assembler(32, places, 0);
+            for (const index of [0, 1])
+            {
+                a.push(0x6a, 0); // replace one that is there
+                a.address(at(`to${index}`));
+                a.address(at(`from${index}`));
+                a.callThrough(iat('CopyFileA'));
+            }
+            a.address(at('library'));
+            a.callThrough(iat('LoadLibraryA'));
+            a.address(at('routine'));
+            a.push(0x50);
+            a.callThrough(iat('GetProcAddress'));
+            a.push(0xff, 0xd0, 0x89, 0xc3); // call eax; mov ebx, eax
+            a.address(at('process'));
+            a.address(at('startup'));
+            a.push(...new Array(7).fill([0x6a, 0]).flat()); // directory to command line
+            a.address(at('child'));
+            a.callThrough(iat('CreateProcessA'));
+            a.push(0x6a, 0xff, 0xff, 0x35, ...u32(at('process'))); // INFINITE, its handle
+            a.callThrough(iat('WaitForSingleObject'));
+            a.address(at('exit'));
+            a.push(0xff, 0x35, ...u32(at('process')));
+            a.callThrough(iat('GetExitCodeProcess'));
+            a.push(0xa1, ...u32(at('exit')), 0xc1, 0xe0, 0x04, 0x01, 0xd8, 0x50); // eax * 16 + ebx
+            a.callThrough(iat('ExitProcess'));
+            return a.bytes;
+        } });
+}
+
+test('each process asks for itself, as it starts', { timeout: 60000 }, async()=>{
+    const vc2013 = RUNTIMES[3];
+    const child = importing(32, vc2013).executable;
+    const { files } = loading(32, vc2013);
+    assert.equal((await run({ executable: installing(vc2013, BESIDE), files: [...files,
+        ...filesOf(32, vc2013, 'C:\\Setup\\'), { path: `${BESIDE}child.exe`, bytes: child }] },
+    [])).code, 3 * 16, 'a setup keeps the engine\'s, what it runs has the files it installed');
+    const folder = 'C:\\Child\\';
+    assert.equal((await run({ executable: installing(vc2013, folder), files: [...files,
+        ...filesOf(32, vc2013, folder), { path: `${folder}child.exe`, bytes: child }] },
+    [])).code, 3 * 16, 'files beside the child are the child\'s alone');
+});
+
 test('a bottle keeps the runtimes its setup put in system32', { timeout: 60000 }, async()=>{
     const { own } = await run(importing(64, RUNTIMES[3]), []);
     assert.deepEqual(own.filter((/** @type {string} */ name)=>/^msvc[rp]\d+\.dll$/i.test(name)),
