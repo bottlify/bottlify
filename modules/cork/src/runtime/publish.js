@@ -1008,8 +1008,9 @@ export function createPublish(state, onPublished){
                 at: performance.now(),
                 ...firsts.length > 0 ? { first: rt.askOf(firsts) } : {},
                 alone: rt.postingAlone,
-                // Made anew while the program runs it.
-                ...rt.postingAlone ? { ahead: unbuilt.map((_, at)=>`r${at}`) } : {},
+                // Made anew while the program runs it, or before any thread is here to.
+                ...rt.postingAlone || rt.takingAhead
+                    ? { ahead: unbuilt.map((_, at)=>`r${at}`) } : {},
                 covers: cover([...unbuilt, ...firsts].flatMap(coverKeys)) };
             for (const one of unbuilt)
             {

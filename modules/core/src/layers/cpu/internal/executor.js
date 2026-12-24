@@ -324,6 +324,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     let closing = false;
     /** Its close, once asked. @type {Promise<void> | null} */
     let closed = null;
+    /** @type {{ ms: number, heldMs: number, heldBy: string } | null} */
+    let closingHeld = null;
     /** Why its worker went after it was ready, without the process ending it. @type {string | null} */
     let lost = null;
     /**
@@ -936,6 +938,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             if (closed === null)
             {
                 closing = true;
+                const clock = heldClock();
+                closingHeld = clock.held;
                 unserve();
                 // What waits on the bell for it (`diagnostics`) waits no more.
                 bell.ring();
@@ -945,14 +949,22 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                     if (workerEnded === null)
                     {
                         link.close();
+                        clock.part('its link closed');
                         await state.waitAsync(Word.STOPPED, 0);
+                        clock.again();
                     }
-                    await endWorker(detachedDuringClose);
+                    const gone = endWorker(detachedDuringClose);
+                    clock.part('its worker told to end');
+                    await gone;
+                    clock.again();
                     run.give(statePlaced.at);
+                    clock.part('its room given back');
                 })();
             }
             return closed;
         },
+        /** How long its closing took, and the longest it held this thread; null before. */
+        ended: ()=>closingHeld,
         /** How the store's records this executor asked for crossed to it. */
         storeAnswers: ()=>({ ...storeAsks.counts }),
     };

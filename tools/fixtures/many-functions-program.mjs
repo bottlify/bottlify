@@ -6,7 +6,7 @@
 
 /**
  * A program whose work is spread over many functions, as a game's is: each frame every one is
- * called once, and from frame `alone` on a second thread, made then, does the same beside. It
+ * called once, and from frame `alone` to `until` a second thread, made then, does the same. It
  * takes the frames' times by its own clock and leaves them in a file, nanoseconds, a dword a
  * frame. i386. Dev tooling, never imported by a package.
  */
@@ -24,11 +24,12 @@ const ROOM = 48;
 const u32 = value=>[0, 8, 16, 24].map(shift=>value >>> shift & 0xff);
 
 /**
- * @param {{ functions?: number, frames?: number, alone?: number, loops?: number }} [shape]
+ * @param {{ functions?: number, frames?: number, alone?: number, until?: number,
+ *     loops?: number }} [shape]
  *     `loops`: how often each function goes round, about five instructions a time
  */
 export function manyFunctionsProgram({ functions = 600, frames = 600, alone = 250,
-    loops = 1500 } = {})
+    until = frames, loops = 1500 } = {})
 {
     return buildExe({
         imports: { 'KERNEL32.dll': ['CreateThread', 'CreateEventA', 'SetEvent',
@@ -53,6 +54,9 @@ export function manyFunctionsProgram({ functions = 600, frames = 600, alone = 25
             const from = (jump, then)=>[0x81, 0x3d, ...u32(at('frame')), ...u32(alone), jump,
                 then.length, ...then]; // cmp [frame], alone; j.. past
             const [below, other] = [0x72, 0x75];
+            /** `then` while the second thread works beside. @param {number[]} then */
+            const beside = then=>from(below, [0x81, 0x3d, ...u32(at('frame')), ...u32(until),
+                0x73, then.length, ...then]); // cmp [frame], until; jae past
             const pass = ()=>[0xe8, ...u32(PASS - (bytes.length + 5))];
             const fill = (/** @type {number} */ to)=>put(new Array(to - bytes.length).fill(0x90));
 
@@ -65,9 +69,9 @@ export function manyFunctionsProgram({ functions = 600, frames = 600, alone = 25
             put(from(other, call('CreateThread', push(0), push(0), push(0), push(code(WORKER)),
                 push(0), push(0))));
             put(call('QueryPerformanceCounter', push(at('from'))));
-            put(from(below, call('SetEvent', held('go'))));
+            put(beside(call('SetEvent', held('go'))));
             put(pass());
-            put(from(below, call('WaitForSingleObject', push(0xffffffff), held('done'))));
+            put(beside(call('WaitForSingleObject', push(0xffffffff), held('done'))));
             put(call('QueryPerformanceCounter', push(at('to'))));
             put(0xa1, u32(at('to')), 0x2b, 0x05, u32(at('from')), // eax = to - from
                 0x8b, 0x0d, u32(at('frame')), 0x89, 0x04, 0x8d, u32(at('times')));
