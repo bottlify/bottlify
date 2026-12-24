@@ -12,6 +12,7 @@
 
 import { d3d8FramesProgram } from '../fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
+import { fileRoundsProgram } from '../fixtures/file-rounds-program.mjs';
 import { gdiDepthsProgram, gdiFramesProgram } from '../fixtures/gdi-frames-program.mjs';
 import { glFramesProgram } from '../fixtures/gl-frames-program.mjs';
 import { inputProgram } from '../fixtures/input-program.mjs';
@@ -30,6 +31,8 @@ export const ENDLESS = {
     threads: { program: ()=>threadsProgram({ rounds: frames }), cores: 3 },
     // A game's input, round and round: both devices read, both clocks.
     input: { program: inputProgram },
+    // A file read by 4 KB and written to another, round and round.
+    files: { program: ()=>fileRoundsProgram() },
     // A buffer kept full as it plays, the program asleep between.
     sound: { program: ()=>directSoundTone({ endless: true }) },
     // The same with the page's audio thread at the other end, and beside twenty-nine buffers more.

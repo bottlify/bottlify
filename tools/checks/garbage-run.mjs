@@ -21,6 +21,7 @@ import { graphicsThread } from '../../modules/core/src/host/graphics-thread.fixt
 import { openEngineEnd, placePageLink } from '../../modules/core/src/host/page-link.js';
 import { createFakeDevice }
     from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
+import { FILE_CALLS } from '../fixtures/file-rounds-program.mjs';
 import { INPUT_CALLS } from '../fixtures/input-program.mjs';
 import { RATE } from '../fixtures/tone-program.mjs';
 import { ENDLESS } from '../lib/endless-programs.mjs';
@@ -46,11 +47,12 @@ const frames = (/** @type {any} */ app)=>metricsOf(app, 'graphics').worker.recei
 const pictures = (/** @type {any} */ app)=>metricsOf(app, 'graphics').presenter.presents;
 
 /**
- * What a step of each program is: a call into the host, a round of input, a turn that ran
- * something, a frame shown.
+ * What a step of each program is: a call into the host, a round of input, a piece of a file
+ * read and written, a turn that ran something, a frame shown.
  * @type {Record<string, (app: any) => number>}
  */
-const STEPS = { threads: hostCalls, input: app=>hostCalls(app) / INPUT_CALLS, sound: turns,
+const STEPS = { threads: hostCalls, input: app=>hostCalls(app) / INPUT_CALLS,
+    files: app=>hostCalls(app) / FILE_CALLS, sound: turns,
     'sound-heard': turns, 'sound-voices': turns, 'sound-waves': turns, 'sound-stream': turns,
     gdi: pictures, 'gdi-depths': pictures, gl: frames, d3d8: frames, d3d9: frames,
     'gl-high': frames, 'd3d8-high': frames, 'd3d9-high': frames };

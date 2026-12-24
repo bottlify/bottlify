@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { MULDIV_CODE, MULDIV_LONG_CODE, createSystemFunctions, imageBits, mulDiv }
     from './system.js';
+import { pagesBy } from './page-state.fixture.js';
 import { createActivationContexts } from './actctx.js';
 import { testProcessors } from '../kernel.fixture.js';
 import { childThread } from './cross-process.js';
@@ -544,7 +545,7 @@ test('a write pointer is bad on a page VirtualQuery answers without write access
         0x4000: { state: 0x2000, protect: 0 }, // reserved
     };
     const fns = createSystemFunctions({ ...host,
-        pageState: (/** @type {number} */ address)=>pages[address - address % 0x1000] });
+        pageState: pagesBy(page=>pages[page]) });
     assert.equal(fns.IsBadWritePtr.handler([0x100, 16]), 0, 'read-write');
     assert.equal(fns.IsBadWritePtr.handler([0x1010, 256]), 1, 'read-only');
     assert.equal(fns.IsBadWritePtr.handler([0x0ff0, 0x20]), 1, 'runs into read-only');

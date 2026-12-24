@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { longCall } from '../common/long-call.fixture.js';
+import { pagesBy } from './page-state.fixture.js';
 import { VIRTUAL_MEMORY, accessibleSpan, createProcessMemory } from './process-memory.js';
 import { VIRTUAL_READ, VIRTUAL_WRITE } from './cross-process.js';
 
@@ -48,11 +49,10 @@ function processOf(protections, pointerSize = 4){
             guest.copy(address, source, length, true);
             return true;
         },
-        pageState: address=>{
+        pageState: pagesBy(address=>{
             const protect = protections[Math.floor(address / 0x1000)] ?? 0;
-            return { state: protect === 0 ? 0x10000 : MEM_COMMIT, protect,
-                end: address - address % 0x1000 + 0x1000 };
-        },
+            return { state: protect === 0 ? 0x10000 : MEM_COMMIT, protect };
+        }),
         processTarget: handle=>((handle >>> 0) === SELF ? { here: true } : { error: 6 }),
         setLastError: code=>errors.push(code),
     });
@@ -63,13 +63,12 @@ function processOf(protections, pointerSize = 4){
 
 test('a page not committed, inaccessible or guarded ends what can be read, a read-only one writes',
     ()=>{
-        /** @param {number} page */
-        const state = page=>[
+        const state = pagesBy(page=>[
             { state: MEM_COMMIT, protect: PAGE_READWRITE },
             { state: MEM_COMMIT, protect: PAGE_READONLY },
             { state: MEM_COMMIT, protect: PAGE_READWRITE | PAGE_GUARD },
             { state: MEM_COMMIT, protect: PAGE_NOACCESS },
-        ][page / 0x1000] ?? { state: 0x2000, protect: 0 };
+        ][page / 0x1000] ?? { state: 0x2000, protect: 0 });
         assert.equal(accessibleSpan(state, 0x800, 0x3000, false), 0x1800);
         assert.equal(accessibleSpan(state, 0x800, 0x3000, true), 0x800);
         assert.equal(accessibleSpan(state, 0x100, 0x10, false), 0x10);
@@ -155,8 +154,8 @@ test('a child\'s memory is copied in the child, no more than the caller can take
     const caller = {};
     const memory = /** @type {any} */ (createProcessMemory({
         guest: guestOver(bytes),
-        pageState: address=>({ state: MEM_COMMIT,
-            protect: address >= 0x1000 && address < 0x2000 ? PAGE_NOACCESS : PAGE_READWRITE }),
+        pageState: pagesBy(address=>({ state: MEM_COMMIT,
+            protect: address >= 0x1000 && address < 0x2000 ? PAGE_NOACCESS : PAGE_READWRITE })),
         processTarget: ()=>({ child: { id: 8 } }),
         setLastError: ()=>{},
         currentThread: ()=>caller,
