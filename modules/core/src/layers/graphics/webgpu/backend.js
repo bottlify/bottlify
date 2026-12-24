@@ -1898,24 +1898,11 @@ export function createBackend(options){
         },
 
         /**
-         * An automatic layout drops a binding the generated shader did not use;
-         * the group then fails validation and every draw that needed it silently
-         * disappears. The layout is required, and 'auto' is refused by name.
-         *
-         * @param {any} descriptor
-         */
-        createRenderPipeline(descriptor){
-            if (!descriptor.layout || typeof descriptor.layout !== 'object')
-            {
-                throw new Error('A render pipeline needs an explicit pipeline layout');
-            }
-            return device.createRenderPipeline(descriptor);
-        },
-
-        /**
-         * The same, resolved once the pipeline is valid and rejected with the
-         * validation message when it is not: a pipeline returned invalid
-         * fails every command buffer it is set on, and with it every frame.
+         * The layout is required, 'auto' refused by name: it drops a binding the shader did not
+         * use, and every draw whose group has it silently disappears. There is no synchronous
+         * call: it compiles on the GPU process's own thread while all else asked of it waits,
+         * and one refused comes back invalid and fails every command buffer it is set on. This
+         * one is resolved once valid, and rejected with the validation message.
          *
          * @param {any} descriptor
          */

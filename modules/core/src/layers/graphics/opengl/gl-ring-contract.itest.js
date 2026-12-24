@@ -33,9 +33,10 @@ import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { GL_BLOCK } from '../seam/block.js';
+import { GL_BLOCK, GL_DOUBT } from '../seam/block.js';
 import { commandCode } from '../seam/routines/command.js';
 import { GL_COMMANDS } from './commands.js';
+import { PROOFS } from './proofs.js';
 import { createOpengl } from './exports.js';
 import { GL } from './constants.js';
 import { roomy } from '../../cache/testing.fixture.js';
@@ -88,10 +89,12 @@ const floats = values=>values.map(f);
  * One call under test: its arguments -- 'data' is the address of `data`,
  * dwords or bytes -- the steps made through the exports first, on both
  * libraries alike, and what the error flag must then answer. `inside` makes
- * it between glBegin and glEnd, `current: false` with no context current.
+ * it between glBegin and glEnd, `current: false` with no context current; `judged`: a value
+ * its routine does not keep decides, so it is in doubt each time.
  *
  * @typedef {{ label: string, args: (number | 'data')[], data?: number[] | Uint8Array,
- *     before?: (gl: Gl) => void, error?: number, inside?: boolean, current?: boolean }} Case
+ *     before?: (gl: Gl) => void, error?: number, inside?: boolean, current?: boolean,
+ *     judged?: boolean }} Case
  */
 
 /**
@@ -470,7 +473,23 @@ function once(processor, name, one){
     // The error flag, read through the export: a host entry, which plays the ring first
     // and writes what a draw's routine checks, which the routines kept as the call left it.
     const kept = drawWords(processor);
+    const doubted = doubt(processor);
     const errors = [direct.gl('glGetError'), ring.gl('glGetError')];
+    if (trapped === null && errors[1] !== GL.NO_ERROR && doubted === 0)
+    {
+        wrong.push(`${where}: raised ${hex(errors[1])} and its routine had no doubt`);
+    }
+    if (trapped === null && errors[1] === GL.NO_ERROR && PROOFS[name].key && !inside
+        && !PAIRED.has(name) && !one.judged)
+    {
+        // Seen, and proved by the answer: made again it is in no doubt.
+        const again = processor.run(name, values, 0) === null && doubt(processor);
+        if (doubted === 0 || again !== 0)
+        {
+            wrong.push(`${where}: in doubt ${doubted !== 0} the first time, ${again !== 0} again`);
+        }
+        direct.table[name].handler(values);
+    }
     if (errors[1] === GL.NO_ERROR && !equal(kept, drawWords(processor)))
     {
         wrong.push(`${where}: the routines kept ${JSON.stringify(kept)} for a draw to check,`
@@ -546,6 +565,16 @@ const poison = ()=>{
 };
 
 const equal = isDeepStrictEqual;
+/** The calls that made again are errors. */
+const PAIRED = new Set(['glBegin', 'glEnd']);
+
+/** The slot of the call in doubt in the first thread's block. @param {ReturnType<typeof machine>} processor */
+const doubt = processor=>{
+    const word = (/** @type {number} */ at)=>new DataView(processor.host.readPhysical(at, 4)
+        .slice().buffer).getUint32(0, true);
+    const block = word(TEBS[0] + TEB_GL_CONTEXT);
+    return block === 0 ? 0 : word(block + GL_DOUBT.CALL);
+};
 
 /** @param {number} value */
 const hex = value=>`0x${(value >>> 0).toString(16)}`;
@@ -593,6 +622,14 @@ const drawable = ({ client = false, elements = false } = {})=>(/** @type {Gl} */
 };
 
 /** Three indices as shorts, bytes and ints. */
+/** A texture of 4 by 4, bound, and a colour to copy into it. @param {Gl} gl */
+const COPIED = gl=>{
+    gl('glBindTexture', GL.TEXTURE_2D, 5);
+    gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
+    gl('glClearColor', ...floats([1, 0.5, 0.25, 1]));
+    gl('glClear', GL.COLOR_BUFFER_BIT);
+};
+
 const SHORTS = Uint8Array.of(0, 0, 1, 0, 2, 0);
 const BYTES = Uint8Array.of(0, 1, 2);
 const INTS = [0, 1, 2];
@@ -802,6 +839,18 @@ const CASES = {
     glPointSize: [
         { label: 'three', args: [f(3)], error: GL.NO_ERROR },
         { label: 'zero', args: [f(0)], error: GL.INVALID_VALUE },
+    ],
+    glCopyTexSubImage2D: [
+        { label: 'a part of the level', args: [GL.TEXTURE_2D, 0, 1, 1, 0, 0, 2, 2],
+            before: COPIED, error: GL.NO_ERROR },
+        { label: 'past the level', args: [GL.TEXTURE_2D, 0, 3, 0, 0, 0, 2, 2],
+            before: COPIED, error: GL.INVALID_VALUE },
+        { label: 'before the level', args: [GL.TEXTURE_2D, 0, -1, 0, 0, 0, 2, 2],
+            before: COPIED, error: GL.INVALID_VALUE },
+        { label: 'a level there is not', args: [GL.TEXTURE_2D, 1, 0, 0, 0, 0, 2, 2],
+            before: COPIED, error: GL.INVALID_OPERATION },
+        { label: 'a target there is not', args: [BAD, 0, 0, 0, 0, 0, 2, 2],
+            before: COPIED, error: GL.INVALID_ENUM },
     ],
     glClear: [
         { label: 'colour and depth', args: [GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT],
@@ -1101,7 +1150,8 @@ const CASES = {
         { label: 'a position', args: [GL.LIGHT0 + 2, GL.POSITION, 'data'], data: VECTOR },
         { label: 'a direction, three long', args: [GL.LIGHT0, GL.SPOT_DIRECTION, 'data'],
             data: VECTOR },
-        { label: 'a scalar', args: [GL.LIGHT0, GL.SPOT_EXPONENT, 'data'], data: [f(2)] },
+        { label: 'a scalar', judged: true, args: [GL.LIGHT0, GL.SPOT_EXPONENT, 'data'],
+            data: [f(2)] },
         { label: 'a light there is not', args: [GL.LIGHT0 + 8, GL.DIFFUSE, 'data'],
             data: VECTOR },
         { label: 'a parameter there is not', args: [GL.LIGHT0, BAD, 'data'], data: VECTOR },
@@ -1114,7 +1164,7 @@ const CASES = {
     ],
     glFogfv: [
         { label: 'the colour', args: [GL.FOG_COLOR, 'data'], data: VECTOR, error: GL.NO_ERROR },
-        { label: 'the start', args: [GL.FOG_START, 'data'], data: [f(10)] },
+        { label: 'the start', judged: true, args: [GL.FOG_START, 'data'], data: [f(10)] },
         { label: 'a parameter there is not', args: [BAD, 'data'], data: VECTOR },
     ],
     glFogf: [
@@ -1125,13 +1175,13 @@ const CASES = {
     glLightModelfv: [
         { label: 'the ambient light', args: [GL.LIGHT_MODEL_AMBIENT, 'data'], data: VECTOR,
             error: GL.NO_ERROR },
-        { label: 'two-sided', args: [GL.LIGHT_MODEL_TWO_SIDE, 'data'], data: [f(1)] },
+        { label: 'two-sided', judged: true, args: [GL.LIGHT_MODEL_TWO_SIDE, 'data'], data: [f(1)] },
         { label: 'a parameter there is not', args: [BAD, 'data'], data: VECTOR },
     ],
     glTexEnvfv: [
         { label: 'the colour', args: [GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, 'data'],
             data: VECTOR, error: GL.NO_ERROR },
-        { label: 'the mode', args: [GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, 'data'],
+        { label: 'the mode', judged: true, args: [GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, 'data'],
             data: [f(GL.MODULATE)] },
         { label: 'a parameter there is not', args: [GL.TEXTURE_ENV, BAD, 'data'], data: VECTOR,
             error: GL.INVALID_ENUM },
@@ -1154,7 +1204,7 @@ const CASES = {
         { label: 'an object plane', args: [GL.S, GL.OBJECT_PLANE, 'data'], data: VECTOR,
             error: GL.NO_ERROR },
         { label: 'an eye plane', args: [GL.Q, GL.EYE_PLANE, 'data'], data: VECTOR },
-        { label: 'the mode', args: [GL.R, GL.TEXTURE_GEN_MODE, 'data'],
+        { label: 'the mode', judged: true, args: [GL.R, GL.TEXTURE_GEN_MODE, 'data'],
             data: [f(GL.EYE_LINEAR)] },
         { label: 'a parameter there is not', args: [GL.S, BAD, 'data'], data: VECTOR,
             error: GL.INVALID_ENUM },
@@ -1445,11 +1495,12 @@ for (let part = 0; part < PARTS; part++)
  * given (`ring`) -- which it must take, or leave to its trap, as `expect`
  * says -- or one through the export (`host`), whose answer, and the `out`
  * bytes it wrote, are compared and kept, under `keep` for a later step's
- * argument. An argument may be 'data', 'out' or a name kept before.
+ * argument; or a setup step of a case's (`make`). An argument may be 'data', 'out' or a
+ * name kept before.
  *
  * @typedef {{ ring?: string, host?: string, args?: (number | string)[],
  *     data?: number[] | Uint8Array, on?: number, expect?: 'taken' | 'trap',
- *     out?: number, keep?: string }} Step
+ *     out?: number, keep?: string, make?: (gl: Gl) => void }} Step
  */
 
 /**
@@ -1461,7 +1512,8 @@ for (let part = 0; part < PARTS; part++)
  * answers no error: what the routines kept against what the host writes.
  *
  * @param {Step[]} steps
- * @returns {{ wrong: string[], answers: unknown[], trapped: number, taken: Set<string> }}
+ * @returns {{ wrong: string[], answers: unknown[], trapped: number, taken: Set<string>,
+ *     doubts: any }}
  */
 function sequence(steps){
     const processor = machine();
@@ -1473,11 +1525,19 @@ function sequence(steps){
     /** @type {string[]} */
     const wrong = [];
     let trapped = 0;
+    /** Whether a list may be open: its calls change the routines' words and not the context. */
+    let compiling = false;
     /** @type {Set<string>} */
     const taken = new Set();
     steps.forEach((step, at)=>{
         const { ring: routine, host, args = [], data = [], on = 0, expect, out = 0, keep } = step;
         calling.thread = on;
+        if (step.make)
+        {
+            step.make(direct.gl);
+            step.make(ring.gl);
+            return;
+        }
         const where = `step ${at}, ${routine ?? host}`;
         [direct, ring].forEach((side, index)=>{
             processor.host.writePhysical(DATA, data instanceof Uint8Array ? data
@@ -1513,7 +1573,7 @@ function sequence(steps){
                 const kept = index === 1 && on === 0 ? drawWords(processor) : null;
                 const answer = side.table[host].handler(values);
                 if (kept && host === 'glGetError' && answer === GL.NO_ERROR
-                    && !equal(kept, drawWords(processor)))
+                    && !compiling && !equal(kept, drawWords(processor)))
                 {
                     wrong.push(`${where}: the routines kept ${JSON.stringify(kept)} for a draw`
                         + ` to check, the host ${JSON.stringify(drawWords(processor))}`);
@@ -1526,6 +1586,7 @@ function sequence(steps){
                 }
             }
         });
+        compiling = host === 'glNewList' || (compiling && host !== 'glEndList');
         if (host && !equal(answers[0].at(-1), answers[1].at(-1)))
         {
             wrong.push(`${where}: ${JSON.stringify(answers[0].at(-1))} made at once, `
@@ -1545,7 +1606,8 @@ function sequence(steps){
         wrong.push(`reported ${JSON.stringify(direct.divergences)} made at once, `
             + `${JSON.stringify(ring.divergences)} through the ring`);
     }
-    return { wrong, answers: answers[1], trapped, taken };
+    return { wrong, answers: answers[1], trapped, taken,
+        doubts: ring.opengl.diagnostics().doubts };
 }
 
 /** A float's bytes, as a getter writes it. @param {number[]} values */
@@ -1825,4 +1887,291 @@ test('seeded programs of arrays, bindings and draws leave the contexts and their
     {
         assert.ok(taken.has(name), `the routine of ${name} took some of its calls`);
     }
+});
+
+/**
+ * A program of calls an error hangs on, of few arguments, so that each comes again after what
+ * it hangs on has changed: names of one target asked for another and deleted, framebuffers
+ * with and without an image, their buffers chosen, primitives left open, lists compiled of
+ * calls that are errors, a buffer's store made for good, programs that are not there.
+ *
+ * @param {() => number} random @param {number} length
+ * @param {boolean} calm  fewer errors, and none of the calls that are in doubt each time, so
+ *     that questions with no doubt come often
+ * @returns {Step[]}
+ */
+function doubtfulProgram(random, length, calm){
+    const pick = (/** @type {readonly any[]} */ list)=>list[Math.floor(random() * list.length)];
+    const name = ()=>pick([0, 1, 2, 3]);
+    /** Mostly what there is, now and then what there is not. @param {readonly number[]} list */
+    const some = list=>(random() < (calm ? 0.01 : 0.06) ? BAD : pick(list));
+    const texture = ()=>some([GL.TEXTURE_2D, GL.TEXTURE_2D, GL.TEXTURE_CUBE_MAP]);
+    const bound = ()=>some([GL.ARRAY_BUFFER, GL.ELEMENT_ARRAY_BUFFER]);
+    const size = ()=>(random() < 0.05 ? -1 : 4);
+    const mode = ()=>some([GL.TRIANGLES, GL.TRIANGLES, GL.LINES]);
+    /** @param {string} call @param {(() => any)[]} args @returns {() => Step} */
+    const ring = (call, ...args)=>()=>({ ring: call, args: args.map(arg=>arg()) });
+    /** @param {string} call @param {(() => any)[]} args @returns {() => Step} */
+    const host = (call, ...args)=>()=>({ host: call, args: args.map(arg=>arg()) });
+    const is = (/** @type {any} */ value)=>()=>value;
+    /** @type {(() => Step)[]} */
+    const makers = [
+        ring('glEnable', ()=>some([GL.BLEND, GL.DEPTH_TEST, GL.CULL_FACE])),
+        ring('glDisable', ()=>some([GL.BLEND, GL.DEPTH_TEST, GL.CULL_FACE])),
+        ring('glBindTexture', texture, name),
+        ring('glBindBufferARB', bound, name),
+        ring('glBindProgramARB', ()=>some([GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB]), name),
+        ring('glBindFramebufferEXT', ()=>some([GL.FRAMEBUFFER, GL.DRAW_FRAMEBUFFER,
+            GL.READ_FRAMEBUFFER]), ()=>pick([0, 1, 2])),
+        ring('glDrawBuffer', ()=>some([GL.NONE, GL.BACK, GL.COLOR_ATTACHMENT0])),
+        ring('glReadBuffer', ()=>some([GL.NONE, GL.BACK, GL.COLOR_ATTACHMENT0])),
+        ring('glClear', ()=>pick([GL.COLOR_BUFFER_BIT, GL.COLOR_BUFFER_BIT, 0x10000000])),
+        ring('glDrawArrays', mode, is(0), size),
+        ring('glDrawElements', mode, ()=>(random() < 0.1 ? -1 : 3),
+            ()=>some([GL.UNSIGNED_SHORT]), is('data')),
+        ring('glDrawRangeElementsEXT', mode, is(1), ()=>pick([0, 2, 2]), is(3),
+            is(GL.UNSIGNED_SHORT), is('data')),
+        ring('glBegin', mode),
+        ring('glVertex3f', is(0), is(0), is(0)),
+        ring('glEnd'),
+        ring('glEnd'),
+        ring('glLoadIdentity'),
+        ring('glPushMatrix'),
+        ring('glPopMatrix'),
+        ring('glViewport', is(0), is(0), size, size),
+        ring('glLineWidth', ()=>pick([f(1), f(2), f(1), f(0)])),
+        ring('glTexParameteri', texture, is(GL.TEXTURE_MIN_FILTER),
+            ()=>some([GL.NEAREST, GL.LINEAR])),
+        ring('glTexEnvfv', is(GL.TEXTURE_ENV), ()=>pick([GL.TEXTURE_ENV_COLOR,
+            GL.TEXTURE_ENV_MODE]), is('data')),
+        ring('glBufferDataARB', bound, is(16), is(0), ()=>some([GL.STATIC_DRAW])),
+        ring('glBufferSubDataARB', bound, is(0), ()=>pick([4, 32]), is('data')),
+        ring('glUseProgram', ()=>pick([0, 2, 2, 7])),
+        ring('glUniform1f', ()=>pick([0, 1]), is(f(1))),
+        ring('glCopyTexSubImage2D', is(GL.TEXTURE_2D), is(0), is(0), is(0), is(0), is(0),
+            ()=>pick([1, 8]), is(1)),
+        host('glNewList', is(1), ()=>pick([GL.COMPILE, GL.COMPILE_AND_EXECUTE])),
+        host('glEndList'),
+        host('glEndList'),
+        host('glCallList', is(1)),
+        host('glPushAttrib', is(0xfffff)),
+        host('glPopAttrib'),
+        host('glBufferStorage', bound, is(16), is(0), is(0)),
+        host('glTexImage2D', is(GL.TEXTURE_2D), is(0), is(GL.RGBA), ()=>pick([0, 4, 4]),
+            is(4), is(0), is(GL.RGBA), is(GL.UNSIGNED_BYTE), is(0)),
+        host('glFramebufferTexture2DEXT', is(GL.FRAMEBUFFER), is(GL.COLOR_ATTACHMENT0),
+            is(GL.TEXTURE_2D), name, is(0)),
+        ()=>({ host: pick(['glDeleteTextures', 'glDeleteBuffersARB', 'glDeleteProgramsARB',
+            'glDeleteFramebuffersEXT']), args: [1, 'data'], data: [name()] }),
+    ];
+    /** @type {Step[]} */
+    const steps = [{ make: uniforms }, { host: 'glGetError' }];
+    for (let i = 0; i < length; i++)
+    {
+        const step = pick(makers)();
+        if (calm && (step.ring && !PROOFS[step.ring].key || PAIRED.has(step.ring ?? '')))
+        {
+            continue;
+        }
+        if (step.host === 'glCallList')
+        {
+            // Never into itself: such a list is made as many times as its nesting allows.
+            steps.push({ host: 'glEnd' }, { host: 'glEndList' });
+        }
+        steps.push({ data: [0x00010000, 2, 0, 0], ...step });
+        if (random() < 0.4)
+        {
+            steps.push({ host: 'glGetError' });
+        }
+    }
+    return steps;
+}
+
+test('a run whose calls its routines have all seen raises no error, whatever became of what '
+    + 'they name', { timeout: 300000 }, ()=>{
+    let sure = 0;
+    let raised = 0;
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        const { wrong, answers, doubts } = sequence(doubtfulProgram(seeded(seed), 400,
+            seed % 2 === 0));
+        assert.deepEqual(wrong, [], `seed ${seed}`);
+        sure += doubts.errors.sure;
+        raised += answers.filter(answer=>typeof answer === 'number' && answer >= 0x500
+            && answer <= 0x506).length;
+    }
+    assert.ok(sure > 300, `${sure} questions with no doubt`);
+    assert.ok(raised > 500, `${raised} errors`);
+});
+
+/** @param {string} ring @param {(number | string)[]} args @returns {Step} */
+const step = (ring, ...args)=>({ ring, args, data: [0x00010000, 2, 0, 0] });
+/** @param {string} host @param {(number | string)[]} args @returns {Step} */
+const atHost = (host, ...args)=>({ host, args, data: [1, 0, 0, 0] });
+
+/**
+ * What a call's error hangs on beside its arguments: the calls that are all taken with no
+ * error, then those of them that make the last one an error. Only the last could raise the
+ * doubt, as every call before it has been seen.
+ *
+ * @type {Record<string, { made?: Step[], seen: Step[], then: Step[], error: number }>}
+ */
+const HANGS = {
+    'the framebuffer drawn into': {
+        seen: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            step('glBindFramebufferEXT', GL.FRAMEBUFFER, 0), step('glClear', GL.COLOR_BUFFER_BIT)],
+        then: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            step('glClear', GL.COLOR_BUFFER_BIT)],
+        error: GL.INVALID_FRAMEBUFFER_OPERATION,
+    },
+    'the framebuffer of a draw by arrays': {
+        made: [{ make: drawable() }],
+        seen: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            step('glBindFramebufferEXT', GL.FRAMEBUFFER, 0),
+            step('glDrawArrays', GL.TRIANGLES, 0, 3)],
+        then: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            step('glDrawArrays', GL.TRIANGLES, 0, 3)],
+        error: GL.INVALID_FRAMEBUFFER_OPERATION,
+    },
+    'the framebuffer of a draw by elements': {
+        made: [{ make: drawable() }],
+        seen: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            step('glBindFramebufferEXT', GL.FRAMEBUFFER, 0),
+            step('glDrawElements', GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 'data')],
+        then: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            step('glDrawElements', GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 'data')],
+        error: GL.INVALID_FRAMEBUFFER_OPERATION,
+    },
+    'the framebuffer of a primitive': {
+        made: [],
+        seen: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            step('glBindFramebufferEXT', GL.FRAMEBUFFER, 0), step('glBegin', GL.TRIANGLES),
+            step('glVertex3f', 0, 0, 0), step('glEnd')],
+        then: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1), step('glBegin', GL.TRIANGLES),
+            step('glVertex3f', 0, 0, 0), step('glEnd')],
+        error: GL.INVALID_FRAMEBUFFER_OPERATION,
+    },
+    'vertices to draw into it': {
+        made: [atHost('glBindFramebufferEXT', GL.FRAMEBUFFER, 1)],
+        seen: [step('glDrawArrays', GL.TRIANGLES, 0, 0), step('glBegin', GL.TRIANGLES),
+            step('glEnd'), atHost('glGetError')],
+        then: [step('glBegin', GL.TRIANGLES), step('glVertex3f', 0, 0, 0), step('glEnd')],
+        error: GL.INVALID_FRAMEBUFFER_OPERATION,
+    },
+    'the buffers a clear reaches': {
+        made: [{ make: COPIED }, atHost('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            atHost('glFramebufferTexture2DEXT', GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0,
+                GL.TEXTURE_2D, 5, 0)],
+        seen: [step('glDrawBuffer', GL.COLOR_ATTACHMENT0 + 1),
+            step('glDrawBuffer', GL.COLOR_ATTACHMENT0), step('glClear', GL.COLOR_BUFFER_BIT)],
+        then: [step('glDrawBuffer', GL.COLOR_ATTACHMENT0 + 1),
+            step('glClear', GL.COLOR_BUFFER_BIT)],
+        error: GL.INVALID_FRAMEBUFFER_OPERATION,
+    },
+    'the program in use': {
+        made: [{ make: uniforms }],
+        seen: [step('glUniform1f', 0, f(1)), step('glUseProgram', 0)],
+        then: [step('glUseProgram', 0), step('glUniform1f', 0, f(1))],
+        error: GL.INVALID_OPERATION,
+    },
+    'what a name was made for since': {
+        seen: [step('glBindTexture', GL.TEXTURE_2D, 1)],
+        then: [atHost('glDeleteTextures', 1, 'data'),
+            atHost('glBindTexture', GL.TEXTURE_CUBE_MAP, 1), atHost('glGetError'),
+            step('glBindTexture', GL.TEXTURE_2D, 1)],
+        error: GL.INVALID_OPERATION,
+    },
+    'the target a name is asked for': {
+        seen: [step('glBindTexture', GL.TEXTURE_2D, 1),
+            step('glBindTexture', GL.TEXTURE_CUBE_MAP, 2)],
+        then: [step('glBindTexture', GL.TEXTURE_CUBE_MAP, 1)],
+        error: GL.INVALID_OPERATION,
+    },
+    'a list it was compiled into': {
+        seen: [atHost('glNewList', 1, GL.COMPILE), step('glEnable', BAD), atHost('glEndList')],
+        then: [step('glEnable', BAD)],
+        error: GL.INVALID_ENUM,
+    },
+    'the buffer whose store is made': {
+        made: [atHost('glBindBufferARB', GL.ARRAY_BUFFER, 2),
+            atHost('glBufferStorage', GL.ARRAY_BUFFER, 16, 0, 0)],
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 2),
+            step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 16, 0, GL.STATIC_DRAW)],
+        then: [step('glBindBufferARB', GL.ARRAY_BUFFER, 2),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 16, 0, GL.STATIC_DRAW)],
+        error: GL.INVALID_OPERATION,
+    },
+    'an open primitive': {
+        seen: [step('glLoadIdentity'), step('glBegin', GL.LINES), step('glEnd')],
+        then: [step('glBegin', GL.LINES), step('glLoadIdentity')],
+        error: GL.INVALID_OPERATION,
+    },
+    'none open': {
+        seen: [step('glBegin', GL.LINES), step('glEnd')],
+        then: [step('glEnd')],
+        error: GL.INVALID_OPERATION,
+    },
+    'a negative count': {
+        seen: [step('glDrawArrays', GL.TRIANGLES, 0, 3)],
+        then: [step('glDrawArrays', GL.TRIANGLES, 0, -3)],
+        error: GL.INVALID_VALUE,
+    },
+    'a negative height': {
+        seen: [step('glViewport', 0, 0, 4, 4)],
+        then: [step('glViewport', 0, 0, 4, -4)],
+        error: GL.INVALID_VALUE,
+    },
+    'a range that ends before it starts': {
+        seen: [step('glDrawRangeElementsEXT', GL.TRIANGLES, 0, 2, 3, GL.UNSIGNED_SHORT, 'data')],
+        then: [step('glDrawRangeElementsEXT', GL.TRIANGLES, 2, 0, 3, GL.UNSIGNED_SHORT, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'an error of a call its routine left to the host': {
+        made: [{ make: drawable({ client: true }) },
+            atHost('glBindFramebufferEXT', GL.FRAMEBUFFER, 1)],
+        seen: [step('glDrawArrays', GL.TRIANGLES, 0, 3), atHost('glGetError'),
+            step('glDisableClientState', GL.VERTEX_ARRAY), atHost('glGetError')],
+        then: [{ make: drawable() }, step('glDrawArrays', GL.TRIANGLES, 0, 3)],
+        error: GL.INVALID_FRAMEBUFFER_OPERATION,
+    },
+    'an error before it': {
+        seen: [],
+        then: [step('glEnable', BAD), atHost('glGetError'), step('glEnable', BAD)],
+        error: GL.INVALID_ENUM,
+    },
+};
+
+for (const [what, { made = [], seen, then, error }] of Object.entries(HANGS))
+{
+    test(`a call that was no error is in doubt again under ${what}`, ()=>{
+        const { wrong, answers, doubts } = sequence([...made, atHost('glGetError'), ...seen,
+            atHost('glGetError'), ...seen, atHost('glGetError'), ...then, atHost('glGetError')]);
+        assert.deepEqual(wrong, []);
+        assert.equal(answers.at(-1), error);
+        // Seen twice: the second time with no doubt, but where a host's call is among them.
+        assert.ok(seen.some(({ host })=>host) || seen.length === 0 || doubts.errors.sure > 0,
+            JSON.stringify(doubts));
+    });
+}
+
+test('a frame made again raises no doubt, however many calls of a kind it makes', ()=>{
+    const caps = [GL.BLEND, GL.DEPTH_TEST, GL.CULL_FACE, GL.ALPHA_TEST, GL.STENCIL_TEST,
+        GL.SCISSOR_TEST, GL.TEXTURE_2D, GL.LIGHTING, GL.FOG, GL.NORMALIZE, GL.POLYGON_OFFSET_FILL,
+        GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB];
+    const frame = [
+        ...caps.flatMap(cap=>[step('glEnable', cap), step('glDisable', cap)]),
+        ...Array.from({ length: 300 }, (_, i)=>step('glBindTexture', GL.TEXTURE_2D, i + 1)),
+        ...Array.from({ length: 100 }, (_, i)=>step('glBindBufferARB', GL.ARRAY_BUFFER, i + 1)),
+        ...Array.from({ length: 8 }, (_, i)=>step('glActiveTextureARB', GL.TEXTURE0 + i)),
+        ...Array.from({ length: 40 }, (_, i)=>step('glProgramEnvParameter4fvARB',
+            i % 2 ? GL.VERTEX_PROGRAM_ARB : GL.FRAGMENT_PROGRAM_ARB, i >> 1, 'data')),
+        ...[GL.NEVER, GL.LESS, GL.EQUAL, GL.LEQUAL, GL.GREATER, GL.NOTEQUAL, GL.GEQUAL,
+            GL.ALWAYS].map(func=>step('glDepthFunc', func)),
+        atHost('glGetError'),
+    ];
+    const { wrong, doubts } = sequence([...frame, ...frame, ...frame]);
+    assert.deepEqual(wrong, []);
+    assert.deepEqual(doubts.errors, { asked: 3, sure: 2 });
+    assert.equal(doubts.runs.doubtful, 1);
 });

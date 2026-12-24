@@ -387,6 +387,9 @@ Reading it:
   work), and why a dynamic buffer's maps reached the host (`maps`: not a write map, mapped
   already, a DISCARD with no storage free that was `added` one or found the buffer at the count's
   cap (`capped`) or the bytes' (`cappedBytes`, `largest` the biggest such buffer), or `otherwise`); `unattachedMaps` counts maps of buffers with no guest block, by usage.
+- What Direct3D 10 and 11 resources hold in the bottle, by kind: `d3d10Held` on the graphics line
+  for the side that draws, and `heldByName` on the cache line (`d3d10/resource/<kind>`) for the
+  program's thread, which with a graphics worker records and holds a copy of its own.
 - An unresolved import is a real answer, not noise: a program that cannot bind
   one may take a different path silently.
 - With several executors, each other executor's line has two under it.

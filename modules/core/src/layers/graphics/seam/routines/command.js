@@ -19,10 +19,11 @@ import {
 } from './assemble.js';
 import {
     COMMAND, D3DFMT_D24S8, D3DUSAGE_RENDERTARGET, DRAW, FLAG_DRAW_STALE, FLAG_SLOW_PATH, FLAG_STALE,
-    GL_ARRAY_BIT, GL_BLOCK, SHADOW, SURFACE, VERTEX_BUFFER7, WORLD_SLOT, WORLD_TYPE,
+    GL_ARRAY_BIT, GL_BLOCK, GL_DOUBT, SHADOW, SURFACE, VERTEX_BUFFER7, WORLD_SLOT, WORLD_TYPE,
 } from '../block.js';
 import { GL } from '../../opengl/constants.js';
 import { ANSWERED_TRANSFORMS, TRANSFORMS_7 } from './getters.js';
+import { proofCode } from './proof.js';
 
 /** @typedef {import('./assemble.js').Part} Part */
 
@@ -290,6 +291,8 @@ export const RECT_BYTES = 16;
  *     arguments recorded as the program passed them - with one bound, nothing copied
  * @property {boolean} [thread]  a function rather than a method: no `this`, and
  *     the block is the calling thread's (`threadPrologue`)
+ * @property {import('./proof.js').Proof} [proof]  of such a one: what an error of
+ *     the call hangs on (`proof.js`)
  * @property {'rect' | 'box'} [dirty]  a texture's AddDirtyRect or AddDirtyBox, its
  *     object's block a texture's (`dirtyPrologue`)
  * @property {readonly number[]} [rects]  arguments each pointing at a RECT or null: each
@@ -501,6 +504,8 @@ export function commandCode(at, trap, shape, width = I386){
         ...(thread ? [] : takeHeld(ECX, 'early')),
         ...[...objectArgs].map(arg=>highAt(argIndex(arg), 'out')),
         ...commandChecks(shape, argIndex),
+        // Before the mirror: the words as they were when the call was made.
+        ...(shape.proof ? proofCode(shape.proof, slot, mirror.length > 0) : []),
         ...mirror,
         ...(arrays ? [
             [0x8b, 0x81, ...imm32(GL_BLOCK.ARRAYS)],             // mov eax, [ecx+ARRAYS]
@@ -1541,4 +1546,35 @@ export const GL_MIRRORS = Object.freeze({
     disableClientState: Object.freeze(enableMirror(capabilityBit, false)),
     enableAttrib: Object.freeze(enableMirror(genericBit, true)),
     disableAttrib: Object.freeze(enableMirror(genericBit, false)),
+    program: Object.freeze([
+        argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
+        [0x89, 0x81, ...imm32(GL_BLOCK.PROGRAM)],                // mov [ecx+PROGRAM], eax
+    ]),
+    /** GL_FRAMEBUFFER binds both. */
+    framebuffer: Object.freeze([
+        argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
+        argAt([0x8b], EDX, 1),                                   // mov edx, [esp+8]
+        [0x3d, ...imm32(GL.READ_FRAMEBUFFER)],                   // cmp eax, READ_FRAMEBUFFER
+        { jcc: 0x74, to: 'drawn' },                              // je drawn
+        [0x89, 0x91, ...imm32(GL_BLOCK.DRAW_FRAMEBUFFER)],       // mov [ecx+disp], edx
+        { label: 'drawn' },
+        [0x3d, ...imm32(GL.DRAW_FRAMEBUFFER)],                   // cmp eax, DRAW_FRAMEBUFFER
+        { jcc: 0x74, to: 'read' },                               // je read
+        [0x89, 0x91, ...imm32(GL_BLOCK.READ_FRAMEBUFFER)],       // mov [ecx+disp], edx
+        { label: 'read' },
+    ]),
+    /** The buffers of a framebuffer object are its own, and part of whether it is complete. */
+    buffers: Object.freeze([
+        [0x8b, 0x81, ...imm32(GL_BLOCK.DRAW_FRAMEBUFFER)],       // mov eax, [ecx+disp]
+        [0x0b, 0x81, ...imm32(GL_BLOCK.READ_FRAMEBUFFER)],       // or eax, [ecx+disp]
+        { jcc: 0x74, to: 'window' },                             // jz window
+        [0xff, 0x81, ...imm32(GL_DOUBT.BUFFERS)],                // inc dword [ecx+BUFFERS]
+        { label: 'window' },
+    ]),
+    begin: Object.freeze([
+        [0xc7, 0x81, ...imm32(GL_BLOCK.PRIMITIVE), ...imm32(1)], // mov dword [ecx+disp], 1
+    ]),
+    end: Object.freeze([
+        [0xc7, 0x81, ...imm32(GL_BLOCK.PRIMITIVE), ...imm32(0)], // mov dword [ecx+disp], 0
+    ]),
 });

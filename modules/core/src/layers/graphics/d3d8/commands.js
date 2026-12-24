@@ -165,6 +165,7 @@ export function commandRefusals(report){
  *     and by indices, copied when no element buffer is bound (`commandCode`)
  * @property {readonly import('../seam/routines/assemble.js').Part[]} [mirror]  what the
  *     routine keeps of the state in the block (`commandCode`)
+ * @property {import('../seam/routines/proof.js').Proof} [proof]  what an OpenGL call's error hangs on
  * @property {(arg: (index: number) => number) => number} [copiedObjects]
  *     how many of the copy's first words name objects of the device's, given its
  *     arguments: an array of interfaces a call binds, resolved after `objects`

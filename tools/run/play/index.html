@@ -62,6 +62,8 @@ const drive = query.get('drive') !== '0';
 // `graphics=canvas`, `pixels` or `off`: where frames are drawn and shown (`device.graphicsWorker`),
 // for a comparison of the ways.
 const graphics = query.get('graphics');
+// `concurrency=2` or `4`: every process in a worker of its own.
+const concurrency = Number(query.get('concurrency') ?? 0);
 
 /**
  * Reloads the page in mode `name`, the bottle kept and any override dropped;
@@ -135,6 +137,7 @@ async function play(){
         ...cores ? { cpu: { cores } } : {},
         ...corkConfig ? { cork: { config: corkConfig } } : {},
         ...drive ? {} : { driveGuestCalls: false },
+        ...concurrency ? { concurrency } : {},
         ...graphics ? { device: { graphicsWorker: graphics === 'off' ? false : graphics } } : {},
         audio: { drained: true, sampleRate: audio.sampleRate },
     });
