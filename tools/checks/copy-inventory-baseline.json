@@ -182,7 +182,7 @@
   "src/layers/graphics/d3d10/render.js": {
    "block copied (.slice)": 1,
    "block into a JS array ([...])": 3,
-   "block into block (.set)": 11,
+   "block into block (.set)": 18,
    "guest -> host (readMemory)": 1,
    "guest -> unverified destination": 2,
    "guest read use": 1,
@@ -521,7 +521,7 @@
    "block into block (.set)": 2
   },
   "src/layers/graphics/webgpu/internal/buffers.js": {
-   "block into block (.set)": 1
+   "block into block (.set)": 2
   },
   "src/layers/graphics/webgpu/internal/depth.js": {
    "block into block (.set)": 1

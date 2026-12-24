@@ -87,6 +87,7 @@ import {
 import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipeline.js';
 import { createWordTable } from '../webgpu/internal/word-table.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
+import { createShaderTexts } from '../webgpu/internal/shader-text.js';
 import { bitsFloat, fromHalf, toHalf } from '../../../system/floats.js';
 import { toBase64 } from '../../../system/base64.js';
 import { fnv1a } from '../../../system/hash.js';
@@ -7360,13 +7361,18 @@ export function createRenderer(options){
         return {
             tokens: Array.from(shader.tokens ?? []),
             translations: [...translations.get(shader) ?? new Map()].map(([tag, made])=>({
-                tag, wgsl: made.wgsl ?? '', error: made.error ?? null,
+                tag, wgsl: made.text.read(), error: made.error ?? null,
             })),
         };
     };
 
+    const shaderTexts = createShaderTexts(detail=>divergence?.('Direct3D', detail, 'loss'));
     /**
-     * @param {object} shader @param {string} tag @param {() => any} make
+     * A shader's translation under `tag`, its WGSL as a text (`shader-text.js`). `make` is
+     * asked again for the text alone, long after the draw: it is given the shader, and reads
+     * nothing a later draw writes in place.
+     *
+     * @param {any} shader @param {string} tag @param {(shader: any) => any} make
      */
     const translationOf = (shader, tag, make)=>{
         let held = translations.get(shader);
@@ -7378,9 +7384,18 @@ export function createRenderer(options){
         let made = held.get(tag);
         if (!made)
         {
-            made = make();
+            const { wgsl, ...rest } = make(shader);
+            // Held through its translation alone, the shader would outlive its release.
+            const from = new WeakRef(shader);
+            made = { ...rest, text: shaderTexts.of(wgsl, ()=>make(from.deref()).wgsl) };
             held.set(tag, made);
         }
+        return made;
+    };
+    /** A vertex shader's translation for what it reads and writes: never drawn with. @param {any} shader */
+    const plainTranslationOf = shader=>{
+        const made = translationOf(shader, 'vs', one=>translateShader(one.read()));
+        made.text.letGo();
         return made;
     };
 
@@ -8063,7 +8078,7 @@ export function createRenderer(options){
                 + (srgbWrite ? '|srgb' : '') + (luminance ? '|lum' : '')
                 + (rectangleBump ? '|rb' : '')
                 + (discards ? `|k${planes.count}` : ''),
-            ()=>translateShader(program.pixelShader.read(), {
+            shader=>translateShader(shader.read(), {
                 ...(fog.source === FOG_SOURCE.NONE
                     ? {} : { fog: fog.mode, fogSource: fog.source }),
                 flatColours: flat,
@@ -8097,8 +8112,7 @@ export function createRenderer(options){
         let wanted;
         if (program.vertex)
         {
-            const base = translationOf(/** @type {object} */ (program.vertexShader), 'vs',
-                ()=>translateShader(program.vertexShader.read()));
+            const base = plainTranslationOf(program.vertexShader);
             if (base.error)
             {
                 skip('program');
@@ -8137,8 +8151,7 @@ export function createRenderer(options){
         // no vertex output fails the pipeline, where Direct3D reads whatever
         // was left in the register.
         const written = program.vertex
-            ? translationOf(/** @type {object} */ (program.vertexShader), 'vs',
-                ()=>translateShader(program.vertexShader.read()))
+            ? plainTranslationOf(program.vertexShader)
                 .outputs
             : wanted
                 .filter(element=>element.usage === D3DDECLUSAGE.COLOR
@@ -8188,7 +8201,7 @@ export function createRenderer(options){
                     + (sampling.vertexOnes ? `|o${onesKey(sampling.vertexOnes)}` : '')
                     + (sampling.vertexVariants ? `|s${variantsKey(sampling.vertexVariants)}` : '')
                     + clipKey + (tableFogOverDepth ? '|zfog' : ''),
-                ()=>translateShader(program.vertexShader.read(),
+                shader=>translateShader(shader.read(),
                     { inputs: layout.shapes, alsoWrite: missing, flatColours: flat,
                         fogSource: fog.source, ...(points ? { points } : {}),
                         ...(tableFogOverDepth ? { tableFogOverDepth } : {}),
@@ -8371,8 +8384,7 @@ export function createRenderer(options){
      * @param {ProgramState} program
      */
     const mixedPiecesOf = (model, stride, topology, program)=>{
-        const base = translationOf(/** @type {object} */ (program.vertexShader), 'vs',
-            ()=>translateShader(program.vertexShader.read()));
+        const base = plainTranslationOf(program.vertexShader);
         if (base.error)
         {
             skip('program');
@@ -8414,7 +8426,7 @@ export function createRenderer(options){
                 ? `|p${points.sprite ? 's' : ''}w${spriteSets.join(',')}` : ''}`
                 + (planes ? `|k${planes.count}${planes.distances ? 'd' : 'v'}` : '')
                 + (table ? `|f${FOG_SOURCE.TABLE}${tableFogOverDepth ? '|zfog' : ''}` : ''),
-            ()=>translateShader(program.vertexShader.read(),
+            shader=>translateShader(shader.read(),
                 { inputs: layout.shapes, flatColours: flat,
                     ...(points ? { points, alsoWrite: spriteSets } : {}),
                     ...(planes ? { clip: planes } : {}),
@@ -12410,6 +12422,8 @@ export function createRenderer(options){
                 mipsGenerated: counters.mipsGenerated,
                 prepared: { ...counters.prepared },
                 sampled: { ...counters.sampled },
+                // The shaders' translations alive, and the characters of WGSL they hold.
+                shaderTexts: shaderTexts.stats(),
                 preparedDropped: counters.preparedDropped,
                 pipelineWaits: pipelineWaits.report(),
                 ...verify ? { verifyDynamic: verify.figures() } : {},
