@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { atRunsEnd } from '../../../system/run-scratch.js';
+
 /** @typedef {import('./guest-span.js').GuestSpan} GuestSpan */
 
 /**
@@ -20,6 +22,9 @@ const RUN = 4096;
 
 /** Where the words being copied lie. @type {{ words: Int32Array, at: number }} */
 const PLACE = { words: new Int32Array(0), at: 0 };
+atRunsEnd(()=>{
+    PLACE.words = new Int32Array(0);
+});
 
 /** The words a port reads where they do not lie together. */
 const APART = new Int32Array(RUN);
@@ -59,6 +64,12 @@ export class SpanWords {
         this.from = this.count = 0;
         this.reach = WORDS;
         return this;
+    }
+
+    /** Lets go of the memory it read. */
+    leave(){
+        this.guest = null;
+        this.length = this.count = 0;
     }
 
     /** @param {number} index @returns {number}  0 past the span */
@@ -142,4 +153,11 @@ export class SpanWords {
         this.count = this.put(index, this.reach, this.words, 0);
         return this.count;
     }
+}
+
+/** One a module keeps for every run: it lets go of the last run's memory with the run. */
+export function lastingSpanWords(){
+    const kept = new SpanWords();
+    atRunsEnd(()=>kept.leave());
+    return kept;
 }

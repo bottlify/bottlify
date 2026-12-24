@@ -71,6 +71,7 @@ import { frameworkNeeded } from './layers/win32/mscoree/need.js';
 import { shareTransport } from './layers/win32/wsock32/transport.js';
 import { RunNames } from './system/object-names.js';
 import { ProcessDirectory } from './system/process-directory.js';
+import { runOver } from './system/run-scratch.js';
 import { createSharedViews } from './layers/win32/kernel32/shared-views.js';
 import { pipeStandIn } from './layers/win32/kernel32/pipes.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './layers/win32/kernel32/console.js';
@@ -5118,7 +5119,7 @@ async function startApp(options, onFailure){
                 await shownHere?.dispose();
                 presenter?.dispose?.();
                 return translationPool?.dispose();
-            }),
+            }).finally(runOver),
 
         /**
          * The presenter this run draws through: the canvas, the format it was

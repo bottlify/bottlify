@@ -30,7 +30,7 @@ import { lightFromDwords, materialOf } from '../seam/structs.js';
 import { blankLight, blankMaterial } from './state-values.js';
 import { vertexCountOf } from './primitives.js';
 import { sizedList } from '../internal/sized-list.js';
-import { SpanWords } from '../internal/span-words.js';
+import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 
 /** Where a record's arguments start, in dwords. */
 const ARGS = 2;
@@ -300,7 +300,7 @@ const EMPTY_BYTES = new Uint8Array(0);
 const FOUND = /** @type {any[]} */ ([]);
 
 /** The words of `commandObjects`' and `tokensApplied`'s walks, neither made inside the other. */
-const WALKED = new SpanWords();
+const WALKED = lastingSpanWords();
 
 /** The record `argOf` reads: one reader for every run, not one made a run. */
 const READ = { all: /** @type {CommandWords} */ (EMPTY_WORDS), at: 0 };
@@ -452,6 +452,7 @@ export function commandSet(slots, table){
             run.records = EMPTY_BYTES;
             run.objects = NO_OBJECTS;
             run.part.source = EMPTY_BYTES;
+            run.near.leave();
         }
     };
     let running = 0;

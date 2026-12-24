@@ -44,7 +44,7 @@
 import {
     commandSet, commandWord, placedRecords, recordWords, walkWords, wordBase,
 } from '../d3d8/commands.js';
-import { SpanWords } from '../internal/span-words.js';
+import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 import { COMMAND } from '../seam/block.js';
 import { BytePieces, ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
@@ -701,8 +701,8 @@ export function markRing(records, since, keep){
 }
 
 /** The words of `markRing`'s walk and then `ringRun`'s, and those `playPieces` reads. */
-const WALKED = new SpanWords();
-const PIECES = new SpanWords();
+const WALKED = lastingSpanWords();
+const PIECES = lastingSpanWords();
 
 /** `markRing`'s answer, its own. */
 const MARKED = { draws: /** @type {number[]} */ ([]), count: 0, written: 0 };
