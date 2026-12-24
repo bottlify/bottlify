@@ -1331,6 +1331,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-text-pairs.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "no A function and its W twin are written apart past the baseline",
+   "command": "node tools/checks/check-text-pairs.mjs [--write] [--list [library]]",
+   "tests": [
+    "tools/checks/check-text-pairs.test.js"
+   ],
+   "parts": [
+    "tools/checks/text-pairs-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-control-structs.mjs",
    "category": "checks",
    "kind": "check",
@@ -2258,7 +2272,7 @@
    "kind": "fixture",
    "browser": false,
    "question": "A program one of whose threads waits in its own loop with no call and stores at every turn, for a recorded run that cannot end a turn at a call",
-   "command": "node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds]",
+   "command": "node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds | fills | moved]",
    "tests": []
   },
   {

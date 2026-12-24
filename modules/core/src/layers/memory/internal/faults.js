@@ -18,6 +18,8 @@
  * processor's own exception the run stopped on: this one is a host call's.
  */
 
+import { wholeAddress } from '../../../system/address.js';
+
 /** A read or write the processor would have refused. */
 export const GUEST_ACCESS = 'GUEST_ACCESS';
 /** A string whose terminator is not within the limit asked for. */
@@ -39,7 +41,7 @@ export const UNTERMINATED = 'UNTERMINATED';
 export function guestFault(message, address, length, mode){
     const error = /** @type {GuestFault} */ (new Error(message));
     error.code = GUEST_ACCESS;
-    error.address = address >>> 0;
+    error.address = wholeAddress(address);
     error.length = length;
     error.mode = mode;
     return error;
@@ -54,7 +56,7 @@ export function guestFault(message, address, length, mode){
 export function unterminated(message, address, limit){
     const error = /** @type {Unterminated} */ (new Error(message));
     error.code = UNTERMINATED;
-    error.address = address >>> 0;
+    error.address = wholeAddress(address);
     error.limit = limit;
     return error;
 }

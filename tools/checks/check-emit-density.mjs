@@ -6,7 +6,7 @@
 
 /**
  * The wasm bytes a guest byte takes, at both widths, over the emit corpus with its accesses
- * through the frame table, and at 32 bits flat over a run of the space's frames too (a run's
+ * through the frame table and flat over a run of the space's frames (a run's
  * placed layout is not in it: `emit-bytes.mjs --space`). A
  * tab holds each module's bytes and its compiled code, so a translation that grows is memory
  * in every program. Fewer wasm bytes are not always less machine code (a helper's call spills
@@ -31,11 +31,14 @@ export const SLACK = 0.002;
 /** Regions formed from each image: enough for the figure to hold to a per cent. */
 const REGIONS = 40;
 
+/** One run of a space's frames, as a process is given it. */
+const RUN = { at: 128 << 20, bytes: 2 ** 31 - (128 << 20) };
 /** What is emitted: the code's width, and how it addresses the guest's memory. */
 const FORMS = /** @type {const} */ ({
     32: { bits: 32 },
     64: { bits: 64, space: 8 * 2 ** 30 },
-    'flat 32': { bits: 32, run: { at: 128 << 20, bytes: 2 ** 31 - (128 << 20) } },
+    'flat 32': { bits: 32, run: RUN },
+    'flat 64': { bits: 64, space: 8 * 2 ** 30, run: RUN },
 });
 
 /**

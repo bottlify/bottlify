@@ -16,6 +16,7 @@
 
 import { FRAME_SEAM, frameBits } from '@bottlify/cellar';
 import { planRegion, seamStop } from '../emit/memory.js';
+import { FrameFallback, regionMark } from '../emit/region.js';
 import { recorded } from '../region.js';
 import { keyOf } from './entries.js';
 import { flatAddressing, frameTableOf } from './layout.js';
@@ -40,6 +41,9 @@ const HELD_OWN = 64;
  * half as many instructions again for good.
  */
 const HELD_SPAN = 2 ** 25;
+/** Accesses of a flat region the interpreter made in place of the run, in one span, before the
+ * region reads the frame table. */
+const RUN_MISSES = 8;
 /** The pages of the low 4 GiB, all a stack lies on. */
 const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 
@@ -47,7 +51,7 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
  * @param {import('../../../core/src/layers/cpu/engine.js').CheckStackStores} [onStackChecks]
- * @param {(strayed: boolean) => void} [onFramesMapped]  told once flat addressing ends, on every
+ * @param {() => void} [onFramesMapped]  told once flat addressing ends, on every
  *     executor, and whether for what some executor's code left to an interpreter
  */
 export function createVariants(state, onStackChecks, onFramesMapped){
@@ -272,6 +276,8 @@ export function createVariants(state, onStackChecks, onFramesMapped){
      * Its stores through esp too: a stack may lie in any memory of the program's.
      */
     let holed = layout.runBase !== undefined;
+    /** Whether the program ever had memory past the run's reach, which has no home in it. */
+    let pastRun = false;
     const flatPageClosed = ()=>{
         if (mapped || closedUnderFlat)
         {
@@ -297,6 +303,8 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         {
             return;
         }
+        pastRun ||= layout.runSize !== undefined && to < Infinity
+            && to * 0x10000 > layout.runSize;
         const { flat, closed, at } = flatAddressing(memory, layout, from, to);
         if (!flat)
         {
@@ -336,9 +344,8 @@ export function createVariants(state, onStackChecks, onFramesMapped){
     /** Where and when flat addressing ended, for the report.
      * @type {{ frame: number | undefined, retired: number } | null} */
     let mappedAt = null;
-    /** @param {number} [frame]  the first frame flat addressing did not find
-     * @param {boolean} [strayed]  its code left too much to an interpreter for such */
-    const framesMapped = (frame, strayed = false)=>{
+    /** @param {number} [frame]  the first frame flat addressing did not find */
+    const framesMapped = frame=>{
         if (mapped)
         {
             return;
@@ -346,9 +353,9 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         mapped = true;
         mappedAt = { frame, retired: rt.corkRetired ?? 0 };
         counts.mapSwitches++;
-        codeShared?.raise(SharedSwitch.FRAMES_MAPPED | (strayed ? SharedSwitch.STRAYED : 0));
+        codeShared?.raise(SharedSwitch.FRAMES_MAPPED);
         dropWhere(record=>record.flat === true);
-        onFramesMapped?.(strayed);
+        onFramesMapped?.();
     };
     // What a host wrote before this runtime was made, the runtime's own frames past the RAM
     // among it (`closeFramesPastRam`).
@@ -399,7 +406,8 @@ export function createVariants(state, onStackChecks, onFramesMapped){
     };
     /** @param {RegionRecord} record */
     const heldWindow = record=>{
-        if (record.flat || (record.entryMisses = (record.entryMisses ?? 0) + 1) !== HELD_OWN)
+        if (record.flat && !((record.frameFallback ?? 0) & FrameFallback.TABLE)
+            || (record.entryMisses = (record.entryMisses ?? 0) + 1) !== HELD_OWN)
         {
             return;
         }
@@ -463,17 +471,60 @@ export function createVariants(state, onStackChecks, onFramesMapped){
             leaving.push(record);
         }
     };
+    /**
+     * The interpreter made an access at `eip` a flat region left, finding nothing where the
+     * space's run would have it (`inRun`): a region that keeps missing goes, to be formed again
+     * reading the frame table, the rest of the process flat as it was. The one that left, by
+     * the mark in its code (`regionMark`): a small routine's instruction lies in each of its
+     * callers' regions. Within a span, so that a miss an hour never adds up.
+     *
+     * @param {number} eip @param {number} mark
+     * @returns {RegionRecord[]}  those that went, one a top it is entered at
+     */
+    const runMissed = (eip, mark)=>{
+        const span = Math.floor(rt.corkRetired / HELD_SPAN);
+        counts.runMisses++;
+        const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>{
+            if (!record.flat || regionMark(record.entry) !== mark
+                || (record.frameFallback ?? 0) & FrameFallback.TABLE
+                || !rt.facts.holds(record.facts, eip))
+            {
+                return false;
+            }
+            record.runMisses = record.runSpan === span ? (record.runMisses ?? 0) + 1 : 1;
+            record.runSpan = span;
+            return record.runMisses >= RUN_MISSES;
+        });
+        for (const record of going)
+        {
+            const key = keyOf(record.entry, record.entryTop);
+            frameFallbacks.set(key, (frameFallbacks.get(key) ?? 0) | FrameFallback.TABLE);
+            counts.tabled++;
+        }
+        if (going.length > 0)
+        {
+            unpublish(going);
+        }
+        return going;
+    };
     /** A window can fail for a branch never taken, or lie over a seam of the frames that
      * none of its accesses crosses: every turn of its loop then left to the host.
-     * Rebuild frequent misses with each access a window of its own.
-     * @param {number} eip */
-    const heldMissed = eip=>{
+     * Rebuild frequent misses with each access a window of its own. One of a flat region's
+     * while the program has memory off the run is a miss of that first (`runMissed`): rebuilt
+     * so, the region reached the frame table with none of its accesses grouped.
+     * @param {number} eip @param {number} [mark]  of the flat region that left (`regionMark`)
+     * @returns {RegionRecord[]}  those gone to the frame table */
+    const heldMissed = (eip, mark = 0)=>{
+        if (mark !== 0 && (pastRun || holed))
+        {
+            return runMissed(eip, mark);
+        }
         heldAddress = eip;
         heldSpan = Math.floor(rt.corkRetired / HELD_SPAN);
         byPage.get(eip >>> 12)?.forEach(countHeld);
         if (leaving.length === 0)
         {
-            return;
+            return leaving;
         }
         const going = leaving;
         leaving = [];
@@ -483,6 +534,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
             counts.windowsOwn++;
         }
         unpublish(going);
+        return leaving;
     };
 
     /**
@@ -596,7 +648,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         readsFaulted,
         precisionMissed,
         floatMissed,
-        heldMissed, heldWindow, seamStops, spansSeam,
+        heldMissed, runMissed, heldWindow, seamStops, spansSeam,
         ownKeys, frameFallbacks, frameMissed,
         shapeMissed,
         shapeTargets,

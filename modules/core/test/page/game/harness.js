@@ -1961,6 +1961,7 @@ export function createHarness(canvas, how = {}){
                 // with it was fog, and one that stays was not.
                 probeTexture: request.probeTexture ?? null,
                 keepImages: request.keepImages ?? [],
+                digestTexels: request.digestTexels === true,
                 fog: request.fog !== false,
                 mips: request.mips !== false,
                 /** @param {any} frame */
@@ -2105,7 +2106,7 @@ export function createHarness(canvas, how = {}){
                 endRun = ()=>done(-1);
             });
             result.exitCode = await Promise.race([app.run({
-                maxTurns: request.maxTurns ?? 200000,
+                maxTurns: request.maxTurns,
                 timeoutMs: request.maxMs ?? null,
             }), stopped]);
             result.stopped = `exited with ${result.exitCode}`;

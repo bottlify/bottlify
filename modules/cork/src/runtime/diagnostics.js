@@ -245,6 +245,8 @@ export function createDiagnostics(state){
         formedWaiting: 0,
         shapeMisses: 0, shapeChecked: 0, x87RelaxedReads: 0, floatMisses: 0, floatsRounded: 0,
         windowsOwn: 0,
+        runMisses: 0,
+        tabled: 0,
         // Stores into pages of code the runtime was told of (`storedInto`).
         codeStores: 0,
         // The milliseconds of translating, by the part of a batch they are:
@@ -797,6 +799,10 @@ export function createDiagnostics(state){
             // Regions translated again with each access a window of its own after
             // they kept leaving held (`heldMissed`).
             windowsOwn: counts.windowsOwn,
+            // Accesses flat regions left that lie out of the space's run, and the regions made
+            // again reading the frame table for them (`runMissed`).
+            runMisses: counts.runMisses,
+            tabled: counts.tabled,
             // Translated x87 status-word reads that may see what `precise`
             // alone keeps: where a strange result is worth a run with it.
             x87RelaxedReads: counts.x87RelaxedReads,

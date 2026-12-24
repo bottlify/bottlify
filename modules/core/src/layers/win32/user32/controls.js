@@ -29,6 +29,7 @@
  * parent whose procedure is the program's own is answered.
  */
 
+import { EditLines } from './edit-lines.js';
 import { CHECK_MARK, RADIO_DOT, RADIO_RING_DARK, RADIO_RING_LIGHT, layoutText } from './paint.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { createTabWalk } from './tabwalk.js';
@@ -304,71 +305,6 @@ const WS_CLIPSIBLINGS = 0x04000000;
 const THIN_BORDER = 1;
 /** What a program that never set a limit may type: the documented default. */
 const DEFAULT_EDIT_LIMIT = 0x7ffffffe;
-
-/** @typedef {{ text: string, start: number }} EditLine */
-
-/**
- * A multi-line edit's text as lines, each with the index of its first
- * character: broken at CR LF, CR or LF, and -- when it wraps -- where the
- * next character would take the line past `room`, at the last space before
- * that (the space staying on the line it ends) or, in a word wider than the
- * line, at that character.
- *
- * @param {string} text @param {number} room  Zero without wrapping.
- * @param {((character: string) => number) | null} advance
- * @param {EditLine[] | null} lines  Null when scrolling needs only the count.
- * @returns {number} The number of lines, including any final empty one.
- */
-function wrapEditText(text, room, advance, lines){
-    let count = 0;
-    let start = 0;
-    for (let at = 0; at <= text.length; at++)
-    {
-        if (at < text.length && text[at] !== '\r' && text[at] !== '\n')
-        {
-            continue;
-        }
-        while (start < at)
-        {
-            if (!advance || room <= 0)
-            {
-                break;
-            }
-            let width = 0;
-            let end = start;
-            let space = start;
-            while (end < at)
-            {
-                if (text[end] === ' ')
-                {
-                    space = end;
-                }
-                width += advance(text[end]);
-                if (width > room)
-                {
-                    break;
-                }
-                end++;
-            }
-            if (end === at)
-            {
-                break;
-            }
-            const cut = space === start ? Math.max(end, start + 1) : space + 1;
-            lines?.push({ text: text.slice(start, cut), start });
-            count++;
-            start = cut;
-        }
-        lines?.push({ text: text.slice(start, at), start });
-        count++;
-        if (text[at] === '\r' && text[at + 1] === '\n')
-        {
-            at++;
-        }
-        start = at + 1;
-    }
-    return count;
-}
 
 /** List box styles, messages and notifications. */
 const LBS_NOTIFY = 0x0001;
@@ -1880,14 +1816,6 @@ export function createControlProcedures(host){
     /** @param {any} record */
     const multiline = record=>(record.style & ES_MULTILINE) !== 0;
 
-    /** @param {any} record @param {number} [hdc] */
-    const editLines = (record, hdc = 0)=>{
-        /** @type {EditLine[]} */
-        const lines = [];
-        layoutEdit(record, lines, hdc);
-        return lines;
-    };
-
     /**
      * The lines an edit shows, each with the index of its first character in
      * the text, so a caret position maps to a line and back. A single-line
@@ -1898,19 +1826,21 @@ export function createControlProcedures(host){
      * when none is given; with nothing to measure on, at a count of
      * characters as wide as the cell.
      *
-     * @param {any} record @param {EditLine[] | null} lines @param {number} [hdc]
-     * @returns {number} The count, whether or not a caller asked for the lines.
+     * They are kept from look to look (`EditLines`), so no caller changes them.
+     *
+     * @param {any} record @param {number} [hdc]
+     * @returns {EditLines}
      */
-    const layoutEdit = (record, lines, hdc = 0)=>{
+    const editLines = (record, hdc = 0)=>{
         const text = record.title;
+        const lines = /** @type {EditLines} */ (editState(record).lines ??= new EditLines());
         if (!multiline(record))
         {
-            lines?.push({ text, start: 0 });
-            return 1;
+            return lines.onlyLine(text);
         }
         if ((record.style & ES_AUTOHSCROLL) !== 0)
         {
-            return wrapEditText(text, 0, null, lines);
+            return lines.layOut(text, 0, null);
         }
         const own = hdc === 0 && host.draw ? host.contextOn(record).hdc : 0;
         const measuring = hdc !== 0 ? hdc : own;
@@ -1931,7 +1861,7 @@ export function createControlProcedures(host){
             };
             const room = draw && measuring !== 0
                 ? host.clientSize(record).width - 2 * EDIT_MARGIN : editGridColumns(record);
-            return wrapEditText(text, room, advance, lines);
+            return lines.layOut(text, room, advance);
         }
         finally
         {
@@ -2009,26 +1939,26 @@ export function createControlProcedures(host){
         const scrolled = multiline(record) ? 0 : state.firstColumn ?? 0;
         for (let row = 0; row < grid.rows && first + row < lines.length; row++)
         {
-            const line = lines[first + row];
+            const start = lines.starts[first + row];
+            const end = lines.ends[first + row];
             const y = top + row * grid.cellHeight;
             const x = rect.left + EDIT_MARGIN;
-            const text = shown(record, line.text).slice(scrolled);
+            const text = shown(record, lines.textOf(first + row)).slice(scrolled);
             // Where a character starts is where the drawn text before it
             // ends: the same measure the engine draws with, not a cell
             // grid, or a proportional face puts the caret and the
             // selection somewhere else than the characters.
             /** @param {number} at */
             const xOf = at=>x + draw.measure(hdc, text.slice(0, at)).width;
-            const from = Math.max(selection.from, line.start) - line.start - scrolled;
-            const to = Math.min(selection.to, line.start + line.text.length) - line.start
-                - scrolled;
+            const from = Math.max(selection.from, start) - start - scrolled;
+            const to = Math.min(selection.to, end) - start - scrolled;
             if (focused && to > from && to > 0)
             {
-                const start = Math.max(from, 0);
-                draw.fill(hdc, { left: xOf(start), top: y, right: xOf(to),
+                const lit = Math.max(from, 0);
+                draw.fill(hdc, { left: xOf(lit), top: y, right: xOf(to),
                     bottom: y + grid.cellHeight }, color(COLOR_HIGHLIGHT));
-                draw.text(hdc, x, y, text.slice(0, start), { color: ink, clip: rect });
-                draw.text(hdc, xOf(start), y, text.slice(start, to),
+                draw.text(hdc, x, y, text.slice(0, lit), { color: ink, clip: rect });
+                draw.text(hdc, xOf(lit), y, text.slice(lit, to),
                     { color: color(COLOR_HIGHLIGHTTEXT), clip: rect });
                 draw.text(hdc, xOf(to), y, text.slice(to), { color: ink, clip: rect });
             }
@@ -2038,10 +1968,9 @@ export function createControlProcedures(host){
             }
             // The caret, where there is no thread caret to take: a bar
             // before the character the selection ends at.
-            const caret = state.selEnd - line.start - scrolled;
+            const caret = state.selEnd - start - scrolled;
             if (!host.caret && focused && !readOnly && caret >= 0 && caret <= text.length
-                && (state.selEnd < line.start + line.text.length || first + row === lines.length - 1
-                    || state.selEnd === line.start + line.text.length))
+                && (state.selEnd <= end || first + row === lines.length - 1))
             {
                 draw.fill(hdc, { left: xOf(caret), top: y, right: xOf(caret) + 1,
                     bottom: y + grid.cellHeight }, ink);
@@ -2073,12 +2002,9 @@ export function createControlProcedures(host){
             : rect.top + Math.max(0, Math.floor((rect.bottom - rect.top - grid.cellHeight) / 2));
         const first = multiline(record) ? Math.min(state.firstLine, lines.length - 1) : 0;
         const scrolled = multiline(record) ? 0 : state.firstColumn ?? 0;
-        const found = lines.findIndex(line=>state.selEnd >= line.start
-            && state.selEnd <= line.start + line.text.length);
-        const index = found === -1 ? lines.length - 1 : found;
-        const line = lines[index];
-        const text = shown(record, line.text);
-        const column = Math.max(0, Math.min(text.length, state.selEnd - line.start));
+        const index = lines.lineEndingPast(state.selEnd);
+        const text = shown(record, lines.textOf(index));
+        const column = Math.max(0, Math.min(text.length, state.selEnd - lines.starts[index]));
         const x = rect.left + EDIT_MARGIN + (column >= scrolled
             ? draw.measure(hdc, text.slice(scrolled, column)).width
             : -draw.measure(hdc, text.slice(column, scrolled)).width);
@@ -2331,9 +2257,9 @@ export function createControlProcedures(host){
             ? Math.min(lines.length - 1, state.firstLine + Math.max(0,
                 Math.floor((y - EDIT_MARGIN) / grid.cellHeight)))
             : 0;
-        const line = lines[Math.max(0, row)];
+        const line = Math.max(0, row);
         const scrolled = multiline(record) ? 0 : state.firstColumn ?? 0;
-        const text = shown(record, line.text).slice(scrolled);
+        const text = shown(record, lines.textOf(line)).slice(scrolled);
         // The nearest character boundary, measured the way the text is
         // drawn: a click lands between the two glyphs it fell between.
         const draw = /** @type {Drawing} */ (host.draw);
@@ -2350,7 +2276,7 @@ export function createControlProcedures(host){
             nearest = distance;
             column = at;
         }
-        return line.start + scrolled + column;
+        return lines.starts[line] + scrolled + column;
     };
 
     /**
@@ -2360,7 +2286,7 @@ export function createControlProcedures(host){
      */
     const scrollEdit = (record, lines)=>{
         const state = editState(record);
-        const total = layoutEdit(record, null);
+        const total = editLines(record).length;
         const rows = editGridRows(record);
         const ceiling = Math.max(0, total - rows);
         const wanted = Math.max(0, Math.min(ceiling, state.firstLine + lines));
@@ -2399,7 +2325,7 @@ export function createControlProcedures(host){
         {
             return;
         }
-        const total = count ?? layoutEdit(record, null);
+        const total = count ?? editLines(record).length;
         const held = scrollOf(record, SB_VERT_BAR);
         const next = { min: 0, max: Math.max(0, total - 1), page: editGridRows(record),
             pos: state.firstLine };
@@ -2424,7 +2350,7 @@ export function createControlProcedures(host){
      */
     const showRichBars = record=>{
         const state = editState(record);
-        const total = layoutEdit(record, null);
+        const total = editLines(record).length;
         const vertical = total > editGridRows(record) ? WS_VSCROLL : 0;
         const horizontal = (state.bars & WS_HSCROLL) !== 0
             && (record.style & ES_AUTOHSCROLL) !== 0 ? WS_HSCROLL : 0;
@@ -2797,12 +2723,12 @@ export function createControlProcedures(host){
                 state.modified = message.wParam !== 0;
                 return 0;
             case EM_GETLINECOUNT:
-                return Math.max(1, layoutEdit(record, null));
+                return editLines(record).length;
             case EM_LINEINDEX: {
                 const lines = editLines(record);
                 const which = (message.wParam | 0) === -1
                     ? lineNumberOf(record, state.selEnd) : message.wParam | 0;
-                return which >= 0 && which < lines.length ? lines[which].start : -1;
+                return which >= 0 && which < lines.length ? lines.starts[which] : -1;
             }
             case EM_LINELENGTH: {
                 const at = (message.wParam | 0) === -1 ? state.selEnd : message.wParam | 0;
@@ -2810,15 +2736,15 @@ export function createControlProcedures(host){
             }
             case EM_GETLINE: {
                 const lines = editLines(record);
-                const line = lines[message.wParam | 0];
+                const line = message.wParam | 0;
                 const out = messageAddress(message);
-                if (!line || out === 0)
+                if (line < 0 || line >= lines.length || out === 0)
                 {
                     return 0;
                 }
                 // The first word of the buffer says how many characters it
                 // holds; the line goes in over it, not terminated.
-                const text = line.text.slice(0, guest.u16(out));
+                const text = lines.textOf(line).slice(0, guest.u16(out));
                 guest.setBytes(out, encodeAnsi(text));
                 return text.length;
             }
@@ -2947,6 +2873,7 @@ export function createControlProcedures(host){
                 return common(record, message, thread);
             case WM_SETFONT:
                 state.cell = null;
+                state.lines?.forget();
                 return after(common(record, message, thread), answer=>{
                     setMargins(record, EC_LEFTMARGIN | EC_RIGHTMARGIN, EC_USEFONTINFO,
                         EC_USEFONTINFO);
@@ -2961,33 +2888,24 @@ export function createControlProcedures(host){
     };
 
     /** @param {any} record @param {number} at @returns {number} the line the character is on */
-    const lineNumberOf = (record, at)=>{
+    const lineNumberOf = (record, at)=>editLines(record).lineAt(at);
+    /** @param {any} record @param {number} at */
+    const lineStartOf = (record, at)=>{
         const lines = editLines(record);
-        let found = 0;
-        for (let index = 0; index < lines.length; index++)
-        {
-            if (lines[index].start <= at)
-            {
-                found = index;
-            }
-        }
-        return found;
+        return lines.starts[lines.lineAt(at)];
     };
     /** @param {any} record @param {number} at */
-    const lineStartOf = (record, at)=>
-        editLines(record)[lineNumberOf(record, at)].start;
-    /** @param {any} record @param {number} at */
     const lineEndOf = (record, at)=>{
-        const line = editLines(record)[lineNumberOf(record, at)];
-        return line.start + line.text.length;
+        const lines = editLines(record);
+        return lines.ends[lines.lineAt(at)];
     };
     /** @param {any} record @param {number} at @param {number} by  Lines up or down. */
     const lineStepOf = (record, at, by)=>{
         const lines = editLines(record);
-        const number = lineNumberOf(record, at);
-        const target = lines[Math.max(0, Math.min(lines.length - 1, number + by))];
-        const column = at - lines[number].start;
-        return target.start + Math.min(column, target.text.length);
+        const number = lines.lineAt(at);
+        const target = Math.max(0, Math.min(lines.length - 1, number + by));
+        const column = at - lines.starts[number];
+        return Math.min(lines.starts[target] + column, lines.ends[target]);
     };
     /** Scrolls so the caret's line is on show. @param {any} record */
     const keepCaretVisible = record=>{
@@ -3374,7 +3292,7 @@ export function createControlProcedures(host){
             }
             case LB_GETTEXTLEN: {
                 const item = items[message.wParam | 0];
-                return item ? (strings ? item.text.length : guest.pointerSize) : LB_ERR;
+                return item ? (strings ? guest.A.length(item.text) : guest.pointerSize) : LB_ERR;
             }
             case LB_GETITEMDATA: {
                 const item = items[message.wParam | 0];

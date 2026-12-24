@@ -1276,6 +1276,18 @@ test('the unbiased interrupt time is the uptime in 100-nanosecond units', ()=>{
     assert.equal(u64(0x408), 15_000_000n);
 });
 
+test('the unbiased interrupt time moves by the shared page\'s milliseconds, its Precise form finer',
+    ()=>{
+        // Wine's ntdll time.c reads the page's InterruptTime between two of these calls: it is
+        // never behind the first, as it was by the fraction the page does not carry.
+        const { host, u64 } = setup();
+        const fns = createProcessFunctions({ ...host, timeNow: ()=>1012.75 });
+        assert.equal(fns.QueryUnbiasedInterruptTime.handler([0x400]), 1);
+        assert.equal(u64(0x400), 10_120_000n);
+        fns.QueryUnbiasedInterruptTimePrecise.handler([0x400]);
+        assert.equal(u64(0x400), 10_127_500n);
+    });
+
 test('the power status is a desktop on mains power, with no battery', ()=>{
     const { host, fns } = setup();
     assert.equal(fns.GetSystemPowerStatus.handler([0x800]), 1);
