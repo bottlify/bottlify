@@ -190,7 +190,7 @@ finds out which. The interpreter makes the access, or faults it if the page is c
 4. **The wasm.** Two variants of one region are never published together, so what is held twice is the
    old module until its last region goes. The rows of the bench miss nothing. Counted as `tabled`
    regions and their bytes in the diagnostics, on the rows, `pieces.c` and Doom's record.
-5. **The gate.** `corpus-flat.itest.js` and `flat-space.itest.js` run flat beside the interpreter. New:
+5. **The gate.** `corpus-flat-N.itest.js` and `flat-space.itest.js` run flat beside the interpreter. New:
    seeded programs at both widths with pointers into the run, past it and past 4 GiB, and between
    turns a frame put out, brought back, laid off its home, unmapped, given again or closed; flat with
    the marks, all on the table and interpreted compared in registers, memory and faults. It has to
