@@ -515,6 +515,25 @@ crossing on both, calls a frame (over all frames) differing by a tenth and at le
 
 From `two runs of a Direct3D 9 title's level, standing still, game.mjs --worker --graphics-worker --coi --log --log-times, the log cleared once in the level: main (cab947fe6) and dev (4b35e50c5) back to back on an M1 with 8 GB with another game's run beside them, 2026-12-11`. A frame is the calls after one present up to and with the next (Present, PresentEx, Present1, Flip, SwapBuffers). Each frame line is its index in the log, its present's time from the first present, its length in ms, its host calls in all, then every function that crossed with its count; a COM method is named by its interface where the engine declares the IID. The summary gives each function the frames it crossed in, its count a frame where it did (min/median/max) and its total. diff lists the functions that cross in the window's frames on one log and never on the other, with the frames (consecutive frames of one count joined) - what a guest routine or a ring answers on one build and the host on the other - then those on both whose calls a frame moved. Calls a frame depend on the frame's length: a build that draws slower crosses more a frame for the same work a second.
 
+### Which long slices are V8 compiling a wasm function as it is first called, on which thread, and how large are those functions?
+
+[`read/first-calls.mjs`](read/first-calls.mjs): `node tools/read/first-calls.mjs <trace.json> [<reports/game-STAMP>] [--window 300] [--top 5] (a run of game.mjs with a --chrome-flag for each flag the file's head names, and --journal kernel.slice=debug)`
+
+```
+$ first-calls.mjs trace.json tools/run/reports/game-<stamp> --top 3
+thread 21231:21260: 5688 first calls, 6784 ms; the longest #28 145 KB 87 ms (cpu 42), #23 120 KB 83 ms (cpu 39), #27 149 KB 78 ms (cpu 39), ...
+     96.26 s: 296 of 300 ms in 9: #28 145 KB 87 ms (cpu 42), #25 149 KB 75 ms (cpu 37), #23 145 KB 52 ms (cpu 41), #26 144 KB 43 ms (cpu 40), #24 145 KB 38 ms (cpu 34)
+     83.11 s: 244 of 300 ms in 62: #23 115 KB 46 ms (cpu 26), #63 93 KB 41 ms (cpu 17), ...
+...
+slices of 60 ms and more: 590 of their 747 ms in first calls of thread 21231:21260, the clocks laid where that is most
+     96.60 s main 297 ms, 106535 instructions: 296 ms in 9 first calls: #28 145 KB 87 ms (cpu 42), #25 149 KB 75 ms (cpu 37), ...
+     63.44 s main 90 ms, 811536 instructions: 0 ms in 0 first calls
+    100.71 s main 86 ms, 100094 instructions: 84 ms in 3 first calls: #23 120 KB 83 ms (cpu 39), ...
+...
+```
+
+From `Doom 3's demo in game/demo_mc_underground, one run, game.mjs --worker --graphics-worker --coi --fake-gpu --memory 512 --executors 2 --run-seconds 150 --journal kernel.slice=debug on 9ef811f0c with throwaway clocks in the run loop, headless Chromium 1243, a 4-core cloud VM, 2026-12-24`. V8 compiles most wasm functions when they are first called, on the thread that calls, and a slice of guest code then lasts long with few instructions. 'cpu' is the processor time of the compile: far under its ms, the machine was busy with something else. The number after # is the function's index in its module; the trace does not name the module. The two files have no clock in common: the journal is laid on the trace where the long slices hold the most first calls, so a small share of them held means no fit and nothing learnt. A thread is a number; the engine's is the one the slices fit. A slice with no first call in it was long for another reason: long-frames.mjs.
+
 ### What was the engine's thread in through every frame past 15 ms and every slice past 5 ms, by name, summed over a run?
 
 [`read/long-frames.mjs`](read/long-frames.mjs): `node tools/read/long-frames.mjs <reports/game-STAMP> [--from S] [--to S] [--frame 15] [--top 14] [--worst 12] [--json] (a run of game.mjs with --worker --cpu-profile N --journal kernel.slice=debug)`
