@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 
 import { guestOver } from '../common/guest.fixture.js';
 import { createCryptoFunctions } from './crypto.js';
-import { createRegistryFunctions } from './functions.js';
+import { REGISTRY_NATIVES, createRegistryFunctions } from './functions.js';
 import { createNamedSecurityFunctions } from './named-security.js';
 import { createPerfFunctions } from './perf.js';
 import { createHive } from './registry.js';
@@ -80,4 +80,39 @@ test('a pointer or a handle handed to a 64-bit program is written whole', ()=>{
     assert.equal(fns.RegConnectRegistryA.handler([0, HKEY_LOCAL_MACHINE, OUT]), 0);
     assert.equal(guest.ptr(OUT) % BASE, HKEY_LOCAL_MACHINE);
     assert.notEqual(guest.u32(OUT + 4), 0xcccccccc);
+
+    // A new key's handle, in a variable that held something.
+    guest.fill(OUT, 0xcc, 8);
+    guest.writeAnsi(NAME, 'Software\\Vendor');
+    assert.equal(fns.RegCreateKeyExA.handler(
+        [HKEY_LOCAL_MACHINE, NAME, 0, 0, 0, 0xf003f, 0, OUT, 0]), 0);
+    assert.equal(fns.RegCloseKey.handler([guest.ptr(OUT)]), 0, 'a handle that is one');
+    assert.equal(guest.u32(OUT + 4), 0);
+
+    // A token's, of the process and of a thread that has one.
+    /** @param {string} name @param {number[]} args */
+    const opened = (name, ...args)=>{
+        guest.fill(OUT, 0xcc, 16);
+        assert.equal(fns[name].handler(args), 1, name);
+        assert.equal(guest.ptr(OUT), 4, name);
+    };
+    opened('OpenProcessToken', -1, 8, OUT);
+    assert.equal(fns.ImpersonateSelf.handler([2]), 1);
+    opened('OpenThreadToken', -2, 8, 1, OUT);
+
+    // NtCreateKey's and NtOpenKey's, by an OBJECT_ATTRIBUTES past 4 GiB.
+    const path = '\\Registry\\Machine\\Software\\Vendor';
+    guest.writeWide(NAME, path);
+    guest.set32(SID + 0x40, path.length * 2 | path.length * 2 + 2 << 16);
+    guest.setPtr(SID + 0x48, NAME);
+    guest.fill(SID + 0x80, 0, 48);
+    guest.set32(SID + 0x80, 48);
+    guest.setPtr(SID + 0x90, SID + 0x40);
+    const { entries } = fns[REGISTRY_NATIVES];
+    for (const name of ['NtCreateKey', 'NtOpenKey'])
+    {
+        guest.fill(OUT, 0xcc, 8);
+        assert.equal(entries[name].handler([OUT, 0xf003f, SID + 0x80, 0, 0, 0, 0]) >>> 0, 0, name);
+        assert.equal(fns.RegCloseKey.handler([guest.ptr(OUT)]), 0, name);
+    }
 });

@@ -1849,7 +1849,7 @@ export function createTokenFunctions(host){
         {
             return ERROR_INVALID_PARAMETER;
         }
-        guest.set32(out, host.handles.open('token', { process: process >>> 0 }));
+        guest.setPtr(out, host.handles.open('token', { process: process >>> 0 }));
         return ERROR_SUCCESS;
     };
 
@@ -2067,7 +2067,7 @@ export function createTokenFunctions(host){
         {
             return ERROR_INVALID_PARAMETER;
         }
-        guest.set32(out, host.handles.open('token', token));
+        guest.setPtr(out, host.handles.open('token', token));
         return ERROR_SUCCESS;
     };
 

@@ -119,11 +119,11 @@ export function createUnknownFunctions(host){
      * @param {number} held @param {number} out @param {number} absent
      */
     const handOut = async(held, out, absent)=>{
-        if ((out >>> 0) === 0)
+        if (wholeAddress(out) === 0)
         {
             return E_INVALIDARG;
         }
-        guest.set32(out, held);
+        guest.setPtr(out, held);
         if (held === 0)
         {
             return absent;

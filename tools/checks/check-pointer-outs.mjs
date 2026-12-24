@@ -14,9 +14,9 @@
  *
  * The signature is the comment above the spec (`/** HRESULT Name(...) *\/`) or its text (`sig`),
  * the parameters the names its handler or method destructures, by their dword in the 32-bit
- * layout, as the bridge hands them. A helper of the same file that writes a dword through its
- * first parameter is such a write; one of another file is not followed, and its test at both
- * widths (`testAtWidths`) is what holds it.
+ * layout, as the bridge hands them. A helper of the same file that writes a dword through the
+ * parameter it is passed as is such a write; one of another file is not followed, nor one that
+ * passes it on, and its test at both widths (`testAtWidths`) is what holds it.
  *
  * What is there today is the baseline (`pointer-outs-baseline.json`), by file; it only shrinks.
  *
@@ -42,6 +42,8 @@ const ARGUMENTS = [
     /^\s*[\w$]+\s*:\s*(?:async\s*)?\(\s*[\w$]+\s*,\s*\[([^\]]*)\]/,
     /\bfn\(\s*\d+\s*,\s*\(\[([^\]]*)\]/,
     /\bconst\s*\[([^\]]*)\]\s*=\s*args\b/,
+    // `handler: onKey((key, [, name, , result])=>...)`: the list beside what a wrapper found.
+    /\(\(\s*[\w$]+\s*,\s*\[([^\]]*)\]\s*\)\s*=>/,
 ];
 
 /**
@@ -202,25 +204,62 @@ function signatures(text){
 const DWORD = String.raw`(?:\.(?:set32s?|u32)|(?<![\w.$])(?:putU32s?|writeU32|setU32|readU32))`;
 
 /**
- * The file's helpers that write a dword through their first parameter: `answerOut(out, value)`.
+ * What stands between a call's or a function's parentheses, by its commas.
+ *
+ * @param {string} text @param {number} open  where the parenthesis is
+ */
+function partsAt(text, open){
+    const end = blockEnd(text, open, '()') - 1;
+    /** @type {string[]} */
+    const parts = [];
+    let [depth, from] = [0, open + 1];
+    for (let i = from; i < end; i++)
+    {
+        depth += '([{'.includes(text[i]) ? 1 : ')]}'.includes(text[i]) ? -1 : 0;
+        if (text[i] === ',' && depth === 0)
+        {
+            parts.push(text.slice(from, i).trim());
+            from = i + 1;
+        }
+    }
+    return { parts: [...parts, text.slice(from, end).trim()], end: end + 1 };
+}
+
+/** A parameter written through as a dword: `set32(name, ...)`. @param {string} name */
+const writtenBy = name=>String.raw`\(\s*(?:wholeAddress\(\s*)?${name.replace(/[$]/g, '\\$&')}\s*\)?\s*,`;
+
+/**
+ * The file's helpers that write a dword through a parameter, and which one it is:
+ * `answerOut(out, value)`, `createKey(key, name, result)`.
  *
  * @param {string} text
  */
 function dwordHelpers(text){
-    /** @type {string[]} */
-    const found = [];
-    const helper = /\bconst ([\w$]+)\s*=\s*\(\s*([\w$]+)\s*,[^()]*\)\s*=>\s*(\{?)/g;
-    for (const match of text.matchAll(helper))
+    /** @type {Map<string, number[]>} */
+    const found = new Map();
+    for (const match of text.matchAll(/\bconst ([\w$]+)\s*=\s*(?:async\s*)?(?=\()/g))
     {
-        const from = (match.index ?? 0) + match[0].length;
-        const body = text.slice(from,
-            match[3] ? blockEnd(text, from - 1) : text.indexOf(';', from));
-        const write = new RegExp(String.raw`(?:\.set32|(?<![\w.$])(?:putU32|writeU32|setU32))\(\s*`
-            + String.raw`(?:wholeAddress\(\s*)?${match[2].replace(/[$]/g, '\\$&')}\s*\)?\s*,`);
-        // One that has both writes chooses by its caller's word.
-        if (body.length < 600 && write.test(body) && !/\.set(?:Ptr|Iptr|64)\(/.test(body))
+        const { parts, end } = partsAt(text, (match.index ?? 0) + match[0].length);
+        const arrow = /^\s*=>\s*(\{?)/.exec(text.slice(end, end + 40));
+        if (!arrow)
         {
-            found.push(match[1]);
+            continue;
+        }
+        const from = end + arrow[0].length;
+        const body = text.slice(from,
+            arrow[1] ? blockEnd(text, from - 1) : text.indexOf(';', from));
+        // A long body is a layer's own, whose names are others' too.
+        const places = body.length > 2500 ? [] : parts.flatMap((part, at)=>{
+            const name = /^[\w$]+(?=\s*(?:=|$))/.exec(part)?.[0];
+            return name && new RegExp(String.raw`(?:\.set32|(?<![\w.$])(?:putU32|writeU32|setU32))`
+                + writtenBy(name)).test(body)
+                // One that has both writes chooses by its caller's word.
+                && !new RegExp(String.raw`\.set(?:Ptr|Iptr|64)${writtenBy(name)}`).test(body)
+                ? [at] : [];
+        });
+        if (places.length > 0)
+        {
+            found.set(match[1], places);
         }
     }
     return found;
@@ -235,9 +274,9 @@ function dwordHelpers(text){
 export function dwordOuts(text){
     /** @type {{ name: string, line: number, write: string }[]} */
     const found = [];
-    const helpers = dwordHelpers(text).map(name=>name.replace(/[$]/g, '\\$&'));
-    const writers = helpers.length === 0 ? DWORD
-        : String.raw`(?:${DWORD}|(?<![\w.$])(?:${helpers.join('|')}))`;
+    const helpers = dwordHelpers(text);
+    const calls = helpers.size === 0 ? null : new RegExp(String.raw`(?<![\w.$])(?:${
+        [...helpers.keys()].map(name=>name.replace(/[$]/g, '\\$&')).join('|')})(?=\()`, 'g');
     for (const { name: called, list, from, to } of signatures(text))
     {
         const outs = wideOuts(list);
@@ -256,9 +295,14 @@ export function dwordOuts(text){
             {
                 continue;
             }
-            const write = new RegExp(String.raw`${writers}\(\s*(?:wholeAddress\(\s*)?`
+            const write = new RegExp(String.raw`${DWORD}\(\s*(?:wholeAddress\(\s*)?`
                 + String.raw`${name.replace(/[$]/g, '\\$&')}\b(?!\s*\)?\s*\+)[^;]*`, 'g');
-            for (const one of segment.matchAll(write))
+            const passed = calls === null ? [] : [...segment.matchAll(calls)].filter(call=>{
+                const { parts } = partsAt(segment, (call.index ?? 0) + call[0].length);
+                return helpers.get(call[0])?.some(at=>
+                    parts[at]?.replace(/^wholeAddress\(\s*([\w$]+)\s*\)$/, '$1') === name);
+            }).map(call=>({ index: call.index, 0: `${call[0]}(${name})` }));
+            for (const one of [...segment.matchAll(write), ...passed])
             {
                 found.push({ name: called,
                     line: text.slice(0, from + (one.index ?? 0)).split('\n').length,
