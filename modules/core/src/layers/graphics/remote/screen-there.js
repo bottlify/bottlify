@@ -23,8 +23,12 @@ import { SHOWN_BYTES, openShown } from './shown.js';
 /** @typedef {import('../webgpu/internal/compose.js').Rect} Rect */
 /** @typedef {{ at: number, length: number }} Range */
 
+/** The bitmaps on their way at once: each is a whole picture in the GPU's process. */
+export const BITMAPS_UNDER_WAY = 2;
+
 /**
- * The canvas, handed to the worker once that has answered with a device.
+ * The canvas, handed to the worker once that has answered with a device. False, and it stays
+ * here, where the browser gives a worker's canvas no WebGPU context.
  *
  * @param {any} worker @param {{ link: Link, handlers: Record<string, any> }} link
  * @param {any} canvas
@@ -33,9 +37,14 @@ import { SHOWN_BYTES, openShown } from './shown.js';
  *     failed: (message: string) => void }} on
  */
 export async function giveCanvas(worker, link, canvas, clock, on){
+    if (!await link.link.call('graphics', 'takesCanvas', []))
+    {
+        return false;
+    }
     link.handlers.screen = on;
     worker.postMessage({ type: 'canvas', canvas }, [canvas]);
     await link.link.call('graphics', 'canvas', [clock]);
+    return true;
 }
 
 /**
@@ -63,20 +72,40 @@ export async function surfacesThere(run, link, source){
 /**
  * The first process's display and the screen there, as the presenter's half beside it calls them.
  *
- * @param {RunMemory} run @param {any} worker @param {Link} link @param {number} source
+ * @param {RunMemory} run @param {any} worker  which `giveCanvas` gave the canvas
+ * @param {{ link: Link, handlers: Record<string, any> }} link @param {number} source
  * @param {import('../../../system/placed-windows.js').PlacedWindows | null} windows
  * @param {() => number} count  the frames shown so far
- * @param {import('../../cache/scratch.js').Hold | null} hold
- * @param {(detail: string) => void} lost @param {any} [device]  this thread's own
- * @param {(width: number, height: number) => any} [canvas]
+ * @param {import('../../cache/scratch.js').Hold | null} hold @param {(detail: string) => void} lost
+ * @param {any} [device]  this thread's @param {(width: number, height: number) => any} [canvas]
  */
-export async function displayThere(run, worker, link, source, windows, count, hold, lost, device,
+export async function displayThere(run, worker, { link, handlers: { screen } }, source, windows,
+    count, hold, lost, device,
     canvas = (width, height)=>new OffscreenCanvas(width, height))
 {
     const { at } = await surfacesThere(run, link, source);
     await link.call('graphics', 'windows', [windows?.at ?? -1]);
     const pictures = handPictures(run.memory, at, hold, lost);
     const toBitmap = bitmapMaker(canvas);
+    /** Bitmaps sent and not yet said to be taken. */
+    let underWay = 0;
+    /** The newest one while no more may go. @type {any} */
+    let waiting = null;
+    let unseen = 0;
+    /** @param {any} picture */
+    const sendBitmap = picture=>{
+        underWay++;
+        worker.postMessage(picture, [picture.bitmap]);
+    };
+    screen.taken = ()=>{
+        underWay--;
+        if (waiting)
+        {
+            const picture = waiting;
+            waiting = null;
+            sendBitmap(picture);
+        }
+    };
     /** @param {string} method @param {any[]} args */
     const tell = (method, args)=>tellOpen(link, 'graphics', method, args);
     return {
@@ -96,9 +125,16 @@ export async function displayThere(run, worker, link, source, windows, count, ho
              * @param {{ surface: any, frameIndex: number, source?: number }} frame
              */
             show({ surface, frameIndex, source: from = source }){
-                const bitmap = toBitmap(device, surface);
-                worker.postMessage({ type: 'picture', bitmap, frameIndex, format: surface.format,
-                    source: from, at: sharedNow() }, [bitmap]);
+                const picture = { type: 'picture', bitmap: toBitmap(device, surface), frameIndex,
+                    format: surface.format, source: from, at: sharedNow() };
+                if (underWay < BITMAPS_UNDER_WAY)
+                {
+                    sendBitmap(picture);
+                    return;
+                }
+                unseen += Number(waiting !== null);
+                waiting?.bitmap.close();
+                waiting = picture;
             },
             /**
              * @param {number} of @param {{ width: number, height: number }} desktop
@@ -119,7 +155,7 @@ export async function displayThere(run, worker, link, source, windows, count, ho
             presented: ()=>({ count: count(), history: null,
                 notRecorded: 'the frames are shown on the graphics thread' }),
             shown: ()=>({ count: count(), by: {} }),
-            figures: ()=>({ shown: count(), composes: true, on: 'graphics worker' }),
+            figures: ()=>({ shown: count(), unseen, composes: true, on: 'graphics worker' }),
             dispose(){},
         },
     };

@@ -10,6 +10,7 @@
  */
 
 import { bufferReaching } from '@bottlify/cellar';
+import { errorText } from '../../../system/error-text.js';
 import { windowsReader } from '../../../system/placed-windows.js';
 import { createRunScreen } from '../webgpu/internal/run-screen.js';
 import { sharedNow } from './channel.js';
@@ -19,6 +20,7 @@ import { SHOWN_BYTES, openShown } from './shown.js';
 /** @typedef {import('./connect.js').RunMemory} RunMemory */
 /** @typedef {import('../webgpu/internal/compose.js').Rect} Rect */
 /** @typedef {import('./screen-there.js').Range} Range */
+/** @typedef {import('../webgpu/internal/run-screen.js').GammaRamp} GammaRamp */
 /**
  * @typedef {(buffer: ArrayBufferLike, at: number, length: number) =>
  *     { tick: (at: number) => void }} ClockAt
@@ -26,10 +28,11 @@ import { SHOWN_BYTES, openShown } from './shown.js';
 
 /**
  * @param {{ scope: any, opened: () => Promise<{ run: RunMemory, device: any }>,
- *     tell: (method: string, args: any[]) => void, clockAt?: ClockAt }} options
+ *     tell: (method: string, args: any[]) => void, clockAt?: ClockAt,
+ *     tryCanvas: (width: number, height: number) => any }} options
  *     `scope` the worker's, whose message brings the canvas; `tell`, to the engine's `screen`
  */
-export function screenHere({ scope, opened, tell, clockAt }){
+export function screenHere({ scope, opened, tell, clockAt, tryCanvas }){
     /** @type {(canvas: any) => void} */
     let give;
     /** @type {Promise<any>} */
@@ -43,7 +46,7 @@ export function screenHere({ scope, opened, tell, clockAt }){
         }
         else if (data?.type === 'picture')
         {
-            upload(data.source, data, data.at);
+            takePicture(data);
         }
     });
     /** @type {ReturnType<typeof createRunScreen> | null} */
@@ -84,10 +87,11 @@ export function screenHere({ scope, opened, tell, clockAt }){
      *
      * @param {{ surface: any, frameIndex: number, source?: number }} frame
      * @param {number} at  when the program presented it
+     * @param {any} [on]  the device it is on: a lost one's is no picture
      */
-    const put = (frame, at)=>{
+    const put = (frame, at, on = device)=>{
         const { source } = frame;
-        if (late(source, at))
+        if (!screen || on !== device || late(source, at))
         {
             return;
         }
@@ -105,8 +109,14 @@ export function screenHere({ scope, opened, tell, clockAt }){
      * @type {Map<number, { taken: ReturnType<typeof openShown>, at: number, run: RunMemory }>}
      */
     const displays = new Map();
-    /** @type {any} */
+    /** The device the screen is made on. @type {any} */
     let device = null;
+    /** Makes the screen on a device, once the canvas is here. @type {((on: any) => void) | null} */
+    let make = null;
+    /** The ramp in effect, for a screen made anew. @type {GammaRamp | null} */
+    let ramp = null;
+    /** While the screen has no device: its pictures wait where they lie. @type {Promise<void> | null} */
+    let making = null;
     /** What uploads each process's own pictures, each into one texture.
      * @type {Map<number, ReturnType<typeof framePresenter>>} */
     const uploads = new Map();
@@ -129,6 +139,22 @@ export function screenHere({ scope, opened, tell, clockAt }){
         uploading = at;
         own.present({ ...picture, source });
     };
+    /** A bitmap that came by message, said to be taken once it is. @param {any} picture */
+    const takePicture = picture=>{
+        if (making)
+        {
+            making.then(()=>takePicture(picture));
+            return;
+        }
+        try
+        {
+            upload(picture.source, picture, picture.at);
+        }
+        finally
+        {
+            tell('taken', []);
+        }
+    };
     /**
      * A picture where it lies in the run's memory, read before `use` returns and then given back.
      *
@@ -142,6 +168,11 @@ export function screenHere({ scope, opened, tell, clockAt }){
         {
             return;
         }
+        if (making)
+        {
+            making.then(()=>taking(from, at, length, serial, use));
+            return;
+        }
         try
         {
             use(new Uint8Array(bufferReaching(display.run.memory, at + length), at, length));
@@ -153,27 +184,66 @@ export function screenHere({ scope, opened, tell, clockAt }){
     };
     return {
         put,
-        showing: ()=>screen !== null,
+        /**
+         * The device is gone, and with it every picture kept. What a program drew with it stays
+         * lost; what its windows show from now on is drawn by another, on the same canvas.
+         *
+         * @param {() => Promise<any>} another
+         */
+        async lost(another){
+            if (!make || making)
+            {
+                return;
+            }
+            /** @type {() => void} */
+            let made = ()=>{};
+            making = new Promise(resolve=>{
+                made = resolve;
+            });
+            newest.clear();
+            uploads.clear();
+            device = null;
+            screen = null;
+            try
+            {
+                make(await another());
+            }
+            catch (e){
+                tell('failed', [`no other GPU device for the canvas: ${errorText(e)}`]);
+            }
+            making = null;
+            made();
+        },
+        showing: ()=>make !== null,
         figures: ()=>(screen ? { unseen, ...screen.figures() } : null),
         answers: {
+            /**
+             * Whether this browser gives a worker's canvas a WebGPU context, asked of another
+             * canvas: the page's cannot be taken back.
+             */
+            takesCanvas: ()=>Boolean(tryCanvas(1, 1)?.getContext('webgpu')),
             /** @param {Range | null} clock */
             async canvas(clock){
                 const [given, { run, ...here }] = await Promise.all([canvas, opened()]);
-                device = here.device;
-                const context = given.getContext('webgpu');
-                if (!context)
-                {
-                    throw new Error('the canvas gave the graphics worker no WebGPU context');
-                }
-                screen = createRunScreen({ device, queue: device.queue, screen: context,
-                    canvas: given,
-                    windows: ()=>windows?.windows() ?? [],
-                    foreground: ()=>windows?.foreground() ?? null,
-                    ...clock && clockAt ? { frameClock: clockAt(bufferReaching(run.memory,
-                        clock.at + clock.length), clock.at, clock.length) } : {},
-                    onFrame: ({ width, height, presented })=>
-                        tell('shown', [width, height, presented]),
-                    onPresentFailed: ({ message })=>tell('failed', [message]) });
+                const frameClock = clock && clockAt ? clockAt(bufferReaching(run.memory,
+                    clock.at + clock.length), clock.at, clock.length) : null;
+                make = on=>{
+                    const context = given.getContext('webgpu');
+                    if (!context)
+                    {
+                        throw new Error('the canvas gave the graphics worker no WebGPU context');
+                    }
+                    device = on;
+                    screen = createRunScreen({ device, queue: device.queue, screen: context,
+                        canvas: given, frameClock,
+                        windows: ()=>windows?.windows() ?? [],
+                        foreground: ()=>windows?.foreground() ?? null,
+                        onFrame: ({ width, height, presented })=>
+                            tell('shown', [width, height, presented]),
+                        onPresentFailed: ({ message })=>tell('failed', [message]) });
+                    screen.ramp(ramp);
+                };
+                make(here.device);
             },
             /** @param {number} at  the run's windows in its memory, -1 for none */
             async windows(at){
@@ -234,9 +304,12 @@ export function screenHere({ scope, opened, tell, clockAt }){
                 uploads.delete(source);
                 screen?.forget(source);
             },
-            /** @param {number[][] | null} ramp */
-            ramp: ramp=>void screen?.ramp(ramp && { red: Uint16Array.from(ramp[0]),
-                green: Uint16Array.from(ramp[1]), blue: Uint16Array.from(ramp[2]) }),
+            /** @param {number[][] | null} set */
+            ramp(set){
+                ramp = set && { red: Uint16Array.from(set[0]), green: Uint16Array.from(set[1]),
+                    blue: Uint16Array.from(set[2]) };
+                screen?.ramp(ramp);
+            },
         },
     };
 }

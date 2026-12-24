@@ -22,6 +22,7 @@ import { createPresenter } from '../webgpu/internal/presenter.js';
 import { sharedNow } from './channel.js';
 import { screenHere } from './screen-here.js';
 import { displayThere, giveCanvas } from './screen-there.js';
+import { openShown } from './shown.js';
 
 /** @param {number} state @returns {(n: number) => number} the next whole number below n */
 const random = state=>n=>{
@@ -70,6 +71,8 @@ async function arm(there){
     /** @type {any} */
     let played = null;
     let presenter;
+    /** Where the first process is told which of its pictures was taken. */
+    let display = 0;
     if (there)
     {
         /** @type {((event: any) => void)[]} */
@@ -80,7 +83,8 @@ async function arm(there){
         const handlers = {};
         played = screenHere({ scope, opened: async()=>({ run,
             device: Object.assign(gpu.device, { queue: gpu.queue }) }),
-        tell: (method, args)=>handlers.screen[method](...args), clockAt: ()=>({ tick(){} }) });
+        tell: (method, args)=>handlers.screen[method](...args), clockAt: ()=>({ tick(){} }),
+        tryCanvas: bitmapCanvas(gpu) });
         const link = /** @type {any} */ ({
             closed: false,
             call: async(/** @type {string} */ _to, /** @type {string} */ method,
@@ -90,11 +94,16 @@ async function arm(there){
         });
         const worker = { postMessage: (/** @type {any} */ data)=>
             listeners.forEach(take=>take({ data })) };
-        await giveCanvas(worker, { link, handlers }, gpu.canvas, null,
-            { shown(){}, failed: message=>losses.push(message) });
+        const { surfaces } = played.answers;
+        played.answers.surfaces = async(/** @type {number} */ source)=>{
+            display = await surfaces(source);
+            return display;
+        };
+        assert.ok(await giveCanvas(worker, { link, handlers }, gpu.canvas, null,
+            { shown(){}, failed: message=>losses.push(message) }));
         presenter = createPresenter({
-            display: await displayThere(run, worker, link, 1, placed, ()=>0, holdIn(run),
-                detail=>losses.push(detail), gpu.device, bitmapCanvas(gpu)) });
+            display: await displayThere(run, worker, { link, handlers }, 1, placed, ()=>0,
+                holdIn(run), detail=>losses.push(detail), gpu.device, bitmapCanvas(gpu)) });
     }
     else
     {
@@ -104,13 +113,18 @@ async function arm(there){
             windows: ()=>reader.windows(), foreground: ()=>reader.foreground(),
             onPresentFailed: ({ message })=>losses.push(message) });
     }
-    return { gpu, losses, run, answers: played?.answers, presenter, writeWindows,
+    return { gpu, losses, run, answers: played?.answers, lost: played?.lost,
+        /** The last picture handed over that was taken. */
+        taken: ()=>openShown(/** @type {any} */ (run.memory.buffer), display).serial(),
+        presenter, writeWindows,
         /**
          * A frame a device played, where devices are played.
          *
          * @param {any} frame @param {number} [at]  when the program presented it
+         * @param {any} [on]  its device
          */
-        frame: (frame, at = sharedNow())=>(there ? played.put(frame, at) : presenter.show(frame)),
+        frame: (frame, at = sharedNow(), on = undefined)=>(there ? played.put(frame, at, on)
+            : presenter.show(frame)),
         figures: ()=>(there ? played.figures() : presenter.diagnostics()),
         close: ()=>run.close?.(),
     };
@@ -309,6 +323,84 @@ test('the last picture of a process is shown though its way to hand them over en
     await Promise.resolve();
     assert.equal(shownIn(there.gpu), '6');
     assert.deepEqual(there.gpu.errors, []);
+});
+
+test('a canvas is not given to a worker whose browser would show nothing on it', async()=>{
+    /** @type {string[]} */
+    const asked = [];
+    const here = screenHere({ scope: {}, opened: ()=>assert.fail(), tell: ()=>assert.fail(),
+        tryCanvas: ()=>({ getContext: ()=>null }) });
+    const call = async(/** @type {string} */ _to, /** @type {'takesCanvas'} */ method)=>{
+        asked.push(method);
+        return here.answers[method]();
+    };
+    const given = await giveCanvas({ postMessage: ()=>assert.fail('the canvas was sent') },
+        { handlers: {}, link: /** @type {any} */ ({ call }) }, {}, null,
+        { shown(){}, failed(){} });
+    assert.equal(given, false);
+    assert.deepEqual(asked, ['takesCanvas']);
+});
+
+test('no more than two bitmaps are under way, and the newest is never the one left out', async()=>{
+    const gpu = createFakeDevice();
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    const at = run.place(64);
+    /** @type {number[]} */
+    const sent = [];
+    const handlers = { screen: /** @type {any} */ ({}) };
+    const closed = { count: 0 };
+    const make = bitmapCanvas(gpu);
+    const { screen } = await displayThere(run, { postMessage: (/** @type {any} */ picture)=>
+        sent.push(picture.frameIndex) }, { handlers, link: /** @type {any} */ ({ closed: false,
+        call: async()=>at, tell(){} }) }, 1, null, ()=>0, null, assert.fail,
+    Object.assign(gpu.device, { queue: gpu.queue }),
+    (width, height)=>{
+        const canvas = make(width, height);
+        const { transferToImageBitmap } = canvas;
+        return Object.assign(canvas, { transferToImageBitmap: ()=>({ ...transferToImageBitmap(),
+            close: ()=>closed.count++ }) });
+    });
+    [1, 2, 3, 4, 5].forEach(value=>screen.show(filled(gpu, value, 1)));
+    assert.deepEqual(sent, [1, 2]);
+    assert.deepEqual([closed.count, screen.figures().unseen], [2, 2], '3 and 4, given back');
+    handlers.screen.taken();
+    assert.deepEqual(sent, [1, 2, 5], 'the last goes though no other frame follows it');
+    handlers.screen.taken();
+    handlers.screen.taken();
+    screen.show(filled(gpu, 6, 1));
+    assert.deepEqual(sent, [1, 2, 5, 6]);
+});
+
+test('a lost device costs the picture, not the screen: the next is on another device', async()=>{
+    const there = await arm(true);
+    there.answers.ramp([0, 1, 2].map(k=>Array.from({ length: 256 }, (_, i)=>i * (255 - k))));
+    there.frame(filled(there.gpu, 1, 1), 1);
+    await Promise.resolve();
+    const next = createFakeDevice();
+    const device = Object.assign(next.device, { queue: next.queue });
+    /** @type {(device: any) => void} */
+    let grant = ()=>{};
+    const made = there.lost(()=>new Promise(resolve=>{
+        grant = resolve;
+    }));
+    // Painted while there is none, and drawn on the lost one.
+    handOver(there, 5, 1, 1, 2);
+    there.frame(filled(there.gpu, 9, 1), 3, there.gpu.device);
+    assert.equal(there.taken(), 0, 'its bytes are not given back before they are read');
+    grant(device);
+    await made;
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(there.taken(), 1);
+    assert.deepEqual(next.of('writeTexture').map(call=>call.bytes[0]), [5]);
+    assert.equal(next.of('draw').length, 1, 'through the ramp still set');
+    assert.deepEqual(there.losses, []);
+    there.frame(filled(there.gpu, 9, 1), 4, there.gpu.device);
+    await Promise.resolve();
+    assert.equal(next.of('draw').length, 1);
+    await there.lost(async()=>{
+        throw new Error('none');
+    });
+    assert.match(there.losses.join(), /no other GPU device for the canvas: .*none/);
 });
 
 test('the surfaces of a second process on the engine\'s thread are its own', async()=>{

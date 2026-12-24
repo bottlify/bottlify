@@ -596,8 +596,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 {
                     return { ...answer, screen: contextOf(viewport) };
                 }
-                canvasGiven = true;
-                await giveCanvas(answer.worker, /** @type {any} */ (answer.link), viewport,
+                canvasGiven = await giveCanvas(answer.worker, /** @type {any} */ (answer.link), viewport,
                     frameClock && { at: frameClock.memory.byteOffset,
                         length: frameClock.memory.byteLength }, {
                         shown(width, height, count){
@@ -607,7 +606,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                         },
                         failed: message=>emit('present-failed', { index: -1, message }),
                     });
-                return { ...answer, shows: true };
+                return canvasGiven ? { ...answer, shows: true }
+                    : { ...answer, screen: contextOf(viewport) };
             };
             if (relay)
             {
