@@ -79,11 +79,12 @@ import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } fro
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
-    describeRelinked, describeReturns, describeRunCache, describeRunPlaces,
+    describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
+    describeWatchedLeft,
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
-    describeMemoryRoad,
+    describeMemoryRoad, describeSoundTaken,
     describeTabMemory, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
@@ -95,6 +96,7 @@ import { disassembleShader } from '../../modules/core/src/layers/win32/d3dx9/sha
 import { modeOf } from './play/modes.js';
 import { threadWindow } from '../lib/thread-window.mjs';
 import { rootsFromArgv } from '../lib/relay-option.mjs';
+import { flatBytesOf } from '../../modules/core/src/app.js';
 import { frameDrops } from '../../modules/core/src/frame-drops.js';
 import { BUNDLES_DIR } from '../lib/common.mjs';
 
@@ -826,7 +828,7 @@ async function poll(cdp, sessionId, expression, timeoutMs, gone = ()=>null){
             }
         }
         catch (e){
-            if (!/timed out/.test(e.message))
+            if (!(e instanceof Error && /timed out/.test(e.message)))
             {
                 throw e;
             }
@@ -1002,7 +1004,7 @@ function describeHeld({ held, heldOver }){
  * @param {(text: string) => void} say
  */
 function describeCork(cork, say){
-    say(`  ${describeMemoryRoad(cork)}`);
+    say(`  ${describeMemoryRoad(cork, flatBytesOf)}`);
     say(`  cork: ${cork.regions} regions, ${cork.entries} entries, ${cork.modules} modules`
         + `, ${describeShare(cork)}`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
@@ -1595,7 +1597,9 @@ function describe(result, context, calls, symbols){
         say(`  ${line}`);
     }
     say(`  ${describeRunCache(result.runCache)}`);
+    say(`  ${describeBottle(result.runPlaces, result.runCache)}`);
     say(`  ${describeRunPlaces(result.runPlaces)}`);
+    result.watchedLeft && say(`  ${describeWatchedLeft(result.watchedLeft)}`);
     say(`  ${describeStoreModules(result.storeModules)}`);
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
         : 'not measured'}`);
@@ -2119,6 +2123,8 @@ function describe(result, context, calls, symbols){
     }
     // How the page read the sound: the shared table a worklet reads, or the ring.
     say(`  sound drained through: ${result.drain ?? '?'}`);
+    say(`  ${describeSoundTaken((result.layers ?? [])
+        .find(layer=>layer.name === 'audio')?.metrics)}`);
     if (result.steady)
     {
         const steady = result.steady;
