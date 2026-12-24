@@ -522,8 +522,9 @@ export const DEVICE_RING_BYTES = 1024 * 1024;
 /**
  * How long the host waits for a routine to let the device's lock go before it
  * takes it anyway: a routine holds it for some instructions, and only one
- * whose thread faulted inside it -- through a pointer of the program's --
- * never lets it go.
+ * whose thread stopped inside it keeps it. One that faulted never comes back;
+ * one that waits for its frame (the cpu layer's `roomLater`) does, and then
+ * ends its record and clears the lock, whoever holds it by then.
  */
 export const HELD_WAIT_MS = 200;
 export const COMMAND_SLACK = 20 * 1024;
