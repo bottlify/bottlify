@@ -7288,15 +7288,34 @@ export function createRenderer(options){
     /** What has been reported once already about a program. */
     const programReports = new Set();
 
-    /** The shaders drawn with so far by the id a dump names them ('ps585'), for `app.debug.shader`. */
+    /**
+     * The shaders drawn with by the id a dump names them ('ps585'), for `app.debug.shader`: held
+     * weakly, since one the program released would be kept with all that was made of it.
+     * @type {Map<string, WeakRef<any>>}
+     */
     const liveShaders = new Map();
+    const shadersGone = new FinalizationRegistry((/** @type {string} */ id)=>{
+        // The number may be another shader's by now.
+        if (liveShaders.get(id)?.deref() === undefined)
+        {
+            liveShaders.delete(id);
+        }
+    });
+    /** @param {string} id @param {any} shader */
+    const nameShader = (id, shader)=>{
+        if (liveShaders.get(id)?.deref() !== shader)
+        {
+            liveShaders.set(id, new WeakRef(shader));
+            shadersGone.register(shader, id);
+        }
+    };
     /**
      * A drawn shader's bytecode and every translation made of it, or null.
      *
      * @param {string} id
      */
     const shaderText = id=>{
-        const shader = liveShaders.get(id);
+        const shader = liveShaders.get(id)?.deref();
         if (!shader)
         {
             return null;
@@ -8024,10 +8043,10 @@ export function createRenderer(options){
             }));
         if (liveDump)
         {
-            liveShaders.set(`ps${program.pixelId}`, pixelShader);
+            nameShader(`ps${program.pixelId}`, pixelShader);
             if (program.vertex)
             {
-                liveShaders.set(`vs${program.vertexId}`, program.vertexShader);
+                nameShader(`vs${program.vertexId}`, program.vertexShader);
             }
         }
         if (pixel.error)
@@ -8984,8 +9003,8 @@ export function createRenderer(options){
             intoTexture.push(offscreen);
             // The constants as the draw's own blocks hold them: what reached
             // the GPU, not the device's file at some other moment.
-            const vertexShader = liveShaders.get(`vs${command.state?.vertexShader}`);
-            const pixelShader = liveShaders.get(`ps${command.state?.pixelShader}`);
+            const vertexShader = liveShaders.get(`vs${command.state?.vertexShader}`)?.deref();
+            const pixelShader = liveShaders.get(`ps${command.state?.pixelShader}`)?.deref();
             const blocks = command.program
                 ? ` vc=${describeConstants(vertexShader?.read?.() ?? null,
                     command.program.vertexBlocks[0]?.floats ?? new Float32Array(0))}`

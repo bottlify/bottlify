@@ -3037,7 +3037,7 @@ export function createRenderer(services){
             },
         });
         return {
-            gpu, program, groupLayouts, slots: layout.slots,
+            gpu, groupLayouts, slots: layout.slots,
             steps: layout.buffers.map((/** @type {any} */ buffer)=>buffer.stepMode),
             strides: layout.buffers.map((/** @type {any} */ buffer)=>buffer.arrayStride ?? 0),
         };
