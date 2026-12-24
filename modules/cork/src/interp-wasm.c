@@ -894,6 +894,10 @@ static inline double twoNaN(double v, double a, double c)
     return fromBits(pick | 1ull << 51);
 }
 
+/* The NaN an operation of a NaN operand answers with: by its bits, for a call into the host
+ * carries none of them (`nan-bits.js`). */
+static inline double nanOf(double a, double c) { return twoNaN(quietNaN(isNaN(a) ? a : c), a, c); }
+
 /* Rounding by the control word's RC, nearest ties to even as the model computes it. */
 static double roundBy(double v, u32 control)
 {
@@ -1554,7 +1558,8 @@ static u32 x87(const u8 *p)
         }
         case 0xf0:
         {
-            double v = hostExpm1(ST(0) * fromBits(0x3fe62e42fefa39efull));
+            double v = isNaN(ST(0)) ? quietNaN(ST(0))
+                : hostExpm1(ST(0) * fromBits(0x3fe62e42fefa39efull));
             SET_ST(0, OR_INDEFINITE(v, GUARD(1, 0)));
             break;
         }
@@ -1586,7 +1591,8 @@ static u32 x87(const u8 *p)
         }
         case 0xf3:
         {
-            double r = hostAtan2(ST(1), ST(0));
+            double r = isNaN(ST(1)) || isNaN(ST(0)) ? nanOf(ST(1), ST(0))
+                : hostAtan2(ST(1), ST(0));
             SET_ST(1, OR_INDEFINITE(r, GUARD(3, 0)));
             POP_ST();
             break;
@@ -1614,8 +1620,9 @@ static u32 x87(const u8 *p)
             }
             else if (isNaN(v) || t1)
             {
-                SET_ST(0, fromBits(INDEFINITE_BITS));
-                if (pushes) PUSH_ST(fromBits(INDEFINITE_BITS));
+                v = OR_INDEFINITE(quietNaN(v), t1);
+                SET_ST(0, v);
+                if (pushes) PUSH_ST(v);
             }
             else status |= S_C2;
             break;
@@ -1698,7 +1705,7 @@ static u32 x87(const u8 *p)
         }
         case 0xfc:
         {
-            double v = roundBy(ST(0), control);
+            double v = quietNaN(roundBy(ST(0), control));
             SET_ST(0, OR_INDEFINITE(v, GUARD(1, 0)));
             break;
         }

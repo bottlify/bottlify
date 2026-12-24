@@ -307,6 +307,8 @@ const EMITTED = {
     263: '6de59ac9ff3a262a',
     // A block of code has slots of its own in the entry hash, and a search leaves a full one.
     264: 'dcbcef466f614463',
+    // fsin, fcos, fsincos, fptan, fpatan and f2xm1 answer a NaN themselves: none is in the set.
+    266: 'dcbcef466f614463',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

@@ -14,6 +14,8 @@
  * two are the same machine.
  */
 
+import { isDoubleNaN, isSingleNaN, narrowNaN, widenNaN } from './nan-bits.js';
+
 /** Status word bits. */
 const Status = Object.freeze({
     IE: 0x1, ZE: 0x4, UE: 0x10, SF: 0x40, C0: 0x100, C1: 0x200, C2: 0x400, C3: 0x4000,
@@ -201,8 +203,7 @@ const pushOf = (state, value)=>{
 // among them, as its own canonical one.
 
 /** @param {ArrayLike<number>} words a double's low and high words @returns {boolean} */
-const isNaNWords = words=>(words[1] & 0x7ff00000) === 0x7ff00000
-    && ((words[1] & 0xfffff) !== 0 || words[0] !== 0);
+const isNaNWords = words=>isDoubleNaN(words[0], words[1]);
 
 /** @param {ArrayLike<number>} words */
 const signalling = words=>isNaNWords(words) && (words[1] & 0x80000) === 0;
@@ -842,20 +843,22 @@ function loadFloat(state, address, size){
     // A signalling NaN raises IE and loads quieted.
     if (size === 4)
     {
-        let word = state.memory.read(address, 4);
-        if ((word & 0x7fffffff) > 0x7f800000 && (word & 0x400000) === 0)
+        const word = state.memory.read(address, 4);
+        if (isSingleNaN(word) && (word & 0x400000) === 0)
         {
             state.status |= Status.IE;
-            word |= 0x400000;
+        }
+        if (isSingleNaN(word))
+        {
+            widenNaN(word, scratchU32);
+            return;
         }
         scratchU32[0] = word;
         scratchF[0] = scratchF32[0];
         return;
     }
     readWords(state, address);
-    const high = scratchU32[1] & 0x7fffffff;
-    if ((high > 0x7ff00000 || (high === 0x7ff00000 && scratchU32[0] !== 0))
-        && (high & 0x80000) === 0)
+    if (signalling(scratchU32))
     {
         state.status |= Status.IE;
         scratchU32[1] |= 0x80000;
@@ -882,6 +885,11 @@ function storeFloat(state, address, size){
     }
     if (size === 4)
     {
+        if (isNaNWords(scratchU32))
+        {
+            state.memory.write(address, 4, narrowNaN(scratchU32[0], scratchU32[1]));
+            return;
+        }
         const value = scratchF[0];
         if (Math.abs(value) < 2 ** -126 && value !== 0)
         {
@@ -1088,19 +1096,15 @@ function stepX87(instruction, state, address){
             else
             {
                 loadFloat(state, address(src), src.size);
-                const value = scratchF[0];
-                const t1 = guard(state, NO_SOURCE, true);
-                if (t1 === 0 && src.size === 10 && Number.isNaN(value))
+                if (guard(state, NO_SOURCE, true) !== 0)
                 {
-                    // The words `f80ToF64` left, which may be a signalling
-                    // NaN's: the narrower loads quiet one.
-                    const top = (state.top - 1) & 7;
-                    putWords(state, top, scratchU32);
-                    state.top = top;
+                    pushIndefinite(state);
                 }
                 else
                 {
-                    pushOr(state, value, t1);
+                    const top = (state.top - 1) & 7;
+                    putWords(state, top, scratchU32);
+                    state.top = top;
                 }
             }
             return true;
@@ -1272,15 +1276,10 @@ function stepX87(instruction, state, address){
             return true;
         case 'frndint':
         {
-            if (guard(state, ONE_SOURCE[0], false) !== 0)
-            {
-                setIndefinite(state, 0);
-            }
-            else if (!regWords(state, state.top, scratchU32))
-            {
-                // A NaN stays as it is, by its bits.
-                setStOf(state, 0, roundBy(stOf(state, 0), state.control));
-            }
+            const t1 = guard(state, ONE_SOURCE[0], false);
+            regWords(state, state.top, left);
+            regWords(state, state.top, right);
+            putResult(state, 0, roundBy(stOf(state, 0), state.control), t1);
             return true;
         }
         case 'fscale':
@@ -1378,10 +1377,12 @@ function stepX87(instruction, state, address){
             }
             else if (Number.isNaN(value) || t1 !== 0)
             {
-                setIndefinite(state, 0);
+                regWords(state, state.top, left);
+                regWords(state, state.top, right);
+                putResult(state, 0, value, t1);
                 if (op === 'fsincos' || op === 'fptan')
                 {
-                    pushIndefinite(state);
+                    pushReg(state, state.top);
                 }
             }
             else
@@ -1393,14 +1394,18 @@ function stepX87(instruction, state, address){
         case 'fpatan':
         {
             const t1 = guard(state, TWO_SOURCES[0][1], false);
-            setOr(state, 1, Math.atan2(stOf(state, 1), stOf(state, 0)), t1);
+            regWords(state, (state.top + 1) & 7, left);
+            regWords(state, state.top, right);
+            putResult(state, 1, Math.atan2(stOf(state, 1), stOf(state, 0)), t1);
             popOf(state, 1);
             return true;
         }
         case 'f2xm1':
         {
             const t1 = guard(state, ONE_SOURCE[0], false);
-            setOr(state, 0, Math.expm1(stOf(state, 0) * Math.LN2), t1);
+            regWords(state, state.top, left);
+            regWords(state, state.top, right);
+            putResult(state, 0, Math.expm1(stOf(state, 0) * Math.LN2), t1);
             return true;
         }
         case 'fyl2x': case 'fyl2xp1':
@@ -1497,7 +1502,7 @@ function stepX87(instruction, state, address){
             else
             {
                 loadFloat(state, address(src), src.size);
-                rightFloat[0] = scratchF[0];
+                right.set(scratchU32);
             }
             const a0 = leftFloat[0];
             const c0 = rightFloat[0];

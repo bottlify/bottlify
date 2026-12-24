@@ -18,6 +18,7 @@
  */
 
 import { CF, OF, PF, SF, ZF } from './decode/table.js';
+import { isDoubleNaN, isSingleNaN, narrowNaN, widenNaN } from './nan-bits.js';
 
 /**
  * The SSE instructions whose operands are a general or memory one only, so the
@@ -298,8 +299,7 @@ function putLane(out, at, value, double, first, from, second = first, other = fr
         if (double)
         {
             const high = u32At(bytes, offset + 4);
-            if ((high & 0x7ff00000) === 0x7ff00000
-                && ((high & 0xfffff) !== 0 || u32At(bytes, offset) !== 0))
+            if (isDoubleNaN(u32At(bytes, offset), high))
             {
                 putU32(out, at, u32At(bytes, offset));
                 putU32(out, at + 4, high | 0x80000);
@@ -309,7 +309,7 @@ function putLane(out, at, value, double, first, from, second = first, other = fr
         else
         {
             const word = u32At(bytes, offset);
-            if ((word & 0x7fffffff) > 0x7f800000)
+            if (isSingleNaN(word))
             {
                 putU32(out, at, word | 0x00400000);
                 return;
@@ -325,6 +325,35 @@ function putLane(out, at, value, double, first, from, second = first, other = fr
     {
         putU32(out, at, F32_INDEFINITE);
     }
+}
+
+const widened = new Uint32Array(2);
+
+/** A single lane as a double. @param {Uint8Array} out @param {number} at
+ * @param {Uint8Array} source @param {number} from */
+function widenLane(out, at, source, from){
+    const word = u32At(source, from);
+    if (!isSingleNaN(word))
+    {
+        putF64(out, at, f32At(source, from));
+        return;
+    }
+    widenNaN(word, widened);
+    putU32(out, at, widened[0]);
+    putU32(out, at + 4, widened[1]);
+}
+
+/** A double lane as a single. @param {Uint8Array} out @param {number} at
+ * @param {Uint8Array} source @param {number} from */
+function narrowLane(out, at, source, from){
+    const low = u32At(source, from);
+    const high = u32At(source, from + 4);
+    if (isDoubleNaN(low, high))
+    {
+        putU32(out, at, narrowNaN(low, high));
+        return;
+    }
+    putF32(out, at, Math.fround(f64At(source, from)));
 }
 
 /** Rounds half to even, as the SSE control word's nearest mode does. @param {number} value */
@@ -1047,8 +1076,8 @@ function executeSimd(instruction, state, address){
         {
             const source = readVector(state, src, 8, address);
             const out = cleared();
-            putF64(out, 0, f32At(source, 0));
-            putF64(out, 8, f32At(source, 4));
+            widenLane(out, 0, source, 0);
+            widenLane(out, 8, source, 4);
             writeVector(state, dst, 16, address, out);
             return true;
         }
@@ -1056,22 +1085,22 @@ function executeSimd(instruction, state, address){
         {
             const source = readVector(state, src, 16, address);
             const out = cleared();
-            putF32(out, 0, Math.fround(f64At(source, 0)));
-            putF32(out, 4, Math.fround(f64At(source, 8)));
+            narrowLane(out, 0, source, 0);
+            narrowLane(out, 4, source, 8);
             writeVector(state, dst, 16, address, out);
             return true;
         }
         case 'cvtss2sd':
         {
             const out = readVector(state, dst, 16, address);
-            putF64(out, 0, f32At(readVector(state, src, 4, address), 0));
+            widenLane(out, 0, readVector(state, src, 4, address), 0);
             writeVector(state, dst, 16, address, out);
             return true;
         }
         case 'cvtsd2ss':
         {
             const out = readVector(state, dst, 16, address);
-            putF32(out, 0, Math.fround(f64At(readVector(state, src, 8, address), 0)));
+            narrowLane(out, 0, readVector(state, src, 8, address), 0);
             writeVector(state, dst, 16, address, out);
             return true;
         }
