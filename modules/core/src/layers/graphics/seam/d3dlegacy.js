@@ -60,7 +60,8 @@ import {
     DDERR_ALREADYINITIALIZED, DDERR_INVALIDPARAMS, DDERR_NOTFOUND, DEVICE_IDS,
 } from '../d3d7/constants.js';
 import {
-    CLASS_E_NOAGGREGATION, DDERR_NOPALETTEATTACHED, DDSCAPS_TEXTURE, DDSD_CAPS, DDSD_PIXELFORMAT,
+    CLASS_E_NOAGGREGATION, DDERR_NOPALETTEATTACHED, DDERR_OUTOFMEMORY, DDSCAPS_TEXTURE, DDSD_CAPS,
+    DDSD_PIXELFORMAT,
 } from '../ddraw/constants.js';
 import { clipVolumeMatrix, createLegacyDirect3D, createTextureHandles } from '../d3d7/legacy.js';
 import { deviceTargetRefusal } from '../d3d7/device.js';
@@ -1479,6 +1480,10 @@ export function createLegacyDirect3DSeam(
                 const data = (raw.dwFlags & D3DDEB_LPDATA) !== 0 && raw.lpData !== 0
                     ? raw.lpData
                     : device.root.allocateStorage(raw.dwBufferSize);
+                if (data === 0)
+                {
+                    return DDERR_OUTOFMEMORY;
+                }
                 handBack(out, createExecuteBuffer({ caps: raw.dwCaps, size: raw.dwBufferSize,
                     data }), executeBufferInterfaces, IID_IDirect3DExecuteBuffer);
                 return D3D_OK;

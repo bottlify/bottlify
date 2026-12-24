@@ -1490,7 +1490,7 @@ export function levelExtent(size, level){
  * @property {number} format
  * @property {number} pool
  * @property {number} usage
- * @property {ReferenceCount} count
+ * @property {() => ReferenceCount} count  made once it has room for its bytes
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} [free]
  *     Gives a level's storage back when the last reference goes. Absent in a
@@ -1553,8 +1553,6 @@ class ResourceTexture {
         this.cube = how.cube === true;
         this.pool = how.pool;
         this.type = this.cube ? D3DRTYPE.CUBETEXTURE : D3DRTYPE.TEXTURE;
-        // Where guest code may count its references (`ReferenceCount.place`).
-        this.counter = new SharedCount(how.count, this);
         this.#dirty = new Array(this.#faces).fill(ALL);
         const chain = this.#offsetOf(how.levels);
         this.#faceBytes = this.cube ? Math.ceil(chain / 16) * 16 : chain;
@@ -1568,6 +1566,9 @@ class ResourceTexture {
         // device made without one would place them later, and elsewhere, than its
         // twin with one (`remote/replay.js`) is given them.
         this.#chainOf(0);
+        // Where guest code may count its references (`ReferenceCount.place`): its device's from
+        // now on, as one with no room for its bytes is no resource.
+        this.counter = new SharedCount(how.count(), this);
     }
 
     get refCount(){
@@ -2150,7 +2151,7 @@ function createVolume(options){
  * @property {number} format
  * @property {number} pool
  * @property {number} usage
- * @property {ReferenceCount} count
+ * @property {() => ReferenceCount} count  made once it has room for its bytes
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} [free]
  */
@@ -2164,11 +2165,12 @@ function createVolume(options){
 export function createVolumeTexture(options){
     /** @type {Map<number, ReturnType<typeof createVolume>>} */
     const volumes = new Map();
-    const count = new SharedCount(options.count, { retire(){
-        for (const volume of volumes.values())
-        {
-            options.free?.(volume.base);
-        }
+    // Every level's bytes as the texture is made, as a texture's are (`ResourceTexture`).
+    const bases = Array.from({ length: options.levels }, (_, level)=>
+        options.allocate(surfaceBytes(options.format, levelExtent(options.width, level),
+            levelExtent(options.height, level)) * levelExtent(options.depth, level)));
+    const count = new SharedCount(options.count(), { retire(){
+        bases.forEach(base=>options.free?.(base));
         volumes.clear();
     } });
     /** @returns {LockBox} the whole top level */
@@ -2217,7 +2219,7 @@ export function createVolumeTexture(options){
             format: options.format,
             pool: options.pool,
             usage: options.usage,
-            base: options.allocate(surfaceBytes(options.format, width, height) * depth),
+            base: bases[level],
             count,
             // A level's box is a box of the top level scaled up.
             dirtied: box=>addDirty(box
@@ -2296,7 +2298,7 @@ export function createVolumeTexture(options){
 
         // Where guest code may count its references (`ReferenceCount.place`).
         counter: count,
-        addRef: ()=>options.count.addRef(),
+        addRef: ()=>count.addRef(),
 
         /** Gives the levels' storage back when the last reference goes, here or through one. */
         release: ()=>count.release(),

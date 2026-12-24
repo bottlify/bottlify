@@ -59,6 +59,7 @@ import {
     DDERR_WRONGMODE,
     DDERR_INVALIDCAPS,
     DDERR_INVALIDPIXELFORMAT,
+    DDERR_OUTOFMEMORY,
     DDERR_INVALIDMODE,
     DDERR_INVALIDOBJECT,
     DDERR_INVALIDPARAMS,
@@ -141,6 +142,7 @@ import {
     validateSurfaceSize,
 } from './caps.js';
 import { bytesPerPixel } from './structs.js';
+import { createRoom } from '../internal/room.js';
 
 /**
  * A DXTn surface's row: one row of 4x4 blocks, eight bytes a block for DXT1
@@ -664,14 +666,8 @@ export function createDirectDraw(options = {}){
     const screenWidth = options.screenWidth ?? 640;
     const screenHeight = options.screenHeight ?? 480;
 
-    let nextAddress = 0x40000000;
-    const allocate = options.allocate ?? (bytes=>{
-        const address = nextAddress;
-        nextAddress += (bytes + 0xfff) & ~0xfff;
-        return address;
-    });
-
-    const free = options.free ?? (()=>{});
+    const storage = createRoom({ allocate: options.allocate, free: options.free });
+    const { allocate, free } = storage;
 
     let nextDc = 0x1000;
     const createDc = options.createDc ?? (()=>{
@@ -2461,10 +2457,12 @@ export function createDirectDraw(options = {}){
         }
     }
 
+    /** The surfaces of the creation being made, listed once all of them are. @type {Surface[]} */
+    let made = [];
     /** @param {SurfaceSpec} spec @returns {Surface} */
     function makeSurface(spec){
         const surface = new DrawSurface(spec);
-        surfaces.add(surface);
+        made.push(surface);
         return surface;
     }
 
@@ -2478,11 +2476,13 @@ export function createDirectDraw(options = {}){
         creating = version;
         try
         {
-            return createSurfaceAs(request, callOptions, version);
+            return storage.whole(()=>createSurfaceAs(request, callOptions, version),
+                { hr: DDERR_OUTOFMEMORY, surface: null });
         }
         finally
         {
             creating = undefined;
+            made = [];
         }
     }
 
@@ -2683,10 +2683,6 @@ export function createDirectDraw(options = {}){
                 pitch: blockRow ?? given };
         }
         const owner = OWNING_GENERATIONS.has(generation) ? generation : null;
-        if (owner)
-        {
-            addRef(owner);
-        }
 
         // A primary is the screen in the mode it was made in, and its
         // buffers with it: in another mode it cannot be restored.
@@ -2780,6 +2776,12 @@ export function createDirectDraw(options = {}){
             }
         }
 
+        // There is room for all of it: it is the program's from here on.
+        made.forEach(surface=>surfaces.add(surface));
+        if (owner)
+        {
+            addRef(owner);
+        }
         for (const [which, key] of keys)
         {
             front.setColorKey(which, key ?? null);
@@ -3141,9 +3143,10 @@ export function createDirectDraw(options = {}){
          * guest allocation exactly as a surface is.
          *
          * @param {number} bytes
+         * @returns {number} 0 where the heap has no room
          */
         allocateStorage(bytes){
-            return allocate(bytes);
+            return storage.whole(()=>allocate(bytes), 0);
         },
 
         /** @param {number} address  What allocateStorage handed out. */

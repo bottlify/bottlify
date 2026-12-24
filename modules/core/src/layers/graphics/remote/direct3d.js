@@ -13,6 +13,7 @@
 import { createRecording, playedInPlace } from './replay.js';
 import { WAIT } from './wire.js';
 import { KIND, openRingIn, openRingOut } from './ring.js';
+import { createRoom } from '../internal/room.js';
 import { createPort, observed } from '../../../system/port.js';
 import { createLender } from './lending.js';
 
@@ -82,17 +83,9 @@ export function answeredByRenderer(target, name, args){
  * @returns {any}
  */
 export function recordedDirect3D(factory, services, transport){
-    // Real guest memory when the caller has some; addresses handed out here
-    // otherwise, where and as the device itself would hand them out, so the
-    // locked bytes' blocks are known either way.
-    let fabricated = 0x40000000;
-    /** @param {number} bytes */
-    const guest = services.allocate
-        ?? ((/** @type {number} */ bytes)=>{
-            const address = fabricated;
-            fabricated += Math.max(bytes, 1) + 0x1000;
-            return address;
-        });
+    // The program's heap when the caller has one, which may refuse; addresses of nothing
+    // otherwise, as the device itself would hand out, so the locked bytes' blocks are known.
+    const guest = services.allocate ?? createRoom({}).allocate;
     /** @type {ReturnType<typeof createRecording> | null} */
     let recording = null;
     /** The program's memory. @type {import('../../../system/port.js').Port} */
