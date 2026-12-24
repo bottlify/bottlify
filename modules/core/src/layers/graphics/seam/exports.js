@@ -435,7 +435,7 @@ export function createGraphicsLibraries(
     // Where SetPrivateData keeps the bytes it is given: the process heap.
     const privateHeap = allocate && free ? { allocate, free } : undefined;
     const d3d8 = built('D3D8.dll', ()=>createDirect3D8Seam({
-        publisher, memory, screen, allocate: guestAllocate, allocateCode: guestAllocateCode,
+        publisher, memory, screen, allocate: guestAllocate, free, allocateCode: guestAllocateCode,
         privateHeap,
         traps: new Set(guestTraps), divergence, cursor, placeCursor, cursorAt, resolution,
         ringBytes,
@@ -450,7 +450,7 @@ export function createGraphicsLibraries(
         windowClientSize, windowShown, shownIn, gdi, now,
         devicePublished: pointer=>vtableDecoy(pointer),
         focus, callGuest, currentThread,
-        waitUntil, presented, refresh, phases, allocate: guestCode9 ? allocate : undefined,
+        waitUntil, presented, refresh, phases, allocate: guestCode9 ? allocate : undefined, free,
         allocateCode: guestCode9 ? allocateCode : undefined,
         traps: new Set(guestTraps), ringBytes, pointerSize, floatResult,
         card: graphics.card(),
@@ -478,7 +478,7 @@ export function createGraphicsLibraries(
             shownIn }));
     const d3d7 = built('DDRAW.dll', ()=>createDirect3D7Seam({
         publisher, memory, render, callGuest, currentThread, scratch, divergence,
-        allocate: guestAllocate, allocateCode: guestAllocateCode, traps: new Set(guestTraps),
+        allocate: guestAllocate, free, allocateCode: guestAllocateCode, traps: new Set(guestTraps),
         ringBytes,
     }));
     const d3dLegacy = built('DDRAW.dll', ()=>createLegacyDirect3DSeam({

@@ -267,6 +267,7 @@ const MAX_SHADER_DWORDS = 1 << 16;
  *     (`guestsBut`).
  * @param {(bytes: number) => number} [deps.allocate]  Guest memory, for a device's
  *     block of the state its setters write without leaving the guest.
+ * @param {(address: number) => void} [deps.free]  Where it goes back with the device.
  * @param {{ allocate: (bytes: number) => number, free: (address: number) => void }}
  *     [deps.privateHeap]  The process heap, where SetPrivateData keeps the bytes it is given.
  * @param {number} [deps.ringBytes]  A device's command ring's size (`shadow.js`).
@@ -287,7 +288,7 @@ export function createDirect3D9Seam(
         windowClientSize, windowShown, shownIn, gdi, now = ()=>performance.now(), waitUntil,
         presented,
         refresh = ()=>REFRESH_HZ,
-        allocate, allocateCode, ringBytes,
+        allocate, free, allocateCode, ringBytes,
         traps = new Set(), phases, pointerSize = 4, floatResult },
 )
 {
@@ -3624,6 +3625,7 @@ export function createDirect3D9Seam(
             const shadow = createShadow({
                 ringBytes,
                 allocate,
+                free,
                 guest: memory.guest,
                 shared: memory.sharedMemory, placedRun: memory.placedRun,
                 pumpMemory: memory.pumpMemory,
@@ -3675,6 +3677,11 @@ export function createDirect3D9Seam(
                 } },
             });
             shadows.set(held.device, shadow);
+            // The last reference can be a resource's: the device's pointers end with it.
+            held.device.whenGone = ()=>{
+                shadow.close();
+                publisher.unpublish(held.device);
+            };
             held.device.guestState = ()=>shadow.address();
             // The device's count holds what is bound at a count of zero
             // until it is unbound, which may be a record in the ring.
