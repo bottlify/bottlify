@@ -49,6 +49,7 @@ import { extTextOut, textExtent } from './text.js';
 import { FLOODFILLSURFACE, floodFill } from './flood.js';
 import { gradientFill, meshBounds } from './gradient.js';
 import { paletteEntryToPixel } from '../../win32/gdi32/structs.js';
+import { nibOf } from '../../win32/gdi32/wide.js';
 
 /** SetBoundsRect's flag for a DC that accumulates what it draws. */
 const DCB_ENABLE = 4;
@@ -364,7 +365,12 @@ export function createGdiDrawing(options = {}){
         const dashes = (pen.width | 0) <= 1
             && ((pen.extended ?? 0) & PS_TYPE_MASK) !== PS_GEOMETRIC
             ? PEN_DASHES[pen.style] : undefined;
-        return { ...pen, color: context.surface.mono === true
+        const nib = pen.style === PS_NULL ? null : nibOf(pen, context.state.miterLimit);
+        // A geometric pen paints with a brush, hatched or patterned from the brush origin.
+        const ink = nib && (pen.brushStyle ?? BS_SOLID) !== BS_SOLID
+            ? patternBy(context, objects.get(pen.ink)?.attributes
+                ?? { style: pen.brushStyle, color: pen.color, hatch: pen.hatch }) : undefined;
+        return { ...pen, nib, ink, color: context.surface.mono === true
             ? monoPenColor(context, pen.color >>> 0) : resolveColor(context, pen.color),
         // Between them the background as itself, on a monochrome bitmap the nearer of its two.
         ...dashes ? { dashes, gap: context.state.bkMode === OPAQUE
@@ -398,23 +404,29 @@ export function createGdiDrawing(options = {}){
      */
     const patternOf = (context, handle)=>{
         const record = objects.get(handle ?? context.state.brush);
-        const attributes = record && record.type === 'brush' ? record.attributes : DEFAULT_BRUSH;
-        return createPattern({
-            attributes: attributes.color === undefined ? attributes
-                : { ...attributes, color: resolveColor(context, attributes.color) },
-            bkMode: context.state.bkMode,
-            bkColor: resolveColor(context, context.state.bkColor),
-            textColor: resolveColor(context, context.state.textColor),
-            mono: context.surface.mono === true,
-            origin: context.brushOrigin,
-            paletteColors: ()=>{
-                const palette = objects.get(context.state.palette ?? 0);
-                return palette && palette.type === 'palette'
-                    ? palette.attributes.entries.map(paletteEntryToPixel)
-                    : [];
-            },
-        });
+        return patternBy(context, record && record.type === 'brush' ? record.attributes
+            : DEFAULT_BRUSH);
     };
+
+    /**
+     * @param {any} context @param {any} attributes  A brush's.
+     * @returns {import("./contract.js").PatternSource}
+     */
+    const patternBy = (context, attributes)=>createPattern({
+        attributes: attributes.color === undefined ? attributes
+            : { ...attributes, color: resolveColor(context, attributes.color) },
+        bkMode: context.state.bkMode,
+        bkColor: resolveColor(context, context.state.bkColor),
+        textColor: resolveColor(context, context.state.textColor),
+        mono: context.surface.mono === true,
+        origin: context.brushOrigin,
+        paletteColors: ()=>{
+            const palette = objects.get(context.state.palette ?? 0);
+            return palette && palette.type === 'palette'
+                ? palette.attributes.entries.map(paletteEntryToPixel)
+                : [];
+        },
+    });
 
     /**
      * @param {any} context  The destination.
