@@ -477,7 +477,7 @@ export function createRelink(state){
             if (store !== null && !settings.relinkUnrun)
             {
                 const unentered = [...regions].filter(({ linked, entry })=>!linked
-                    && !rt.entered.ever(entry));
+                    && !rt.entered.ever(entry) && !rt.cameTo.has(entry));
                 rt.letGoUnrun(unentered);
                 counts.unrunLetGo += unentered.length;
             }

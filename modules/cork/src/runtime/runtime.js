@@ -270,8 +270,7 @@ export function createCorkRuntime(env){
             return;
         }
         const key = keyOf(eip, top & 7);
-        // The program is there, or keeps leaving for it.
-        rt.unrun.delete(eip);
+        rt.noteComing(eip);
         const since = inFlight.get(key);
         if (since !== undefined)
         {

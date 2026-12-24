@@ -539,6 +539,13 @@ test('what a relink let go unrun comes back with no caller formed later, but whe
                 assert.equal(there(F), false, 'not beside its caller');
                 m.runtime.noteHot(F, 0, 64);
                 await until(m, ()=>there(F));
+                // Come to once, it stays, though the next relink finds it unentered still.
+                const { relinks } = diagnostics(m);
+                m.setReg(4, 0x80000);
+                await runToHalt(m, LOOP);
+                await until(m, ()=>diagnostics(m).relinks > relinks);
+                assert.ok(there(F));
+                assert.equal(diagnostics(m).unrunLetGo, there(CALLER) ? 1 : 2);
             }
             finally
             {

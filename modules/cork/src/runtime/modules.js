@@ -591,6 +591,16 @@ export function createModules(state){
     /** The entries let go for never having run (`letGoUnrun`): the program asks for one by
      * coming to it, and until then no batch takes it along again. @type {Set<number>} */
     const unrun = new Set();
+    /** Of them, those it did come to: seldom, so that none was entered translated before the next
+     * relink, but none is let go so again. @type {Set<number>} */
+    const cameTo = new Set();
+    /** The program is at an entry, or keeps leaving for it. @param {number} entry */
+    const noteComing = entry=>{
+        if (unrun.delete(entry) && cameTo.size < UNRUN_KEPT)
+        {
+            cameTo.add(entry);
+        }
+    };
     /** Such regions let go: brought back beside a caller they would only be let go again.
      * @param {RegionRecord[]} records */
     const letGoUnrun = records=>{
@@ -794,6 +804,8 @@ export function createModules(state){
         releaseModules,
         letGoUnrun,
         unrun,
+        cameTo,
+        noteComing,
         readMarks,
         evictCold,
         instantiate,
