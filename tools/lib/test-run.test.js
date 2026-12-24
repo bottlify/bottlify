@@ -142,3 +142,21 @@ test('a file at work is not silent though a slow file before it holds its report
         rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('a file whose tests never let its loop turn is heard after each of them', ()=>{
+    const dir = mkdtempSync(join(tmpdir(), 'test-run-'));
+    try
+    {
+        // As the corpus runs: hundreds of seconds of work with nothing awaited.
+        writeFileSync(join(dir, 'a.test.js'), `import { test } from 'node:test';
+            const work = ()=>{ const end = Date.now() + 700; while (Date.now() < end); };
+            for (let k = 0; k < 8; k++) test('part ' + k, work);`);
+        const state = runTests({ files: ['a.test.js'], cwd: dir,
+            statusFile: join(dir, 'status.txt'), stage: 'sample', limitMs: 3000 });
+        assert.deepEqual([state.pass, state.failures], [8, []]);
+    }
+    finally
+    {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});

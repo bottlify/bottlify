@@ -1139,6 +1139,17 @@
    ]
   },
   {
+   "path": "tools/lib/test-turn.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "A turn of the event loop after each test, loaded into every test file by test-run.mjs, so that a file whose tests await nothing is heard of while it works",
+   "command": "",
+   "tests": [
+    "tools/lib/test-run.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/test-progress.mjs",
    "category": "lib",
    "kind": "library",

@@ -25,6 +25,7 @@ import { relative, resolve } from 'node:path';
  */
 
 const REPORTER = new URL('./test-progress.mjs', import.meta.url).href;
+const TURN = new URL('./test-turn.mjs', import.meta.url).href;
 /** How long one file's tests may take together. */
 const FILE_MS = 1_800_000;
 /** What Windows takes on a command line is 32767 characters: the files of one runner there. */
@@ -59,7 +60,7 @@ export function runTests(set){
     for (;;)
     {
         const now = fitting(left);
-        const run = spawnSync(process.execPath, [...nodeArgs, '--test',
+        const run = spawnSync(process.execPath, [...nodeArgs, '--import', TURN, '--test',
             // A whole file's, in the runner: a test's own limit is the reporter's to hold.
             `--test-timeout=${Math.max(limitMs, FILE_MS)}`,
             ...concurrency === undefined ? [] : [`--test-concurrency=${concurrency}`],
