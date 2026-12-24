@@ -83,9 +83,10 @@ function blockOf(random, kind){
 }
 
 /** @typedef {{ name: string, levels: number, steps: any[], expected: number[][][],
- *     blocks: boolean, packs: boolean, loss?: string }} Case  `blocks`, it stays blocks as BC;
- *     `packs`, and as ASTC, which has no room for a block's fourth colour; `loss`, what the
- *     ASTC road says it cannot do: a copy out of a texture decoded for such a colour */
+ *     blocks: boolean, packs: boolean, cube?: boolean, loss?: string }} Case
+ *     `blocks`, it stays blocks as BC; `packs`, and as ASTC, which has no room for a block's
+ *     fourth colour; `loss`, what the ASTC road says it cannot do: a copy out of a texture
+ *     decoded for such a colour; `expected`, each level's texels, or each face's of a `cube` */
 
 /**
  * The DXT1 cases of one seed: each format, the fourth colour coming by each way in.
@@ -117,6 +118,31 @@ export function blockCases(seed){
                 blocks: true, packs: packs && format !== SRGB_DXT1,
                 expected: levels.map((blocks, k)=>levelOf(blocks, SIDE >> k, format)) });
         add('no fourth colour', [whole(base)], [base], true);
+        const packed = [plain(), level(['four']), level(['three']), level(['four'])];
+        add('no fourth colour in any of its levels', packed.map((blocks, k)=>whole(blocks, k)),
+            packed, true);
+        const other = level(['four']);
+        const mended = [...base.slice(0, 24), ...other];
+        add('a block written into it before it is drawn', [whole(base), sub(other)], [mended],
+            true);
+        add('a block written into it after it is drawn', [whole(base), { kind: 'look' },
+            sub(other)], [mended], true);
+        // A small level is less than the block that is written.
+        const last = level(['three']);
+        add('a small level written after it is drawn', [...packed.map((blocks, k)=>
+            whole(blocks, k)), { kind: 'look' }, { ...sub(last), level: 2, x: 0, y: 0, width: 2,
+            height: 2 }], [packed[0], packed[1], last, packed[3]], true);
+        // Every face of a cube its own blocks, the fourth colour in the last alone or in none.
+        for (const ends of /** @type {const} */ (['three', 'fourth']))
+        {
+            const faces = Array.from({ length: 6 }, (_, k)=>(k < 5 ? plain()
+                : level(['four', ends, 'three', 'four'])));
+            cases.push({ name: `${word} DXT1, a cube, ${ends === 'three' ? 'no fourth colour'
+                : 'the fourth colour in its last face'}, seed ${seed}`, levels: 1, cube: true,
+            blocks: true, packs: ends === 'three' && format !== SRGB_DXT1,
+            steps: faces.map((bytes, face)=>({ ...whole(bytes), face })),
+            expected: faces.map(bytes=>levelOf(bytes, SIDE, format)) });
+        }
         add('the fourth colour in it', [whole(black)], [black]);
         add('the fourth colour in its small levels alone',
             chain.map((blocks, k)=>whole(blocks, k)), chain);
@@ -200,7 +226,7 @@ const shownBy = (c, stage, texel)=>(stage === 'fixed' && c.name === 'ALPHA'
 export function wrongIn(c, seen){
     for (const stage of STAGES)
     {
-        for (let level = 0; level < c.levels; level++)
+        for (let level = 0; level < c.expected.length; level++)
         {
             const got = seen[stage][level];
             const at = c.expected[level].findIndex((texel, k)=>shownBy(c, stage, texel)

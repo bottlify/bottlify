@@ -22,10 +22,18 @@ import { portOver } from '/src/layers/memory/pointers.fixture.js';
 const TEXT = 0x4000;
 /** The side of the base level, a texel to a pixel. */
 const SIDE = 8;
-const PROGRAM = '!!ARBfp1.0\nTEX result.color, fragment.texcoord[0], texture[0], 2D;\nEND\n';
-const SHADER = `#version 120
-uniform sampler2D map;
-void main() { gl_FragColor = texture2D(map, gl_TexCoord[0].xy); }`;
+/** By whether it reads a cube. @param {boolean} cube */
+const program = cube=>'!!ARBfp1.0\nTEX result.color, fragment.texcoord[0], texture[0],'
+    + ` ${cube ? 'CUBE' : '2D'};\nEND\n`;
+/** @param {boolean} cube */
+const shader = cube=>`#version 120
+uniform sampler${cube ? 'Cube' : '2D'} map;
+void main() { gl_FragColor = texture${cube ? 'Cube' : '2D'}(map, gl_TexCoord[0].xy${
+    cube ? 'z' : ''}); }`;
+/** Where a face's texel at (s, t) of 0 to 1 is looked for (2.1, table 3.19), by its face. */
+/** @type {((s: number, t: number) => number[])[]} */
+const FACES = [(s, t)=>[1, -t, -s], (s, t)=>[-1, -t, s], (s, t)=>[s, 1, t], (s, t)=>[s, -1, -t],
+    (s, t)=>[s, -t, 1], (s, t)=>[-s, -t, -1]];
 
 /**
  * @param {any} gpu  a GPUDevice
@@ -46,29 +54,36 @@ export function openTexels(gpu, road){
     const gl = createGlContext(/** @type {any} */ ({ run: glRun, holds, gpu: renderer,
         memory: { guest: portOver(bytes) }, divergence }));
     gl.attach({ width: SIDE, height: SIDE, doubleBuffered: true, depthBits: 0 });
-    const [assembly] = gl.glGenProgramsARB(1);
-    gl.glBindProgramARB(GL.FRAGMENT_PROGRAM_ARB, assembly);
-    bytes.set(new TextEncoder().encode(PROGRAM), TEXT);
-    gl.glProgramStringARB(GL.FRAGMENT_PROGRAM_ARB, GL.PROGRAM_FORMAT_ASCII_ARB, PROGRAM.length,
-        TEXT);
-    const linked = gl.glCreateProgram();
-    const shader = gl.glCreateShader(GL.FRAGMENT_SHADER);
-    gl.glShaderSource(shader, [SHADER]);
-    gl.glCompileShader(shader);
-    gl.glAttachShader(linked, shader);
-    gl.glLinkProgram(linked);
+    // One of each for a flat texture and one for a cube.
+    const assembly = gl.glGenProgramsARB(2);
+    const linked = [false, true].map((cube, k)=>{
+        const text = program(cube);
+        gl.glBindProgramARB(GL.FRAGMENT_PROGRAM_ARB, assembly[k]);
+        bytes.set(new TextEncoder().encode(text), TEXT);
+        gl.glProgramStringARB(GL.FRAGMENT_PROGRAM_ARB, GL.PROGRAM_FORMAT_ASCII_ARB, text.length,
+            TEXT);
+        const made = gl.glCreateProgram();
+        const stage = gl.glCreateShader(GL.FRAGMENT_SHADER);
+        gl.glShaderSource(stage, [shader(cube)]);
+        gl.glCompileShader(stage);
+        gl.glAttachShader(made, stage);
+        gl.glLinkProgram(made);
+        return made;
+    });
 
     /**
-     * The bound texture's level `level` a texel to a pixel through one stage, RGBA from the
-     * bottom row.
+     * The bound texture's level `at`, or a cube's face, a texel to a pixel through one stage,
+     * RGBA from the bottom row.
      *
-     * @param {string} stage @param {number} level @returns {Promise<number[]>}
+     * @param {string} stage @param {number} at @param {boolean} cube @returns {Promise<number[]>}
      */
-    const seen = async(stage, level)=>{
-        const side = SIDE >> level;
-        gl.glUseProgram(stage === 'shader' ? linked : 0);
+    const seen = async(stage, at, cube)=>{
+        const side = cube ? SIDE : SIDE >> at;
+        gl.glUseProgram(stage === 'shader' ? linked[Number(cube)] : 0);
+        gl.glBindProgramARB(GL.FRAGMENT_PROGRAM_ARB, assembly[Number(cube)]);
         gl[stage === 'program' ? 'glEnable' : 'glDisable'](GL.FRAGMENT_PROGRAM_ARB);
-        gl.glEnable(GL.TEXTURE_2D);
+        gl[cube ? 'glDisable' : 'glEnable'](GL.TEXTURE_2D);
+        gl[cube ? 'glEnable' : 'glDisable'](GL.TEXTURE_CUBE_MAP);
         gl.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, stage === 'combined' ? GL.COMBINE
             : GL.REPLACE);
         gl.glTexEnvi(GL.TEXTURE_ENV, GL.COMBINE_RGB, GL.REPLACE);
@@ -82,7 +97,7 @@ export function openTexels(gpu, road){
         gl.glBegin(GL.QUADS);
         for (const [x, y] of [[0, 0], [1, 0], [1, 1], [0, 1]])
         {
-            gl.glTexCoord2f(x, y);
+            gl.glTexCoord3f(...cube ? FACES[at](x * 2 - 1, y * 2 - 1) : [x, y, 0]);
             gl.glVertex2f(x * 2 - 1, y * 2 - 1);
         }
         gl.glEnd();
@@ -93,12 +108,13 @@ export function openTexels(gpu, road){
     /** @param {any} c @param {(stages: string[]) => Promise<void>} look */
     const fill = async(c, look)=>{
         const names = gl.glGenTextures(2);
-        const bind = (/** @type {number} */ which)=>gl.glBindTexture(GL.TEXTURE_2D, names[which]);
+        const target = c.cube ? GL.TEXTURE_CUBE_MAP : GL.TEXTURE_2D;
+        const bind = (/** @type {number} */ which)=>gl.glBindTexture(target, names[which]);
         for (const which of [1, 0])
         {
             bind(which);
-            gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
-            gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER,
+            gl.glTexParameteri(target, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+            gl.glTexParameteri(target, GL.TEXTURE_MIN_FILTER,
                 c.levels > 1 ? GL.NEAREST_MIPMAP_NEAREST : GL.NEAREST);
         }
         for (const step of c.steps)
@@ -108,8 +124,9 @@ export function openTexels(gpu, road){
             switch (step.kind)
             {
                 case 'blocks':
-                    gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, step.level, step.format,
-                        SIDE >> step.level, SIDE >> step.level, 0, data?.length, data);
+                    gl.glCompressedTexImage2DARB(c.cube ? GL.TEXTURE_CUBE_MAP_POSITIVE_X
+                        + step.face : GL.TEXTURE_2D, step.level, step.format,
+                    SIDE >> step.level, SIDE >> step.level, 0, data?.length, data);
                     break;
                 case 'some blocks':
                     gl.glCompressedTexSubImage2DARB(GL.TEXTURE_2D, step.level, step.x, step.y,
@@ -148,13 +165,13 @@ export function openTexels(gpu, road){
      * @param {any} c  a case of the gate's
      * @param {string[]} stages
      * @returns {Promise<{ seen: Record<string, number[][]>, error: number, said: string[] }>}
-     *     by stage, each level's pixels
+     *     by stage, each level's or face's pixels
      */
     const run = async(c, stages)=>{
         const names = await fill(c, async between=>{
             for (const stage of between)
             {
-                await seen(stage, 0);
+                await seen(stage, 0, false);
             }
         });
         /** @type {Record<string, number[][]>} */
@@ -162,9 +179,9 @@ export function openTexels(gpu, road){
         for (const stage of stages)
         {
             all[stage] = [];
-            for (let level = 0; level < c.levels; level++)
+            for (let at = 0; at < (c.cube ? 6 : c.levels); at++)
             {
-                all[stage].push(await seen(stage, level));
+                all[stage].push(await seen(stage, at, c.cube === true));
             }
         }
         const error = gl.glGetError();
