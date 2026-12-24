@@ -14,7 +14,8 @@
  * translated by a runtime of their own (cork-host's `twoBlockRuntime`), the
  * calls between them far exits. The answers are the same and so is the count
  * of instructions retired, wherever the code lay; in the space the code
- * below 4 GiB is translated, not left to the interpreter tier.
+ * below 4 GiB is translated, not left to the interpreter tier. With several cores allowed too:
+ * that process then runs on one executor, and one placed low keeps those it was allowed.
  */
 
 import { test } from 'node:test';
@@ -37,12 +38,13 @@ function stripRelocations(bytes){
 /**
  * @param {string} how  the fixture's letter
  * @param {boolean} wide
+ * @param {number} [cores]
  */
-async function run(how, wide){
+async function run(how, wide, cores = 1){
     const bytes = new Uint8Array(await readFile(
         new URL('../test/fixtures/jit64.exe', import.meta.url)));
     const app = await createApp({ executable: wide ? stripRelocations(bytes) : bytes,
-        commandLine: `"C:\\jit64.exe" ${how}` });
+        commandLine: `"C:\\jit64.exe" ${how}`, cpu: { cores } });
     try
     {
         /** @type {string[]} */
@@ -52,7 +54,9 @@ async function run(how, wide){
         const code = await app.run({ timeoutMs: 250000 });
         const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
         return { code, lines: output.join('').split('\r\n').filter(Boolean),
-            instructions: cpu?.metrics?.instructions, below: cpu?.metrics?.cork?.belowBlock };
+            instructions: cpu?.metrics?.instructions, below: cpu?.metrics?.cork?.belowBlock,
+            translated: cpu?.metrics?.cork?.retired ?? 0,
+            refused: cpu?.metrics?.executorsRefused };
     }
     finally
     {
@@ -89,3 +93,28 @@ for (const [how, what] of Object.entries(WHERE))
             }
         });
 }
+
+for (const how of ['j', 'h', 's'])
+{
+    test(`a loop in ${WHERE[/** @type {'j' | 'h' | 's'} */ (how)]} is translated as on one core`
+        + ' where two are allowed and the image lies past 4 GiB', { timeout: 300000 }, async()=>{
+        const one = await run(how, true);
+        const two = await run(how, true, 2);
+        assert.equal(two.code, 0, two.lines.join('\n'));
+        assert.deepEqual(two.lines, one.lines);
+        assert.equal(two.instructions, one.instructions);
+        const share = (/** @type {typeof one} */ ran)=>(ran.translated
+            + (ran.below?.retired ?? 0)) / ran.instructions;
+        assert.ok(share(two) > 0.99 * share(one), `${share(two)} translated, ${share(one)} on one`);
+        assert.match(String(two.refused), /^2 asked, 1 run: its image lies past 4 GiB/);
+        assert.equal(one.refused, null);
+    });
+}
+
+test('a 64-bit program placed below 4 GiB keeps the executors it is allowed', { timeout: 300000 },
+    async()=>{
+        const { code, lines, refused, translated, instructions } = await run('j', false, 2);
+        assert.equal(code, 0, lines.join('\n'));
+        assert.equal(refused, null);
+        assert.ok(translated > 0.9 * instructions, `${translated} of ${instructions}`);
+    });
