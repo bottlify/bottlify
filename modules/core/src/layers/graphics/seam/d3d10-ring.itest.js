@@ -75,6 +75,8 @@ const SLOTS = /** @type {Record<string, readonly [string, number, string?][]>} *
     buffer: ID3D10BUFFER_SLOTS,
     chain: IDXGISWAPCHAIN_SLOTS,
     view: ID3D10VIEW_SLOTS,
+    // Its references alone are moved here.
+    state: [],
     device11: ID3D11DEVICE_SLOTS,
     context: ID3D11DEVICECONTEXT_SLOTS,
 });
@@ -726,6 +728,9 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3].map(
                 held.set(make('CreateBuffer', [{ words: [256, D3D10_USAGE.DEFAULT,
                     D3D10_BIND.VERTEX_BUFFER, 0, 0] }, 0, 'out']), { kind: 'buffer', refs: 1 });
             }
+            // A state object, which the device hands out once for each description.
+            held.set(make('CreateRasterizerState', [{ words: [3, 1, 0, 0, 0, 0, 1, 0, 0, 0] },
+                'out']), { kind: 'state', refs: 1 });
             const names = [...held.keys()];
             for (let step = 0; step < 300; step++)
             {
