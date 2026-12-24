@@ -82,9 +82,10 @@ import {
     readsNormal, tailOf, coordinateTransformOf, vertexTailOf,
 } from '../webgpu/internal/fixedfunction.js';
 import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipeline.js';
+import { createWordTable } from '../webgpu/internal/word-table.js';
 import { bitsFloat, fromHalf, toHalf } from '../../../system/floats.js';
 import { toBase64 } from '../../../system/base64.js';
-import { fnv1a, fnv1aKey } from '../../../system/hash.js';
+import { fnv1a } from '../../../system/hash.js';
 
 /**
  * Direct3D 7's D3DRENDERSTATE_COLORKEYENABLE. Its number is free in Direct3D
@@ -7319,64 +7320,9 @@ export function createRenderer(options){
      * state after it.
      */
     let nextStateNumber = 0;
-    const STATE_NUMBERS_LIMIT = 1024;
 
-    /** @param {Int32Array} stored @param {Int32Array} scratch @returns {boolean} */
-    const sameWords = (stored, scratch)=>{
-        for (let index = 0; index < stored.length; index++)
-        {
-            if (stored[index] !== scratch[index])
-            {
-                return false;
-            }
-        }
-        return true;
-    };
-
-    /**
-     * A table numbering states laid out as words: equal numbers are equal
-     * words. Looked up by an FNV-1a hash of them, with nothing built for a
-     * hit; a hit is compared in full, so a collision costs a comparison and
-     * never names two states alike.
-     */
-    const createNumbering = ()=>{
-        /** @type {Map<number, { values: Int32Array, number: number }[]>} */
-        const buckets = new Map();
-        let size = 0;
-        /** @param {Int32Array} words @param {number} count @returns {number} */
-        return (words, count)=>{
-            const hash = fnv1aKey(words, count);
-            const bucket = buckets.get(hash);
-            if (bucket !== undefined)
-            {
-                for (let index = 0; index < bucket.length; index++)
-                {
-                    const entry = bucket[index];
-                    if (entry.values.length === count && sameWords(entry.values, words))
-                    {
-                        return entry.number;
-                    }
-                }
-            }
-            if (size >= STATE_NUMBERS_LIMIT)
-            {
-                buckets.clear();
-                size = 0;
-            }
-            const entry = { values: words.slice(0, count), number: nextStateNumber++ };
-            const held = buckets.get(hash);
-            if (held !== undefined)
-            {
-                held.push(entry);
-            }
-            else
-            {
-                buckets.set(hash, [entry]);
-            }
-            size++;
-            return entry.number;
-        };
-    };
+    /** A table numbering states laid out as words: equal numbers are equal words. */
+    const createNumbering = ()=>createWordTable(()=>nextStateNumber++);
 
     /**
      * The usages a hybrid's fixed vertex stage carries through: what a pixel
