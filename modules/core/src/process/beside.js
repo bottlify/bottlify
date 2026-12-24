@@ -451,7 +451,7 @@ export function processesBeside(deps){
             if (presenter && options.device?.device)
             {
                 held.shown = options.device.shows
-                    ? await surfacesThere(options.run, options.device.link.link, request.id)
+                    ? await surfacesThere(options.run, options.device.link, request.id)
                     : processDisplay(options.run, options.device.device,
                         frame=>presenter.show(frame), request.id, presenter.uploadLayer);
                 side.handlers.surfaces = held.shown.handlers;
