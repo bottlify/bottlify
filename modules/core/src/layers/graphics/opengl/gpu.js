@@ -5096,10 +5096,12 @@ export function createGpuRenderer(services){
         }
         const key = keyOf(state);
         const generated = generatedFor(key, state);
+        scene.unrasterised(topology, generated.programs?.vertex?.writesPointSize
+            ?? scene.programs.glsl?.linked.vertex?.uses.has('gl_PointSize') ?? false, diverge);
         const recording = recordingOf(context);
         if (generated.programs?.error)
         {
-            diverge(`a program draw was refused and drew nothing: ${generated.programs.error}`);
+            lose(`a program draw was refused and drew nothing: ${generated.programs.error}`);
             stats.refused++;
             if (dumpDraws)
             {

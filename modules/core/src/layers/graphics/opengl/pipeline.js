@@ -186,6 +186,9 @@ import { stippleKeeps } from './legacy-state.js';
  *           primitive's last vertex's
  * @property {readonly number[]} polygonMode  front, back
  * @property {number} pointSize
+ * @property {(topology: 'point-list' | 'line-list' | 'triangle-list', sized: boolean,
+ *     say: (detail: string) => void) => void} unrasterised  tells what the state asks of a
+ *     primitive that a device's points, lines and triangles are not
  * @property {{ func: number, reference: number } | null} alphaTest
  * @property {import('./raster.js').FragmentOperations} operations
  * @property {{ vertex: SceneProgram | null, fragment: SceneProgram | null,

@@ -446,6 +446,61 @@ export function createSceneBuilder(kernel){
             s[k] * blendFactor(blendSrc, sf, df, k) + d[k] * blendFactor(blendDst, sf, df, k)));
     };
 
+    // Each query's record is one for the context's life, its values set in it.
+    const pointSize = record(GL.POINT_SIZE);
+    const programSizes = record(GL.VERTEX_PROGRAM_POINT_SIZE_ARB);
+    const pointSmooth = record(GL.POINT_SMOOTH);
+    const lineWidth = record(GL.LINE_WIDTH);
+    const lineStipple = record(GL.LINE_STIPPLE);
+    const lineSmooth = record(GL.LINE_SMOOTH);
+    const polygonSmooth = record(GL.POLYGON_SMOOTH);
+    /**
+     * Tells `say` what the state asks of a primitive's rasterization that a device's points,
+     * lines and triangles are not: a size or a width past a pixel, a broken or a smooth one.
+     *
+     * @param {'point-list' | 'line-list' | 'triangle-list'} topology
+     * @param {boolean} sized  whether the vertex program writes a point's size
+     * @param {(detail: string) => void} say
+     */
+    const unrasterised = (topology, sized, say)=>{
+        if (topology === 'triangle-list')
+        {
+            if (polygonSmooth.values[0] !== 0)
+            {
+                say('smooth polygons (GL_POLYGON_SMOOTH) are drawn with hard edges');
+            }
+            return;
+        }
+        if (topology === 'point-list')
+        {
+            if (sized && programSizes.values[0] !== 0)
+            {
+                say('points sized by a vertex program are drawn one pixel large');
+            }
+            else if (pointSize.values[0] !== 1)
+            {
+                say('points of another size than one (glPointSize) are drawn one pixel large');
+            }
+            if (pointSmooth.values[0] !== 0)
+            {
+                say('smooth points (GL_POINT_SMOOTH) are drawn as whole pixels');
+            }
+            return;
+        }
+        if (lineWidth.values[0] !== 1)
+        {
+            say('lines of another width than one (glLineWidth) are drawn one pixel wide');
+        }
+        if (lineStipple.values[0] !== 0)
+        {
+            say('stippled lines (GL_LINE_STIPPLE) are drawn unbroken');
+        }
+        if (lineSmooth.values[0] !== 0)
+        {
+            say('smooth lines (GL_LINE_SMOOTH) are drawn as whole pixels');
+        }
+    };
+
     /**
      * The one scene, filled again by every draw: a draw reads it before the state can change,
      * and nothing keeps it or the parts of it filled here (`gpu-draw-state.itest.js`).
@@ -468,7 +523,7 @@ export function createSceneBuilder(kernel){
         genericAttribs: NO_PLANES, textureMatrices: NO_MATRICES, boundTextures: NO_UNITS,
         uniformBuffers: NO_PLANES, storageBuffers: NO_PLANES, counterBuffers: NO_PLANES,
         imageUnits: NO_PLANES, feedback: null, subroutines: null, patch: null, discard: false,
-        lit,
+        lit, unrasterised,
     });
 
     /** The scene's scissor box, filled again by every draw. */

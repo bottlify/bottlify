@@ -2195,6 +2195,45 @@ function recordPrograms(r, seed = 41){
     }
 }
 
+test('a size, a width, a broken or a smooth line the device does not draw is said, once each', ()=>{
+    const r = rig();
+    const { context, divergences } = r;
+    programRig(r);
+    context.glDisable(GL.VERTEX_PROGRAM_ARB);
+    context.glDisable(GL.FRAGMENT_PROGRAM_ARB);
+    const draw = (/** @type {number} */ mode)=>{
+        divergences.splice(0);
+        context.glDrawElements(mode, mode === GL.LINES ? 2 : 3, GL.UNSIGNED_INT, 0x2000);
+        context.glDrawElements(mode, mode === GL.LINES ? 2 : 3, GL.UNSIGNED_INT, 0x2000);
+        return divergences.join();
+    };
+    const MODES = [GL.POINTS, GL.LINES, GL.TRIANGLES];
+    assert.deepEqual(MODES.map(draw), ['', '', ''], 'one pixel, whole, not smooth');
+    /** @type {[() => void, number, RegExp][]} */
+    const asked = [
+        [()=>context.glPointSize(4), GL.POINTS, /^points of another size/],
+        [()=>context.glEnable(GL.POINT_SMOOTH), GL.POINTS, /^smooth points/],
+        [()=>context.glLineWidth(3), GL.LINES, /^lines of another width/],
+        [()=>context.glEnable(GL.LINE_STIPPLE), GL.LINES, /^stippled lines/],
+        [()=>context.glEnable(GL.LINE_SMOOTH), GL.LINES, /^smooth lines/],
+        [()=>context.glEnable(GL.POLYGON_SMOOTH), GL.TRIANGLES, /^smooth polygons/],
+    ];
+    for (const [set, mode, said] of asked)
+    {
+        set();
+        const heard = MODES.map(draw);
+        heard.forEach((text, k)=>(MODES[k] === mode ? assert.match(text, said)
+            : assert.equal(text, '', 'said of the primitive it is about')));
+    }
+    context.glEnable(GL.VERTEX_PROGRAM_ARB);
+    context.glProgramStringARB(GL.VERTEX_PROGRAM_ARB, GL.PROGRAM_FORMAT_ASCII_ARB,
+        putProgram(r, 0x3000, '!!ARBvp1.0\nMOV result.position, vertex.position;\n'
+            + 'MOV result.pointsize.x, program.env[2].x;\nEND\n'), 0x3000);
+    assert.equal(draw(GL.POINTS), '', 'a size a program writes is not used until it is enabled');
+    context.glEnable(GL.VERTEX_PROGRAM_POINT_SIZE_ARB);
+    assert.match(draw(GL.POINTS), /^points sized by a vertex program/);
+});
+
 test('changing matrices and ARB parameters need no temporary blocks or staging copies',
     async t=>{
         const r = rig();
