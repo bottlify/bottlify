@@ -529,6 +529,9 @@ export function createWin32Module(){
              * @param {number} address
              */
             const isMapped = address=>memory.find(address) !== undefined;
+            /** Whether the process may write each page there. */
+            const writable = (/** @type {number} */ address, /** @type {number} */ length)=>
+                accessibleSpan(pageState, address, length, true) === length;
             const kernel = host.requireApi('kernel');
             const eventSignals = createEventSignals(/** @type {any} */ (kernel),
                 config?.divergence);
@@ -2668,6 +2671,7 @@ export function createWin32Module(){
             const seh = createSeh({
                 guest,
                 isMapped,
+                writable,
                 teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
                 // With the flags: a raised exception's context carries them as a
                 // fault's does, and a handler that continues from it gets them back.
@@ -2757,7 +2761,7 @@ export function createWin32Module(){
                     continueAt: where=>bridge.continueAt({ eip: where.rip, esp: where.rsp,
                         long: where.long }, { below: where.below ?? where.rsp }),
                     currentThread: ()=>kernel.currentThread(),
-                    isMapped,
+                    writable,
                     teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
                     guardPages,
                     stackOverflowed: (/** @type {number} */ rsp)=>kernel.stackOverflowed(rsp),

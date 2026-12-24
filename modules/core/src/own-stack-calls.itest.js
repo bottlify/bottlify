@@ -130,3 +130,83 @@ for (const [bits, place] of PLACES)
             }
         });
 }
+
+/** STATUS_ACCESS_VIOLATION: what a process ends with that nothing handles one in. */
+const ACCESS_VIOLATION = 0xc0000005;
+
+/** What the program's filter would end it with, were there a stack to call it on. */
+const FILTERED = 5;
+/** Where the filter lies in the code. */
+const FILTER_AT = 0x180;
+
+/**
+ * A program that pushes on past the memory of a stack it reserved whole and committed the top
+ * of, with no stack left to tell of the fault on: not even the `filter` it may have set.
+ *
+ * @param {32 | 64} bits @param {number} place @param {boolean} filter
+ */
+const pushing = (bits, place, filter)=>buildExe({ bits, codeSize: 0x200,
+    imports: { 'KERNEL32.dll': ['VirtualAlloc', 'SetUnhandledExceptionFilter', 'ExitProcess'] },
+    code: ({ iat, code })=>{
+        const long = bits === 64;
+        const W = long ? [0x48] : [];
+        const RESERVE = 0x2000;
+        const COMMIT = 0x1000;
+        const TOP = 0x10000;
+        /** @type {number[]} */
+        const out = [...W, 0x83, 0xec, 0x28];
+        const call = (/** @type {string} */ name)=>out.push(0xff, 0x15,
+            ...u32(long ? iat(name) - code(out.length + 6) : iat(name)));
+        /** @param {number} at @param {number} bytes @param {number} type */
+        const allocate = (at, bytes, type)=>{
+            out.push(...long ? [0x48, 0xb9, ...u64(at), 0xba, ...u32(bytes), 0x41, 0xb8,
+                ...u32(type), 0x41, 0xb9, ...u32(READ_WRITE)]
+                : [0x6a, READ_WRITE, 0x68, ...u32(type), 0x68, ...u32(bytes), 0x68, ...u32(at)]);
+            call('VirtualAlloc');
+        };
+        if (filter)
+        {
+            out.push(long ? 0xb9 : 0x68, ...u32(code(FILTER_AT))); // mov ecx, filter; push filter
+            call('SetUnhandledExceptionFilter');
+        }
+        allocate(place, BLOCK, RESERVE);
+        allocate(place + BLOCK - TOP, TOP, COMMIT);
+        // lea esp, [eax + TOP]; push eax; jmp back to it
+        out.push(...W, 0x8d, 0xa0, ...u32(TOP), 0x50, 0xeb, 0xfd);
+        out.push(...new Array(FILTER_AT - out.length).fill(0xcc));
+        out.push(...long ? [0x48, 0x83, 0xec, 0x28, 0xb9, ...u32(FILTERED)] : [0x6a, FILTERED]);
+        call('ExitProcess');
+        return out;
+    } });
+
+for (const [bits, place] of PLACES.filter(([, at])=>at !== 0))
+{
+    test(`a ${bits}-bit program pushing past its own stack at 0x${place.toString(16)} ends as`
+        + ' one nothing handles the fault of', { timeout: 60_000 }, async()=>{
+        for (const [cores, filter] of /** @type {const} */ ([
+            [1, false], [1, true], [2, false], [2, true]]))
+        {
+            const app = await createApp({ executable: pushing(bits, place, filter),
+                cpu: { cores }, exitNotice: false });
+            try
+            {
+                const ran = app.run({ timeoutMs: 30_000 });
+                if (filter)
+                {
+                    assert.equal(await ran >>> 0, ACCESS_VIOLATION, `${cores} executors`);
+                    continue;
+                }
+                // A program with no filter ends with its fault reported.
+                await assert.rejects(ran, (/** @type {any} */ error)=>{
+                    assert.equal(error.reason, 'guest-fault', String(error.message));
+                    assert.match(String(error.message), /^page fault at/, `${cores} executors`);
+                    return true;
+                });
+            }
+            finally
+            {
+                await app.dispose();
+            }
+        }
+    });
+}

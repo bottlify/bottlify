@@ -2801,10 +2801,11 @@ code writes through esp without testing the page (cork's `looseStacks`), so a th
 guard page a push can touch: a thread that ran out of stack pushed on through the stacks below it,
 the gap under the pool and the process's copy of the engine's tables, and the engine's thread hung
 in an entry hash the pushes had written over. The scheduler reads each thread's stack pointer before
-its turn (`watchStack`). Below the thread's stack in no memory it may be a number the program keeps
+its turn (`watchStack`). Off the thread's stack in no memory it may be a number the program keeps
 in esp, which Windows does not look at: every store through esp is tested from then on, for the
-process (`testStacks`), and a push there is an access violation with no stack to dispatch it on. In
-another thread's stack, or memory the guest may not write, the process stops at once on a `stack
+process (`testStacks`), and a push there is an access violation with no stack to dispatch it on:
+the process ends as one nothing handles the exception of. Below its stack in another thread's, or
+in memory the guest may not write, the process stops at once on a `stack
 overflow` fault, as Windows ends a process whose STATUS_STACK_OVERFLOW nothing handles: a program
 whose esp is by chance such a number is stopped too. A stack the program made itself (a fiber's, in
 memory it allocated) runs on. A turn reaches no further than the gap above the engine's tables for a

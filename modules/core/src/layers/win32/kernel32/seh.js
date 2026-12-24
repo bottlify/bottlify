@@ -218,6 +218,8 @@ const hex = value=>`0x${(value >>> 0).toString(16)}`;
  * @property {import('../common/guest.js').Guest} guest
  * @property {(address: number) => boolean} isMapped
  *           Whether a frame's memory is there. A bounds test and nothing more.
+ * @property {(address: number, length: number) => boolean} writable
+ *           Whether the process may write each page there: what a dispatch lays lies there.
  * @property {() => number} teb  The running thread's block; its first word is
  *           the head of the chain.
  * @property {() => Record<string, number>} registers  EFLAGS among them
@@ -733,10 +735,10 @@ export function createSeh(host){
         const flags = registers.eflags;
         const at = carve(registers);
         // No memory under the stack pointer for the record and the context: the thread
-        // ran off its stack, and nothing can be dispatched - the overflow, as Windows
-        // ends a process whose exception has no stack left.
-        if (!host.isMapped(at.record) || !host.isMapped(at.context + CONTEXT.SIZE - 1)
-            || !stackGuard.roomFor(at.record, registers.esp >>> 0))
+        // ran off its stack, and nothing can be dispatched - as Windows ends a process
+        // whose exception has no stack left. The stack grows for them first.
+        if (!stackGuard.roomFor(at.record, registers.esp >>> 0)
+            || !host.writable(at.record, at.context + CONTEXT.SIZE - at.record))
         {
             host.stackOverflowed?.(registers.esp >>> 0);
             return { handled: false };

@@ -428,6 +428,8 @@ function isOpen(remotes, index){
  * @param {(address: number) => ({ kind: string, access: string } | undefined)} [options.regionAt]
  *        The guest memory's region holding an address: where a stack pointer past its
  *        thread's stack lies (`leftItsStack`). Without it no overflow is told.
+ * @param {(address: number) => boolean} [options.backed]  Whether memory lies behind an address
+ *        of a region, whose frames come and go within it.
  */
 export function createScheduler(options){
     const { cpu, switcher, quantum = 100_000, now = ()=>0, skipTo = ()=>0 } = options;
@@ -656,18 +658,18 @@ export function createScheduler(options){
     /** @type {Map<any, number>} */
     const lowWater = new Map();
     /**
-     * What a stack pointer below its thread's stack is to be told of. Translated
+     * What a stack pointer off its thread's stack is to be told of. Translated
      * code writes through esp without testing the page (cork's `looseStacks`), so
-     * a thread whose stack runs out would push on through whatever lies below, the
+     * a push that runs out of its stack goes on through whatever lies below, the
      * other stacks and the engine's own tables among it.
      *
-     * In no memory it may be a number the program keeps there, as Windows allows,
+     * In no memory esp may be a number the program keeps there, as Windows allows,
      * which looks at esp only where it has something to dispatch: from then on
      * every store through esp is tested, and one that is a push faults at once.
-     * In another thread's stack, or memory the guest may not write, a push may
-     * have been before anybody looked: the process stops on the overflow. A stack
-     * the program made itself -- a fiber's, in memory it allocated -- is writable
-     * memory of another kind (roadmap/decisions.md A285).
+     * Below its stack in another thread's, or in memory the guest may not write, a
+     * push may have been before anybody looked: the process stops on the overflow.
+     * A stack the program made itself -- a fiber's, in memory it allocated -- is
+     * writable memory of another kind (roadmap/decisions.md A285).
      *
      * @param {any} thread @param {number} esp
      */
@@ -677,11 +679,12 @@ export function createScheduler(options){
             return;
         }
         const region = options.regionAt(esp);
-        if (region === undefined)
+        if (region === undefined || options.backed?.(esp) === false)
         {
             cpu.testStacks(`${thread.name}'s stack pointer at 0x${esp.toString(16)}, in no memory`);
         }
-        else if (region.kind === 'stack' || !region.access.includes('w'))
+        else if (esp < thread.stackLimit
+            && (region.kind === 'stack' || !region.access.includes('w')))
         {
             tellOverflow(thread, esp);
         }
@@ -772,11 +775,11 @@ export function createScheduler(options){
         if (esp < thread.stackLimit || esp > thread.stackBase)
         {
             noteEscape(thread, esp);
-        }
-        // Under 64 KiB no program has memory: esp is a number there, a counter of the code's.
-        if (esp >= NO_MEMORY_BELOW && esp < thread.stackLimit)
-        {
-            leftItsStack(thread, esp);
+            // Under 64 KiB no program has memory: esp is a number there, a counter of the code's.
+            if (esp >= NO_MEMORY_BELOW)
+            {
+                leftItsStack(thread, esp);
+            }
         }
     };
     /** A thread's first stack pointer outside its stack. @param {any} thread @param {number} esp */
@@ -3121,13 +3124,15 @@ export function createScheduler(options){
         /** @returns {any} the thread on the CPU, or null */
         current: ()=>current,
         /**
-         * The running thread's stack overflowed at `esp`: an exception has no stack
-         * left to be dispatched on. The process stops on it, once.
+         * An exception has no stack left at `esp` to be dispatched on. The process stops
+         * on the overflow, once, where that is the running thread's stack; past one the
+         * program made itself it ends as one nothing handles the exception of.
          *
          * @param {number} esp
          */
         stackOverflowed: esp=>{
-            if (current !== null)
+            if (current !== null && !(esp > current.stackBase)
+                && options.regionAt?.(esp)?.kind !== 'arena')
             {
                 tellOverflow(current, esp);
             }

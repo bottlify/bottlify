@@ -2544,7 +2544,29 @@ test('a stack pointer below its stack in no memory is a number: the stores throu
         esp = 0x7;
         sched.runOnce();
         assert.equal(tested.length, 1, 'none lies below 64 KiB for a push to reach');
+        esp = 0x5000000;
+        sched.runOnce();
+        assert.equal(tested.length, 2, 'above its stack as below it');
     });
+
+test('past a stack the program made itself there is no overflow of the thread\'s to tell', ()=>{
+    for (const [esp, kind, faults] of /** @type {const} */ ([
+        [0x100040, 'stack', 1], [0xff000, 'gap', 1], [0x80000, 'arena', 0],
+        [0x5000000, 'arena', 0]]))
+    {
+        let told = 0;
+        const cpu = { ...fakeCpu(), readReg32: ()=>0x1ff000, raiseFault: ()=>told++ };
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+            regionAt: ()=>(kind === 'gap' ? undefined : { kind, access: 'rw' }) });
+        sched.create({ entry: 1, stackTop: 0x200000, stackLimit: 0x100000, tebAddress: 0xa000,
+            name: 'main' });
+        sched.runOnce();
+        const running = sched.current();
+        assert.notEqual(running, null);
+        sched.stackOverflowed(esp);
+        assert.equal(told, faults, `0x${esp.toString(16)} in ${kind}`);
+    }
+});
 
 test('a ready thread whose own executor is busy runs here before a thread it outranks', ()=>{
     // A game's sound thread, at a priority above the others and homed on an

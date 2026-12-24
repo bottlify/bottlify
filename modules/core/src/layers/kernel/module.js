@@ -406,6 +406,7 @@ export function createKernelModule(){
                 // Where a stack pointer that left its stack lies: an overflow
                 // stops the process before it reaches the engine's tables.
                 regionAt: (/** @type {number} */ address)=>memory.find(address),
+                backed: (/** @type {number} */ address)=>cpu.backed(address),
                 hostAnswering: ()=>state.hostAnswering?.() === true,
                 ...published(cpu, log),
             });
