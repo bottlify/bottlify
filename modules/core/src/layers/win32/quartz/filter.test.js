@@ -148,7 +148,7 @@ testAtWidths('ReceiveConnection sees the proposed peer and type until it refuses
                 await base.release(peer);
                 assert.equal(await invoke('ConnectionMediaType', info), 0);
                 assert.equal(guest.guid(info), MEDIATYPE_STREAM);
-                return accept ? 0 : 0x8004022a;
+                return accept ? 1 : 0x8004022a;
             }
             references += slot === 1 ? 1 : -1;
             return references;
@@ -221,4 +221,63 @@ testAtWidths('a null subtype with a major type and format is a specific request'
     base.writeMediaType(given, base.mediaType({ major: MEDIATYPE_STREAM,
         sub: GUID_NULL, formatType: FORMAT_NONE }));
     assert.equal(await connect.invoke(object, [0x100, given]) >>> 0, 0x8004022a);
+});
+
+testAtWidths('only local allocation failure stops a search through pin types', async width=>{
+    const guest = guestOver(new Uint8Array(0x2000), width);
+    const peer = 0x100;
+    const table = 0x200;
+    guest.setPtr(peer, table);
+    for (const slot of [1, 2, 4, 12])
+    {
+        guest.setPtr(table + slot * width, slot);
+    }
+    let refs = 0;
+    let attempts = 0;
+    let remaining = 1;
+    const live = new Set();
+    const base = createFilterBase({
+        guest, currentThread: ()=>null, publish: ()=>1, createInstance: ()=>0,
+        allocate: ()=>{
+            if (!remaining)
+            {
+                return 0;
+            }
+            remaining--;
+            live.add(0x800);
+            return 0x800;
+        },
+        free: at=>assert.ok(live.delete(at)),
+        callGuest: async slot=>{
+            if (slot === 12)
+            {
+                return 0x80004001;
+            }
+            if (slot === 4)
+            {
+                return ++attempts === 1 ? 0x8007000e : 0;
+            }
+            refs += slot === 1 ? 1 : -1;
+            return refs;
+        },
+    });
+    const types = [128, 64].map(sampleSize=>base.mediaType({ major: MEDIATYPE_STREAM,
+        sub: GUID_NULL, sampleSize, formatType: FORMAT_NONE }));
+    const pin = base.makePin(/** @type {any} */ ({ state: 0 }), {
+        direction: 'output', name: 'Stream', accepts: ()=>true, types: ()=>types,
+    });
+    const object = /** @type {any} */ (pin.object);
+    const invoke = async(/** @type {string} */ name)=>await object.interfaceFor(IID_IPIN)
+        .methods.find((/** @type {any} */ method)=>method.name === name)
+        .invoke(object, [peer, 0]) >>> 0;
+    assert.equal(await invoke('Connect'), 0x8007000e);
+    assert.deepEqual([attempts, refs, live.size], [0, 0, 0]);
+    remaining = 3;
+    assert.equal(await invoke('Connect'), 0, 'the peer can accept a smaller buffer');
+    assert.equal(pin.type?.sampleSize, 64);
+    assert.deepEqual([attempts, refs, live.size], [2, 1, 0]);
+    assert.equal(await invoke('Disconnect'), 0);
+    assert.equal(refs, 0);
+    remaining = 0;
+    assert.equal(await invoke('Connect'), 0x8007000e, 'no room for enumeration');
 });

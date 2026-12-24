@@ -5,8 +5,9 @@
  */
 
 /**
- * DirectShow filters share state, pin negotiation and sample delivery. A filter
- * supplies its formats, extra interfaces and what it does with a sample.
+ * Pins connect only while stopped so a streaming thread sees a settled type.
+ * The output tries the input's preferences first, then its own offers.
+ * An input refuses an unsupported type or a peer that is not an output.
  */
 
 import { deadlineOf } from '@bottlify/cellar';
@@ -973,8 +974,9 @@ export function createFilterBase(host){
             pin.peer = peer;
             pin.type = type;
             const answer = await call(peer, VTABLE.PinReceiveConnection, [pinPointer(pin), at]);
-            accepted = answer === S_OK;
-            return answer | 0;
+            // The peer can refuse this type for lack of memory and accept the next.
+            accepted = !failed(answer);
+            return accepted ? S_OK : VFW_E_TYPE_NOT_ACCEPTED;
         }
         finally
         {
@@ -991,26 +993,50 @@ export function createFilterBase(host){
         }
     };
 
-    /** @param {number} peer @returns {Promise<MediaType[]>} the peer's offered types */
+    /** @param {number} peer @returns {Promise<MediaType[] | null>} null if scratch was refused */
     const peerTypes = async peer=>{
         const { pointerSize } = guest;
         const slot = host.allocate(pointerSize * 2);
-        guest.setPtr(slot, 0);
+        if (!slot)
+        {
+            return null;
+        }
         /** @type {MediaType[]} */
         const types = [];
-        if (!failed(await call(peer, PIN.EnumMediaTypes, [slot])) && guest.ptr(slot) !== 0)
+        let enumTypes = 0;
+        try
         {
-            const enumTypes = guest.ptr(slot);
+            guest.setPtr(slot, 0);
+            if (!failed(await call(peer, PIN.EnumMediaTypes, [slot])))
+            {
+                enumTypes = guest.ptr(slot);
+            }
+            if (!enumTypes)
+            {
+                return types;
+            }
             while (await call(enumTypes, 3, [1, slot + pointerSize, 0]) === S_OK)
             {
                 const at = guest.ptr(slot + pointerSize);
-                types.push(readMediaType(at));
-                deleteMediaType(at);
+                try
+                {
+                    types.push(readMediaType(at));
+                }
+                finally
+                {
+                    deleteMediaType(at);
+                }
             }
-            await release(enumTypes);
+            return types;
         }
-        host.free(slot);
-        return types;
+        finally
+        {
+            host.free(slot);
+            if (enumTypes)
+            {
+                await release(enumTypes);
+            }
+        }
     };
 
     /** @type {Record<string, (pin: Pin, args: number[]) => number | Promise<number>>} */
@@ -1034,13 +1060,23 @@ export function createFilterBase(host){
                 return VFW_E_NOT_STOPPED;
             }
             const wanted = given === 0 ? null : readMediaType(given);
-            /** @type {MediaType[]} */
-            const candidates = wanted && !partial(wanted) ? [wanted]
-                : [...await peerTypes(peer), ...await pin.spec.types?.(pin) ?? []]
-                    .filter(type=>!wanted || fits(wanted, type));
+            const complete = wanted !== null && !partial(wanted);
+            const candidates = complete ? [wanted] : await peerTypes(peer);
+            if (!candidates)
+            {
+                return E_OUTOFMEMORY;
+            }
+            if (!complete)
+            {
+                candidates.push(...await pin.spec.types?.(pin) ?? []);
+            }
             for (const type of candidates)
             {
-                const answer = await tryType(pin, peer, type, type === wanted ? given : 0);
+                if (wanted && !complete && !fits(wanted, type))
+                {
+                    continue;
+                }
+                const answer = await tryType(pin, peer, type, complete ? given : 0);
                 if (answer === E_OUTOFMEMORY)
                 {
                     return answer;
@@ -1070,7 +1106,7 @@ export function createFilterBase(host){
                 }
                 return S_OK;
             }
-            return wanted && !partial(wanted) ? VFW_E_TYPE_NOT_ACCEPTED : VFW_E_NO_ACCEPTABLE_TYPES;
+            return complete ? VFW_E_TYPE_NOT_ACCEPTED : VFW_E_NO_ACCEPTABLE_TYPES;
         },
         /** HRESULT ReceiveConnection(IPin *pConnector, const AM_MEDIA_TYPE *pmt) */
         ReceiveConnection: async(pin, [peer, given])=>{
