@@ -612,15 +612,15 @@ function createQuartz(host){
 
     /** @param {FilterGraphState} graph */
     const startFilters = async graph=>{
-        if (graph.state === STATE_STOPPED)
+        const paused = graph.state === STATE_STOPPED
+            ? await moveFilters(graph, VTABLE.FilterPause, STATE_PAUSED) : S_OK;
+        if ((paused | 0) < 0)
         {
-            const result = await moveFilters(graph, VTABLE.FilterPause, STATE_PAUSED);
-            if ((result | 0) < 0)
-            {
-                return result;
-            }
+            return paused;
         }
-        return moveFilters(graph, VTABLE.FilterRun, STATE_RUNNING);
+        const running = await moveFilters(graph, VTABLE.FilterRun, STATE_RUNNING);
+        // A renderer may still be waiting for its first sample after Run returns.
+        return running === S_OK ? paused : running;
     };
 
     /** @param {FilterGraphState} graph @param {number} result */

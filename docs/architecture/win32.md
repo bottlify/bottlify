@@ -253,7 +253,11 @@ sequenceDiagram
   mixer's ring and apply the levels on its track. They narrow 64-bit floats to
   the mixer's 32-bit precision in that ring. A flush discards queued sound.
   An audio sample marked as preroll satisfies a pending pause. It returns
-  without waiting for Run and never reaches the output.
+  without waiting for Run and never reaches the output. Flushing a held frame
+  leaves the paused renderer waiting for another. A completed preroll survives
+  the flush. Run reports S_FALSE if its initial pause is pending.
+  EndOfStream closes the renderer to new samples until a stop or flush. An
+  unconnected renderer reports completion each time the graph enters Run.
   IBasicAudio publishes its dispatch type through oleaut32. Property names and
   Invoke use the same description as the returned ITypeInfo, which holds a
   reference to its containing library until Release.

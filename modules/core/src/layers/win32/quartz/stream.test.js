@@ -520,3 +520,11 @@ test('a failed pause stops the graph and prevents Run from starting the source',
     assert.equal(await m.invoke(control, 'Run'), S_OK);
     assert.deepEqual(seen.states, ['pause', 'stop', 'pause', 'run']);
 });
+
+test('Run reports an intermediate pause even if the run command was accepted', async()=>{
+    const { m, graph, seen } = await built();
+    const control = m.host.stream.publish(m.host.stream.objectAt(graph), IID_IMEDIA_CONTROL);
+    seen.pauseResult = S_FALSE;
+    assert.equal(await m.invoke(control, 'Run'), S_FALSE);
+    assert.deepEqual(seen.states, ['pause', 'run']);
+});

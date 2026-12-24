@@ -161,6 +161,23 @@ test('a renderer takes its media type, refuses samples while stopped, and ends w
         await m.invoke(filter, IID_IBASE_FILTER, 'JoinFilterGraph', [graph, 0]);
         assert.equal(await m.invoke(pin, IID_IPIN, 'EndOfStream'), 0);
         assert.deepEqual(notified, [[1, 0]], 'EC_COMPLETE, S_OK, at once while running');
+        assert.equal(await m.invoke(pin, IID_IMEM_INPUT_PIN, 'Receive', [sample]) >>> 0,
+            0x8004022c, 'a stream that ended cannot take another sample');
+        assert.equal(await m.invoke(filter, IID_IBASE_FILTER, 'Pause'), 0);
+        assert.equal(await m.invoke(pin, IID_IPIN, 'BeginFlush'), 0);
+        assert.equal(await m.invoke(pin, IID_IPIN, 'EndFlush'), 0);
+        assert.equal(await m.invoke(filter, IID_IBASE_FILTER, 'GetState', [0, out]), 0,
+            'a completed pause stays complete through a flush');
+        assert.equal(await m.invoke(filter, IID_IBASE_FILTER, 'Run', [0, 0]), 0);
+        assert.equal(await m.invoke(pin, IID_IMEM_INPUT_PIN, 'Receive', [sample]), 0);
+        assert.equal(await m.invoke(filter, IID_IBASE_FILTER, 'Stop'), 0);
+        assert.equal(await m.invoke(pin, IID_IPIN, 'Disconnect'), 0);
+        for (let run = 0; run < 2; run++)
+        {
+            assert.equal(await m.invoke(filter, IID_IBASE_FILTER, 'Pause'), 0);
+            assert.equal(await m.invoke(filter, IID_IBASE_FILTER, 'Run', [0, 0]), 0);
+            assert.equal(notified.length, run + 2, 'an unconnected renderer is already done');
+        }
     });
 
 test('the Null Renderer takes any type', async()=>{
@@ -405,3 +422,22 @@ testAtWidths('the renderer takes a playback device from a property bag and clear
         assert.equal(cleared, 3);
         assert.equal(freed, 3);
     });
+
+test('flushing the frame held by a paused video renderer leaves it waiting for another', async()=>{
+    const m = machine();
+    const clsid = '{70E102B0-5556-11CE-97C0-00AA0055595A}';
+    const make = renderersOver(m.host).get(clsid);
+    assert.ok(make);
+    const video = createComObject(clsid, make());
+    const input = video.state.pins[0];
+    input.peer = 1;
+    const out = m.allocate(4);
+    assert.equal(await m.invoke(video, IID_IBASE_FILTER, 'Pause'), 1);
+    const held = m.invoke(input.object, IID_IMEM_INPUT_PIN, 'Receive', [m.guestObject({})]);
+    await new Promise(done=>setImmediate(done));
+    assert.equal(await m.invoke(video, IID_IBASE_FILTER, 'GetState', [0, out]), 0);
+    assert.equal(await m.invoke(input.object, IID_IPIN, 'BeginFlush'), 0);
+    assert.equal(await held, 0);
+    assert.equal(await m.invoke(input.object, IID_IPIN, 'EndFlush'), 0);
+    assert.equal(await m.invoke(video, IID_IBASE_FILTER, 'GetState', [0, out]), 0x40237);
+});
