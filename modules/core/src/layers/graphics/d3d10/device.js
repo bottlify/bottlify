@@ -144,6 +144,8 @@ const PREDICATE_QUERIES = new Set([
  * @property {boolean} [formatsTier1]  Whether the GPU has texture-formats-tier1: the
  *     16-bit normalised formats, and the snorm ones as targets. Absent, taken as so.
  * @property {boolean} [rg11b10Renderable]  Whether it draws into R11G11B10_FLOAT.
+ * @property {'recorded' | 'played'} [side]  Which half this is of a device drawn elsewhere
+ *     (`remote/d3d10.js`).
  * @property {{ dumpFrames: number, written?: (lines: string[], frame: number) => void }} [liveDump]
  *     Frames the renderer writes down on asking (`app.debug.dumpFrames`).
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
@@ -159,7 +161,8 @@ const PREDICATE_QUERIES = new Set([
 /**
  * A device's options: one that draws is handed the run's holds with its backend.
  *
- * @typedef {(name: string, length: number) => import('../../cache/scratch.js').Held} Holds
+ * @typedef {(name: string, length: number, whole?: boolean)
+ *     => import('../../cache/scratch.js').Held} Holds
  * @typedef {DeviceSettings & ({ backend?: null, holds?: Holds } | {
  *     backend: object, holds: Holds })} DeviceOptions
  *     `backend`: the GPU's; without one the device keeps state and never draws. `holds`: where
@@ -711,6 +714,14 @@ class Shader extends ComObject {
         return this.#container ??= this.#read();
     }
 
+    /** Its last reference gone: the room of its bytecode may be another shader's from here on. */
+    forget(){
+        this.#container = null;
+        this.#read = ()=>{
+            throw new Error('a shader is read after the program released it');
+        };
+    }
+
     /** @param {{ device?: any }} target */
     GetDevice(target){
         return this.#deviceInto(target);
@@ -786,14 +797,16 @@ function createDevice(options = {}){
         holds: options.holds,
         featureLevel: options.featureLevel,
         liveDump: options.liveDump,
+        side: options.side,
     });
     const statistics = createDrawStatistics();
     /** @type {import('./resources.js').ResourceStorage} */
     const storage = {
+        answered: options.side === 'played',
         map: (resource, subresource)=>renderer.map(resource, subresource),
         unmap: (resource, subresource, discard, noOverwrite)=>
             renderer.unmap(resource, subresource, discard, noOverwrite),
-        pending: resource=>renderer.pendingReadback(resource),
+        pending: (resource, mapType)=>renderer.pendingReadback(resource, mapType),
         readBack: resource=>renderer.readBack(resource),
         guest: resource=>renderer.guestOf(resource),
         retain: (resource, holder)=>renderer.retain(resource, holder),
@@ -920,6 +933,13 @@ function createDevice(options = {}){
             if (/** @type {any} */ (e)?.name !== 'NoRoom')
             {
                 throw e;
+            }
+            // The program has the recorded device's answer already: what there is no room for
+            // is made all the same.
+            if (options.side === 'played')
+            {
+                options.divergence?.('Direct3D 10', `lost a resource's first bytes: ${e}`, 'loss');
+                return S_OK;
             }
             // The swap chain owns its buffers at zero public references.
             if (out.resource.backBufferIndex === undefined)
@@ -1093,13 +1113,26 @@ function createDevice(options = {}){
     /**
      * A program's shader kept in the run's cache for the shader's life: what it
      * parses to points into these bytes (a pipeline built later reads its
-     * chunks), and the program's buffer is its own to free.
+     * chunks), and the program's buffer is its own to free. None where there is no room.
      *
-     * @param {Source} bytecode @returns {import('../../cache/scratch.js').Held}
+     * @param {Source} bytecode @returns {import('../../cache/scratch.js').Held | null}
      */
     const keepBytecode = bytecode=>{
-        const held = /** @type {NonNullable<DeviceOptions['holds']>} */ (options.holds)(
-            'd3d10/shader', bytecode.length);
+        /** @type {import('../../cache/scratch.js').Held} */
+        let held;
+        try
+        {
+            held = /** @type {NonNullable<DeviceOptions['holds']>} */ (options.holds)(
+                'd3d10/shader', bytecode.length);
+        }
+        catch (e){
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            options.divergence?.('Direct3D 10', `lost a shader: ${e}`, 'loss');
+            return null;
+        }
         try
         {
             putBytes(held.bytes, 0, bytecode);
@@ -1151,6 +1184,10 @@ function createDevice(options = {}){
             shaderCount.distinct.add(sum);
         }
         const kept = held ?? (bytecode && !made ? keepBytecode(bytecode) : null);
+        if (bytecode && !made && !kept)
+        {
+            return E_OUTOFMEMORY;
+        }
         const container = made ?? (kept ? parseShaderOfKind(kept.bytes, kind, shaderModel)
             : null);
         if (!container || (kind >= SHADER_KIND.HULL
@@ -1166,15 +1203,17 @@ function createDevice(options = {}){
         const lasting = made || !kept ? container : null;
         const read = ()=>parseShaderOfKind(/** @type {any} */ (kept).bytes, kind, shaderModel);
         const programKind = /** @type {any} */ (container.shader).kind;
-        out.shader = attachCom(new Shader(lasting, read,
+        const shader = new Shader(lasting, read,
             // A geometry shader made of a vertex or domain shader's bytecode
             // to stream its vertices out: no stage of its own.
             programKind === SHADER_KIND.VERTEX || programKind === SHADER_KIND.DOMAIN,
-            deviceInto), {
+            deviceInto);
+        out.shader = attachCom(shader, {
             interfaces: [kind >= SHADER_KIND.HULL ? IID.ID3D11DeviceChild : IID.ID3D10DeviceChild,
                 iid],
             onFirstRef: retainDevice,
             onLastRef: ()=>{
+                shader.forget();
                 kept?.release();
                 releaseDevice();
             },
@@ -1711,6 +1750,10 @@ function createDevice(options = {}){
             // the tessellator made is streamed out.
             const eleven = featureLevel >= D3D_FEATURE_LEVEL.LEVEL_11_0;
             const kept = bytecode ? keepBytecode(bytecode) : null;
+            if (bytecode && !kept)
+            {
+                return E_OUTOFMEMORY;
+            }
             const code = kept?.bytes;
             const container = code ? (parseShaderOfKind(code, SHADER_KIND.GEOMETRY,
                 shaderModel) ?? parseShaderOfKind(code, SHADER_KIND.VERTEX, shaderModel)

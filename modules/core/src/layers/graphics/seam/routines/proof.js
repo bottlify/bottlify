@@ -119,8 +119,9 @@ export function proofCode(proof, slot, mirrored = false){
             const next = probe + 1 < probes ? `probe${probe + 1}` : 'store';
             parts.push(
                 { label: `probe${probe}` },
-                [0x83, 0x7a, from, 0x01],                        // cmp dword [edx+from], 1
-                { jcc: 0x75, to: `free${probe}`, near: true },   // jne free: nothing was kept
+                [0x8b, 0x81, ...imm32(GL_DOUBT.EPOCH)],          // mov eax, [ecx+EPOCH]
+                [0x39, 0x42, from],                              // cmp [edx+from], eax
+                { jcc: 0x75, to: `free${probe}`, near: true },   // jne free: nothing kept
                 ...key.flatMap((part, index)=>/** @type {Part[]} */ ([
                     keyAt(part),
                     [0x3b, 0x42, from + 4 * index + 4],          // cmp eax, [edx+from+4i+4]
@@ -138,11 +139,13 @@ export function proofCode(proof, slot, mirrored = false){
             // None free: the first is written over.
             { label: 'free0' },
             { label: 'store' },
-            [0xc7, 0x02, ...imm32(1)],                           // mov dword [edx], 1
             ...key.flatMap((part, index)=>/** @type {Part[]} */ ([
                 keyAt(part),
                 [0x89, 0x42, 4 * index + 4],                     // mov [edx+4i+4], eax
-            ])));
+            ])),
+            // Last: the host may raise it from another thread meanwhile.
+            [0x8b, 0x81, ...imm32(GL_DOUBT.EPOCH)],              // mov eax, [ecx+EPOCH]
+            [0x89, 0x02]);                                       // mov [edx], eax
     }
     parts.push(
         { label: 'doubt' },
@@ -161,5 +164,5 @@ export function proofCode(proof, slot, mirrored = false){
 export const proofBytes = (words, places)=>(words === 0 ? places : places + PROBES - 1)
     * strideOf(words);
 
-/** The bytes of a place: a word that says it is taken, then the key. @param {number} words */
+/** The bytes of a place: the epoch it was kept under, then the key. @param {number} words */
 const strideOf = words=>4 << Math.ceil(Math.log2(words + 1));

@@ -9,11 +9,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createComRegistry } from './objects.js';
 import {
-    ADAPTER_RAM, CLSID_WBEM_LOCATOR, IID_IENUM_WBEM_CLASS_OBJECT, IID_IWBEM_CLASS_OBJECT,
+    CLSID_WBEM_LOCATOR, IID_IENUM_WBEM_CLASS_OBJECT, IID_IWBEM_CLASS_OBJECT,
     IID_IWBEM_LOCATOR, IID_IWBEM_SERVICES, WBEM_SCHEMAS, machineClasses, registerWbemClasses,
 } from './wbem.js';
 import { WINDOWS_VERSIONS } from '../kernel32/versions.js';
-import { VIDEO_DEVICE_ID } from '../devices.js';
+import { VIDEO_CARDS, videoDeviceId } from '../devices.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 function setup(){
@@ -50,6 +50,7 @@ function setup(){
         } },
         physicalMemory: 512 << 20,
         windows: WINDOWS_VERSIONS.winxp,
+        card: VIDEO_CARDS.sm4,
         guest: guestOver(bytes),
         divergence: (api, detail)=>reported.push(`${api}: ${detail}`),
     });
@@ -143,7 +144,7 @@ test('a program reads the video controller\'s AdapterRAM the way it asks for it'
     const variant = 0x200;
     assert.equal(host.call(instance, 'Get', [host.wide('AdapterRAM'), 0, variant, OUT, 0]), 0);
     assert.equal(host.view.getUint16(variant, true), 3);
-    assert.equal(host.view.getUint32(variant + 8, true), ADAPTER_RAM);
+    assert.equal(host.view.getUint32(variant + 8, true), 768 * 1024 * 1024);
     assert.equal(host.view.getUint32(OUT, true), 19);
 
     // A string property comes back as a BSTR with its byte length before it.
@@ -157,9 +158,10 @@ test('a program reads the video controller\'s AdapterRAM the way it asks for it'
     assert.equal(host.call(instance, 'Get', [host.wide('PNPDeviceID'), 0, variant, 0, 0]), 0);
     assert.equal(host.view.getUint16(variant, true), 8, 'VT_BSTR');
     const id = host.view.getUint32(variant + 8, true);
-    assert.equal(host.view.getUint32(id - 4, true), 2 * VIDEO_DEVICE_ID.length);
-    assert.equal(String.fromCharCode(...Array.from({ length: VIDEO_DEVICE_ID.length },
-        (_, i)=>host.view.getUint16(id + 2 * i, true))), VIDEO_DEVICE_ID);
+    const wanted = videoDeviceId(VIDEO_CARDS.sm4);
+    assert.equal(host.view.getUint32(id - 4, true), 2 * wanted.length);
+    assert.equal(String.fromCharCode(...Array.from({ length: wanted.length },
+        (_, i)=>host.view.getUint16(id + 2 * i, true))), wanted);
 
     // One with no value kept is NULL, as WMI answers a property without one,
     // and said: an empty VARIANT reads to a client as a string.

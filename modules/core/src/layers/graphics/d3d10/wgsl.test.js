@@ -22,6 +22,7 @@ import { MODIFIER, RESOURCE_DIMENSION, RETURN_TYPE, SAMPLER_MODE } from './sm4.j
 import {
     BINDING, BUFFER_VIEW_FORMATS, HELPERS, NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, layoutKey,
     linkCompute, linkProgram, normalized, translateShader, vertexFetch,
+    RETURN,
 } from './wgsl.js';
 import { VERTEX_FORMAT } from './gpuformats.js';
 import { DXGI_FORMAT } from './constants.js';
@@ -81,8 +82,8 @@ function translate(body, more = {}){
  *
  * @param {ReturnType<typeof translate>} translated @returns {string}
  */
-const bodyOf = translated=>translated.body
-    .map(line=>(typeof line === 'string' ? line.trim() : 'RET'))
+const bodyOf = translated=>translated.body.replaceAll(RETURN, 'RET').split('\n')
+    .map(line=>line.trim())
     .join('\n')
     .replace(/\nRET$/, '');
 
@@ -305,12 +306,13 @@ test('if, else and endif test the first component of the condition', ()=>{
 test('a loop breaks on a condition, and the nesting is indented', ()=>{
     const translated = translate([loop(), breakcNz(r(0, 'x')), iadd(r(0), r(0), lu(1)),
         endloop()]);
-    assert.deepEqual(translated.body.slice(0, 4), [
+    assert.equal(translated.body, [
         '    loop {',
         '        if (r0.xxxx.x != 0u) { break; }',
         `        r0 = ${U}((${I}(r0.xyzw) + ${I}(vec4<u32>(1u))));`,
         '    }',
-    ]);
+        RETURN,
+    ].join('\n'));
 });
 
 test('discard is a pixel shader instruction and is refused elsewhere', ()=>{
@@ -1165,7 +1167,7 @@ test('a range of input registers indexed into is read out of an array of them, a
         ],
     }))));
     assert.deepEqual(vs.unsupported, []);
-    const text = vs.body.filter(line=>typeof line === 'string').join('\n');
+    const text = vs.body;
     assert.match(text, /var vr1 = array<vec4<u32>, 3>\(v1, v2, v3\);/);
     // v[r0.x + 2] is the range's second place on.
     assert.match(text, /o0 = vr1\[\(1u \+ r0\.x+\.x\)\]\.xyzw;/);

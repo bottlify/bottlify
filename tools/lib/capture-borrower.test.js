@@ -94,7 +94,7 @@ const readingDevice = (memory, log)=>{
  * one another, ahead of the calls that read them, or read in place; stored to after the call,
  * freed after it, so that a claim stashes them, and got back with other bytes.
  *
- * @param {number} seed @param {boolean} keeps
+ * @param {number} seed @param {boolean} keeps  through a capture, or by the device alone
  */
 async function live(seed, keeps){
     const next = random(seed);
@@ -117,10 +117,13 @@ async function live(seed, keeps){
     }, borrowing);
     /** @type {Uint8Array[]} */
     const pieces = [];
-    const capture = createCapture({ memory: keeps, out: piece=>void pieces.push(piece.slice()) });
+    const capture = createCapture({ out: piece=>void pieces.push(piece.slice()) });
     capture.open('count');
     let captured = 0;
-    borrower.reading = memory=>capture.reading(()=>captured, memory);
+    if (keeps)
+    {
+        borrower.reading = memory=>capture.reading(()=>captured, memory);
+    }
     /** @type {any[]} */
     const log = [];
     const played = playedInPlace(memory=>readingDevice({ ...memory, base }, log),

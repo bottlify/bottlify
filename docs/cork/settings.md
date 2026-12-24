@@ -81,6 +81,7 @@ the reference arm of a differential gate.
 | `blockProfile` | `false` | Execution counts per block, with `mechanisms` (how calls, returns and jumps went) and `forms` (each instruction form's executions and wasm bytes); a run with it keeps no translation store. |
 | `enteredMs` | 20000 | Milliseconds a window: in which of the last seven a held region was entered is known, so a relink has the functions of those that run compiled ahead, and `entered` in the diagnostics says what of the held code was last entered how many windows ago, and how many entries came back after how many without one (0: only whether a region ever was). |
 | `copyCauses` | `false` | `copies` in the diagnostics: the guest code live regions hold more than once, by what brought each copy. Every region is formed again for it, seconds of a game's run each time the diagnostics are asked. |
+| `heldDigests` | `false` | `heldDigests` in the diagnostics: every held module and region by a digest, with its wasm bytes, by which a run's report says what several executors hold. |
 | `blockProfileFrom` | 0 | With `blockProfile`: seconds after the runtime is made at which the counts start over. |
 | `timings` | `false` | The translator's phases timed: forming, lookups, emitting, encoding, storing, instantiating and publishing, and the record of long holds. |
 | `traceStore` | `false` | Translation store keys put, missed and hit, as `entry:hash:top`. |
@@ -98,6 +99,7 @@ default is the product's.
 <!-- settings: test -->
 | Setting | Default | What it moves |
 | --- | --- | --- |
+| `firstCallBytes` | 16384 | The wasm body from which on a new region waits for a translator to compile it, rather than its first call on the engine's thread; the rest of its batch does not wait. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
 | `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |
 | `hotDecay` | 2^27 | Instructions a host retires between two halvings of every hot count, which makes a count a rate (0: counts only grow). |

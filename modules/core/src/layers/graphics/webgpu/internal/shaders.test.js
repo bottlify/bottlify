@@ -115,6 +115,22 @@ test('of many modules asked for at once two are made at a time, in their order',
         assert.equal(await again, modules[3], 'asked for while it waited: the same one');
     });
 
+test('a text let go of by another while its module waits its turn is compiled all the same',
+    async()=>{
+        const { shaders } = cache();
+        let gone = false;
+        const text = /** @type {any} */ ({ name: 'shared', letGo: ()=>{
+            gone = true;
+        }, read: ()=>{
+            assert.equal(gone, false, 'its shader is released: it cannot be made again');
+            return 'fn main(){}';
+        } });
+        const before = ['a', 'b'].map(code=>shaders.build({ code }));
+        const [one, other] = await Promise.all([shaders.build({ text }), shaders.build({ text })]);
+        assert.equal(one, other);
+        await Promise.all(before);
+    });
+
 test('one shader\'s code is compiled once, however many pipelines ask for it', async()=>{
     const gpu = createFakeDevice();
     let clock = 0;

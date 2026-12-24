@@ -17,7 +17,8 @@ import { noIndexReads } from './d3d8/drawn.js';
 import { ringPlay } from './seam/ring-tally.js';
 import { createDirect3D9 } from './d3d9/device.js';
 import { createDirect3D10 } from './d3d10/root.js';
-import { profileBehaviour, profileCaps } from './seam/adapter.js';
+import { cardCaps } from './seam/adapter.js';
+import { videoCard } from '../win32/devices.js';
 import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
 import { commandPlacement } from './seam/shadow.js';
@@ -34,7 +35,7 @@ import {
 import { rowsAt, stillLies, surfaceAt } from './gdi/rows.js';
 import { textExtent } from './gdi/text.js';
 import { createScreen } from './gdi/screen.js';
-import { DEFAULT_VIDEO_MEMORY, GRAPHICS_CHOICES, graphicsChoice } from './choice.js';
+import { GRAPHICS_CHOICES, graphicsChoice } from './choice.js';
 
 /**
  * A window as the window manager lists it: enough to know where it is on
@@ -453,12 +454,8 @@ export function createGraphicsModule(){
             // libraries alone are built. Refused before anything else if unknown.
             const choice = graphicsChoice(config?.choice);
             const stack = choice ? GRAPHICS_CHOICES[choice] : null;
-            // The card's memory, in bytes: the configuration's figure where it
-            // names one, else the choice's era, else a DirectX 9 card's. Every
-            // API reports this one figure; a program that asks two of them
-            // and compares is asking whether it is on one card.
-            const videoMemory = (Number.isFinite(config?.videoMemory) && config.videoMemory > 0
-                ? config.videoMemory : stack?.videoMemory ?? DEFAULT_VIDEO_MEMORY) * 1024 * 1024;
+            // The card the machine is shown with, one for every API and for win32's own answers.
+            const card = videoCard(config?.card);
             const memory = host.requireApi('memory');
             const kernel = host.requireApi('kernel');
             const placement = { framesAt: memory.framesAt, placedRun: memory.placedRun };
@@ -552,10 +549,10 @@ export function createGraphicsModule(){
              */
             const knobs = drawing ? device ?? config?.knobs ?? null : null;
 
-            // Whether DXT art stays blocks on the GPU is asked by the configuration
-            // (BC uploads once jammed the GPU process on some hardware) and granted
-            // by the device that draws (`blockTexturesOn`).
-            const askedBlocks = config?.compressedTextures === true;
+            // DXT art stays blocks on the GPU, a quarter of its texels' bytes, unless the
+            // configuration says not to (decisions.md A327), where the device that draws
+            // grants it (`blockTexturesOn`).
+            const askedBlocks = config?.compressedTextures !== false;
             const ownFeatures = device?.device ? device.device.features ?? new Set() : null;
             // The GPU that draws, wherever that is, as every process is told of it; null
             // where nothing draws.
@@ -857,11 +854,7 @@ export function createGraphicsModule(){
                  *
                  * @param {number} address @param {number} length
                  */
-                writable: (address, length)=>{
-                    const region = memory.find(address >>> 0);
-                    return !!region && (address >>> 0) + length <= region.base + region.size
-                        && region.access.includes('w');
-                },
+                writable: (address, length)=>win32.writable(address, length),
                 /** How many bytes a surface of this size needs. */
                 allocate: (/** @type {number} */ bytes)=>new Uint8Array(bytes),
                 screen: config?.screen ?? { width: 640, height: 480, bitsPerPixel: 32 },
@@ -893,7 +886,7 @@ export function createGraphicsModule(){
                     // draws: kept blocks are four to eight times less to upload
                     // and to hold, and spare the program decoding every texture.
                     compressedTextures: blocksFor(caps).on,
-                    videoMemory,
+                    videoMemory: card.memory,
                     // Asked for only when this build has a GPU, as Direct3D 9's
                     // is: a device made in a headless assembly still keeps and
                     // answers every state a program sets.
@@ -933,7 +926,8 @@ export function createGraphicsModule(){
                     mips: knobs?.mips,
                     nanProbe: knobs?.nanProbe,
                     driverRules: config?.driverRules,
-                    ...profileBehaviour(gpu),
+                    ...cardCaps(card, { vertex: { major: 1, minor: 1 },
+                        pixel: { major: 1, minor: 4 } }),
                     verifyDynamic: config?.verifyDynamic,
                     onDeviceLost,
                     // Where a full-screen device's gamma ramp is shown.
@@ -947,12 +941,12 @@ export function createGraphicsModule(){
                 /** @returns {any} */
                 d3d9: (/** @type {any} */ caps)=>direct3d('d3d9', createDirect3D9, {
                     ...caps,
-                    // The adapter shown with a profile has that profile's shaders.
-                    ...profileCaps(gpu),
+                    ...cardCaps(card, { vertex: { major: 3, minor: 0 },
+                        pixel: { major: 3, minor: 0 } }),
                     // The answer Direct3D 8 gets. DXT is legal whatever it is
                     // (CheckDeviceFormat): a device told no decodes the blocks.
                     compressedTextures: blocksFor(caps).on,
-                    videoMemory,
+                    videoMemory: card.memory,
                     backend: device && !remote ? api.backend() : undefined,
                     // Nothing drawn on purpose: an occlusion query answers that
                     // everything was seen, so the program culls nothing it would
@@ -985,7 +979,6 @@ export function createGraphicsModule(){
                     mips: knobs?.mips,
                     nanProbe: knobs?.nanProbe,
                     driverRules: config?.driverRules,
-                    ...profileBehaviour(gpu),
                     verifyDynamic: config?.verifyDynamic,
                     onDeviceLost,
                     gamma: displayGamma,
@@ -1213,8 +1206,8 @@ export function createGraphicsModule(){
                  */
                 adapter: ()=>gpu,
 
-                /** The card's memory in bytes, as every API reports it. */
-                videoMemory: ()=>videoMemory,
+                /** The card the machine is shown with, as every API reports it. */
+                card: ()=>card,
 
                 /**
                  * Shows a surface the guest owns.
@@ -1947,7 +1940,7 @@ export function createGraphicsModule(){
                 backend: guarded('backend', api.backend),
                 available: guarded('available', api.available),
                 adapter: guarded('adapter', api.adapter),
-                videoMemory: guarded('videoMemory', api.videoMemory),
+                card: guarded('card', api.card),
                 present: guarded('present', api.present),
                 screen: guarded('screen', api.screen),
                 create: guarded('create', api.create),
@@ -2036,7 +2029,6 @@ export function createGraphicsModule(){
                 };
             }
             const worker = instance.remote ? instance.remote.diagnostics() : null;
-            const seam = instance.seam.diagnostics();
             const gpuMemory = instance.ledger?.diagnostics() ?? null;
             return {
                 name: 'graphics',
@@ -2056,18 +2048,14 @@ export function createGraphicsModule(){
                     worker,
                     // Kept flat, where a report drops the structure above.
                     workerAnswers: worker ? worker.answers : null,
-                    // Direct3D 10's and 11's rings, flat for the same reason.
-                    d3d10Rings: ringLine(seam?.direct3d10),
-                    // The bytes its resources hold in the bottle where they are drawn; the
-                    // recording side's are the cache's `heldByName`.
-                    d3d10Held: seam?.direct3d10?.renderer?.held ?? null,
                     // DXT textures kept as BC blocks on the GPU, or decoded first:
                     // as the device that draws took them, the worker's where it draws.
                     blockCompression: worker
                         ? worker.blockCompression ?? { ...instance.blockCompression,
                             on: 'not said: no root in the graphics worker has answered' }
                         : instance.blockCompression,
-                    seam,
+                    // The device's draws and its last frame, as it counts them.
+                    seam: { device: instance.seam.figures() },
                     // What this layer holds of the tab's memory (`memory-zones.js`).
                     bytesHeld: bytesHeldOf([gpuMemory, worker?.gpuMemory]),
                     // What this thread's own device holds (`webgpu/ledger.js`);
@@ -2078,15 +2066,8 @@ export function createGraphicsModule(){
                     desktops: { ...desktops },
                     // GDI's copies by path, and why one went a pixel at a time.
                     blits: { ...blitPaths, why: { ...blitPaths.why } },
-                    // State the program set in the guest, and the calls that never
-                    // crossed: the saving is a number here, not a belief.
-                    shadow: instance.seam.shadow(),
                     // Draws whose indices were read again, and those that needed not.
                     indexReads: { ...instance.indexReads },
-                    backend: instance.backend ? instance.backend.diagnostics() : null,
-                    // The dynamic buffers' uploads as numbers, which a report keeps
-                    // where it drops the structure above.
-                    ...reportedBufferTotals(instance.backend, worker),
                     // Counted separately from the backend's own: a surface shown
                     // through DirectDraw never enters a drawing pass, so nothing
                     // in those numbers says whether anything reached the screen.
@@ -2095,6 +2076,30 @@ export function createGraphicsModule(){
                     // is the presenter's now, because the rhythm it enforces is a
                     // property of the canvas rather than of the process.
                     pacing: instance.presenter ? instance.presenter.pacing() : null,
+                },
+                // The textures, the shadows and the dynamic buffers each asked for its own.
+                whole: ()=>{
+                    const seam = instance.seam.diagnostics();
+                    const backend = instance.backend?.diagnostics() ?? null;
+                    return {
+                        seam,
+                        // Direct3D 10's and 11's rings, flat, where a report drops the
+                        // structure above.
+                        d3d10Rings: ringLine(seam?.direct3d10),
+                        // The bytes its resources hold in the bottle where they are drawn; the
+                        // recording side's are the cache's `heldByName`.
+                        d3d10Held: seam?.direct3d10?.renderer?.held ?? null,
+                        // Direct3D 8's and 9's, by pool, in the program's own memory: one copy.
+                        d3d9Held: seam?.device?.held ?? null,
+                        // And what the backend keeps beside it, which nobody is owed.
+                        d3d9Shadows: seam?.device?.shadows ?? null,
+                        // State the program set in the guest, and the calls that never
+                        // crossed: the saving is a number here, not a belief.
+                        shadow: instance.seam.shadow(),
+                        backend,
+                        // The dynamic buffers' uploads as numbers, for the same reason.
+                        ...reportedBufferTotals(backend, worker),
+                    };
                 },
             };
         },

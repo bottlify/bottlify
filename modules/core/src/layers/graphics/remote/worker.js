@@ -122,7 +122,6 @@ const NO_TEXELS = Object.freeze({ compressedDigest: { count: 0, bytes: 0, hash: 
 /**
  * @typedef {Object} CaptureAsked  a capture of what this worker is sent (`capture.js`)
  * @property {string} to  the URL each piece of it is posted to, in order
- * @property {boolean} [memory]  the guest memory the calls read is kept too
  * @property {number} [limit]  the most bytes it may be, before compression
  * @property {string} [commit]  the engine's, written into it
  */
@@ -817,7 +816,7 @@ export function serveGraphics(scope, deps){
         groupsBy = ()=>backend.bindGroups();
         cachedBy = ()=>backend.cached();
         shadersBy = ()=>backend.shaderStats();
-        uploadsBy = ()=>bufferTotals(backend);
+        uploadsBy = ()=>bufferTotals(backend.diagnostics());
         return { device, backend, adapter: gpuFacts(adapter.info, device) };
     };
 
@@ -893,8 +892,8 @@ export function serveGraphics(scope, deps){
         const rooms = createScratches(texelCache ? texelCache.space.hold : hold);
         const roomServices = {
             scratches: (/** @type {string} */ name)=>rooms.scratch(name),
-            holds: (/** @type {string} */ name, /** @type {number} */ length)=>
-                rooms.hold(name, length),
+            holds: (/** @type {string} */ name, /** @type {number} */ length,
+                /** @type {boolean | undefined} */ whole)=>rooms.hold(name, length, whole),
         };
         /** The frame table's place in the guest's memory (`placeOf`), -1 for none. */
         const table = lending?.frames ?? -1;

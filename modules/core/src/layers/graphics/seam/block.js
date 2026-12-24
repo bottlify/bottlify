@@ -300,7 +300,7 @@ export const GL_BLOCK = Object.freeze({
 });
 
 /**
- * And what the routines say of errors (`routines/proof.js`), which only the host clears.
+ * And what the routines say of errors (`routines/proof.js`), and the host answers.
  */
 export const GL_DOUBT = Object.freeze({
     /**
@@ -310,6 +310,8 @@ export const GL_DOUBT = Object.freeze({
     CALL: SHADOW.DRAWS_PENDING,
     /** Raised where a bound framebuffer's own buffers are chosen: its completeness may change. */
     BUFFERS: 68,
+    /** What a kept key was kept under: raised, every one kept before is none. Never 0. */
+    EPOCH: 72,
 });
 
 /** Where a context's proved arguments begin (`opengl/proofs.js`), from its block. */

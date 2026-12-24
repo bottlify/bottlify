@@ -17,6 +17,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { D3DFMT, D3DPOOL, D3DRS as D3DRS9, D3DSWAPEFFECT, D3D_OK } from './constants.js';
 import { D3DSAMP } from './samplerstates.js';
@@ -102,7 +104,8 @@ const STRIDE = 24;
 
 /**
  * @param {{ dumpDraws?: boolean, refusePipeline?: (descriptor: any) => string | null,
- *     model?: number, features?: string[], driverRules?: 'legacy' | 'current' }} [options]
+ *     model?: number, features?: string[], driverRules?: 'legacy' | 'current',
+ *     liveDump?: { dumpFrames: number, shaderText?: (id: string) => any } }} [options]
  */
 function harness(options = {}){
     const gpu = createFakeDevice({ refusePipeline: options.refusePipeline,
@@ -133,6 +136,7 @@ function harness(options = {}){
         divergence: (_api, detail, severity)=>(severity === 'loss' ? losses : reports)
             .push(detail),
         dumpDraws: options.dumpDraws ?? false,
+        ...(options.liveDump ? { liveDump: options.liveDump } : {}),
         ...(options.driverRules ? { driverRules: options.driverRules } : {}),
     });
     /** @type {{ device?: any }} */
@@ -2399,8 +2403,6 @@ test('draws cycling through textures on three samplers keep a bounded number of 
     async()=>{
         // Every draw binds a new triple of a hundred textures; the scene keeps them all.
         // A list of bindings kept for each triple met grows the heap a draw for good.
-        const v8 = await import('node:v8');
-        const vm = await import('node:vm');
         v8.setFlagsFromString('--expose-gc');
         const collect = /** @type {() => void} */ (vm.runInNewContext('gc'));
         const SAMPLERS = 3;
@@ -2587,4 +2589,105 @@ test('a draw samples as on a device that drew nothing before, two devices by tur
         }
         devices.forEach(device=>device.end());
         assert.ok(kinds.size > 48, `${kinds.size} pairs of modules, past sixteen a pixel shader`);
+    });
+
+test('a shader drawn with and released is let go of, where a dump may ask for the ones alive',
+    async()=>{
+        v8.setFlagsFromString('--expose-gc');
+        const collect = /** @type {() => void} */ (vm.runInNewContext('gc'));
+        const liveDump = /** @type {{ dumpFrames: number, shaderText?: (id: string) => any }} */ (
+            { dumpFrames: 0 });
+        const h = harness({ liveDump });
+        /** @type {{ ref: WeakRef<any>, id: number }[]} */
+        const made = [];
+        const drawAnother = async()=>{
+            /** @type {{ shader?: any }} */
+            const vs = {};
+            /** @type {{ shader?: any }} */
+            const ps = {};
+            assert.equal(h.device.CreateVertexShader(VERTEX_SHADER, vs), D3D_OK);
+            assert.equal(h.device.CreatePixelShader(PIXEL_SHADER, ps), D3D_OK);
+            h.device.SetVertexShader(vs.shader);
+            h.device.SetPixelShader(ps.shader);
+            await h.draw();
+            // The device holds the two set until others are.
+            for (const { shader } of [vs, ps])
+            {
+                made.push({ ref: new WeakRef(shader), id: shader.id });
+                shader.release();
+            }
+        };
+        for (let k = 0; k < 12; k++)
+        {
+            await drawAnother();
+        }
+        await new Promise(resolve=>setTimeout(resolve, 10));
+        collect();
+        const alive = made.filter(({ ref })=>ref.deref() !== undefined);
+        assert.ok(alive.length <= 4, `${alive.length} of ${made.length} alive`);
+        const last = /** @type {{ id: number }} */ (made.at(-1));
+        assert.ok(liveDump.shaderText?.(`ps${last.id}`)?.translations.length > 0,
+            'the one set is there to be asked for');
+        assert.equal(liveDump.shaderText?.(`ps${made[1].id}`), null, 'one gone answers nothing');
+    });
+
+test('a shader\'s text made anew after the draws that followed is the one its module was built of',
+    async()=>{
+        const liveDump = /** @type {{ dumpFrames: number, shaderText?: (id: string) => any }} */ (
+            { dumpFrames: 0 });
+        const h = harness({ liveDump, model: 3 });
+        let seed = 7;
+        const pick = (/** @type {readonly any[]} */ list)=>{
+            seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0;
+            return list[(seed >>> 8) % list.length];
+        };
+        /** @type {(tokens: readonly number[], kind: 'Vertex' | 'Pixel') => any} */
+        const made = (tokens, kind)=>{
+            /** @type {{ shader?: any }} */
+            const out = {};
+            assert.equal(h.device[`Create${kind}Shader`](tokens, out), D3D_OK);
+            return out.shader;
+        };
+        const vertex = [made(VERTEX_SHADER, 'Vertex'), made(VERTEX_SHADER, 'Vertex'), null];
+        const pixel = [made(PIXEL_SHADER, 'Pixel'), made([versionToken(SHADER_KIND.PIXEL, 1, 1),
+            OPCODE.TEX, 0xb00f0000, OPCODE.MOV, 0x800f0000, 0xb0e40000, END_TOKEN], 'Pixel'), null];
+        const states = [[D3DRS.FOGENABLE, [0, 1]], [D3DRS.FOGTABLEMODE, [0, 1, 3]],
+            [D3DRS.ALPHATESTENABLE, [0, 1]], [D3DRS.ALPHAFUNC, [3, 5, 7]],
+            [D3DRS.SHADEMODE, [1, 2]], [D3DRS9.SRGBWRITEENABLE, [0, 1]],
+            [D3DRS.CLIPPLANEENABLE, [0, 1, 3]], [D3DRS.LIGHTING, [0, 1]]];
+        h.device.SetTexture(0, h.texture);
+        for (let draw = 0; draw < 200; draw++)
+        {
+            h.device.SetVertexShader(pick(vertex));
+            h.device.SetPixelShader(pick(pixel));
+            const [state, values] = pick(states);
+            assert.equal(h.device.SetRenderState(state, pick(values)), D3D_OK);
+            h.device.SetSamplerState(0, D3DSAMP.ADDRESSU, pick([1, 2, 4]));
+            await h.draw();
+        }
+        const built = new Set(h.gpu.of('createShaderModule').map(({ descriptor })=>
+            descriptor.code));
+        let again = 0;
+        for (const [stage, shaders] of /** @type {[string, any[]][]} */ (
+            [['vs', vertex], ['ps', pixel]]))
+        {
+            for (const shader of shaders.filter(Boolean))
+            {
+                for (const { tag, wgsl } of liveDump.shaderText?.(`${stage}${shader.id}`)
+                    .translations ?? [])
+                {
+                    // The plain one is asked what it reads and writes, and never built.
+                    if (tag !== 'vs')
+                    {
+                        assert.ok(built.has(wgsl), `${stage}${shader.id} ${tag}`);
+                        again++;
+                    }
+                }
+            }
+        }
+        assert.ok(again > 40, `${again} made anew`);
+        assert.deepEqual(h.losses, []);
+        const { shaderTexts } = h.device.diagnostics();
+        assert.ok(shaderTexts.madeAnew >= again && shaderTexts.held < 5,
+            JSON.stringify(shaderTexts));
     });

@@ -116,12 +116,11 @@
  * @property {'software'} [gpuAdapter]  The browser's software WebGPU adapter (SwiftShader,
  *     `forceFallbackAdapter`) in place of the GPU: pictures judged on a renderer a driver
  *     cannot distort. The browser has to offer one (Chrome: --enable-unsafe-swiftshader).
- * @property {'sm1' | 'sm2' | 'sm3' | 'sm4' | 'host'} [gpuProfile]  The profile the
- *     video adapter is shown with (`GPU_PROFILES` in `layers/graphics/seam/adapter.js`):
- *     a known card of that shader model, by its PCI ids and with its shader versions,
- *     for a program that picks its render path from the cards it knows and takes its
- *     weakest on one it does not. 'host' or absent, the adapter is shown with the
- *     browser's vendor and model 3. Its name stays Bottlify's either way.
+ * @property {'sm1' | 'sm2' | 'sm3' | 'sm4' | 'sm5' | 'host'} [gpuProfile]  The card the video
+ *     adapter is shown as (`VIDEO_CARDS` in `layers/win32/devices.js`): a known card of that
+ *     shader model, for a program that picks its render path from the cards it knows and
+ *     takes its weakest on one it does not. 'host': the browser's vendor and model 3. Absent,
+ *     a card of `graphicsApi`'s years (`layers/graphics/choice.js`). Its name is Bottlify's.
  * @property {boolean} [sampleJs]  Keep the browser's sampler of this thread's JavaScript
  *     running and report what it spends its time in, function by function, as the
  *     `js` table (`host/js-samples.js`). Needs `Document-Policy: js-profiling` on
@@ -265,7 +264,7 @@
  *           processors the program is told it has -- by every road Windows has to say
  *           it -- and the executors that run its threads at once, each a worker past
  *           the process's own thread; 1 to 32. Unset, in a browser whose page can share
- *           memory two fewer than the host's processors, at most eight
+ *           memory two fewer than the host's processors, at most two
  *           (`automaticCores`); elsewhere, and in node unless `BOTTLIFY_CORES` names
  *           them, one. On a page that cannot share memory the program runs on one and
  *           is told of one.
@@ -383,14 +382,14 @@
  * @property {import('./layers/graphics/webgpu/features.js').GpuFacts} [gpu]  Of the GPU that
  *     draws, what programs are told: the run's own to fill, from who draws.
  * @property {{ presenter?: any, compressedTextures?: boolean, maxFrameLatency?: number,
- *     guestCode?: boolean, guestTraps?: string[], worker?: any,
+ *     videoMemory?: number, guestCode?: boolean, guestTraps?: string[], worker?: any,
  *     driverRules?: 'legacy' | 'current', display?: { send: (frame: any) => void,
  *     bytes: (length: number) => Uint8Array | null, figures?: () => Record<string, number> } }}
  *           [graphics]
  *           The graphics layer's configuration (docs/core/configuration.md,
  *           graphics), forwarded to it as given: `compressedTextures`
- *           turns the block-compressed upload path on where the device has the
- *           feature (BC, or for OpenGL's DXT1 ASTC where there is no BC), and
+ *           false decodes DXT textures, which otherwise stay blocks where the device
+ *           has the feature (BC, or for OpenGL's DXT1 ASTC where there is no BC), and
  *           `maxFrameLatency` is how many frames the device may
  *           still be working on when a present answers (three; zero for no
  *           bound), a bound the run's presenter keeps. `graphics.presenter` is

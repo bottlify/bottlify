@@ -36,6 +36,7 @@ import { createCriticalSections } from './kernel32/critical.js';
 import { CRITICAL_SECTION } from './kernel32/lock-code.js';
 import { createLocaleFunctions, decodeAnsi, encodeAnsi } from './kernel32/locale.js';
 import { createGuest } from './common/guest.js';
+import { hasNvapi, videoCard } from './devices.js';
 import { guestEntry } from './msvcrt/guest-code.js';
 import * as kernel32InGuest from './kernel32/inguest.js';
 import { COMPILED as KERNEL32_COMPILED } from './kernel32/inguest.calls.js';
@@ -323,13 +324,6 @@ const ERROR_NOT_SUPPORTED = 50;
 const TOKEN_ALL_ACCESS = 0x000f01ff;
 
 /**
- * The nvapi interfaces there are, by the id nvapi_QueryInterface is asked
- * with (the SDK's nvapi_interface.h): a start and an end that succeed, and
- * nothing between them, every other id absent.
- */
-const NVAPI_INTERFACES = new Map([[0x0150e828, 'NvAPI_Initialize'], [0xd22bdd7e, 'NvAPI_Unload']]);
-
-/**
  * The kinds of handle a child started with bInheritHandles takes besides pipe
  * ends: the objects a process on the same thread can hold as they are.
  */
@@ -513,6 +507,8 @@ export function createWin32Module(){
             /** @type {import('./kernel32/process-memory.js').PageState} */
             const pageState = (address, until, into)=>/** @type {any} */ (libraries['KERNEL32.dll'])[
                 PAGE_STATE](address, until, into);
+            // The machine's one video card, whoever is asked for it.
+            const card = videoCard(config?.videoCard);
             const guest = createGuest(/** @type {import('./common/guest.js').GuestMemory} */ (
                 /** @type {unknown} */ (memory)), pointerSize,
             (address, length)=>accessibleSpan(pageState, address, length, 'direct') === length);
@@ -1080,28 +1076,6 @@ export function createWin32Module(){
              */
             const runProcesses = ()=>listProcesses(kernel, { id: processId,
                 parent: (config?.parentProcessId ?? 0) >>> 0, path: modules.imagePath() });
-            /**
-             * nvapi under its name: the library a program links for it starts
-             * the driver's interface, and loads it again at every call while
-             * that fails.
-             *
-             * @param {string} name
-             */
-            const nvapi = name=>({
-                nvapi_QueryInterface: {
-                    sig: 'void *nvapi_QueryInterface(unsigned int id)',
-                    convention: 'cdecl',
-                    handler: (/** @type {number[]} */ [id])=>{
-                        const found = NVAPI_INTERFACES.get(id >>> 0);
-                        return found ? /** @type {any} */ (modules.find(name))?.addressOf(found) ?? 0
-                            : 0;
-                    },
-                },
-                // NVAPI_OK: started, and nothing it offers.
-                NvAPI_Initialize: { argBytes: 0, convention: 'cdecl', handler: ()=>0 },
-                NvAPI_Unload: { argBytes: 0, convention: 'cdecl', handler: ()=>0 },
-            });
-
             /** Where kernel32 put one of its routines that runs in the guest. @param {string} name */
             const kernel32Export = name=>modules.find('kernel32.dll')?.addressOf?.(name) ?? 0;
             /**
@@ -3027,6 +3001,7 @@ export function createWin32Module(){
                     registry: com, vtables: comVtables, heap, guest,
                     physicalMemory, processors: processors.count(), windows: reported,
                     divergence: config?.divergence, processorMhz: config?.processorMhz,
+                    card,
                 });
             });
 
@@ -3083,6 +3058,7 @@ export function createWin32Module(){
                 registerDxDiagClasses({
                     registry: com, vtables: comVtables, heap, guest,
                     windows, directx, screen: config?.screen, physicalMemory,
+                    card,
                     divergence: config?.divergence,
                 });
             });
@@ -4173,6 +4149,9 @@ export function createWin32Module(){
                             memory.compareExchangeU64(address, expected, value),
                         currentThread: ()=>kernel.currentThread(),
                         park: (/** @type {any} */ thread)=>bridge.park(thread),
+                        goesOnAt: (/** @type {any} */ thread)=>bridge.goesOnAt(thread),
+                        sendOn: (/** @type {any} */ thread, /** @type {any} */ where)=>
+                            bridge.sendOn(thread, where),
                         critical,
                         /** @param {number} bytes */
                         allocate: bytes=>heap.allocate(bytes),
@@ -5001,6 +4980,7 @@ export function createWin32Module(){
                     files: volume,
                     windows,
                     directx: directx?.version,
+                    videoCard: card,
                 }),
 
                 'LZ32.dll': ({ createLzFunctions })=>
@@ -5278,15 +5258,18 @@ export function createWin32Module(){
                 // Libraries every Windows has and nothing here calls into: a
                 // program loads them to learn whether LoadLibraryEx searches
                 // System32 alone, and asks again on every call while they fail.
-                // The display driver's interface, there because the adapter is
-                // NVIDIA's: it offers no function, so a program takes the path
-                // it takes on a driver without the one it asks for. Missing,
-                // the library linked into a program loads it at every call.
-                'nvapi.dll': ()=>nvapi('nvapi.dll'),
-                'nvapi64.dll': ()=>nvapi('nvapi64.dll'),
                 'cryptbase.dll': ()=>({}),
                 'cryptnet.dll': ()=>({}),
                 'msasn1.dll': ()=>({}),
+
+                // The display driver's interface, where the card's driver brings one: a
+                // program tells whose card this is by whether the library loads.
+                ...Object.fromEntries((hasNvapi(card)
+                    ? ['nvapi.dll', 'nvapi64.dll'] : []).map(library=>[library,
+                    (/** @type {any} */ { createNvapiFunctions })=>createNvapiFunctions({
+                        guest, card, divergence: config?.divergence,
+                        addressOf: (/** @type {string} */ name)=>
+                            /** @type {any} */ (modules.find(library))?.addressOf(name) ?? 0 })])),
 
                 'SFC.dll': ({ createSfcFunctions })=>createSfcFunctions({ guest, files: volume }),
                 // The OLE dialogs MFC's library imports by number, embedding or not.
@@ -5514,6 +5497,7 @@ export function createWin32Module(){
                 // program's own callback on the thread that asked.
                 'SETUPAPI.dll': ({ createSetupapiFunctions })=>createSetupapiFunctions({
                     guest,
+                    videoCard: card,
                     setLastError: setError,
                     setLastErrorFor: setErrorOn,
                     files: volume,
@@ -6041,6 +6025,7 @@ export function createWin32Module(){
                     // program picks its mode from this and would otherwise be
                     // offered one the device it then creates does not have.
                     screen: config?.screen,
+                    videoCard: card,
                     // The user's profile SystemParametersInfo keeps settings in.
                     registry: hive,
                     // The desktop's background where no window is, when the
@@ -7702,6 +7687,8 @@ export function createWin32Module(){
                  * one particular thing, and a count of messages does not say which.
                  */
                 messages: ()=>queue.diagnostics(),
+                /** What was drawn with GDI on render targets (`gdi32/target-draws.js`). */
+                targetDraws: ()=>gdi.targetDraws(),
 
                 /**
                  * Which messages a window procedure is still inside.
@@ -7755,6 +7742,9 @@ export function createWin32Module(){
                  * calls it still learns of a deactivation that came and went.
                  */
                 applicationDeactivations: ()=>windowService.deactivations(),
+                /** Whether each page there may be written, by its protection: what a system
+                 * probes an out-pointer for. */
+                writable,
 
                 /**
                  * One event of the mouse or the keyboard as the device reported
@@ -7986,6 +7976,7 @@ export function createWin32Module(){
                     // Apart from the queues' other figures, which a report leaves out
                     // as too many and too deep.
                     looks: current ? current.messages().looks : null,
+                    targetDraws: current ? current.targetDraws() : null,
                     // What is left of the one arena everything the guest is handed
                     // comes out of. A program sizes its own caches from this, so a
                     // layer that takes from it and never gives back does not merely
@@ -7993,11 +7984,14 @@ export function createWin32Module(){
                     heap: current ? current.heap().diagnostics() : null,
                     mappings: current ? current.mappings() : null,
                     refusedOpens: current ? current.refusedOpens() : [],
+                    exitCode: current ? current.exitCode() : null,
+                },
+                whole: ()=>({
+                    // Of all the handles, the pipes'; every window, and the messages each is in.
                     pipes: current ? current.pipes() : [],
                     windows: current ? current.windows() : [],
                     windowProcedures: current ? current.windowProcedures() : [],
-                    exitCode: current ? current.exitCode() : null,
-                },
+                }),
             };
         },
 

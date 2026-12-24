@@ -65,6 +65,8 @@ const PURE_GETTERS = new Set([
     // hands one out, and whether a map waits for a copy into the resource --
     // never, on a device with no renderer, whose map is the played one's.
     'supports', 'pendingReadback',
+    // OpenGL's: the buffers whose bytes this side has to ask for, and those bytes come.
+    'storesAsked', 'storeVersion', 'takeStore',
     // OpenGL's: which of a ring run's draws' copied indices still lie at their address, by
     // this side's write watch (`playRing`); the run made then is what is sent.
     'ringMarks',
@@ -257,6 +259,31 @@ function lockedLength(name, args, out){
  * the object was left with (`countTo` in `createRecording`).
  */
 const REFS_TO = '#refsTo';
+
+/**
+ * The record after a call that made objects: how many the recording has numbered, and the
+ * call. The played side holds its own numbers to it.
+ */
+const MADE = '#made';
+
+/** What stands at the number of an object the played side has none for. */
+class Lost {
+    /** @param {number} hr  what a call on it answers */
+    constructor(hr){
+        this.hr = hr;
+    }
+}
+
+const E_FAIL = 0x80004005;
+/** @param {any} answer  a call's */
+const isRefusal = answer=>typeof answer === 'number' && answer >>> 31 !== 0;
+/** A played side given nobody to tell of a loss ends at it. @param {string} detail */
+const neverLost = detail=>{
+    throw new Error(`remote: ${detail}`);
+};
+/** @param {any} answer  a call's */
+const saidOf = answer=>(typeof answer === 'number' ? `0x${(answer >>> 0).toString(16)}`
+    : answer instanceof Promise ? 'a promise' : typeof answer);
 
 /**
  * Takes or gives back references on a played object until its count is the
@@ -1886,6 +1913,35 @@ export function createRecording(options){
         return copy;
     };
 
+    /** The call that made objects, until `MADE` says so. @type {string | null} */
+    let madeBy = null;
+    let madeId = -1;
+    /** Says what `madeBy` made, ahead of whatever record names it. */
+    const sendMade = ()=>{
+        const name = madeBy;
+        madeBy = null;
+        if (transport.ended?.())
+        {
+            return;
+        }
+        transport.writing?.();
+        if (madeId < 0)
+        {
+            writer.u8(OP.CALL);
+            writer.u32(0);
+            madeId = writer.string(MADE);
+            writer.u8(2);
+        }
+        else
+        {
+            writer.call(0, madeId, 2);
+        }
+        writer.value(next, refOf);
+        writer.value(name, refOf);
+        writer.u8(0);
+        called(WAIT.NONE, MADE);
+    };
+
     /** The number `refsTo` has in the writer's table, once it has one. */
     let refsToId = -1;
     const countSite = createSite();
@@ -2012,6 +2068,7 @@ export function createRecording(options){
         const paced = PACED.has(name);
         const mayAnswer = answers.has(name);
         const making = handsOut(name);
+        const creating = name.startsWith('Create') || name.startsWith('OpenShared');
         const copies = COPIES[name];
         const pure = PURE_GETTERS.has(name);
         const referring = name === 'addRef' || name === 'release';
@@ -2284,6 +2341,7 @@ export function createRecording(options){
                 // Whatever the call did, the record is finished, so the next
                 // one starts where it should.
                 writer.u8((allocs.length ? SECTION.ALLOCS : 0) | (replies ? SECTION.REPLIES : 0)
+                    | (creating && isRefusal(result) ? SECTION.REFUSED : 0)
                     | (lent.length > 0 ? SECTION.LENT : 0));
                 if (allocs.length)
                 {
@@ -2330,7 +2388,12 @@ export function createRecording(options){
                     }
                 }
             }
+            const numbered = next;
             bindAll(result, making ? args : NOTHING, bind);
+            if (next !== numbered)
+            {
+                madeBy = name;
+            }
             if (LEVELS.has(name))
             {
                 const out = args[count - 1];
@@ -2439,6 +2502,13 @@ export function createRecording(options){
                 {
                     return copyInTurn(applied[copies.into], moves, coming);
                 }
+                // A target locked while the pixels a copy asked for are on their way.
+                const pixels = name === 'LockRect' || name === 'GetDC'
+                    ? pixelsComing.get(target) : undefined;
+                if (pixels && result === 0)
+                {
+                    return pixels.filled.then(()=>0);
+                }
                 return typeof result === 'object' ? answerOf(result) : result;
             }
             if (name === 'GetRenderTargetData' && applied[1])
@@ -2475,7 +2545,12 @@ export function createRecording(options){
                 return S_FALSE;
             }
             const reply = /** @type {PlayedAnswer | Promise<PlayedAnswer>} */ (
-                ask(name));
+                ask(name, target.pixelsLost ? ({ answer })=>{
+                    if (answer !== 0)
+                    {
+                        target.pixelsLost();
+                    }
+                } : undefined));
             return reply instanceof Promise ? tookLater(reply, args.slice())
                 : took(args, reply);
         };
@@ -2524,7 +2599,12 @@ export function createRecording(options){
             nested++;
             try
             {
-                return make(target, args, count);
+                const result = make(target, args, count);
+                if (madeBy !== null && depth === 0)
+                {
+                    sendMade();
+                }
+                return result;
             }
             finally
             {
@@ -3067,6 +3147,8 @@ const viewsInto = (value, buffer)=>{
  *     ahead of the call that reads it, read where the memory is read. The copies a
  *     call describes are the caller's, made in the program's memory already
  * @param {import('./counted.js').Counting} [options.counting]  as the recording's
+ * @param {(detail: string) => void} [options.lose]  told of an object one side made and the other
+ *     did not; with nobody to tell, the played side ends there
  * @returns {{ play: (call: import('./wire.js').ReadCall) => any, allocate: () => number,
  *     object: (number: number) => any, counts: () => OcclusionCount[],
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
@@ -3082,7 +3164,7 @@ const viewsInto = (value, buffer)=>{
  *     at the objects at a count of zero took when the batch made one;
  *     `spent` gives a read batch's buffer back once nothing played from it needs it
  */
-export function createPlayer({ root, lend, counting = D3D_COUNTS }){
+export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLost }){
     /** @param {number} slot @param {number} address @param {number} length */
     const ahead = (slot, address, length)=>lend.ahead(slot, address, length);
     /** @param {number} slot @param {number} address @param {number} length */
@@ -3226,7 +3308,52 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS }){
         get: (_, key)=>(typeof key === 'string' && key !== 'addRef'
             ? ()=>active?.replies?.[replied++] : undefined),
     });
-    const reader = createReader({ ref: objectAt, service: ()=>standIn, run: RUN });
+    /** An argument: none where this side has none for it. @param {number} number */
+    const argumentAt = number=>{
+        const object = objectAt(number);
+        return object instanceof Lost ? null : object;
+    };
+    const reader = createReader({ ref: argumentAt, service: ()=>standIn, run: RUN });
+
+    /** What the last call that may make objects answered here. @type {any} */
+    let lastMade;
+    /**
+     * Keeps this side's numbers the recording's after a call that made objects on one side and
+     * not the other: what is missing here is lost, said with both answers, and what the program
+     * was refused goes back.
+     *
+     * @param {number} count  how many the recording has numbered
+     * @param {string} name  its call
+     */
+    const holdNumbers = (count, name)=>{
+        if (objects.length === count)
+        {
+            return;
+        }
+        const missing = count - objects.length;
+        lose(missing > 0 ? `${name} gave the program ${missing} object(s) and answered`
+            + ` ${saidOf(lastMade)} where it is drawn: every call on them is lost`
+            : `${name} refused the program and answered ${saidOf(lastMade)} where it is drawn:`
+            + ` ${-missing} object(s) made for nobody`);
+        const refused = isRefusal(lastMade) ? lastMade : E_FAIL;
+        while (objects.length < count)
+        {
+            objects.push(new Lost(refused));
+            countKnown.push(true);
+        }
+        while (objects.length > count)
+        {
+            const number = objects.length - 1;
+            const extra = objectAt(number);
+            objects.length = countKnown.length = number;
+            uncounted.delete(number);
+            counters.delete(number);
+            if (extra?.refCount > 0)
+            {
+                extra.release();
+            }
+        }
+    };
 
     /** @param {object} object */
     const bind = object=>{
@@ -3277,9 +3404,46 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS }){
             : { answer: value, outs }));
     };
 
+    /**
+     * A call on an object this side has none for, whose loss was said: it does nothing, its
+     * lends are given back, and one waited for is refused.
+     *
+     * @param {Lost} target @param {import('./wire.js').ReadCall} call
+     */
+    const playLost = (target, call)=>{
+        if (call.op === OP.GET)
+        {
+            // The recording numbered what it read.
+            objects.push(target);
+            countKnown.push(true);
+            return undefined;
+        }
+        if (call.op !== OP.CALL)
+        {
+            return undefined;
+        }
+        if (call.lentCount)
+        {
+            eachLend(call, takeLend);
+        }
+        lastMade = target.hr;
+        if (call.m === 'diagnostics' || call.m === 'reachable')
+        {
+            // Asked of an object that is gone too, and answered the same.
+            const none = call.m === 'reachable' ? false : null;
+            return call.wait === WAIT.ANSWER ? { answer: none, outs: call.a?.slice() ?? [] } : none;
+        }
+        return call.wait === WAIT.ANSWER ? { answer: target.hr, outs: call.a?.slice() ?? [] }
+            : undefined;
+    };
+
     return {
         play(call){
             const target = /** @type {any} */ (objectAt(call.t));
+            if (target instanceof Lost && call.op !== OP.LENT)
+            {
+                return playLost(target, call);
+            }
             if (call.op === OP.GET)
             {
                 // The recording sends a read only when it numbered what it
@@ -3326,6 +3490,11 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS }){
             if (target === undefined && playing === 'diagnostics')
             {
                 return call.wait === WAIT.ANSWER ? { answer: null, outs: args.slice() } : null;
+            }
+            if (playing === MADE)
+            {
+                holdNumbers(args[0], args[1]);
+                return undefined;
             }
             if (playing === REFS_TO)
             {
@@ -3376,19 +3545,28 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS }){
             {
                 holdAsCounted(call.t, target);
             }
-            bindAll(answer, handsOut(playing) ? args : NOTHING, bind);
+            const hands = handsOut(playing);
+            const before = objects.length;
+            bindAll(answer, hands ? args : NOTHING, bind);
+            if (hands)
+            {
+                lastMade = answer;
+                if (call.refused)
+                {
+                    holdNumbers(before, playing);
+                }
+            }
             /** Whether the occlusion counts held go with the answer. */
             const counted = playing === counting.poll && call.wait === WAIT.ANSWER
                 && counting.counts(target);
-            if (remaining)
+            // A creation refused here alone is a loss, which `MADE` says next.
+            if (remaining && !(hands && isRefusal(answer)))
             {
                 // What the played device answered says which way it went: a
                 // refusal (a Reset the device took as lost, with resources it
                 // still counts live) or a call that made fewer objects.
-                const said = typeof answer === 'number' ? `0x${(answer >>> 0).toString(16)}`
-                    : answer instanceof Promise ? 'a promise' : typeof answer;
                 throw new Error(`remote: ${playing} allocated less on the played device: it`
-                    + ` answered ${said}, ${remaining} of the recording's objects`
+                    + ` answered ${saidOf(answer)}, ${remaining} of the recording's objects`
                     + ' not made');
             }
             if (answer instanceof Promise)
@@ -3420,6 +3598,11 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS }){
          */
         counts: heldCounts,
         allocate(){
+            // The program was refused before it had this address, and so is this side.
+            if (active?.refused && allocated >= active.allocCount)
+            {
+                return 0;
+            }
             if (!active || allocated >= active.allocCount)
             {
                 throw new Error('remote: the played device allocated more than the recorded one'
@@ -3523,7 +3706,9 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  * @param {(memory: PlayedMemory) => R} make
  * @param {{ write: (address: number, bytes: Uint8Array) => void, takesIn?: boolean,
  *     borrower?: import('./lending.js').Borrower, pointerSize?: 4 | 8,
- *     counting?: import('./counted.js').Counting }} options
+ *     counting?: import('./counted.js').Counting,
+ *     lose?: (detail: string) => void }} options
+ *     `lose`, told of what one side made and the other did not;
  *     `write`, where what the device writes outside a call goes (pixels read back,
  *     which the program waits for); `borrower`, the lending's reading side, which
  *     reads the run's memory: both required, so nothing is dropped or copied;
@@ -3535,7 +3720,7 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  *     counts: () => OcclusionCount[] }}
  */
 export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn = false,
-    counting = D3D_COUNTS })
+    counting = D3D_COUNTS, lose = neverLost })
 {
     if (typeof write !== 'function')
     {
@@ -3563,7 +3748,7 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
         },
         free: ()=>{},
     });
-    const live = createPlayer({ root, lend: memory, counting });
+    const live = createPlayer({ root, lend: memory, counting, lose });
     player = live;
     return {
         root,
