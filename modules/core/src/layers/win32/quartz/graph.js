@@ -1118,14 +1118,13 @@ function createQuartz(host, base){
     };
 
     /**
-     * Connect and ConnectDirect: the output pin's IPin::Connect with the input
-     * pin and the type, as the documentation has ConnectDirect do; the graph's
-     * own source pin connects through its streaming half.
+     * ConnectDirect leaves negotiation to the output pin. Connect can also
+     * use transforms the program has already added to the graph.
      *
      * @param {FilterGraphState} graph @param {number} out @param {number} into
-     * @param {number} [type]  The AM_MEDIA_TYPE, 0 for any.
+     * @param {number} [type]  ConnectDirect supplies an AM_MEDIA_TYPE or NULL.
      */
-    const connectPins = async(graph, out, into, type = 0)=>{
+    const connectPins = async(graph, out, into, type)=>{
         const source = graph.source;
         if (streaming && source && host.stream?.objectAt(out) === source.pin)
         {
@@ -1136,9 +1135,13 @@ function createQuartz(host, base){
         {
             return out === 0 || into === 0 ? E_POINTER : VFW_E_CANNOT_CONNECT;
         }
-        // IPin::Connect, the vtable's fourth slot.
-        return (await stream.callGuest(guest.method(out, 3), [out, into, type],
-            stream.currentThread())) | 0;
+        const thread = stream.currentThread();
+        if (type === undefined && streaming)
+        {
+            return streaming.connectGraph(thread, graph.filters, out, into);
+        }
+        return (await stream.callGuest(guest.method(out, VTABLE.PinConnect),
+            [out, into, type ?? 0], thread)) | 0;
     };
 
     /**

@@ -245,6 +245,11 @@ sequenceDiagram
   AddFilter uses the supplied name or the filter's own name. The graph assigns
   a numeric suffix to resolve duplicates and a number to an unnamed filter.
   FindFilterByName reads the live names and returns one filter reference.
+  ConnectDirect calls the output pin once. Connect also tries free pins on
+  transforms already in the graph, newest first. It preserves the direct
+  result on success. A leading tilde in a pin name excludes it from automatic
+  selection. If a route fails, the graph
+  disconnects both ends of each link it made on that route.
   The graph follows connected pins to pause, run and stop downstream filters
   first. A producer can send a segment and samples before Pause returns.
   Both passes of Run stay on the calling thread. Before pausing its filters

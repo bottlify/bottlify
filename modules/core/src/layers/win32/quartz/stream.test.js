@@ -903,3 +903,110 @@ testAtWidths('Pause chooses one clock for the graph unless the caller disabled i
         assert.equal(refs, 0);
         assert.equal(held, 0);
     });
+
+testAtWidths('Connect can use joined transforms and unwinds a rejected branch', async width=>{
+    const m = machine(width);
+    const { guest, stream } = m.host;
+    const registry = createComRegistry();
+    registerQuartzClasses(registry, /** @type {any} */ (m.host));
+    const object = registry.create(CLSID_FILTER_GRAPH);
+    assert.ok(object);
+    const graph = stream.publish(object, IID_IGRAPH_BUILDER);
+    const rejected = 0x8004022a;
+    const ignored = ()=>0x80004001;
+    const peer = new Map();
+    const routes = new Map();
+    let refs = 0;
+    let refused = 0;
+    let hiddenPin = 0;
+    const add = ()=>++refs;
+    const drop = ()=>--refs;
+    /** @param {number} at @param {number} value */
+    const give = (at, value)=>{
+        guest.setPtr(at, value);
+        add();
+        return S_OK;
+    };
+    /** @param {number} direction */
+    const pin = direction=>m.guestObject([ignored, add, drop,
+        ([self, into])=>{
+            if (!routes.get(self)?.includes(into))
+            {
+                return rejected;
+            }
+            peer.set(self, into);
+            peer.set(into, self);
+            return S_FALSE;
+        }, ignored, ([self])=>{
+            refused++;
+            peer.delete(self);
+            return S_OK;
+        }, ([self, out])=>peer.has(self) ? give(out, peer.get(self)) : 0x80040209,
+        ignored, ([self, out])=>{
+            const info = PIN_INFO.at(width);
+            guest.setPtr(out + info.pFilter, 0);
+            guest.set32(out + info.dir, direction);
+            guest.writeWide(out + info.achName, self === hiddenPin ? '~hidden' : 'visible');
+            return S_OK;
+        }, ([, out])=>(guest.set32(out, direction), S_OK)]);
+    const transform = async()=>{
+        const input = pin(0);
+        const output = pin(1);
+        const filter = m.guestObject([ignored, add, drop, ignored, ignored, ignored, ignored,
+            ignored, ignored, ignored, ([, out])=>{
+                let index = 0;
+                const list = m.guestObject([ignored, add, drop, ([, , at])=>{
+                    if (index >= 2)
+                    {
+                        return S_FALSE;
+                    }
+                    return give(at, index++ ? output : input);
+                }]);
+                return give(out, list);
+            }, ignored, ignored, ()=>S_OK]);
+        assert.equal(await m.invoke(graph, 'AddFilter', [filter, 0]), S_OK);
+        return { input, output };
+    };
+    const source = pin(1);
+    const sink = pin(0);
+    const first = await transform();
+    const second = await transform();
+    const dead = await transform();
+    const hidden = await transform();
+    hiddenPin = hidden.input;
+    routes.set(source, [first.input, dead.input, hidden.input]);
+    routes.set(hidden.output, [sink]);
+    routes.set(first.output, [second.input]);
+    routes.set(second.output, [sink]);
+    const held = refs;
+    assert.equal(await m.invoke(graph, 'ConnectDirect', [source, sink, 0]) >>> 0, rejected);
+    assert.equal(peer.size, 0);
+    assert.equal(await m.invoke(graph, 'Connect', [source, sink]), S_OK);
+    assert.equal(peer.get(source), first.input);
+    assert.equal(peer.get(first.output), second.input);
+    assert.equal(peer.get(second.output), sink);
+    assert.equal(peer.has(dead.input), false);
+    assert.equal(peer.has(hiddenPin), false);
+    assert.equal(refused, 2);
+    assert.equal(refs, held);
+    await releaseAll(object);
+    assert.equal(peer.size, 0);
+    assert.equal(refs, 0);
+});
+
+testAtWidths('a direct connection returns the successful status of the output pin', async width=>{
+    const m = machine(width);
+    const registry = createComRegistry();
+    registerQuartzClasses(registry, /** @type {any} */ (m.host));
+    const graph = registry.create(CLSID_FILTER_GRAPH);
+    assert.ok(graph);
+    const builder = m.host.stream.publish(graph, IID_IGRAPH_BUILDER);
+    const ignored = ()=>E_NOINTERFACE;
+    const into = m.guestObject([ignored]);
+    const from = m.guestObject([ignored, ignored, ignored, ([, peer])=>{
+        assert.equal(peer, into);
+        return 0x40200;
+    }]);
+    assert.equal(await m.invoke(builder, 'Connect', [from, into]), 0x40200);
+    await releaseAll(graph);
+});
