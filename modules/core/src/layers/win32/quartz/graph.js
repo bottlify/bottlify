@@ -42,6 +42,7 @@ import {
 import { CLSID_ASYNC_READER, CLSID_MEMORY_ALLOCATOR, CLSID_SYSTEM_CLOCK } from './interfaces.js';
 import { createFilterBase, IID_IENUM_FILTERS } from './filter.js';
 import { createFileSource, IID_IFILE_SOURCE_FILTER } from './filesource.js';
+import { dispatch } from './automation.js';
 import { audioControls, basicAudio, levelAudio } from './controls.js';
 import { createRenderers } from './renderers.js';
 import { createParsers } from './splitters.js';
@@ -1618,8 +1619,9 @@ function createQuartz(host, base){
             && rect[3] === graph.video.height ? S_OK : S_FALSE;
     };
 
-    /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
+    /** @type {Record<string, import('../common/com-interface.js').Method<FilterGraphState>>} */
     const basicVideo = {
+        ...dispatch(host.filters, IID_IBASIC_VIDEO),
         /** HRESULT get_AvgTimePerFrame(REFTIME *pAvgTimePerFrame) */
         get_AvgTimePerFrame: (graph, [out])=>answerDouble(out,
             1 / (graph.source?.clip?.fps || graph.clip?.fps || Infinity)),
