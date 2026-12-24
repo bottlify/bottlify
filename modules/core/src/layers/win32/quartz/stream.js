@@ -73,6 +73,7 @@ const VFW_E_MEDIA_TIME_NOT_SET = 0x80040251;
 
 const PINDIR_OUTPUT = 1;
 const AM_FILTER_MISC_FLAGS_IS_RENDERER = 1;
+const AM_SEEKING_RETURN_TIME = 8;
 const PIN_NAME = 'Output';
 
 const STATE_STOPPED = 0;
@@ -231,16 +232,22 @@ export function createStreaming(host){
     };
 
     /**
-     * Renderers ask upstream through their pins. The last stream sets the graph's limit.
-     * @param {number[]} filters @param {number} slot @param {number} out @param {boolean} seconds
+     * Renderers ask upstream through their pins. Every stream receives a seek.
+     * The last stream sets the graph's limit.
+     * @param {any} thread @param {number[]} filters @param {number} slot
+     * @param {number[]} args @param {boolean} [seconds]
      */
-    const seekLimit = async(filters, slot, out, seconds)=>{
+    const seek = async(thread, filters, slot, args, seconds = false)=>{
+        const setting = slot === VTABLE.SeekingSetPositions;
+        const out = args[0];
         if (!filters.length)
         {
-            guest.set64(out, 0n);
+            if (!setting)
+            {
+                guest.set64(out, 0n);
+            }
             return E_NOTIMPL;
         }
-        const thread = host.currentThread();
         const iid = host.allocate(16 + guest.pointerSize);
         if (!iid)
         {
@@ -249,6 +256,8 @@ export function createStreaming(host){
         try
         {
             guest.setGuid(iid, IID_IMEDIA_SEEKING);
+            const current = setting ? guest.i64(out) : 0n;
+            const stop = setting ? guest.i64(args[2]) : 0n;
             let latest = null;
             for (let i = filters.length - 1; i >= 0; --i)
             {
@@ -268,7 +277,17 @@ export function createStreaming(host){
                 }
                 try
                 {
-                    const result = await call(thread, seeking, slot, [out]);
+                    // Each stream starts with the original input unless the caller
+                    // requested the preceding filter's adjusted time in place.
+                    if (setting && !(args[1] & AM_SEEKING_RETURN_TIME))
+                    {
+                        guest.set64(out, current);
+                    }
+                    if (setting && !(args[3] & AM_SEEKING_RETURN_TIME))
+                    {
+                        guest.set64(args[2], stop);
+                    }
+                    const result = await call(thread, seeking, slot, args);
                     if (result === E_NOTIMPL)
                     {
                         continue;
@@ -278,7 +297,7 @@ export function createStreaming(host){
                         return result;
                     }
                     const time = guest.i64(out);
-                    if (latest === null || time > latest)
+                    if (setting || latest === null || time > latest)
                     {
                         latest = time;
                     }
@@ -290,7 +309,10 @@ export function createStreaming(host){
             }
             if (latest === null)
             {
-                guest.set64(out, 0n);
+                if (!setting)
+                {
+                    guest.set64(out, 0n);
+                }
                 return E_NOTIMPL;
             }
             if (seconds)
@@ -1568,5 +1590,5 @@ export function createStreaming(host){
 
     return { createSource, connect, feed, restart, close, each, states, join, findByName,
         leave, remove, teardown, connectedClock, referenceTime, setClock, call, later,
-        connectGraph, seekLimit, rendererCount };
+        connectGraph, seek, rendererCount };
 }

@@ -878,9 +878,19 @@ async function timedGraph(width, stop, both = false){
     /** @type {number[]} */
     const members = [];
     const sink = { clock: 0, start: 0n };
+    const seek = { result: S_OK, calls: /** @type {number[][]} */ ([]),
+        adjusted: /** @type {bigint | null} */ (null) };
     const seeking = stop === undefined ? 0 : m.guestObject([ignored, add, drop,
         ignored, ignored, ignored, ignored, ignored, ignored, ignored, ignored,
-        ([, out])=>(guest.set64(out, stop), S_OK)]);
+        ([, out])=>(guest.set64(out, stop), S_OK), ignored, ignored,
+        ([, current, flags, limit, mode])=>{
+            seek.calls.push([current, flags, limit, mode]);
+            if (current && (flags & 8) && seek.adjusted !== null)
+            {
+                guest.set64(current, seek.adjusted);
+            }
+            return seek.result;
+        }]);
     for (let i = 0; i < 2; i++)
     {
         /** @param {number[]} args */
@@ -914,7 +924,7 @@ async function timedGraph(width, stop, both = false){
         members.push(filter);
     }
     assert.equal(await m.invoke(media, 'SetSyncSource', [clock]), S_OK);
-    return { m, graph, media, control, time, starts, stopped, members, registry, sink };
+    return { m, graph, media, control, time, starts, stopped, members, registry, sink, seek };
 }
 
 testAtWidths('Run shares one reference time, freezes stream time on Pause and resets on Stop',
@@ -1602,4 +1612,106 @@ testAtWidths('cancelling default completion passes the original renderer and res
             assert.equal(guest.ptr(out + 16), raw ? sender : 0);
         }
         await releaseAll(object);
+    });
+
+testAtWidths('a graph passes a seek to its filters and keeps the accepted position',
+    async width=>{
+        const { m, graph, control, seek, time, starts } = await timedGraph(width, 1000n, true);
+        const { guest, stream } = m.host;
+        const seeking = stream.publish(graph, IID_IMEDIA_SEEKING);
+        const out = m.allocate(24);
+        const args = [out, 9, out + 8, 9];
+        guest.set64(out, 101n);
+        guest.set64(out + 8, 900n);
+        seek.adjusted = 100n;
+        seek.result = S_FALSE;
+        assert.equal(await m.invoke(seeking, 'SetPositions', args), S_OK);
+        assert.deepEqual(seek.calls, [args, args]);
+        assert.equal(guest.i64(out), 100n);
+        const read = async()=>{
+            assert.equal(await m.invoke(seeking, 'GetCurrentPosition', [out + 16]), S_OK);
+            return guest.i64(out + 16);
+        };
+        assert.equal(await read(), 100n);
+        assert.equal(await m.invoke(control, 'Run'), S_OK);
+        time.now = starts[0] + 42n;
+        assert.equal(await read(), 142n);
+        assert.equal(await m.invoke(control, 'Pause'), S_OK);
+        assert.equal(await m.invoke(seeking, 'SetPositions', [0, 0, out + 8, 1]), S_OK);
+        assert.equal(await read(), 142n);
+        guest.set64(out, 333n);
+        assert.equal(await m.invoke(seeking, 'SetPositions', [out, 1, 0, 0]), S_OK);
+        assert.equal(await read(), 333n);
+        assert.equal(await m.invoke(control, 'Run'), S_OK);
+        time.now += 3n;
+        assert.equal(await read(), 336n);
+        assert.equal(await m.invoke(control, 'Stop'), S_OK);
+        assert.equal(await read(), 333n);
+        guest.set64(out, -2n);
+        assert.equal(await m.invoke(seeking, 'SetPositions', [out, 2, 0, 0]), S_OK);
+        assert.equal(await read(), 331n);
+        assert.equal(await m.invoke(seeking, 'SetPositions', [0, 1, 0, 0]) >>> 0, 0x80004003);
+        assert.equal(await m.invoke(seeking, 'SetPositions', [out, 3, 0, 0]) >>> 0, 0x80070057);
+        await releaseAll(graph);
+    });
+
+testAtWidths('only a successful rewind takes the graph out of completion', async width=>{
+    const { m, graph, control, seek } = await timedGraph(width, 12345n);
+    const { guest, stream } = m.host;
+    const seeking = stream.publish(graph, IID_IMEDIA_SEEKING);
+    const sink = stream.publish(graph, IID_IMEDIA_EVENT_SINK);
+    const out = m.allocate(16);
+    assert.equal(await m.invoke(control, 'Run'), S_OK);
+    assert.equal(await m.invoke(sink, 'Notify', [EC_COMPLETE, 0, 0]), S_OK);
+    guest.set64(out, 0n);
+    for (const hr of [E_NOTIMPL, 0x80004005, S_OK])
+    {
+        seek.result = hr;
+        assert.equal(await m.invoke(seeking, 'SetPositions', [out, 1, 0, 0]) >>> 0, hr);
+        assert.equal(await m.invoke(seeking, 'GetCurrentPosition', [out + 8]), S_OK);
+        assert.equal(guest.i64(out + 8), hr === S_OK ? 0n : 12345n);
+    }
+    await releaseAll(graph);
+});
+
+testAtWidths('a running seek pauses the filters and isolates unrequested time outputs',
+    async width=>{
+        const { m, graph, control, members, seek } = await timedGraph(width, 1000n, true);
+        const { guest, stream } = m.host;
+        const seeking = stream.publish(graph, IID_IMEDIA_SEEKING);
+        const out = m.allocate(16);
+        guest.set64(out, 101n);
+        assert.equal(await m.invoke(control, 'Run'), S_OK);
+        const call = stream.callGuest;
+        let paused = 0;
+        stream.callGuest = async(entry, args)=>{
+            if (members.includes(args[0]))
+            {
+                if (entry === guest.method(args[0], 5))
+                {
+                    paused++;
+                }
+                if (entry === guest.method(args[0], 6))
+                {
+                    paused--;
+                }
+            }
+            const result = await call(entry, args);
+            if (args.length === 5 && seek.calls.length)
+            {
+                assert.equal(paused, 2);
+                assert.ok(args[1] && args[3]);
+                assert.equal(guest.i64(args[1]), 101n);
+                guest.set64(args[1], 97n);
+                guest.set64(args[3], 500n);
+            }
+            return result;
+        };
+        assert.equal(await m.invoke(seeking, 'SetPositions', [out, 1, 0, 0]), S_OK);
+        assert.equal(seek.calls.length, 2);
+        assert.equal(guest.i64(out), 101n);
+        assert.equal(paused, 0);
+        assert.equal(await m.invoke(seeking, 'GetCurrentPosition', [out + 8]), S_OK);
+        assert.equal(guest.i64(out + 8), 97n);
+        await releaseAll(graph);
     });

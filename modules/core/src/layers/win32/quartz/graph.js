@@ -61,6 +61,7 @@ const WHOLE_NAME = 32767;
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
 const E_NOTIMPL = 0x80004001;
+const E_OUTOFMEMORY = 0x8007000e;
 const E_NOINTERFACE = 0x80004002;
 const E_FAIL = 0x80004005;
 const E_POINTER = 0x80004003;
@@ -110,6 +111,8 @@ const DEFAULT_VIDEO_HEIGHT = 480;
 /** IMediaSeeking's positioning flags: the low two bits say how to read the position. */
 const AM_SEEKING_POSITIONING_MASK = 0x03;
 const AM_SEEKING_ABSOLUTE = 0x01;
+const AM_SEEKING_RELATIVE = 0x02;
+const AM_SEEKING_RETURN_TIME = 0x08;
 
 /**
  * How many frames one tick may decode, and how many times it may advance the
@@ -216,6 +219,8 @@ const WINDOW_HANDLES = new Set(['Owner', 'MessageDrain']);
  *           graph's first ask; zero until then.
  * @property {number} version   IGraphVersion's: one more each time a filter joins or leaves.
  * @property {bigint} runStart  Reference time corresponding to stream time zero.
+ * @property {bigint} segment  Media position accepted on the most recent seek.
+ * @property {bigint} seekTime  Stream time when the segment started.
  * @property {bigint | null} pausedTime  Stream time frozen by Pause, null before the first Run.
  * @property {boolean} autoClock
  * @property {number} syncSource  The reference clock IMediaFilter was given, one reference held.
@@ -310,6 +315,7 @@ function newGraphState(){
         version: 0,
         eventHandle: 0,
         syncSource: 0, autoClock: true, runStart: 0n, pausedTime: null,
+        segment: 0n, seekTime: 0n,
         site: 0,
     };
 }
@@ -667,12 +673,14 @@ function createQuartz(host, base){
             await filters.each(thread, graph.filters, VTABLE.FilterStop);
             graph.state = STATE_STOPPED;
             graph.pausedTime = null;
+            graph.seekTime = 0n;
             graph.finished = false;
             return result;
         }
         graph.state = state;
         if (state === STATE_STOPPED)
         {
+            graph.seekTime = 0n;
             graph.finished = false;
         }
         if (state === STATE_RUNNING && graph.source)
@@ -1759,10 +1767,27 @@ function createQuartz(host, base){
         }
         if (streaming && !graph.loaded)
         {
-            return streaming.seekLimit(graph.filters, slot, out, seconds);
+            const thread = host.stream?.currentThread();
+            return streaming.seek(thread, graph.filters, slot, [out], seconds);
         }
         const length = duration(graph);
         return seconds ? answerDouble(out, length) : answerTime(out, reference(length));
+    };
+
+    /** @param {FilterGraphState} graph @param {any} thread */
+    const streamTime = async(graph, thread)=>{
+        let time = graph.pausedTime ?? 0n;
+        if (graph.state === STATE_RUNNING && graph.syncSource && streaming)
+        {
+            const start = graph.runStart;
+            const now = await streaming.referenceTime(thread, graph.syncSource);
+            if (typeof now === 'number')
+            {
+                return now;
+            }
+            time = now - start;
+        }
+        return time < 0n ? 0n : time;
     };
 
     /**
@@ -1785,27 +1810,98 @@ function createQuartz(host, base){
                 return hr;
             }
         }
-        let time = graph.pausedTime ?? 0n;
-        if (graph.state === STATE_RUNNING && graph.syncSource && streaming)
+        const elapsed = await streamTime(graph, thread);
+        if (typeof elapsed === 'number')
         {
-            const start = graph.runStart;
-            const now = await streaming.referenceTime(thread, graph.syncSource);
-            if (typeof now === 'number')
-            {
-                return now;
-            }
-            time = now - start;
+            return elapsed;
         }
-        if (time < 0n)
-        {
-            time = 0n;
-        }
+        const time = graph.segment + elapsed - graph.seekTime;
         if (seconds)
         {
             return answerDouble(out, Number(time) / TICKS_PER_SECOND);
         }
         guest.set64(out, time);
-        return stop ? seekLimit(graph, VTABLE.SeekingGetStopPosition, stop) : S_OK;
+        return stop && streaming ? streaming.seek(thread, graph.filters,
+            VTABLE.SeekingGetStopPosition, [stop]) : S_OK;
+    };
+
+    /** @param {FilterGraphState} graph @param {number[]} args */
+    const seekFilters = async(graph, args)=>{
+        const [current, flags, stop, stopFlags] = args;
+        const mode = flags & AM_SEEKING_POSITIONING_MASK;
+        if ((mode && !current) || ((stopFlags & AM_SEEKING_POSITIONING_MASK) && !stop))
+        {
+            return E_POINTER;
+        }
+        if (mode > AM_SEEKING_RELATIVE)
+        {
+            return E_INVALIDARG;
+        }
+        const stream = host.stream;
+        if (!stream || !streaming)
+        {
+            return E_NOTIMPL;
+        }
+        // A filter can write both actual times, even for an omitted position.
+        const scratch = stream.allocate(16);
+        if (!scratch)
+        {
+            return E_OUTOFMEMORY;
+        }
+        const thread = stream.currentThread();
+        const running = graph.state === STATE_RUNNING;
+        /** @type {number} */
+        let hr;
+        try
+        {
+            const startAt = current && (flags & AM_SEEKING_RETURN_TIME) ? current : scratch;
+            const endAt = stop && (stopFlags & AM_SEEKING_RETURN_TIME) ? stop : scratch + 8;
+            if (startAt === scratch)
+            {
+                guest.set64(startAt, mode ? guest.i64(current) : 0n);
+            }
+            if (endAt === scratch + 8)
+            {
+                guest.set64(endAt, stopFlags & AM_SEEKING_POSITIONING_MASK ? guest.i64(stop) : 0n);
+            }
+            if (running)
+            {
+                hr = await moveFilters(graph, VTABLE.FilterPause, STATE_PAUSED, thread);
+                if ((hr | 0) < 0)
+                {
+                    return hr;
+                }
+            }
+            hr = await streaming.seek(thread, graph.filters, VTABLE.SeekingSetPositions,
+                [startAt, flags, endAt, stopFlags]);
+            if (hr === S_OK && mode)
+            {
+                const elapsed = await streamTime(graph, thread);
+                if (typeof elapsed === 'number')
+                {
+                    return elapsed;
+                }
+                const relative = mode === AM_SEEKING_RELATIVE && !(flags & AM_SEEKING_RETURN_TIME);
+                const origin = relative ? graph.segment + elapsed - graph.seekTime : 0n;
+                graph.segment = origin + guest.i64(startAt);
+                graph.seekTime = elapsed;
+                graph.finished = false;
+                graph.completed = 0;
+            }
+        }
+        finally
+        {
+            stream.free(scratch);
+        }
+        if (running)
+        {
+            const resumed = await moveFilters(graph, VTABLE.FilterRun, STATE_RUNNING, thread);
+            if (hr === S_OK && (resumed | 0) < 0)
+            {
+                return resumed;
+            }
+        }
+        return hr;
     };
 
     /**
@@ -1984,11 +2080,13 @@ function createQuartz(host, base){
         /**
          * HRESULT SetPositions(LONGLONG *pCurrent, DWORD dwCurrentFlags,
          *                      LONGLONG *pStop, DWORD dwStopFlags)
-         *
-         * Only an absolute current position moves anything, and only on a
-         * graph whose source can be opened again.
          */
-        SetPositions: (graph, [current, flags])=>{
+        SetPositions: (graph, args)=>{
+            if (streaming && !graph.loaded)
+            {
+                return seekFilters(graph, args);
+            }
+            const [current, flags] = args;
             const stream = host.stream;
             if ((flags & AM_SEEKING_POSITIONING_MASK) !== AM_SEEKING_ABSOLUTE
                 || current === 0 || !stream)

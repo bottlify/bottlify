@@ -274,7 +274,11 @@ sequenceDiagram
   IMediaPosition expresses the same limits in seconds.
   The current position follows the graph clock from the start passed to Run.
   It stays at zero during the startup lead and freezes on Pause. After
-  completion it reports the stream's stop position until Stop resets it.
+  completion it reports the stream's stop position. SetPositions pauses
+  running filters for a seek and resumes them afterward. Each filter gets
+  two writable times. Only requested return times go back to the caller.
+  An accepted seek starts a new segment. Stop resets elapsed time to that
+  segment's start.
   The graph waits for all renderers before reporting EC_COMPLETE, even
   when the first renderer finishes before Run returns.
   IAMFilterMiscFlags takes precedence over a filter's pin layout. A program
