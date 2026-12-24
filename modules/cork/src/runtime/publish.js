@@ -52,8 +52,10 @@ function addCounts(counted, pairs){
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
+ * @param {(labels: ArrayLike<number>) => void} [onPublished]  told the block starts of a
+ *     region that has entries from now on, each before its label
  */
-export function createPublish(state){
+export function createPublish(state, onPublished){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { cacheVersion, clock, codeBase, codePages, codeShared, emitLayout, entries,
         formOptions, found, read, settings } = /** @type {import('./state.js').Base} */ (state);
@@ -298,6 +300,7 @@ export function createPublish(state){
                 entries.hold(slot, record.facts);
             }
         }
+        onPublished?.(labels);
         // A cut block start has no entry here: an address the runtime must
         // answer for with a region of its own at the machine's top, so a miss
         // there is a candidate, not an unknown address. A block closed in a

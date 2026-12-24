@@ -154,8 +154,10 @@ export function engineContractProblem(engineModule, url){
  * @property {(strayed: boolean) => void} [onFramesMapped]  Told as the executor's code reads the
  *     frame table from then on, whichever executor of the process found that it has to;
  *     `strayed`: for what one's flat code left to the interpreter.
- * @property {() => void} [onRegionsDropped]  Told where a change of how code is made took the
- *     regions made before it: the host counts what runs anew, or none is asked for again.
+ * @property {(labels: ArrayLike<number>) => void} [onPublished]  Told the block starts of a
+ *     region that has entries from now on, each before its label. The host counts them anew:
+ *     they are met interpreted again only at another x87 top or once the region is gone, and a
+ *     count that stood at its most told of neither.
  * @property {WebAssembly.Memory} memory  The layer's memory.
  * @property {StateLayout} layout
  * @property {StateLayout} [sharedLayout]  Cork's own: the process's shared layout
