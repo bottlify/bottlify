@@ -9,6 +9,7 @@ import { appendFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync 
 import { tmpdir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CdpEndpoint } from './cdp.mjs';
 
 /**
  * Finds and launches a Chromium-based browser with a CDP endpoint.
@@ -214,13 +215,14 @@ export function launch({ browser = findBrowser() } = {}){
  * @param {string[]} [options.extraFlags]  Extra Chrome flags a scenario needs on
  *     top of the common GPU set, e.g. `--js-flags=--no-liftoff` for a V8-tiering
  *     diagnostic run.
- * @returns {Promise<BrowserHandle>}
+ * @returns {Promise<BrowserHandle & { adapter: GpuAdapter | null }>}  with the adapter its
+ *     pages are given, said on stderr too: what was drawn on is part of every answer
  */
-export function launchWithGpu(
+export async function launchWithGpu(
     { browser = findBrowser(), headed = false, profileDir, extraFlags = [] } = {},
 )
 {
-    return start(browser, [
+    const handle = await start(browser, [
         '--enable-unsafe-webgpu',
         '--enable-unsafe-swiftshader',
         // A scenario clicks Play through the protocol, and the browser does not
@@ -230,6 +232,82 @@ export function launchWithGpu(
         '--autoplay-policy=no-user-gesture-required',
         ...extraFlags,
     ], headed, profileDir);
+    try
+    {
+        const adapter = await adapterOf(handle.browserWs);
+        console.error(describeAdapter(adapter));
+        return Object.assign(handle, { adapter });
+    }
+    catch (e){
+        await shutdown(handle);
+        throw e;
+    }
+}
+
+/** @typedef {{ vendor: string, architecture: string, description: string }} GpuAdapter */
+
+/** How long a browser has to give an adapter, and between two asks. */
+const ADAPTER_MS = 10_000;
+const ASK_MS = 25;
+
+/**
+ * The first adapter an ask of `ask` answers, or null where none came in the time. A headless
+ * browser on a real card answers null for about its first half second, then the card.
+ *
+ * @param {() => Promise<GpuAdapter | null>} ask @param {number} [within]
+ * @returns {Promise<GpuAdapter | null>}
+ */
+export async function firstAdapter(ask, within = ADAPTER_MS){
+    for (const until = performance.now() + within; ;)
+    {
+        const adapter = await ask();
+        if (adapter !== null || performance.now() >= until)
+        {
+            return adapter;
+        }
+        await new Promise(done=>setTimeout(done, ASK_MS));
+    }
+}
+
+/**
+ * The adapter a page of the browser is given, waited for in a page of its own.
+ *
+ * @param {string} browserWs
+ */
+async function adapterOf(browserWs){
+    const cdp = new CdpEndpoint(browserWs);
+    await cdp.open();
+    try
+    {
+        // A file is a secure context, which `about:blank` is not: there is no navigator.gpu.
+        const { targetId } = await cdp.send('Target.createTarget',
+            { url: new URL('blank.html', import.meta.url).href });
+        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+        const found = await firstAdapter(async()=>(await cdp.send('Runtime.evaluate', {
+            expression: `navigator.gpu?.requestAdapter().then(one => one && {
+                vendor: one.info.vendor, architecture: one.info.architecture,
+                description: one.info.description }) ?? null`,
+            awaitPromise: true, returnByValue: true }, sessionId)
+            // The page going from blank to the file takes an ask in flight with it.
+            .catch(()=>null))?.result?.value ?? null);
+        await cdp.send('Target.closeTarget', { targetId });
+        return found;
+    }
+    finally
+    {
+        cdp.close();
+    }
+}
+
+/** @param {GpuAdapter | null} adapter @returns {string} */
+export function describeAdapter(adapter){
+    if (adapter === null)
+    {
+        return `gpu adapter: none in ${ADAPTER_MS / 1000} s`;
+    }
+    const software = /swiftshader|llvmpipe|warp/i.test(Object.values(adapter).join(' '));
+    return `gpu adapter: ${Object.values(adapter).filter(Boolean).join(' ') || 'not named'}`
+        + `${software ? ' (software, no card)' : ''}`;
 }
 
 /**

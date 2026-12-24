@@ -33,7 +33,6 @@ import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { CANVAS_ON_TEXTURE } from '../lib/canvas-texture.mjs';
 import { isMain } from '../lib/common.mjs';
-import { openGatePage } from './gate-page.mjs';
 import { glArbProgram } from '../fixtures/gl-arb-program.mjs';
 
 const TOOL_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
@@ -77,9 +76,7 @@ export async function arbFramesGate({ frames = 30, seconds = 60, headed = false 
     {
         cdp = new CdpEndpoint(browser.browserWs);
         await cdp.open();
-        const ask = await openGatePage(cdp, server.port, '/gate/');
-        software = await ask('navigator.gpu?.requestAdapter()'
-            + '.then(one => one?.info?.architecture === \'swiftshader\')') === true;
+        software = browser.adapter?.architecture === 'swiftshader';
         const { sessionId } = await openPage(cdp,
             `http://127.0.0.1:${server.port}/gate/arb-frames.html`);
         await cdp.send('Runtime.enable', {}, sessionId);

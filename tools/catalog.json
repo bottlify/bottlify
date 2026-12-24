@@ -1967,6 +1967,7 @@
     "tools/lib/browser.test.js"
    ],
    "parts": [
+    "tools/lib/blank.html",
     "tools/lib/job-limit.ps1"
    ]
   },

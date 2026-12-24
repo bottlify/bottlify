@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sweepLeftProfiles } from './browser.mjs';
+import { describeAdapter, firstAdapter, sweepLeftProfiles } from './browser.mjs';
 
 test('a launch removes the profiles killed runs left, not one just made or another file', ()=>{
     const home = mkdtempSync(join(tmpdir(), 'sweep-'));
@@ -47,4 +47,20 @@ test('a launch removes the profiles killed runs left, not one just made or anoth
         }
         rmSync(home, { recursive: true, force: true });
     }
+});
+
+const card = { vendor: 'nvidia', architecture: 'lovelace', description: '' };
+
+test('an adapter that comes late is waited for, one that never comes is null in time', async()=>{
+    let asks = 0;
+    assert.equal(await firstAdapter(async()=>(++asks < 4 ? null : card)), card);
+    assert.equal(asks, 4);
+    assert.equal(await firstAdapter(async()=>null, 60), null);
+});
+
+test('a run on a software adapter, or on none, does not read as one on a card', ()=>{
+    assert.equal(describeAdapter(card), 'gpu adapter: nvidia lovelace');
+    assert.match(describeAdapter({ vendor: 'google', architecture: 'swiftshader',
+        description: '' }), /google swiftshader \(software, no card\)/);
+    assert.match(describeAdapter(null), /none in 10 s/);
 });
