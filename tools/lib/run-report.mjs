@@ -333,6 +333,24 @@ export function describeMappings(told){
 }
 
 /**
+ * Whether translated code reads the program's memory at a constant or by the frame table
+ * (`flatSpace`). Loud where by the table: a program that does little but read and write ran 1.45
+ * times slower so (24.12.2026), and figures of two runs on different roads say nothing.
+ *
+ * @param {any} cork  the translator's figures, or null
+ * @returns {string}
+ */
+export function describeMemoryRoad(cork){
+    if (typeof cork?.oneRun !== 'boolean')
+    {
+        return 'memory: oneRun not measured';
+    }
+    return cork.oneRun ? 'memory: oneRun true, read at a constant'
+        : `!!! oneRun: false, THE SLOW ROAD: ${cork.noRunFor ?? 'no reason given'}; a bottle under`
+            + ' 640 MB has none, and its figures are not to be set beside a larger one\'s !!!';
+}
+
+/**
  * The tab's account in one line. It is no measurement: the browser's own part is one
  * constant (app.js) and a translated module its wasm bytes by a factor, so the line says so
  * and names what measures the tab.
