@@ -392,6 +392,20 @@ export function createRelink(state){
         wave = { from: rt.heldBytes, regions: hot.length + cold.length,
             modules: new Set([...hotIn, ...coldIn]).size,
             mixed: [...hotIn].filter(module=>coldIn.has(module)).length };
+        const took = counts.relinkTook;
+        for (const module of new Set([...hotIn, ...coldIn]))
+        {
+            const ran = module === undefined ? 0
+                : [...module.records].filter(({ entry })=>rt.entered.lately(entry)).length;
+            const held = module?.records.size ?? 0;
+            const bytes = module?.bytes ?? 0;
+            took.modules++;
+            took.regions += held;
+            took.bytes += bytes;
+            took.idleRegions += held - ran;
+            took.idleModules += ran === 0 ? 1 : 0;
+            took.idleBytes += ran === 0 ? bytes : 0;
+        }
     };
     /** The relink over, its last chunk applied: said where none grew more. */
     const waveOver = ()=>{

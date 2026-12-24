@@ -273,6 +273,8 @@ export function createDiagnostics(state){
         // The relinks held back for records on the run's disk: the chunks, their records not
         // there and still out when each went, and how long it was held.
         relinkWaits: { chunks: 0, away: 0, notBack: 0, ms: 0, longestMs: 0 },
+        relinkTook: { modules: 0, regions: 0, bytes: 0, idleRegions: 0, idleModules: 0,
+            idleBytes: 0 },
         relinkWave: { from: 0, most: 0, after: 0, regions: 0, modules: 0, mixed: 0 },
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
@@ -656,6 +658,10 @@ export function createDiagnostics(state){
             relinkBytes: counts.relinkBytes,
             relinkHow: { ...counts.relinkHow },
             relinkWaits: { ...counts.relinkWaits },
+            // The old modules every relink took regions of, those regions and their wasm bytes;
+            // and what a move gains no speed for: regions not entered lately, and the modules
+            // with none that was.
+            relinkTook: { ...counts.relinkTook },
             // The relink whose modules grew the most over what was held as it began: the bytes
             // held then, at the most with old and new side by side, and once it was over; and
             // the old modules its regions left, those with hot and cold both among them.

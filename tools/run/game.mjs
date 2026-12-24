@@ -76,8 +76,8 @@ import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } fro
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeClosing, describeHeldTwice, describeLinks, describeModuleLives, describeOpening,
-    describePageFile, describeProcesses, describeRelinkWave, describeRelinked, describeReturns,
-    describeRunCache, describeShare, describeStoreModules, describeTaken,
+    describePageFile, describeProcesses, describeRelinkTook, describeRelinkWave, describeRelinked,
+    describeReturns, describeRunCache, describeShare, describeStoreModules, describeTaken,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
     describeTabMemory, describeWriteWatch,
@@ -1021,6 +1021,7 @@ function describeCork(cork, say){
     // Where a relink's functions came from: the run's cache, or emitted again and why.
     say(`    ${describeRelinked(cork)}`);
     say(`    ${describeRelinkWave(cork)}`);
+    say(`    ${describeRelinkTook(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStart(cork)}`);
     say(`    ${describeCodeMarks(cork)}`);
