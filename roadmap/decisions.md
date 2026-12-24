@@ -3310,3 +3310,13 @@ TF, so a program that never sets it pays a load and a test a `popf`. A function 
 port write, where Windows has a body a program could step through: the step comes after the
 function's return, and a program that counts the instructions inside a system function counts
 fewer. *2026-12-24.*
+
+**A325. Temporary: a 64-bit process whose image lies past 4 GiB runs on one executor, however many
+`cpu.cores` allows.** Its code lies in two blocks of 4 GiB, each translated by a runtime of its own,
+and the one below, where the system's libraries, the heap and a JIT's pages lie, is made for a
+process of one executor. With two that block ran interpreted: of `jit64.exe`'s loops there 0, 17
+and 2 % were translated in place of 100, 4 to 13 times slower. So one executor with all its code
+translated, and the program is told of one processor (the registry's keys, the whole run's, still
+name `cpu.cores` of them). An image with relocations is placed below 4 GiB and keeps its executors.
+It goes when each executor has a runtime for both blocks, their code in the shared record.
+*2026-12-24.*

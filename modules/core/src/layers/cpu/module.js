@@ -826,13 +826,17 @@ export function createCpuModule(){
                 }
                 return settings.run;
             };
-            // The process's executor waits on the others with Atomics.wait,
-            // which a page's window may not call even where it shares memory
-            // (`--coi` with the engine on the page's thread): one, said so.
-            if (settings.executors > 1 && !mayWait())
+            // One executor where more cannot run the process, said so. The process's own waits
+            // on the others with Atomics.wait, which a page's window may not call even where
+            // it shares memory (`--coi` with the engine on the page's thread).
+            const oneAlone = !mayWait() ? 'the engine\'s thread may not block (a page\'s window)'
+                // decisions.md A325: with more, the block below 4 GiB has no translator.
+                : settings.codeBase && settings.cork.lowBlock !== false
+                    ? 'its image lies past 4 GiB, and the code below it is translated for one alone'
+                    : null;
+            if (settings.executors > 1 && oneAlone !== null)
             {
-                state.executorsRefused = `${settings.executors} asked, 1 run: `
-                    + 'the engine\'s thread may not block (a page\'s window)';
+                state.executorsRefused = `${settings.executors} asked, 1 run: ${oneAlone}`;
                 settings.executors = 1;
                 log.warn('cpu', `executors: ${state.executorsRefused}`);
             }

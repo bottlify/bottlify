@@ -484,8 +484,8 @@ committed. An image linked past 4 GiB with no
 relocations lies at its own base, its 4 GiB block's code translated by a runtime of its own and the
 block below by another; a call, jump or return from one into the other leaves translated code
 with the whole address (a far exit), and the host goes on in the other's runtime. Only a process of
-one executor has that second runtime (`lowWanted`): with more, the block below 4 GiB is interpreted,
-and none of its code is taken ahead by an executor that opens. Accesses through
+one executor has that second runtime (`lowWanted`), so such a process is given one, whatever
+`cpu.cores` allows (`executorsRefused`). Accesses through
 rsp go untested only while the stack is below 4 GiB (an instruction that may move rsp anywhere
 leaves when it moved it past). A 64-bit process runs on as many executors as a 32-bit one (its locked instructions one
 indivisible access each, as at 32 bits). A run whose first program is 64-bit, or whose
