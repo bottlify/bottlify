@@ -38,7 +38,7 @@ import { fileFetcher, writeBundle } from '../bundle-node.js';
 import { Codec, HEADER_SIZE } from '../layers/filesystem/internal/bundle/format.js';
 import { BLOCK_MISS } from '../layers/filesystem/internal/bundle/source.js';
 import { fromBytes, fromRead } from '../bundle-fetch.fixture.js';
-import { placesLength } from '../bundle-fetch.js';
+import { placesLength, pour } from '../bundle-fetch.js';
 
 const BLOCK = 4096;
 
@@ -315,9 +315,8 @@ test('a block a read waits on is given room before those fetched ahead of it, an
         assert.deepEqual(await readOf(run.bundle, BLOCK, BLOCK), file.subarray(BLOCK, 2 * BLOCK));
         assert.equal(reserved[0], '1', 'the block read waits on first');
         const blocks = asked.filter(({ offset })=>inBlocks(offset, container));
-        assert.equal(blocks.length, 1);
-        assert.equal(placesLength(blocks[0].places), 2 * BLOCK,
-            'blocks 0 and 1, not the two with no room after them');
+        assert.deepEqual(blocks.map(({ places })=>placesLength(places)), [BLOCK, BLOCK],
+            'block 1, then 0 behind it, not the two with no room after them');
     }
     finally
     {
@@ -383,6 +382,105 @@ test('a block a read waits on that the run\'s cache refuses even as room that mu
         run.close();
     }
 });
+
+/**
+ * A container's fetch that hands out its bytes a block at a time, each after the first once
+ * `next` lets it, or fails with what `next` is given.
+ *
+ * @param {Uint8Array} container
+ */
+function byBlocks(container){
+    /** @type {((failure?: Error) => void)[]} */
+    const waiting = [];
+    /** @type {import('../bundle-fetch.js').BundleFetch} */
+    const fetch = async(offset, places, watch)=>{
+        const length = placesLength(places);
+        // A place is a block's.
+        const sizes = inBlocks(offset, container) ? places.map(place=>placesLength([place]))
+            : [length];
+        let at = 0;
+        await pour(new ReadableStream({ async pull(controller){
+            if (at > 0)
+            {
+                await new Promise((resolve, reject)=>waiting.push(
+                    failure=>(failure ? reject(failure) : resolve(undefined))));
+            }
+            const to = at + /** @type {number} */ (sizes.shift());
+            controller.enqueue(container.slice(offset + at, offset + to));
+            at = to;
+            if (at === length)
+            {
+                controller.close();
+            }
+        } }, { highWaterMark: 0 }), places, watch);
+    };
+    /** @param {Error} [failure] */
+    const next = async failure=>{
+        while (waiting.length === 0)
+        {
+            await new Promise(resolve=>setImmediate(resolve));
+        }
+        waiting.shift()?.(failure);
+    };
+    return { fetch, waiting, next };
+}
+
+for (const codecs of ['SSSS', 'ZZZZ', 'DDDD'])
+{
+    test(`a read goes on once its own block is in, the rest of the request on its way (${codecs})`,
+        async()=>{
+            const { file, container } = await containerOf(codecs);
+            const { fetch, waiting, next } = byBlocks(container);
+            const run = await mounted(fetch);
+            try
+            {
+                assert.deepEqual(await readOf(run.bundle, 0, BLOCK), file.subarray(0, BLOCK));
+                assert.equal(waiting.length, 1, 'the second block has not come');
+                // A read of a block on its way waits for that block of it alone.
+                const third = readOf(run.bundle, 2 * BLOCK, BLOCK);
+                await next();
+                await next();
+                assert.deepEqual(await third, file.subarray(2 * BLOCK, 3 * BLOCK));
+                assert.equal(waiting.length, 1);
+                await next();
+                assert.deepEqual(await readOf(run.bundle, 0, file.length), file);
+                assert.equal(run.retries.length, 0);
+            }
+            finally
+            {
+                run.close();
+            }
+        });
+}
+
+test('a request that fails after a read\'s block came is made again without writing that block',
+    async()=>{
+        const { file, container } = await containerOf('SSSS');
+        const { fetch, next } = byBlocks(container);
+        /** @type {import('../bundle-fetch.js').Places[]} */
+        const asked = [];
+        const run = await mounted(async(offset, places, watch)=>{
+            asked.push([...places]);
+            await fetch(offset, places, watch);
+        });
+        try
+        {
+            await readOf(run.bundle, 0, BLOCK);
+            const failed = asked.length;
+            await next(new Error('the line dropped'));
+            await next();
+            await next();
+            await next();
+            assert.deepEqual(await readOf(run.bundle, 0, file.length), file);
+            assert.equal(run.retries.length, 1);
+            assert.equal(asked[failed][0], BLOCK, 'the block the program reads is passed over');
+            assert.ok(asked[failed].slice(1).every(place=>typeof place !== 'number'));
+        }
+        finally
+        {
+            run.close();
+        }
+    });
 
 test('a compressed block\'s packed bytes are held where its decoder reads them, and let go once '
     + 'it is decoded', async()=>{
@@ -609,7 +707,7 @@ test('a bundle fills from where the program read last, once it has read nothing 
         // The middle of three windows.
         await readOf(bundle, 70 * 65536, 1);
         const read = asked.length;
-        assert.equal(read, before + 1, 'the read\'s own request alone');
+        assert.equal(read, before + 2, 'the read\'s own request and its window before it');
         await filled;
         const fills = asked.slice(read).map(one=>inFile(one.offset) / 65536);
         assert.ok(fills[0] > 70, `filled from block ${fills[0]} on`);

@@ -49,6 +49,20 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
  *     with it, and the next one has the block asked for again.
  */
 
+/** @typedef {{ promise: Promise<void>, done: () => void, fail: (e: any) => void }} Arrival */
+
+/** A promise and what settles it, its failure heard whether or not anybody waits. @returns {Arrival} */
+function arrival(){
+    /** @type {any} */
+    const one = {};
+    one.promise = new Promise((resolve, reject)=>{
+        one.done = resolve;
+        one.fail = reject;
+    });
+    one.promise.catch(()=>{});
+    return one;
+}
+
 /**
  * One attempt at a range, aborted once nothing of it arrived for `stallMs`. Its own end is
  * waited for even then: it may still write into the places, which the next attempt or the
@@ -56,9 +70,10 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
  *
  * @param {import('../bundle-fetch.js').BundleFetch} fetch @param {number} offset
  * @param {import('../bundle-fetch.js').Places} places @param {number} stallMs
+ * @param {(place: number) => void} [filled]
  * @returns {Promise<import('./line-measure.js').RequestTimes>}
  */
-async function unlessStalled(fetch, offset, places, stallMs){
+async function unlessStalled(fetch, offset, places, stallMs, filled){
     const stopped = new AbortController();
     const began = performance.now();
     let last = began;
@@ -77,7 +92,7 @@ async function unlessStalled(fetch, offset, places, stallMs){
     look();
     try
     {
-        await fetch(offset, places, { signal: stopped.signal,
+        await fetch(offset, places, { signal: stopped.signal, filled,
             arrived: ()=>{
                 last = performance.now();
                 first ||= last;
@@ -121,8 +136,10 @@ async function unlessStalled(fetch, offset, places, stallMs){
  *
  * @param {any} deps
  * @returns {(offset: number, places: import('../bundle-fetch.js').Places,
- *            verify?: () => string | null) => Promise<import('./line-measure.js').RequestTimes>}
- *     how the attempt that brought them went
+ *            verify?: () => string | null, filled?: (place: number) => void) =>
+ *            Promise<import('./line-measure.js').RequestTimes>}
+ *     how the attempt that brought them went; `filled` may put a count in the place of a view
+ *     it was told of (`FetchWatch`), which no later attempt then writes
  */
 export function retryingFetch({ fetch, events, retry }){
     const attempts = retry?.attempts ?? 6;
@@ -130,7 +147,7 @@ export function retryingFetch({ fetch, events, retry }){
     const maxDelayMs = retry?.maxDelayMs ?? 10000;
     const stallMs = retry?.stallMs ?? 20000;
 
-    return async(offset, places, verify)=>{
+    return async(offset, places, verify, filled)=>{
         const length = placesLength(places);
         /** @type {any} */
         let failure = null;
@@ -138,7 +155,7 @@ export function retryingFetch({ fetch, events, retry }){
         {
             try
             {
-                const times = await unlessStalled(fetch, offset, places, stallMs);
+                const times = await unlessStalled(fetch, offset, places, stallMs, filled);
                 // Checked here rather than by the caller so that bytes which
                 // arrived damaged are asked for again, like any other failure.
                 // Damage is what a retry is for; a caller outside this loop
@@ -782,8 +799,7 @@ async function mountOneBundle(deps){
     });
     const line = createLineMeasure();
     /** @type {(...asked: Parameters<typeof retrying>) => Promise<void>} */
-    const fetchInto = async(offset, places, verify)=>line.tell(
-        await retrying(offset, places, verify));
+    const fetchInto = async(...asked)=>line.tell(await retrying(...asked));
     /**
      * A range as an array of its own, for what is parsed or handed on whole
      * rather than kept in the cache: the header, the index, a member read
@@ -1085,13 +1101,12 @@ async function mountOneBundle(deps){
      * when wanted. So no array of the range is made, and a stored block is
      * written once, by its source.
      *
-     * The checksums are per block and checked where the bytes landed, before
-     * anything is committed; a group with one bad block is asked for again
-     * whole. Damage is rare enough that paying for the neighbours beats
-     * tracking which part to re-ask for.
+     * A block is checked, decoded and committed as its own bytes are in, the rest
+     * of the request still on its way, so a read waits for its block alone. One bad
+     * block has the range asked for again whole, those committed passed over.
      *
      * A block's room is one request's: a read that wants a block on its way
-     * in another waits for that request's commit of it (`madeElsewhere`).
+     * in another waits for that request's commit of it (`inFlight`).
      *
      * @param {{ start: number, end: number, blocks: any[] }} group
      */
@@ -1107,7 +1122,8 @@ async function mountOneBundle(deps){
             }
             return { block, codec, length, crc, wanted: waitedOn.has(block.index),
                 /** @type {Uint8Array | null} */ room: null, held: false, done: false,
-                /** @type {Uint8Array | null} */ into: null };
+                /** @type {Uint8Array | null} */ into: null,
+                /** @type {Promise<void> | null} */ landing: null };
         });
         try
         {
@@ -1157,6 +1173,8 @@ async function mountOneBundle(deps){
             const last = landings[end - 1].block;
             /** @type {import('../bundle-fetch.js').Places} */
             const places = [];
+            /** The landing each place is of. @type {Map<number, any>} */
+            const placed = new Map();
             let at = start;
             for (let i = first; i < end; i++)
             {
@@ -1164,6 +1182,10 @@ async function mountOneBundle(deps){
                 if (block.offset > at)
                 {
                     places.push(block.offset - at);
+                }
+                if (into !== null)
+                {
+                    placed.set(places.length, landings[i]);
                 }
                 places.push(into ?? block.packed);
                 at = block.offset + block.packed;
@@ -1178,65 +1200,133 @@ async function mountOneBundle(deps){
             // blocks are taken as they are. Checked, a game whose files outgrew the
             // block cache had the engine's thread computing the same blocks'
             // checksums over and over while its reads waited.
-            await fetchInto(start, places, spec.local === true ? undefined : ()=>{
-                for (const { block, crc, into } of landings)
+            const damage = (/** @type {any} */ { block, crc, into })=>{
+                const found = spec.local === true || crc === null ? crc : crc32(into);
+                return found === crc ? null : `block ${block.index} arrived damaged `
+                    + `(checksum ${found}, expected ${crc})`;
+            };
+            const waitsYet = (/** @type {any} */ one)=>one.into !== null && one.landing === null;
+            await fetchInto(start, places, ()=>{
+                for (const one of landings)
                 {
-                    const found = into === null || crc === null ? crc : crc32(into);
-                    if (found !== crc)
+                    const wrong = waitsYet(one) ? damage(one) : null;
+                    if (wrong !== null)
                     {
-                        return `block ${block.index} arrived damaged `
-                            + `(checksum ${found}, expected ${crc})`;
+                        return wrong;
                     }
                 }
                 return null;
+            }, place=>{
+                const one = placed.get(place);
+                const wrong = damage(one);
+                if (wrong !== null)
+                {
+                    throw new Error(wrong);
+                }
+                // Its room is the program's to read from here on.
+                places[place] = one.block.packed;
+                land(one);
             });
-
-            for (const one of landings)
-            {
-                const { block, into } = one;
-                if (into === null)
-                {
-                    continue;
-                }
-                if (one.codec !== Codec.STORED)
-                {
-                    const bytes = await decode(one.codec, into, one.length, one.room);
-                    if (bytes.length !== one.length)
-                    {
-                        // The bundle or the decoder is wrong, not the read.
-                        throw new Error(`Block ${block.index} of this bundle decoded to `
-                            + `${bytes.length} bytes, not ${one.length}`);
-                    }
-                }
-                keep(one);
-            }
+            landings.filter(waitsYet).forEach(land);
+            await Promise.all(landings.map(one=>one.landing));
         }
         finally
         {
+            // A decoder writes into its block's room until it settles.
+            await Promise.allSettled(landings.map(one=>one.landing));
             for (const one of landings)
             {
                 if (one.room !== null && !one.done)
                 {
                     cache.abandon(one.block.index);
                 }
-                if (one.held)
-                {
-                    cache.release(one.block.index);
-                }
+                unpacked(one);
             }
         }
     };
 
     /**
-     * A block's bytes in, where they landed: its room committed. A commit too
-     * late (the keeper took the room back) leaves the block absent: a read
-     * that wants it fetches it again.
+     * A block's bytes in, where they landed: its room committed, whoever waits
+     * for it told. A commit too late (the keeper took the room back) leaves the
+     * block absent: a read that wants it fetches it again.
      *
      * @param {{ block: any, done: boolean }} one
      */
     const keep = one=>{
+        const { index } = one.block;
         one.done = true;
-        cache.commit(one.block.index);
+        cache.commit(index);
+        const waited = inFlight.get(index);
+        inFlight.delete(index);
+        waited?.done();
+    };
+
+    /** The memory a block's packed bytes lay in let go. @param {any} one */
+    const unpacked = one=>{
+        if (one.held)
+        {
+            one.held = false;
+            cache.release(one.block.index);
+        }
+    };
+
+    /** A block whole and checked: kept, once it is decoded. @param {any} one */
+    const land = one=>{
+        const { block, codec, into, length, room } = one;
+        if (codec === Codec.STORED)
+        {
+            keep(one);
+            one.landing = Promise.resolve();
+            return;
+        }
+        one.landing = decode(codec, into, length, room).then(bytes=>{
+            if (bytes.length !== length)
+            {
+                // The bundle or the decoder is wrong, not the read.
+                throw new Error(`Block ${block.index} of this bundle decoded to `
+                    + `${bytes.length} bytes, not ${length}`);
+            }
+            unpacked(one);
+            keep(one);
+        });
+        // Its failure is the request's, which waits for it last.
+        one.landing.catch(()=>{});
+    };
+
+    /**
+     * Asks for `blocks`, none here or on its way: each is on its way from here on
+     * until it is kept or its request is over. Settles with the last request.
+     *
+     * @param {any[]} blocks @param {number} [atOnce]  how many requests
+     */
+    const send = async(blocks, atOnce = MAX_CONCURRENT_REQUESTS)=>{
+        const sent = blocks.map(({ index })=>({ index, one: arrival() }));
+        for (const { index, one } of sent)
+        {
+            inFlight.set(index, one);
+        }
+        /** @type {any} */
+        let failure = null;
+        try
+        {
+            await inParallel(groupBlocks(blocks), atOnce, fetchGroup);
+        }
+        catch (e){
+            failure = e;
+            throw e;
+        }
+        finally
+        {
+            for (const { index, one } of sent)
+            {
+                if (inFlight.get(index) === one)
+                {
+                    inFlight.delete(index);
+                    failure === null ? one.done() : one.fail(failure);
+                }
+            }
+        }
+        await cache.persist();
     };
 
     /** The block a body of the cache is, -1 for one not of this bundle.
@@ -1311,28 +1401,14 @@ async function mountOneBundle(deps){
      */
     const ranges = { requests: 0, bytes: 0 };
     /**
-     * Blocks a request is out for right now, each with the promise of it. A
-     * second read that wants one of them waits for that request rather than
-     * sending its own: two threads reading neighbouring files would otherwise
+     * Blocks a request is out for right now, each with the promise of it kept. A
+     * second read that wants one of them waits for that rather than sending a
+     * request of its own: two threads reading neighbouring files would otherwise
      * fetch the same window twice, once each.
      *
-     * @type {Map<number, Promise<void>>}
+     * @type {Map<number, Arrival>}
      */
     const inFlight = new Map();
-    /**
-     * A reserved block wakes us on commit or abandonment. A group queued
-     * behind other requests may not hold its reservation yet. Wait for that
-     * request in this case, so a retry cannot displace the queued producer.
-     *
-     * @param {number} index
-     */
-    const madeElsewhere = async index=>{
-        const request = inFlight.get(index);
-        if (await cache.made(index) === null)
-        {
-            await request;
-        }
-    };
 
     /** Blocks brought in ahead of a read, ever. */
     let ahead = 0;
@@ -1377,72 +1453,43 @@ async function mountOneBundle(deps){
                 expected.shift();
             }
         }
-        // A file on this device costs a miss no round trip: the read asks for its own
-        // blocks alone, and what is around and ahead of them comes in behind it. Waited
-        // for, that was eight blocks for each one asked, and a game seeking through its
-        // films stood still for all of them at each. So one of its blocks already on its
-        // way is waited for alone, to its commit (`madeElsewhere`): its room is the other
-        // request's, and a room reserved twice is the second taking the first's place
-        // while its bytes are still arriving.
-        const local = spec.local === true && !untimed;
+        // A read waits for its own blocks, not for what comes with them. Over a line
+        // they lead one request with what follows them; what its window has before
+        // them is another. A file on this device costs no round trip: they alone are
+        // asked for, and the rest comes in behind.
+        const lead = untimed ? 0 : spec.local === true ? Infinity : absent[0]?.offset ?? 0;
+        const free = reaching.filter(block=>!inFlight.has(block.index));
+        const first = free.filter(block=>asked.has(block.index) || block.offset > lead);
+        const behind = free.filter(block=>!first.includes(block));
         for (const index of asked)
         {
             waitedOn.add(index);
         }
-        const borrowed = local ? absent.filter(block=>inFlight.has(block.index))
-            .map(block=>madeElsewhere(block.index))
-            : [...new Set(reaching.map(block=>inFlight.get(block.index)))]
-                .filter(promise=>promise !== undefined);
-        const owned = (local ? absent : reaching).filter(block=>!inFlight.has(block.index));
         filler.readWaits();
-        const request = inParallel(groupBlocks(owned), untimed ? 1 : MAX_CONCURRENT_REQUESTS,
-            fetchGroup);
-        for (const block of owned)
-        {
-            inFlight.set(block.index, request);
-        }
-        const behind = local ? reaching.filter(block=>!asked.has(block.index)
-            && !inFlight.has(block.index)) : [];
-        if (behind.length > 0)
-        {
-            const filling = inParallel(groupBlocks(behind), MAX_CONCURRENT_REQUESTS, fetchGroup)
-                .catch(()=>{
-                    // Never asked for yet: a read that wants one fetches it then.
-                });
-            for (const block of behind)
-            {
-                inFlight.set(block.index, filling);
-            }
-            filling.finally(()=>{
-                for (const block of behind)
-                {
-                    inFlight.delete(block.index);
-                }
-            });
-        }
         try
         {
-            // A borrowed request that fails is the other read's failure to
+            const others = absent.filter(block=>inFlight.has(block.index))
+                .map(block=>inFlight.get(block.index)?.promise);
+            const request = send(first, untimed ? 1 : MAX_CONCURRENT_REQUESTS);
+            const own = untimed ? [request] : first.filter(block=>asked.has(block.index))
+                .map(block=>inFlight.get(block.index)?.promise);
+            for (const one of [request, send(behind)])
+            {
+                // What nobody waits for is asked for again by the read that wants it.
+                one.catch(()=>{});
+            }
+            // Another read's request that fails is that read's failure to
             // report; this one comes back for the block if it is still absent.
-            await Promise.all([request, ...borrowed.map(promise=>promise.catch(()=>{}))]);
+            await Promise.all([...own, ...others.map(one=>one?.catch(()=>{}))]);
         }
         finally
         {
             filler.readGoesOn();
-            for (const block of owned)
-            {
-                inFlight.delete(block.index);
-            }
             for (const index of asked)
             {
                 waitedOn.delete(index);
             }
         }
-
-        // Once per batch, not once per block: losing the record of a block that
-        // is already on disk costs one refetch, and writing it every time would
-        // cost far more than that.
-        await cache.persist();
     };
 
     const filler = createFiller({
@@ -1455,26 +1502,7 @@ async function mountOneBundle(deps){
         full: ()=>cache.full(),
         order: cache.order(),
         async bring(blocks){
-            for (const group of groupBlocks(blocks))
-            {
-                const request = fetchGroup(group);
-                for (const block of group.blocks)
-                {
-                    inFlight.set(block.index, request);
-                }
-                try
-                {
-                    await request;
-                }
-                finally
-                {
-                    for (const block of group.blocks)
-                    {
-                        inFlight.delete(block.index);
-                    }
-                }
-            }
-            await cache.persist();
+            await send(blocks, 1);
             events.emit('bundle-prefetch', {
                 resident: cache.diagnostics().resident,
                 blocks: bundle.blockCount,

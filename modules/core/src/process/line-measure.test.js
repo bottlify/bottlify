@@ -22,24 +22,28 @@ test('four megabytes over a line of 200 Mbit, 30 ms away, are a near bundle\'s',
     assert.equal(windowFor(line.roundTrip()), READ_AHEAD_BYTES);
 });
 
+/**
+ * A fetch of 60 ms, its first byte told at once where `told`.
+ *
+ * @param {boolean} told @returns {import('../bundle-fetch.js').BundleFetch}
+ */
+function slow(told){
+    return async(offset, places, watch)=>{
+        for (const ms of [0, 60])
+        {
+            await new Promise(resolve=>setTimeout(resolve, ms));
+            if (told)
+            {
+                watch?.arrived?.();
+            }
+        }
+    };
+}
+
 test('a request\'s round trip ends at its first byte, or with it where its source tells none',
     async()=>{
-        const wait = (/** @type {number} */ ms)=>new Promise(resolve=>setTimeout(resolve, ms));
-        const events = { emit: ()=>{} };
-        const times = (/** @type {boolean} */ told)=>retryingFetch({ events,
-            fetch: async(/** @type {number} */ offset, /** @type {any[]} */ places,
-                /** @type {any} */ watch)=>{
-                if (told)
-                {
-                    watch.arrived();
-                }
-                await wait(60);
-                watch.signal.throwIfAborted();
-                if (told)
-                {
-                    watch.arrived();
-                }
-            } })(0, [new Uint8Array(8), 4]);
+        const times = (/** @type {boolean} */ told)=>retryingFetch({ fetch: slow(told),
+            events: { emit: ()=>{} } })(0, [new Uint8Array(8), 4]);
         const watched = await times(true);
         assert.equal(watched.bytes, 12);
         assert.ok(watched.firstMs < watched.wholeMs / 2,

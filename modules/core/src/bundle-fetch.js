@@ -25,10 +25,12 @@ import { openSync } from './system/opfs-file.js';
  */
 
 /**
- * How a fetch is watched: it calls `arrived` as bytes come, and once `signal` is aborted
- * lets go of its request and fails; it writes into no place after it settled.
+ * How a fetch is watched: it calls `arrived` as bytes come and may call `filled` with the
+ * number of each view as it is whole, and once `signal` is aborted lets go of its request and
+ * fails; it writes into no place after it settled. What `filled` throws fails the fetch.
  *
- * @typedef {{ signal?: AbortSignal, arrived?: () => void }} FetchWatch
+ * @typedef {{ signal?: AbortSignal, arrived?: () => void,
+ *     filled?: (place: number) => void }} FetchWatch
  */
 
 /**
@@ -55,7 +57,7 @@ export const placesLength = places=>places.reduce(
  * @param {ReadableStream<Uint8Array>} stream @param {Places} places
  * @param {FetchWatch} [watch]
  */
-export async function pour(stream, places, { signal, arrived } = {}){
+export async function pour(stream, places, { signal, arrived, filled: whole } = {}){
     /** @type {ReadableStreamBYOBReader | null} */
     let byob = null;
     try
@@ -115,6 +117,10 @@ export async function pour(stream, places, { signal, arrived } = {}){
                 filled += take;
                 if (filled === sizeOf(place))
                 {
+                    if (typeof place !== 'number')
+                    {
+                        whole?.(at);
+                    }
                     at++;
                     filled = 0;
                     skipEmpty();
