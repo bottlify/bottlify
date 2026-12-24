@@ -267,6 +267,29 @@ function refsTo(target, count){
     return count;
 }
 
+/**
+ * The calls that say which bytes to copy rather than copy them: the arguments they say it in
+ * and copy into.
+ */
+const COPIES = /** @type {Record<string, { held: number, into: number } | undefined>} */ ({
+    CopyRects: { held: 5, into: 3 }, UpdateTexture: { held: 2, into: 1 },
+});
+
+/**
+ * The moves of a call's structure, its caller left none: the recording makes them.
+ *
+ * @param {{ moves?: any[] } | null | undefined} held @returns {readonly any[]}
+ */
+function takeMoves(held){
+    const moves = held?.moves;
+    if (!held || !moves?.length)
+    {
+        return NOTHING;
+    }
+    held.moves = [];
+    return moves;
+}
+
 /** No arguments to look through. */
 const NOTHING = /** @type {readonly unknown[]} */ (Object.freeze([]));
 
@@ -464,9 +487,9 @@ const ORIGIN = performance.timeOrigin;
  * @param {Object} options
  * @param {Record<string, any>} options.root
  *     the device's root (`IDirect3D9`), made with no renderer behind it
- * @param {(moves: any[]) => void} [options.applyMoves]
+ * @param {(moves: readonly any[]) => void} [options.applyMoves]
  *     makes the copies a call describes in guest memory, as the caller would
- *     have: for a copy back the program is answered before it is made
+ *     have (`COPIES`): for a copy back the program is answered before it is made
  * @param {import('../../../system/port.js').Port} options.guest
  *     the program's memory, accessed by address even across physical frames
  * @param {(address: number, length: number) => ({ take: (address: number, length: number)
@@ -1888,6 +1911,7 @@ export function createRecording(options){
         const paced = PACED.has(name);
         const mayAnswer = answers.has(name);
         const making = handsOut(name);
+        const copies = COPIES[name];
         const pure = PURE_GETTERS.has(name);
         const counting = name === 'addRef' || name === 'release';
         const resetting = name === 'Reset' || name === 'ResetEx';
@@ -2256,18 +2280,16 @@ export function createRecording(options){
             }
             // A copy out of a target whose pixels an earlier one asked for and that have not
             // come yet: its memory holds them when that one is answered.
-            const coming = name === 'CopyRects' && applyMoves && applied[5]?.readBack === false
-                ? pixelsComing.get(applied[0]) : undefined;
-            if (coming)
-            {
-                coming.moves.push(...applied[5].moves);
-                applied[5].moves = [];
-            }
+            const moves = copies && applyMoves ? takeMoves(applied[copies.held]) : NOTHING;
+            const coming = moves.length > 0 ? pixelsComing.get(applied[0]) : undefined;
             if (!mayAnswer || !answered(target, name, applied))
             {
                 called(WAIT.NONE, name);
-                return coming ? filledLater(applied[3], coming.filled)
-                    : typeof result === 'object' ? answerOf(result) : result;
+                if (copies && moves.length > 0)
+                {
+                    return copyInTurn(applied[copies.into], moves, coming);
+                }
+                return typeof result === 'object' ? answerOf(result) : result;
             }
             if (name === 'GetRenderTargetData' && applied[1])
             {
@@ -2286,11 +2308,7 @@ export function createRecording(options){
             {
                 // The copies are made when the pixels come; made now, they
                 // would copy what the target's memory held before.
-                if (args[5] && typeof args[5] === 'object')
-                {
-                    args[5].moves = [];
-                }
-                return filledLater(applied[3], askCopy(target, applied[0], name));
+                return filledLater(applied[3], askCopy(target, applied[0], name, moves), moves);
             }
             if (name === 'GetData' && /** @type {any} */ (target)?.type === D3DQUERYTYPE_OCCLUSION)
             {
@@ -2396,19 +2414,19 @@ export function createRecording(options){
      * the target's memory is written again by the next answer, which may be read right after.
      *
      * @param {any} target  the device @param {object} source @param {string} name
+     * @param {readonly any[]} moves  the copies
      * @returns {Promise<any>} settled once the copies are made
      */
-    const askCopy = (target, source, name)=>{
+    const askCopy = (target, source, name, moves)=>{
         /** @type {{ filled: Promise<any>, moves: any[] }} */
-        const copies = { filled: Promise.resolve(), moves: [] };
-        const reply = ask(name, ({ answer, outs })=>{
+        const copies = { filled: Promise.resolve(), moves: [...moves] };
+        const reply = ask(name, ({ answer })=>{
             if (pixelsComing.get(source) === copies)
             {
                 pixelsComing.delete(source);
             }
             if (answer === 0)
             {
-                applyMoves?.(outs[5]?.moves ?? []);
                 applyMoves?.(copies.moves);
                 return;
             }
@@ -2427,11 +2445,70 @@ export function createRecording(options){
      * its own reads the surface; where a draw may, once it is filled, as the played side takes
      * a texture's bytes at the draw.
      *
-     * @param {any} into @param {Promise<any>} filled @returns {number | Promise<number>}
+     * @param {any} into @param {Promise<any>} filled @param {readonly any[]} moves
+     * @returns {number | Promise<number>}
      */
-    const filledLater = (into, filled)=>{
+    const filledLater = (into, filled, moves)=>{
         fillLater(into, filled);
-        return inSystemMemory(into) ? 0 : filled.then(()=>0);
+        if (inSystemMemory(into))
+        {
+            return 0;
+        }
+        moves.forEach(claimMove);
+        return filled.then(()=>{
+            moves.forEach(tellMove);
+            return 0;
+        });
+    };
+
+    /** The bytes a move writes, from its first to its last. @param {any} move */
+    const movedLength = move=>(move.rows - 1) * move.toPitch + move.rowBytes;
+    /** @param {any} move */
+    const claimMove = move=>claim(move.to, movedLength(move));
+    /** @param {any} move */
+    const tellMove = move=>lentAhead(move.to, movedLength(move), 'writes');
+
+    /**
+     * Copies out of what the memory holds, or will once `coming` has: after the copies made
+     * into the same surface before them, which the program waits for where they come from
+     * another picture.
+     *
+     * @param {any} into @param {readonly any[]} moves
+     * @param {{ filled: Promise<any>, moves: any[] } | undefined} coming
+     * @returns {number | Promise<number>}
+     */
+    const copyInTurn = (into, moves, coming)=>{
+        const filling = readbacks.get(into);
+        if (coming && (filling === undefined || filling === coming.filled))
+        {
+            coming.moves.push(...moves);
+            return filledLater(into, coming.filled, moves);
+        }
+        if (filling === undefined)
+        {
+            copyTo(into, moves);
+            return 0;
+        }
+        return Promise.all([filling, coming?.filled]).then(()=>{
+            copyTo(into, moves);
+            return 0;
+        });
+    };
+
+    /**
+     * Copies a call left to its caller, made here: the played side draws from what they write
+     * and is lent it, as the memory may be another's by the time it plays the draw. Nothing of
+     * system memory is drawn.
+     *
+     * @param {any} into @param {readonly any[]} moves
+     */
+    const copyTo = (into, moves)=>{
+        moves.forEach(claimMove);
+        applyMoves?.(moves);
+        if (!inSystemMemory(into))
+        {
+            moves.forEach(tellMove);
+        }
     };
 
     /**
@@ -3287,7 +3364,11 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
         watch: memory.watch,
         tookIn: memory.tookIn,
         lent: memory.lentWhole,
-        allocate: ()=>/** @type {ReturnType<typeof createPlayer>} */ (player).allocate(),
+        allocate: bytes=>{
+            const address = /** @type {ReturnType<typeof createPlayer>} */ (player).allocate();
+            memory.renewed(address, bytes);
+            return address;
+        },
         free: ()=>{},
     });
     const live = createPlayer({ root, lend: memory });

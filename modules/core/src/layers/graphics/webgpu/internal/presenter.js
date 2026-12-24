@@ -6,7 +6,7 @@
 
 import { createPacer } from './pacer.js';
 import { createFrameLatency } from './latency.js';
-import { FORMAT, createRunScreen } from './run-screen.js';
+import { FORMAT, createRunScreen, rectBytes } from './run-screen.js';
 
 /**
  * A surface in guest memory, put on the screen: the presenter's half beside the processes. The
@@ -668,11 +668,11 @@ export function createPresenter(options = {}){
         /**
          * This machine's windows over its own picture while a GPU's frame of
          * it has the screen: `desktop` the screen it composed, in its memory,
-         * and `rects` where those windows are on it. Null or no rects lifts
-         * it. The screen is shown again at once: a program stopped in a
-         * message box draws no frame to carry it. Nothing without a GPU here
-         * or a process to lay it over, where frames are no textures to lay
-         * it on.
+         * and `rects` where those windows are, inside it: their pixels are read
+         * and no others. Null or no rects lifts it. The screen is shown again
+         * at once: a program stopped in a message box draws no frame to carry
+         * it. Nothing without a GPU here or a process to lay it over, where
+         * frames are no textures to lay it on.
          *
          * @param {PresentableSurface | null} desktop
          * @param {{ left: number, top: number, right: number, bottom: number }[]} [rects]
@@ -689,10 +689,21 @@ export function createPresenter(options = {}){
                 screen.unveil(source);
                 return;
             }
-            const { width, height } = desktop;
-            const bytes = new Uint8Array(width * 4 * height);
-            convert(from, desktop, bytes);
-            screen.veil(source, { bytes, width, height }, rects);
+            const { width, height, pitch, bitCount } = desktop;
+            const bytes = /** @type {NonNullable<typeof converted>} */ (converted).bytes(
+                rects.reduce((sum, rect)=>sum + rectBytes(rect), 0));
+            let at = 0;
+            for (const rect of rects)
+            {
+                const length = rectBytes(rect);
+                // A rectangle of a surface is one: its first pixel, its size, the same pitch.
+                convert(from, { ...desktop, width: rect.right - rect.left,
+                    height: rect.bottom - rect.top,
+                    buffer: desktop.buffer + rect.top * pitch + rect.left * (bitCount >>> 3) },
+                bytes.subarray(at, at + length));
+                at += length;
+            }
+            screen.veil(source, { width, height }, rects, bytes);
         },
     });
 

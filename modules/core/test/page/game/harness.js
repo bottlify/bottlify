@@ -2147,7 +2147,7 @@ export function createHarness(canvas, how = {}){
                 endRun = ()=>done(-1);
             });
             result.exitCode = await Promise.race([app.run({
-                maxTurns: request.maxTurns ?? 200000,
+                maxTurns: request.maxTurns,
                 timeoutMs: request.maxMs ?? null,
             }), stopped]);
             result.stopped = `exited with ${result.exitCode}`;
