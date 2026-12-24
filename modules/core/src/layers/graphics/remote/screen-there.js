@@ -89,8 +89,9 @@ export async function displayThere(run, worker, { link, handlers: { screen } }, 
     const toBitmap = bitmapMaker(canvas);
     /** Bitmaps sent and not yet said to be taken. */
     let underWay = 0;
-    /** The newest one while no more may go. @type {any} */
-    let waiting = null;
+    /** Each process's newest one while no more may go, the longest waiting first.
+     * @type {Map<number, any>} */
+    const waiting = new Map();
     let unseen = 0;
     /** @param {any} picture */
     const sendBitmap = picture=>{
@@ -99,11 +100,11 @@ export async function displayThere(run, worker, { link, handlers: { screen } }, 
     };
     screen.taken = ()=>{
         underWay--;
-        if (waiting)
+        const [next] = waiting;
+        if (next)
         {
-            const picture = waiting;
-            waiting = null;
-            sendBitmap(picture);
+            waiting.delete(next[0]);
+            sendBitmap(next[1]);
         }
     };
     /** @param {string} method @param {any[]} args */
@@ -132,9 +133,9 @@ export async function displayThere(run, worker, { link, handlers: { screen } }, 
                     sendBitmap(picture);
                     return;
                 }
-                unseen += Number(waiting !== null);
-                waiting?.bitmap.close();
-                waiting = picture;
+                unseen += Number(waiting.has(from));
+                waiting.get(from)?.bitmap.close();
+                waiting.set(from, picture);
             },
             /**
              * @param {number} of @param {{ width: number, height: number }} desktop
@@ -147,7 +148,11 @@ export async function displayThere(run, worker, { link, handlers: { screen } }, 
             /** @param {number} of */
             unveil: of=>void tell('unveil', [of]),
             /** @param {number} of */
-            forget: of=>void tell('forgetPicture', [of]),
+            forget(of){
+                waiting.get(of)?.bitmap.close();
+                waiting.delete(of);
+                tell('forgetPicture', [of]);
+            },
             /** @param {import('../webgpu/internal/run-screen.js').GammaRamp | null} ramp */
             ramp: ramp=>void tell('ramp', [ramp
                 && [ramp.red, ramp.green, ramp.blue].map(channel=>Array.from(channel))]),

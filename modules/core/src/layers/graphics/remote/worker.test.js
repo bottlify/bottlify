@@ -1015,6 +1015,45 @@ test('a client link takes roots as the worker does, and is told when the GPU goe
         }
     });
 
+test('the screen\'s next device is of the adapter the run asked for', async()=>{
+    /** @type {any[]} */
+    const asked = [];
+    /** @type {(info: { reason: string }) => void} */
+    let loseDevice = ()=>{};
+    /** @type {((event: any) => void)[]} */
+    const listeners = [];
+    /** @type {any} */
+    const scope = { postMessage(){}, addEventListener: (/** @type {string} */ _type,
+        /** @type {any} */ take)=>listeners.push(take) };
+    const linking = linked();
+    const served = serveGraphics(scope, { hold: roomyHold, run: linking.run,
+        handlers: linking.handlers,
+        gpu: { requestAdapter: async(/** @type {any} */ options)=>{
+            asked.push(options);
+            return { features: new Set(), info: {}, requestDevice: async()=>{
+                const { device, queue } = createFakeDevice();
+                return Object.assign(device, { queue, lost: new Promise(resolve=>{
+                    loseDevice = resolve;
+                }) });
+            } };
+        } } });
+    try
+    {
+        await linking.handlers.graphics.open({ software: true });
+        const { canvas } = createFakeDevice();
+        listeners.forEach(take=>take({ data: { type: 'canvas', canvas } }));
+        await linking.handlers.graphics.canvas(null);
+        loseDevice({ reason: 'unknown' });
+        await settle();
+        assert.deepEqual(asked, [{ forceFallbackAdapter: true }, { forceFallbackAdapter: true }]);
+    }
+    finally
+    {
+        served.close();
+        await linking.close();
+    }
+});
+
 test('each process\'s frames keep a slot of their own, say whose they are, and are sent in turn',
     async()=>{
         const gpu = createFakeDevice();
