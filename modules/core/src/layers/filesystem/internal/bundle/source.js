@@ -22,6 +22,7 @@
  * promise -- and a block decoded once is read in place by every read after.
  */
 
+import { createRecent } from '../../../../system/recent.js';
 import { ErrorCode, fsError } from '../errors.js';
 import { foldName } from '../paths.js';
 import { BLOCK_DIRECTORY } from './saved.js';
@@ -211,6 +212,12 @@ export function createBundleSource({
         `${lacking.length} block(s) of "${path}" are not resident yet`)),
     { code: BLOCK_MISS, blocks: lacking });
 
+    /** The files asked for last, by the path asked: a read of one asks for it each time.
+     * @type {ReturnType<typeof createRecent<string, any>>} */
+    const recent = createRecent(4);
+    /** @param {string} path */
+    const fileAt = path=>recent.get(path) ?? recent.keep(path, byPath.get(foldName(path)));
+
     const source = {
         unplaced,
 
@@ -218,7 +225,7 @@ export function createBundleSource({
 
         /** @param {string} path */
         stat(path){
-            const file = byPath.get(foldName(path));
+            const file = fileAt(path);
             if (file)
             {
                 return { directory: false, size: file.size };
@@ -237,7 +244,7 @@ export function createBundleSource({
          * @returns {number}
          */
         readInto(path, offset, length, put){
-            const file = byPath.get(foldName(path));
+            const file = fileAt(path);
             if (!file)
             {
                 throw fsError(ErrorCode.NOT_FOUND, `No file "${path}" in this bundle`);
@@ -268,7 +275,7 @@ export function createBundleSource({
          * @returns {import('../memory-store.js').FilePlace | null}
          */
         placeOf(path, scan = true){
-            const file = byPath.get(foldName(path));
+            const file = fileAt(path);
             if (!file || blocks.prefix === undefined || !blocks.has)
             {
                 return null;
@@ -296,7 +303,7 @@ export function createBundleSource({
          * @returns {Uint8Array}
          */
         read(path, offset, length){
-            const file = byPath.get(foldName(path));
+            const file = fileAt(path);
             const out = new Uint8Array(file
                 ? bundle.eachRange(file, offset, length, ()=>{}, null) : 0);
             source.readInto(path, offset, length, (bytes, into)=>out.set(bytes, into));

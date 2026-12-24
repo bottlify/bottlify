@@ -893,35 +893,44 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
     };
 
     /**
-     * What sets a name apart from an ordinary file: it is on read-only media,
-     * or the media records it as hidden. Said only when it is so.
+     * What the surface is told of a file or a folder, made of the volume's own word of it. Said
+     * only where it is so: that it is on read-only media, that the media records it as hidden,
+     * where a reparse point leads and its tag, how many names it has and what it is known by
+     * where more than its own, and the attributes a program set, which every name of it has.
      *
-     * @param {any} entry
+     * @param {any} entry @param {any} told  the object it is told in
      */
-    const marks = entry=>({
-        ...entry.readOnly ? { readOnly: true } : {},
-        ...entry.hidden ? { hidden: true } : {},
-        ...entry.junction ? { junction: entry.junction } : {},
-        ...entry.reparseTag ? { reparseTag: entry.reparseTag } : {},
-    });
-
-    /**
-     * A file with more than one name says how many and what it is known by;
-     * one with its own alone says nothing of either.
-     *
-     * @param {any} entry
-     * @returns {{ links?: number, identity?: string }}
-     */
-    const linked = entry=>(entry.links > 1 ? { links: entry.links, identity: entry.identity } : {});
-
-    /**
-     * The attributes a program set on the file, which the volume keeps for
-     * every name it has; none recorded leaves it as the volume reports it.
-     *
-     * @param {any} entry
-     */
-    const setBy = entry=>(typeof entry.attributes === 'number'
-        ? { attributes: entry.attributes } : {});
+    const tell = (entry, told)=>{
+        told.isDirectory = Boolean(entry.directory);
+        told.size = entry.size;
+        told.modified = entry.modified ?? 0;
+        if (entry.links > 1)
+        {
+            told.links = entry.links;
+            told.identity = entry.identity;
+        }
+        if (entry.readOnly)
+        {
+            told.readOnly = true;
+        }
+        if (entry.hidden)
+        {
+            told.hidden = true;
+        }
+        if (entry.junction)
+        {
+            told.junction = entry.junction;
+        }
+        if (entry.reparseTag)
+        {
+            told.reparseTag = entry.reparseTag;
+        }
+        if (typeof entry.attributes === 'number')
+        {
+            told.attributes = entry.attributes;
+        }
+        return told;
+    };
 
     /**
      * The watches FindFirstChangeNotification set, each a directory, whether
@@ -1054,11 +1063,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          */
         stat(path){
             const entry = attempt(()=>fs.stat(path), null);
-            return entry
-                ? { exists: true, isDirectory: Boolean(entry.directory), size: entry.size,
-                    modified: entry.modified ?? 0, ...linked(entry), ...marks(entry),
-                    ...setBy(entry) }
-                : null;
+            return entry ? tell(entry, { exists: true }) : null;
         },
 
         /**
@@ -1771,15 +1776,8 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {{ name: string, isDirectory: boolean, size: number }[]}
          */
         list: (path, pattern)=>attempt(
-            ()=>fs.list(path, pattern).map((/** @type {any} */ entry)=>({
-                name: entry.name,
-                isDirectory: Boolean(entry.directory),
-                size: entry.size,
-                modified: entry.modified ?? 0,
-                ...linked(entry),
-                ...marks(entry),
-                ...setBy(entry),
-            })), []),
+            ()=>fs.list(path, pattern).map((/** @type {any} */ entry)=>tell(entry,
+                { name: entry.name })), []),
 
         /**
          * Whether a path is on read-only media. Asked by the surface before a
