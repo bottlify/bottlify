@@ -12,10 +12,12 @@ taken at once as the bottle has.
 
 ## Open questions
 
-1. **Windows, before any code.** A grown wasm memory may be commit there, and Chrome's task
-   manager may show commit: a length of 2 GiB would then be a tab of 2 GB in a player's eyes.
-   *Not measured.* On Linux (Node 24.22) a shared memory grown to 2176 MiB adds 0.2 MB resident
-   and nothing to the system's commit.
+1. **Windows, before any code.** By the source, *not measured*: V8 grows a wasm memory in place by
+   setting permissions over its new length, which Chrome on Windows does by `VirtualAlloc` with
+   `MEM_COMMIT`, and the footprint it reports there is the process's private bytes. A length of
+   2 GiB would then be a tab of 2 GB in a player's eyes, and this shape does not fit Windows. It
+   waits for a memory grown and not written to be measured on one. On Linux (Node 24.22) a shared
+   memory grown to 2176 MiB adds 0.2 MB resident and nothing to the system's commit.
 2. **A program that pages hard** gains little. Whether it is slower than by the table is
    *not measured*; it must not be.
 3. JavaScriptCore pays for a memory's length, so it stays as it is (`flatBytesOf`).
@@ -24,7 +26,8 @@ taken at once as the bottle has.
 
 The account gets as many pages as there are addresses: 128 MiB and the window's 2 GiB, 34,816.
 Only the RAM's number may be taken at once: the count of charged pages (`H_CHARGED`) begins at
-addresses less RAM, as if so many were charged for good. Homes lie where they do now.
+addresses less RAM, as if so many were charged for good. That start is a word of its own, which
+the repair counts from. Homes lie where they do now.
 
 ## The bound
 
@@ -85,7 +88,8 @@ take under 3 us, and the paging program no slower than by the table.
 Its program that ends a thread fails now and then with today's Cellar too: 3 of 14 runs, 1 of 40
 and 2 of 45; with the prototype 1 of 14. A live thread waits a second for a dead one's account
 lock while it holds its space's lock, and a third, with the same second as its bound, throws
-`LockHeld`. That is a fault of its own, to be cured first.
+`LockHeld`. That is a fault of its own, cured in Cellar
+`741cc06`.
 
 ## How it was measured
 
