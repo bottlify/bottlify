@@ -925,19 +925,22 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      */
     const drawnInto = new WeakMap();
     /**
-     * What `drawnInto` was when a copy out of a render target last read it back: while that has
-     * not moved and no lock wrote there, the target's memory is still the GPU's picture and the
-     * next copy is made from it. A program that keeps the GPU close with a small target it
-     * copies every frame waited each time for an answer it had. A recording and the device it is
-     * played on find the same, so neither reads back what the other does not wait for.
+     * The picture a copy out of a render target last read back: what `drawnInto` was then, and
+     * its coming while it has not. Until that has moved or a lock wrote there, the target's
+     * memory is still the GPU's picture and the next copy is made from it, with no wait for an
+     * answer the program has. A recording and the device it is played on find the same, so
+     * neither reads back what the other does not wait for.
      *
-     * @type {WeakMap<object, number>}
+     * @type {WeakMap<object, { at: number, coming: Promise<void> | null }>}
      */
-    const readBackAt = new WeakMap();
+    const pictures = new WeakMap();
+    /** The picture a surface's memory holds or is about to, if any. @param {any} surface */
+    const pictureIn = surface=>{
+        const picture = pictures.get(surface);
+        return picture?.at === (drawnInto.get(surface) ?? 0) ? picture : null;
+    };
     /** @param {any} surface */
-    const inMemory = surface=>readBackAt.get(surface) === (drawnInto.get(surface) ?? 0);
-    /** @param {any} surface */
-    const written = surface=>void readBackAt.delete(surface);
+    const written = surface=>void pictures.delete(surface);
     /** @param {any} surface */
     const drew = surface=>{
         if (surface)
@@ -982,6 +985,25 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 renderer.markDirty(surface);
             },
         };
+    };
+
+    /**
+     * Has a target's pixels read back into its memory, where this device draws. A picture that
+     * does not come is none: its memory holds what it did before.
+     *
+     * @param {any} surface @param {{ coming: Promise<void> | null }} picture
+     */
+    const readPicture = (surface, picture)=>{
+        const reading = targetPixels()?.readBack?.(surface);
+        picture.coming = reading ? reading.then(()=>{
+            picture.coming = null;
+        }, (/** @type {unknown} */ e)=>{
+            if (pictures.get(surface) === picture)
+            {
+                pictures.delete(surface);
+            }
+            throw e;
+        }) : null;
     };
 
     /**
@@ -1713,6 +1735,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         if (backBuffers.length > 1)
         {
             renderer?.rotateSurfaces?.(backBuffers);
+            // Another picture in each, with nothing drawn.
+            backBuffers.forEach(drew);
         }
     };
 
@@ -3453,16 +3477,25 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             // nothing drawn: copied from there, a back buffer read back through
             // an image surface -- how a program samples what it drew -- was
             // black. They are read back first, as a lock of the target reads.
-            out.readBack = surfaceTypeOf(from) === SURFACE_TYPE.RENDER_TARGET
-                && !inMemory(source);
+            const drawn = surfaceTypeOf(from) === SURFACE_TYPE.RENDER_TARGET;
+            let picture = drawn ? pictureIn(source) : null;
+            out.readBack = drawn && picture === null;
             if (out.readBack)
             {
-                readBackAt.set(source, drawnInto.get(source) ?? 0);
+                picture = { at: drawnInto.get(source) ?? 0, coming: null };
+                pictures.set(source, picture);
+                readPicture(source, picture);
             }
-            const pixels = out.readBack ? targetPixels() : undefined;
-            return pixels?.readBack ? pixels.readBack(source).then(describeMoves)
-                : describeMoves();
+            return picture?.coming ? picture.coming.then(describeMoves) : describeMoves();
         },
+
+        /**
+         * A target's picture did not come from the device this one is recorded for: the next
+         * copy asks again.
+         *
+         * @param {any} surface
+         */
+        pictureLost: surface=>written(surface),
 
         /**
          * Every level a system-memory texture and a device-memory one share.

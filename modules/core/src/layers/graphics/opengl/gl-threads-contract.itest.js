@@ -86,6 +86,11 @@ const ARRAYS = [0x50000, 0x52000];
  * the ring is played, or not.
  */
 const KEPT_INDICES = [0x54000, 0x56000];
+/** As many as make a record long enough for a draw to name them by address (`markRing`). */
+const KEPT_COUNT = 1026;
+/** And each thread's list of 32-bit ones, past the 16-bit, as long at half as many. */
+const KEPT_WIDE = 0x1000;
+const WIDE_COUNT = 516;
 /** Where a getter answers, one place per library. */
 const OUT = [0x58000, 0x5c000];
 /** Where each library makes its rings, a megabyte a context, frames and strings: up to the next. */
@@ -717,6 +722,9 @@ const vertexBytes = fill=>{
 /** Indices within the vertices. @param {number} fill @param {number} count */
 const indexBytes = (fill, count)=>new Uint8Array(Uint16Array.from({ length: count },
     (unused, i)=>(fill + i * 5) % VERTICES).buffer);
+/** The same of 32 bits. @param {number} fill @param {number} count */
+const wideIndexBytes = (fill, count)=>new Uint8Array(Uint32Array.from({ length: count },
+    (unused, i)=>(fill + i * 5) % VERTICES).buffer);
 /** A texture's texels. @param {number} fill @param {number} count */
 const texelBytes = (fill, count)=>Uint8Array.from({ length: count * 4 },
     (unused, i)=>(fill * 31 + i * 13) & 0xff);
@@ -887,7 +895,10 @@ function generate(seed, length, shared, indices = false){
         }
         else if (below(4) === 0)
         {
-            steps.push({ on, write: KEPT_INDICES[on], data: indexBytes(below(1000), 6) });
+            steps.push(below(2) === 0
+                ? { on, write: KEPT_INDICES[on], data: indexBytes(below(1000), KEPT_COUNT) }
+                : { on, write: KEPT_INDICES[on] + KEPT_WIDE,
+                    data: wideIndexBytes(below(1000), WIDE_COUNT) });
         }
         else if (below(6) === 0)
         {
@@ -897,8 +908,12 @@ function generate(seed, length, shared, indices = false){
         }
         else
         {
-            ring(on, 'glDrawElements', [GL.TRIANGLES, pick([3, 6]), GL.UNSIGNED_SHORT,
-                KEPT_INDICES[on]]);
+            // Too short to be looked for, and long enough, of either width.
+            const wide = below(2) === 0;
+            const most = wide ? WIDE_COUNT : KEPT_COUNT;
+            ring(on, 'glDrawElements', [GL.TRIANGLES, pick([6, most, most]),
+                wide ? GL.UNSIGNED_INT : GL.UNSIGNED_SHORT,
+                KEPT_INDICES[on] + (wide ? KEPT_WIDE : 0)]);
         }
     };
 
@@ -1173,7 +1188,8 @@ function generate(seed, length, shared, indices = false){
                         : DATA[on]], kept ? {} : { data: indexBytes(below(1000), count) });
                 if (below(6) === 0)
                 {
-                    steps.push({ on, write: KEPT_INDICES[on], data: indexBytes(below(1000), 6) });
+                    steps.push({ on, write: KEPT_INDICES[on],
+                        data: indexBytes(below(1000), KEPT_COUNT) });
                 }
             }
         }
@@ -1366,7 +1382,9 @@ async function play(steps, shared, mode){
     for (const thread of [0, 1])
     {
         processor.host.writePhysical(ARRAYS[thread], vertexBytes(10 + thread));
-        processor.host.writePhysical(KEPT_INDICES[thread], indexBytes(20 + thread, 6));
+        processor.host.writePhysical(KEPT_INDICES[thread], indexBytes(20 + thread, KEPT_COUNT));
+        processor.host.writePhysical(KEPT_INDICES[thread] + KEPT_WIDE,
+            wideIndexBytes(30 + thread, WIDE_COUNT));
     }
 
     /** What each thread last gave a routine, for its trap's handler. @type {string[]} */
@@ -1561,7 +1579,7 @@ for (const mode of /** @type {const} */ (['device', 'worker']))
         /** @type {string[]} */
         const wrong = [];
         const named = { kept: 0, handed: 0, written: 0 };
-        for (let seed = 0; seed < SEEDS[mode] / 2; seed++)
+        for (let seed = 0; seed < SEEDS[mode]; seed++)
         {
             const shared = seed % 2 === 1;
             const outcome = await play(generate(1000 + seed, STEPS, shared, true), shared, mode);

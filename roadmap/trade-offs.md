@@ -32,6 +32,12 @@ every 15 s for 180 s.
 | 2026-12-22 | the layers of a process's machine brought apart (`layers/machine.js`), so the engine's thread has none with `concurrency` 2 or 4 | shipped build, headless Chromium, a program of three threads: that thread's heap 12.2 -> 5.4 MB, source 7.9 -> 2.5 MB, the renderer process 246 -> 232 MB of RSS (medians of 5); hello.exe over HTTP/2 at 50 ms, concurrency 2, median of 4: 2080 -> 1880 ms, 17.4 -> 12.0 MB fetched | concurrency 1 over HTTP/1.1 at 50 ms: hello.exe 2019 [1972-2059] -> 2199 [2156-2238] ms, 13 files more, six at a time; level over HTTP/2 (1295 -> 1279) | taken | fewer files where layers share modules |
 | 2026-12-23 | a new batch's functions compiled on the translator before it answers, as a relink's are (`compileFunctions`) | a program that changes scenes, cold, full Chromium headless, 4 cores, 3 runs an arm (64-bit 3 and 2), the longest frame: 32-bit 40 37 37 -> 31 33 35 ms, 64-bit 55 53 48 -> 35 45; a frame of new code 20.4 21.2 20.1 -> 17.9 18.1 18.5 ms | hot to running, median: 32-bit 143 143 156 -> 185 185 185 ms, 64-bit 143 143 143 -> 202 202; executable memory at its peak 31.3 30.9 31.2 -> 32.3 32.1 31.2 MB, 64-bit 38.6 38.0 38.9 -> 39.8 40.1 | open | the answer sent first and the functions compiled after it, by whoever comes first |
 
+## Graphics
+
+| Date | Idea | Gain | Cost | Status | Settled by / revisit when |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | an OpenGL ring's lists of indices under 2 KB go with their draw's record each time, none looked for among those the worker keeps | Doom 3, NVIDIA L4, real Chrome, three runs a side by turns, f21755216 against a04cf5b36, a whole level: 26.28 26.42 26.10 -> 27.97 27.20 27.31 frames a second; the worker's own time the same | some 90 KiB a frame more to the graphics worker; `gl-ring-draws.mjs` at 100 indices sends 1010 bytes a draw where it sent 649 | taken | a program whose lists are mostly just under 2 KB |
+
 ## Win32
 
 | Date | Idea | Gain | Cost | Status | Settled by / revisit when |
