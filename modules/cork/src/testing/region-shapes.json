@@ -154,10 +154,10 @@
   },
   "32/lua-x87": {
    "counts": {
-    "TRANSFER": 172381,
+    "TRANSFER": 175837,
     "RET_LEFT": 30206,
     "CALL_LEFT": 15931,
-    "CALL_LINKED": 283308,
+    "CALL_LINKED": 279852,
     "CALL_FORMED": 122659,
     "RET_FORMED": 116312,
     "RET_TO_CALL": 282053,
@@ -344,10 +344,10 @@
   },
   "64/lua-x64": {
    "counts": {
-    "TRANSFER": 159764,
+    "TRANSFER": 164732,
     "RET_LEFT": 28118,
     "CALL_LEFT": 16502,
-    "CALL_LINKED": 278118,
+    "CALL_LINKED": 273150,
     "CALL_FORMED": 124170,
     "RET_FORMED": 121934,
     "RET_TO_CALL": 276995,

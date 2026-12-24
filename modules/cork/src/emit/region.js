@@ -52,6 +52,7 @@ import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
     emitFlag, kindOf, recordOffsets, widthCode,
 } from './flags.js';
+import { firstSlot, stepSlot } from './hash-slot.js';
 import { CallStack, addGuestCall, answerCall, backToCall, countReturn } from './calls.js';
 import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
@@ -69,7 +70,7 @@ import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64
     offsetPast, helperMemory, deltaType,
     pageFlagsAt, usedAt } from './bases.js';
 import { Mechanism, NULL_RANGE, STACK_SLACK, Tables, WIDEST, blockProfileAt, blockSlot,
-    flatLayout, hashSlotsOf, mechanismAt,
+    flatLayout, mechanismAt,
     ENTERED_NOW, mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
 import { shutTo } from '../runtime/pages.js';
@@ -910,6 +911,7 @@ export function finishModule(context, functions){
     const index = STATE_PARAMS; // the slot's index, then the arm
     const slotAt = STATE_PARAMS + 1;
     const key = STATE_PARAMS + 2;
+    const looks = STATE_PARAMS + 3; // lent by the ways round the search
     const hashBase = layout.tables + Tables.HASH;
     const b = new Body();
     b.range = context.width.range ?? -1;
@@ -937,9 +939,7 @@ export function finishModule(context, functions){
         // the return address, not in what the caller calls next.
         b.localGet(Local.budget).i32const(0).op(I32.leS).brIf(1);
     }
-    b.localGet(eip).i32const(0x9e3779b1 | 0).op(I32.mul).i32const(layout.hashShift ?? 16)
-        .op(I32.shrU)
-        .localSet(index);
+    firstSlot(b, eip, layout).localSet(index).i32const(0).localSet(looks);
     // The first slot before the probe's loop, which only a collision enters:
     // V8 checks the stack at every loop's head.
     const slot = (/** @type {number} */ depth)=>{
@@ -964,8 +964,7 @@ export function finishModule(context, functions){
     };
     slot(0);
     b.loop(EMPTY);
-    b.localGet(index).i32const(1).op(I32.add).i32const(hashSlotsOf(layout) - 1).op(I32.and)
-        .localSet(index);
+    stepSlot(b, index, looks, layout);
     slot(1);
     b.br(0);
     b.end(); // loop
