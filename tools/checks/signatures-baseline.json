@@ -3,6 +3,7 @@
         "CRTDLL.dll": 26,
         "IPHLPAPI.dll": 2,
         "MSI.dll": 27,
+        "MSVCR120.dll": 26,
         "MSVCR71.dll": 26,
         "MSVCR80.dll": 26,
         "MSVCR90.dll": 26,
@@ -13,7 +14,8 @@
         "ntdll.dll": 1,
         "shdocvw.dll": 1,
         "steamclient64.dll": 5,
-        "ucrtbase.dll": 42
+        "ucrtbase.dll": 42,
+        "mscoree.dll": 121
     },
     "untyped": {
         "MSVCP71.dll": 2,
@@ -23,11 +25,11 @@
     },
     "patches": {
         "=== -1": 2,
-        ">>> 0": 2742,
+        ">>> 0": 2722,
         "forwarded": 19,
         "lowDword": 5,
         "pointerArg": 27,
-        "wholeAddress": 3515,
+        "wholeAddress": 3501,
         "| 0": 676
     }
 }

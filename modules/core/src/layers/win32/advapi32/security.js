@@ -520,6 +520,7 @@ export function createSecurityFunctions(host){
     const explicitEntries = wide=>({
         sig: 'DWORD GetExplicitEntriesFromAcl(PACL pacl, PULONG pcCountOfExplicitEntries, '
             + 'PEXPLICIT_ACCESS *pListOfExplicitEntries)',
+        noRoom: 8,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [acl, count, out])=>{
             void wide;
@@ -607,6 +608,7 @@ export function createSecurityFunctions(host){
     const effectiveRights = wide=>({
         sig: 'DWORD GetEffectiveRightsFromAcl(PACL pacl, PTRUSTEE pTrustee, '
             + 'PACCESS_MASK pAccessRights)',
+        noRoom: 8,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [acl, trustee, out])=>{
             if ((trustee >>> 0) === 0 || (out >>> 0) === 0)
@@ -1130,6 +1132,7 @@ export function createSecurityFunctions(host){
                 + 'ULONG cCountOfAccessEntries, PEXPLICIT_ACCESS pListOfAccessEntries, '
                 + 'ULONG cCountOfAuditEntries, PEXPLICIT_ACCESS pListOfAuditEntries, '
                 + 'PSECURITY_DESCRIPTOR pOldSD, PULONG pSizeNewSD, PSECURITY_DESCRIPTOR *pNewSD)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [owner, group, , , , , old, size, out])=>{
                 if ((out >>> 0) === 0 || (size >>> 0) === 0)

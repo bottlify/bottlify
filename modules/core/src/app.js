@@ -109,7 +109,7 @@ import { layerConfig } from './process/layer-config.js';
 import { processController, runLate, runStopped } from './process/controller.js';
 import {
     LIBRARY_ALIGN, RT_MANIFEST, exportTables, imageLies, libraryCandidates, moduleKeyOf,
-    openImageFile, pathDirectories, placeLibrary, startDirectoryOf,
+    openImageFile, pathDirectories, placeLibrary, runtimesOf, startDirectoryOf,
 } from './process/libraries.js';
 import { resourceOfImage } from './layers/loader/internal/resources.js';
 import { takeId } from './layers/kernel/internal/processes.js';
@@ -2499,10 +2499,28 @@ async function buildApp(options){
     const allLibraries = merged([win32.libraries(), graphics.libraries?.() ?? {},
         audio.libraries?.() ?? {}, input.libraries?.() ?? {},
         core.api('media').libraries?.() ?? {}]);
+    // The directories Windows looks in for a program's imports past its own
+    // and the system's: the current one, and the PATH it starts with - its
+    // parent's, or for a session's first program the one the registry builds.
+    const searchedLast = { currentDirectory: filesystem.currentDirectory(),
+        path: pathDirectories(Object.entries(options.environment ?? win32.environment?.() ?? {})
+            .find(([variable])=>variable.toUpperCase() === 'PATH')?.[1]) };
+    // A runtime the bottle carries has no table here at all, so whatever asks
+    // for it finds the file.
+    const runtimes = runtimesOf(
+        /** @type {() => import('./layers/win32/module.js').RuntimePair[]} */ (
+            win32.runtimePairs)?.() ?? [],
+        name=>libraryCandidates(name, options.imagePath ?? 'C:\\app.exe',
+            searchedLast.currentDirectory, { path: searchedLast.path }).some(standsAt));
+    for (const name of runtimes.files)
+    {
+        delete allLibraries[name];
+    }
     /**
      * The names answered from this engine's table even beside a file the
-     * program brought: the KnownDLLs, and the redistributable runtimes the
-     * layers stand in for (`answeredByEngine`).
+     * program brought: the KnownDLLs, the redistributable runtimes the layers
+     * stand in for (`answeredByEngine`), and a Visual C++ runtime's file passed
+     * over (`runtimesOf`).
      *
      * Everything else this engine provides -- `d3dx9_*`, `d3d9`, `ddraw`,
      * `dinput8`, `comctl32`, `version` -- is put aside when the program brought
@@ -2516,6 +2534,7 @@ async function buildApp(options){
             ...(/** @type {() => string[]} */ (win32.runtimes)?.() ?? []),
             ...(/** @type {() => string[]} */ (audio.runtimes)?.() ?? []),
             ...(/** @type {() => string[]} */ (core.api('media').runtimes)?.() ?? []),
+            ...runtimes.passed,
         ]);
     /**
      * The spans `claim` took from the heap's arena, by base, with the region
@@ -2813,12 +2832,7 @@ async function buildApp(options){
         },
         isKnownDll,
         redirect: (/** @type {string} */ name)=>activation?.redirect(name) ?? null,
-        // Where else Windows looks for a program's imports: its current
-        // directory and the PATH it starts with - its parent's, or for a
-        // session's first program the one the registry builds.
-        currentDirectory: filesystem.currentDirectory(),
-        path: pathDirectories(Object.entries(options.environment ?? win32.environment?.() ?? {})
-            .find(([variable])=>variable.toUpperCase() === 'PATH')?.[1]),
+        ...searchedLast,
         modules,
         // Straight after the system modules, which is the first address nothing
         // else has claimed, and up to the pool of thread stacks.
@@ -5049,6 +5063,12 @@ async function startApp(options, onFailure){
          * no cache of its own (a process joined to a run elsewhere) says so.
          */
         runCache: ()=>runCache?.figures()
+            ?? `${NOT_MEASURED}: the run's cache is kept where the run is, not here`,
+        /**
+         * What the run cache's memory is held for now, by space: kept, or last read how long
+         * ago. A walk of every body, so no part of `runCache`: for a look at a run in play.
+         */
+        runCacheHeldFor: ()=>runCache?.heldFor()
             ?? `${NOT_MEASURED}: the run's cache is kept where the run is, not here`,
         /**
          * The compiled modules this thread keeps alive for the run's processes

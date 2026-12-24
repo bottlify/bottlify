@@ -541,7 +541,8 @@ export const HELPERS = Object.freeze({
  * @property {number} temps
  * @property {{ index: number, size: number }[]} indexableTemps
  * @property {number[][]} immediateConstants       The icb, one vec4 per row.
- * @property {(string | { ret: true })[]} body     Statements; `ret` is filled at link.
+ * @property {(string | { ret: true })[]} body     Statements, those between two returns one
+ *           text of lines; `ret` is filled at link.
  * @property {number} inputRegisters               How many `v` registers the body reads.
  * @property {number} outputRegisters              How many `o` registers the body writes.
  * @property {boolean} writesDepth
@@ -3019,6 +3020,7 @@ export function translateShader(container, options = {}){
 
     translateBlock(firstLabel < 0 ? instructions : instructions.slice(0, firstLabel),
         { returned: null, main: true });
+    result.body = joined(result.body);
     return result;
 }
 
@@ -3522,6 +3524,31 @@ function registerDeclarations(shader){
         lines.push(`    var o${index}: ${REG};`);
     }
     return lines;
+}
+
+/**
+ * A body's lines, those between two returns made one text: a line is a chain of the pieces
+ * it was put together from, which the engine keeps, and they take six times their text.
+ *
+ * @param {TranslatedShader['body']} lines
+ */
+function joined(lines){
+    /** @type {TranslatedShader['body']} */
+    const body = [];
+    let from = 0;
+    for (let at = 0; at <= lines.length; at++)
+    {
+        if (at === lines.length || typeof lines[at] !== 'string')
+        {
+            if (at > from)
+            {
+                body.push(lines.slice(from, at).join('\n'));
+            }
+            body.push(...lines.slice(at, at + 1));
+            from = at + 1;
+        }
+    }
+    return body;
 }
 
 /**

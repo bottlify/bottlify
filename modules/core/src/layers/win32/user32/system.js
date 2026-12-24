@@ -58,9 +58,11 @@ import { textAs } from './unicode.js';
 import { HWND_BROADCAST } from './directory.js';
 import { LOGFONT, logFontBytes, logFontWith, readLogFont } from '../gdi32/structs.js';
 import { ANY_WINDOW, keyStateOf, threadIdOf } from './messages.js';
-import { DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME } from '../devices.js';
+import {
+    DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME, videoCard, videoHardwareId,
+} from '../devices.js';
 import { createRefusals } from '../common/refusal.js';
-import { afterWait } from './after-wait.js';
+import { afterWait } from '../after-wait.js';
 import { paired } from '../common/text.js';
 import {
     bufferPort, guestFields, transformGuestRecords, verifyGuestRange,
@@ -2856,7 +2858,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const who = adapter
             ? { name: DISPLAY_DEVICE_NAME, description: VIDEO_ADAPTER_NAME,
                 flags: DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE,
-                id: '' }
+                id: videoHardwareId(host.videoCard ?? videoCard()) }
             : { name: '', description: 'Default Monitor',
                 flags: DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_ACTIVE,
                 id: DEFAULT_MONITOR_ID };
@@ -4932,6 +4934,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          */
         WaitForInputIdle: {
             sig: 'DWORD WaitForInputIdle(HANDLE hProcess, DWORD dwMilliseconds)',
+            noRoom: -1,
             handler: ()=>0,
         },
 

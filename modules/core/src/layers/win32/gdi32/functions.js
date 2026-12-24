@@ -565,6 +565,8 @@ const RASTER_FONTTYPE = 0x0001;
  *           Absent in a build that cannot, where nothing is enumerated.
  * @property {() => any} [callerThread]
  *           The thread whose call is being answered, which a callback runs on.
+ * @property {<T>(thread: any, fn: () => T) => T} [answering]
+ *           Runs what follows a wait as the call of the thread that waited.
  * @property {(code: number) => void} [setLastError]
  *           The calling thread's last error, for the calls documented to set it.
  * @property {(hdc: number) => void} [windowContextCurrent]
@@ -982,6 +984,7 @@ export function createGdiFunctions(host){
         // program's: nobody else can have a handle to delete it.
         objects.remove(dc.defaultBitmap);
         contexts.delete(dc.hdc);
+        drawing.unbind(dc);
         host.handles.close(dc.hdc);
     };
 

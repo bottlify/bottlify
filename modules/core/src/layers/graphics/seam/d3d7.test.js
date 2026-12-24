@@ -54,6 +54,10 @@ import { withPointers } from '../../memory/pointers.fixture.js';
 import { floatBits } from '../../../system/floats.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { stagingRun } from './staging.fixture.js';
+import { videoCard } from '../../win32/devices.js';
+import { bringDrawingApis } from '../api-code.fixture.js';
+
+await bringDrawingApis();
 
 const HWND = 0x00010044;
 const SCREEN = { width: 16, height: 16, bitsPerPixel: 32 };
@@ -219,6 +223,7 @@ function seamed(made = {}){
                 return root;
             },
             available: ()=>false,
+            card: ()=>videoCard(),
         },
         memory: made.guest ? { ...box.services, readU32: box.memory.readU32 } : box.services,
         publishInterface: box.publishInterface,

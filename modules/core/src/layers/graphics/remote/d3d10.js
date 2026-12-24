@@ -49,9 +49,10 @@ export function answeredByRenderer10(target, name, args){
             return D3D10_COUNTS.counts(target);
         case 'Map':
             // A staging resource read back: what the GPU copied into it is
-            // the played device's to say.
+            // the played device's to say, to a program that writes a part of it too.
             return target?.desc?.Usage === USAGE_STAGING
-                && (args[1] === MAP_READ || args[1] === MAP_READ_WRITE);
+                && (args[1] === MAP_READ || args[1] === MAP_READ_WRITE
+                    || target.playedHolds === true);
         case 'OpenDC':
             // Unless the program discards them, the pixels are what the GPU drew.
             return args[0] !== true;
@@ -80,6 +81,7 @@ export function recordedDirect3D10(factory, options, transport){
     const { holdPages, ...given } = options;
     const root = factory({
         ...given,
+        side: 'recorded',
         backend: undefined,
         createSampler: undefined,
         // The played side's renderer paces the frames, through the channel.
@@ -141,6 +143,7 @@ export function recordedDirect3D10(factory, options, transport){
 export function playedDirect3D10(factory, options){
     return playedInPlace(memory=>factory({
         ...options,
+        side: 'played',
         guest: {
             // The address the recorded device got; none where it got none, and
             // the resource keeps its bytes on the host on both sides.
@@ -158,5 +161,12 @@ export function playedDirect3D10(factory, options){
             watchWrites: memory.watch,
         },
     }), { write: options.writeBack, pointerSize: options.pointerSize,
-        borrower: options.borrower, counting: D3D10_COUNTS });
+        borrower: options.borrower, counting: D3D10_COUNTS,
+        lose: detail=>{
+            if (!options.divergence)
+            {
+                throw new Error(`remote: ${detail}`);
+            }
+            options.divergence('Direct3D 10', detail, 'loss');
+        } });
 }

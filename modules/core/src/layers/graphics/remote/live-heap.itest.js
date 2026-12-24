@@ -20,5 +20,5 @@ const CHECK = fileURLToPath(new URL('../../../../../../tools/checks/check-live-h
 test('a held texture and a shader, drawn with or not, stay within each thread\'s limit', ()=>{
     const { status, stdout, stderr } = spawnSync(process.execPath, [CHECK], { encoding: 'utf8' });
     assert.equal(status, 0, `${stdout}${stderr}`);
-    assert.equal([...stdout.matchAll(/bytes of heap/g)].length, 8, 'four objects on two threads');
+    assert.equal([...stdout.matchAll(/bytes of heap/g)].length, 9, 'four objects on two threads, and a Direct3D 10 translation');
 });

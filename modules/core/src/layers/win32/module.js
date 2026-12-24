@@ -36,6 +36,7 @@ import { createCriticalSections } from './kernel32/critical.js';
 import { CRITICAL_SECTION } from './kernel32/lock-code.js';
 import { createLocaleFunctions, decodeAnsi, encodeAnsi } from './kernel32/locale.js';
 import { createGuest } from './common/guest.js';
+import { hasNvapi, videoCard } from './devices.js';
 import { guestEntry } from './msvcrt/guest-code.js';
 import * as kernel32InGuest from './kernel32/inguest.js';
 import { COMPILED as KERNEL32_COMPILED } from './kernel32/inguest.calls.js';
@@ -82,6 +83,8 @@ import { createMsvcrtFunctions } from './msvcrt/functions.js';
 import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
 import { createMsvcp80Functions } from './msvcrt/msvcp80.js';
+import { createMsvcr120Functions } from './msvcrt/msvcr120.js';
+import { createMsvcp120Functions } from './msvcrt/msvcp120.js';
 import { createMsvcp60Functions } from './msvcrt/msvcp60.js';
 import { createUcrtbaseFunctions } from './msvcrt/ucrtbase.js';
 import { addSecondNames, MSVCRT_SECOND_NAMES } from './msvcrt/second-names.js';
@@ -234,8 +237,8 @@ const CDECL_LIBRARIES =
  * of the universal runtime loads ucrtbase and never msvcrt, and its standard
  * streams were records at address zero.
  */
-const CRT_IMAGES = ['msvcrt.dll', 'ucrtbase.dll', 'MSVCR80.dll', 'MSVCR90.dll', 'MSVCR71.dll',
-    'CRTDLL.dll'];
+const CRT_IMAGES = ['msvcrt.dll', 'ucrtbase.dll', 'MSVCR80.dll', 'MSVCR90.dll', 'MSVCR120.dll',
+    'MSVCR71.dll', 'CRTDLL.dll'];
 
 /**
  * The runtimes that export each 64-bit language handler the dispatcher reads
@@ -254,6 +257,7 @@ const CXX_HANDLERS3 = [
     ['msvcrt.dll', ['__CxxFrameHandler', '__CxxFrameHandler2', '__CxxFrameHandler3']],
     ['MSVCR80.dll', ['__CxxFrameHandler', '__CxxFrameHandler2', '__CxxFrameHandler3']],
     ['MSVCR90.dll', ['__CxxFrameHandler', '__CxxFrameHandler2', '__CxxFrameHandler3']],
+    ['MSVCR120.dll', ['__CxxFrameHandler', '__CxxFrameHandler2', '__CxxFrameHandler3']],
     ['VCRUNTIME140.dll', ['__CxxFrameHandler', '__CxxFrameHandler2', '__CxxFrameHandler3']],
 ];
 /** @type {[string, string[]][]} */
@@ -271,6 +275,28 @@ const VCRUNTIME_EXPORTS = [
     'longjmp', 'memchr', 'memcmp', 'memcpy',
     'memmove', 'memset', 'strchr', 'strrchr', 'strstr', 'wcschr', 'wcsrchr', 'wcsstr',
 ];
+
+/**
+ * A C runtime and the C++ library over it. `kept`: the engine's C runtime answers whatever the
+ * bottle has. `apart`: a file of the C++ library alone stands over the engine's C runtime.
+ *
+ * @typedef {{ c: string, cxx: string, kept?: boolean, apart?: boolean }} RuntimePair
+ */
+
+/**
+ * The Visual C++ runtimes a setup installs and the engine has tables of: whose serves a process
+ * is asked once (`runtimesOf`). 2005's C runtime stays the engine's, its calls being guest code
+ * (decision A330). A C++ library's file alone stands over ours but for 2013's, which imports 63
+ * names ours does not have.
+ *
+ * @type {readonly RuntimePair[]}
+ */
+const RUNTIME_PAIRS = Object.freeze([
+    { c: 'MSVCR71.dll', cxx: 'MSVCP71.dll', apart: true },
+    { c: 'MSVCR80.dll', cxx: 'MSVCP80.dll', kept: true, apart: true },
+    { c: 'MSVCR90.dll', cxx: 'MSVCP90.dll', apart: true },
+    { c: 'MSVCR120.dll', cxx: 'MSVCP120.dll' },
+]);
 
 const HANDLE_FLAG_INHERIT = 0x1;
 /** The reason a DllMain is called with when its library is unloaded, or the process ends. */
@@ -339,13 +365,6 @@ const ERROR_INVALID_PARAMETER = 87;
 const ERROR_NOT_SUPPORTED = 50;
 /** Every right a token has, which a service asks of the user's token for its programs. */
 const TOKEN_ALL_ACCESS = 0x000f01ff;
-
-/**
- * The nvapi interfaces there are, by the id nvapi_QueryInterface is asked
- * with (the SDK's nvapi_interface.h): a start and an end that succeed, and
- * nothing between them, every other id absent.
- */
-const NVAPI_INTERFACES = new Map([[0x0150e828, 'NvAPI_Initialize'], [0xd22bdd7e, 'NvAPI_Unload']]);
 
 /**
  * The kinds of handle a child started with bInheritHandles takes besides pipe
@@ -531,6 +550,8 @@ export function createWin32Module(){
             /** @type {import('./kernel32/process-memory.js').PageState} */
             const pageState = (address, until, into)=>/** @type {any} */ (libraries['KERNEL32.dll'])[
                 PAGE_STATE](address, until, into);
+            // The machine's one video card, whoever is asked for it.
+            const card = videoCard(config?.videoCard);
             const guest = createGuest(/** @type {import('./common/guest.js').GuestMemory} */ (
                 /** @type {unknown} */ (memory)), pointerSize,
             (address, length)=>accessibleSpan(pageState, address, length, 'direct') === length);
@@ -1098,30 +1119,6 @@ export function createWin32Module(){
              */
             const runProcesses = ()=>listProcesses(kernel, { id: processId,
                 parent: (config?.parentProcessId ?? 0) >>> 0, path: modules.imagePath() });
-            /**
-             * nvapi under its name: the library a program links for it starts
-             * the driver's interface, and loads it again at every call while
-             * that fails.
-             *
-             * @param {string} name
-             */
-            const nvapi = name=>({
-                nvapi_QueryInterface: {
-                    sig: 'void *nvapi_QueryInterface(unsigned int id)',
-                    convention: 'cdecl',
-                    handler: (/** @type {number[]} */ [id])=>{
-                        const found = NVAPI_INTERFACES.get(id >>> 0);
-                        return found ? /** @type {any} */ (modules.find(name))?.addressOf(found) ?? 0
-                            : 0;
-                    },
-                },
-                // NVAPI_OK: started, and nothing it offers.
-                NvAPI_Initialize: { sig: 'NvAPI_Status NvAPI_Initialize()', convention: 'cdecl',
-                    handler: ()=>0 },
-                NvAPI_Unload: { sig: 'NvAPI_Status NvAPI_Unload()', convention: 'cdecl',
-                    handler: ()=>0 },
-            });
-
             /** Where kernel32 put one of its routines that runs in the guest. @param {string} name */
             const kernel32Export = name=>modules.find('kernel32.dll')?.addressOf?.(name) ?? 0;
             /**
@@ -1205,6 +1202,8 @@ export function createWin32Module(){
 
             /** Everything a table needs from the kernel's handle table. */
             const handles = {
+                /** Room for one more handle, or the refusal. */
+                room: ()=>void kernel.handles.room(),
                 /**
                  * @param {string} type @param {any} object @param {number | null} [access]
                  * @param {number} [flags]  HANDLE_FLAG_*
@@ -2272,6 +2271,7 @@ export function createWin32Module(){
                 // A font enumeration's callback is the program's own code.
                 call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                 callerThread: ()=>bridge.callerThread(),
+                answering: (thread, fn)=>bridge.answering(thread, fn),
                 setLastError: setError,
                 // A font file the program adds: read where its path leads.
                 withHeldFile: (path, use)=>withHeldFile(volume, { heap, guest }, path, use),
@@ -2774,9 +2774,10 @@ export function createWin32Module(){
                     routineOf: address=>modules.routineOf?.(address) ?? placeCode.placeOf(address),
                     instructionAt: cpuRegisters.instructionAt,
                     // A JIT's lookup callback, called on the thread whose
-                    // exception is being dispatched.
-                    /** @param {number} entry @param {number[]} args */
-                    callGuest: (entry, args)=>raxOf(bridge.callGuest({ entry, args })),
+                    // stack is being walked.
+                    /** @param {number} entry @param {number[]} args @param {any} thread */
+                    callGuest: (entry, args, thread)=>
+                        raxOf(bridge.callGuest({ entry, args, thread })),
                 })
                 : null;
             /** @type {ReturnType<typeof createSeh64> | null} */
@@ -2832,7 +2833,8 @@ export function createWin32Module(){
                 cxx64 = createCxxExceptions64({
                     guest,
                     isMapped,
-                    imageBaseOf: address=>modules.imageOf?.(address)?.base ?? 0,
+                    // A library of the engine's too: MSVCP120 throws records of its own.
+                    imageBaseOf: address=>modules.containing?.(address)?.base ?? 0,
                     raise: what=>dispatcher.raise(what),
                     dispatcherContextAt: address=>dispatcher.dispatcherContextAt(address),
                     currentThread: ()=>kernel.currentThread(),
@@ -3050,6 +3052,7 @@ export function createWin32Module(){
                     registry: com, vtables: comVtables, heap, guest,
                     physicalMemory, processors: processors.count(), windows: reported,
                     divergence: config?.divergence, processorMhz: config?.processorMhz,
+                    card,
                 });
             });
 
@@ -3106,6 +3109,7 @@ export function createWin32Module(){
                 registerDxDiagClasses({
                     registry: com, vtables: comVtables, heap, guest,
                     windows, directx, screen: config?.screen, physicalMemory,
+                    card,
                     divergence: config?.divergence,
                 });
             });
@@ -3709,7 +3713,10 @@ export function createWin32Module(){
                 },
                 moduleAt: address=>modules.containing?.(address)?.base ?? null,
                 modulePath,
-                answers: name=>answeredNames().has(name.toLowerCase()),
+                // The process's own word where there is one: a runtime the bottle
+                // carries has a table here and none in the process.
+                answers: name=>modules.systemLibrary?.(name)
+                    ?? answeredNames().has(name.toLowerCase()),
                 encodeAnsi,
                 decodeAnsi,
                 divergence: config?.divergence,
@@ -4801,7 +4808,7 @@ export function createWin32Module(){
                             }
                             const at = image.addressOf?.('__pioinfo') ?? 0;
                             const layout = reached('msvcrt.dll', 'ucrtbase.dll', 'MSVCR80.dll',
-                                'MSVCR90.dll', 'MSVCR71.dll', 'CRTDLL.dll')(name)
+                                'MSVCR90.dll', 'MSVCR120.dll', 'MSVCR71.dll', 'CRTDLL.dll')(name)
                                 ?.__pioinfo?.layout;
                             return at !== 0 && layout ? [{ at, layout }] : [];
                         }),
@@ -5027,6 +5034,7 @@ export function createWin32Module(){
                     files: volume,
                     windows,
                     directx: directx?.version,
+                    videoCard: card,
                 }),
 
                 'LZ32.dll': ({ createLzFunctions })=>
@@ -5285,15 +5293,18 @@ export function createWin32Module(){
                 // Libraries every Windows has and nothing here calls into: a
                 // program loads them to learn whether LoadLibraryEx searches
                 // System32 alone, and asks again on every call while they fail.
-                // The display driver's interface, there because the adapter is
-                // NVIDIA's: it offers no function, so a program takes the path
-                // it takes on a driver without the one it asks for. Missing,
-                // the library linked into a program loads it at every call.
-                'nvapi.dll': ()=>nvapi('nvapi.dll'),
-                'nvapi64.dll': ()=>nvapi('nvapi64.dll'),
                 'cryptbase.dll': ()=>({}),
                 'cryptnet.dll': ()=>({}),
                 'msasn1.dll': ()=>({}),
+
+                // The display driver's interface, where the card's driver brings one: a
+                // program tells whose card this is by whether the library loads.
+                ...Object.fromEntries((hasNvapi(card)
+                    ? ['nvapi.dll', 'nvapi64.dll'] : []).map(library=>[library,
+                    (/** @type {any} */ { createNvapiFunctions })=>createNvapiFunctions({
+                        guest, card, divergence: config?.divergence,
+                        addressOf: (/** @type {string} */ name)=>
+                            /** @type {any} */ (modules.find(library))?.addressOf(name) ?? 0 })])),
 
                 'SFC.dll': ({ createSfcFunctions })=>createSfcFunctions({ guest, files: volume }),
                 // The OLE dialogs MFC's library imports by number, embedding or not.
@@ -5521,6 +5532,7 @@ export function createWin32Module(){
                 // program's own callback on the thread that asked.
                 'SETUPAPI.dll': ({ createSetupapiFunctions })=>createSetupapiFunctions({
                     guest,
+                    videoCard: card,
                     setLastError: setError,
                     setLastErrorFor: setErrorOn,
                     files: volume,
@@ -6056,6 +6068,7 @@ export function createWin32Module(){
                     // program picks its mode from this and would otherwise be
                     // offered one the device it then creates does not have.
                     screen: config?.screen,
+                    videoCard: card,
                     // The user's profile SystemParametersInfo keeps settings in.
                     registry: hive,
                     // The desktop's background where no window is, when the
@@ -6794,7 +6807,7 @@ export function createWin32Module(){
                     'DWORD MsgWaitForMultipleObjectsEx(DWORD nCount, '
                         + 'const HANDLE *pHandles, DWORD dwMilliseconds, DWORD dwWakeMask, '
                         + 'DWORD dwFlags)',
-                    apcs.user32.MsgWaitForMultipleObjectsEx);
+                    apcs.user32.MsgWaitForMultipleObjectsEx, -1);
             });
 
             // ole32 answers the error-information calls oleaut32 does, the
@@ -7095,6 +7108,15 @@ export function createWin32Module(){
             // start under, and the C++ library's strings, laid out as 2005's.
             // The universal runtime of Visual C++ 2015 on, over 2005's: the same
             // functions, reached through the entries its headers call instead.
+            // C99's maths reads the control words it rounds by, and `_except1` puts
+            // back the x87 one the caller had.
+            const maths = {
+                ...floatResults ? { fpu: { ...floatResults,
+                    ...Object.fromEntries(Object.entries(config?.fpu ?? {}).filter(([name])=>
+                        ['controlWord', 'setControlWord', 'mxcsr'].includes(name))) } } : {},
+                ...cpuRegisters.readXmm && cpuRegisters.writeXmm
+                    ? { readXmm: cpuRegisters.readXmm, writeXmm: cpuRegisters.writeXmm } : {},
+            };
             lazyLibraries.define('ucrtbase.dll', ()=>createUcrtbaseFunctions(
                 libraries['MSVCR80.dll'], {
                     guest,
@@ -7102,12 +7124,7 @@ export function createWin32Module(){
                         narrow: ()=>libraries['KERNEL32.dll'].GetCommandLineA.handler([]),
                         wide: ()=>libraries['KERNEL32.dll'].GetCommandLineW.handler([]),
                     },
-                    // `_except1` puts back the x87 control word the caller had.
-                    ...floatResults ? { fpu: { ...floatResults,
-                        ...config?.fpu?.setControlWord
-                            ? { setControlWord: config.fpu.setControlWord } : {} } } : {},
-                    ...cpuRegisters.readXmm && cpuRegisters.writeXmm
-                        ? { readXmm: cpuRegisters.readXmm, writeXmm: cpuRegisters.writeXmm } : {},
+                    ...maths,
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: ()=>kernel.currentThread(),
                 }));
@@ -7140,6 +7157,16 @@ export function createWin32Module(){
             lazyLibraries.define('MSVCP90.dll', ()=>createMsvcp80Functions(libraries['MSVCR90.dll'],
                 { guest,
                     ...floatResults ? { fpu: floatResults } : {} }));
+            // Visual C++ 2013's, which many programs of 2013 to 2016 ask for: the
+            // C runtime, and of its C++ library what the headers do not hold.
+            lazyLibraries.define('MSVCR120.dll', ()=>createMsvcr120Functions(
+                libraries['msvcrt.dll'], { guest, ...maths,
+                    kernel32: ()=>libraries['KERNEL32.dll'],
+                    callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                    currentThread: ()=>kernel.currentThread() }));
+            lazyLibraries.define('MSVCP120.dll', ()=>createMsvcp120Functions(
+                libraries['MSVCR120.dll'], { guest,
+                    addressOf: name=>modules.find('MSVCP120.dll')?.addressOf?.(name) ?? 0 }));
             lazyLibraries.define('MSVCR71.dll', ()=>({ ...libraries['msvcrt.dll'],
                 __CppXcptFilter: libraries['msvcrt.dll']._XcptFilter }));
             lazyLibraries.define('MSVCP71.dll', ()=>createMsvcp80Functions(libraries['MSVCR71.dll'],
@@ -7380,9 +7407,7 @@ export function createWin32Module(){
                  * that everything is in place; and the Visual C++ 2005
                  * runtime, whose calls the engine's own copy serves as guest
                  * code where a program's copy is one more runtime for the
-                 * translator to carry. The C++ libraries are not among them
-                 * until they export all a program's own copy does: a copy the
-                 * program brought answers what this one does not have. And
+                 * translator to carry. And
                  * Chromium's embedding framework, whose browser is the host's,
                  * and the Steam client's library, answered for the signed-in account.
                  *
@@ -7390,6 +7415,13 @@ export function createWin32Module(){
                  */
                 runtimes: ()=>['DSETUP.dll', 'MSVCR80.dll', 'libcef.dll',
                     steamClientDll(pointerSize)],
+
+                /**
+                 * The Visual C++ runtimes a bottle's own copy goes before.
+                 *
+                 * @returns {typeof RUNTIME_PAIRS}
+                 */
+                runtimePairs: ()=>RUNTIME_PAIRS,
 
                 /**
                  * The libraries with a table here that are not Windows' own but a
@@ -7403,7 +7435,9 @@ export function createWin32Module(){
                  *
                  * @returns {string[]}
                  */
-                redistributables: ()=>[...D3DX9_VERSIONS.map(version=>`d3dx9_${version}.dll`),
+                redistributables: ()=>[
+                    ...RUNTIME_PAIRS.flatMap(({ c, cxx, kept })=>(kept ? [cxx] : [c, cxx])),
+                    ...D3DX9_VERSIONS.map(version=>`d3dx9_${version}.dll`),
                     ...Array.from({ length: 11 }, (_, i)=>`d3dx10_${33 + i}.dll`),
                     ...D3DX11_VERSIONS.map(version=>`d3dx11_${version}.dll`)],
 

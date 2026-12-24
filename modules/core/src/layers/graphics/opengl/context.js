@@ -41,6 +41,7 @@ import {
 } from './matrix.js';
 import { createImmediate } from './immediate.js';
 import { createShareGroup } from './objects.js';
+import { giveBackGroup, giveBackList } from './deleted-objects.js';
 import { TEXTURE_UNITS, createDefaultState, readState, settleDrawableState, stateList }
     from './state.js';
 import { StateValues } from './state-values.js';
@@ -578,7 +579,8 @@ export function createGlContext(options = {}){
                     {
                         held = holdList(arg.length);
                         putBytes(held.bytes, 0, arg);
-                        held.until(saved);
+                        held.until(compiling);
+                        compiling.held.push(held);
                         saved.push(held.bytes);
                     }
                     catch (e){
@@ -939,6 +941,14 @@ export function createGlContext(options = {}){
         },
 
         /**
+         * Room for what the context's calls would ask for later, or the refusal: most of
+         * them answer nothing, and wglMakeCurrent can say no.
+         */
+        prepare(){
+            matricesOf();
+        },
+
+        /**
          * Shares the objects of another context's group from here on: the
          * group is named by the context that holds it, so that a recorded
          * call carries a context rather than the group's every object.
@@ -952,7 +962,14 @@ export function createGlContext(options = {}){
         destroy(){
             destroyed = true;
             gpu?.detach?.(context);
+            kernel.side.giveBackDefaults?.();
+            giveBackList(compiling ?? undefined);
+            compiling = null;
             shareGroup.contexts--;
+            if (shareGroup.contexts === 0)
+            {
+                giveBackGroup(kernel);
+            }
             immediate?.release();
             immediate = null;
             placed?.give();
@@ -1868,7 +1885,7 @@ export function createGlContext(options = {}){
             const first = shareGroup.lists.reserveRange(count);
             for (let i = 0; i < count; i++)
             {
-                shareGroup.lists.define(first + i, { name: first + i, commands: [] });
+                shareGroup.lists.define(first + i, { name: first + i, commands: [], held: [] });
             }
             shareGroup.used = true;
             return first;
@@ -1895,7 +1912,7 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            compiling = { name, commands: [] };
+            compiling = { name, commands: [], held: [] };
             compileMode = mode;
             shareGroup.used = true;
             setValue(GL.LIST_INDEX, name);
@@ -1912,6 +1929,7 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_OPERATION);
                 return;
             }
+            giveBackList(shareGroup.lists.objects.get(compiling.name));
             shareGroup.lists.define(compiling.name, compiling);
             compiling = null;
             setValue(GL.LIST_INDEX, 0);
@@ -1960,6 +1978,7 @@ export function createGlContext(options = {}){
             }
             for (let i = 0; i < count; i++)
             {
+                giveBackList(shareGroup.lists.objects.get(first + i));
                 shareGroup.lists.remove(first + i);
             }
         },
