@@ -79,9 +79,10 @@ const sizeOf = type=>type.generate?.bytes ?? type.format.length;
  * @property {(address: number) => number} [read]
  *
  * @param {import('./filter.js').MediaType} type
+ * @param {boolean} bitmap  A renderer reads the DIB as described by its header.
  * @returns {Layout | null}
  */
-export function layoutOf(type){
+export function rgbLayout(type, bitmap){
     if (type.major !== MEDIATYPE_VIDEO || type.formatType !== FORMAT_VIDEO_INFO
         || sizeOf(type) < BITMAP_AT + BITMAP_BYTES)
     {
@@ -97,7 +98,13 @@ export function layoutOf(type){
         return null;
     }
     // The subtype supplies the depth when the sender leaves it unset.
-    const kind = KIND_OF_SUBTYPE[type.sub.toUpperCase()] ?? null;
+    /** @type {Layout['kind'] | null} */
+    let kind = KIND_OF_SUBTYPE[type.sub.toUpperCase()] ?? null;
+    if (bitmap && kind && depth && depth !== BITS_OF_KIND[kind])
+    {
+        kind = depth === 8 ? '8' : depth === 24 ? '24' : depth === 32 ? '32'
+            : depth === 16 ? compression === BI_BITFIELDS ? '565' : '555' : null;
+    }
     if (kind === null || (depth && depth !== BITS_OF_KIND[kind])
         || (compression !== BI_RGB
             && !(compression === BI_BITFIELDS && kind !== '8' && kind !== '24')))
@@ -105,12 +112,19 @@ export function layoutOf(type){
         return null;
     }
     const bits = BITS_OF_KIND[kind];
+    if (width > Math.floor((0xffffffff - 31) / bits))
+    {
+        return null;
+    }
     const used = view.getUint32(BITMAP_AT + B.biClrUsed, true) || 256;
     const room = Math.floor((sizeOf(type) - BITMAP_AT - BITMAP_BYTES) / 4);
     return { width, height: Math.abs(signed), topDown: signed < 0, kind,
         stride: (width * bits + 31 >>> 5) * 4, palette: kind === '8' ? view : null,
         entries: kind === '8' ? Math.min(used, 256, room) : 0 };
 }
+
+/** @param {import('./filter.js').MediaType} type */
+export const layoutOf = type=>rgbLayout(type, false);
 
 /**
  * Converts one frame between two layouts of the same size.

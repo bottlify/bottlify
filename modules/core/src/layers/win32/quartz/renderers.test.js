@@ -12,7 +12,6 @@ import { CLSID_DSOUND_RENDER, CLSID_NULL_RENDERER, createRenderers } from './ren
 import { createComObject } from '../ole32/objects.js';
 import { SOUND_DEVICE_GUID } from '../devices.js';
 import { VARIANT } from '../common/variant.js';
-import { parseGuid } from '../../../system/guid.js';
 import { createComRegistry } from '../ole32/objects.js';
 import { registerQuartzClasses } from './graph.js';
 import { createPassThru } from './passthru.js';
@@ -22,7 +21,10 @@ const renderersOver = host=>{
     const base = createFilterBase(host);
     return createRenderers(base, host, createPassThru(base, host));
 };
-import { CLSID_FILTER_GRAPH, IID_IBASIC_AUDIO, IID_IFILTER_GRAPH } from './interfaces.js';
+import { BITMAPINFOHEADER as B } from '../gdi32/structs.js';
+import { AM_MEDIA_TYPE, VIDEOINFOHEADER } from '../common/media-type.js';
+import { CLSID_FILTER_GRAPH, IID_IBASIC_AUDIO, IID_IBASIC_VIDEO, IID_IBASIC_VIDEO2,
+    IID_IFILTER_GRAPH } from './interfaces.js';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 
 const IID_IBASE_FILTER = '{56A86895-0AD4-11CE-B03A-0020AF0BA770}';
@@ -34,8 +36,9 @@ const RGB24 = '{E436EB7D-524F-11CE-9F53-0020AF0BA770}';
 /**
  * A flat memory with the program's objects in it: each a vtable of entries
  * that are functions on this side, which `callGuest` runs.
+ * @param {4 | 8} [width]
  */
-function machine(){
+function machine(width = 4){
     const memory = new Uint8Array(1 << 16);
     const view = new DataView(memory.buffer);
     let next = 0x100;
@@ -51,7 +54,7 @@ function machine(){
     };
     /** @type {import('./filter.js').FilterHost} */
     const host = {
-        guest: guestOver(memory),
+        guest: guestOver(memory, width),
         allocate,
         free: ()=>{},
         callGuest: async(at, args)=>/** @type {(args: number[]) => number} */ (entries.get(at))(args),
@@ -68,22 +71,23 @@ function machine(){
      * @param {Record<number, (args: number[]) => number>} slots
      */
     const guestObject = slots=>{
-        const self = allocate(4);
-        const table = allocate(4 * 32);
-        view.setUint32(self, table, true);
+        const self = allocate(width);
+        const table = allocate(width * 32);
+        host.guest.setPtr(self, table);
         for (let slot = 0; slot < 32; slot++)
         {
             entries.set(++entry, slots[slot] ?? (()=>0));
-            view.setUint32(table + slot * 4, entry, true);
+            host.guest.setPtr(table + slot * width, entry);
         }
         return self;
     };
     /** @param {string} major @param {string} sub @param {string} format */
     const mediaType = (major, sub, format)=>{
-        const at = allocate(0x48);
-        memory.set(/** @type {Uint8Array} */ (parseGuid(major)), at);
-        memory.set(/** @type {Uint8Array} */ (parseGuid(sub)), at + 0x10);
-        memory.set(/** @type {Uint8Array} */ (parseGuid(format)), at + 0x2c);
+        const media = AM_MEDIA_TYPE.at(width);
+        const at = allocate(media.SIZE);
+        host.guest.setGuid(at + media.majortype, major);
+        host.guest.setGuid(at + media.subtype, sub);
+        host.guest.setGuid(at + media.formattype, format);
         return at;
     };
     /** @param {any} object @param {string} iid @param {string} name @param {number[]} args */
@@ -510,4 +514,96 @@ testAtWidths('Run wakes held audio on the thread that delivered each sample', as
     assert.deepEqual(calls, ['9 64 first', '11 64 first', '9 80 second', '11 80 second',
         '9 96 second', '11 96 second']);
     object.release();
+});
+
+testAtWidths('IBasicVideo reads the paused sample and the connected bitmap', async width=>{
+    const m = machine(width);
+    const { guest } = m.host;
+    const clsid = '{70E102B0-5556-11CE-97C0-00AA0055595A}';
+    const make = renderersOver(m.host).get(clsid);
+    assert.ok(make);
+    const video = createComObject(clsid, make());
+    const input = video.state.pins[0];
+    const out = m.allocate(16);
+    const frame = m.allocate(24);
+    const image = m.allocate(64);
+    // The DIB header still describes the bytes when the subtype disagrees.
+    const type = m.mediaType(MEDIATYPE_VIDEO, '{E436EB7E-524F-11CE-9F53-0020AF0BA770}',
+        FORMAT_VIDEO_INFO);
+    const header = m.allocate(VIDEOINFOHEADER.SIZE);
+    const bitmap = header + VIDEOINFOHEADER.bmiHeader;
+    guest.set32(bitmap + B.biSize, B.SIZE);
+    guest.set32(bitmap + B.biWidth, 4);
+    guest.set32(bitmap + B.biHeight, -2);
+    guest.set16(bitmap + B.biPlanes, 1);
+    guest.set16(bitmap + B.biBitCount, 24);
+    guest.set32(bitmap + B.biSizeImage, 24);
+    guest.set64(header + VIDEOINFOHEADER.AvgTimePerFrame, 400000n);
+    const media = AM_MEDIA_TYPE.at(width);
+    guest.setPtr(type + media.pbFormat, header);
+    guest.set32(type + media.cbFormat, VIDEOINFOHEADER.SIZE);
+    const upstream = m.guestObject({ 9: ([, at])=>{ guest.set32(at, 1); return 0; } });
+    const sample = m.guestObject({
+        3: ([, at])=>{ guest.setPtr(at, frame); return 0; },
+        11: ()=>24,
+    });
+    const current = (into = image)=>m.invoke(video, IID_IBASIC_VIDEO, 'GetCurrentImage',
+        [out, into]);
+    assert.ok(video.interfaceFor(IID_IBASIC_VIDEO));
+    assert.ok(video.interfaceFor(IID_IBASIC_VIDEO2));
+    assert.equal(await current(0) >>> 0, 0x80040209);
+    assert.equal(await m.invoke(input.object, IID_IPIN, 'ReceiveConnection', [upstream, type]), 0);
+    assert.equal(await m.invoke(video, IID_IBASIC_VIDEO2, 'GetVideoSize', [out, out + 4]), 0);
+    assert.equal(guest.u32(out), 4);
+    assert.equal(guest.u32(out + 4), 2);
+    assert.equal(await m.invoke(video, IID_IBASIC_VIDEO, 'get_AvgTimePerFrame', [out]), 0);
+    assert.equal(m.view.getFloat64(out, true), 0.04);
+    assert.equal(await current(0), 0);
+    assert.equal(guest.u32(out), 64);
+    assert.equal(await current() >>> 0, 0x80040225);
+    await m.invoke(video, IID_IBASE_FILTER, 'Pause');
+    assert.equal(await current() >>> 0, 0x8000ffff);
+    const held = m.invoke(input.object, IID_IMEM_INPUT_PIN, 'Receive', [sample]);
+    await new Promise(done=>setImmediate(done));
+    guest.set32(out, 63);
+    assert.equal(await current() >>> 0, 0x8007000e);
+    assert.equal(guest.u32(out), 63);
+    assert.equal(guest.u32(image), 0);
+    guest.set32(out, 64);
+    guest.set32(frame + 20, 0x12345678);
+    assert.equal(await current(), 0);
+    assert.equal(guest.u32(image), B.SIZE);
+    assert.equal(guest.i32(image + B.biHeight), -2);
+    assert.equal(guest.u32(image + B.SIZE + 20), 0x12345678);
+    await m.invoke(input.object, IID_IPIN, 'BeginFlush');
+    assert.equal(await held, 0);
+    assert.equal(await current() >>> 0, 0x8000ffff);
+});
+
+testAtWidths('the renderer sizes a planar I420 frame with both chroma planes', async width=>{
+    const m = machine(width);
+    const { guest } = m.host;
+    const clsid = '{70E102B0-5556-11CE-97C0-00AA0055595A}';
+    const make = renderersOver(m.host).get(clsid);
+    assert.ok(make);
+    const video = createComObject(clsid, make());
+    const input = video.state.pins[0];
+    const out = m.allocate(4);
+    const type = m.mediaType(MEDIATYPE_VIDEO, '{30323449-0000-0010-8000-00AA00389B71}',
+        FORMAT_VIDEO_INFO);
+    const header = m.allocate(VIDEOINFOHEADER.SIZE);
+    const bitmap = header + VIDEOINFOHEADER.bmiHeader;
+    guest.set32(bitmap + B.biSize, B.SIZE);
+    guest.set32(bitmap + B.biWidth, 32);
+    guest.set32(bitmap + B.biHeight, 24);
+    guest.set16(bitmap + B.biPlanes, 1);
+    guest.set16(bitmap + B.biBitCount, 12);
+    guest.set32(bitmap + B.biCompression, 0x30323449);
+    const media = AM_MEDIA_TYPE.at(width);
+    guest.setPtr(type + media.pbFormat, header);
+    guest.set32(type + media.cbFormat, VIDEOINFOHEADER.SIZE);
+    const upstream = m.guestObject({ 9: ([, at])=>{ guest.set32(at, 1); return 0; } });
+    assert.equal(await m.invoke(input.object, IID_IPIN, 'ReceiveConnection', [upstream, type]), 0);
+    assert.equal(await m.invoke(video, IID_IBASIC_VIDEO, 'GetCurrentImage', [out, 0]), 0);
+    assert.equal(guest.u32(out), B.SIZE + 32 * 24 + 2 * 16 * 12);
 });

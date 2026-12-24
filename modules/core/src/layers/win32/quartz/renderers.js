@@ -13,13 +13,17 @@ import {
     FORMAT_VIDEO_INFO, GUID_NULL, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO, mediaType,
     serialReceiver, waitForFilter, wakeFilter,
 } from './filter.js';
-import { audioControls, audioFormat, basicAudio, loadAudioDevice, playSample } from './controls.js';
+import {
+    audioControls, audioFormat, basicAudio, loadAudioDevice, playSample, sampleBuffer,
+} from './controls.js';
+import { basicVideo, connectVideo, currentImage, videoControls } from './video.js';
 import { describe, passedOn } from '../common/com-interface.js';
 import { partsOf } from '../../../system/signature.js';
 import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS } from './interfaces.js';
 
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
+const VFW_E_SAMPLE_REJECTED = 0x8004022b | 0;
 const VFW_E_SAMPLE_REJECTED_EOS = 0x8004022c | 0;
 const VFW_S_STATE_INTERMEDIATE = 0x00040237;
 const E_POINTER = 0x80004003 | 0;
@@ -67,7 +71,8 @@ const audioAccepted = (type, host)=>audioFormat(host, type) === S_OK;
 const RENDERERS = [
     {
         clsid: CLSID_VIDEO_RENDERER, pin: 'Input', id: 'In', video: true,
-        accepts: type=>type.major === MEDIATYPE_VIDEO && type.formatType === FORMAT_VIDEO_INFO,
+        accepts: type=>type.major === MEDIATYPE_VIDEO && type.sub !== GUID_NULL
+            && type.formatType === FORMAT_VIDEO_INFO,
     },
     ...[CLSID_DSOUND_RENDER, CLSID_AUDIO_RENDER].map(clsid=>({
         clsid, pin: 'Audio Input pin (rendered)', audio: true,
@@ -111,7 +116,7 @@ export function createRenderers(base, host, passThru){
     /**
      * @typedef {import('./controls.js').Playback & {
      *     primed: boolean, told: boolean, waiting: (() => void)[],
-     *     drawn: number, clock: number
+     *     drawn: number, clock: number, video: ReturnType<typeof videoControls>
      * }} RendererState
      */
 
@@ -119,7 +124,10 @@ export function createRenderers(base, host, passThru){
     const stateOf = filter=>filter.state2;
 
     /** Lets every held Receive return. @param {RendererState} state */
-    const releaseHeld = state=>wakeFilter(state.held);
+    const releaseHeld = state=>{
+        state.video.frame = 0;
+        wakeFilter(state.held);
+    };
     /** Wakes every GetState waiting. @param {RendererState} state */
     const wake = state=>wakeFilter(state.waiting);
 
@@ -223,6 +231,9 @@ export function createRenderers(base, host, passThru){
         ...spec.clsid === CLSID_DSOUND_RENDER ? [device] : [],
         ...spec.audio || spec.video ? [base.qualityControl] : [],
         ...passThru.seekingFaces(()=>filter.pins[0]?.peer ?? 0),
+        ...spec.video ? [basicVideo(guest, host, ()=>stateOf(filter).video,
+            (_, [size, image])=>currentImage(host, stateOf(filter).video,
+                filter.state === base.STATE_PAUSED, size, image))] : [],
         ...spec.video ? [describe(IID_IQUAL_PROP, IQUAL_PROP_SLOTS, {
             // Every sample is drawn as it comes, so none is dropped and none
             // is late: the counts are the frames drawn and zeros.
@@ -253,6 +264,7 @@ export function createRenderers(base, host, passThru){
         clsid: spec.clsid,
         state: ()=>/** @type {RendererState} */ ({ primed: false, told: false,
             held: [], waiting: [], drawn: 0, clock: 0, audio: audioControls(),
+            address: 0, length: 0, video: videoControls(),
             generation: 0, pointer: [0, 0], self: [0] }),
         interfaces: filter=>faces(spec, filter),
         destroy: filter=>{
@@ -272,9 +284,13 @@ export function createRenderers(base, host, passThru){
             direction: 'input',
             types: ()=>spec.audio ? [AUDIO_OFFER] : [],
             accepts: (_pin, type)=>type.major !== GUID_NULL && spec.accepts(type, host),
+            connected: (pin, type)=>spec.video ? connectVideo(stateOf(pin.filter).video, type)
+                : S_OK,
             disconnected: pin=>{
                 const state = stateOf(pin.filter);
                 state.generation++;
+                state.video.header = null;
+                state.video.width = state.video.height = 0;
                 state.audio.track?.close();
                 state.audio.track = null;
                 state.audio.device = null;
@@ -287,10 +303,23 @@ export function createRenderers(base, host, passThru){
                     return VFW_E_SAMPLE_REJECTED_EOS;
                 }
                 const generation = state.generation;
-                state.primed = true;
-                wake(state);
                 try
                 {
+                    if (spec.video && state.video.header)
+                    {
+                        const hr = await sampleBuffer(host, sample, state, thread);
+                        if (hr !== S_OK || generation !== state.generation)
+                        {
+                            return hr;
+                        }
+                        if (state.length < state.video.bytes)
+                        {
+                            return VFW_E_SAMPLE_REJECTED;
+                        }
+                        state.video.frame = state.address;
+                    }
+                    state.primed = true;
+                    wake(state);
                     if (spec.audio)
                     {
                         // Preroll makes the stream ready but lies outside the segment.
@@ -312,6 +341,7 @@ export function createRenderers(base, host, passThru){
                 }
                 finally
                 {
+                    state.address = state.length = state.video.frame = 0;
                     state.pointer[0] = state.pointer[1] = state.self[0] = 0;
                 }
             }),

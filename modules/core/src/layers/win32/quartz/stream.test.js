@@ -14,6 +14,7 @@ import { AM_MEDIA_TYPE } from '../common/media-type.js';
 import { createStreaming, packBottomUpRgb24 } from './stream.js';
 import {
     CLSID_ASYNC_READER, CLSID_FILTER_GRAPH, CLSID_FILTER_GRAPH_NO_THREAD, IID_IBASE_FILTER,
+    IID_IBASIC_VIDEO,
     CLSID_SYSTEM_CLOCK, IID_IMEDIA_FILTER, IID_IREFERENCE_CLOCK, IID_IAM_FILTER_MISC_FLAGS,
     CLSID_MEMORY_ALLOCATOR, IID_IMEM_ALLOCATOR, IID_IOBJECT_WITH_SITE,
     FILTER_INFO, IID_IFILTER_GRAPH2, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
@@ -390,6 +391,9 @@ test('RenderFile connects a guest renderer across an async open and delivers the
     assert.equal(m.invoke(media, 'get_Duration', [out]), S_OK);
     assert.equal(m.view.getFloat64(out, true), 0.3);
     assert.equal(m.invoke(media, 'get_CurrentPosition', [out]), S_OK);
+    assert.equal(m.view.getFloat64(out, true), 0.1);
+    const video = m.host.stream.publish(graphObject, IID_IBASIC_VIDEO);
+    assert.equal(m.invoke(video, 'get_AvgTimePerFrame', [out]), S_OK);
     assert.equal(m.view.getFloat64(out, true), 0.1);
     await releaseAll(graphObject);
     assert.equal(seen.connector, 0);
