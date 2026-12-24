@@ -207,6 +207,8 @@ export function createSyncFunctions(host){
     const { guest } = host;
     const { kernel } = host;
     const processors = host.processors;
+    /** The processors' idle time as last told, in milliseconds (`GetSystemTimes`). */
+    let idleTold = 0;
     const cs = CRITICAL_SECTION.at(host.pointerSize ?? 4);
     // A HANDLE is a pointer: an array of them holds quadwords in a 64-bit
     // process, each a handle's dword in its low half.
@@ -1151,7 +1153,10 @@ export function createSyncFunctions(host){
             /** @param {number[]} args */
             handler: ([idle, kernelTime, userTime])=>{
                 const total = kernel.clock.virtualTime() * processors.count();
-                const busy = Math.min(kernel.processCpuMs(), total);
+                // The threads' time runs ahead of the clock's, which moves between slices:
+                // what there is no room for beside the idle time told is told as it comes.
+                const busy = Math.min(kernel.processCpuMs(), total - idleTold);
+                idleTold = total - busy;
                 /** @param {number} address @param {number} ms */
                 const write = (address, ms)=>{
                     if ((address >>> 0) !== 0)
