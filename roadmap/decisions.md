@@ -3184,7 +3184,8 @@ after each round instead (A324). *2026-12-23.*
 
 **A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
 for four seconds of guest time and passed over outranks everything for its next turn, then stays
-level with time-critical threads until it waits or the 62.5 ms are used; one thread at a time. One
+level with time-critical threads until it waits or the 62.5 ms are used; one thread at a time. A
+call its host answers later is no wait: the rest is its own once it answers. One
 turn is a quarter of a millisecond, so a thread that held a lock the main thread polled with
 `Sleep(0)`, a priority above it, did not finish 16 million instructions in 50 s; now it does in
 4.1 s, 147 million in 8.1 s. Microsoft's
