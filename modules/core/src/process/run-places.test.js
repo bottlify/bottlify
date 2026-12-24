@@ -30,6 +30,9 @@ test('each range beside the frames and the cache, asked and touched, a long one\
     assert.deepEqual([other?.bytes, other?.touched], [5 * 65536, 4096]);
     assert.equal(now.placed - before.placed, 8 * MIB + 5 * 65536);
     assert.equal(now.touched - before.touched, 3 * 4096);
+    run.place(300_000);
+    run.place(300_000);
+    assert.equal(runPlaces(run).runs - now.runs, 2, 'neighbours, each its own');
     assert.equal(now.free + now.frames + now.cache + now.taken + now.placed,
         run.pages.count * 65536);
     run.close();
