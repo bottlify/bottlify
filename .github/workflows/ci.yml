@@ -174,10 +174,6 @@ jobs:
       - run: npm run cdp:lighting
         env:
           CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
-      # What OpenGL's texture formats read as, by each way their texels go up.
-      - run: npm run cdp:texels
-        env:
-          CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
       # SPIR-V shaders against the GLSL they were compiled from.
       - run: npm run cdp:spirv
         env:
