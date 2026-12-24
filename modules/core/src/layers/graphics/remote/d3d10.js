@@ -141,6 +141,7 @@ export function recordedDirect3D10(factory, options, transport){
 export function playedDirect3D10(factory, options){
     return playedInPlace(memory=>factory({
         ...options,
+        answered: true,
         guest: {
             // The address the recorded device got; none where it got none, and
             // the resource keeps its bytes on the host on both sides.
@@ -158,5 +159,12 @@ export function playedDirect3D10(factory, options){
             watchWrites: memory.watch,
         },
     }), { write: options.writeBack, pointerSize: options.pointerSize,
-        borrower: options.borrower, counting: D3D10_COUNTS });
+        borrower: options.borrower, counting: D3D10_COUNTS,
+        lose: detail=>{
+            if (!options.divergence)
+            {
+                throw new Error(`remote: ${detail}`);
+            }
+            options.divergence('Direct3D 10', detail, 'loss');
+        } });
 }

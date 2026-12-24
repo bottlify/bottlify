@@ -35,7 +35,7 @@ import {
     D3D10_MAP_FLAG_DO_NOT_WAIT, D3D10_RESOURCE_DIMENSION, D3D10_RESOURCE_MISC,
     D3D10_USAGE, D3D11_BIND_UNORDERED_ACCESS, D3D11_BUFFER_UAV_FLAG, D3D11_RESOURCE_MISC,
     DXGI_ERROR_INVALID_CALL, DXGI_ERROR_WAS_STILL_DRAWING, DXGI_FORMAT, DXGI_USAGE,
-    E_INVALIDARG, FORMAT_INFO, FORMAT_KIND, IID, S_OK,
+    E_INVALIDARG, E_OUTOFMEMORY, FORMAT_INFO, FORMAT_KIND, IID, S_OK,
 } from './constants.js';
 import { acquireSync, releaseSync } from './sharing.js';
 import { VIEW_UNION } from './structs.js';
@@ -70,7 +70,9 @@ const VIEW_SHAPE = Object.freeze({
 /**
  * @typedef {Object} ResourceStorage
  *     Where a resource's bytes live between the program and the GPU.
- * @property {(resource: any, subresource: number) => MappedSubresource} map
+ * @property {(resource: any, subresource: number) => MappedSubresource | null} map
+ *           None where there is no room for its bytes.
+ * @property {boolean} [answered]  the program was answered already (`DeviceOptions`)
  * @property {(resource: any, subresource: number, discard: boolean,
  *             noOverwrite: boolean) => void} unmap
  * @property {(resource: any) => Promise<void> | null} [pending]
@@ -213,7 +215,18 @@ class Resource extends ComObject {
             return /** @type {any} */ (pending.then(()=>this.Map(subresource, mapType, flags,
                 out)));
         }
-        const held = this.#options.storage.map(this, subresource);
+        const { storage } = this.#options;
+        const held = storage.map(this, subresource);
+        if (!held)
+        {
+            // The program writes there all the same where it was told it may: its unmap comes,
+            // and takes what was written once there is room.
+            if (storage.answered)
+            {
+                this.#mapped.set(subresource, mapType);
+            }
+            return E_OUTOFMEMORY;
+        }
         this.#mapped.set(subresource, mapType);
         out.data = held.data;
         out.rowPitch = held.rowPitch;
@@ -299,6 +312,11 @@ class Resource extends ComObject {
         this.#dcHeld = true;
         const ready = discard ? null : this.#options.storage.readBack?.(this) ?? null;
         const held = this.#options.storage.map(this, 0);
+        if (!held)
+        {
+            this.#dcHeld = false;
+            return { hr: E_OUTOFMEMORY };
+        }
         return { hr: S_OK, data: held.data, rowPitch: held.rowPitch, ready };
     }
 
