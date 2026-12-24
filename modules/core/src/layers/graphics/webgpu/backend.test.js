@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { createBackend } from './backend.js';
-import { createFakeDevice } from './internal/checked-device.js';
+import { createFakeDevice } from './internal/checked-device.fixture.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 
@@ -23,19 +23,24 @@ function harness(options = {}){
     const gpu = createFakeDevice(options.fake);
     /** @type {any[]} */
     const presented = [];
+    /** The very objects handed over, filled again by the next frame. @type {any[]} */
+    const handed = [];
     let clock = 0;
     const backend = createBackend({
         scratches: testScratch,
         device: gpu.device,
         queue: gpu.queue,
-        presentTo: frame=>presented.push(frame),
+        presentTo: frame=>{
+            handed.push(frame);
+            presented.push({ ...frame });
+        },
         now: ()=>{
             clock += 1;
             return clock;
         },
         ...options.backend,
     });
-    return { gpu, backend, presented };
+    return { gpu, backend, presented, handed };
 }
 
 /** @param {any} backend @param {number} [size] */
@@ -275,13 +280,14 @@ test('two draws in one pass with different uniform blocks share a group at two o
     assert.equal(gpu.count('createBindGroup'), 1);
 });
 
-test('a pipeline with an automatic bind-group layout is refused', ()=>{
+test('a pipeline with an automatic bind-group layout is refused', async()=>{
     const { backend } = harness();
 
-    assert.throws(()=>backend.createRenderPipeline({ layout: 'auto', vertex: {} }), /explicit/);
-    assert.throws(()=>backend.createRenderPipeline({ vertex: {} }), /explicit/);
+    await assert.rejects(backend.createRenderPipelineAsync({ layout: 'auto', vertex: {} }),
+        /explicit/);
+    await assert.rejects(backend.createRenderPipelineAsync({ vertex: {} }), /explicit/);
     const layout = backend.createPipelineLayout({ bindGroupLayouts: [] });
-    assert.ok(backend.createRenderPipeline({ layout, vertex: {} }));
+    assert.ok(await backend.createRenderPipelineAsync({ layout, vertex: {} }));
 });
 
 test('dirty buffers are uploaded once, before the frame is submitted', ()=>{
@@ -357,7 +363,7 @@ test('seeded writes over frames, with buffers released between them, each reach 
 });
 
 test('a finished frame leaves only through the presentation path', ()=>{
-    const { backend, presented } = harness();
+    const { backend, presented, handed } = harness();
     const chain = backend.createSwapChain({ width: 320, height: 240, format: 'rgba8unorm' });
 
     const idle = backend.beginFrame();
@@ -372,8 +378,32 @@ test('a finished frame leaves only through the presentation path', ()=>{
 
     assert.equal(presented.length, 1);
     assert.equal(presented[0].surface, surface);
-    assert.equal(backend.lastPresented(), presented[0],
+    assert.equal(backend.lastPresented(), handed[0],
         'a read-back has the composed frame available and no reason to go round it');
+});
+
+test('the frame handed over and the list submitted are filled again', ()=>{
+    const { backend, gpu, handed } = harness();
+    /** @type {{ list: any[], held: any[] }[]} */
+    const submits = [];
+    const { submit } = gpu.queue;
+    gpu.queue.submit = (/** @type {any[]} */ list)=>{
+        submits.push({ list, held: list.slice() });
+        submit(list);
+    };
+    const chain = backend.createSwapChain({ width: 64, height: 64, format: 'rgba8unorm' });
+    for (let i = 0; i < 3; i++)
+    {
+        const frame = backend.beginFrame();
+        const surface = chain.acquire();
+        frame.beginPass({ target: surface });
+        frame.present(surface);
+        frame.end();
+    }
+    assert.equal(new Set(handed).size, 1);
+    assert.equal(new Set(submits.map(({ list })=>list)).size, 1);
+    assert.equal(new Set(submits.map(({ held })=>held[0])).size, 3, 'each frame its own commands');
+    assert.deepEqual(submits[0].list, [null], 'no command buffer is held past its submit');
 });
 
 test('a swap chain rotates its colour targets', ()=>{

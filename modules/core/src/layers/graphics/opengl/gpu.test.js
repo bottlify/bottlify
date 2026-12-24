@@ -15,7 +15,8 @@ import { createGpuRenderer, describeSnapshot } from './gpu.js';
 import { CANONICAL_STRIDE } from './gpu-layout.js';
 import { COPY_UNIFORM_FLOATS, UNIFORM } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { holdReads } from '../webgpu/internal/held-reads.fixture.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { dxt1ToAstc } from '../webgpu/internal/astc.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -24,36 +25,48 @@ import { KEPT_BYTES, localKeep } from './kept-ranges.js';
 import { bytesMadeIn } from './allocation-by-file.fixture.js';
 
 /**
- * A context on a renderer on a backend on a recording device: what the
- * assembled layer builds when it has a GPU, with every call to the device
- * on record.
- *
- * @param {object} [services]  extra renderer services (the dump options)
- */
-/**
  * The uniform blocks the draws were given, in the order they were bound: each
  * as the ring holds it once the frame is submitted, since the blocks reach the
  * ring in one write per frame rather than a write each.
  *
  * @param {{ gpu: any }} r
- * @returns {{ buffer: any, bytes: Uint8Array, size: number }[]}
+ * @returns {{ buffer: any, bytes: Uint8Array, size: number, binding: number }[]}
  */
 function uniformBlocks(r){
     return r.gpu.of('setBindGroup')
         .flatMap((/** @type {any} */ call)=>call.resolved)
         .filter((/** @type {any} */ block)=>/uniforms/.test(block.buffer.descriptor.label))
         .map((/** @type {any} */ block)=>({
-            buffer: block.buffer, bytes: block.range, size: block.size,
+            buffer: block.buffer, bytes: block.range, size: block.size, binding: block.binding,
         }));
 }
 
-function rig(services = {}, kept = false){
-    const gpu = createFakeDevice();
+/** Whether a range bound is a draw's fixed block, however much of it: a clear's is shorter.
+ * @param {{ binding: number, size: number }} range */
+const isFixed = ({ binding, size })=>binding === 0 && size >= UNIFORM.modelView * 4;
+
+/** @param {{ gpu: any }} r */
+function lastFixedBlock(r){
+    const block = uniformBlocks(r).filter(isFixed).at(-1);
+    assert.ok(block);
+    return new Float32Array(block.bytes.buffer, block.bytes.byteOffset, block.size / 4);
+}
+
+/**
+ * A context on a renderer on a backend on a recording device: what the
+ * assembled layer builds when it has a GPU, with every call to the device
+ * on record.
+ *
+ * @param {object} [services]  extra renderer services (the dump options)
+ * @param {boolean} [kept] @param {object} [fake]  the fake device's options
+ */
+function rig(services = {}, kept = false, fake = {}){
+    const gpu = createFakeDevice(fake);
     /** @type {any[]} */
     const presented = [];
     const backend = createBackend({
         scratches: testScratch,
-        device: gpu.device, queue: gpu.queue, presentTo: frame=>presented.push(frame),
+        device: gpu.device, queue: gpu.queue, presentTo: frame=>presented.push({ ...frame }),
     });
     /** @type {string[]} */
     const divergences = [];
@@ -138,6 +151,8 @@ test('a value written in place after a draw does not change what the cached unif
         context.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
             0x2000);
         context.glEnable(GL.TEXTURE_2D);
+        // The mode that reads the environment colour.
+        context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.BLEND);
         let write = false;
         const { drawArrays } = renderer;
         renderer.drawArrays = (drawn, request, sceneOf)=>drawArrays(drawn, request, ()=>{
@@ -157,6 +172,16 @@ test('a value written in place after a draw does not change what the cached unif
         context.glDrawArrays(GL.TRIANGLES, 0, 3);
         assert.equal(built(), 2, `${name}: written in place`);
     }
+});
+
+test('showing the back buffer binds only its view and sampler', async()=>{
+    const r = rig();
+    await r.swap();
+    assert.equal(r.presented.length, 1);
+    const entries = r.gpu.of('createBindGroup').at(-1).descriptor.entries;
+    assert.deepEqual(entries.map((/** @type {any} */ entry)=>entry.binding), [1, 2]);
+    assert.equal(entries[1].resource.descriptor.label, 'gl-show');
+    assert.equal(uniformBlocks(r).length, 0);
 });
 
 test('a settled frame needs no lists for dumps or texture uploads', async()=>{
@@ -562,52 +587,58 @@ test('a kept draw uploads split indices and vertices before its client overwrite
         await r.swap();
         assert.deepEqual(r.gpu.of('drawIndexed')[0].args, [3, 1, 0, -5]);
         assert.deepEqual(r.gpu.of('setIndexBuffer')[0].buffer.bytes, indices);
-        assert.deepEqual(r.gpu.of('setVertexBuffer')[0].buffer.bytes, vertices);
+        assert.deepEqual(r.gpu.of('setVertexBuffer')[0].buffer.bytes.subarray(0,
+            vertices.length), vertices);
     });
 
-test('kept client indices let go and kept anew at another address reuse a device buffer of '
-    + 'their size', async()=>{
-    // A program draws the same surfaces from indices at addresses that move every frame:
-    // past the bytes kept, the oldest ranges go and as many come.
-    const gpu = createFakeDevice();
-    const backend = createBackend({ scratches: testScratch, device: gpu.device,
-        queue: gpu.queue, presentTo: ()=>{} });
-    const renderer = createGpuRenderer({ backend, texelCache: roomy.api.owner('texels'),
-        createSampler: descriptor=>({ kind: 'sampler', descriptor }), divergence: ()=>{} });
-    const count = 1 << 16;
-    const length = count * 4;
-    const ranges = (KEPT_BYTES / length) * 3 / 2;
-    const bytes = new Uint8Array(0x10000 + ranges * length);
-    const memory = { guest: portOver(bytes) };
-    memory.guest.contiguous = ()=>null;
-    /** @type {any} */
-    const context = createGlContext({ run: glRun, holds: roomy.api.hold, memory,
-        gpu: renderer, divergence: ()=>{}, keep: localKeep(memory.guest, null) });
-    context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
-    context.glEnableClientState(GL.VERTEX_ARRAY);
-    context.glVertexPointer(3, GL.FLOAT, 12, 0x100);
-    let kept = 0;
-    const create = backend.createDynamicBuffer;
-    backend.createDynamicBuffer = (/** @type {any} */ descriptor)=>{
-        kept += descriptor.label === 'gl-kept-client-range' ? 1 : 0;
-        return create(descriptor);
-    };
-    for (let n = 0; n < ranges; n++)
-    {
-        context.glDrawElements(GL.TRIANGLES, count, GL.UNSIGNED_INT, 0x10000 + n * length);
-        if (n % 16 === 15)
-        {
+for (const [name, shorter] of /** @type {[string, number][]} */ ([['their size', 0],
+    ['nearly their size, each list of a length of its own', 3]]))
+{
+    test(`kept client indices let go and kept at another address reuse a device buffer of ${name}`,
+        async()=>{
+            // A program draws the same surfaces from indices at addresses that move every frame:
+            // past the bytes kept, the oldest ranges go and as many come.
+            const gpu = createFakeDevice();
+            const backend = createBackend({ scratches: testScratch, device: gpu.device,
+                queue: gpu.queue, presentTo: ()=>{} });
+            const renderer = createGpuRenderer({ backend, texelCache: roomy.api.owner('texels'),
+                createSampler: descriptor=>({ kind: 'sampler', descriptor }), divergence: ()=>{} });
+            const count = 1 << 16;
+            const length = count * 4;
+            const ranges = (KEPT_BYTES / length) * 3 / 2;
+            const bytes = new Uint8Array(0x10000 + ranges * length);
+            const memory = { guest: portOver(bytes) };
+            memory.guest.contiguous = ()=>null;
+            /** @type {any} */
+            const context = createGlContext({ run: glRun, holds: roomy.api.hold, memory,
+                gpu: renderer, divergence: ()=>{}, keep: localKeep(memory.guest, null) });
+            context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+            context.glEnableClientState(GL.VERTEX_ARRAY);
+            context.glVertexPointer(3, GL.FLOAT, 12, 0x100);
+            let kept = 0;
+            const create = backend.createDynamicBuffer;
+            backend.createDynamicBuffer = (/** @type {any} */ descriptor)=>{
+                kept += descriptor.label === 'gl-kept-client-range' ? 1 : 0;
+                return create(descriptor);
+            };
+            for (let n = 0; n < ranges; n++)
+            {
+                context.glDrawElements(GL.TRIANGLES, count - n * shorter, GL.UNSIGNED_INT,
+                    0x10000 + n * length);
+                if (n % 16 === 15)
+                {
+                    renderer.present(context);
+                    await renderer.settled();
+                }
+            }
             renderer.present(context);
             await renderer.settled();
-        }
-    }
-    renderer.present(context);
-    await renderer.settled();
-    const made = kept;
-    assert.ok(made >= KEPT_BYTES / length && made < ranges,
-        `${made} buffers for ${ranges} ranges: those let go were taken again`);
-    assert.equal(gpu.of('drawIndexed').length, ranges);
-});
+            const made = kept;
+            assert.ok(made >= KEPT_BYTES / length && made < ranges,
+                `${made} buffers for ${ranges} ranges: those let go were taken again`);
+            assert.equal(gpu.of('drawIndexed').length, ranges);
+        });
+}
 
 test('arrays in client memory are copied by the range the indices reach', async()=>{
     const r = rig();
@@ -750,10 +781,7 @@ test('the uniform block carries the matrices, the current colour and the unit co
     context.glEnd();
     await r.swap();
 
-    const uniforms = uniformBlocks(r).filter(w=>/uniforms/.test(w.buffer.descriptor.label));
-    // The show copy's block is the last write; the draw's is the one before.
-    const block = new Float32Array(uniforms[uniforms.length - 2].bytes.buffer,
-        uniforms[uniforms.length - 2].bytes.byteOffset, UNIFORM.floats);
+    const block = lastFixedBlock(r);
     // An orthographic projection of 0..64 by 0..32: x scales by 2/64.
     assert.equal(block[UNIFORM.modelViewProjection], 2 / 64);
     assert.deepEqual([...block.subarray(UNIFORM.color, UNIFORM.color + 4)], [0.25, 0.5, 0.75, 1]);
@@ -779,8 +807,8 @@ test('a matrix changed where it lies between two draws reaches the GPU changed: 
         context.glEnd();
     };
     /** Element `at` of the fixed block of each draw, in order. @param {number} at */
-    const drawn = at=>uniformBlocks(r).filter(w=>w.size === UNIFORM.floats * 4)
-        .map(w=>new Float32Array(w.bytes.buffer, w.bytes.byteOffset, UNIFORM.floats)[at]);
+    const drawn = at=>uniformBlocks(r).filter(isFixed)
+        .map(w=>new Float32Array(w.bytes.buffer, w.bytes.byteOffset, w.size / 4)[at]);
     draw();
     context.glMatrixMode(GL.TEXTURE);
     context.glTranslatef(0.5, 0, 0);
@@ -839,6 +867,8 @@ test('a texture environment colour set again unchanged keeps the block; a new on
             Uint8Array.of(255, 255, 255, 255));
         context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
         context.glEnable(GL.TEXTURE_2D);
+        // The mode that reads the colour: under another a new one changes nothing.
+        context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.BLEND);
         const draw = ()=>{
             context.glBegin(GL.TRIANGLES);
             context.glVertex2f(0, 0);
@@ -861,10 +891,7 @@ test('a texture environment colour set again unchanged keeps the block; a new on
         await r.swap();
         diag = r.renderer.diagnostics();
         assert.equal(diag.uniformsBuilt, 2, 'a new colour rebuilds the block');
-        const uniforms = uniformBlocks(r)
-            .filter(w=>/uniforms/.test(w.buffer.descriptor.label));
-        const last = new Float32Array(uniforms[uniforms.length - 2].bytes.buffer,
-            uniforms[uniforms.length - 2].bytes.byteOffset, UNIFORM.floats);
+        const last = lastFixedBlock(r);
         assert.deepEqual([...last.subarray(UNIFORM.envColor, UNIFORM.envColor + 4)],
             [0.5, 0.5, 0.5, 0.5]);
     });
@@ -873,13 +900,11 @@ test('two draws with unchanged state share the fixed uniform block; a changed on
     async()=>{
         const r = rig();
         const { context } = r;
-        const draw = ()=>{
-            context.glBegin(GL.TRIANGLES);
-            context.glVertex2f(0, 0);
-            context.glVertex2f(8, 0);
-            context.glVertex2f(8, 8);
-            context.glEnd();
-        };
+        // From an array with no colours: vertices between glBegin and glEnd carry their own.
+        triangle(r, 0x1000);
+        context.glEnableClientState(GL.VERTEX_ARRAY);
+        context.glVertexPointer(3, GL.FLOAT, STRIDE, 0x1000);
+        const draw = ()=>context.glDrawArrays(GL.TRIANGLES, 0, 3);
         context.glColor4f(0.25, 0.5, 0.75, 1);
         draw();
         draw();
@@ -905,12 +930,7 @@ test('two draws with unchanged state share the fixed uniform block; a changed on
         assert.equal(diag.uniformsBuilt, 2, 'the same matrix reloaded rebuilds nothing');
         assert.equal(diag.uniformsReused, 2, 'and the block is reused');
 
-        const uniforms = uniformBlocks(r)
-            .filter(w=>/uniforms/.test(w.buffer.descriptor.label));
-        // The show copy's block is the last write of each swap; the draw's is
-        // the one before it.
-        const last = new Float32Array(uniforms[uniforms.length - 2].bytes.buffer,
-            uniforms[uniforms.length - 2].bytes.byteOffset, UNIFORM.floats);
+        const last = lastFixedBlock(r);
         assert.deepEqual([...last.subarray(UNIFORM.color, UNIFORM.color + 4)], [0, 1, 0, 1],
             'the rendered draw record carries the new colour, not a stale reused one');
     });
@@ -1627,9 +1647,7 @@ test('a depth range run backwards is the viewport\'s range with the depth turned
         const viewport = r.gpu.of('setViewport').map(c=>c.rect)
             .find(rect=>rect[4] !== 0 || rect[5] !== 1);
         assert.deepEqual(viewport?.slice(4), [0.1, 0.9]);
-        const uniforms = uniformBlocks(r).filter(w=>/uniforms/.test(w.buffer.descriptor.label));
-        const block = new Float32Array(uniforms[uniforms.length - 2].bytes.buffer,
-            uniforms[uniforms.length - 2].bytes.byteOffset, UNIFORM.floats);
+        const block = lastFixedBlock(r);
         assert.deepEqual([...block.subarray(UNIFORM.clipControl, UNIFORM.clipControl + 3)],
             [1, -0.5, 0.5], 'the vertex stage turns the depth round');
 
@@ -1640,9 +1658,7 @@ test('a depth range run backwards is the viewport\'s range with the depth turned
         context.glVertex2f(8, 8);
         context.glEnd();
         await r.swap();
-        const again = uniformBlocks(r).filter(w=>/uniforms/.test(w.buffer.descriptor.label));
-        const forward = new Float32Array(again[again.length - 2].bytes.buffer,
-            again[again.length - 2].bytes.byteOffset, UNIFORM.floats);
+        const forward = lastFixedBlock(r);
         assert.deepEqual([...forward.subarray(UNIFORM.clipControl, UNIFORM.clipControl + 3)],
             [1, 0.5, 0.5], 'and leaves a forward range alone');
     });
@@ -1658,10 +1674,7 @@ test('glClipControl: the origin turns y round, GL_ZERO_TO_ONE takes z as it is',
         context.glVertex2f(8, 8);
         context.glEnd();
         await r.swap();
-        const blocks = uniformBlocks(r).filter(w=>/uniforms/.test(w.buffer.descriptor.label));
-        const last = blocks[blocks.length - 2];
-        return [...new Float32Array(last.bytes.buffer, last.bytes.byteOffset, UNIFORM.floats)
-            .subarray(UNIFORM.clipControl, UNIFORM.clipControl + 3)];
+        return [...lastFixedBlock(r).subarray(UNIFORM.clipControl, UNIFORM.clipControl + 3)];
     };
     assert.deepEqual(context.glGetIntegerv(GL.CLIP_ORIGIN), [GL.LOWER_LEFT]);
     assert.deepEqual(context.glGetIntegerv(GL.CLIP_DEPTH_MODE), [GL.NEGATIVE_ONE_TO_ONE]);
@@ -2189,6 +2202,176 @@ function recordPrograms(r, seed = 41){
     }
 }
 
+test('a size, a width, a broken or a smooth line the device does not draw is said, once each', ()=>{
+    const r = rig();
+    const { context, divergences } = r;
+    programRig(r);
+    context.glDisable(GL.VERTEX_PROGRAM_ARB);
+    context.glDisable(GL.FRAGMENT_PROGRAM_ARB);
+    const draw = (/** @type {number} */ mode)=>{
+        divergences.splice(0);
+        context.glDrawElements(mode, mode === GL.LINES ? 2 : 3, GL.UNSIGNED_INT, 0x2000);
+        context.glDrawElements(mode, mode === GL.LINES ? 2 : 3, GL.UNSIGNED_INT, 0x2000);
+        return divergences.join();
+    };
+    const MODES = [GL.POINTS, GL.LINES, GL.TRIANGLES];
+    assert.deepEqual(MODES.map(draw), ['', '', ''], 'one pixel, whole, not smooth');
+    /** @type {[() => void, number, RegExp][]} */
+    const asked = [
+        [()=>context.glPointSize(4), GL.POINTS, /^points of another size/],
+        [()=>context.glEnable(GL.POINT_SMOOTH), GL.POINTS, /^smooth points/],
+        [()=>context.glLineWidth(3), GL.LINES, /^lines of another width/],
+        [()=>context.glEnable(GL.LINE_STIPPLE), GL.LINES, /^stippled lines/],
+        [()=>context.glEnable(GL.LINE_SMOOTH), GL.LINES, /^smooth lines/],
+        [()=>context.glEnable(GL.POLYGON_SMOOTH), GL.TRIANGLES, /^smooth polygons/],
+    ];
+    for (const [set, mode, said] of asked)
+    {
+        set();
+        const heard = MODES.map(draw);
+        heard.forEach((text, k)=>(MODES[k] === mode ? assert.match(text, said)
+            : assert.equal(text, '', 'said of the primitive it is about')));
+    }
+    context.glEnable(GL.VERTEX_PROGRAM_ARB);
+    context.glProgramStringARB(GL.VERTEX_PROGRAM_ARB, GL.PROGRAM_FORMAT_ASCII_ARB,
+        putProgram(r, 0x3000, '!!ARBvp1.0\nMOV result.position, vertex.position;\n'
+            + 'MOV result.pointsize.x, program.env[2].x;\nEND\n'), 0x3000);
+    assert.equal(draw(GL.POINTS), '', 'a size a program writes is not used until it is enabled');
+    context.glEnable(GL.VERTEX_PROGRAM_POINT_SIZE_ARB);
+    assert.match(draw(GL.POINTS), /^points sized by a vertex program/);
+});
+
+/**
+ * The shader and the fixed block of a draw made after `set`, a vertex and a fragment program's
+ * text in place of the rig's where one is given, null for the fixed stage.
+ *
+ * @param {ReturnType<typeof rig>} r @param {string | null | undefined} vertex
+ * @param {string | null | undefined} fragment @param {(context: any) => void} [set]
+ */
+async function drawnBy(r, vertex, fragment, set = ()=>{}){
+    const { context } = r;
+    for (const [target, kind, text, at] of /** @type {const} */ ([
+        [GL.VERTEX_PROGRAM_ARB, 'vp', vertex, 0x3000],
+        [GL.FRAGMENT_PROGRAM_ARB, 'fp', fragment, 0x4000]]))
+    {
+        context[text === null ? 'glDisable' : 'glEnable'](target);
+        if (text)
+        {
+            context.glProgramStringARB(target, GL.PROGRAM_FORMAT_ASCII_ARB,
+                putProgram(r, at, `!!ARB${kind}1.0\n${text}END\n`), at);
+        }
+    }
+    set(context);
+    assert.equal(context.glGetError(), GL.NO_ERROR);
+    const before = r.gpu.calls.length;
+    context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    await r.swap();
+    const calls = r.gpu.calls.slice(before);
+    const pipeline = calls.find((/** @type {any} */ call)=>call.op === 'setPipeline').pipeline;
+    return { code: /** @type {string} */ (pipeline.descriptor.vertex.module.descriptor.code),
+        block: lastFixedBlock({ gpu: { of: ()=>calls.filter((/** @type {any} */ call)=>
+            call.op === 'setBindGroup' && call.resolved.some(isFixed)) } }) };
+}
+const MOVED = 'MOV result.position, vertex.position;\n';
+const COLOURED = `${MOVED}MOV result.color, vertex.color;\n`;
+const PASSED = 'MOV result.color, fragment.color;\n';
+
+test('fog under a vertex program goes by the coordinate it writes (ARB_vertex_program 3.10)',
+    async()=>{
+        const r = rig();
+        programRig(r);
+        const foggy = `${COLOURED}MOV result.fogcoord.x, vertex.position.z;\n`;
+        const fogOn = (/** @type {any} */ c)=>c.glEnable(GL.FOG);
+        const fixed = await drawnBy(r, foggy, null, fogOn);
+        assert.match(fixed.code, /var resultFogCoord = vec4f\(/, 'a vector, as it is written');
+        assert.match(fixed.code, /resultFogCoord\.x = /);
+        assert.match(fixed.code, /let c = resultFogCoord\.x;\n {4}out\.fog = clamp\(exp\(/);
+        const { code } = await drawnBy(r, foggy, 'MOV result.color, fragment.fogcoord;\n');
+        assert.match(code, /out\.fogCoord = c;/);
+        assert.match(code, /vec4f\(input\.fogCoord, 0\.0, 0\.0, 1\.0\)/, '(f, 0, 0, 1)');
+    });
+
+test('a fragment program\'s fog reads the fog state with GL_FOG off'
+    + ' (ARB_fragment_program 3.11.4.5.1)', async()=>{
+    const r = rig();
+    programRig(r);
+    const { code, block } = await drawnBy(r, null, `OPTION ARB_fog_linear;\n${PASSED}`, c=>{
+        c.glFogf(GL.FOG_START, 2);
+        c.glFogf(GL.FOG_END, 9);
+        c.glFogfv(GL.FOG_COLOR, [0.25, 0.5, 0.75, 1]);
+        c.glFogCoordfEXT(3);
+    });
+    assert.deepEqual([...block.subarray(UNIFORM.fogParams, UNIFORM.fogParams + 4)],
+        [1, 2, 9, 3]);
+    assert.deepEqual([...block.subarray(UNIFORM.fogColor, UNIFORM.fogColor + 3)],
+        [0.25, 0.5, 0.75]);
+    assert.match(code, /let c = abs\(eyePosition\.z/, 'the distance, as the source says');
+    // The source alone changes: another pipeline of the same program.
+    const given = await drawnBy(r, null, undefined, c=>
+        c.glFogf(GL.FOG_COORDINATE_SOURCE, GL.FOG_COORDINATE));
+    assert.match(given.code, /let c = uniforms\.fogParams\.w;/);
+});
+
+test('the colours of a vertex program are flat, clamped and two-sided as the fixed stage\'s are'
+    + ' (2.1 sections 2.14.6 and 2.14.7, ARB_vertex_program 2.14.3.7)', async()=>{
+    const r = rig();
+    programRig(r);
+    const sided = `${MOVED}MOV result.color.front, vertex.color;\n`
+        + 'MOV result.color.back, program.env[2];\n';
+    const smooth = await drawnBy(r, sided, PASSED);
+    assert.doesNotMatch(smooth.code, /interpolate\(flat\)|backColor|facing/,
+        'the back colour is dropped, not written over the front one');
+    assert.match(smooth.code, /out\.color = clamp\(out\.color, vec4f\(0\.0\), vec4f\(1\.0\)\);/);
+    const flat = await drawnBy(r, undefined, undefined, c=>c.glShadeModel(GL.FLAT));
+    assert.match(flat.code, /@interpolate\(flat\) color: vec4f/);
+    for (const fragment of [undefined, null])
+    {
+        const { code } = await drawnBy(r, undefined, fragment, c=>
+            c.glEnable(GL.VERTEX_PROGRAM_TWO_SIDE_ARB));
+        assert.match(code, /@interpolate\(flat\) backColor: vec4f/);
+        assert.match(code, /if \(!facing\)\n {4}\{\n {8}input\.color = given\.backColor;/);
+        assert.match(code, /out\.backColor = clamp\(out\.backColor/);
+    }
+    const lit = await drawnBy(r, `${COLOURED}MOV result.color.secondary, vertex.color;\n`, null,
+        c=>{
+            c.glEnable(GL.LIGHTING);
+            c.glLightModelf(GL.LIGHT_MODEL_COLOR_CONTROL, GL.SEPARATE_SPECULAR_COLOR);
+        });
+    assert.doesNotMatch(lit.code, /input\.secondary\.rgb/, 'no colour sum but GL_COLOR_SUM\'s');
+    const summed = await drawnBy(r, undefined, null, c=>c.glEnable(GL.COLOR_SUM));
+    assert.match(summed.code, /input\.secondary\.rgb/);
+});
+
+test('a position-invariant vertex program is clipped by the user\'s planes, another is not'
+    + ' (ARB_vertex_program 2.11)', async()=>{
+    const r = rig();
+    programRig(r);
+    const planes = (/** @type {any} */ c)=>{
+        c.glEnable(GL.CLIP_PLANE0);
+        c.glClipPlane(GL.CLIP_PLANE0, [0, 1, 0, 0.5]);
+    };
+    const { code, block } = await drawnBy(r, 'OPTION ARB_position_invariant;\n'
+        + 'MOV result.color, vertex.color;\n', null, planes);
+    assert.match(code, /out\.clipLow = vec4f\(dot\(eyePosition, uniforms\.clipPlanes\[0\]\)/);
+    assert.match(code, /input\.clipLow < vec4f\(0\.0\)/);
+    assert.deepEqual([...block.subarray(UNIFORM.clipPlanes, UNIFORM.clipPlanes + 4)],
+        [0, 1, 0, 0.5]);
+    assert.doesNotMatch((await drawnBy(r, COLOURED, null)).code, /clipLow/);
+});
+
+test('programs that use none of the fixed stages\' state pay only the clamp of their colours',
+    async()=>{
+        const r = rig();
+        programRig(r);
+        const { code } = await drawnBy(r, undefined, undefined);
+        const body = code.slice(code.indexOf('fn vertexMain'));
+        const end = body.slice(body.lastIndexOf('out.position ='), body.indexOf('return out;'));
+        assert.equal(end.split('\n').slice(1).map(line=>line.trim()).join('\n'),
+            'out.color = clamp(out.color, vec4f(0.0), vec4f(1.0));\n'
+            + 'out.secondary = clamp(out.secondary, vec4f(0.0), vec4f(1.0));\n');
+        assert.doesNotMatch(code, /clipLow|backColor|facing|resultFogCoord/);
+    });
+
 test('changing matrices and ARB parameters need no temporary blocks or staging copies',
     async t=>{
         const r = rig();
@@ -2229,9 +2412,203 @@ test('changing matrices and ARB parameters need no temporary blocks or staging c
             Float.prototype.set = set;
         }
         t.diagnostic(JSON.stringify({ sizes, made, copied }));
-        assert.equal(uniformBlocks(r).length, 3001);
+        assert.equal(uniformBlocks(r).length, 3000);
         assert.deepEqual({ made, copied }, { made: [0, 0, 0], copied: [0, 0, 0] });
     });
+
+test('a draw under both programs keeps its block where only what the fixed stages read changed',
+    async()=>{
+        const r = rig();
+        programRig(r);
+        const { context } = r;
+        const draw = ()=>context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+        const built = ()=>r.renderer.diagnostics().uniformsBuilt;
+        draw();
+        context.glMatrixMode(GL.TEXTURE);
+        context.glTranslatef(0.5, 0, 0);
+        context.glMatrixMode(GL.MODELVIEW);
+        context.glTexEnvfv(GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, [0.5, 0, 0, 1]);
+        draw();
+        assert.equal(built(), 1, 'no program reads a texture matrix or an environment colour');
+        context.glTranslatef(1, 0, 0);
+        draw();
+        assert.equal(built(), 1, 'the vertex program takes its matrix as parameters');
+        context.glEnable(GL.TEXTURE_2D);
+        context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.BLEND);
+        context.glDisable(GL.VERTEX_PROGRAM_ARB);
+        context.glDisable(GL.FRAGMENT_PROGRAM_ARB);
+        draw();
+        assert.equal(built(), 2, 'the fixed stages read what the programs\' block left out');
+        await r.swap();
+        const last = lastFixedBlock(r);
+        assert.equal(last[UNIFORM.textureMatrix + 12], 0.5);
+        assert.equal(last[UNIFORM.envColor], 0.5);
+        assert.equal(last[UNIFORM.modelView + 12], 1);
+    });
+
+test('seeded draws fixed, half and wholly under programs, of two contexts in turns, are given'
+    + ' what each reads', async()=>{
+    const r = rig();
+    const second = createGlContext({ run: glRun, holds: roomy.api.hold,
+        memory: { guest: portOver(r.bytes) }, gpu: r.renderer,
+        divergence: detail=>r.divergences.push(detail) });
+    second.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
+    let seed = 977;
+    const below = (/** @type {number} */ n)=>{
+        seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;
+        return Math.floor(seed / 2 ** 32 * n);
+    };
+    const eighths = ()=>(1 + below(4)) / 8;
+    /** A context, and its state as the test keeps it: matrices that only scale, so a product is
+     * one of numbers. @param {any} context
+     * @param {boolean} invariant  whether its vertex program reads the product matrix */
+    const sideOf = (context, invariant)=>{
+        programRig({ ...r, context });
+        if (invariant)
+        {
+            context.glProgramStringARB(GL.VERTEX_PROGRAM_ARB, GL.PROGRAM_FORMAT_ASCII_ARB,
+                putProgram(r, 0x3000, '!!ARBvp1.0\nOPTION ARB_position_invariant;\n'
+                    + 'MOV result.color, vertex.color;\nEND\n'), 0x3000);
+            assert.equal(context.glGetError(), GL.NO_ERROR);
+        }
+        context.glEnable(GL.TEXTURE_2D);
+        context.glEnable(GL.DEPTH_TEST);
+        context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.BLEND);
+        context.glDisableClientState(GL.COLOR_ARRAY);
+        const now = { invariant, projection: 1, modelview: 1, texture: 1, env: 0, colour: 1,
+            vertex: true, fragment: true, textured: true, blend: true, clip: false, plane: 0,
+            lit: false, ambient: 0, tested: false, reference: 0 };
+        const scaled = (/** @type {number} */ mode, /** @type {number} */ by)=>{
+            context.glMatrixMode(mode);
+            context.glLoadIdentity();
+            context.glScalef(by, by, by);
+        };
+        scaled(GL.PROJECTION, 1);
+        scaled(GL.MODELVIEW, 1);
+        return { context, now, scaled, expected: /** @type {(typeof now)[]} */ ([]) };
+    };
+    const sides = [sideOf(r.context, false), sideOf(second, true)];
+    for (let step = 0; step < 6000; step++)
+    {
+        const { context, now, scaled, expected } = sides[below(2)];
+        const roll = below(15);
+        /** @param {'vertex' | 'fragment' | 'textured' | 'clip' | 'lit' | 'tested'} what @param {number} cap */
+        const turned = (what, cap)=>{
+            now[what] = below(2) === 1;
+            context[now[what] ? 'glEnable' : 'glDisable'](cap);
+        };
+        if (roll === 0)
+        {
+            scaled(GL.PROJECTION, now.projection = eighths());
+        }
+        else if (roll === 1)
+        {
+            scaled(GL.MODELVIEW, now.modelview = eighths());
+        }
+        else if (roll === 2)
+        {
+            scaled(GL.TEXTURE, now.texture = eighths());
+        }
+        else if (roll === 3)
+        {
+            now.env = eighths();
+            context.glTexEnvfv(GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, [now.env, 0, 0, 1]);
+        }
+        else if (roll === 4)
+        {
+            now.colour = eighths();
+            context.glColor4f(now.colour, 0, 0, 1);
+        }
+        else if (roll === 5)
+        {
+            turned('vertex', GL.VERTEX_PROGRAM_ARB);
+        }
+        else if (roll === 6)
+        {
+            turned('fragment', GL.FRAGMENT_PROGRAM_ARB);
+        }
+        else if (roll === 7)
+        {
+            turned('textured', GL.TEXTURE_2D);
+            now.blend = below(2) === 1;
+            context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE,
+                now.blend ? GL.BLEND : GL.MODULATE);
+        }
+        else if (roll === 8)
+        {
+            turned('clip', GL.CLIP_PLANE0);
+            now.plane = eighths();
+            context.glClipPlane(GL.CLIP_PLANE0, [0, 0, 0, now.plane]);
+        }
+        else if (roll === 10)
+        {
+            turned('tested', GL.ALPHA_TEST);
+            now.reference = eighths();
+            context.glAlphaFunc(GL.GREATER, now.reference);
+        }
+        else if (roll === 9)
+        {
+            turned('lit', GL.LIGHTING);
+            now.ambient = eighths();
+            context.glLightModelfv(GL.LIGHT_MODEL_AMBIENT, [now.ambient, 0, 0, 1]);
+        }
+        else
+        {
+            // Another depth test than the last draw's: two alike would be joined.
+            context.glDepthFunc(expected.length % 2 ? GL.LESS : GL.LEQUAL);
+            context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+            expected.push({ ...now });
+        }
+    }
+    // Each context's frame is replayed whole, the first's before the second's.
+    r.renderer.present(r.context);
+    r.renderer.present(second);
+    await r.renderer.settled();
+    const expected = sides.flatMap(side=>side.expected);
+    const { uniformsBuilt, uniformsReused } = r.renderer.diagnostics();
+    assert.ok(uniformsBuilt > 100 && uniformsReused > 100, `${uniformsBuilt} ${uniformsReused}`);
+    assert.deepEqual(r.divergences, []);
+    // The fixed block bound at each draw.
+    /** @type {Float32Array[]} */
+    const given = [];
+    /** @type {any} */
+    let block = null;
+    for (const call of r.gpu.calls)
+    {
+        if (call.op === 'setBindGroup')
+        {
+            block = call.resolved.find(isFixed) ?? block;
+        }
+        else if (call.op === 'drawIndexed')
+        {
+            given.push(new Float32Array(block.range.buffer, block.range.byteOffset,
+                block.size / 4));
+        }
+    }
+    assert.equal(given.length, expected.length, 'no two draws were joined');
+    given.forEach((at, k)=>{
+        const { invariant, projection, modelview, texture, env, colour, vertex, fragment, textured,
+            blend, clip, plane, lit, ambient, tested, reference } = expected[k];
+        const read = [at[UNIFORM.color]];
+        const kept = [colour];
+        /** @param {boolean} reads @param {number} field @param {number} value */
+        const check = (reads, field, value)=>{
+            if (reads)
+            {
+                read.push(at[field]);
+                kept.push(value);
+            }
+        };
+        check(!vertex || invariant, UNIFORM.modelViewProjection, projection * modelview);
+        check(!vertex, UNIFORM.modelView, modelview);
+        check(!vertex && textured, UNIFORM.textureMatrix, texture);
+        check(!fragment && textured && blend, UNIFORM.envColor, env);
+        check((!vertex || invariant) && clip, UNIFORM.clipPlanes + 3, plane);
+        check(!vertex && lit, UNIFORM.lightModelAmbient, ambient);
+        check(tested, UNIFORM.misc, reference);
+        assert.deepEqual(read, kept, `draw ${k}`);
+    });
+});
 
 test('a swap submits ready pipelines in order without a pending replay', async()=>{
     const r = rig();
@@ -2250,6 +2627,46 @@ test('a swap submits ready pipelines in order without a pending replay', async()
     assert.equal(r.presented.length, 3);
     assert.equal(renderer.settled(), null);
     assert.equal(renderer.diagnostics().unflushed, 0);
+});
+
+test('a read-back that fails leaves another context\'s recording and query whole', async()=>{
+    const r = rig({}, false, { occlusionSamples: ()=>7 });
+    const second = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold,
+        memory: { guest: portOver(r.bytes) }, gpu: r.renderer,
+        divergence: detail=>r.divergences.push(detail) }));
+    second.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
+    programRig(r);
+    programRig({ ...r, context: second });
+    const draw = (/** @type {any} */ context, /** @type {number} */ k)=>{
+        context.glProgramLocalParameter4fARB(GL.FRAGMENT_PROGRAM_ARB, 1, [k, 0, 0, 1]);
+        context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    };
+    // The pipelines are there, so that a read is submitted as it is asked for.
+    draw(r.context, 0);
+    await r.swap();
+    const reads = holdReads(r.gpu);
+    draw(r.context, 1);
+    const read = r.context.glReadPixels(0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE);
+    await new Promise(setImmediate);
+    assert.equal(reads.held.length, 1, 'the read-back is asked for and not come');
+    // The other context records meanwhile, under a query.
+    const [query] = second.glGenQueries(1);
+    second.glBeginQuery(GL.SAMPLES_PASSED, query);
+    draw(second, 2);
+    second.glEndQuery(GL.SAMPLES_PASSED);
+    const { unflushed } = r.renderer.diagnostics();
+    reads.held[0].fail();
+    await read;
+    await new Promise(setImmediate);
+    assert.equal(r.renderer.diagnostics().unflushed, unflushed, 'its recording is not let go');
+    reads.all();
+    const drawn = r.gpu.stats.draws;
+    r.renderer.present(second);
+    await r.renderer.settled();
+    assert.equal(r.gpu.stats.draws, drawn + 2, 'its draw, and the one that shows the frame');
+    assert.deepEqual([r.renderer.diagnostics().unflushed, r.renderer.diagnostics().waiting
+        .recordings, r.renderer.diagnostics().waiting.bytes], [0, 0, 0]);
+    assert.deepEqual(await second.glGetQueryObject(query, GL.QUERY_RESULT), [7]);
 });
 
 test('what waits behind a pipeline being compiled is counted, in recordings and in bytes',
@@ -2282,6 +2699,36 @@ test('what waits behind a pipeline being compiled is counted, in recordings and 
         assert.deepEqual(waiting(), { recordings: 0, bytes: 0, most: 2, mostBytes: two.bytes });
     });
 
+test('a recording replayed is the next frame\'s, and those waiting together are apart', async()=>{
+    const r = rig();
+    const { context, renderer } = r;
+    /** @type {any[]} */
+    const sent = [];
+    const { beginFrame } = r.backend;
+    r.backend.beginFrame = (/** @type {any} */ recording)=>{
+        sent.push(recording);
+        return beginFrame(recording);
+    };
+    programRig(r);
+    const frame = ()=>{
+        context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+        renderer.present(context);
+    };
+    // The first compiles the pipeline, the second waits behind it.
+    frame();
+    frame();
+    await renderer.settled();
+    assert.equal(sent.length, 2);
+    assert.notEqual(sent[0], sent[1]);
+    const made = new Set(sent);
+    for (let i = 0; i < 20; i++)
+    {
+        frame();
+    }
+    assert.equal(sent.length, 22);
+    assert.ok(sent.every(recording=>made.has(recording)), 'no other was made');
+});
+
 test('seeded draws preserve every bound byte across queued swaps', async()=>{
     const r = rig();
     programRig(r);
@@ -2294,7 +2741,9 @@ test('seeded draws preserve every bound byte across queued swaps', async()=>{
         const blocks = uniformBlocks(r);
         for (const block of blocks.slice(count))
         {
-            hash.update(block.bytes);
+            // Neither the product, which may be an earlier draw's, nor the fog is read there.
+            hash.update(isFixed(block)
+                ? block.bytes.subarray(16 * 4, UNIFORM.fogColor * 4) : block.bytes);
         }
         count = blocks.length;
     };
@@ -2304,10 +2753,11 @@ test('seeded draws preserve every bound byte across queued swaps', async()=>{
     assert.equal(r.renderer.diagnostics().unflushed, 2);
     await r.swap();
     assert.equal(r.renderer.diagnostics().unflushed, 0);
-    assert.equal(count, 6002);
-    // Captured from the per-draw arrays before staging in place.
+    assert.equal(count, 6000);
+    // Three blocks per draw. Showing the completed frame has none. The fixed one is its
+    // head alone, as no program reads the rest (`uniformReads`).
     assert.equal(hash.digest('hex'),
-        '39981f882593b87824446ab8902c6e608d2647bdb0a46a5a944aa4c391aee5fb');
+        'c4f2e5a75b3b69fae68f74fecd6318e559ccfcbf3cb73b91dbb13ba7e4e0e520');
 });
 
 test('a draw under both programs runs the emitted stages and fills their blocks', async()=>{
@@ -2388,11 +2838,11 @@ test('the MVP product lies in the context\'s own cell, multiplied out once a cha
     matrices.mvp.set(mvp);
     await r.swap();
     const blocks = uniformBlocks(r);
-    const fixed = blocks.find(w=>w.size === UNIFORM.floats * 4);
+    const fixed = blocks.find(isFixed);
     const program = blocks.find(w=>w.size === 5 * 4 * 4);
     assert.ok(fixed && program, 'both blocks went to the GPU');
     const fixedFloats = new Float32Array(fixed.bytes.buffer, fixed.bytes.byteOffset,
-        UNIFORM.floats);
+        UNIFORM.modelView);
     const rows = new Float32Array(program.bytes.buffer, program.bytes.byteOffset, 16);
     for (let row = 0; row < 4; row++)
     {
@@ -3214,8 +3664,8 @@ test('each lit draw\'s block holds its own material, where the block lies in the
         draw(0.5);
         draw(0.75);
         await r.swap();
-        const emissions = uniformBlocks(r).filter(w=>w.size === UNIFORM.floats * 4)
-            .map(w=>new Float32Array(w.bytes.buffer, w.bytes.byteOffset, UNIFORM.floats)[
+        const emissions = uniformBlocks(r).filter(isFixed)
+            .map(w=>new Float32Array(w.bytes.buffer, w.bytes.byteOffset, w.size / 4)[
                 UNIFORM.material]);
         assert.deepEqual(emissions, [0.25, 0.5, 0.75]);
     });
@@ -3233,9 +3683,7 @@ test('a user clip plane reaches the uniform block, and the shader cuts by it', a
     context.glEnd();
     await r.swap();
 
-    const uniforms = uniformBlocks(r).filter(w=>/uniforms/.test(w.buffer.descriptor.label));
-    const block = new Float32Array(uniforms[uniforms.length - 2].bytes.buffer,
-        uniforms[uniforms.length - 2].bytes.byteOffset, UNIFORM.floats);
+    const block = lastFixedBlock(r);
     assert.deepEqual([...block.subarray(UNIFORM.clipPlanes, UNIFORM.clipPlanes + 4)],
         [1, 0, 0, -4], 'the plane in eye space, the modelview being the identity');
     const modules = r.gpu.of('createShaderModule').map((/** @type {any} */ call)=>
@@ -3935,7 +4383,7 @@ const { createGlContext } = await at('./context.js');
 const { createGpuRenderer } = await at('./gpu.js');
 const { glRun } = await at('./run.fixture.js');
 const { createBackend } = await at('../webgpu/backend.js');
-const { createFakeDevice } = await at('../webgpu/internal/fake-device.js');
+const { createFakeDevice } = await at('../webgpu/internal/fake-device.fixture.js');
 const { roomy, testScratch } = await at('../../cache/testing.fixture.js');
 const { portOver } = await at('../../memory/pointers.fixture.js');
 const gpu = createFakeDevice({ quiet: true });
@@ -4001,3 +4449,120 @@ test('the back face of two-sided stencil testing is read at every scene with no 
         // it was a number made at every scene, 14 to 18 KB here in every window.
         assert.ok(bytes < 4096, `${bytes} bytes for 500 scenes`);
     });
+
+/** Three triangles, each blended its own way: three pipelines new to the frame. @param {any} gl */
+const threeBlends = gl=>{
+    gl.glEnable(GL.BLEND);
+    for (const factor of [GL.ONE, GL.SRC_ALPHA, GL.DST_COLOR])
+    {
+        gl.glBlendFunc(factor, GL.ONE);
+        gl.glBegin(GL.TRIANGLES);
+        gl.glVertex2f(0, 0);
+        gl.glVertex2f(8, 0);
+        gl.glVertex2f(8, 8);
+        gl.glEnd();
+    }
+};
+
+test('the pipelines new to a frame are made side by side, and the frame waits for them, counted',
+    async()=>{
+        const r = rig({}, false, { pipelineDelayMs: 20 });
+        const make = r.gpu.device.createRenderPipelineAsync;
+        let [making, most] = [0, 0];
+        r.gpu.device.createRenderPipelineAsync = async(/** @type {any} */ descriptor)=>{
+            most = Math.max(most, ++making);
+            const made = await make(descriptor);
+            making--;
+            return made;
+        };
+        threeBlends(r.context);
+        await r.swap();
+        assert.ok(most >= 3, `${most} at once`);
+        assert.equal(r.gpu.count('draw'), 4, 'the three and the one that shows the frame');
+        const { pipelineWaits } = r.renderer.diagnostics();
+        assert.equal(pipelineWaits.frames, 1);
+        assert.ok(pipelineWaits.worst >= 15 && pipelineWaits.ms >= pipelineWaits.worst,
+            JSON.stringify(pipelineWaits));
+        threeBlends(r.context);
+        await r.swap();
+        assert.equal(r.renderer.diagnostics().pipelineWaits.frames, 1, 'made already: no wait');
+    });
+
+test('a pipeline the device refuses costs its own draw, said, and not the frame', async()=>{
+    const r = rig({}, false, { refusePipeline: (/** @type {any} */ descriptor)=>(descriptor.fragment.targets[0].blend
+        ?.color.srcFactor === 'src-alpha' ? 'no such blend here' : null) });
+    threeBlends(r.context);
+    await r.swap();
+    assert.equal(r.gpu.count('draw'), 3, 'two of the three, and the one that shows the frame');
+    assert.ok(r.divergences.some(text=>text.includes('no such blend here')),
+        r.divergences.join());
+    assert.equal(r.presented.length, 1);
+});
+
+test('frames of two contexts shown while a pipeline compiles go in the order they were recorded, '
+    + 'one pipeline of both made once, and a read, a query and a context gone wait for nothing '
+    + 'that waits for them', { timeout: 10000 }, async()=>{
+    const r = rig({}, false, { occlusionSamples: ()=>7 });
+    const make = r.gpu.device.createRenderPipelineAsync;
+    // The later asked for, the sooner made: only the renderer keeps the order.
+    let delay = 90;
+    r.gpu.device.createRenderPipelineAsync = async(/** @type {any} */ descriptor)=>{
+        await new Promise(resolve=>setTimeout(resolve, delay = Math.max(0, delay - 15)));
+        return make(descriptor);
+    };
+    const second = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold,
+        memory: { guest: portOver(r.bytes) }, gpu: r.renderer,
+        divergence: d=>r.divergences.push(d) }));
+    second.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
+    const draw = (/** @type {any} */ gl, /** @type {number} */ factor)=>{
+        gl.glEnable(GL.BLEND);
+        gl.glBlendFunc(factor, GL.ONE);
+        gl.glBegin(GL.TRIANGLES);
+        [[0, 0], [8, 0], [8, 8]].forEach(([x, y])=>gl.glVertex2f(x, y));
+        gl.glEnd();
+    };
+    const factors = [[r.context, GL.ONE, 'one'], [second, GL.SRC_ALPHA, 'src-alpha'],
+        [r.context, GL.DST_COLOR, 'dst'], [second, GL.ONE, 'one'],
+        [r.context, GL.SRC_ALPHA, 'src-alpha']];
+    for (const [gl, factor] of factors)
+    {
+        draw(gl, factor);
+        r.renderer.present(gl);
+    }
+    const [query] = second.glGenQueries(1);
+    second.glBeginQuery(GL.SAMPLES_PASSED, query);
+    draw(second, GL.DST_COLOR);
+    second.glEndQuery(GL.SAMPLES_PASSED);
+    const counted = second.glGetQueryObject(query, GL.QUERY_RESULT);
+    draw(r.context, GL.ONE_MINUS_SRC_ALPHA);
+    const read = r.context.glReadPixels(0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE);
+    // Gone with its frames still waiting: theirs are drawn, and nobody hangs.
+    second.destroy();
+    assert.equal((await read).length, 4);
+    assert.deepEqual(await counted, [7]);
+    await r.renderer.settled();
+    const blended = r.gpu.calls.filter((/** @type {any} */ call)=>call.op === 'setPipeline')
+        .map((/** @type {any} */ call)=>call.pipeline.descriptor.fragment.targets[0].blend
+            ?.color.srcFactor).filter(Boolean);
+    assert.deepEqual(blended, [...factors.map(([, , name])=>name), 'dst', 'one-minus-src-alpha']);
+    const made = r.gpu.of('createRenderPipeline').map(p=>p.descriptor.label);
+    assert.equal(new Set(made).size, made.length, 'each made once');
+    assert.deepEqual(r.divergences, []);
+});
+
+test('the device lost while pipelines compile ends the wait', { timeout: 10000 }, async()=>{
+    const r = rig();
+    const lost = ()=>Promise.reject(new Error('the device was lost'));
+    /** @type {((made: Promise<any>) => void)[]} */
+    const compiling = [];
+    r.gpu.device.createRenderPipelineAsync = ()=>new Promise(resolve=>{ compiling.push(resolve); });
+    threeBlends(r.context);
+    r.renderer.present(r.context);
+    await new Promise(resolve=>setTimeout(resolve, 5));
+    assert.ok(compiling.length >= 3);
+    r.gpu.device.createRenderPipelineAsync = lost;
+    compiling.forEach(settle=>settle(lost()));
+    await r.renderer.settled();
+    assert.ok(r.divergences.some(text=>text.includes('the device was lost')));
+    assert.equal(r.renderer.diagnostics().waiting.recordings, 0);
+});

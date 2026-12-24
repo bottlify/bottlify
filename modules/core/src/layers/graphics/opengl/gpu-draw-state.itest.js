@@ -19,8 +19,9 @@ import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
+import { UNIFORM } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { testCache } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
@@ -55,6 +56,13 @@ DP4 result.position.z, vertex.position, mvp[2];
 DP4 result.position.w, vertex.position, mvp[3];
 MOV result.color, program.env[2];
 MOV result.texcoord[0], vertex.attrib[6];
+END
+`;
+/** One that takes the fixed block's product matrix, where the two above have it as parameters. */
+const INVARIANT_VERTEX_PROGRAM = `!!ARBvp1.0
+OPTION ARB_position_invariant;
+MOV result.color, vertex.color;
+MOV result.texcoord[0], vertex.texcoord[0];
 END
 `;
 const FRAGMENT_PROGRAMS = [`!!ARBfp1.0
@@ -118,10 +126,11 @@ async function rig(){
         context.glTexImage2D(GL.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL.RGBA, 4, 4, 0,
             GL.RGBA, GL.UNSIGNED_BYTE, new Uint8Array(64).fill(30 + face * 30));
     }
-    context.glGenProgramsARB(4);
-    [[GL.VERTEX_PROGRAM_ARB, 4, PLAIN_VERTEX_PROGRAM], [GL.VERTEX_PROGRAM_ARB, 1,
-        VERTEX_PROGRAM], [GL.FRAGMENT_PROGRAM_ARB, 3, FRAGMENT_PROGRAMS[1]],
-    [GL.FRAGMENT_PROGRAM_ARB, 2, FRAGMENT_PROGRAMS[0]]]
+    context.glGenProgramsARB(5);
+    [[GL.VERTEX_PROGRAM_ARB, 5, INVARIANT_VERTEX_PROGRAM],
+        [GL.VERTEX_PROGRAM_ARB, 4, PLAIN_VERTEX_PROGRAM], [GL.VERTEX_PROGRAM_ARB, 1,
+            VERTEX_PROGRAM], [GL.FRAGMENT_PROGRAM_ARB, 3, FRAGMENT_PROGRAMS[1]],
+        [GL.FRAGMENT_PROGRAM_ARB, 2, FRAGMENT_PROGRAMS[0]]]
         .forEach(([target, name, text])=>{
             bytes.set(new TextEncoder().encode(/** @type {string} */ (text)), 0x3000);
             context.glBindProgramARB(target, name);
@@ -197,12 +206,14 @@ function program(random, length){
         texGenPlane: ()=>['glTexGenfv', pick([GL.S, GL.T]),
             pick([GL.OBJECT_PLANE, GL.EYE_PLANE]), [small(), 1, 0, small()]],
         env: ()=>['glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE,
-            pick([GL.MODULATE, GL.REPLACE, GL.ADD])],
+            pick([GL.MODULATE, GL.REPLACE, GL.ADD, GL.BLEND])],
+        envColour: ()=>['glTexEnvfv', GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR,
+            [small(), small(), small(), 1]],
         matrixMode: ()=>['glMatrixMode', pick([GL.MODELVIEW, GL.MODELVIEW, GL.TEXTURE])],
         move: ()=>pick([['glLoadIdentity'], ['glTranslatef', small(), small(), 0],
             ['glRotatef', 90 * small(), 0, 0, 1]]),
         fragment: ()=>['glBindProgramARB', GL.FRAGMENT_PROGRAM_ARB, pick([2, 3])],
-        vertex: ()=>['glBindProgramARB', GL.VERTEX_PROGRAM_ARB, pick([1, 4])],
+        vertex: ()=>['glBindProgramARB', GL.VERTEX_PROGRAM_ARB, pick([1, 4, 5])],
         envParameter: ()=>['glProgramEnvParameter4fARB',
             pick([GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB]), pick([0, 2]),
             [small(), small(), small(), 1]],
@@ -268,6 +279,26 @@ const describe = value=>JSON.stringify(value, (key, field)=>{
     return ArrayBuffer.isView(field) ? Array.from(/** @type {any} */ (field)) : field;
 });
 
+/** Where the fixed block's fields lie, the end of the whole behind the last. */
+const FIELDS = Object.entries(UNIFORM).sort(([, a], [, b])=>a - b);
+
+/**
+ * The fields of the fixed uniform block a shader's text names, each by its bytes: of the
+ * others a draw is given what an earlier one left, or nothing.
+ *
+ * @param {Uint8Array} bytes @param {string} code
+ */
+const fieldsRead = (bytes, code)=>Object.fromEntries(FIELDS.slice(0, -1).flatMap(
+    ([name, at], k)=>{
+        if (!new RegExp(`\\buniforms\\.${name}\\b`).test(code))
+        {
+            return [];
+        }
+        const end = FIELDS[k + 1][1] * 4;
+        assert.ok(bytes.length >= end, `${name} is read past the ${bytes.length} bytes given`);
+        return [[name, bytes.slice(at * 4, end)]];
+    }));
+
 /**
  * What each draw of a frame was given, as the device holds it once the frame is submitted:
  * its pipeline, its groups (a uniform block by its bytes), buffers, rectangles, reference,
@@ -286,6 +317,8 @@ function drawsGiven(calls){
     /** @type {any[]} */
     let buffers = [];
     let groupCount = 0;
+    /** The bound pipeline's shader text. */
+    let code = '';
     /**
      * The pass's state a draw reads, in one order whatever order it was set in: what a draw
      * before set that this one does not read (a group past its pipeline's, a blend constant
@@ -293,7 +326,8 @@ function drawsGiven(calls){
      */
     const passGiven = ()=>({ pipeline: state.pipeline,
         groups: Object.fromEntries(Object.entries(state.groups)
-            .filter(([index])=>Number(index) < groupCount)),
+            .filter(([index])=>Number(index) < groupCount)
+            .map(([index, group])=>[index, describe(group(code))])),
         viewport: state.setViewport, scissor: state.setScissorRect,
         reference: state.reference,
         // The blend constant, where the pipeline blends by it.
@@ -327,15 +361,22 @@ function drawsGiven(calls){
                 state.pipeline = describe(call.pipeline);
                 buffers = call.pipeline.descriptor.vertex.buffers;
                 groupCount = call.pipeline.descriptor.layout.descriptor.bindGroupLayouts.length;
+                code = call.pipeline.descriptor.vertex.module.descriptor.code;
                 break;
             case 'setBindGroup':
-                state.groups[call.index] = describe({
+                // By the pipeline the draw is made with, which may be set after it.
+                state.groups[call.index] = (/** @type {string} */ text)=>({
                     layout: call.group.descriptor.layout,
                     entries: call.group.descriptor.entries.map((/** @type {any} */ entry)=>{
                         const dynamic = call.resolved.find((/** @type {any} */ one)=>
                             one.binding === entry.binding);
-                        return dynamic ? { binding: entry.binding, bytes: dynamic.range }
-                            : entry;
+                        if (!dynamic)
+                        {
+                            return entry;
+                        }
+                        return { binding: entry.binding, bytes: call.index === 0
+                            && entry.binding === 0 && /struct Uniforms \{/.test(text)
+                            ? fieldsRead(dynamic.range, text) : dynamic.range };
                     }),
                 });
                 break;
@@ -515,3 +556,152 @@ for (const [name, steps] of Object.entries(DIRECTED))
         assert.ok(compared >= 2, `${compared} draws compared`);
     });
 }
+
+/**
+ * The fixed pipeline's texture units set every way, none of it a program pair's business: the
+ * textures bound, which a fragment program samples whether or not a unit is enabled, stay.
+ *
+ * @param {() => number} random @returns {Step}
+ */
+function unitCall(random){
+    const pick = (/** @type {readonly any[]} */ list)=>list[Math.floor(random() * list.length)];
+    const small = ()=>Math.round(random() * 4) / 4;
+    return pick([
+        [pick(['glEnable', 'glDisable']), pick([GL.TEXTURE_2D, GL.TEXTURE_CUBE_MAP,
+            GL.TEXTURE_GEN_S, GL.TEXTURE_GEN_T])],
+        [pick(['glEnable', 'glDisable']), GL.TEXTURE_2D],
+        ['glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE,
+            pick([GL.MODULATE, GL.REPLACE, GL.ADD, GL.BLEND, GL.COMBINE])],
+        ['glTexEnvfv', GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, [small(), small(), small(), 1]],
+        ['glTexGeni', pick([GL.S, GL.T]), GL.TEXTURE_GEN_MODE,
+            pick([GL.OBJECT_LINEAR, GL.EYE_LINEAR, GL.SPHERE_MAP])],
+        ['glTexGenfv', pick([GL.S, GL.T]), pick([GL.OBJECT_PLANE, GL.EYE_PLANE]),
+            [small(), 1, 0, small()]],
+    ]);
+}
+
+/**
+ * Which stages a draw has a program for, of the two the caps switch: 1 one, 0 none, 2 a name
+ * never loaded, whose stage stays fixed.
+ */
+const PAIRS = /** @type {const} */ ([[1, 1], [1, 0], [0, 1], [0, 0], [2, 1], [1, 2]]);
+
+test('the fixed pipeline\'s texture units are nothing to a draw under two programs, neither what '
+    + 'it is given nor its pipeline, and all to one with a fixed stage', async()=>{
+    for (const [vertex, fragment] of PAIRS)
+    {
+        let parted = 0;
+        for (let seed = 1; seed <= 6; seed++)
+        {
+            const random = seeded(seed);
+            /** @type {Step[]} */
+            const plain = [[vertex ? 'glEnable' : 'glDisable', GL.VERTEX_PROGRAM_ARB],
+                [fragment ? 'glEnable' : 'glDisable', GL.FRAGMENT_PROGRAM_ARB],
+                ['glBindProgramARB', GL.VERTEX_PROGRAM_ARB, vertex === 2 ? 9 : 1],
+                ['glBindProgramARB', GL.FRAGMENT_PROGRAM_ARB, fragment === 2 ? 9 : 2],
+                ['glEnableClientState', GL.TEXTURE_COORD_ARRAY],
+                ['glTexCoordPointer', 2, GL.FLOAT, 48, 28], ['glBindTexture', GL.TEXTURE_2D, 1]];
+            const units = [...plain];
+            for (let k = 0; k < 24; k++)
+            {
+                const others = /** @type {Step[]} */ ([['glColor4f', random(), 0, 0, 1],
+                    ['glBindTexture', GL.TEXTURE_2D, 1 + k % 3],
+                    ['glDrawElements', GL.TRIANGLES, 3 + k % 2 * 3, GL.UNSIGNED_SHORT, 0]]);
+                units.push(unitCall(random), unitCall(random), ...others);
+                plain.push(...others);
+            }
+            const [set, unset] = [await run(units), await run(plain)];
+            assert.equal(set.given.length, unset.given.length);
+            const same = difference(set.given.join('|'), unset.given.join('|'));
+            parted += same === 'the same' ? 0 : 1;
+            if (vertex === 1 && fragment === 1)
+            {
+                assert.equal(same, 'the same', `seed ${seed}`);
+                assert.equal(set.stats.pipelines, unset.stats.pipelines,
+                    `seed ${seed}: pipelines made`);
+            }
+        }
+        // The calls do say something: a stage left fixed goes by them.
+        assert.ok(vertex === 1 && fragment === 1 || parted >= 5,
+            `${vertex}${fragment}: ${parted} parted`);
+    }
+});
+
+/** A shader pair that reads every built-in uniform a texture unit fills. */
+const UNIT_VERTEX = `#version 120
+void main() {
+    vec4 eye = gl_ModelViewMatrix * gl_Vertex;
+    gl_TexCoord[0] = vec4(dot(gl_Vertex, gl_ObjectPlaneS[1]), dot(eye, gl_EyePlaneT[1]), 0.0, 1.0);
+    gl_TexCoord[1] = gl_TextureMatrix[1] * gl_MultiTexCoord0;
+    gl_TexCoord[2] = gl_TextureMatrixInverse[1] * gl_MultiTexCoord0;
+    gl_Position = ftransform();
+}`;
+const UNIT_FRAGMENT = `#version 120
+void main() {
+    gl_FragColor = gl_TextureEnvColor[1] + gl_TexCoord[0] + gl_TexCoord[1] + gl_TexCoord[2];
+}`;
+
+test('a shader pair reads a texture unit\'s state by its built-ins as it stands at each draw, and '
+    + 'one pipeline draws it', async()=>{
+    const r = await rig();
+    const { context } = r;
+    const name = context.glCreateProgram();
+    for (const [type, text] of [[GL.VERTEX_SHADER, UNIT_VERTEX],
+        [GL.FRAGMENT_SHADER, UNIT_FRAGMENT]])
+    {
+        const shader = context.glCreateShader(type);
+        context.glShaderSource(shader, [text]);
+        context.glCompileShader(shader);
+        assert.deepEqual(context.glGetShaderiv(shader, GL.COMPILE_STATUS), [1],
+            context.glGetShaderInfoLog(shader));
+        context.glAttachShader(name, shader);
+    }
+    context.glLinkProgram(name);
+    assert.deepEqual(context.glGetProgramiv(name, GL.LINK_STATUS), [1],
+        context.glGetProgramInfoLog(name));
+    context.glUseProgram(name);
+    context.glActiveTextureARB(GL.TEXTURE1);
+    context.glBindTexture(GL.TEXTURE_2D, 1);
+    context.glEnable(GL.TEXTURE_2D);
+    context.glMatrixMode(GL.TEXTURE);
+    /** Values of each draw's own, by the built-in that reads them. @type {[number, number][]} */
+    const values = [0, 1, 2, 3].map(k=>[0.15625 + k / 8, 5.25 + k]);
+    values.forEach(([part, whole], k)=>{
+        context.glTexEnvfv(GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, [part, 0, 0, 1]);
+        context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE,
+            [GL.MODULATE, GL.REPLACE, GL.ADD, GL.BLEND][k]);
+        context.glTexGenfv(GL.S, GL.OBJECT_PLANE, [whole, 0, 0, 1]);
+        context.glTexGenfv(GL.T, GL.EYE_PLANE, [0, whole + 0.5, 0, 1]);
+        context.glLoadIdentity();
+        context.glTranslatef(whole + 0.25, 0, 0);
+        context.glDrawArrays(GL.TRIANGLES, 0, 3);
+    });
+    assert.equal(context.glGetError(), GL.NO_ERROR);
+    r.renderer.present(context);
+    await r.renderer.settled();
+    context.destroy();
+    /** Every float the uniform blocks bound at each draw hold. @type {Set<number>[]} */
+    const read = [];
+    /** @type {Map<number, number[]>} */
+    const bound = new Map();
+    for (const call of r.gpu.calls)
+    {
+        if (call.op === 'setBindGroup')
+        {
+            bound.set(call.index, call.resolved.flatMap((/** @type {any} */ { range })=>
+                Array.from(new Float32Array(range.slice().buffer))));
+        }
+        else if (call.op === 'draw')
+        {
+            read.push(new Set([...bound.values()].flat()));
+        }
+    }
+    values.forEach(([part, whole], k)=>{
+        for (const value of [part, whole, whole + 0.5, whole + 0.25, -whole - 0.25])
+        {
+            assert.ok(read[k].has(value), `draw ${k} is given ${value}`);
+        }
+    });
+    // The frame's own is the other.
+    assert.equal(r.renderer.diagnostics().pipelines, 2);
+});

@@ -309,6 +309,44 @@ function watchedWorkers(){
     return { open, posted, heard };
 }
 
+test('a slice waited for with the event loop held ends loudly where its worker died of a refused'
+    + ' promise', { timeout: 60000 }, async()=>{
+    // The word that the worker is gone comes by the loop this holds: it waited for good.
+    const REFUSING = `data:text/javascript,${encodeURIComponent(`
+        import { createEngine as createCork } from '${ENGINE_URL}';
+        export * from '${ENGINE_URL}';
+        export function createEngine(env){
+            const runtime = createCork(env);
+            const own = runtime.run.bind(runtime);
+            runtime.run = (...given)=>{
+                Promise.reject(new Error('refused'));
+                return own(...given);
+            };
+            return runtime;
+        }`)}`;
+    const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+        account: testAccountCalls, host: process, index: 1, engineUrl: REFUSING,
+        config: { ...CONFIG, executors: 2 } });
+    try
+    {
+        // A loop that never ends: mov ecx, -1; L: add eax, ecx; dec ecx; jnz L; hlt
+        begin(process, [0xb9, ...u32(0xffffffff), 0x01, 0xc8, 0x49, 0x0f, 0x85, ...u32(-9),
+            0xf4], random(7));
+        remote.block().set(process.block());
+        assert.throws(()=>{
+            for (;;)
+            {
+                remote.runSlice(1000, 2000);
+            }
+        }, /executor 1: no word of its slice for 2000 ms/);
+    }
+    finally
+    {
+        await remote.close();
+    }
+});
+
 test('a memory-only pump answers a fault but leaves the trap and slice for step',
     { timeout: 10000 }, async()=>{
         const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
@@ -1524,6 +1562,42 @@ async function touchedMeanwhile(numbers){
         run.close();
     }
 }
+
+test('an executor closed on purpose leaves its process nothing to repair, one lost does',
+    { timeout: 60_000 }, async()=>{
+        const run = await createMemory({ memory: { hot: 64 << 20 } });
+        const config = { ...CONFIG, run, space: 2 ** 31, memorySize: 64 << 20, executors: 3,
+            cork: { ...CONFIG.cork, hashSlots: 1 << 16 } };
+        const host = createCorkHost({ ...config, engine });
+        /** @type {string[]} */
+        const lost = [];
+        const options = { storeFailed: failOnStore, run, host, engineUrl: ENGINE_URL, config,
+            account: { ...testAccountCalls, lost: (/** @type {string} */ detail)=>{
+                lost.push(detail);
+            } } };
+        let repairs = 0;
+        const { identity } = run;
+        identity.identities.onGone(identity.id, ()=>{
+            repairs++;
+        });
+        try
+        {
+            const closed = await createRemoteExecutor({ ...options, index: 1 });
+            await closed.close();
+            assert.deepEqual([repairs, lost, run.figures().workers], [0, [], 0]);
+            /** @type {any} */
+            let worker = null;
+            const dying = await createRemoteExecutor({ ...options, index: 2,
+                open: async(url, name)=>(worker = await openWorker(url, name)) });
+            await worker.terminate();
+            await dying.close();
+            assert.equal(repairs, 1, 'what a worker gone held is still repaired');
+        }
+        finally
+        {
+            run.close();
+        }
+    });
 
 test('closing two executors while one holds the frames lock', { timeout: 30_000 }, async()=>{
     const run = await createMemory({ memory: { hot: 64 << 20 } });

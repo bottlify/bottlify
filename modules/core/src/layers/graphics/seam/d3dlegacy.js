@@ -60,7 +60,8 @@ import {
     DDERR_ALREADYINITIALIZED, DDERR_INVALIDPARAMS, DDERR_NOTFOUND, DEVICE_IDS,
 } from '../d3d7/constants.js';
 import {
-    CLASS_E_NOAGGREGATION, DDERR_NOPALETTEATTACHED, DDSCAPS_TEXTURE, DDSD_CAPS, DDSD_PIXELFORMAT,
+    CLASS_E_NOAGGREGATION, DDERR_NOPALETTEATTACHED, DDERR_OUTOFMEMORY, DDSCAPS_TEXTURE, DDSD_CAPS,
+    DDSD_PIXELFORMAT,
 } from '../ddraw/constants.js';
 import { clipVolumeMatrix, createLegacyDirect3D, createTextureHandles } from '../d3d7/legacy.js';
 import { deviceTargetRefusal } from '../d3d7/device.js';
@@ -137,13 +138,15 @@ const HEL_OF_HAL_FIELDS = D3DDD.COLORMODEL | D3DDD.DEVCAPS | D3DDD.TRANSFORMCAPS
  * @property {(surface: any) => any} [ownerOf]
  *           The DirectDraw object that made a surface, as it was published: a
  *           first-generation device is asked of a surface, not of an object.
+ * @property {import('../d3d7/legacy.js').CopyRect} [copyRect]
  */
 
 /**
  * @param {LegacyDeps} deps
  */
 export function createLegacyDirect3DSeam(
-    { publisher, memory, d3d7, callGuest, currentThread, scratch, ownerOf = ()=>null })
+    { publisher, memory, d3d7, callGuest, currentThread, scratch, ownerOf = ()=>null,
+        copyRect })
 {
     const fields = createFields(memory);
     const DDSURFACEDESC = SURFACE_DESC.at(memory.guest.pointerSize);
@@ -166,7 +169,8 @@ export function createLegacyDirect3DSeam(
         let made = objects.get(root);
         if (!made)
         {
-            made = createLegacyDirect3D(d3d7.d3dFor(root), textureHandles, byteRun);
+            made = createLegacyDirect3D(d3d7.d3dFor(root), textureHandles, byteRun,
+                copyRect);
             objects.set(root, made);
         }
         return made;
@@ -1476,6 +1480,10 @@ export function createLegacyDirect3DSeam(
                 const data = (raw.dwFlags & D3DDEB_LPDATA) !== 0 && raw.lpData !== 0
                     ? raw.lpData
                     : device.root.allocateStorage(raw.dwBufferSize);
+                if (data === 0)
+                {
+                    return DDERR_OUTOFMEMORY;
+                }
                 handBack(out, createExecuteBuffer({ caps: raw.dwCaps, size: raw.dwBufferSize,
                     data }), executeBufferInterfaces, IID_IDirect3DExecuteBuffer);
                 return D3D_OK;

@@ -7,7 +7,6 @@
 import { D3DFILL, D3DFMT_INDEX, D3DPT, D3DRS, D3DSHADE } from './constants.js';
 import { D3DPOOL } from '../d3d9/constants.js';
 import { widenGuestBounds } from '../internal/index-bounds.js';
-import { wroteSince } from '../opengl/kept-ranges.js';
 
 /** D3DUSAGE_DYNAMIC: a buffer the program may write while the GPU reads it. */
 const DYNAMIC = 0x200;
@@ -213,7 +212,7 @@ const SCAN_RATIO = 4;
 /**
  * What a device hands `reportDynamicReads` of an indexed draw, one object it fills again
  * for each draw: guest memory as a view, the draw's base vertex index, and the vertex
- * ranges of a static index buffer named when last read (`createIndexRanges`).
+ * ranges of its index buffers named when last read (`createIndexRanges`).
  *
  * @typedef {{ guest: import('../../../system/port.js').Port, base: number,
  *     ranges?: IndexRanges | null }} IndexedRead
@@ -251,12 +250,11 @@ function namedRange(streams, count, indices, startIndex, indexCount, indexed){
     {
         return false;
     }
-    const ranges = (indices.usage & DYNAMIC) === 0 ? indexed.ranges ?? null : null;
-    const kept = ranges === null ? null : ranges.named(indices, at, bytes);
-    if (kept !== null)
+    const ranges = indexed.ranges ?? null;
+    if (ranges?.named(at, indexCount, size, (indices.usage & DYNAMIC) !== 0))
     {
-        NAMED.first = indexed.base + kept.low;
-        NAMED.count = kept.high - kept.low + 1;
+        NAMED.first = indexed.base + ranges.low;
+        NAMED.count = ranges.high - ranges.low + 1;
         return true;
     }
     READ.min = -1;
@@ -266,100 +264,145 @@ function namedRange(streams, count, indices, startIndex, indexCount, indexed){
     {
         return false;
     }
-    ranges?.keep(indices, at, bytes, READ.min, READ.max);
+    ranges?.keep(READ.min, READ.max, count);
     NAMED.first = indexed.base + READ.min;
     NAMED.count = READ.max - READ.min + 1;
     return true;
 }
 
-/** Ranges of one buffer whose records are kept past a write to it, at most. */
-const RANGES_KEPT = 1024;
+/** The ranges kept, a power of two: a frame of a game names one or two thousand. */
+const RANGES_KEPT = 4096;
 
 /**
- * The lowest and highest index each range of a static index buffer names, as
- * last read, kept while no page of the range is written (the engine's write
- * watch, `watchWrites`): a static buffer's indices are the same frame after
- * frame, and an indexed draw from a dynamic vertex buffer read them every
- * time to send only the vertices they name -- a skinned model's surfaces,
- * drawn out of a large buffer of skinned vertices, thousands of times a
- * frame. Every write reaches the watch, the program's through a lock or a
- * pointer kept past one and the host's alike; a page found written
- * forgets every range of the buffer, since another range's look may have
- * taken that page's write first. Nothing is kept where the engine has no
- * watch, nor for a dynamic buffer, which is written every frame.
+ * The lowest and highest index a range of an index buffer names, as last read, kept while no
+ * page of it is written (`lastWrite`): a buffer's indices are mostly the same frame after frame,
+ * or pass after pass where the program writes them anew each frame, and a skinned model's
+ * surfaces were read thousands of times a frame. Each range keeps the write it was read after,
+ * so a write forgets only the ranges it touched. One table for every buffer, by address: a
+ * range has two places, and takes the first where both are taken.
  *
  * @typedef {Object} IndexRanges
- * @property {(indices: any, at: number, bytes: number) => { low: number, high: number } | null}
- *     named  what the indices at `at` named when last read, if none of their
- *     pages was written since; looked at from now either way, so a read of
- *     them after a miss is what the next look compares against
- * @property {(indices: any, at: number, bytes: number, low: number, high: number) => void} keep
- *     what a read after `named` found
+ * @property {(at: number, count: number, size: number, dynamic: boolean) => boolean} named
+ *     whether `count` indices of `size` bytes at `at` are as they were when last read: what they
+ *     name is then in `low` and `high`, and else a read of them goes to `keep`
+ * @property {(low: number, high: number, declared?: number) => void} keep  what a read after
+ *     `named` found, and how many vertices the program declared for it
+ * @property {number} low @property {number} high
+ */
+
+/**
+ * The draws that asked for a range and those answered from the table, the dynamic buffers' among
+ * them, and the indices (not bytes) `read` for the rest. Of the rest, `again` were in the table,
+ * a page of theirs written since, and `same` of those named what they did before; the others
+ * were not in it, and `pushedOut` took the place of another range. `declared` and `named` are
+ * the vertices the program declared for the draws read, and those their indices named.
  *
- * @param {((address: number, length: number) =>
- *     (import('../opengl/kept-ranges.js').RangeWatch | null)) | undefined} watchWrites
+ * @typedef {{ asked: number, kept: number, dynamic: number, dynamicKept: number, read: number,
+ *     again: number, same: number, pushedOut: number, declared: number, named: number }} IndexReads
+ */
+
+/** @returns {IndexReads} */
+export const noIndexReads = ()=>({ asked: 0, kept: 0, dynamic: 0, dynamicKept: 0, read: 0,
+    again: 0, same: 0, pushedOut: 0, declared: 0, named: 0 });
+
+/**
+ * @param {((address: number, length: number) => number | null) | undefined} lastWrite  a number
+ *     that is another after any write to the pages of a range (the engine's `watchWrites`);
+ *     null, or none, keeps nothing
+ * @param {IndexReads} [reads]  counted into
  * @returns {IndexRanges | null}
  */
-export function createIndexRanges(watchWrites){
-    if (typeof watchWrites !== 'function')
-    {
-        return null;
-    }
+export const createIndexRanges = (lastWrite, reads = noIndexReads())=>(
+    typeof lastWrite === 'function' ? new KeptIndexRanges(lastWrite, reads) : null);
+
+/** @implements {IndexRanges} */
+class KeptIndexRanges {
+    #lastWrite;
+    #reads;
+    #at = new Float64Array(RANGES_KEPT);
+    #writes = new Float64Array(RANGES_KEPT);
+    /** The count, twice, and one for 32-bit indices. */
+    #counts = new Float64Array(RANGES_KEPT);
+    #lows = new Uint32Array(RANGES_KEPT);
+    #highs = new Uint32Array(RANGES_KEPT);
+    /** The place `named` missed at and the count to keep there, for `keep`; -1 for none. */
+    #missed = -1;
+    #counted = 0;
+    /** Whether the range it missed is there, written since. */
+    #again = false;
+    low = 0;
+    high = 0;
+
     /**
-     * Each buffer's watch, over the storage it had when watched, its ranges by their
-     * first index's address, and how often it was found written (`writes`): a range read
-     * before the last is forgotten, its record kept for the next read of it.
-     *
-     * @type {WeakMap<object, { base: number,
-     *     watch: import('../opengl/kept-ranges.js').RangeWatch | null, writes: number,
-     *     ranges: Map<number, { bytes: number, low: number, high: number, writes: number }> }>}
+     * @param {(address: number, length: number) => number | null} lastWrite
+     * @param {IndexReads} reads
      */
-    const buffers = new WeakMap();
-    return {
-        named(indices, at, bytes){
-            let kept = buffers.get(indices);
-            if (kept === undefined || kept.base !== indices.base)
+    constructor(lastWrite, reads){
+        this.#lastWrite = lastWrite;
+        this.#reads = reads;
+    }
+
+    /** @param {number} place @param {number} at @param {number} counted */
+    #holds(place, at, counted){
+        return this.#at[place] === at && this.#counts[place] === counted;
+    }
+
+    /** @type {IndexRanges['named']} */
+    named(at, count, size, dynamic){
+        const reads = this.#reads;
+        reads.asked++;
+        reads.dynamic += dynamic ? 1 : 0;
+        // Before the read a miss brings: a write in between is found at the next draw.
+        const written = this.#lastWrite(at, count * size);
+        const counted = count * 2 + (size === 4 ? 1 : 0);
+        let place = Math.imul(at / size, 0x9e3779b1) >>> 20;
+        if (!this.#holds(place, at, counted)
+            && (this.#holds(place ^ 1, at, counted)
+                || (this.#counts[place] !== 0 && this.#counts[place ^ 1] === 0)))
+        {
+            place ^= 1;
+        }
+        this.#missed = -1;
+        if (written !== null && this.#writes[place] === written
+            && this.#holds(place, at, counted))
+        {
+            reads.kept++;
+            reads.dynamicKept += dynamic ? 1 : 0;
+            this.low = this.#lows[place];
+            this.high = this.#highs[place];
+            return true;
+        }
+        reads.read += count;
+        if (written !== null)
+        {
+            // No range is here until it is read: its indices may not be.
+            this.#again = this.#holds(place, at, counted);
+            reads.again += this.#again ? 1 : 0;
+            reads.pushedOut += !this.#again && this.#counts[place] !== 0 ? 1 : 0;
+            this.#counts[place] = 0;
+            this.#at[place] = at;
+            this.#writes[place] = written;
+            this.#missed = place;
+            this.#counted = counted;
+        }
+        return false;
+    }
+
+    /** @type {IndexRanges['keep']} */
+    keep(low, high, declared = 0){
+        const place = this.#missed;
+        this.#reads.declared += declared;
+        this.#reads.named += high - low + 1;
+        if (place >= 0)
+        {
+            if (this.#again && this.#lows[place] === low && this.#highs[place] === high)
             {
-                // The watch looks at every page as it begins: the read after
-                // this miss is what it compares against.
-                kept = { base: indices.base, watch: watchWrites(indices.base, indices.length),
-                    writes: 0, ranges: new Map() };
-                buffers.set(indices, kept);
-                return null;
+                this.#reads.same++;
             }
-            if (kept.watch === null)
-            {
-                return null;
-            }
-            if (wroteSince(kept.watch, at, bytes))
-            {
-                kept.writes++;
-                if (kept.ranges.size > RANGES_KEPT)
-                {
-                    kept.ranges.clear();
-                }
-                return null;
-            }
-            const range = kept.ranges.get(at);
-            return range !== undefined && range.bytes === bytes && range.writes === kept.writes
-                ? range : null;
-        },
-        keep(indices, at, bytes, low, high){
-            const kept = buffers.get(indices);
-            if (kept === undefined || kept.watch === null || kept.base !== indices.base)
-            {
-                return;
-            }
-            let range = kept.ranges.get(at);
-            if (range === undefined)
-            {
-                range = { bytes, low, high, writes: 0 };
-                kept.ranges.set(at, range);
-            }
-            range.bytes = bytes;
-            range.low = low;
-            range.high = high;
-            range.writes = kept.writes;
-        },
-    };
+            this.#counts[place] = this.#counted;
+            this.#lows[place] = low;
+            this.#highs[place] = high;
+            this.#missed = -1;
+        }
+    }
 }

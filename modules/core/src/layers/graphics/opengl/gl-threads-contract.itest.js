@@ -56,7 +56,7 @@ import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { commandCode } from '../seam/routines/command.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { playedAtOnce } from '../remote/direct3d.js';
 import { playedOpengl, recordedOpengl } from '../remote/opengl.js';
 import { GL_COMMANDS } from './commands.js';
@@ -72,8 +72,8 @@ const TRAP = 0x7800;
 /** Each thread's program, a page of its own: one is rewritten while the other stands in it. */
 const PROGRAMS = [0x8000, 0x9000];
 /** Every routine at a place of its own, so both threads may be inside the same one. */
-const ROUTINES = 0x10000;
-const ROUTINE_SPAN = 0x200;
+const ROUTINES = 0x60000;
+const ROUTINE_SPAN = 0x380;
 const TEBS = [0x20000, 0x22000];
 const STACKS = [0xf0000, 0xe0000];
 /** What each thread's calls point at: written as its call starts, so never under the other's. */
@@ -1116,8 +1116,13 @@ function generate(seed, length, shared, indices = false){
      * @param {number} on @param {string} context
      */
     const useObjects = (on, context)=>{
-        const roll = below(14);
-        if (roll < 2)
+        const roll = below(15);
+        if (roll === 14)
+        {
+            ring(on, 'glCopyTexSubImage2D', [GL.TEXTURE_2D, 0, below(3), below(3), below(4),
+                below(4), 1 + below(3), 2]);
+        }
+        else if (roll < 2)
         {
             ring(on, 'glBindTexture', [pick([GL.TEXTURE_2D, GL.TEXTURE_2D, GL.TEXTURE_2D,
                 GL.TEXTURE_1D]), pick([0, ...TEXTURE_NAMES])]);
@@ -1343,8 +1348,10 @@ function generate(seed, length, shared, indices = false){
  * calls the routines took in the guest.
  *
  * @param {Step[]} steps @param {boolean} shared @param {Mode} mode
+ * @param {((at: number) => number) | null} [turn]  the bytes a ring must hold to be played by
+ *     the engine before a step, zero for no turn there
  */
-async function play(steps, shared, mode){
+async function play(steps, shared, mode, turn = null){
     const processor = machine(mode === 'worker'
         ? await createMemory({ memory: { hot: 128 << 20 } }) : null);
     const { direct, ring, calling } = pair(processor, mode);
@@ -1355,6 +1362,7 @@ async function play(steps, shared, mode){
     const wrong = [];
     let taken = 0;
     let trapped = 0;
+    let turned = 0;
 
     /** @param {number} thread @param {number} side @param {string} name @param {number[]} args */
     const make = (thread, side, name, args)=>{
@@ -1421,6 +1429,11 @@ async function play(steps, shared, mode){
     };
 
     steps.forEach((step, at)=>{
+        const least = turn?.(at) ?? 0;
+        if (least > 0)
+        {
+            turned += ring.opengl.drainRings(least);
+        }
         const { on, ring: routine, host, args = [], data, out = 0, keep, budget = WHOLE } = step;
         const where = `step ${at}, ${routine ?? host ?? 'resume'} on thread ${on}`;
         if (step.resume)
@@ -1517,7 +1530,7 @@ async function play(steps, shared, mode){
             make(thread, side, 'wglDeleteContext', [named[side].get('AB'[thread]) ?? 0]);
         }
     }
-    return { wrong, taken, trapped, stops: processor.stops, draws: ring.reads.length,
+    return { wrong, taken, trapped, turned, stops: processor.stops, draws: ring.reads.length,
         reads: ring.reads,
         named: /** @type {Record<string, number>} */ (ring.opengl.diagnostics().ringIndices),
         presented: ring.presented.length };
@@ -1565,6 +1578,58 @@ for (const mode of /** @type {Mode[]} */ (['processor', 'device', 'worker']))
 }
 
 /**
+ * The engine plays a ring between its turns too (`drainRings`), at no call of the program's
+ * and with a thread stopped anywhere: the same programs, a turn before one step in three.
+ */
+for (const mode of /** @type {Mode[]} */ (['processor', 'device', 'worker']))
+{
+    test(`rings played between the engine's turns leave what calls made at once would, ${mode}`,
+        { timeout: 600000 }, async()=>{
+            /** @type {string[]} */
+            const wrong = [];
+            let turned = 0;
+            let inside = 0;
+            for (let seed = 0; seed < SEEDS[mode] / 2; seed++)
+            {
+                const shared = seed % 2 === 1;
+                const turns = random(3000 + seed);
+                const outcome = await play(generate(2000 + seed, STEPS, shared, seed % 4 > 1),
+                    shared, mode, ()=>(turns.below(3) === 0 ? 1 + turns.below(400) : 0));
+                wrong.push(...outcome.wrong.slice(0, 3).map(line=>`seed ${2000 + seed}`
+                    + `${shared ? ' (shared)' : ''}: ${line}`));
+                turned += outcome.turned;
+                inside += outcome.stops.inside;
+            }
+            assert.deepEqual(wrong, []);
+            assert.ok(turned > 5 * SEEDS[mode] && inside > 0,
+                `${turned} rings played between turns, ${inside} stops inside a routine`);
+        });
+}
+
+test('a ring played between turns comes after those of the contexts sharing its objects', async()=>{
+    /** @param {number} on @param {string} name @param {number[]} args @param {Uint8Array} [data]
+     * @returns {Step} */
+    const ring = (on, name, args, data)=>({ on, ring: name, args, data });
+    const bytes = (/** @type {number} */ from)=>Uint8Array.from({ length: 16 }, (_, i)=>from + i);
+    const steps = [
+        ring(0, 'glBindBufferARB', [GL.ARRAY_BUFFER, 1]),
+        ring(0, 'glBufferDataARB', [GL.ARRAY_BUFFER, 16, DATA[0], GL.STATIC_DRAW], bytes(1)),
+        ring(1, 'glBindBufferARB', [GL.ARRAY_BUFFER, 1]),
+        // Written into the store thread 0 made: with none there it is an error.
+        ...Array.from({ length: 8 }, ()=>ring(1, 'glBufferSubDataARB',
+            [GL.ARRAY_BUFFER, 0, 16, DATA[1]], bytes(50))),
+        /** @type {Step} */ ({ on: 1, host: 'glGetError' }),
+        /** @type {Step} */ ({ on: 1, host: 'glGetBufferSubDataARB',
+            args: [GL.ARRAY_BUFFER, 0, 16, 'out'], out: 16 }),
+    ];
+    // Only thread 1's ring holds as many bytes as the turn asks for.
+    const { wrong, turned } = await play(steps, true, 'processor',
+        at=>(at === steps.length - 2 ? 160 : 0));
+    assert.deepEqual(wrong, []);
+    assert.equal(turned, 1);
+});
+
+/**
  * A ring's draw from client indices names them by their address where they lie
  * unwritten since before its routine copied them (`playRing`): the renderer keeps the
  * range, and is handed the copy where it does not yet. Whether the program rewrote them
@@ -1595,6 +1660,57 @@ for (const mode of /** @type {const} */ (['device', 'worker']))
         // indices written after the call went whole.
         assert.ok(named.kept > 0 && named.handed > 0 && named.written > 0,
             `ring draws by their indices' address: ${JSON.stringify(named)}`);
+    });
+}
+
+/**
+ * Batches of 16-bit indices one right behind another, an odd count in each, so that two share
+ * a word of the program's memory: written batch by batch as a program streams them, and drawn
+ * by each way a draw's indices go to the side that draws - in the record, named by their
+ * address with the copy handed or kept, and lent by a call of the host's with a base vertex.
+ */
+for (const mode of /** @type {const} */ (['device', 'worker']))
+{
+    test(`batches of indices that share a word are drawn whole ${mode === 'device'
+        ? 'on a device' : 'through a graphics worker'}`, async()=>{
+        const SHORT = 9;
+        // Long enough to be named by its address (`KEPT_RECORD_WORDS`).
+        const LONG = 1023;
+        /** @param {string} name @param {number[]} args @param {Uint8Array} [data] @returns {Step} */
+        const ring = (name, args, data)=>({ on: 0, ring: name, args, budget: WHOLE, data });
+        /** @type {Step[]} */
+        const steps = [
+            ring('glBindBufferARB', [GL.ARRAY_BUFFER, 1]),
+            ring('glBufferDataARB', [GL.ARRAY_BUFFER, VERTICES * VERTEX_BYTES, DATA[0],
+                GL.STATIC_DRAW], vertexBytes(3)),
+            ring('glVertexPointer', [2, GL.FLOAT, VERTEX_BYTES, 0]),
+            ring('glEnableClientState', [GL.VERTEX_ARRAY]),
+        ];
+        for (let round = 0; round < 15; round++)
+        {
+            let at = KEPT_INDICES[0] + 2;
+            for (const [k, count] of [LONG, SHORT, SHORT, SHORT].entries())
+            {
+                // The rounds between draw what lies there: unwritten, it is handed, then kept.
+                if (round % 5 === 0)
+                {
+                    steps.push({ on: 0, write: at,
+                        data: Uint8Array.from(indexBytes(round * 7 + k, count), (byte, i)=>
+                            (i % 2 ? byte : byte % (VERTICES - 3))) });
+                }
+                steps.push(ring('glDrawElements', [GL.TRIANGLES, count, GL.UNSIGNED_SHORT, at]));
+                if (k !== 0)
+                {
+                    steps.push({ on: 0, host: 'glDrawElementsBaseVertex',
+                        args: [GL.TRIANGLES, count, GL.UNSIGNED_SHORT, at, 2] });
+                }
+                at += 2 * count;
+            }
+            steps.push({ on: 0, host: 'wglSwapBuffers', args: [HDCS[0]] });
+        }
+        const outcome = await play(steps, false, mode);
+        assert.deepEqual(outcome.wrong, []);
+        assert.ok(outcome.named.kept > 0 && outcome.named.handed > 0, 'by their address too');
     });
 }
 

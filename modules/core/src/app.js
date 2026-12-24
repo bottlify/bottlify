@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { gpuFacts } from './layers/graphics/webgpu/features.js';
 import { ByteRange, roomDenied } from './system/byte-range.js';
 import { createRunCursor, visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
@@ -62,7 +63,7 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/shared-charge.js';
-import { createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
+import { bufferReaching, createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
     openDoorbell } from '@bottlify/cellar';
 import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
@@ -71,6 +72,7 @@ import { frameworkNeeded } from './layers/win32/mscoree/need.js';
 import { shareTransport } from './layers/win32/wsock32/transport.js';
 import { RunNames } from './system/object-names.js';
 import { ProcessDirectory } from './system/process-directory.js';
+import { runOver } from './system/run-scratch.js';
 import { createSharedViews } from './layers/win32/kernel32/shared-views.js';
 import { pipeStandIn } from './layers/win32/kernel32/pipes.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './layers/win32/kernel32/console.js';
@@ -103,12 +105,13 @@ import { furnishVolume, openSession } from './process/session.js';
 import { mountBundle } from './process/bundle-mount.js';
 import { createLibraryLoader } from './process/library-loader.js';
 import { layerConfig } from './process/layer-config.js';
-import { processController, runStopped } from './process/controller.js';
+import { processController, runLate, runStopped } from './process/controller.js';
 import {
     LIBRARY_ALIGN, RT_MANIFEST, exportTables, imageLies, libraryCandidates, moduleKeyOf,
     openImageFile, pathDirectories, placeLibrary, startDirectoryOf,
 } from './process/libraries.js';
 import { resourceOfImage } from './layers/loader/internal/resources.js';
+import { takeId } from './layers/kernel/internal/processes.js';
 import { loadGuestCode } from './system/guest-code.js';
 import { FNV_OFFSET, fnv1aString, fnv1aWord } from './system/hash.js';
 
@@ -130,6 +133,9 @@ const hashText = (hash, text)=>fnv1aWord(text.length, fnv1aString(text, hash));
  * implements. Neither should. Assembling a process is what knows both.
  */
 
+
+/** The longest a timer waits: one asked for more goes off at once. */
+const LONGEST_TIMER = 2 ** 31 - 1;
 
 /** @typedef {import('./app-options.js').BundleLayer} BundleLayer */
 
@@ -900,8 +906,13 @@ export function coresHost(){
         oneCore: mobileOrSafari(scope.navigator ?? {}) };
 }
 
-/** The most cores a run that names none is given: an estimate, not a measurement. */
-export const AUTOMATIC_CORES = 8;
+/**
+ * The most cores a run that names none is given. A game's threads keep two busy, and each
+ * executor past them holds translations and a heap of its own: on eight processors six took
+ * 0.4 GB more of the tab than two in Call of Duty 4 and 0.8 GB more in Crysis, for no more
+ * frames (`roadmap/decisions.md` A326).
+ */
+export const AUTOMATIC_CORES = 2;
 
 /**
  * The cores a run that names none gets from where it runs. In a browser, the
@@ -2436,14 +2447,17 @@ async function buildApp(options){
         win32.heap().allocateAt(heapEnd, 2 ** 32 - heapEnd,
             { owner: 'no one', reserving: true, held: true });
         const image = programLoaded.codeBase === undefined ? null : programLoaded;
-        if (image !== null && !win32.heap().allocateAt(image.imageBase, image.sizeOfImage,
+        // Whole frames, as `claim` takes them.
+        const held = image === null ? 0
+            : Math.ceil(image.sizeOfImage / LIBRARY_ALIGN) * LIBRARY_ALIGN;
+        if (image !== null && !win32.heap().allocateAt(image.imageBase, held,
             { owner: 'image', reserving: true, held: true }))
         {
             throw new Error(`image: 0x${image.imageBase.toString(16)}+0x`
                 + `${image.sizeOfImage.toString(16)} is not free in its space`);
         }
         const parts = image === null ? [[2 ** 32, LONG_SPACE]]
-            : [[2 ** 32, image.imageBase], [image.imageBase + image.sizeOfImage, LONG_SPACE]];
+            : [[2 ** 32, image.imageBase], [image.imageBase + held, LONG_SPACE]];
         for (const [base, end] of parts.filter(([from, to])=>to > from))
         {
             memory.register({ name: `heap@${base.toString(16)}`, base, size: end - base,
@@ -2516,15 +2530,18 @@ async function buildApp(options){
          * A span of the heap's arena that nothing has been given -- at a base
          * for a library that can only live there, anywhere for one the
          * modules' space has no room for: the heap gives it up and its region
-         * is cut around it, the part above it a region of its own.
+         * is cut around it, the part above it a region of its own. Whole frames, as
+         * Windows gives addresses out, and their addresses alone: a frame shared or
+         * already backed is not mapped from a file.
          *
-         * @param {number | null} wanted @param {number} size
+         * @param {number | null} wanted @param {number} length
          */
-        claim: (wanted, size)=>{
+        claim: (wanted, length)=>{
+            const size = Math.ceil(length / LIBRARY_ALIGN) * LIBRARY_ALIGN;
             const heap = core.api('win32').heap();
             const base = wanted === null
-                ? heap.allocate(size, { alignment: LIBRARY_ALIGN, owner: 'image' })
-                : heap.allocateAt(wanted, size, { owner: 'image' }) ? wanted : 0;
+                ? heap.allocate(size, { alignment: LIBRARY_ALIGN, owner: 'image', reserving: true })
+                : heap.allocateAt(wanted, size, { owner: 'image', reserving: true }) ? wanted : 0;
             const region = base === 0 ? undefined : memory.find(base);
             if (!region || !region.name.startsWith('heap')
                 || base + size > region.base + region.size)
@@ -3244,6 +3261,7 @@ async function buildApp(options){
         const held = [
             process.peb + fields.LDR,
             process.peb + fields.PROCESS_HEAP,
+            process.peb + fields.LOADER_LOCK,
             // CSDVersion's UNICODE_STRING: its lengths and its buffer.
             process.peb + fields.CSD_VERSION,
             process.peb + fields.CSD_VERSION + 4,
@@ -3647,7 +3665,9 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
 function volumeMemory(run){
     const sharingMemory = createSharingMemory(run);
     const revisionsAt = run.place(26 * 4);
-    return { revisions: new Int32Array(run.memory.buffer, revisionsAt, 26).fill(0),
+    const revisions = new Int32Array(bufferReaching(run.memory, revisionsAt + 26 * 4),
+        revisionsAt, 26).fill(0);
+    return { revisions,
         sharing: openSharedSharing(sharingMemory, run.identity), sharingMemory };
 }
 
@@ -3937,10 +3957,13 @@ async function startApp(options, onFailure){
         try
         {
             const drawing = await open(run);
-            // `shows`: the worker has the canvas; else its context, where the starter kept it.
-            const { screen = local.screen, shows = false } = /** @type {any} */ (drawing ?? {});
-            options = { ...options, device: { ...local, screen, ...drawing?.worker
-                ? { worker: drawing.worker, link: drawing.link, shows } : {} } };
+            // `shows`: the worker has the canvas; else its context, and a device, where the
+            // starter kept or made them.
+            const { screen = local.screen, device = local.device, queue = local.queue,
+                shows = false } = /** @type {any} */ (drawing ?? {});
+            options = { ...options, device: { ...local, screen, device, queue, ...drawing?.worker
+                ? { worker: drawing.worker, link: drawing.link, shows } : {} },
+            gpu: drawing?.adapter ?? options.gpu };
         }
         catch (e){
             if (!runGiven)
@@ -3949,6 +3972,10 @@ async function startApp(options, onFailure){
             }
             throw e;
         }
+    }
+    if (!options.gpu && options.device?.device)
+    {
+        options = { ...options, gpu: gpuFacts(options.device.adapter, options.device.device) };
     }
     if (options.memoryBudget === undefined)
     {
@@ -4032,7 +4059,7 @@ async function startApp(options, onFailure){
      * objects, and the registry -- the first process's hive, the one each
      * later process is handed rather than a copy of it.
      *
-     * @type {{ namedObjects: Map<string, any>, registry: any, bundle: any, windows: any,
+     * @type {{ namedObjects: RunNames, registry: any, bundle: any, windows: any,
      *     cursors?: ReturnType<typeof createRunCursor>, sharedViews?: any,
      *     processDirectory?: Map<number, any>, processTables?: Map<number, any>,
      *     ids: { thread: number, process: number },
@@ -4042,7 +4069,7 @@ async function startApp(options, onFailure){
      */
     // A process in a worker of its own is handed the run's across a link
     // (`system-link.js`), and joins it rather than making one.
-    const system = options.system ?? { namedObjects: new RunNames(),
+    const system = options.system ?? { namedObjects: new RunNames(run),
         registry: null, bundle: null, windows: null,
         // The descriptors programs set on files (`named-security.js`).
         fileSecurity: new Map(),
@@ -4062,9 +4089,8 @@ async function startApp(options, onFailure){
      * parent was told of: a class's server, which COM starts.
      */
     const newProcessIds = ()=>{
-        const processId = system.ids.process;
         // Eight, as the kernel's process table steps: a process and its thread.
-        system.ids.process += 8;
+        const processId = takeId(system.ids, 'process', 8);
         return { processId, mainThreadId: processId + 1 };
     };
     /** @type {Map<string, string | number>} */
@@ -4185,7 +4211,8 @@ async function startApp(options, onFailure){
             options.processId ?? FIRST_PROCESS_ID,
             system.windows?.placed ?? null, options.device.frameClock?.count ?? (()=>0),
             ownedSpace(runCache.reader, runCache.own('frames')).space.hold,
-            detail=>events.emit('loss', { api: 'graphics', detail }), options.device.device)
+            detail=>events.emit('loss', { api: 'graphics', detail }),
+            ()=>options.device.device ?? options.device.own?.())
         : null;
     /** @type {any} */
     const presenter = options.graphics?.presenter ?? (options.device && !displayed
@@ -4393,6 +4420,8 @@ async function startApp(options, onFailure){
      * system alone and runs no program (`buildSystemHost`).
      */
     const rootAcross = processesAtOnce && !options.system;
+    /** The number of the program the run began with. */
+    const programId = options.processId ?? FIRST_PROCESS_ID;
     /** @type {import('./layers/win32/ole32/remote.js').ClassTableHooks} */
     const serveHere = {
         launch: (request, process)=>{
@@ -4542,12 +4571,13 @@ async function startApp(options, onFailure){
     // What every process's devices present comes back from the run's
     // graphics worker to the machine that opened it; where no process stands
     // on this thread, the system takes those frames to the run's presenter.
-    const shownHere = rootAcross && presenter && options.device?.worker && options.device.device
+    const shownHere = rootAcross && presenter && options.device?.worker
+        && (options.device.shows || options.device.device)
         ? connectGraphicsWorker({ worker: options.device.worker, link: options.device.link,
             device: options.device.device,
             ...options.device.shows ? {} : { presentTo: (/** @type {any} */ frame)=>
                 presenter.show(frame) },
-            run })
+            uploadLayer: presenter.uploadLayer, run })
         : null;
     // The first process's journal is the run's: every process built after it,
     // beside it or in its place, writes there, and a reader of the facade's
@@ -4687,7 +4717,6 @@ async function startApp(options, onFailure){
      *
      * @type {Set<{ image: string, id: number, link: import('@bottlify/cellar').Link,
      *     diagnostics: () => Promise<any>,
-     *     frames: (count: number) => Promise<any[] | null>,
      *     profile: (worst: number) => Promise<any>,
      *     input: (event: any, size: { width: number, height: number } | null) => boolean,
      *     read: (address: number, length: number) => Promise<Uint8Array | null>,
@@ -4867,6 +4896,59 @@ async function startApp(options, onFailure){
     /** The run under way, and whether it was asked to stop. @type {{ value: boolean } | null} */
     let stopAsked = null;
 
+    /**
+     * Every process of the run stopped, wherever it runs.
+     *
+     * @param {boolean} [program]  the program that began the run too, not alone what it started
+     */
+    const stopAll = (program = true)=>{
+        for (const [id, child] of reachable)
+        {
+            if (program || id !== programId)
+            {
+                child.terminate(STOPPED_CODE);
+            }
+        }
+        for (const one of new Set([current, ...standing,
+            ...[...serving].map(line=>line.current)]))
+        {
+            if (program || one !== mainLine.current)
+            {
+                one.stop();
+            }
+        }
+    };
+
+    /**
+     * A run's time, held over what its program started and left: at its end they are stopped,
+     * and `failure` says why. The program's own loop ends by itself, and says where it stood.
+     *
+     * @param {number | null | undefined} timeoutMs
+     */
+    const holdTime = timeoutMs=>{
+        const held = { failure: /** @type {Error | null} */ (null), done: ()=>{} };
+        if (timeoutMs === null || timeoutMs === undefined)
+        {
+            return held;
+        }
+        const timer = setTimeout(()=>{
+            const apart = reachable.has(programId);
+            if (besides.size > (apart ? 1 : 0))
+            {
+                held.failure = runLate(timeoutMs);
+                if (!apart && !standing.has(mainLine.current))
+                {
+                    // As `fail` has it: a handler may answer with an error of its own.
+                    held.failure = events.emit('error', { reason: 'runaway',
+                        error: held.failure }) ?? held.failure;
+                }
+            }
+            stopAll(false);
+        }, Math.min(timeoutMs, LONGEST_TIMER));
+        held.done = ()=>clearTimeout(timer);
+        return held;
+    };
+
     const stopProcesses = async()=>{
         // Includes children still building and workers outside standing.
         for (const child of reachable.values())
@@ -5005,6 +5087,8 @@ async function startApp(options, onFailure){
          * @param {any} call
          */
         answerCall: (/** @type {any} */ call)=>mainLine.current.answerCall(call),
+        // Its parent's TerminateProcess: this process's, not a server's that stands beside it.
+        terminate: (/** @type {number} */ code)=>mainLine.current.terminate(code),
         /**
          * Every process standing, each with its image and its own diagnostics:
          * the facade speaks for one of them, and an install several processes
@@ -5044,15 +5128,21 @@ async function startApp(options, onFailure){
          *
          * @param {Object} [runOptions]  a limit for who names one (`controller.js` `run`)
          * @param {number} [runOptions.maxTurns]
-         * @param {number | null} [runOptions.timeoutMs]
+         * @param {number | null} [runOptions.timeoutMs]  of the run, and what the program
+         *     left running with it
          * @returns {Promise<number>} the last program's exit code
          */
         async run(runOptions){
             runOptionsNow = runOptions;
             const asked = stopAsked = { value: false };
+            const time = holdTime(runOptions?.timeoutMs);
             try
             {
                 const code = await (rootAcross ? runRoot() : runProcesses(runOptions));
+                if (time.failure !== null)
+                {
+                    throw time.failure;
+                }
                 if (!asked.value)
                 {
                     return code;
@@ -5066,6 +5156,7 @@ async function startApp(options, onFailure){
             }
             finally
             {
+                time.done();
                 stopAsked = null;
             }
             while (besides.size > 0)
@@ -5086,15 +5177,7 @@ async function startApp(options, onFailure){
                 return;
             }
             stopAsked.value = true;
-            for (const child of reachable.values())
-            {
-                child.terminate(STOPPED_CODE);
-            }
-            for (const one of new Set([current, ...standing,
-                ...[...serving].map(line=>line.current)]))
-            {
-                one.stop();
-            }
+            stopAll();
         },
 
         /**
@@ -5128,7 +5211,7 @@ async function startApp(options, onFailure){
                 await shownHere?.dispose();
                 presenter?.dispose?.();
                 return translationPool?.dispose();
-            }),
+            }).finally(runOver),
 
         /**
          * The presenter this run draws through: the canvas, the format it was

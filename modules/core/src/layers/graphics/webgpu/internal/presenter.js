@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { atRunsEnd } from '../../../../system/run-scratch.js';
 import { createPacer } from './pacer.js';
 import { createFrameLatency } from './latency.js';
 import { FORMAT, createRunScreen, rectBytes } from './run-screen.js';
@@ -100,6 +101,11 @@ const views = {
     /** @type {ArrayBufferLike | null} */ outOf: null,
     /** @type {Uint32Array<ArrayBufferLike>} */ out: new Uint32Array(0),
 };
+atRunsEnd(()=>{
+    views.in16Of = views.in32Of = views.outOf = null;
+    views.in16 = new Uint16Array(0);
+    views.in32 = views.out = new Uint32Array(0);
+});
 
 /** A 5-6-5 pixel as its B, G, R, A word, for every pixel there is; made when first needed. */
 let wide565 = new Uint32Array(0);
@@ -314,12 +320,15 @@ export function expandRow(row, width, bitCount, palette, out, rowAt = 0, outAt =
  * @param {{ send: (frame: { pixels: Uint8Array, width: number, height: number,
  *     bytesPerRow: number, format: string, source?: number }) => void,
  *     bytes: (length: number) => Uint8Array | null,
- *     figures?: () => Record<string, number>, screen?: any }} [options.display]
+ *     figures?: () => Record<string, number>, screen?: any,
+ *     veil?: ReturnType<typeof createRunScreen>['veil'], unveil?: (source: number) => void }}
+ *     [options.display]
  *        Where a process in a worker of its own sends a surface's picture, in
  *        the bytes an upload would carry, written into memory held in the
  *        run's cache (`bytes`; null for no room, the frame counted `unsent`;
  *        `sendFrames`); `screen`, the run's where another thread has it
- *        (`remote/screen-there.js`), as `createRunScreen` answers it.
+ *        (`remote/screen-there.js`), as `createRunScreen` answers it; `veil` and `unveil`,
+ *        its windows over its GPU's picture handed on to that screen.
  * @param {(name: string) => import('../../../cache/scratch.js').Scratch} [options.scratches]
  *        Memory the presenter keeps between frames, held in the run's cache:
  *        where a surface in guest memory is converted on its way up. Required unless
@@ -681,14 +690,17 @@ export function createPresenter(options = {}){
          */
         overlay(desktop, rects){
             const from = machine ?? newest();
-            if (from.source === undefined || !screen.keeps)
+            // A process in a worker of its own hands them on with its pictures.
+            const lays = display?.veil ? /** @type {Pick<typeof screen, 'veil' | 'unveil'>} */ (
+                display) : screen;
+            if (from.source === undefined || lays === screen && !screen.keeps)
             {
                 return;
             }
             const source = from.source >>> 0;
             if (!desktop || !rects?.length)
             {
-                screen.unveil(source);
+                lays.unveil(source);
                 return;
             }
             const { width, height, pitch, bitCount } = desktop;
@@ -711,7 +723,7 @@ export function createPresenter(options = {}){
                 bytes.subarray(at, at + length));
                 at += length;
             }
-            screen.veil(source, { width, height }, rects, bytes);
+            lays.veil(source, { width, height }, rects, bytes);
         },
     });
 
@@ -757,6 +769,12 @@ export function createPresenter(options = {}){
         show: screen.show,
 
         forget: screen.forget,
+
+        uploadLayer: screen.uploadLayer,
+
+        veil: screen.veil,
+
+        unveil: screen.unveil,
 
         /**
          * The gamma ramp frames are shown through, set by `owner`: the

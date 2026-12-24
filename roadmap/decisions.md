@@ -2791,21 +2791,23 @@ and gave up ("Failed to synchronize with worker process because of timeout"). Su
 sat through in real time (`othersRunningWith` in kernel/module.js), which costs a waiter beside
 another process the shortcut a lone machine keeps. *2026-11-21.*
 
-**A285. A thread whose stack pointer leaves its stack for memory no stack of its own lies in stops
-its process.** Translated code writes through esp without testing the page (cork's `looseStacks`),
-so a thread's stack has no guard page a push can touch: a thread that ran out of stack pushed on
-through the stacks below it, the gap under the pool and the process's copy of the engine's tables,
-and the engine's thread hung in an entry hash the pushes had written over. The scheduler reads each
-thread's stack pointer before its turn (`watchStack`); one below the thread's stack that lies in
-nothing mapped, another thread's stack or memory the guest may not write stops the process on a
-`stack overflow` fault, as Windows ends a process whose STATUS_STACK_OVERFLOW nothing handles. No
-handler of the program's sees it: there is no stack left to run one on. A stack the program made
-itself (a fiber's, in memory it allocated) runs on. The walk is seen a turn late, and a turn reaches
-no further than the gap above the engine's tables for a thread's stack in the pool; the main
-thread's stack, low in the space, is not covered, which wants an esp floor in cork's back edges.
-The engine's entry hash is probed at most once round (`insert`), so one written over fails with an
-error rather than holding the thread.
-*2026-11-21.*
+**A285. A thread that pushes past its stack stops its process, seen a turn late.** Translated
+code writes through esp without testing the page (cork's `looseStacks`), so a thread's stack has no
+guard page a push can touch: a thread that ran out of stack pushed on through the stacks below it,
+the gap under the pool and the process's copy of the engine's tables, and the engine's thread hung
+in an entry hash the pushes had written over. The scheduler reads each thread's stack pointer before
+its turn (`watchStack`). Off the thread's stack in no memory it may be a number the program keeps
+in esp, which Windows does not look at: every store through esp is tested from then on, for the
+process (`testStacks`), and a push there is an access violation with no stack to dispatch it on:
+the process ends as one nothing handles the exception of. Below its stack in another thread's, or
+in memory the guest may not write, the process stops at once on a `stack
+overflow` fault, as Windows ends a process whose STATUS_STACK_OVERFLOW nothing handles: a program
+whose esp is by chance such a number is stopped too. A stack the program made itself (a fiber's, in
+memory it allocated) runs on. A turn reaches no further than the gap above the engine's tables for a
+thread's stack in the pool; the main thread's stack, low in the space, is not covered, which wants
+an esp floor in cork's back edges. The engine's entry hash is probed at most once round (`insert`),
+so one written over fails with an error rather than holding the thread.
+*2026-11-21; a number in esp 2026-12-24.*
 
 **A286. A 32-bit machine can run over a 64-bit Windows's volume, saying it is a 32-bit Windows.**
 No Windows does this: a 32-bit one has no SysWOW64 and no Wow6432Node. It is here so a bottle laid
@@ -3015,19 +3017,21 @@ Found by `executors-parked-calls.itest.js`: on one executor, three workers sleep
 critical section while the main thread suspends and resumes each, half the runs never ended.
 *2026-12-11.*
 
-**A299. WebGPU uploads use fixed memory directly and stage only resizable backing stores.**
+**A299. WebGPU uploads use fixed memory directly, and nothing the engine makes can grow in place.**
 In headless Chrome 159 on Apple GPU with cross-origin isolation, both
 `GPUQueue.writeBuffer` and `GPUQueue.writeTexture` accepted a four-byte view at offset four
 of a fixed SharedArrayBuffer and of shared WebAssembly.Memory. Both rejected the same view
 over a growable SharedArrayBuffer or resizable ArrayBuffer, even with an explicit length.
-The queue requires fixed capacity. For these two cases, `uploadable.js` reuses one fixed
-1 MiB staging buffer. Each write copies before it returns, so large uploads go in pieces -
-aligned byte ranges for buffers, bands of block rows per texture layer, and whole block
-columns when even one row is too wide.
+The queue requires fixed capacity. A staging buffer served those two cases until no part of
+the engine made such a buffer: the run's memory is a WebAssembly.Memory, whose buffer is of a
+fixed length however it grows. `check-machine-buffer` fails on a new one, and the queue itself
+throws on a view of one.
 The test wrote RGBA bytes 42, 43, 44, 45 to a buffer and a one-pixel rgba8unorm texture.
 Readback through a mapped GPU buffer matched all eight bytes for all four inputs with
-the adapter. Repeat both direct calls and readback before removing the staging buffer.
-*2026-12-14.*
+the adapter.
+Firefox and Safari are not measured: whether their queues take a view of shared WebAssembly
+memory is not known here.
+*2026-12-14; the staging buffer went 2026-12-23.*
 
 **A300. The translation store requires Cellar's countNames.**
 Opening the store and reporting statistics count committed records in the shared
@@ -3115,7 +3119,8 @@ the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or
 `scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
 (node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
 translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads
-(`crt.js`), about what its own loop takes; interpreted it is its own. *2026-12-23.*
+(`crt.js`), about what its own loop takes; interpreted it is its own. With TF set a `rep` stops
+after each round instead (A324). *2026-12-23.*
 
 **A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
 for four seconds of guest time and passed over outranks everything for its next turn, then stays
@@ -3168,6 +3173,23 @@ Windows, whose documentation gives no 64-bit layout. A 64-bit program that reads
 structure whole and finds the pointer elsewhere, or a call refused for its Bytes, would show it
 wrong. *2026-12-22.*
 
+**A310. Eight checks of Wine's ddraw tests are left failing.**
+Of 116000 (winetest 8233e7e4b in Chromium, SwiftShader; 199 failed before), these say something of
+Windows that is not a rule we could follow:
+- ddraw1.c:5771, 5778, 6478, 6505: DeleteAttachedSurface leaves a reference too many on the next
+  surface of the chain, in one case on the front buffer and in the other not. Wine marks them to do.
+  Copied, a program that lets go of all it took would keep the surface and its memory. Another look
+  if a program is found that counts on it, or a rule that gives both cases.
+- ddraw4.c:16287, twice: ComputeSphereVisibility answers that a small sphere well within a volume
+  scaled by ten crosses every plane. Wine marks it to do. The planes' distances do not say so in
+  any scaling tried. Another look with the formula.
+- ddraw7.c:14618: DrawIndexedPrimitiveVB of nothing from a buffer never locked fails, once. Wine
+  marks it to do. Another look if a program stops at it.
+- dsurface.c:1950: a depth buffer asked for by 24 bits is described as 24 bits a pixel. Wine's test
+  says it is the hardware's to choose; ours is 32 with the top byte unused, which Wine's
+  test_depth_readback reads. Another look with a card of the time that has packed 24-bit depth.
+*2026-12-22.*
+
 ## Graphics replies under pressure (2026-12-15)
 
 The graphics worker serves several roots. A full reply ring must leave it
@@ -3202,14 +3224,13 @@ Windows 7 and later look at the program's history first, which is not kept from 
 hook, a template and the Help button are left out until their step in `roadmap/file-dialogs.md`,
 and each call that asks for them says so. *2026-12-22.*
 
-**A316. At 64 bits a fault inside our guest code reaches the program's `__except` only from a
-leaf.** Temporary, until the compiler of guest code says where each routine keeps the registers it
-saves. An x86-64 routine of ours carries no unwind data, so one is unwound only if it declares
-that it moved neither the stack nor a kept register (`leaf`: the interlocked calls and the SLists);
-a fault in any other - `strlen` of a bad pointer - ends the program, where Windows enters the
-handler. Entering it with wrong registers would be worse. One case differs for the SLists: a pop
-reads the `Next` of an entry another thread may have popped and unmapped meanwhile; Windows starts
-the pop again, here it is that thread's access violation. *2026-12-24.*
+**A316. Guest code of ours has no unwind data at 64 bits; its frame is read off its bytes.** A
+fault inside a routine of ours, or in what it calls back (`qsort`'s comparator), reaches the
+program's `__except` as on Windows: our unwinder follows the routine's instructions from its entry
+to where it stopped (`kernel32/routine-frames.js`), and ends the walk where it cannot, rather than
+enter a handler with wrong registers. No `RUNTIME_FUNCTION` describes the code, so a program that
+walks its own stack with `RtlLookupFunctionEntry` gets none for it and takes the routine for a
+leaf, which most are not; revisit when a program is found that does. *2026-12-24.*
 
 **A317. What GDI draws that no picture of Windows' shows is drawn like its nearest neighbour.**
 Lines, hatches, gradients and mirrored rectangles are drawn to the hash of Windows' own pictures
@@ -3240,3 +3261,62 @@ for an object already in the collection. `IGameExplorer` (from Windows Vista) li
 `GameUX\Games` without reading its definition file and lets everybody play. Each says once that
 nothing acts on what was kept. Not there: `HNetCfg.FwPolicy2` and its rules, `gameux`'s
 statistics, and a profile's services, ICMP and remote administration settings. *2026-12-24.*
+
+**A320. A fault that a routine of ours answers itself is heard when Windows' own would be.**
+`lstrlen` and `lstrcpy` answer 0 for memory that cannot be read or written, as under the exception
+handler Windows runs them in: a vectored handler hears of the access violation first, the program's
+frames do not. A pop from an interlocked list whose entry went from memory starts again unheard, as
+the kernel has it, at most 1024 times in a row with the list as it was, its head and sequence
+unchanged, a bound chosen here; then it is the program's access violation
+(`kernel32/routine-faults.js`). A `PAGE_GUARD` page inside the string is the program's exception,
+not a 0: the handler in Wine's kernel32 takes access violations alone, and Microsoft's documentation
+does not say. A page made read-only refuses the host's `lstrcat` and `lstrcpyn`, as on Windows,
+where `lstrcpy`'s guest code writes it (A248). A program found to rely on the other answer reopens
+it.
+*2026-12-24.*
+
+**A321. A Reset makes its surfaces beside the ones it replaces, so it needs room for both.**
+Windows lets the old ones go first. Here a Reset the heap has no room for answers E_OUTOFMEMORY,
+keeps the surfaces there are and leaves the device to be reset again, said once as a loss. Given
+back first, they could not always be had again when the second try is refused too: storage a read
+back is still coming to is held until it has come, and another thread may take what is free. A
+device without surfaces, or with addresses no longer its own, would be written through by the
+program all the same. It takes a moment's 6 to 25 MB; a program in a bottle with less left than
+that is refused a mode Windows would have set. *2026-12-24.*
+
+**A322. A Direct3D 10 or 11 call past the pipeline's slots is ignored whole where it sets, and
+answered for the slots there are where it gets.** The documentation gives each count its range
+(from 0 to the kind's slots less the first) and does not say what a call outside it does; none of
+Wine's tests makes one, and no real Windows was asked. A setter does nothing at all, as the runtime
+does with too many viewports; a getter writes as many places as there are slots at the most, null
+for a slot that is not there, so that a program releasing what it was handed finds nothing of its
+own memory. Each is said once (`d3d10/slot-calls.js`). Direct3D 10.0's sixteen vertex buffers are
+held to 10.1's thirty-two. *2026-12-24.*
+
+**A323. The DNS client answers IPv4 addresses, and keeps an answer a minute.** The network's
+resolver is handed a name and hands back addresses: no other record, no time to live, no reason.
+`DnsQuery` for any other type is DNS_ERROR_RCODE_NOT_IMPLEMENTED and is said once, never "no such
+name", which would be a claim about a name nobody asked; without a network it is
+DNS_ERROR_NO_DNS_SERVERS. An answer's time to live is 60 seconds, for which it is kept and
+listed: Windows keeps what the server says. The cache is a process's own, where Windows' is the
+machine's. *2026-12-24.*
+
+**A324. A thread with TF set is interpreted an instruction at a time, and a call into the host is
+no step.** The host looks at TF between runs of code and, while it is set, runs one instruction on
+the JavaScript interpreter and raises vector 1 after it (`stepOnce`, `cork-host.js`): one a round
+of a `rep`, none after a load of SS until the next instruction, none from an instruction that
+faulted. Translated code is told nothing: its `popf` alone looks, and leaves before one that sets
+TF, so a program that never sets it pays a load and a test a `popf`. A function of ours is one
+port write, where Windows has a body a program could step through: the step comes after the
+function's return, and a program that counts the instructions inside a system function counts
+fewer. *2026-12-24.*
+
+**A326. A run that names no cores has two at most, whatever the host has.** It had the host's
+processors less two, up to eight. On eight processors (Xeon at 2.2 GHz, NVIDIA L4, Chrome 159, dev
+3443f70e3), six against two: Call of Duty 4's demo in the player, two runs each, 17.0 and 17.0
+frames a second against 20.8 and 21.3 over 10 to 85 s of the level, level after it, the tab in its
+second minute 1937 and 1978 MB against 1553 and 1552; Crysis' CPU benchmark, 5.15 frames a second
+against 5.73 and 5.82 in its first round, 8.64 against 8.22 and 8.39 in its second, the tab 4372 MB
+against 3543 and 3396. The program is told of two processors. One with three threads at work and
+more is not measured, and names its `cpu.cores`; a rule that opens a third as two are full and a
+thread waits is the general answer. *2026-12-24.*

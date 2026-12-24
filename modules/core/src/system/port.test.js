@@ -348,3 +348,24 @@ test('an observer is told of words read where they lie, and a memory that has no
     assert.equal(port.placedWords(8, 3, place), false);
     assert.equal(windowsOnly(new Uint8Array(16)).placedWords(0, 1, place), false);
 });
+
+test('a run of dwords is stored in one write up to 256 bytes and a page, whatever its values', ()=>{
+    const ram = new Uint8Array(8192);
+    /** @type {number[][]} */
+    const writes = [];
+    const port = createPort(observed(bufferPort(ram), { wrote: (address, length)=>{
+        writes.push([address, length]);
+    } }));
+    const values = [0, 1, -1, 0x80000000, 0xffffffff, 0x7fffffff, -0x80000000, 2 ** 32 + 5];
+    assert.equal(port.set32s(64, values), 64 + 32);
+    assert.deepEqual(writes, [[64, 32]]);
+    assert.deepEqual(port.i32s(64, 8, []), values.map(value=>value | 0));
+    const long = Int32Array.from({ length: 150 }, (_, at)=>Math.imul(at + 1, 0x9e3779b1));
+    assert.equal(port.set32s(1001, long), 1001 + 600);
+    assert.deepEqual(writes.slice(1), [[1001, 256], [1257, 256], [1513, 88]]);
+    assert.deepEqual(port.i32s(1001, 150, new Int32Array(150)), long);
+    assert.equal(port.set32s(8, []), 8);
+    assert.equal(writes.length, 4, 'nothing is written for none');
+    port.set32s(4086, long.subarray(0, 6));
+    assert.deepEqual(writes.slice(4), [[4086, 8], [4094, 4], [4098, 12]], 'cut where a page ends');
+});

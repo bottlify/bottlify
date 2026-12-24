@@ -39,6 +39,20 @@ export function describeRelinked(cork){
 }
 
 /**
+ * How much of what an executor retired its translated code did. A part of more than there was,
+ * or of nothing, is no share: it says what was counted instead.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeShare(cork){
+    const { translatedShare: share, retired = 0, allRetired = 'not measured' } = cork;
+    return share >= 0 && share <= 1 && allRetired > 0
+        ? `share ${(share * 100).toFixed(1)}% (retired ${retired})`
+        : `share not measured (retired ${retired} of ${allRetired})`;
+}
+
+/**
  * Where the translator's batches were made, in one line (cork's `batchRooms`): in ranges of
  * the run's free pages, or in arrays of their own.
  *
@@ -139,6 +153,65 @@ export function describeStoresOnCode(own, remotes){
 }
 
 /**
+ * What several executors of a process hold alike (cork's `heldDigests`): of the modules by
+ * their bytes, and of the regions, which one executor may hold in a module of its own, the
+ * wasm held past one holding of each.
+ *
+ * @param {{ heldDigests?: { modules: [string, number][], regions: [string, number][] } }[]} corks
+ *     each executor's diagnostics
+ * @returns {string}
+ */
+export function describeHeldTwice(corks){
+    if (corks.length < 2 || corks.some(cork=>cork.heldDigests === undefined))
+    {
+        return 'held alike by several executors: not measured (--cork-config \'{"heldDigests":'
+            + 'true}\', two executors or more)';
+    }
+    const mb = (/** @type {number} */ bytes)=>(bytes / 1048576).toFixed(1);
+    /** @param {'modules' | 'regions'} of */
+    const said = of=>{
+        /** @type {Map<string, number>} by name, the most one executor holds it in */
+        const once = new Map();
+        let held = 0, names = 0, again = 0;
+        for (const cork of corks)
+        {
+            // One with no digest is like no other.
+            const mine = new Map(/** @type {any} */ (cork.heldDigests)[of].map(
+                (/** @type {[string, number]} */ [name, bytes])=>[name || `${++names}`, bytes]));
+            for (const [name, bytes] of mine)
+            {
+                held += bytes;
+                again += once.has(name) ? 1 : 0;
+                once.set(name, Math.max(once.get(name) ?? 0, bytes));
+            }
+        }
+        const single = [...once.values()].reduce((sum, bytes)=>sum + bytes, 0);
+        return `${again} ${of} again, ${mb(held - single)} MB of ${mb(held)}`;
+    };
+    return `held alike by ${corks.length} executors: the same bytes ${said('modules')}; the same`
+        + ` regions, whatever module they lie in: ${said('regions')}`;
+}
+
+/**
+ * The regions let go and asked for again (cork's `returns`): how many, after how long, and
+ * how many of them had been let go before.
+ *
+ * @param {{ regions: number, afterSeconds: Record<string, number>,
+ *     byTime: Record<string, number> } | undefined} returns
+ * @returns {string}
+ */
+export function describeReturns(returns){
+    if (returns === undefined)
+    {
+        return 'not measured';
+    }
+    const { regions, afterSeconds: { more, ...ages }, byTime } = returns;
+    return regions === 0 ? '0' : `${regions} regions (gone ${Object.entries(ages)
+        .map(([age, n])=>`up to ${age} s ${n}`).join(', ')}, longer ${more}; for the first time`
+        + ` ${byTime[1]}, the second ${byTime[2]}, the third ${byTime[3]}, later ${byTime.more})`;
+}
+
+/**
  * The translator's wasm modules in one line: the instances and compiled modules made, how
  * many the engine collected, and of those alive how many no region holds (cork's
  * `moduleLives`, `heldModules`). Alive past held is code something keeps after a relink
@@ -188,6 +261,36 @@ export function describeStoreModules(figures){
 }
 
 /**
+ * What the programs wrote to their files, in one line (the filesystem layer's `pageFile`):
+ * the memory held for pieces being written, which no disk relieves, and the pieces put in
+ * the run's cache, which may go to the disk.
+ *
+ * @param {any} layers  a run's layer diagnostics
+ * @returns {string}
+ */
+export function describePageFile(layers){
+    const metrics = (layers ?? []).find((/** @type {any} */ layer)=>
+        layer.name === 'filesystem')?.metrics;
+    const file = metrics?.pageFile;
+    if (!file)
+    {
+        return metrics ? 'page file: none, the files the program wrote are not in the run\'s cache'
+            : 'page file: not measured';
+    }
+    const mb = (/** @type {number | undefined} */ bytes)=>(bytes === undefined ? 'not measured'
+        : `${(bytes / 2 ** 20).toFixed(1)} MiB`);
+    const refused = ['refused', 'full', 'unread'].filter(what=>file[what] !== undefined)
+        .map(what=>`; ${what}: ${file[what]}`).join('');
+    return `page file: ${mb(file.workingBytes)} held for ${file.workingPieces} pieces being`
+        + ` written (at most ${mb(file.workingPeak)}, put past ${mb(file.workingLimit)}),`
+        + ` ${file.holds} holds taken;`
+        + ` ${mb(file.keptBytes)} in ${file.keptPieces} pieces in the cache, ${file.put} put`
+        + ` (${mb(file.putBytes)}), ${file.loaded} brought into memory to be written,`
+        + ` ${file.copied} copied as another held them; ${file.diskFull} writes refused,`
+        + ` ${file.outstanding} contents handed out${refused}`;
+}
+
+/**
  * Which instruments of a run changed what its memory dump measured, or null where none did
  * (`tools/run/README.md` has the figures).
  *
@@ -201,6 +304,29 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
     return memoryDumps.length === 0 || by.length === 0 ? null
         : `the memory dump is not the run's own: ${by.join(' and ')} beside it put tens to hundreds`
             + ' of MB on the renderer\'s malloc; take each in a run of its own';
+}
+
+/**
+ * What mapping files (images, views) held the program's thread for, and what its waits for
+ * pages of memory did, in one line.
+ *
+ * @param {{ mappings: { count: number, ms: number, most: number, missed: number,
+ *     left: number },
+ *     roomWaits: { count: number, ms: number, most: number, refused: number } } | null
+ *     | undefined} told  the cpu layer's `frames`
+ * @returns {string}
+ */
+export function describeMappings(told){
+    if (!told)
+    {
+        return 'files mapped: not measured';
+    }
+    const { mappings, roomWaits } = told;
+    return `files mapped: ${mappings.count}, ${mappings.ms.toFixed(0)} ms in all, the longest`
+        + ` ${mappings.most.toFixed(0)} ms; ${mappings.missed} met bytes not here yet,`
+        + ` ${mappings.left} of them left to their first access; the thread waited for pages`
+        + ` ${roomWaits.count} times, ${roomWaits.ms.toFixed(0)} ms in all,`
+        + ` the longest ${roomWaits.most.toFixed(0)} ms, ${roomWaits.refused} refused`;
 }
 
 /**
@@ -358,7 +484,7 @@ export function describeBuffers(buffers){
     {
         return [`buffers: ${buffers.status} (${buffers.metrics?.reason ?? 'no reason given'})`];
     }
-    const { listed, bytes, unnamedBytes } = buffers.metrics;
+    const { listed, bytes, unnamedBytes, platform = [] } = buffers.metrics;
     // One line an owner and site, its buffers counted: a watch of small buffers lists
     // thousands, made by a few lines.
     /** @type {Map<string, { bytes: number, count: number, line: string }>} */
@@ -373,6 +499,9 @@ export function describeBuffers(buffers){
         bySite.set(line, kept);
     }
     return [`buffers listed: ${listed.length}, ${mib(bytes)} MiB, unnamed ${mib(unnamedBytes)} MiB`,
+        ...platform.map((/** @type {any} */ one)=>`  the platform made ${one.realm} ${one.made},`
+            + ` ${mib(one.bytes)} MiB in all; the most not collected at once ${mib(one.peak)} MiB,`
+            + ` now ${mib(one.held)} MiB`),
         ...[...bySite.values()].sort((a, b)=>b.bytes - a.bytes).slice(0, 60)
             .map(one=>`  ${mib(one.bytes).padStart(8)} MiB ${String(one.count).padStart(6)} x`
                 + `  ${one.line}`)];

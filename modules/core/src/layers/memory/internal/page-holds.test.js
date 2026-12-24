@@ -255,8 +255,7 @@ test('whatever the odds of a race, lends cost no more than some twice the cheape
     }
 });
 
-test('a look opens the ranges whose reads ended, up to those still read, and not the one whose'
-    + ' lend is being made', ()=>{
+test('a look opens the ranges whose reads ended, up to those still read', ()=>{
     const model = modelled();
     const { holds, closed, reader } = model;
     const lends = Array.from({ length: 12 }, (_, k)=>lendHeld(model, 0x10000 + k * 0x2000, 0x1000));
@@ -265,12 +264,31 @@ test('a look opens the ranges whose reads ended, up to those still read, and not
     lends.slice(0, 9).forEach(one=>{
         one.read = true;
     });
-    // Held, and its lend not made yet: nothing reads it, and it is to stay.
-    holds.hold(0x80000, 0x1000, reader);
+    lendHeld(model, 0x80000, 0x1000);
     reader.look?.();
     reader.look?.();
     assert.deepEqual([...closed].sort((a, b)=>a - b), [0x22, 0x24, 0x26, 0x80]);
     assert.equal(holds.figures().faulted, 0);
+});
+
+test('a look opens nothing under a hold whose lend is still to be made, though an older range over'
+    + ' its pages has been read', ()=>{
+    const model = modelled();
+    const { holds, closed, reader } = model;
+    for (let k = 0; k < 4; k++)
+    {
+        lendHeld(model, 0x40000 + k * 0x1000, 0x1000);
+    }
+    lendHeld(model, 0x10000, 0x1000).read = true;
+    const hold = holds.hold(0x10000, 0x1000, reader);
+    reader.look?.();
+    assert.ok(hold && closed.has(0x10), 'the page about to be lent stays closed');
+    const one = model.lend(0x10000, 0x1000);
+    /** @type {{ lend: number }} */ (hold).lend = one.id;
+    one.read = true;
+    reader.look?.();
+    reader.look?.();
+    assert.equal(closed.has(0x10), false, 'and is opened once its own lend is read');
 });
 
 test('a range whose stores test no page is answered untested, none of it closed, and counted',

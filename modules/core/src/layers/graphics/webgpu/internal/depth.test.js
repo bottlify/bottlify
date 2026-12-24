@@ -11,7 +11,7 @@ import {
     depthReadValues, depthWriteBuffer,
 } from './depth.js';
 import { createBackend } from '../backend.js';
-import { createFakeDevice } from './checked-device.js';
+import { createFakeDevice } from './checked-device.fixture.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
 
 test('a read covers every texel, in rows of groups a grid takes', ()=>{

@@ -31,9 +31,13 @@
   the GPU device's own limits (texels a side, array layers: from 8192 and 256 on WebGPU, 16384
   and 2048 in Direct3D 11) is made and kept in memory but never drawn with or into, and said
   once as a loss.
-- Vulkan draws on the engine thread; Direct3D 7, 8, 9, 10, 11 and OpenGL in the graphics worker.
-- Direct3D 10's command ring, which Direct3D 11's immediate context shares, is i386 code: a
-  64-bit process traps every device and context call. A deferred context's calls trap.
+- Vulkan draws on the engine thread, on a GPU device made at the program's `vkCreateDevice`, and
+  has none in a process in a worker of its own (`concurrency` 2 or 4), where that call fails;
+  Direct3D 7, 8, 9, 10, 11 and OpenGL in the graphics worker.
+- Direct3D 10's command ring, which Direct3D 11's immediate context shares, takes the setters,
+  draws, clears, buffer maps and small buffer updates of a 32- and a 64-bit process; every other
+  device and context call, and all of a deferred context's, traps to the host. OpenGL's ring is i386 code: a 64-bit process traps
+  every OpenGL call.
 - Shader model 5's doubles are exact (rounded to nearest, denormals kept) but worked out in
   integers, so much slower than floats. A shader's interfaces are translated for the class
   instances bound with it, but none can be made yet: `CreateClassInstance` answers `E_NOTIMPL`.
@@ -67,7 +71,8 @@
   separate depth and stencil images, or a slice of a 3D texture is
   `GL_FRAMEBUFFER_UNSUPPORTED`; `glBlitFramebuffer` copies colour only. Some limits are below
   4.6's minimums: 8192 texels a side (2048 for 3D, 256 layers), 16 texture units, 4 draw
-  buffers, 32 varying components, 4 image uniforms a stage, WebGPU's compute limits.
+  buffers, 32 varying components, 4 image uniforms a stage, 6 clip planes and distances (8
+  since 3.1), WebGPU's compute limits.
 - OpenGL texturing departs from 2.1 where WebGPU or the fixed pipeline here has no way to follow,
   each said as a divergence: `GL_TEXTURE_LOD_BIAS` (a texture's or a unit's) and
   `GL_DEPTH_TEXTURE_MODE` are kept and not applied; `GL_CLAMP` and `GL_CLAMP_TO_BORDER` clamp to the

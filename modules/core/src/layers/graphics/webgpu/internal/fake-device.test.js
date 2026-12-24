@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createFakeDevice, fillWith, pipelineRefusal, textureRefusal } from './fake-device.js';
+import { createFakeDevice, fillWith, pipelineRefusal, textureRefusal }
+    from './fake-device.fixture.js';
 
 /** The fill a pixel at a time, as the clear was written first. */
 function slowFill(/** @type {Uint8Array} */ bytes, /** @type {number[]} */ pixel){

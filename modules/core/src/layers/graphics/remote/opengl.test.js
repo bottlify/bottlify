@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { createOpengl } from '../opengl/exports.js';
 import { GL } from '../opengl/constants.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedAtOnce } from './direct3d.js';

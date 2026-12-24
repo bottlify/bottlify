@@ -10,6 +10,7 @@
  * a stored one does, its summary standing for it, and only of the bytes that are there then.
  */
 
+import { bufferNow } from './buffer-now.js';
 import { compiledAs, eachKey } from './first-batch.js';
 import { keyOf } from './entries.js';
 import { heldTables } from './held-reader.js';
@@ -116,7 +117,7 @@ export function createFirstAsked(state){
                     ...seam === undefined ? {} : { seam },
                     ...one.registers === undefined ? {} : { registers: one.registers } };
             }),
-            ram: relinkPages(ramOf.buffer, layout, []),
+            ram: relinkPages(bufferNow(ramOf), layout, []),
             around: { buffer: memory.buffer,
                 held: settings.translateOnce === false ? null : tables(),
                 seen: rt.seen === null ? null : rt.seenPlace,
@@ -169,9 +170,8 @@ export function createFirstAsked(state){
                     counts.predictNotFormed += Number('none' in first);
                     return;
                 }
-                counts.reforms++;
+                rt.noteFormedAnew(meta);
                 counts.reformsApart++;
-                counts.predictQuiet += meta.quiet;
             }
             inFlight.delete(keyOf(entry, entryTop));
             counts.firstsApart += Number(replaces === undefined);

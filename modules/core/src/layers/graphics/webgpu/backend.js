@@ -5,7 +5,7 @@
  */
 
 import { textureBytes } from './ledger.js';
-import { LockFlags, carriedRanges, createDynamicBuffer } from './internal/buffers.js';
+import { LockFlags, createCarries, createDynamicBuffer } from './internal/buffers.js';
 import { createBindingCache, createUniformPool, dynamicOffsetsOf } from './internal/bindings.js';
 import { ABSENT_PROFILER, createProfiler } from './internal/profiler.js';
 import { createGpuTimer } from './internal/gputime.js';
@@ -20,7 +20,6 @@ import { Cuts, scopeOf } from './internal/scope.js';
 import {
     DEPTH_WRITE_SHADER, depthHasStencil, depthReadGrid, depthReadShader, depthReadValues,
 } from './internal/depth.js';
-import { writeBufferFrom } from './internal/uploadable.js';
 
 /**
  * The rendering backend every guest-facing graphics API sits on.
@@ -448,6 +447,7 @@ export function createBackend(options){
         {
             if (dying[i].at < dying[i].owner.frames.submits)
             {
+                carries.forget(dying[i].gpu);
                 dying[i].gpu.destroy();
                 dying.splice(i, 1);
             }
@@ -492,8 +492,7 @@ export function createBackend(options){
             touchedBuffers[touchedCount++] = buffer;
         }
     };
-    /** Renames' carries waiting for the frame's end. @type {import('./internal/buffers.js').Carry[]} */
-    const carries = [];
+    const carries = createCarries(device);
     /** @type {any[]} */
     const pendingCopies = [];
     /**
@@ -529,8 +528,15 @@ export function createBackend(options){
     };
     /** @type {any} */
     let openFrame = null;
-    /** @type {any} */
+    /** What `presentTo` is handed, read before it returns and filled again by the next frame. */
+    const shownFrame = { surface: /** @type {any} */ (null), frameIndex: 0 };
+    /** `shownFrame` while its surface lives, else null. @type {any} */
     let lastPresented = null;
+    /** What a submit is handed, alone or after the frame's carries: the queue reads the list
+     * before it returns. @type {any[]} */
+    const oneList = [null];
+    /** @type {any[]} */
+    const carriedList = [null, null];
     let frameIndex = 0;
     /**
      * The staging buffer of the last snapshot to finish, kept for the next
@@ -901,11 +907,11 @@ export function createBackend(options){
         }
 
         /**
-         * A uniform block for one draw, at its own offset in the ring: one
-         * buffer rewritten between draws would show every draw in the pass
-         * the last write, and the draws would render, with the wrong values.
+         * A uniform block at its own offset in the ring: one rewritten between
+         * draws would show every draw in the pass the last write.
          *
-         * @param {ArrayBufferView | import('./internal/bindings.js').UniformSlot} block
+         * @param {ArrayBufferView | import('./internal/bindings.js').UniformSlot
+         *     | import('./internal/kept-block.js').UniformBlock} block
          * @param {{ buffer: any, offset: number, size: number, dynamicOffset: number }} [into]
          *     Where the slot is written, for a caller that binds it at
          *     once and keeps nothing; an object of its own otherwise.
@@ -1359,12 +1365,9 @@ export function createBackend(options){
                 {
                     return [];
                 }
-                await readback.buffer.mapAsync(MapMode.READ);
-                const counts = new BigUint64Array(
-                    readback.buffer.getMappedRange().slice(0, readback.count * 8));
-                readback.buffer.unmap();
-                readback.buffer.destroy();
-                return [...counts].map(Number);
+                // Given back whatever becomes of the read: a lost device answers none.
+                return mappedRead(readback.buffer, mapped=>[...new BigUint64Array(
+                    mapped.buffer, mapped.byteOffset, readback.count)].map(Number));
             };
         },
 
@@ -1532,7 +1535,7 @@ export function createBackend(options){
             const buffer = device.createBuffer({ label: 'depth-write',
                 size: Math.max(16, words.byteLength),
                 usage: BufferUsage.STORAGE | BufferUsage.COPY_DST });
-            writeBufferFrom(queue, buffer, 0, words);
+            queue.writeBuffer(buffer, 0, words);
             stagingBuffers.push(buffer);
             const group = device.createBindGroup({ label: 'depth-write',
                 layout: built.write.layout, entries: [
@@ -1614,28 +1617,18 @@ export function createBackend(options){
             // The contents renames kept, copied old backing to new on
             // the GPU, ahead of the frame's draws and after the
             // uploads above, which the copies leave alone.
-            /** @type {any} */
-            let carried = null;
-            if (carries.length > 0)
-            {
-                const copier = device.createCommandEncoder({ label: 'carries' });
-                for (const carry of carries.splice(0))
-                {
-                    for (const range of carriedRanges(carry))
-                    {
-                        copier.copyBufferToBuffer(carry.from, range.start, carry.to,
-                            range.start, range.end - range.start);
-                    }
-                }
-                carried = copier.finish();
-            }
+            const carried = carries.finish();
             profiler.phaseEnd('uploads');
 
             profiler.phaseBegin('submit');
             if (!disposed)
             {
                 const commands = encoder.finish(FRAME_LABELS[frame.index % RING]);
-                queue.submit(carried ? [carried, commands] : [commands]);
+                const list = carried ? carriedList : oneList;
+                list[0] = carried ?? commands;
+                list[list.length - 1] = commands;
+                queue.submit(list);
+                list.fill(null);
             }
             timing?.settle();
             profiler.count('submits');
@@ -1704,7 +1697,9 @@ export function createBackend(options){
             if (shown)
             {
                 profiler.phaseBegin('present');
-                lastPresented = { surface: shown, frameIndex: index };
+                shownFrame.surface = shown;
+                shownFrame.frameIndex = index;
+                lastPresented = shownFrame;
                 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                 {
                     remember(presentLog, index, shown.label ?? 'surface');
@@ -1814,9 +1809,7 @@ export function createBackend(options){
                 ...descriptor,
                 onUpload: (/** @type {string} */ label, /** @type {number} */ bytes)=>
                     profiler.bufferUpload(label, bytes),
-                carry: descriptor.keep === false ? undefined
-                    : (/** @type {import('./internal/buffers.js').Carry} */ carry)=>
-                        carries.push(carry),
+                carry: descriptor.keep === false ? undefined : carries.add,
                 frames: owner.frames,
                 copied,
                 touched,
@@ -1848,7 +1841,10 @@ export function createBackend(options){
 
         /** The same, now: for an owner that knows no frame to come reads it. @param {any} buffer */
         destroyDynamicBuffer(buffer){
-            letGoOf(buffer).forEach(({ gpu })=>gpu.destroy());
+            letGoOf(buffer).forEach(({ gpu })=>{
+                carries.forget(gpu);
+                gpu.destroy();
+            });
         },
         /**
          * A surface its owner is done with - a texture the program deleted: its
@@ -1884,7 +1880,7 @@ export function createBackend(options){
                     entry.at = Math.min(entry.at, entry.owner.frames.presents - 1);
                     if (lastPresented?.surface.texture === entry.gpu)
                     {
-                        lastPresented = null;
+                        lastPresented = shownFrame.surface = null;
                     }
                 }
             }
@@ -1902,24 +1898,11 @@ export function createBackend(options){
         },
 
         /**
-         * An automatic layout drops a binding the generated shader did not use;
-         * the group then fails validation and every draw that needed it silently
-         * disappears. The layout is required, and 'auto' is refused by name.
-         *
-         * @param {any} descriptor
-         */
-        createRenderPipeline(descriptor){
-            if (!descriptor.layout || typeof descriptor.layout !== 'object')
-            {
-                throw new Error('A render pipeline needs an explicit pipeline layout');
-            }
-            return device.createRenderPipeline(descriptor);
-        },
-
-        /**
-         * The same, resolved once the pipeline is valid and rejected with the
-         * validation message when it is not: a pipeline returned invalid
-         * fails every command buffer it is set on, and with it every frame.
+         * The layout is required, 'auto' refused by name: it drops a binding the shader did not
+         * use, and every draw whose group has it silently disappears. There is no synchronous
+         * call: it compiles on the GPU process's own thread while all else asked of it waits,
+         * and one refused comes back invalid and fails every command buffer it is set on. This
+         * one is resolved once valid, and rejected with the validation message.
          *
          * @param {any} descriptor
          */
@@ -2051,7 +2034,8 @@ export function createBackend(options){
         },
 
         /**
-         * Exactly the object the last frame handed to `presentTo`. A diagnostic
+         * Exactly the object the last frame handed to `presentTo`, the one every frame
+         * fills: a reader keeps what it reads of it. A diagnostic
          * read-back that copies a render target directly bypasses the
          * composition the user actually sees and can report a black frame while
          * the canvas shows a correct one, so there is one frame to read and this
@@ -2173,7 +2157,7 @@ export function createBackend(options){
             // has to have this do it instead.
             stagingBuffers.splice(0).forEach(staging=>staging.destroy());
             openFrame = null;
-            lastPresented = null;
+            lastPresented = shownFrame.surface = null;
         },
     };
     const whole = scopeOf(backend);

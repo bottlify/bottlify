@@ -50,7 +50,7 @@ export function createTranslators(state){
     const { clock, emitLayout, formOptions, found, leaveOut, profiling, resumable, settings,
         sharedMemory, table, transfersCounted
     } = /** @type {import('./state.js').Base} */ (state);
-    const { counts, inFlight, noteStall, noteWay, refused } = rt;
+    const { counts, inFlight, noteHeld, noteWay, refused } = rt;
 
     // A run without frames has no work to hide the round trip behind.
     const workerWanted = settings.workerUrl !== undefined
@@ -349,7 +349,7 @@ export function createTranslators(state){
             rt.publishBatch(metas, batch, data.compiled ?? null, pending.store,
                 rt.holding(), covers);
         }
-        noteStall(pending.relink ? 'relink' : 'publish', publishedAt);
+        noteHeld(pending.relink ? 'a relink\'s answer' : 'a batch\'s answer', publishedAt);
         if (coveredOut.size === 0 && !batchesOut())
         {
             rt.unclaimAll();

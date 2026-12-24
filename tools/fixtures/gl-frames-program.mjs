@@ -19,8 +19,11 @@
  * carries all of it, so the host reads a frame's records together, where a draw
  * of client arrays has it read a few at each. `reserve` is `buildExe`'s.
  * With `stream` each frame sets the draw buffer, polygon, shading and
- * texture state, alternates large, empty and small stores and patches the last
+ * texture state, makes runs of small or empty stores between large ones and patches the last
  * by subdata and mapping.
+ * With `lists` too a buffered draw's indices are a list of its own, of a length and at an address
+ * no draw before it had, as a game builds what it sees of the world: 96 to 12381 of them, written
+ * one after another through `LISTS` bytes and round again.
  * The uploaded draw samples a texture on alternate frames and rewrites its
  * client indices while the preceding draws still need their copies.
  * A GL error ends the stream with its code before that frame is counted.
@@ -69,18 +72,20 @@ const GL = {
 const EXTENSIONS = ['glGenBuffersARB', 'glBindBufferARB', 'glBufferDataARB',
     'glProgramEnvParameter4fvARB', 'glBufferSubDataARB', 'glMapBufferRange', 'glUnmapBufferARB'];
 const PARAMETERS = 8;
+const LISTS = 0x400000;
 
 /**
  * @param {{ frames?: number, draws?: number, vsync?: boolean, buffered?: boolean,
- *     stream?: boolean, reserve?: number }} [shape]
+ *     stream?: boolean, lists?: boolean, reserve?: number, high?: boolean }} [shape]
  * @returns {Uint8Array}
  */
 export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
-    buffered = false, stream = false, reserve = 0 } = {})
+    buffered = false, stream = false, lists = false, reserve = 0, high = false } = {})
 {
     const f = floatBits;
     return buildExe({
         reserve,
+        high,
         imports: importsWith({
             'OPENGL32.dll': ['glClear', 'glLoadMatrixf', 'glColor4f', 'glBindTexture',
                 'glBegin', 'glEnd', 'glTexCoord2f', 'glVertex3f', 'glEnable',
@@ -102,6 +107,7 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 .flatMap(v=>u32(f(v))),
             indices: [0, 1, 2, 3, 4, 5].flatMap(u32),
             buffer: u32(0),
+            ...(lists ? { seed: u32(1), list: u32(0), lists: new Array(LISTS).fill(0) } : {}),
             ...Object.fromEntries(EXTENSIONS.flatMap(name=>[
                 [name, [...Buffer.from(name), 0]], [`${name} slot`, u32(0)]])),
         },
@@ -112,6 +118,22 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
             ]);
             /** @param {string} name @param {number[]} words */
             const extension = (name, words)=>call(()=>at(`${name} slot`), name, words);
+            const nextList = lists ? [
+                0xa1, ...u32(at('seed')), //                            mov eax, [seed]
+                0x69, 0xc0, ...u32(1103515245), //                      imul eax, eax, 1103515245
+                0x05, ...u32(12345), //                                 add eax, 12345
+                0xa3, ...u32(at('seed')), //                            mov [seed], eax
+                0xc1, 0xe8, 16, 0x25, ...u32(4095), //                  shr eax, 16; and eax, 4095
+                0x8d, 0x04, 0x40, 0x83, 0xc0, 96, //                    eax = eax * 3 + 96
+                0x8b, 0x0d, ...u32(at('list')), //                      mov ecx, [list]
+                0x8d, 0x14, 0x81, //                                    lea edx, [ecx + eax * 4]
+                0x81, 0xfa, ...u32(at('lists') + LISTS), 0x72, 8, //    cmp edx, end; jb fits
+                0xb9, ...u32(at('lists')), 0x8d, 0x14, 0x81, //         mov ecx, lists; lea edx, ...
+                0x89, 0x15, ...u32(at('list')), //                      fits: mov [list], edx
+                0x83, 0x31, 1, //                                       xor dword [ecx], 1
+                0x51, 0x68, ...u32(GL.UNSIGNED_INT), 0x50, //           push ecx, type, eax
+                ...call(iat, 'glDrawElements', [GL.TRIANGLES]),
+            ] : call(iat, 'glDrawElements', [GL.TRIANGLES, 6, GL.UNSIGNED_INT, at('indices')]);
             const bufferedDraw = [
                 ...call(iat, 'glLoadMatrixf', [at('matrix')]),
                 ...call(iat, 'glColor4f', [f(1), f(0.5), f(-0.25), f(1)]),
@@ -123,7 +145,7 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 ...Array.from({ length: PARAMETERS }, (_, k)=>extension(
                     'glProgramEnvParameter4fvARB', [GL.VERTEX_PROGRAM, k, at('matrix')])).flat(),
                 ...call(iat, 'glVertexPointer', [3, GL.FLOAT, 0, 0]),
-                ...call(iat, 'glDrawElements', [GL.TRIANGLES, 6, GL.UNSIGNED_INT, at('indices')]),
+                ...nextList,
                 0x4b, //                                                dec ebx
             ];
             const draw = buffered ? bufferedDraw : [
@@ -162,6 +184,9 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 8192, 0, GL.STATIC_DRAW]),
                 ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 0, 0, GL.STATIC_DRAW]),
                 ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 8192, 0, GL.STATIC_DRAW]),
+                ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 0, 0, GL.STATIC_DRAW]),
+                ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 36, at('vertices'),
+                    GL.STATIC_DRAW]),
                 ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 72, at('vertices'),
                     GL.STATIC_DRAW]),
                 ...extension('glBufferSubDataARB', [GL.ARRAY_BUFFER, 36, 36, at('vertices') + 36]),
@@ -214,6 +239,7 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                         ...u32(at(`${name} slot`))]), //                mov [slot], eax
                     ...extension('glGenBuffersARB', [1, at('buffer')]),
                 ] : []),
+                ...(lists ? [0xc7, 0x05, ...u32(at('list')), ...u32(at('lists'))] : []),
                 ...(buffered ? [
                     ...bind,
                     ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 72, at('vertices'),

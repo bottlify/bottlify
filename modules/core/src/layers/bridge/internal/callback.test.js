@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCallbacks } from './callback.js';
 import { lookingForAnswer } from '../../../process/run-waits.js';
+import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 
 /**
  * Enough of the machine for the bookkeeping a suspended call does. Nothing
@@ -22,7 +23,7 @@ function callbacks(threads){
     /** @type {Map<number, number>} */
     const written = new Map();
     const made = createCallbacks({
-        cpu: { readReg32: ()=>0, bits: ()=>32 },
+        cpu: { ...stackByEsp, readReg32: ()=>0, bits: ()=>32 },
         kernel: {
             threads: ()=>threads,
             /** @param {any} thread @param {any} where */
@@ -356,7 +357,7 @@ test('a callback whose handler jumped to its catch is passed over by the one tha
         const registers = { esp: 0, ecx: 0 };
         const main = thread('main');
         const made = createCallbacks({
-            cpu: { readReg32: (/** @type {'esp' | 'ecx'} */ name)=>registers[name], bits: ()=>32 },
+            cpu: { ...stackByEsp, readReg32: (/** @type {'esp' | 'ecx'} */ name)=>registers[name], bits: ()=>32 },
             kernel: { threads: ()=>[main], scheduleResume: ()=>{} },
             memory: { writeU32: ()=>{} },
             reserveTrap: ()=>({ id: 1, address: SENTINEL }),
@@ -633,7 +634,7 @@ test('a 64-bit routine is handed a negative argument sign-extended, any other ze
         /** @type {any[]} */
         const resumed = [];
         const made = createCallbacks({
-            cpu: { readReg32: ()=>0, bits: ()=>64 },
+            cpu: { ...stackByEsp, readReg32: ()=>0, bits: ()=>64 },
             kernel: {
                 threads: ()=>[],
                 /** @param {any} who @param {any} where */
@@ -671,7 +672,7 @@ test('a 64-bit routine is handed a quadword whole: an argument that came into th
     /** @type {any[]} */
     const resumed = [];
     const made = createCallbacks({
-        cpu: { readReg32: ()=>0, bits: ()=>64 },
+        cpu: { ...stackByEsp, readReg32: ()=>0, bits: ()=>64 },
         kernel: {
             threads: ()=>[],
             /** @param {any} who @param {any} where */
@@ -708,7 +709,7 @@ test('a callback checks live thread records without a snapshot', ()=>{
     const threads = [main, gone];
     let writes = 0;
     const made = createCallbacks({
-        cpu: { readReg32: ()=>0, bits: ()=>32 },
+        cpu: { ...stackByEsp, readReg32: ()=>0, bits: ()=>32 },
         kernel: {
             /** @param {string} mode */
             threads(mode){
@@ -737,7 +738,7 @@ test('a routine where the process has nothing is refused by the name of who call
     /** @type {any[]} */
     const resumed = [];
     const made = createCallbacks({
-        cpu: { readReg32: ()=>0, writeReg32: (/** @type {string} */ name,
+        cpu: { ...stackByEsp, readReg32: ()=>0, writeReg32: (/** @type {string} */ name,
             /** @type {number} */ value)=>resumed.push([name, value]), bits: ()=>32 },
         kernel: { threads: ()=>[] },
         memory: { writeU32: ()=>{} },
@@ -753,3 +754,59 @@ test('a routine where the process has nothing is refused by the name of who call
     to(0x401000);
     assert.deepEqual(resumed.at(-1), ['eip', 0x401000]);
 });
+
+test('a thread in a call not answered yet goes on where the call returns to, or where it was sent',
+    ()=>{
+        // Its own context is our park loop's: read by GetThreadContext and put back once the
+        // call had answered, it sent the thread there for good.
+        const worker = /** @type {any} */ (thread('thread-2'));
+        const { made, resumed } = callbacks([worker]);
+        const call = { name: 'KERNEL32.dll!SleepEx', restingStack: 0x40, hostReturn: 0x50 };
+        assert.equal(made.goesOnAt(worker), null, 'in its own code');
+        made.suspended(worker, { ...call });
+        assert.deepEqual(made.goesOnAt(worker), { eip: 0x50, esp: 0x40, registers: null });
+        made.finish(worker, 7);
+        assert.equal(made.goesOnAt(worker), null);
+
+        made.suspended(worker, { ...call });
+        const sent = { eip: 0x90, esp: 0x80, registers: { ebx: 5 } };
+        made.sendOn(worker, sent);
+        assert.deepEqual(made.goesOnAt(worker), sent, 'read back as it will run');
+        assert.equal(resumed.length, 1, 'not moved before the call answers');
+        made.finish(worker, 9, { ecx: 3 });
+        assert.deepEqual(resumed[1], ['thread-2', { eip: 0x90, esp: 0x80, returnValue: 9,
+            registers: { ecx: 3, ebx: 5 } }], 'with the call\'s answer');
+        made.suspended(worker, { ...call });
+        assert.deepEqual(made.goesOnAt(worker), { eip: 0x50, esp: 0x40, registers: null },
+            'and the next call is its own');
+    });
+
+test('where a thread was sent goes with the call it was in: left by an exception, never answered',
+    ()=>{
+        const worker = /** @type {any} */ (thread('thread-2'));
+        const { made, resumed } = callbacks([worker]);
+        const outer = { name: 'USER32.dll!SendMessageA', restingStack: 0x90, hostReturn: 0x95 };
+        const inner = { name: 'KERNEL32.dll!SleepEx', restingStack: 0x40, hostReturn: 0x50 };
+        made.suspended(worker, { ...outer });
+        made.suspended(worker, { ...inner });
+        made.sendOn(worker, { eip: 0x70, esp: 0x30, registers: { ebx: 5 } });
+        made.transfer(worker, { eip: 0x60, esp: 0x80 });
+        assert.deepEqual(resumed.pop(), ['thread-2', { eip: 0x60, esp: 0x80 }],
+            'the handler goes on where it said');
+        // The outer call, still out, and one made after it are not sent anywhere.
+        made.suspended(worker, { ...inner });
+        assert.deepEqual(made.goesOnAt(worker), { eip: 0x50, esp: 0x40, registers: null });
+        made.finish(worker, 1);
+        made.finish(worker, 2);
+        assert.deepEqual(resumed, [['thread-2', { eip: 0x50, esp: 0x40, returnValue: 1 }],
+            ['thread-2', { eip: 0x95, esp: 0x90, returnValue: 2 }]]);
+
+        // A thread that ended in its call: nothing of it is another's.
+        const other = /** @type {any} */ (thread('thread-3'));
+        made.suspended(worker, { ...inner });
+        made.sendOn(worker, { eip: 0x70, esp: 0x30, registers: null });
+        worker.state = 'terminated';
+        made.suspended(other, { ...inner });
+        made.finish(other, 3);
+        assert.deepEqual(resumed.at(-1), ['thread-3', { eip: 0x50, esp: 0x40, returnValue: 3 }]);
+    });

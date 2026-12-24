@@ -44,13 +44,14 @@
 import {
     commandSet, commandWord, placedRecords, recordWords, walkWords, wordBase,
 } from '../d3d8/commands.js';
-import { SpanWords } from '../internal/span-words.js';
+import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 import { COMMAND } from '../seam/block.js';
 import { BytePieces, ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
 import { indicesAsTheyLie } from './gpu-layout.js';
 import { indexKind } from './kept-ranges.js';
+import { PROOFS } from './proofs.js';
 
 /** @param {number} word */
 const asBoolean = word=>((word & 0xff) !== 0 ? 1 : 0);
@@ -319,6 +320,16 @@ const ringed = (context, c, name, count, type, indices)=>{
     return AT_INDICES;
 };
 
+/**
+ * Whether an elements draw is a twin's alone (`passedOn`). One that names its indices by
+ * address is made on both sides, which keep the same ranges by it.
+ *
+ * @param {any} context @param {import('../d3d8/commands.js').CommandArgs} c
+ * @param {number} count @param {number} type
+ */
+const elementsPassedOn = (context, c, count, type)=>c !== AT_ADDRESS
+    && context.passedOn(c.arg(0) >>> 0, count, type);
+
 /** What `ringed` hands a draw by address, filled again by the next. */
 const AT_INDICES = /** @type {import('./kept-ranges.js').RingIndices} */ ({ at: 0,
     copy: undefined, from: 0 });
@@ -372,11 +383,13 @@ const TABLE = {
     glShadeModel: direct(1, (gl, w, at)=>gl.glShadeModel(w[at] >>> 0)),
     glScissor: direct(4, (gl, w, at)=>gl.glScissor(w[at], w[at + 1], w[at + 2], w[at + 3])),
     glViewport: direct(4, (gl, w, at)=>gl.glViewport(w[at], w[at + 1], w[at + 2], w[at + 3])),
-    glDrawBuffer: direct(1, (gl, w, at)=>gl.glDrawBuffer(w[at] >>> 0)),
-    glReadBuffer: direct(1, (gl, w, at)=>gl.glReadBuffer(w[at] >>> 0)),
+    glDrawBuffer: direct(1, (gl, w, at)=>gl.glDrawBuffer(w[at] >>> 0), GL_MIRRORS.buffers),
+    glReadBuffer: direct(1, (gl, w, at)=>gl.glReadBuffer(w[at] >>> 0), GL_MIRRORS.buffers),
     glLineWidth: listed(1, 'glLineWidthv'),
     glPointSize: listed(1, 'glPointSizev'),
     glClear: direct(1, (gl, w, at)=>gl.glClear(w[at] >>> 0)),
+    glCopyTexSubImage2D: direct(8, (gl, w, at)=>gl.glCopyTexSubImage2D(w[at] >>> 0, w[at + 1],
+        w[at + 2], w[at + 3], w[at + 4], w[at + 5], w[at + 6], w[at + 7])),
     // --- where arrays are drawn from: the pointer is kept, not read ---
     glVertexPointer: direct(4, (gl, w, at)=>gl.glVertexPointer(w[at], w[at + 1] >>> 0, w[at + 2],
         w[at + 3] >>> 0), GL_MIRRORS.vertexPointer),
@@ -392,18 +405,35 @@ const TABLE = {
     // --- draws from buffer objects, their indices copied ---
     glDrawArrays: { args: 3, arrays: true,
         make: (context, c)=>{
+            if (context.passedOn(c.arg(0) >>> 0, Math.min(c.arg(1) | 0, c.arg(2) | 0)))
+            {
+                return;
+            }
             context.ringArrays('glDrawArrays');
-            return context.glDrawArrays(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) | 0);
+            context.glDrawArrays(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) | 0);
         } },
     glDrawElements: { args: 4, kept: true,
         elements: { count: 1, type: 2, indices: 3, most: ELEMENT_BYTES },
-        make: (context, c)=>context.glDrawElements(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) >>> 0,
-            ringed(context, c, 'glDrawElements', 1, 2, 3)) },
+        make: (context, c)=>{
+            if (elementsPassedOn(context, c, c.arg(1) | 0, c.arg(2) >>> 0))
+            {
+                return;
+            }
+            context.glDrawElements(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) >>> 0,
+                ringed(context, c, 'glDrawElements', 1, 2, 3));
+        } },
     glDrawRangeElementsEXT: { args: 6, kept: true,
         elements: { count: 3, type: 4, indices: 5, most: ELEMENT_BYTES },
-        make: (context, c)=>context.glDrawRangeElementsEXT(c.arg(0) >>> 0, c.arg(1) >>> 0,
-            c.arg(2) >>> 0, c.arg(3) | 0, c.arg(4) >>> 0,
-            ringed(context, c, 'glDrawRangeElementsEXT', 3, 4, 5)) },
+        make: (context, c)=>{
+            if (c.arg(2) >>> 0 >= c.arg(1) >>> 0
+                && elementsPassedOn(context, c, c.arg(3) | 0, c.arg(4) >>> 0))
+            {
+                return;
+            }
+            context.glDrawRangeElementsEXT(c.arg(0) >>> 0, c.arg(1) >>> 0, c.arg(2) >>> 0,
+                c.arg(3) | 0, c.arg(4) >>> 0,
+                ringed(context, c, 'glDrawRangeElementsEXT', 3, 4, 5));
+        } },
     // --- buffer data: the bytes copied, up to what a record holds ---
     glBufferDataARB: { args: 4, pointer: 2, nullable: 'any', kept: true,
         count: { arg: 1, shift: 0, most: BUFFER_BYTES },
@@ -447,8 +477,8 @@ const TABLE = {
     glTexParameterf: inlineFloats(2, 'glTexParameterfv'),
     glTexParameteri: integerParameter('glTexParameterfv', GL.TEXTURE_BORDER_COLOR),
     // --- immediate mode: the values themselves, a draw at glEnd ---
-    glBegin: direct(1, (gl, w, at)=>gl.glBegin(w[at] >>> 0)),
-    glEnd: direct(0, gl=>gl.glEnd()),
+    glBegin: direct(1, (gl, w, at)=>gl.glBegin(w[at] >>> 0), GL_MIRRORS.begin),
+    glEnd: direct(0, gl=>gl.glEnd(), GL_MIRRORS.end),
     glVertex2f: widened(2, 'glVertex4fv', VERTEX),
     glVertex3f: widened(3, 'glVertex4fv', VERTEX),
     glVertex2fv: vectored(2, 'glVertex4fv', VERTEX),
@@ -504,12 +534,12 @@ Object.assign(TABLE, {
         w[at + 2] >>> 0, w[at + 3] >>> 0)),
     glStencilMaskSeparate: direct(2, (gl, w, at)=>gl.glStencilMaskSeparate(w[at] >>> 0,
         w[at + 1] >>> 0)),
-    glUseProgram: direct(1, (gl, w, at)=>gl.glUseProgram(w[at] >>> 0)),
+    glUseProgram: direct(1, (gl, w, at)=>gl.glUseProgram(w[at] >>> 0), GL_MIRRORS.program),
 });
 TABLE.glBlendColor = listed(4, 'glBlendColorv');
-TABLE.glBindFramebuffer = { args: 2,
+TABLE.glBindFramebuffer = { args: 2, mirror: GL_MIRRORS.framebuffer,
     make: (context, c)=>context.bindFramebuffer(c.arg(0) >>> 0, c.arg(1) >>> 0, false) };
-TABLE.glBindFramebufferEXT = { args: 2,
+TABLE.glBindFramebufferEXT = { args: 2, mirror: GL_MIRRORS.framebuffer,
     make: (context, c)=>context.bindFramebuffer(c.arg(0) >>> 0, c.arg(1) >>> 0, true) };
 
 /**
@@ -602,6 +632,16 @@ function addCoordinates(){
 }
 addCoordinates();
 
+/** What an error of each hangs on, for its routine (`proofs.js`). */
+function addProofs(){
+    for (const [name, entry] of Object.entries(TABLE))
+    {
+        // A name of its own though the entry is another's: the proofs are by name.
+        TABLE[name] = { ...entry, proof: PROOFS[name] };
+    }
+}
+addProofs();
+
 /** The calls, numbered as the ring records them: their order here. */
 const NAMES = /** @type {[string, number][]} */ (Object.keys(TABLE).map(name=>[name, 0]));
 
@@ -663,13 +703,14 @@ export function markRing(records, since, keep){
     const words = Math.floor(records.byteLength / 4);
     for (let at = 0; at < words;)
     {
+        // In their order: the words are copied from the one asked for on (`SpanWords`).
+        const slot = near ? near.at(at) : placed[base + at];
         const length = (near ? near.at(at + 1) : placed[base + at + 1]) >>> 2;
         if (length === 0 || at + length > words)
         {
             break;
         }
-        const entry = length < KEPT_RECORD_WORDS ? undefined
-            : ELEMENTS[commandWord(all, base + at)];
+        const entry = length < KEPT_RECORD_WORDS ? undefined : ELEMENTS[slot];
         const elements = entry?.elements;
         if (entry && elements)
         {
@@ -700,8 +741,8 @@ export function markRing(records, since, keep){
 }
 
 /** The words of `markRing`'s walk and then `ringRun`'s, and those `playPieces` reads. */
-const WALKED = new SpanWords();
-const PIECES = new SpanWords();
+const WALKED = lastingSpanWords();
+const PIECES = lastingSpanWords();
 
 /** `markRing`'s answer, its own. */
 const MARKED = { draws: /** @type {number[]} */ ([]), count: 0, written: 0 };

@@ -19,7 +19,7 @@
  * **Recorded commands.** What a GPU would do is checked by what it was asked
  * to do -- which pass, which pipeline with which descriptor, which bind group
  * entries, which draw -- through the recording device in
- * `webgpu/internal/fake-device.js`. Nothing here judges a frame by looking.
+ * `webgpu/internal/fake-device.fixture.js`. Nothing here judges a frame by looking.
  */
 
 import { test } from 'node:test';
@@ -44,7 +44,7 @@ import {
     quadHullShader, r, ret, s, sample, solidPixelShader, t, triangleGeometryShader, utof, v,
 } from './shader-fixtures.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { generationOf } from '../webgpu/internal/object-cache.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
 import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
@@ -112,7 +112,7 @@ function harness(options = {}){
         scratches: testScratch,
         device: gpu.device,
         queue: gpu.queue,
-        presentTo: frame=>presented.push(frame),
+        presentTo: frame=>presented.push({ ...frame }),
         now: ()=>0,
     });
     const desc = defaultSwapChainDesc();
@@ -466,6 +466,30 @@ test('recorded: the triangle is one pipeline, its state, and one draw', async()=
     {
         assert.equal(object.release(), 0);
     }
+});
+
+test('each new pipeline of a frame is built from its own draw\'s state, not the last\'s', async()=>{
+    // The state is one object filled again at each draw, and a pipeline is built over turns.
+    const h = harness();
+    const { vertices } = bindTriangle(h, TRIANGLE, [1, 0, 0, 1]);
+    const { device } = h;
+    const [LINES, STRIP, LIST] = [D3D10_PRIMITIVE_TOPOLOGY.LINELIST,
+        D3D10_PRIMITIVE_TOPOLOGY.TRIANGLESTRIP, D3D10_PRIMITIVE_TOPOLOGY.TRIANGLELIST];
+    for (const [topology, stride, mask] of [[LINES, 16, 0xffffffff], [STRIP, 32, 1],
+        [LIST, 48, 0xffffffff]])
+    {
+        device.IASetPrimitiveTopology(topology);
+        device.IASetVertexBuffers(0, [vertices], [stride], [0]);
+        device.OMSetBlendState(null, null, mask);
+        device.Draw(3, 0);
+    }
+    await h.present();
+    assert.deepEqual(h.gpu.of('createRenderPipeline').map(({ descriptor })=>[
+        descriptor.primitive.topology, descriptor.vertex.buffers[0].arrayStride,
+        descriptor.multisample.mask, descriptor.label.split('|')[6]]), [
+        ['line-list', 16, 0xffffffff, 'line-list'], ['triangle-strip', 32, 1, 'triangle-strip'],
+        ['triangle-list', 48, 0xffffffff, 'triangle-list']]);
+    assert.deepEqual(h.divergences, []);
 });
 
 test('a second frame with the same state reuses the pipeline and draws again', async()=>{
@@ -1261,6 +1285,78 @@ test('a 16-bit normalised volume is converted slice by slice, each in its place,
         assert.equal(upload.layout.bytesPerRow, 8);
         assert.deepEqual(upload.size, { width: 2, height: 1, depthOrArrayLayers: 3 });
     });
+
+/**
+ * A quad drawn with a texture bound, read whole.
+ *
+ * @param {ReturnType<typeof harness>} h @param {any} texture
+ */
+function drawnWith(h, texture){
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    /** @type {{ shader?: any }} */
+    const ps = {};
+    assert.equal(device.CreatePixelShader(assemble({
+        kind: SHADER_KIND.PIXEL,
+        outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+        instructions: [
+            dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.FLOAT), dclOutput(o(0)),
+            dclTemps(1), mov(r(0), l(0, 0, 0, 0)), ld(o(0), r(0), t(0)), ret(),
+        ],
+    }), ps), S_OK);
+    device.PSSetShader(ps.shader);
+    /** @type {{ view?: any }} */
+    const view = {};
+    assert.equal(device.CreateShaderResourceView(texture, null, view), S_OK);
+    device.PSSetShaderResources(0, [view.view]);
+}
+
+test('a texture updated between two draws of a frame is written between them, and one no'
+    + ' recorded command reads at once', async()=>{
+    for (const [Format, size, pitch, compressed] of /** @type {const} */ ([
+        [DXGI_FORMAT.R8G8B8A8_UNORM, 8, 32, false],
+        [DXGI_FORMAT.BC1_UNORM, 8, 16, true],
+    ]))
+    {
+        const h = harness({ compressedTextures: true });
+        const { device } = h;
+        /** @type {{ resource?: any }} */
+        const texture = {};
+        assert.equal(device.CreateTexture2D({ ...TEXTURE_2X2, Width: size, Height: size, Format },
+            null, texture), S_OK);
+        const length = pitch * size / (compressed ? 4 : 1);
+        /** @param {number} value */
+        const update = value=>device.UpdateSubresource(texture.resource, 0, null,
+            new Uint8Array(length).fill(value), pitch, 0);
+        drawnWith(h, texture.resource);
+        update(1);
+        if (!compressed)
+        {
+            assert.equal(h.gpu.of('writeTexture').length, 1, 'nothing recorded reads it');
+        }
+        device.Draw(3, 0);
+        update(2);
+        device.Draw(3, 0);
+        await h.present();
+        const order = h.gpu.calls.map((/** @type {any} */ call)=>call.op)
+            .filter((/** @type {string} */ name)=>name === 'draw' || name === 'copyBufferToTexture');
+        assert.deepEqual(order, [...compressed ? ['copyBufferToTexture'] : [], 'draw',
+            'copyBufferToTexture', 'draw'], `format ${Format}`);
+        const copy = h.gpu.of('copyBufferToTexture').at(-1);
+        assert.deepEqual([copy.source.bytesPerRow, copy.source.rowsPerImage, copy.size],
+            [256, length / pitch, { width: size, height: size, depthOrArrayLayers: 1 }]);
+        const bytes = queuedBytes(h, copy.source.buffer);
+        for (let row = 0; row < length / pitch; row++)
+        {
+            assert.ok(bytes.subarray(row * 256, row * 256 + pitch).every((/** @type {number} */ byte)=>byte === 2));
+        }
+        assert.deepEqual(h.divergences, []);
+        // Once that frame is on the queue a write is behind it by itself.
+        const writes = h.gpu.of('copyBufferToTexture').length;
+        update(3);
+        assert.equal(h.gpu.of('copyBufferToTexture').length, writes);
+    }
+});
 
 test('UpdateSubresource lands a box at its offset and uploads that box alone', ()=>{
     const h = harness();

@@ -245,7 +245,7 @@ test('a relink formed where the pages lie in the guest\'s memory makes the modul
 // A process's translations are made for its range at 0, its instances given where it lies
 // (`placedLayout`): the layout and the bytes are the same wherever the
 // run put the range. That every address of the range reads its place is the corpus's to
-// judge (`emit/corpus-placed.itest.js`).
+// judge (`emit/corpus-placed-N.itest.js`).
 test('the translation of a process is the same wherever its range lies', ()=>{
     /** A process's layouts with its range at `stateAt`: one executor's, several's shared.
      * @param {number} stateAt */

@@ -30,7 +30,7 @@ import { MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/region.js';
 import { RANGE, SHAPE } from '../emit/x87.js';
 import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
-import { placeWorkspaceIn } from '../emit/workspace.js';
+import { leaveWorkspace, placeWorkspaceIn } from '../emit/workspace.js';
 import { keyOf } from './entries.js';
 import { runReach } from './layout.js';
 import { PageFlag } from './pages.js';
@@ -93,13 +93,25 @@ export function createCorkRuntime(env){
             pages.markRange(address, length, PageFlag.WATCH | PageFlag.WRITTEN);
         }
     }
-    if (settings.run !== undefined)
+    let workspaceOf = settings.run;
+    if (workspaceOf !== undefined)
     {
-        placeWorkspaceIn(settings.run);
+        placeWorkspaceIn(workspaceOf);
     }
     // A field can hold a double in place once the total outgrows a small integer.
-    const translated = { retired: 0 };
-    join(rt, { get corkRetired(){ return translated.retired; } });
+    const translated = { retired: 0, all: 0, last: counterWord() };
+    /** All the counter word counted, translated or not. At each run, not as a report asks: the
+     * word begins again every 2^32 instructions, a few seconds of a program.
+     * @param {number} word */
+    const countAll = word=>{
+        translated.all += (word - translated.last) >>> 0;
+        translated.last = word;
+    };
+    join(rt, { get corkRetired(){ return translated.retired; },
+        allRetired(){
+            countAll(counterWord());
+            return translated.all;
+        } });
     // The parts, each made over what the base and the parts before it hold (a part reads
     // what a later one makes through the state, when it runs).
     const { noteStall, exits, untranslatedBy, interpretedAt, forcedStep, counters, counts,
@@ -255,7 +267,9 @@ export function createCorkRuntime(env){
             const answer = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
             missedBy = answer >>> MARK_SHIFT;
             const code = answer & (1 << MARK_SHIFT) - 1;
-            const retired = (counterWord() - before) >>> 0;
+            const after = counterWord();
+            const retired = (after - before) >>> 0;
+            countAll(after);
             translated.retired += tierEntered === null ? retired
                 : retired - ((tierEntered() - tierBefore) >>> 0);
             const left = KINDS[code & 0xff] ?? 'untranslated';
@@ -580,11 +594,17 @@ export function createCorkRuntime(env){
             entries.release();
             rt.facts.release();
             rt.releaseClaims();
+            if (workspaceOf !== undefined)
+            {
+                leaveWorkspace(workspaceOf);
+                workspaceOf = undefined;
+            }
         },
         /** The store's records named on disk (`flushStore`), then the workers ended. */
         async flush(){
             try
             {
+                rt.keepWaiting();
                 await flushStore();
             }
             finally

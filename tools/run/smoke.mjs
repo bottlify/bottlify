@@ -51,10 +51,10 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, symlinkSync, writeFileSync }
     from 'node:fs';
-import { createRequire } from 'node:module';
 import { cpus, platform, release } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findBrowser } from '../lib/browser.mjs';
 import { BUNDLES_DIR } from '../lib/common.mjs';
 
 /** The readers of runs already made, by the mode that runs them. */
@@ -313,28 +313,6 @@ function regressions(now, before){
     return found;
 }
 
-/**
- * The browser the harness launches: the one it finds itself, or Playwright's
- * Chromium where that is all a machine has.
- *
- * @returns {Record<string, string>}
- */
-function browserEnvironment(){
-    if (process.env.CDP_TEST_CHROME || process.env.CHROME_BIN)
-    {
-        return {};
-    }
-    try
-    {
-        const playwright = createRequire(import.meta.url)('playwright');
-        const path = playwright.chromium.executablePath();
-        return existsSync(path) ? { CDP_TEST_CHROME: path } : {};
-    }
-    catch {
-        return {};
-    }
-}
-
 /** @param {string} directory */
 function commitOf(directory){
     try
@@ -424,8 +402,9 @@ if (!existsSync(theirs))
 }
 const args = [options.id, '--worker', '--run-seconds', String(options.runSeconds),
     '--wait', String(options.wait), ...route.args ?? [], ...options.extra];
-const env = browserEnvironment();
 mkdirSync(REPORTS_DIR, { recursive: true });
+// Named to the harness, which may be an older checkout's: both arms run in one browser.
+const env = { CDP_TEST_CHROME: findBrowser() };
 
 const runs = [];
 for (let index = 0; index < options.runs; index++)
@@ -459,8 +438,7 @@ const report = {
     milestones: (smoke.milestones ?? []).map((/** @type {any} */ one)=>one.name),
     conditions: {
         node: process.version, os: `${platform()} ${release()}`, cores: cpus().length,
-        browser: env.CDP_TEST_CHROME ?? process.env.CDP_TEST_CHROME ?? process.env.CHROME_BIN
-            ?? 'the harness default',
+        browser: env.CDP_TEST_CHROME,
         adapter: runs[0]?.adapter ?? 'not recorded',
         gpuDriver: 'not recorded', powerPlan: 'not recorded',
     },

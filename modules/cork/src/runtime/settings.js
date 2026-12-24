@@ -132,8 +132,8 @@ export const SETTINGS = {
             + ' fits, and is not kept where none is left.' },
     onLoss: { kind: 'host', value: /** @type {((detail: string) => void) | null} */ (null),
         shown: 'none',
-        doc: 'Told once of hot code the runtime leaves to the interpreter for a fault of its'
-            + ' own: the copy the host hands of its bytes is not the code there.' },
+        doc: 'Told once of code the runtime leaves to the interpreter for a fault of its own: a'
+            + ' region its own record forms otherwise.' },
     // The engine keeps a module's compiled code until a full collection finds
     // it unreachable, which a thread with a small heap may not run for minutes.
     letGo: { kind: 'host', value: /** @type {((bytes: number) => void) | null} */ (null),
@@ -309,6 +309,9 @@ export const SETTINGS = {
         doc: '`copies` in the diagnostics: the guest code live regions hold more than once, by'
             + ' what brought each copy. Every region is formed again for it, seconds of a game\'s'
             + ' run each time the diagnostics are asked.' },
+    heldDigests: { kind: 'debug', value: false,
+        doc: '`heldDigests` in the diagnostics: every held module and region by a digest, with its'
+            + ' wasm bytes, by which a run\'s report says what several executors hold.' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'

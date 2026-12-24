@@ -24,6 +24,8 @@
  * caches compare is the context's version (`settle`).
  */
 
+import { bufferReaching } from '@bottlify/cellar';
+
 /**
  * The minimum depths the specification requires. They are minima in the
  * specification and exact here: reporting more would let a program push past
@@ -96,7 +98,7 @@ export function placeMatrices(run, units){
     const cells = STACK_LIMITS.modelview + STACK_LIMITS.projection
         + units * STACK_LIMITS.texture + SPARE_CELLS;
     const at = run.place(cells * CELL);
-    const all = new Float64Array(run.memory.buffer, at, cells * 16);
+    const all = new Float64Array(bufferReaching(run.memory, at + cells * CELL), at, cells * 16);
     let next = 0;
     /** @param {number} count */
     const cut = count=>{

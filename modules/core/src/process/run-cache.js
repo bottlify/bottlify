@@ -40,6 +40,7 @@
  * next.
  */
 
+import { bufferNow } from '../system/buffer-now.js';
 import { ChannelClosed, SPIN_MS, answerKeeper, bufferReaching, channelBytes, createChannel,
     createReader, keeperWords,
     linkCarrier, mayWait, openKeeper, openKeeperClient, openServer, serveWhileWaiting }
@@ -355,7 +356,7 @@ export async function openRunCache(opened = {}){
     const unlist = memory ? ()=>{} : heldBuffers({ layer: 'cellar', kind: 'cache',
         get purpose(){
             return `run cache (${[...spaces].sort().join(', ') || 'nothing reserved yet'})`;
-        } }, ()=>[keeper.shared.memory.buffer]);
+        } }, ()=>[bufferNow(keeper.shared.memory)]);
     const reader = createReader({
         shared: keeper.shared,
         keeper: {

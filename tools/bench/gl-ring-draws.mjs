@@ -55,7 +55,7 @@
  * buffer objects, a draw reading its model's, as a level's models each have their own.
  * --fresh makes that many of the draws' textures anew each frame (deleted, named and
  * specified again), as a level streamed in or a texture of a video is. Each run prints its
- * bind groups: made, held and let go of.
+ * bind groups: made, held and let go of, and the pipelines its draws had made.
  */
 
 import { writeFileSync } from 'node:fs';
@@ -69,7 +69,7 @@ const { GL } = await import(inGraphics('opengl/constants.js'));
 const { GL_COMMANDS, playRing } = await import(inGraphics('opengl/commands.js'));
 const { keptLooks } = await import(inGraphics('opengl/kept-ranges.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));
-const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.js'));
+const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.fixture.js'));
 const { createReceiver, createSender } = await import(inGraphics('remote/channel.js'));
 const { placeRings } = await import(inGraphics('remote/ring.js'));
 const { playedOpengl, recordedOpengl } = await import(inGraphics('remote/opengl.js'));
@@ -197,6 +197,18 @@ async function run(profiler = null){
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let next = 48 << 20;
     const gpu = createFakeDevice({ quiet: true });
+    let pipelinesMade = 0;
+    for (const name of /** @type {const} */ (['createRenderPipeline', 'createRenderPipelineAsync']))
+    {
+        const make = gpu.device[name];
+        if (make)
+        {
+            gpu.device[name] = (/** @type {any} */ descriptor)=>{
+                pipelinesMade++;
+                return make(descriptor);
+            };
+        }
+    }
     const backend = createBackend({ scratches: name=>cache.api.scratch(name),
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
     /** @type {any} */
@@ -641,8 +653,10 @@ async function run(profiler = null){
             },
         },
         fog: {
+            // Its coordinates are generated: the array of the surfaces before it is off.
             enter: ()=>{
                 record('glDisableClientState', GL.COLOR_ARRAY);
+                record('glDisableClientState', GL.TEXTURE_COORD_ARRAY);
                 record('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
                 for (const [coordinate, cap] of [[GL.S, GL.TEXTURE_GEN_S],
                     [GL.T, GL.TEXTURE_GEN_T]])
@@ -675,6 +689,7 @@ async function run(profiler = null){
         write = ringAt;
         epoch++;
         writing(ringAt, count * (2560 + indexCount * 4));
+        let ms = 0;
         for (let d = first; d < first + count; d++)
         {
             const step = plan[d] ?? null;
@@ -689,20 +704,41 @@ async function run(profiler = null){
             kind.draw(d);
             const gui = step?.kind === 'shader' && d % 2 === 1;
             const source = gui ? guiIndicesAt : indicesAt + d * indexCount * 4;
+            if (gui)
+            {
+                // A draw out of client arrays is no ring's: its routine calls the host, which
+                // plays what the ring holds first.
+                ms += playRun() + timed(()=>gl('glDrawElements', GL.TRIANGLES, indexCount,
+                    GL.UNSIGNED_INT, source));
+                write = ringAt;
+                continue;
+            }
             record('glDrawElements', GL.TRIANGLES, indexCount, GL.UNSIGNED_INT, source);
             bytes.copyWithin(write, source, source + indexCount * 4);
             view.setUint32(write - 20, 24 + indexCount * 4, true);
             write += indexCount * 4;
         }
-        // In guest memory, as a game's ring is read where a shared view of it is not at hand.
-        const records = new GuestSpan(shared.guest, ringAt, write - ringAt);
-        const now = keptLooks();
+        return ms + playRun();
+    };
+    /** The engine's time in `work`, the worker's played in it left out. @param {() => void} work */
+    const timed = work=>{
         const t0 = performance.now() - workerMs;
-        ringNow.records = records;
-        ringNow.since = since;
-        engineSide(playNow);
-        since = now;
+        work();
         return performance.now() - workerMs - t0;
+    };
+    /** Plays what the ring holds. */
+    const playRun = ()=>{
+        if (write === ringAt)
+        {
+            return 0;
+        }
+        // In guest memory, as a game's ring is read where a shared view of it is not at hand.
+        ringNow.records = new GuestSpan(shared.guest, ringAt, write - ringAt);
+        const now = keptLooks();
+        ringNow.since = since;
+        const ms = timed(()=>engineSide(playNow));
+        since = now;
+        return ms;
     };
     let since = 0;
     // The ring a read plays, and its play: made once, so the engine's side counts the
@@ -723,6 +759,22 @@ async function run(profiler = null){
         play(d, Math.min(batch, ranges - d));
     }
     const flush = ()=>sender?.flush();
+    /**
+     * Plays what was sent until the swap is: a batch that filled a recording holds the ring
+     * until that is on the queue (`remote/opengl.js` spent), what came after it a turn later.
+     */
+    const takeFrame = async()=>{
+        take?.();
+        for (let turn = 0; turn < 100; turn++)
+        {
+            if (queued !== undefined)
+            {
+                return;
+            }
+            await new Promise(resolve=>setImmediate(resolve));
+            take?.();
+        }
+    };
     const copiesBefore = copyFigures();
     let grown = { from: 0, to: 0 };
     for (let f = 0; f < frames; f++)
@@ -766,7 +818,7 @@ async function run(profiler = null){
         // The played frame ends here, on its own: the worker's.
         marks.mark(MARKS.worker);
         await swapped;
-        take?.();
+        await takeFrame();
         if (queued === undefined)
         {
             throw new Error('the swap did not queue a frame');
@@ -790,7 +842,7 @@ async function run(profiler = null){
         viewed: copiesNow.viewed - copiesBefore.viewed } : null;
     return { perDraw, workerPerDraw, wireBytes: wire / (frames - warm) / draws,
         holds: holds / (frames - warm), profile, groups: backend.bindGroups?.() ?? null, grown,
-        copies };
+        copies, pipelinesMade };
 }
 
 
@@ -802,7 +854,8 @@ console.log(`${remote ? 'remote' : 'direct'}, state ${doom ? 'doom' : 'none'}, `
     + `node ${process.versions.node}`);
 for (let r = 0; r < runs; r++)
 {
-    const { perDraw, workerPerDraw, wireBytes, holds, groups, grown, copies } = await run();
+    const { perDraw, workerPerDraw, wireBytes, holds, groups, grown, copies,
+        pipelinesMade } = await run();
     const sorted = [...perDraw].sort((a, b)=>a - b);
     const worker = [...workerPerDraw].sort((a, b)=>a - b);
     console.log(`run ${r + 1}: ${median(perDraw).toFixed(2)} µs a draw `
@@ -810,6 +863,7 @@ for (let r = 0; r < runs; r++)
         + `wire ${Math.round(wireBytes)} bytes a draw, ${holds.toFixed(1)} holds a frame`
         + (remote ? `; worker ${median(workerPerDraw).toFixed(2)} µs a draw (min ${
             worker[0].toFixed(2)})` : ''));
+    console.log(`  pipelines made: ${pipelinesMade}`);
     console.log(groups ? `  bind groups: made ${groups.created}, found again ${groups.reused},`
         + ` held ${groups.held}, let go ${groups.letGo} in ${groups.generations} generations;`
         + ` misses by what they met first: ${Object.entries(groups.missedFor)

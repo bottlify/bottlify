@@ -16,7 +16,7 @@
 
 import { createSender, sharedNow } from './channel.js';
 import { placeRings } from './ring.js';
-import { mayWait } from '@bottlify/cellar';
+import { bufferReaching, mayWait } from '@bottlify/cellar';
 import { linkSide } from '../../../system/run-link.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
 import { LOW_FRAMES, placeLending } from './lending.js';
@@ -352,8 +352,7 @@ const showing = connections=>{
  */
 const shownFor = (run, link)=>{
     const at = run.place(SHOWN_BYTES);
-    const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
-    const shown = openShown(buffer, at, true);
+    const shown = openShown(run.memory, at, true);
     link.link.tell('graphics', 'showing', [at]);
     return shown;
 };
@@ -366,7 +365,7 @@ const shownFor = (run, link)=>{
  *
  * @param {RunMemory} run @param {(data: any) => void} frame
  */
-const toldFrames = (run, frame)=>{
+export const toldFrames = (run, frame)=>{
     const back = { count: 0, ms: 0, maxMs: 0, early: 0 };
     /** @type {{ frameIndex: number, source: number | undefined }} */
     const counted = { frameIndex: 0, source: undefined };
@@ -398,12 +397,13 @@ const toldFrames = (run, frame)=>{
                 frame(counted);
                 return;
             }
-            const buffer = run.memory.buffer;
             const length = bytesPerRow * height;
             const { pixels } = readBack;
-            if (pixels.buffer !== buffer || pixels.byteOffset !== at || pixels.length !== length)
+            // A view is right for good: a growth leaves the bytes it shows where they are.
+            if (pixels.byteOffset !== at || pixels.length !== length)
             {
-                readBack.pixels = new Uint8Array(buffer, at, length);
+                readBack.pixels = new Uint8Array(bufferReaching(run.memory, at + length), at,
+                    length);
             }
             readBack.bytesPerRow = bytesPerRow;
             readBack.width = width;
@@ -525,6 +525,8 @@ function join(worker, connection, run, link){
  * @param {(frame: { surface: any, frameIndex: number, source?: number }) => void}
  *     [options.presentTo]  where a frame goes, as the backend of this thread hands its
  *     own on, with the process that drew it where the worker was told
+ * @param {import('./pictures.js').UploadLayer} [options.uploadLayer]
+ *     writes a named picture into its retained layer
  * @param {() => void} [options.framePlayed]  where this thread shows no frames (no
  *     `presentTo`): told each time the worker has played one of its presents, where
  *     its frame ends for the journal
@@ -669,7 +671,7 @@ export function connectGraphicsWorker(options){
 
     const presentation = framePresenter(device, presentTo, ()=>{
         link.link.tell('graphics', 'frames', ['pixels']);
-    });
+    }, options.uploadLayer);
 
     /** Frames the worker presented and replaced before they were sent. */
     let dropped = 0;

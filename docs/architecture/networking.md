@@ -45,6 +45,9 @@ flowchart TB
   tab's own address and times out (`IP_REQ_TIMED_OUT`) anywhere else: the relay carries TCP, UDP
   and DNS only. Its tables - routes, neighbours, the TCP and UDP connections - are drawn from the
   same adapter and loopback and from the tab's own sockets.
+- **A name has IPv4 addresses and nothing else.** `DnsQuery` asks the resolver the sockets' lookups
+  ask, over the relay, and refuses any other type of record; it keeps an answer a minute
+  (`decisions.md` A323).
 - **Frames.** Joining a room is JSON: `hello`, answered by `welcome` with the address and the list of
   peers. Data travels in binary frames: a 20-byte header and up to 64 KiB of payload. A UDP `send()`
   is one frame, so datagram boundaries are kept; a TCP `send()`, and what the relay reads from a

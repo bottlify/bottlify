@@ -20,7 +20,8 @@
 
 import { NumberList } from '../internal/number-list.js';
 import { CannotWait, FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, LendTimedOut,
-    createLendingMemory, frameBits, frameDelta, lendingBytes, openBorrower, openLender,
+    bufferReaching, createLendingMemory, frameBits, frameDelta, lendingBytes, openBorrower,
+    openLender, viewReaching,
 } from '@bottlify/cellar';
 import { createWriteStamps } from './write-stamps.js';
 
@@ -68,18 +69,18 @@ const AHEAD_ROOMLESS = Object.freeze({ pieces: true });
 const NO_WAIT = Object.freeze({ wait: false });
 
 /**
- * Where `length` bytes from guest `address` lie in `memory`, the RAM from `base`, by the
+ * Where `length` bytes from guest `address` lie in the memory of `ram`, the RAM from `base`, by the
  * frame table at byte `frames` of its buffer: their frames one after another, or -1, as for
  * a frame not mapped, out or trimmed (`lies`).
  *
- * @param {Uint8Array} memory @param {number} frames @param {number} base @param {number} address
+ * @param {Uint8Array} ram @param {number} frames @param {number} base @param {number} address
  * @param {number} length @param {number} [entryBytes] @param {number} [frameCount]  the table's
  */
-export function placeOf(memory, frames, base, address, length, entryBytes = 4,
+export function placeOf(ram, frames, base, address, length, entryBytes = 4,
     frameCount = LOW_FRAMES)
 {
     return frames < 0 ? address - base
-        : placeIn(tableAt(memory.buffer, frames, entryBytes, frameCount), base, address, length);
+        : placeIn(tableAt(ram.buffer, frames, entryBytes, frameCount), base, address, length);
 }
 
 /** The view of each table by its memory's buffer and its place there: a table is one, and is
@@ -199,6 +200,10 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  *     overlaps made safe to write over; false where a read under way did not end
  *     in time, or where inside an open record a lend not sent has no room for its copy
  *     (`lost` said)
+ * @property {(address: number, length: number) => void} claimAtEnd  the same for a write that
+ *     comes only once the open record has ended: what has no room for its copy inside it is
+ *     claimed at its end (`recordEnded`), where it can be sent and its read waited for
+ * @property {() => void} recordEnded  the last open record ended: what was owed is claimed
  * @property {PageReader} reader  the same lends, as the memory layer's held pages ask
  * @property {() => void} close  lends not begun withdrawn, those being read waited out; once
  * @property {() => Record<string, any>} diagnostics  the lending's figures (the bytes
@@ -234,8 +239,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         ...beforeWait ? { beforeWait } : {} });
     // The table lies below anything the memory grows by: a view made once reaches it.
     const table = frames < 0 ? null
-        : tableAt(/** @type {WebAssembly.Memory} */ (lending.memory).buffer, frames, entryBytes,
-            frameCount);
+        : tableAt(bufferReaching(/** @type {WebAssembly.Memory} */ (lending.memory),
+            frames + frameCount * entryBytes), frames, entryBytes, frameCount);
     /** The lends made since the last `sent`, kept from batch to batch. */
     const unsent = new NumberList();
     /**
@@ -307,6 +312,11 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         }
     };
     let safe = true;
+    /** Whether the claim being made may be owed, and whether it is. */
+    let mayOwe = false;
+    let owes = false;
+    /** The claims owed to the open record's end: an address and a length each. */
+    const owed = new NumberList();
     /** What `outOver` found: three numbers a lend, the first lend first. @type {number[]} */
     const found = [];
     /**
@@ -338,6 +348,11 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 }
                 if (unsentOver(place, length))
                 {
+                    if (mayOwe)
+                    {
+                        owes = true;
+                        return true;
+                    }
                     lost(`a claim of ${length} bytes inside an open record: a lend not sent`
                         + ' found no room in the stash for its copy, and is written under');
                     safe = false;
@@ -354,9 +369,31 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     };
     /** @param {number} address @param {number} length */
     const claim = (address, length)=>{
+        if (closed)
+        {
+            return true;
+        }
         safe = true;
         eachRun(address, length, claimRun);
         return safe;
+    };
+    /** @param {number} address @param {number} length */
+    const claimAtEnd = (address, length)=>{
+        mayOwe = true;
+        owes = false;
+        try
+        {
+            claim(address, length);
+        }
+        finally
+        {
+            mayOwe = false;
+        }
+        if (owes)
+        {
+            owed.push(address);
+            owed.push(length);
+        }
     };
     let readsLend = -1;
     /** @param {number} place @param {number} length */
@@ -422,7 +459,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 // Its room taken at the lend, the copy is made now, before the program
                 // runs on to store there.
                 refusals.stashedAtOnce++;
-                claim(address, length);
+                claimAtEnd(address, length);
             }
             return lend;
         },
@@ -460,7 +497,15 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         played(){
             reader.look?.();
         },
-        claim: (address, length)=>closed || claim(address, length),
+        claim,
+        claimAtEnd,
+        recordEnded(){
+            for (let at = 0; at < owed.length; at += 2)
+            {
+                claim(owed.at(at), owed.at(at + 1));
+            }
+            owed.clear();
+        },
         reader,
         close(){
             // Once: a sender ended twice (its root and then its process) ends its side once.
@@ -477,14 +522,21 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
 }
 
 /**
- * @typedef {Object} Borrower @property {ReturnType<typeof createWriteStamps>} stamps
+ * @typedef {Object} BorrowerSide @property {ReturnType<typeof createWriteStamps>} stamps
  * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places
  * @property {(address: number, length: number) => number} placed  a span's place, or -1
- * @property {() => Uint8Array} memory  the lending's memory whole, a place an offset of it
+ * @property {(end: number) => Uint8Array} memory  the lending's memory, as far as `end` at least
  * @property {number} from  where the program's memory begins in the lending's
- * @property {() => Uint8Array} past  its memory from there on, where a place is a small number
+ * @property {(end: number) => Uint8Array} past  the same from `from` on: a place a small number
  * @property {(detail: string) => void} lost  told what a call was to read and no place has
  * @property {() => void} close  the side ended and the lending given back to the run
+ */
+
+/**
+ * With `reading`, what a played device reads through in place of its memory: a capture's,
+ * which writes down what is read.
+ *
+ * @typedef {BorrowerSide & { reading?: (memory: any) => any }} Borrower
  */
 
 /**
@@ -507,25 +559,27 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
 export function createBorrower(lending, placed, run, lost = ()=>{}, from = 0){
     const stamps = createWriteStamps(run);
     const lends = openBorrower(lending, { base: 0 }, { identity: run.identity });
-    /** @type {Uint8Array} */
+    /**
+     * Views of the memory as long as this thread last saw it, made again where a place lies
+     * past them: the lender's thread may have grown it for that place, and a view that ends
+     * before it would give fewer bytes and say nothing. At every read of a draw, so one that
+     * reaches costs a compare.
+     *
+     * @type {Uint8Array}
+     */
     let whole = new Uint8Array(0);
     let past = whole;
+    const held = lending.memory instanceof WebAssembly.Memory ? lending.memory
+        : { buffer: lending.memory };
     return {
         lends,
         from,
-        past(){
-            const { buffer } = this.memory();
-            return past.buffer === buffer ? past : (past = new Uint8Array(buffer, from));
-        },
+        past: end=>(past.byteLength >= end ? past
+            : (past = new Uint8Array(bufferReaching(held, from + end), from))),
         lost,
         stamps,
         placed,
-        memory: ()=>{
-            const memory = lending.memory;
-            const buffer = memory instanceof WebAssembly.Memory ? memory.buffer : memory;
-            return whole.buffer === buffer ? whole
-                : (whole = new Uint8Array(buffer, 0, buffer.byteLength));
-        },
+        memory: end=>(whole = viewReaching(whole, held, end)),
         close(){
             lends.close();
             stamps.close();

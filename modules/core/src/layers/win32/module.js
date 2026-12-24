@@ -100,9 +100,9 @@ import { userLayouts, writeWindowClass } from './user32/structs.js';
 import { createCryptoFunctions } from './advapi32/crypto.js';
 import {
     HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-    MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ, shellFolderDirectories,
-    shellFolders,
+    MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ,
 } from './advapi32/registry.js';
+import { shellFolderDirectories, shellFolders } from './common/known-folders.js';
 import { createGdiFunctions } from './gdi32/functions.js';
 import { createSteamStart } from './steamclient/steam-start.js';
 import { STEAM_PATH, announceSteamClient, steamClientDll, steamLaunchEnvironment }
@@ -112,6 +112,7 @@ import { createLoopbackAdapter } from './wsock32/loopback.js';
 import { createWinmmFunctions, WINMM_ORDINALS } from './winmm/functions.js';
 import { createWaveNotifier } from './winmm/notify.js';
 import { createNoticeThread } from './winmm/thread.js';
+import { createCallLater } from './common/call-later.js';
 import { createTimerService } from './winmm/timers.js';
 import { COMCTL32_ORDINALS, commonControlsFaces } from './comctl32/functions.js';
 import { createCommonControls } from './comctl32/controls.js';
@@ -510,8 +511,8 @@ export function createWin32Module(){
             const memory = host.requireApi('memory');
             // VirtualQuery's page protections are available once kernel32 is built.
             /** @type {import('./kernel32/process-memory.js').PageState} */
-            const pageState = address=>/** @type {any} */ (libraries['KERNEL32.dll'])[
-                PAGE_STATE](address);
+            const pageState = (address, until, into)=>/** @type {any} */ (libraries['KERNEL32.dll'])[
+                PAGE_STATE](address, until, into);
             const guest = createGuest(/** @type {import('./common/guest.js').GuestMemory} */ (
                 /** @type {unknown} */ (memory)), pointerSize,
             (address, length)=>accessibleSpan(pageState, address, length, 'direct') === length);
@@ -529,6 +530,9 @@ export function createWin32Module(){
              * @param {number} address
              */
             const isMapped = address=>memory.find(address) !== undefined;
+            /** Whether the process may write each page there. */
+            const writable = (/** @type {number} */ address, /** @type {number} */ length)=>
+                accessibleSpan(pageState, address, length, true) === length;
             const kernel = host.requireApi('kernel');
             const eventSignals = createEventSignals(/** @type {any} */ (kernel),
                 config?.divergence);
@@ -708,7 +712,8 @@ export function createWin32Module(){
             // to share it with; a caller with nothing to share it with gets
             // its own. The one namespace a mutex, event, semaphore, timer and
             // file mapping all share is part of it.
-            /** @type {{ namedObjects: Map<string, any>, registry: any, windows?: any,
+            /** @type {{ namedObjects: import('../../system/object-names.js').RunNames, registry: any,
+             *     windows?: any,
              *     objects?: any,
              *     fileSecurity?: import('./advapi32/named-security.js').FileSecurity,
              *     processTables?: Map<number, any>,
@@ -720,8 +725,9 @@ export function createWin32Module(){
             // objects here are stand-ins for the run's (`system-objects.js`).
             const runObjects = system?.objects
                 ? createRemoteNamedObjects({ objects: system.objects, kernel,
-                    handles: kernel.handles })
-                : createNamedObjects({ table: system?.namedObjects, handles: kernel.handles });
+                    handles: kernel.handles, run: config?.run })
+                : createNamedObjects({ table: system?.namedObjects, handles: kernel.handles,
+                    run: config?.run });
             leaveNames = ()=>runObjects.ended(object=>kernel.forsake(object));
             // The objects a running Steam client offers by name (its
             // SteamStart lock and section), made when a process first opens
@@ -729,6 +735,7 @@ export function createWin32Module(){
             const steamStart = config?.steam ? createSteamStart({ kernel,
                 owns: app=>(config.steam?.apps ?? []).includes(app >>> 0),
                 say: text=>config?.onTrace?.(text) }) : null;
+            /** @type {typeof runObjects} */
             const namedObjects = steamStart ? {
                 ...runObjects,
                 /** @param {string | null} name @param {string} kind @param {boolean} [probe] */
@@ -742,6 +749,11 @@ export function createWin32Module(){
                         runObjects.remember(name, kind, offered, false, ()=>{});
                     }
                     return offered && probe ? true : offered ?? found;
+                },
+                /** @param {string | null} name @param {string} kind @param {() => any} make */
+                create(name, kind, make){
+                    namedObjects.existing(name, kind, true);
+                    return runObjects.create(name, kind, make);
                 },
             } : runObjects;
             const dpi = createDpiState();
@@ -951,10 +963,11 @@ export function createWin32Module(){
             const endTasks = [leaveBytes];
             const processEnded = ()=>{
                 endTasks.splice(0).forEach(task=>task());
-                // Closing can change the table. Keep the numbers as they
-                // were on entry, without retaining every object through exit.
+                // Closing changes the table. Keep the numbers as they were on
+                // entry, in Windows' order, without retaining every object.
                 const closing = /** @type {number[]} */ ([]);
                 kernel.handles.visit((/** @type {number} */ handle)=>closing.push(handle));
+                closing.sort((a, b)=>a - b);
                 for (const handle of closing)
                 {
                     closeHandle(handle, true);
@@ -991,15 +1004,17 @@ export function createWin32Module(){
              *         => number | Promise<number>,
              *     releaseRawInput?: (usage: number) => void,
              *     modalLoop: import('./user32/windows.js').WindowService['modalLoop'],
-             *     painting: () => boolean, refreshContext?: (hdc: number) => void,
+             *     drawn: (dc: any) => void, refreshContext?: (hdc: number) => void,
              *     surfaceOf?: (hwnd: number) => { hwnd: number, rect: any } | null,
+             *     windowExists: (hwnd: number) => boolean,
              *     modalPump?: (thread: unknown) => number | Promise<number>,
              *     surfaces?: () => { hwnd: number, rect: any, shown: boolean,
              *         shape: any[] }[], shownWindow?: (hwnd: number) => boolean }} */
             let windowService = {
+                windowExists: ()=>false,
                 list: ()=>[], clientRect: ()=>null, place: ()=>false, cover: ()=>{}, active: ()=>0,
                 deactivated: ()=>false, deactivations: ()=>0, rawInput: ()=>{},
-                modalLoop: ()=>0, painting: ()=>false,
+                modalLoop: ()=>0, drawn: dc=>config?.graphics?.presentDesktop?.(dc),
             };
 
             /** @type {(handle: number, text: string) => void} */
@@ -1115,7 +1130,8 @@ export function createWin32Module(){
             // cpu layer: win32 does not depend on it and should not start to. What
             // needs them is exception handling, which hands a program a context and
             // continues execution from a changed one.
-            const cpuRegisters = config?.registers ?? { read: ()=>0, write: ()=>{} };
+            const cpuRegisters = config?.registers ?? { read: ()=>0, write: ()=>{},
+                stack: ()=>0 };
             /**
              * The processor's images of a thread's x87 and SSE state, where it
              * gives them (`kernel32/fpu-context.js`).
@@ -1340,7 +1356,7 @@ export function createWin32Module(){
             const fileSecurity = system?.fileSecurity ?? new Map();
             // A window handle is the run's, and a window of another process is
             // found and posted to through it (`user32/directory.js`).
-            const windowDirectory = system?.windows ?? createWindowDirectory();
+            const windowDirectory = system?.windows ?? createWindowDirectory({ run: config?.run });
             if (system)
             {
                 system.windows = windowDirectory;
@@ -1366,8 +1382,6 @@ export function createWin32Module(){
                 keyState: config?.keyState,
                 currentThread: ()=>kernel.currentThread(),
             });
-            /** The desktop's own timer, made the first time it has to wait. @type {any} */
-            let desktopClock = null;
             /**
              * Where a thread's start routine returns to.
              *
@@ -1649,7 +1663,7 @@ export function createWin32Module(){
                     }
                 };
                 kernel.handles.visit(take);
-                return result;
+                return result.sort((a, b)=>a.handle - b.handle);
             };
             /**
              * An open file a child inherits: Windows duplicates the handle into
@@ -2131,7 +2145,8 @@ export function createWin32Module(){
                 // The code a 64-bit process's callbacks start at, which
                 // loads their argument registers whole.
                 bridge.placeLongCall((/** @type {Uint8Array} */ code)=>{
-                    const at = placeCode(code.length);
+                    // Its frame is the call's that made it, which the dispatcher knows.
+                    const at = placeCode(code.length, false);
                     if (at !== 0)
                     {
                         memory.writeBytes(at, code);
@@ -2229,12 +2244,7 @@ export function createWin32Module(){
                 // desktop, except in the middle of a paint pass, which shows it
                 // once it is over (user32's present below).
                 graphics: config?.graphics && Object.assign(Object.create(config.graphics), {
-                    presentDesktop: (/** @type {any} */ dc)=>{
-                        if (!windowService.painting())
-                        {
-                            config.graphics?.presentDesktop?.(dc);
-                        }
-                    },
+                    presentDesktop: (/** @type {any} */ dc)=>windowService.drawn(dc),
                 }),
                 // A font enumeration's callback is the program's own code.
                 call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
@@ -2349,6 +2359,7 @@ export function createWin32Module(){
                 /** @param {import('./user32/messages.js').PostedMessage} message */
                 post: message=>queue.post(message),
                 signalEvent,
+                resetEvent: handle=>void eventSignals.reset(handle),
             }));
 
             // The host's half of a critical section: the queue behind a contended
@@ -2668,6 +2679,7 @@ export function createWin32Module(){
             const seh = createSeh({
                 guest,
                 isMapped,
+                writable,
                 teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
                 // With the flags: a raised exception's context carries them as a
                 // fault's does, and a handler that continues from it gets them back.
@@ -2683,6 +2695,8 @@ export function createWin32Module(){
                 dispatcherHandler: ()=>(dispatcherFrameTrap ||= bridge.register(
                     '<exception dispatcher frame>', { argBytes: 0, handler: ()=>1 })),
                 currentThread: ()=>kernel.currentThread(),
+                routineOf: address=>modules.routineOf?.(address) ?? null,
+                instructionAt: cpuRegisters.instructionAt,
                 // A thread past the bottom of its stack has none to dispatch on.
                 stackOverflowed: (/** @type {number} */ esp)=>kernel.stackOverflowed(esp),
                 guardPages,
@@ -2733,6 +2747,9 @@ export function createWin32Module(){
                     guest,
                     /** @param {number} address */
                     imageOf: address=>modules.imageOf?.(address) ?? null,
+                    // Guest code of ours, in a module or placed by itself.
+                    routineOf: address=>modules.routineOf?.(address) ?? placeCode.placeOf(address),
+                    instructionAt: cpuRegisters.instructionAt,
                     // A JIT's lookup callback, called on the thread whose
                     // exception is being dispatched.
                     /** @param {number} entry @param {number[]} args */
@@ -2752,12 +2769,12 @@ export function createWin32Module(){
                             stackAtRest: stack })),
                     callGuest: call=>bridge.callGuest(call),
                     stackPointer: thread=>restingStack(thread),
-                    callbackFrame: thread=>thread.callbackFrames.at(-1).frameBase >>> 0,
+                    callbackFrame: thread=>wholeAddress(thread.callbackFrames.at(-1).frameBase),
                     /** @param {any} where */
-                    continueAt: where=>bridge.continueAt({ eip: where.rip, esp: where.rsp,
-                        long: where.long }, { below: where.below ?? where.rsp }),
+                    continueAt: ({ rip, rsp, eflags, long, below = rsp })=>
+                        bridge.continueAt({ eip: rip, esp: rsp, eflags, long }, { below }),
                     currentThread: ()=>kernel.currentThread(),
-                    isMapped,
+                    writable,
                     teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
                     guardPages,
                     stackOverflowed: (/** @type {number} */ rsp)=>kernel.stackOverflowed(rsp),
@@ -2869,11 +2886,11 @@ export function createWin32Module(){
                     /** @param {number[]} args */
                     handler: ([status])=>raiseRpc(status),
                 });
-                const esp = (call.restingStack - 8) >>> 0;
+                const esp = call.restingStack - 8;
                 memory.writeU32(esp, call.hostReturn >>> 0);
                 memory.writeU32(esp + 4, code >>> 0);
                 return Promise.resolve(bridge.continueAt({ eip: rpcRaiseTrap, esp },
-                    { below: call.restingStack >>> 0 }));
+                    { below: call.restingStack }));
             };
 
             /**
@@ -3449,10 +3466,11 @@ export function createWin32Module(){
              *
              * @param {any} thread
              */
-            const restingStack = thread=>Math.min(
-                thread?.callbackFrames?.at(-1)?.frameBase ?? Infinity,
-                thread?.hostCalls?.at(-1)?.restingStack ?? Infinity,
-                Infinity) >>> 0 || cpuRegisters.read('esp') >>> 0;
+            const restingStack = thread=>{
+                const at = Math.min(thread?.callbackFrames?.at(-1)?.frameBase ?? Infinity,
+                    thread?.hostCalls?.at(-1)?.restingStack ?? Infinity);
+                return at === Infinity ? cpuRegisters.stack() : wholeAddress(at);
+            };
 
             // A routine called inside a frame of the host's own, which takes what it raises:
             // a method a COM stub runs for another process is answered to the caller as
@@ -3974,11 +3992,13 @@ export function createWin32Module(){
                             libraries['ADVAPI32.dll'])?.[RECORD_OBJECT_SECURITY]?.(object, sd),
                     }),
                     ...createFiberFunctions({
-                        readU32: address=>memory.readU32(address),
-                        writeU32: (address, value)=>memory.writeU32(address, value >>> 0),
-                        registers: ()=>Object.fromEntries(
-                            registerNames.map(name=>[name, cpuRegisters.read(name) >>> 0])),
-                        setRegisters,
+                        guest,
+                        register: name=>(pointerSize === 8 ? cpuRegisters.read64(name)
+                            : cpuRegisters.read(name)),
+                        setRegister: (name, value)=>(pointerSize === 8
+                            ? cpuRegisters.write64(name, value) : cpuRegisters.write(name, value)),
+                        readXmm: cpuRegisters.readXmm,
+                        writeXmm: cpuRegisters.writeXmm,
                         currentThread: ()=>kernel.currentThread(),
                         teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
                         allocate: bytes=>heap.allocate(bytes),
@@ -4089,10 +4109,7 @@ export function createWin32Module(){
                         },
                         version: reported,
                         setRegisters,
-                        // Actually waiting is the scheduler's, and there is no timed
-                        // wait yet. Crediting the clock is what we can honour, and
-                        // it is what keeps a guest from believing no time passed.
-                        // A real wait: the thread stops and the scheduler moves the
+                        // The thread stops and the scheduler moves the
                         // guest's clock when nothing else can run.
                         /** @param {number} milliseconds */
                         sleep: milliseconds=>kernel.sleep(kernel.currentThread(), milliseconds),
@@ -4156,6 +4173,9 @@ export function createWin32Module(){
                             memory.compareExchangeU64(address, expected, value),
                         currentThread: ()=>kernel.currentThread(),
                         park: (/** @type {any} */ thread)=>bridge.park(thread),
+                        goesOnAt: (/** @type {any} */ thread)=>bridge.goesOnAt(thread),
+                        sendOn: (/** @type {any} */ thread, /** @type {any} */ where)=>
+                            bridge.sendOn(thread, where),
                         critical,
                         /** @param {number} bytes */
                         allocate: bytes=>heap.allocate(bytes),
@@ -4335,6 +4355,8 @@ export function createWin32Module(){
                             section: (node, kind)=>volume.section(node, kind),
                             /** @param {any} node */
                             placeOf: node=>volume.placeOf(node),
+                            /** @param {any} node */
+                            placeNow: node=>volume.placeNow(node),
                             whenHere: action=>volume.whenHere(action),
                         },
                         currentThread: ()=>kernel.currentThread(),
@@ -4569,6 +4591,7 @@ export function createWin32Module(){
                     // one that knows about files answers for all of them.
                     ...createFileFunctions({
                         guest,
+                        pageState,
                         heap,
                         pointerSize,
                         divergence: config?.divergence,
@@ -4853,6 +4876,16 @@ export function createWin32Module(){
                     // NotifyAddrChange's handle, which a program may wait on.
                     openEvent: (/** @type {string} */ name)=>kernel.handles.open('event',
                         kernel.createEvent({ handleOwned: true, manualReset: true, name })),
+                }),
+                // The DNS client asks the resolver the sockets' lookups ask.
+                'DNSAPI.dll': ({ HOSTNAME, createDnsapiFunctions })=>createDnsapiFunctions({
+                    guest, hostName: HOSTNAME, resolve: name=>sockets.resolve(name),
+                    now: ()=>kernel.clock.virtualTime(),
+                    allocate: bytes=>wholeAddress(libraries['KERNEL32.dll'].LocalAlloc
+                        .handler([0x40, bytes])),
+                    free: address=>void libraries['KERNEL32.dll'].LocalFree
+                        .handler([address]),
+                    divergence: config?.divergence,
                 }),
                 // TransmitFile is wsock32's and mswsock's, never ws2_32's.
                 'WS2_32.dll': code=>Object.fromEntries(Object.entries(winsockOf(code).sockets)
@@ -6018,11 +6051,7 @@ export function createWin32Module(){
                     desktopPicture: config?.desktop?.picture ?? null,
                     // The desktop's clock: what a window left is painted on the
                     // guest's clock, whatever the program's threads are doing.
-                    later: (/** @type {number} */ delay, /** @type {() => void} */ fire)=>{
-                        desktopClock ??= kernel.createTimer({ name: 'desktop' });
-                        return desktopClock !== null && kernel.armTimer(desktopClock,
-                            kernel.timeNow() + delay, 0, ()=>fire()) === true;
-                    },
+                    later: createCallLater(/** @type {any} */ (kernel), 'desktop'),
                     dispatching,
                     // Every structure user32 reads or writes is laid out at
                     // the process's width (`user32/structs.js`).
@@ -6163,11 +6192,9 @@ export function createWin32Module(){
                     keyState: config?.keyState,
                     // The same state in the other two forms a program reads it:
                     // the async low bit, which the read itself clears, and the
-                    // whole 256-byte table GetKeyboardState fills and
-                    // SetKeyboardState writes back.
+                    // whole 256-byte table GetKeyboardState fills.
                     asyncKeyState: config?.asyncKeyState,
                     keyboardState: config?.keyboardState,
-                    setKeyboardState: config?.setKeyboardState,
                     // The cursor space a program declares with ClipCursor, handed
                     // down the same way and for the same reason: the input layer
                     // that scales pointer motion into it sits above this one.
@@ -6215,7 +6242,7 @@ export function createWin32Module(){
                     // graphics layer is above this one and is reached the way the
                     // drawing engine is: through what the assembling caller hands
                     // down, and only when it did.
-                    present: ()=>config?.graphics?.presentDesktop?.(),
+                    present: dc=>config?.graphics?.presentDesktop?.(dc),
                     // The window procedure of a system class lives on this side,
                     // and a program that subclasses one still needs an address it
                     // can call through: a stub the bridge traps back to the handler.
@@ -7704,6 +7731,8 @@ export function createWin32Module(){
                  * @param {number} hwnd
                  */
                 windowShown: hwnd=>windowService.shownWindow?.(hwnd) ?? false,
+                /** @param {number} hwnd */
+                windowExists: hwnd=>windowService.windowExists(hwnd),
                 /** The window the program is active through, as GetForegroundWindow answers. */
                 activeWindow: ()=>windowService.active(),
 

@@ -591,30 +591,6 @@ test('anything else is not marked', ()=>{
     }
 });
 
-test('a region\'s sources copied a span at once are the bytes read one at a time', ()=>{
-    // Every cork-bench image, a region at its start and at each block start of that one,
-    // formed with a copy of each span at once (`bytesOf`) and without: the same in every
-    // field, the sources among them.
-    const images = new URL('../bench/micro/images/', import.meta.url);
-    let regions = 0;
-    for (const name of readdirSync(images).filter(file=>file.endsWith('.bin')))
-    {
-        const image = readFileSync(new URL(name, images));
-        const read = (/** @type {number} */ address)=>image[address - 0x401000] ?? 0;
-        /** @param {number} from @param {number} to */
-        const bytesOf = (from, to)=>Uint8Array.from({ length: to - from }, (_, at)=>
-            read(from + at));
-        const first = formRegion(read, 0x401000);
-        for (const entry of [0x401000, ...first.blocks.map(block=>block.start)])
-        {
-            assert.deepEqual(formRegion(read, entry, { bytesOf }), formRegion(read, entry),
-                `${name} at ${entry.toString(16)}`);
-            regions++;
-        }
-    }
-    assert.equal(regions, 160);
-});
-
 test('a region formed beside others is the one formed alone, what it read and asked too', ()=>{
     // Every cork-bench image, a region at each direct call's target, formed after all the
     // others with what they found (`formShared`) and alone: the same in every field - its

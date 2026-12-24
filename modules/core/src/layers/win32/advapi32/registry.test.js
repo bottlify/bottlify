@@ -18,9 +18,9 @@ import {
     REG_DWORD,
     REG_MULTI_SZ,
     REG_SZ,
-    shellFolderDirectories,
-    shellFolders,
 } from './registry.js';
+import { shellFolderDirectories, shellFolders } from '../common/known-folders.js';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { WINDOWS_VERSIONS } from '../kernel32/versions.js';
 import { USER_SID_TEXT } from './tokens.js';
 
@@ -56,6 +56,18 @@ test('the hive announces a burst of changes once, and a restore not at all', asy
     hive.deleteValue(key, 'Missing');
     await Promise.resolve();
     assert.equal(announced, 1, 'and neither is deleting what was not there');
+});
+
+test('a value is written out as its bytes in numbers, an object made for none of them', async()=>{
+    const hive = createHive();
+    const bytes = new Uint8Array(1 << 18).map((_, at)=>at * 7);
+    hive.setValue(machine(hive, 'Software\\Test'), 'Blob', REG_BINARY, bytes);
+    const again = createHive();
+    again.fromJSON(JSON.parse(JSON.stringify(hive.toJSON())));
+    assert.deepEqual(again.toJSON(), hive.toJSON());
+    const made = await bytesMadeIn(['advapi32/registry.js'], ()=>hive.toJSON(),
+        { windows: 4, interval: 4096 });
+    assert.ok(made / bytes.length < 16, `${(made / bytes.length).toFixed(1)} bytes a byte`);
 });
 
 test('the machine\'s own writes are furnished and announce nothing; a program\'s announce',
@@ -265,7 +277,12 @@ test('the shell folders are Documents and Settings to XP and Users from 7 on', (
         'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs');
     assert.equal(seven['Common Documents'], 'C:\\Users\\Public\\Documents');
     assert.equal(seven['Common Desktop'], 'C:\\Users\\Public\\Desktop');
-    assert.deepEqual(shellFolders(WINDOWS_VERSIONS.win10), seven);
+    const ten = shellFolders(WINDOWS_VERSIONS.win10);
+    for (const [name, path] of Object.entries(seven))
+    {
+        // Internet Explorer's two went, and no other folder with them.
+        assert.equal(ten[name] === path, name !== 'Cache' && name !== 'Cookies', name);
+    }
 
     for (const folders of [xp, seven])
     {
@@ -560,7 +577,7 @@ test('every shell folder is a directory, each parent before its children', ()=>{
         const folders = shellFolders(windows);
         for (const name of ['Profile', 'Desktop', 'Startup', 'Personal', 'AppData',
             'Local AppData', 'Common Desktop', 'Common Startup', 'Common Documents',
-            'Common AppData', 'Fonts', 'System', 'ProgramFiles', 'CommonFiles'])
+            'Common AppData', 'Fonts', 'System', 'ProgramFiles', 'ProgramFilesCommon', 'My Music'])
         {
             assert.ok(directories.includes(folders[name]), `${windows.name}: ${name}`);
         }
