@@ -29,9 +29,10 @@ flowchart TB
 
 - **What a process loads.** Of the drawing APIs' code nothing at its start. It is in four parts
   ([`api-code.js`](../../modules/core/src/layers/graphics/api-code.js): DirectDraw and Direct3D
-  to 9, Direct3D 10 and 11, OpenGL with GLU, Vulkan), and bringing a drawing library brings its
-  part, as any library's code is brought (`docs/architecture/win32.md`). gdi32's pixel-format calls
-  and SwapBuffers wait for OpenGL's, which a program may ask for before it loads OPENGL32.
+  to 9, Direct3D 10 and 11, OpenGL with GLU, Vulkan), what records its devices for the graphics
+  thread included, and bringing a drawing library brings its part, as any library's code is
+  brought (`docs/architecture/win32.md`). gdi32's pixel-format calls and SwapBuffers wait for
+  OpenGL's, which a program may ask for before it loads OPENGL32.
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL) and
