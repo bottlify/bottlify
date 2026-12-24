@@ -1070,6 +1070,72 @@ test('a process\'s windows over its GPU frame that has the screen are laid over 
     assert.ok(laid.every(call=>call.texture.destroyed), 'and what was laid over it given back');
 });
 
+test('of a desktop laid over a picture only the windows\' pixels are read and uploaded', ()=>{
+    let state = 7;
+    /** @param {number} n */
+    const next = n=>{
+        state = (Math.imul(state, 1664525) + 1013904223) | 0;
+        return (state >>> 16) % n;
+    };
+    const ram = Uint8Array.from({ length: 8192 }, ()=>next(256));
+    const palette = Array.from({ length: 256 }, (_, i)=>i * 0x10305 & 0xffffff);
+    const [width, height] = [24, 16];
+    for (let turn = 0; turn < 200; turn++)
+    {
+        const gpu = createFakeDevice();
+        /** @type {any[]} */
+        const handed = [];
+        const presenter = createPresenter({ scratches: roomy.api.scratch, device: gpu.device,
+            queue: gpu.queue, presentTo: frame=>handed.push(frame),
+            windows: ()=>[{ processId: 1, visible: true,
+                rect: { left: 0, top: 0, right: width, bottom: height } }] });
+        const read = { bytes: 0 };
+        const view = presenter.attach({ backend: ()=>null, source: 1,
+            readMemory: (address, length)=>{
+                read.bytes += length;
+                return ram.slice(address, address + length);
+            },
+            ...turn % 2 ? { windowMemory: (address, length)=>
+                ram.subarray(address, address + length) } : {} });
+        const texture = gpu.device.createTexture({ label: 'frame', size: { width, height },
+            format: 'bgra8unorm', usage: 0x1f });
+        texture.bytes.fill(0x55);
+        presenter.show({ surface: { texture, width, height, format: 'bgra8unorm' },
+            frameIndex: 1, source: 1 });
+        const bitCount = [8, 16, 32][next(3)];
+        const desktop = { buffer: next(64) * 4, width, height, bitCount,
+            pitch: width * bitCount / 8 + next(3) * 4, palette: bitCount === 8 ? palette : null };
+        const wanted = texture.bytes.slice();
+        const whole = new Uint8Array(width * height * 4);
+        for (let y = 0; y < height; y++)
+        {
+            expandRow(ram, width, bitCount, desktop.palette, whole,
+                desktop.buffer + y * desktop.pitch, y * width * 4);
+        }
+        let pixels = 0;
+        const rects = Array.from({ length: 1 + next(3) }, ()=>{
+            const left = next(width);
+            const top = next(height);
+            const rect = { left, top, right: left + 1 + next(width - left),
+                bottom: top + 1 + next(height - top) };
+            pixels += (rect.right - rect.left) * (rect.bottom - rect.top);
+            for (let y = rect.top; y < rect.bottom; y++)
+            {
+                const at = (y * width + rect.left) * 4;
+                wanted.set(whole.subarray(at, at + (rect.right - rect.left) * 4), at);
+            }
+            return rect;
+        });
+        view.overlay(desktop, rects);
+        const said = `turn ${turn}: ${bitCount} bits, ${JSON.stringify(rects)}`;
+        assert.deepEqual(handed.at(-1).surface.texture.bytes, wanted, said);
+        assert.equal(gpu.of('writeTexture').reduce((sum, call)=>sum + call.bytes.length, 0),
+            pixels * 4, said);
+        assert.equal(read.bytes, turn % 2 ? 0 : pixels * bitCount / 8, said);
+        presenter.dispose();
+    }
+});
+
 test('a guest surface is uploaded into its own process\'s texture, which goes with it', ()=>{
     const gpu = createFakeDevice();
     const presenter = createPresenter({ scratches: roomy.api.scratch, device: gpu.device,
