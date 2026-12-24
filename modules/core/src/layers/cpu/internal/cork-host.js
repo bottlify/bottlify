@@ -2957,6 +2957,9 @@ export function createCorkHost(config){
     let guestClock = null;
     /** @type {(() => void) | null} moves the guest's clock up to the host's */
     let creditGuest = null;
+    /** The host's clock as this thread last read it (`useGuestClock`).
+     * @type {import('../../../system/host-instant.js').HostInstant | null} */
+    let instant = null;
     /**
      * The guest's clock as it was last moved, and the host's then, in microseconds: the
      * host's from an origin every thread of the run has.
@@ -4058,9 +4061,11 @@ export function createCorkHost(config){
      * @param {number} maxInstructions
      * @param {boolean} [exact]  by the interpreter alone, which ends at the very instruction
      *     asked for: a region looks at its budget where it loops or leaves
+     * @param {boolean} [looked]  the clock was read for this slice, into the thread's own
+     *     reading of it (`useGuestClock`)
      * @returns {number}
      */
-    const runSlice = (maxInstructions, exact = false)=>{
+    const runSlice = (maxInstructions, exact = false, looked = false)=>{
         // Between slices this thread holds no frame's delta: what waited on it is done.
         section?.endTurn();
         frames?.settle();
@@ -4071,17 +4076,21 @@ export function createCorkHost(config){
             // this look is open, so no code made for it runs after.
             gatherRun();
             followRun();
-            return runSliceInside(maxInstructions, exact);
+            return runSliceInside(maxInstructions, exact, looked);
         }
         finally
         {
             section?.leave();
         }
     };
-    /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
-    const runSliceInside = (maxInstructions, exact)=>{
+    /**
+     * As `runSlice` has them.
+     * @param {number} maxInstructions @param {boolean} exact @param {boolean} looked
+     */
+    const runSliceInside = (maxInstructions, exact, looked)=>{
         const sliceAt = clock();
-        const wallAt = now();
+        // What the interpreter decides by is another clock on the virtual one (`now`).
+        const wallAt = looked && instant !== null && !virtualClock ? instant.at[0] : now();
         if (sharedAt >= 0)
         {
             // What the process's other executors wrote over code meanwhile.
@@ -5813,8 +5822,11 @@ export function createCorkHost(config){
      *
      * @param {() => number} readMs  milliseconds of guest time
      * @param {(() => void) | null} [credit]  moves it up to the host's clock, waking nobody
+     * @param {import('../../../system/host-instant.js').HostInstant | null} [read]  the host's
+     *     clock as the thread last read it
      */
-    host.useGuestClock = (readMs, credit = null)=>{
+    host.useGuestClock = (readMs, credit = null, read = null)=>{
+        instant = read;
         guestClock = readMs;
         creditGuest = credit;
         host.publishGuestClock();

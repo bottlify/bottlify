@@ -39,7 +39,7 @@ export const WORKER_YIELD_MS = 4;
  * @returns {Pick<AppOptions, 'pacing' | 'cork'>}  what the run is given
  */
 export function enginePacing({ run, link, turn, concurrency = 1, threaded, hidden,
-    now = ()=>performance.now(), cork })
+    now, cork })
 {
     const yieldMs = threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS;
     if (concurrency <= 1)

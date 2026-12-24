@@ -355,8 +355,8 @@ export async function serveProcess(start, here, handlers, link, built, loans){
                     : options.cork?.config?.store,
                 doorbell: { posted, bell: link.bell.memory } } },
             onRunMemory: (/** @type {any} */ _run, /** @type {() => Promise<void>} */ macrotask)=>({
-                pacing: ringPacing({ inbound: link, macrotask,
-                    now: ()=>performance.now(), intervalMs: YIELD_MS, posted }) }),
+                pacing: ringPacing({ inbound: link, macrotask, intervalMs: YIELD_MS,
+                    posted }) }),
         });
         // Its image lies in its memory now: the file it was handed is let go
         // of here and in the message it came in (decision A13).
