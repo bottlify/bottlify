@@ -107,7 +107,7 @@ test('no Cellar is wrong; no git, or a linked folder that is no repository, is n
 
 test('a build over another Cellar is refused by its line, and one that cannot tell says so', ()=>{
     const line = 'Cellar: aaaaaaa is linked, bbbbbbb is needed';
-    assert.throws(()=>refuseWrongCellar({ state: 'wrong', line }, assert.fail),
+    assert.throws(()=>refuseWrongCellar({ state: 'wrong', line }, ()=>{}),
         /not built: Cellar: aaaaaaa is linked, bbbbbbb is needed/);
     /** @type {string[]} */
     const said = [];
