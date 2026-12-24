@@ -16,13 +16,14 @@ import assert from 'node:assert/strict';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
-/** @typedef {'frames' | 'switches'} Kind */
+/** @typedef {'frames' | 'switches' | 'number'} Kind */
 
 /** @param {number} value @returns {number[]} */
 const u32 = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff];
 
 const BLOCK = 0x100000;
-const TURNS = 2_000_000;
+/** How often each does its own, for its code to be translated on the way. */
+const TURNS = { frames: 2_000_000, switches: 2_000_000, number: 10_000 };
 /** What the program exits with where it was given no block. */
 const NO_BLOCK = 99;
 const [RESERVE, COMMIT, TOP_DOWN] = [0x2000, 0x1000, 0x100000];
@@ -81,7 +82,7 @@ const program = (kind, bits, place)=>buildExe({ bits, codeSize: 0x1000,
             }
             allocate(place, BLOCK, RESERVE | COMMIT | top);
             put(...W, 0x8d, 0xa0, ...u32(BLOCK - 0x1000)); //  lea esp, [eax + ...]
-            put(0xbb, ...u32(TURNS), 0xb8, ...u32(5)); //      mov ebx, TURNS; mov eax, 5
+            put(0xbb, ...u32(TURNS[kind]), 0xb8, ...u32(5)); //      mov ebx, TURNS; mov eax, 5
             label('turn');
             if (kind === 'frames')
             {
@@ -91,10 +92,23 @@ const program = (kind, bits, place)=>buildExe({ bits, codeSize: 0x1000,
                 go(CALL, 'g');
                 put(0x01, 0xc6); //                            add esi, eax
             }
-            else
+            else if (kind === 'switches')
             {
                 put(0x83, 0xc6, 0x03); //                      add esi, 3
                 go(CALL, 'swap');
+            }
+            else
+            {
+                // esp no address for a while: mov ebp, esp; mov esp, 7; mov ecx, 100
+                put(...W, 0x89, 0xe5, 0xbc, ...u32(7), 0xb9, ...u32(100));
+                label('more');
+                put(0x01, 0xe6, 0xff, 0xc9); //                add esi, esp; dec ecx
+                go(JNZ, 'more');
+                // mov esp, ebp; mov ecx, 900; and that many times push eax; pop edx; dec ecx
+                put(...W, 0x89, 0xec, 0xb9, ...u32(900));
+                label('push');
+                put(0x50, 0x5a, 0xff, 0xc9);
+                go(JNZ, 'push');
             }
             put(0xff, 0xcb); //                                dec ebx
             go(JNZ, 'turn');
@@ -155,7 +169,7 @@ const PLACES = [0x12000000, 0x30000000, 0x60000000, 0];
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {
-    for (const kind of /** @type {const} */ (['frames', 'switches']))
+    for (const kind of /** @type {const} */ (['frames', 'switches', 'number']))
     {
         test(`a ${bits}-bit program on stacks of its own ends as interpreted: ${kind}`, async()=>{
             // Past 4 GiB too, which only a 64-bit program is given.

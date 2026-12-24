@@ -2685,6 +2685,9 @@ export function createCorkHost(config){
         return changed;
     };
 
+    /** How many bytes of the space's one run its memory reaches, as last seen. */
+    const runEnd = ()=>(topWord === null ? /** @type {NonNullable<typeof spaceRun>} */ (spaceRun)
+        .bytes : topSeen * 0x10000);
     /**
      * Whether esp lies where code read as the space's one run cannot go: its accesses through
      * esp are plain ones, which trap past what the memory reaches. Where memory of the program's
@@ -2697,18 +2700,17 @@ export function createCorkHost(config){
             return false;
         }
         const esp = blockView.getUint32(inBlock.regs + 4 * 4, true);
-        const within = ()=>engine.runReaches(esp,
-            topWord === null ? spaceRun.bytes : topSeen * 0x10000);
-        if (within())
+        if (engine.runReaches(esp, runEnd()))
         {
             return false;
         }
         followTop();
-        if (within())
+        if (engine.runReaches(esp, runEnd()))
         {
             return false;
         }
-        if (esp > 0 && isBacked(esp - 1 >>> 16))
+        // The engine has memory of its own in the null range, where no stack lies.
+        if (esp > engine.NULL_RANGE && isBacked(esp - 1 >>> 16))
         {
             leftFor = 'a stack lies where its run does not reach';
             runtime.runLeft?.(true);
