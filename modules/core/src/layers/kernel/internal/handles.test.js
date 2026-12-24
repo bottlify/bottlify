@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { createMemory, openTable } from '@bottlify/cellar';
+import { RoomRefused, createMemory, openTable } from '@bottlify/cellar';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FIRST_HANDLE, createHandleTable } from './handles.js';
@@ -225,11 +225,6 @@ test('fragmented closes follow FIFO through growth, wrap, adoption and disposal'
     table.close(handles[0]);
     assert.equal(table.size(), 99);
     assert.equal(held.size, 1, 'no table for one closed range');
-    refuse = true;
-    assert.throws(()=>table.close(handles[2]), /no room/);
-    assert.equal(table.resolve(handles[2]), 2);
-    assert.equal(table.size(), 99);
-    refuse = false;
     const pending = [handles[0]];
     for (let i = 2; i < handles.length; i += 2)
     {
@@ -369,17 +364,30 @@ test('live rights and flags are in the run\'s table, even for sparse inherited h
     table.dispose();
 });
 
+/** A run with no room: a wait for it throws, and what does not wait is told. @type {any} */
+const noRoom = (/** @type {number} */ _bytes, /** @type {{ wait?: boolean }} */ options)=>{
+    if (options?.wait === false)
+    {
+        return -1;
+    }
+    throw new RoomRefused('no room', 'none');
+};
+
 test('refusing a larger table consumes neither a fresh nor a reused number', async t=>{
     const run = await createMemory({ memory: { hot: 8 << 20 } });
     t.after(()=>run.close());
     // 97 numbers, and a table that holds 96 before it grows.
     const table = createHandleTable({ run, limit: FIRST_HANDLE + 96 * 4 });
     const closed = table.open('thread', 'closed');
-    for (let i = 0; i < 95; i++)
+    for (let i = 0; i < 80; i++)
     {
         table.open('thread', i);
     }
-    const place = t.mock.method(run, 'place', ()=>{ throw new RangeError('no room'); });
+    const place = t.mock.method(run, 'place', noRoom);
+    for (let i = 80; i < 95; i++)
+    {
+        table.open('thread', i);
+    }
     assert.throws(()=>table.open('event', 'fresh'), /no room/);
     table.close(closed);
     assert.equal(table.open('event', 'last'), FIRST_HANDLE + 96 * 4, 'the fresh number is left');
@@ -387,5 +395,48 @@ test('refusing a larger table consumes neither a fresh nor a reused number', asy
     assert.equal(table.diagnostics().pendingReuse, 1);
     place.mock.restore();
     assert.equal(table.open('event', 'reused'), closed);
+    table.dispose();
+});
+
+test('there is room for the next handles before they are asked for', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const table = createHandleTable({ run });
+    // The first table takes 96: eight before that the next is made.
+    for (let i = 0; i < 80; i++)
+    {
+        table.open('thread', i);
+    }
+    const none = t.mock.method(run, 'place', noRoom);
+    while (none.mock.callCount() === 0)
+    {
+        table.open('thread', 'the room ahead refused is no failure of this one');
+    }
+    assert.equal(table.size(), 89);
+    table.room();
+    while (table.size() < 96)
+    {
+        table.open('thread', 'there are rows');
+    }
+    assert.throws(()=>table.room(), RoomRefused);
+    assert.throws(()=>table.open('event', 'none'), RoomRefused);
+    assert.equal(table.size(), 96);
+    none.mock.restore();
+    assert.equal(table.open('event', 'last'), FIRST_HANDLE + 96 * 4, 'no number was lost');
+    table.dispose();
+});
+
+test('a close does not fail for want of memory: its number is only not used again', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const table = createHandleTable({ run, limit: FIRST_HANDLE + 3 * 4 });
+    const handles = [0, 1, 2, 3].map(i=>table.open('event', i));
+    table.close(handles[0]);
+    const none = t.mock.method(run, 'place', noRoom);
+    assert.equal(table.close(handles[2]), 2);
+    assert.equal(table.typeOf(handles[2]), null);
+    none.mock.restore();
+    assert.equal(table.open('event', 'again'), handles[0]);
+    assert.throws(()=>table.open('event', 'none'), /exhausted/);
     table.dispose();
 });

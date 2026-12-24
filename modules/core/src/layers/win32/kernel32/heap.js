@@ -2434,9 +2434,11 @@ export function createHeapFunctions(host){
         }
         if (region)
         {
-            return answer(out, at, region.base, PAGE_EXECUTE_READWRITE,
-                region.base + region.size - at, MEM_COMMIT, PAGE_EXECUTE_READWRITE,
-                MEM_PRIVATE);
+            // A stack is data: a collector looks for its bottom by PAGE_READWRITE, and found
+            // none it scans nothing of it.
+            const protection = region.kind === 'stack' ? PAGE_READWRITE : PAGE_EXECUTE_READWRITE;
+            return answer(out, page, region.base, protection, region.base + region.size - page,
+                MEM_COMMIT, protection, MEM_PRIVATE);
         }
         const next = host.nextRegionAfter ? host.nextRegionAfter(at) : null;
         let limit = next ? next.base : spaceTop();
@@ -4492,6 +4494,7 @@ export function createHeapFunctions(host){
         DiscardVirtualMemory: {
             wholeSizes: true,
             sig: 'DWORD DiscardVirtualMemory(PVOID VirtualAddress, SIZE_T Size)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([address, size])=>hinted('discard', address, size),
         },
@@ -4504,6 +4507,7 @@ export function createHeapFunctions(host){
         OfferVirtualMemory: {
             wholeSizes: true,
             sig: 'DWORD OfferVirtualMemory(PVOID VirtualAddress, SIZE_T Size, DWORD Priority)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([address, size, priority])=>((priority >>> 0) < 1 || (priority >>> 0) > 4
                 || pageOffset(address, size) ? ERROR_INVALID_PARAMETER
@@ -4517,6 +4521,7 @@ export function createHeapFunctions(host){
         ReclaimVirtualMemory: {
             wholeSizes: true,
             sig: 'DWORD ReclaimVirtualMemory(PVOID VirtualAddress, SIZE_T Size)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([address, size])=>(pageOffset(address, size) ? ERROR_INVALID_PARAMETER
                 : hinted('reclaim', address, size)),

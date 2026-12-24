@@ -2389,7 +2389,9 @@ export function createCorkHost(config){
             {
                 into.set(padded(from, size), at + offset);
             }
-            else if (words && from % 4 === 0)
+            // Each piece its own dwords: one past a frame's end may begin on one in the source and
+            // inside one of the destination.
+            else if (words && (from | offset | size) % 4 === 0)
             {
                 const source = ramWord + from / 4;
                 ramWords.copyWithin(first + (at + offset) / 4, source, source + size / 4);
@@ -4517,18 +4519,12 @@ export function createCorkHost(config){
         compiledInterpreter: ()=>wasmTier?.compiled?.(true) ?? null,
         /** @param {import('../engine.js').WasmInterpreterModule} seed */
         reuseInterpreter: seed=>wasmTier?.reuse?.(seed) === true,
-        corkDiagnostics: ()=>({
-            ...runtime.diagnostics(frames?.kindOf),
-            frameBacking: frames ? { ...frames.figures(), callers: callerTotals() }
-                : undefined,
-            // Entries that read a page not their frame's, or one paged out: none in a sound table.
-            frameAudit: frames?.audit(),
+        /** What the translator and its host count, nothing they hold walked. */
+        corkFigures: ()=>({
+            ...(runtime.figures ?? runtime.diagnostics)(),
             // Whether its memory lies in one run (`flatSpace`), and why not where it was asked.
             oneRun: spaceRun !== null,
             noRunFor,
-            // How its frames lie to their homes there, and when and why its code left it.
-            ...spaceRun === null ? {} : { runHomes: homesNow(), runLeft },
-            translationMemory: translationMemory(),
             // Whether it runs in the run's one memory, its frames from the run's account.
             inRunMemory: spaced,
             ...wasmTier === null ? {} : { interpretedRelaxedReads: wasmTier.relaxedReads() },
@@ -4538,6 +4534,21 @@ export function createCorkHost(config){
             interpreted: interpretedSoFar(),
             ...untiered.length === 0 ? {} : { untiered: [...untiered] },
         }),
+        /** The translator's whole report: its regions, the store and every frame walked. */
+        corkDiagnostics(){
+            return {
+                ...this.corkFigures(),
+                ...runtime.diagnostics(frames?.kindOf),
+                frameBacking: frames ? { ...frames.figures(), callers: callerTotals() }
+                    : undefined,
+                // Entries that read a page not their frame's, or one paged out: none in a sound
+                // table.
+                frameAudit: frames?.audit(),
+                // How its frames lie to their homes there, and when and why its code left it.
+                ...spaceRun === null ? {} : { runHomes: homesNow(), runLeft },
+                translationMemory: translationMemory(),
+            };
+        },
 
         /** Lets the machine run: slices until it halts or is stopped. */
         run(){

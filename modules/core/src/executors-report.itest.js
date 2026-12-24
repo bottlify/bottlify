@@ -23,7 +23,7 @@ test('two executors that run translated code have what they ran in the report, a
         imagePath: 'C:\\threads.exe', cpu: { cores: 3 }, cork: { config: { workerUrl: WORKER } } });
     t.after(()=>app.dispose());
     app.run({ maxTurns: Infinity }).catch(()=>{});
-    const rows = ()=>/** @type {any} */ (app.diagnostics().find(
+    const rows = ()=>/** @type {any} */ (app.debug.tables().find(
         (/** @type {any} */ layer)=>layer.name === 'cpu')).metrics.executors;
     // Each answers once, early, and nobody asks again while they run: as a game is played.
     for (let asked = []; asked.length < 2 || asked.some((/** @type {any} */ row)=>row.waiting);)

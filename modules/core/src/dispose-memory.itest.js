@@ -8,7 +8,8 @@
  * A run's memory goes once its app is disposed: nothing of the engine holds it
  * past the run. A registry a module kept (a thread's held registers, a texture's
  * held bytes), or a table a translation left, held every run's memory for the life of
- * the process - a page that started a second program kept the first's.
+ * the process - a page that started a second program kept the first's. A page that keeps
+ * the app itself holds none of it either.
  */
 
 import { test } from 'node:test';
@@ -16,6 +17,7 @@ import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { createApp } from './app.js';
+import { createApp as createPackaged } from './index.js';
 import { GUEST_KEY } from './system/buffers.js';
 import { releaseWorkspace } from '../../cork/src/emit/workspace.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
@@ -32,15 +34,18 @@ const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>
 releaseWorkspace();
 
 const FRAMES = 40;
+const exits = ()=>buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] },
+    code: ({ iat })=>[0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess'))] });
 /**
  * Programs whose paths each have scratch of their own; those that draw run code enough to be
- * translated on this thread. One that never ends is stopped.
- * @type {Record<string, { program: () => Uint8Array, draws?: boolean, stopped?: boolean }>}
+ * translated on this thread. One that never ends is stopped; `held` is the package's own app,
+ * kept past its end.
+ * @type {Record<string, { program: () => Uint8Array, draws?: boolean, stopped?: boolean,
+ *     held?: boolean }>}
  */
 const PROGRAMS = {
-    'that only exits': { program: ()=>buildExe({
-        imports: { 'KERNEL32.dll': ['ExitProcess'] },
-        code: ({ iat })=>[0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess'))] }) },
+    'that only exits': { program: exits },
+    'whose app the page keeps': { program: exits, held: true },
     'of GDI': { program: gdiFramesProgram, draws: true, stopped: true },
     'of OpenGL': { program: ()=>glFramesProgram({ frames: FRAMES, draws: 50, stream: true }),
         draws: true },
@@ -49,15 +54,18 @@ const PROGRAMS = {
         draws: true },
 };
 
-/** @param {() => Uint8Array} program @param {boolean} draws @param {boolean} stopped */
-async function played(program, draws, stopped){
+/** @param {() => Uint8Array} program @param {boolean} draws @param {boolean} stopped
+ * @param {boolean} held */
+async function played(program, draws, stopped, held){
     const gpu = draws ? createFakeDevice({ quiet: true }) : null;
     if (gpu)
     {
         Object.assign(gpu.device, { features: new Set(),
             createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     }
-    const app = await createApp({ executable: program(), imagePath: 'C:\\App\\quiet.exe',
+    const create = held ? createPackaged : createApp;
+    const app = await create({ executable: program(), imagePath: 'C:\\App\\quiet.exe',
+        ...(held ? { host: 'thread' } : {}),
         ...(gpu ? { device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
             canvas: gpu.canvas,
             adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } } : {}) });
@@ -72,9 +80,11 @@ async function played(program, draws, stopped){
         await run;
     }
     await app.dispose();
+    return held ? app : null;
 }
 
-for (const [name, { program, draws = false, stopped = false }] of Object.entries(PROGRAMS))
+for (const [name, { program, draws = false, stopped = false, held = false }]
+    of Object.entries(PROGRAMS))
 {
     test(`the memory of a disposed app is collected: a program ${name}`, { timeout: 120_000 },
         async()=>{
@@ -94,7 +104,7 @@ for (const [name, { program, draws = false, stopped = false }] of Object.entries
                 } };
             try
             {
-                await played(program, draws, stopped);
+                const kept = await played(program, draws, stopped, held);
                 const left = ()=>made - gone;
                 for (let tries = 0; tries < 50 && left() > 0; tries++)
                 {
@@ -103,6 +113,7 @@ for (const [name, { program, draws = false, stopped = false }] of Object.entries
                 }
                 assert.ok(made > 0, 'the run\'s memory was seen made');
                 assert.equal(gone, made, 'every memory of the run collected');
+                assert.equal(kept !== null, held);
             }
             finally
             {

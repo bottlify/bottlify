@@ -144,12 +144,12 @@ test('the calls the ring carries reach the context in order, before anything rea
             assert.deepEqual([...out.subarray(OUT.buffer, OUT.buffer + 10)],
                 [1, 2, 3, 9, 10, 11, 12, 13, 9, 10], 'the data and the data over it');
             assert.equal(view.getUint32(OUT.bufferSize, true), 6, 'a store with no data');
-            const graphics = app.diagnostics().find((/** @type {any} */ layer)=>
+            const graphics = app.debug.tables().find((/** @type {any} */ layer)=>
                 layer.name === 'graphics');
             const carried = graphics?.metrics?.seam?.openglCommandCalls ?? 0;
             assert.ok(carried >= ITERATIONS * 4 * 0.9,
                 `${carried} calls carried by the ring, of ${ITERATIONS * 4}`);
-            const bridge = app.diagnostics().find((/** @type {any} */ layer)=>
+            const bridge = app.debug.tables().find((/** @type {any} */ layer)=>
                 layer.name === 'bridge');
             /** @type {string[]} */
             const byFunction = bridge?.metrics?.byFunction ?? [];

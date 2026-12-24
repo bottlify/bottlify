@@ -265,7 +265,7 @@
  *           processors the program is told it has -- by every road Windows has to say
  *           it -- and the executors that run its threads at once, each a worker past
  *           the process's own thread; 1 to 32. Unset, in a browser whose page can share
- *           memory two fewer than the host's processors, at most eight
+ *           memory two fewer than the host's processors, at most two
  *           (`automaticCores`); elsewhere, and in node unless `BOTTLIFY_CORES` names
  *           them, one. On a page that cannot share memory the program runs on one and
  *           is told of one.
@@ -389,8 +389,8 @@
  *           [graphics]
  *           The graphics layer's configuration (docs/core/configuration.md,
  *           graphics), forwarded to it as given: `compressedTextures`
- *           turns the block-compressed upload path on where the device has the
- *           feature (BC, or for OpenGL's DXT1 ASTC where there is no BC), and
+ *           false decodes DXT textures, which otherwise stay blocks where the device
+ *           has the feature (BC, or for OpenGL's DXT1 ASTC where there is no BC), and
  *           `maxFrameLatency` is how many frames the device may
  *           still be working on when a present answers (three; zero for no
  *           bound), a bound the run's presenter keeps. `graphics.presenter` is

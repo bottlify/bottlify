@@ -67,7 +67,8 @@
      "turn cellar/src/bell.js": 225
     },
     "numbers": 850,
-    "waits": 1.32
+    "waits": 1.32,
+    "numbersWaits": 1.36
    }
   },
   "sound-heard": {
@@ -86,7 +87,8 @@
      "woken cellar/src/bell.js": 51.3
     },
     "numbers": 906,
-    "waits": 1.3
+    "waits": 1.3,
+    "numbersWaits": 1.49
    },
    "audio": {
     "sites": {
@@ -112,7 +114,8 @@
      "woken cellar/src/bell.js": 45.8
     },
     "numbers": 1390,
-    "waits": 1.26
+    "waits": 1.26,
+    "numbersWaits": 1.45
    },
    "audio": {
     "sites": {
@@ -148,7 +151,8 @@
      "woken cellar/src/bell.js": 418
     },
     "numbers": 3300,
-    "waits": 3.59
+    "waits": 3.59,
+    "numbersWaits": 3.68
    },
    "audio": {
     "sites": {
@@ -178,7 +182,8 @@
      "woken cellar/src/bell.js": 98.1
     },
     "numbers": 1760,
-    "waits": 1.8
+    "waits": 1.8,
+    "numbersWaits": 1.82
    },
    "audio": {
     "sites": {
@@ -191,126 +196,126 @@
   "gdi": {
    "engine": {
     "sites": {
-     "(anonymous) modules/core/src/layers/cpu/module.js": 39.4,
-     "(anonymous) modules/core/src/layers/graphics/gdi/channels.js": 33.7,
-     "(anonymous) modules/core/src/layers/graphics/gdi/context.js": 35.3,
-     "(anonymous) modules/core/src/layers/graphics/gdi/screen.js": 758,
-     "(anonymous) modules/core/src/layers/win32/gdi32/drawing.js": 23.1,
-     "(anonymous) modules/core/src/layers/win32/gdi32/regions.js": 83.8,
-     "(anonymous) modules/core/src/layers/win32/user32/after-wait.js": 10.4,
-     "(anonymous) modules/core/src/layers/win32/user32/paint.js": 100,
-     "(no JS caller)": 95.7,
-     "Entry modules/core/src/layers/kernel/internal/handles.js": 10.6,
-     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 25.9,
-     "bandsOf modules/core/src/layers/win32/gdi32/regions.js": 1410,
-     "batchesOut modules/cork/src/runtime/translators.js": 30.9,
-     "beginPaint modules/core/src/layers/win32/user32/paint.js": 53.1,
-     "bind modules/core/src/layers/graphics/gdi/context.js": 37.9,
-     "bitBlt modules/core/src/layers/graphics/gdi/blit.js": 70.3,
-     "call modules/core/src/layers/bridge/internal/callback.js": 150,
-     "callGuest modules/core/src/layers/bridge/module.js": 24.9,
-     "callProcedure modules/core/src/layers/win32/user32/windows.js": 45.6,
-     "chain modules/core/src/layers/bridge/internal/parking.js": 48.8,
-     "channelsOf modules/core/src/layers/graphics/gdi/channels.js": 63.9,
-     "clientOrigin modules/core/src/layers/win32/user32/frame.js": 38.8,
-     "clientRect modules/core/src/layers/win32/user32/frame.js": 152,
-     "clientSize modules/core/src/layers/win32/user32/frame.js": 41,
-     "clipAreaOf modules/core/src/layers/win32/gdi32/drawing.js": 54.4,
-     "clipOf modules/core/src/layers/win32/gdi32/drawing.js": 104,
-     "clipped modules/core/src/layers/graphics/gdi/context.js": 6.58,
-     "clippedPieces modules/core/src/layers/graphics/gdi/context.js": 13.8,
-     "compose modules/core/src/layers/graphics/gdi/screen.js": 948,
-     "contextOn modules/core/src/layers/win32/user32/paint.js": 28,
-     "coveringOf modules/core/src/layers/win32/user32/windows.js": 12.7,
-     "createContext modules/core/src/layers/win32/gdi32/functions.js": 194,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 90.3,
-     "defWindowProc modules/core/src/layers/win32/user32/windows.js": 35.8,
-     "defaultFor modules/core/src/layers/win32/user32/windows.js": 58.8,
-     "destroyContext modules/core/src/layers/win32/gdi32/functions.js": 21.4,
-     "dibSurface modules/core/src/layers/graphics/gdi/dib.js": 339,
-     "dispatch modules/core/src/layers/win32/module.js": 85.9,
-     "done modules/core/src/layers/win32/user32/windows.js": 13.3,
-     "drawnAreaOf modules/core/src/layers/win32/gdi32/drawing.js": 193,
-     "end modules/core/src/layers/graphics/webgpu/backend.js": 48.1,
-     "endSleep cellar/src/bell.js": 35.7,
-     "enter modules/core/src/layers/bridge/internal/callback.js": 38.9,
-     "enterRegion modules/cork/src/emit/region.js": 3.5,
-     "expandRow modules/core/src/layers/graphics/webgpu/internal/presenter.js": 32.8,
-     "finish modules/core/src/layers/bridge/internal/callback.js": 14.3,
-     "flushPending modules/core/src/layers/graphics/webgpu/internal/presenter.js": 60.6,
-     "forEachSelection modules/core/src/layers/win32/gdi32/functions.js": 61.8,
-     "frameOf modules/core/src/layers/win32/user32/frame.js": 188,
-     "freeTranslator modules/cork/src/runtime/translators.js": 30.3,
-     "gdiDrawing modules/core/src/layers/graphics/module.js": 923,
-     "get cellar/src/table.js": 138,
-     "handler modules/core/src/layers/win32/gdi32/drawing.js": 80.2,
-     "handler modules/core/src/layers/win32/gdi32/functions.js": 10.4,
-     "handler modules/core/src/layers/win32/kernel32/process.js": 10.4,
-     "handler modules/core/src/layers/win32/user32/windows.js": 3.53,
-     "hashOf cellar/src/dictionary.js": 12.8,
-     "holesOf modules/core/src/layers/win32/user32/frame.js": 13.7,
-     "hooks modules/core/src/layers/bridge/internal/dispatch.js": 13.9,
-     "intersect modules/core/src/layers/win32/user32/frame.js": 77.3,
-     "intersectArea modules/core/src/layers/win32/gdi32/rects.js": 287,
-     "intersectAreas modules/core/src/layers/win32/user32/paint.js": 27.8,
-     "intersectRect modules/core/src/layers/graphics/gdi/surface.js": 329,
-     "intersectRect modules/core/src/layers/win32/gdi32/rects.js": 58.8,
-     "js-to-wasm:iiiiii:i wasm": 17,
-     "keep modules/core/src/layers/graphics/webgpu/internal/run-screen.js": 54.6,
-     "mapsAway modules/core/src/layers/win32/gdi32/drawing.js": 72.8,
-     "mergeIntervals modules/core/src/layers/win32/gdi32/regions.js": 297,
-     "messageOf modules/core/src/layers/win32/common/pointers.js": 27.9,
-     "open modules/core/src/layers/kernel/internal/handles.js": 12.8,
-     "over cellar/src/link.js": 25.4,
-     "paintEnds modules/core/src/layers/win32/user32/caret.js": 14.1,
-     "paintStarts modules/core/src/layers/win32/user32/caret.js": 16.2,
-     "paramsOf modules/core/src/layers/win32/common/pointers.js": 20.4,
-     "presentDesktop modules/core/src/layers/graphics/module.js": 174,
-     "presentTo modules/core/src/process/layer-config.js": 44.1,
-     "pushBand modules/core/src/layers/win32/gdi32/regions.js": 103,
-     "readBitmapInfoHeader modules/core/src/layers/win32/gdi32/structs.js": 35.8,
-     "readDib modules/core/src/layers/win32/gdi32/drawing.js": 241,
-     "readMessage modules/core/src/layers/win32/user32/structs.js": 19.4,
-     "readPhysical modules/core/src/layers/cpu/internal/cork-host.js": 57.6,
-     "readRow modules/core/src/layers/graphics/gdi/dib.js": 26.8,
-     "rectsOf modules/core/src/layers/win32/gdi32/regions.js": 183,
-     "release modules/core/src/layers/win32/gdi32/functions.js": 16.5,
-     "relinkStep modules/cork/src/runtime/relink.js": 54.2,
-     "run modules/core/src/process/controller.js": 308,
-     "setBrushOrgEx modules/core/src/layers/graphics/gdi/context.js": 12.9,
-     "setDIBitsToDevice modules/core/src/layers/graphics/gdi/context.js": 26.9,
-     "setDIBitsToDevice modules/core/src/layers/graphics/gdi/dib.js": 23.2,
-     "setVisible modules/core/src/layers/win32/gdi32/drawing.js": 66.1,
-     "settle modules/core/src/layers/bridge/internal/callback.js": 10.2,
-     "shapeRects modules/core/src/layers/win32/user32/frame.js": 59.1,
-     "showNow modules/core/src/layers/graphics/webgpu/internal/run-screen.js": 156,
-     "shown modules/core/src/layers/graphics/webgpu/internal/run-screen.js": 31.7,
-     "sleep modules/core/src/layers/kernel/module.js": 23.4,
-     "sleepOver cellar/src/bell.js": 10.4,
-     "startOf modules/core/src/layers/bridge/internal/callback.js": 25,
-     "store cellar/src/table.js": 3.44,
-     "supplied modules/core/src/layers/graphics/gdi/dib.js": 265,
-     "surfaceBounds modules/core/src/layers/graphics/gdi/surface.js": 158,
-     "surfaceOf modules/core/src/layers/win32/gdi32/functions.js": 58.2,
-     "surfaceOf modules/core/src/layers/win32/user32/windows.js": 37.3,
-     "surfaces modules/core/src/layers/win32/user32/windows.js": 140,
-     "suspend modules/core/src/layers/bridge/module.js": 79.9,
-     "sweepNext cellar/src/keeper.js": 3.4,
-     "takeNext modules/core/src/layers/win32/user32/windows.js": 17.5,
-     "transform modules/core/src/layers/win32/gdi32/functions.js": 77.9,
-     "translated modules/core/src/layers/win32/user32/unicode.js": 35.9,
-     "translatorReady modules/cork/src/runtime/translators.js": 30.9,
-     "turn cellar/src/bell.js": 77.6,
-     "updateOf modules/core/src/layers/win32/user32/paint.js": 9.62,
-     "viewOf modules/core/src/layers/graphics/gdi/surface.js": 230,
-     "visibleArea modules/core/src/layers/win32/user32/paint.js": 143,
-     "watchDispatch modules/core/src/layers/win32/user32/windows.js": 111,
-     "windowOrigin modules/core/src/layers/win32/user32/frame.js": 164,
-     "windowRect modules/core/src/layers/win32/user32/frame.js": 324,
-     "windowView modules/core/src/layers/graphics/gdi/screen.js": 501
+     "(anonymous) modules/core/src/layers/cpu/module.js": 55.7,
+     "(anonymous) modules/core/src/layers/graphics/gdi/channels.js": 63.9,
+     "(anonymous) modules/core/src/layers/graphics/gdi/context.js": 45.6,
+     "(anonymous) modules/core/src/layers/graphics/gdi/screen.js": 988,
+     "(anonymous) modules/core/src/layers/win32/gdi32/drawing.js": 18.6,
+     "(anonymous) modules/core/src/layers/win32/gdi32/regions.js": 104,
+     "(anonymous) modules/core/src/layers/win32/user32/after-wait.js": 25.6,
+     "(anonymous) modules/core/src/layers/win32/user32/paint.js": 115,
+     "(no JS caller)": 111,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 34.4,
+     "bandsOf modules/core/src/layers/win32/gdi32/regions.js": 1880,
+     "batchesOut modules/cork/src/runtime/translators.js": 44.7,
+     "beginPaint modules/core/src/layers/win32/user32/paint.js": 65.9,
+     "bind modules/core/src/layers/graphics/gdi/context.js": 53.5,
+     "bitBlt modules/core/src/layers/graphics/gdi/blit.js": 90.6,
+     "call modules/core/src/layers/bridge/internal/callback.js": 219,
+     "callGuest modules/core/src/layers/bridge/module.js": 27.3,
+     "callProcedure modules/core/src/layers/win32/user32/windows.js": 49.7,
+     "chain modules/core/src/layers/bridge/internal/parking.js": 60.2,
+     "channelsOf modules/core/src/layers/graphics/gdi/channels.js": 65.3,
+     "clientOrigin modules/core/src/layers/win32/user32/frame.js": 58.1,
+     "clientRect modules/core/src/layers/win32/user32/frame.js": 182,
+     "clientSize modules/core/src/layers/win32/user32/frame.js": 62.4,
+     "clipAreaOf modules/core/src/layers/win32/gdi32/drawing.js": 54.5,
+     "clipOf modules/core/src/layers/win32/gdi32/drawing.js": 140,
+     "clipped modules/core/src/layers/graphics/gdi/context.js": 10.6,
+     "clippedPieces modules/core/src/layers/graphics/gdi/context.js": 21,
+     "compose modules/core/src/layers/graphics/gdi/screen.js": 1330,
+     "contextOn modules/core/src/layers/win32/user32/paint.js": 46.8,
+     "coveringOf modules/core/src/layers/win32/user32/windows.js": 23.5,
+     "createContext modules/core/src/layers/win32/gdi32/functions.js": 279,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 97.5,
+     "defWindowProc modules/core/src/layers/win32/user32/windows.js": 42.8,
+     "defaultFor modules/core/src/layers/win32/user32/windows.js": 96.2,
+     "destroyContext modules/core/src/layers/win32/gdi32/functions.js": 45,
+     "dibSurface modules/core/src/layers/graphics/gdi/dib.js": 527,
+     "dispatch modules/core/src/layers/win32/module.js": 113,
+     "done modules/core/src/layers/win32/user32/windows.js": 10.3,
+     "drawnAreaOf modules/core/src/layers/win32/gdi32/drawing.js": 243,
+     "endSleep cellar/src/bell.js": 55.9,
+     "enter modules/core/src/layers/bridge/internal/callback.js": 47.7,
+     "enterRegion modules/cork/src/emit/region.js": 10.4,
+     "expandRow modules/core/src/layers/graphics/webgpu/internal/presenter.js": 102,
+     "finish modules/core/src/layers/bridge/internal/callback.js": 15.6,
+     "flushPending modules/core/src/layers/graphics/webgpu/internal/presenter.js": 83.1,
+     "forEachSelection modules/core/src/layers/win32/gdi32/functions.js": 79.9,
+     "frameOf modules/core/src/layers/win32/user32/frame.js": 209,
+     "freeTranslator modules/cork/src/runtime/translators.js": 85.8,
+     "fresh modules/core/src/layers/graphics/gdi/screen.js": 39.4,
+     "gdiDrawing modules/core/src/layers/graphics/module.js": 998,
+     "get cellar/src/table.js": 194,
+     "handler modules/core/src/layers/win32/gdi32/drawing.js": 232,
+     "handler modules/core/src/layers/win32/gdi32/functions.js": 54.2,
+     "handler modules/core/src/layers/win32/kernel32/process.js": 25.6,
+     "handler modules/core/src/layers/win32/user32/windows.js": 25.7,
+     "hashOf cellar/src/dictionary.js": 13,
+     "holesOf modules/core/src/layers/win32/user32/frame.js": 22.4,
+     "hooks modules/core/src/layers/bridge/internal/dispatch.js": 27.3,
+     "intersect modules/core/src/layers/win32/user32/frame.js": 83.2,
+     "intersectArea modules/core/src/layers/win32/gdi32/rects.js": 365,
+     "intersectAreas modules/core/src/layers/win32/user32/paint.js": 50.2,
+     "intersectRect modules/core/src/layers/graphics/gdi/surface.js": 454,
+     "intersectRect modules/core/src/layers/win32/gdi32/rects.js": 99.4,
+     "js-to-wasm:iiiiii:i wasm": 22.7,
+     "keep modules/core/src/layers/graphics/webgpu/internal/run-screen.js": 65.5,
+     "leave modules/core/src/layers/cpu/internal/cork-host.js": 16.7,
+     "mapsAway modules/core/src/layers/win32/gdi32/drawing.js": 87,
+     "mergeIntervals modules/core/src/layers/win32/gdi32/regions.js": 510,
+     "messageOf modules/core/src/layers/win32/common/pointers.js": 40.5,
+     "over cellar/src/link.js": 51.7,
+     "paintEnds modules/core/src/layers/win32/user32/caret.js": 18.1,
+     "paintStarts modules/core/src/layers/win32/user32/caret.js": 27.5,
+     "paramsOf modules/core/src/layers/win32/common/pointers.js": 19.6,
+     "presentDesktop modules/core/src/layers/graphics/module.js": 128,
+     "presentTo modules/core/src/process/layer-config.js": 55.5,
+     "pushBand modules/core/src/layers/win32/gdi32/regions.js": 167,
+     "readBitmapInfoHeader modules/core/src/layers/win32/gdi32/structs.js": 36.9,
+     "readDib modules/core/src/layers/win32/gdi32/drawing.js": 330,
+     "readMessage modules/core/src/layers/win32/user32/structs.js": 27.1,
+     "readPhysical modules/core/src/layers/cpu/internal/cork-host.js": 87.6,
+     "readRow modules/core/src/layers/graphics/gdi/dib.js": 31.6,
+     "rectsOf modules/core/src/layers/win32/gdi32/regions.js": 249,
+     "release modules/core/src/layers/win32/gdi32/functions.js": 22.7,
+     "relinkStep modules/cork/src/runtime/relink.js": 72.1,
+     "run modules/core/src/process/controller.js": 396,
+     "setBrushOrgEx modules/core/src/layers/graphics/gdi/context.js": 10.3,
+     "setDIBitsToDevice modules/core/src/layers/graphics/gdi/context.js": 40.7,
+     "setDIBitsToDevice modules/core/src/layers/graphics/gdi/dib.js": 32.8,
+     "setVisible modules/core/src/layers/win32/gdi32/drawing.js": 99.5,
+     "settle modules/core/src/layers/bridge/internal/callback.js": 17.2,
+     "shapeRects modules/core/src/layers/win32/user32/frame.js": 67.3,
+     "showNow modules/core/src/layers/graphics/webgpu/internal/run-screen.js": 242,
+     "shown modules/core/src/layers/graphics/webgpu/internal/run-screen.js": 39.6,
+     "sleep modules/core/src/layers/kernel/module.js": 18.1,
+     "sleepOver cellar/src/bell.js": 20.5,
+     "startOf modules/core/src/layers/bridge/internal/callback.js": 35.3,
+     "supplied modules/core/src/layers/graphics/gdi/dib.js": 368,
+     "surfaceBounds modules/core/src/layers/graphics/gdi/surface.js": 223,
+     "surfaceOf modules/core/src/layers/win32/gdi32/functions.js": 77.8,
+     "surfaceOf modules/core/src/layers/win32/user32/windows.js": 49,
+     "surfaces modules/core/src/layers/win32/user32/windows.js": 192,
+     "suspend modules/core/src/layers/bridge/module.js": 102,
+     "sweepNext cellar/src/keeper.js": 4.75,
+     "takeNext modules/core/src/layers/win32/user32/windows.js": 20.7,
+     "transform modules/core/src/layers/win32/gdi32/functions.js": 100,
+     "translateNow modules/cork/src/runtime/forming.js": 26.2,
+     "translated modules/core/src/layers/win32/user32/unicode.js": 48,
+     "translatorReady modules/cork/src/runtime/translators.js": 36.6,
+     "turn cellar/src/bell.js": 101,
+     "updateOf modules/core/src/layers/win32/user32/paint.js": 14.7,
+     "viewOf modules/core/src/layers/graphics/gdi/surface.js": 301,
+     "visibleArea modules/core/src/layers/win32/user32/paint.js": 212,
+     "watchDispatch modules/core/src/layers/win32/user32/windows.js": 154,
+     "windowOrigin modules/core/src/layers/win32/user32/frame.js": 200,
+     "windowRect modules/core/src/layers/win32/user32/frame.js": 387,
+     "windowView modules/core/src/layers/graphics/gdi/screen.js": 701
     },
-    "numbers": 1930,
-    "waits": 0.249
+    "numbers": 2510,
+    "waits": 0.333,
+    "numbersWaits": 0.333
    },
    "graphics": {
     "sites": {},
@@ -479,7 +484,8 @@
      "woken cellar/src/bell.js": 10.6
     },
     "numbers": 1300,
-    "waits": 3.22
+    "waits": 3.22,
+    "numbersWaits": 2.61
    },
    "graphics": {
     "sites": {
@@ -526,7 +532,8 @@
      "woken cellar/src/bell.js": 10.6
     },
     "numbers": 747,
-    "waits": 4.5
+    "waits": 4.5,
+    "numbersWaits": 4.41
    },
    "graphics": {
     "sites": {
@@ -571,7 +578,8 @@
      "woken cellar/src/bell.js": 6.36
     },
     "numbers": 649,
-    "waits": 4.39
+    "waits": 4.39,
+    "numbersWaits": 4.44
    },
    "graphics": {
     "sites": {
@@ -623,7 +631,8 @@
      "turn cellar/src/bell.js": 134
     },
     "numbers": 13700,
-    "waits": 2.24
+    "waits": 2.24,
+    "numbersWaits": 2.26
    },
    "graphics": {
     "sites": {
@@ -658,7 +667,6 @@
      "forcedStep modules/cork/src/runtime/diagnostics.js": 210,
      "goOn modules/core/src/layers/graphics/remote/ring.js": 88.3,
      "handler modules/core/src/layers/win32/gdi32/drawing.js": 58.4,
-     "heldWindow modules/cork/src/runtime/variants.js": 331,
      "hold modules/core/src/layers/memory/internal/page-holds.js": 577,
      "lookAsync cellar/src/bell.js": 276,
      "moveFrom cellar/src/lending.js": 211,
@@ -674,7 +682,8 @@
      "woken cellar/src/bell.js": 85.2
     },
     "numbers": 3420,
-    "waits": 4.18
+    "waits": 4.18,
+    "numbersWaits": 3.79
    },
    "graphics": {
     "sites": {
@@ -769,7 +778,8 @@
      "woken cellar/src/bell.js": 31.3
     },
     "numbers": 1780,
-    "waits": 3.13
+    "waits": 3.13,
+    "numbersWaits": 3.51
    },
    "graphics": {
     "sites": {

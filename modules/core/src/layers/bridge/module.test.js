@@ -19,6 +19,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { RoomRefused } from '@bottlify/cellar';
 import { bridgeModule } from './module.js';
 import { Level } from '../log/internal/journal.js';
 import { withPointers } from '../memory/pointers.fixture.js';
@@ -498,7 +499,7 @@ test('the diagnostics table carries the last 256 calls in detail, not the whole 
         machine.trap(machine.lastTrap(), machine.main, MAIN.top - 0x100);
     }
     await settle();
-    const detailed = /** @type {any} */ (bridgeModule.diagnostics()).metrics.recentDetailed;
+    const detailed = /** @type {any} */ (bridgeModule.diagnostics()).whole().recentDetailed;
     assert.equal(detailed.length, 256);
     assert.equal(detailed.at(-1).name, 'TEST.dll!Often');
     await bridgeModule.dispose();
@@ -590,6 +591,33 @@ test('steps a handler answers with enter each guest call in the slice the call c
     assert.equal(machine.regs.eip, 0x00401000);
     assert.equal(machine.regs.esp, esp + 4 + 4);
     assert.deepEqual(machine.resumed, []);
+});
+
+test('a call refused memory after it waited, or between its steps, is answered too', async()=>{
+    const machine = await bridge();
+    const sig = 'HRESULT Later(void)';
+    const refused = ()=>new RoomRefused('no page', 'none');
+    machine.api.register('TEST.dll!Later', { sig, handler: ()=>Promise.reject(refused()) });
+    machine.trap(machine.lastTrap(), machine.main, MAIN.top - 0x100);
+    await settle();
+    assert.equal(machine.resumed.length, 1, 'the thread goes on');
+    assert.equal(machine.resumed[0].returnValue >>> 0, 0x8007000e);
+    assert.equal(machine.api.suspended(), 0);
+
+    machine.api.register('TEST.dll!Steps', { sig, handler: ()=>machine.api.drive(
+        (/** @returns {import('./internal/drive.js').Steps} */ function*(){
+            yield { entry: 0x00402000, args: [] };
+            throw refused();
+        })()) });
+    const esp = MAIN.top - 0x100;
+    machine.trap(machine.lastTrap(), machine.main, esp);
+    assert.equal(machine.regs.eip, 0x00402000);
+    machine.regs.ecx = 7;
+    machine.trap(/** @type {number} */ (machine.api.sentinelTrap()), machine.main, esp);
+    await settle();
+    assert.equal(machine.api.suspended(), 0);
+    assert.equal(machine.resumed.length, 2);
+    assert.equal(machine.resumed[1].returnValue >>> 0, 0x8007000e);
 });
 
 test('steps that call the guest for nothing answer as a plain handler does', async()=>{

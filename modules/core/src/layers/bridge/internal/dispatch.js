@@ -10,7 +10,10 @@ import {
 } from './arguments.js';
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
-import { isDeclared, placesByHand, shapeOf } from '../../../system/signature.js';
+import { roomDenied } from '../../../system/byte-range.js';
+import { isDeclared, noRoomFor, placesByHand, shapeOf } from '../../../system/signature.js';
+
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 
 /**
  * A trap becomes a host call.
@@ -35,6 +38,10 @@ import { isDeclared, placesByHand, shapeOf } from '../../../system/signature.js'
  * @property {number} [saved]  Bytes of registers the stub pushed below the
  *     caller's frame before trapping, to be restored and dropped afterwards:
  *     a forwarding stub keeps the registers the real function will read.
+ * @property {string} [sig]  The signature, whose result's type says what the function answers
+ *     when there is no memory for it (`refuse`).
+ * @property {number} [noRoom]  That answer where the type does not tell it: 0 and -1 with the
+ *     last error set, any other a code of its own.
  * @property {boolean} [lastError]  Whether the function can leave a thread
  *     error behind, so the trace reads it afterwards. Default true; a COM
  *     method answers with an HRESULT and never touches it.
@@ -180,6 +187,7 @@ import { isDeclared, placesByHand, shapeOf } from '../../../system/signature.js'
  * @property {boolean} zeroExtends  A 64-bit caller of a function that answers an address:
  *     an answer that comes after a wait goes into RAX zero-extended, as one in place does.
  * @property {any} thread           Whose call this is: parking stamps it as the call begins.
+ * @property {Entry | null} entry   The function called.
  */
 
 /**
@@ -484,6 +492,8 @@ function declare(fn){
     const form = { thiscall: fn.convention === Convention.THISCALL,
         name: name.slice(name.indexOf('!') + 1) };
     Object.assign(fn, shapeOf(spec, form));
+    fn.sig = spec.sig;
+    fn.noRoom = spec.noRoom;
     // The engine's own traps, which no program's name reaches, aside.
     fn.undeclared = spec.undeclared ?? (name.includes('!') && !isDeclared(spec, form));
     fn.spec = undefined;
@@ -544,6 +554,8 @@ class Dispatcher {
         this.journal = deps.journal ?? null;
         /** Where a 64-bit call to a function that does not declare its arguments is said. */
         this.divergence = deps.divergence ?? null;
+        /** The calls refused for want of memory, by function (`refuse`). @type {Map<string, number>} */
+        this.refused = new Map();
 
         /** The clock the call rates are measured by (`chatty`). */
         this.now = deps.now ?? (()=>performance.now());
@@ -1326,6 +1338,34 @@ class Dispatcher {
     }
 
     /**
+     * The answer of a call there was no memory for, as Windows gives it, and never the end
+     * of the run: by the function's type or its `noRoom`, the last error saying why where
+     * the answer does not. Said once a function and counted (`diagnostics`); a function
+     * that tells neither way what it answers is a loss, and answers 0.
+     *
+     * @param {Entry} entry @param {any} thread  whose call it is @param {Error} error
+     * @returns {number}
+     */
+    refuse(entry, thread, error){
+        const { fn, name } = entry;
+        const said = this.refused.get(name) ?? 0;
+        this.refused.set(name, said + 1);
+        const told = noRoomFor(fn);
+        if (said === 0)
+        {
+            this.divergence?.(name, `no memory for the call: ${error.message}`,
+                told === null ? 'loss' : undefined);
+        }
+        const block = this.errorOffset < 0 || fn.lastError === false ? 0
+            : thread?.tebAddress ?? 0;
+        if (block !== 0 && (told === 0 || told === -1))
+        {
+            this.memory.writeU32(block + this.errorOffset, ERROR_NOT_ENOUGH_MEMORY);
+        }
+        return (told ?? 0) | 0;
+    }
+
+    /**
      * What raises a guest fault met after a function's handler waited, as one met at once:
      * made once a function, and not in `cross`, where a variable a closure holds costs a
      * context at every call, whether the closure is made or not.
@@ -1416,9 +1456,10 @@ class Dispatcher {
         const depth = this.depth;
         const frame = this.frames[depth] ??= {
             name: '', freeStack: 0, callerStack: 0, restingStack: 0, hostReturn: 0,
-            zeroExtends: false, thread: null, at: 0,
+            zeroExtends: false, thread: null, entry: null, at: 0,
         };
         frame.name = entry.name;
+        frame.entry = entry;
         frame.freeStack = pushed;
         frame.callerStack = esp;
         // Past the return address: a quadword in long mode, where the caller
@@ -1629,13 +1670,22 @@ class Dispatcher {
             // does an exception the handler raises as Windows' function
             // does. Nothing else is turned: any other error here is ours,
             // and stops the run.
-            if (this.guestFault === null || entry.hook || !isGuestRaise(e))
+            if (roomDenied(e) && !entry.hook && !entry.forwards)
+            {
+                result = this.refuse(entry, frame.thread, /** @type {Error} */ (e));
+                kinds[at] = ANSWERED;
+                this.answers[at] = result;
+            }
+            else if (this.guestFault === null || entry.hook || !isGuestRaise(e))
             {
                 throw e;
             }
-            result = this.guestFault(Object.assign(e, { call: entry.name }));
-            kinds[at] = WAITING;
-            late = true;
+            else
+            {
+                result = this.guestFault(Object.assign(e, { call: entry.name }));
+                kinds[at] = WAITING;
+                late = true;
+            }
         }
         finally
         {
@@ -2150,14 +2200,27 @@ class Dispatcher {
         }
     }
 
+    /** What is counted as calls come, no function looked at. */
+    figures(){
+        return {
+            implemented: this.implemented,
+            calls: this.callCount,
+            // Calls there was no memory for, answered as Windows answers them.
+            refusedRoom: Object.fromEntries(this.refused),
+            lastCall: this.ringCount === 0 ? null
+                : this.nameAt((this.ringCount - 1) & CALL_RING - 1),
+            // The functions going to the host too often or for too long a
+            // second, over the last whole second measured (`measureRates`).
+            chatty: this.chatty,
+        };
+    }
+
+    /** And what every function is walked for, for a report. */
     diagnostics(){
         this.measureRates();
         const entries = /** @type {Entry[]} */ (this.functions.filter(Boolean));
         return {
-            implemented: this.implemented,
-            calls: this.callCount,
-            lastCall: this.ringCount === 0 ? null
-                : this.nameAt((this.ringCount - 1) & CALL_RING - 1),
+            ...this.figures(),
             // What the guest has been doing, rather than the one thing it did
             // last. A program stuck in a loop says so here in a line; a stack
             // trace only shows where the loop was when it was interrupted.
@@ -2165,9 +2228,6 @@ class Dispatcher {
             // Where the host's time went, by function, since the start: the
             // calls made and the ms the timed ones stand for, the heaviest
             // first.
-            // The functions going to the host too often or for too long a
-            // second, over the last whole second measured (`measureRates`).
-            chatty: this.chatty,
             hostMs: Math.round(entries.reduce((sum, entry)=>sum + entry.sampledMs, 0)
                 * TRAP_SAMPLE),
             byFunction: entries
