@@ -268,7 +268,13 @@ export async function openBundle(fetchRange, decode, options = {}){
         {
             const from = at % blockSize;
             const block = blocks[file.firstBlock + Math.floor(at / blockSize)];
-            const to = Math.min(block.length, from + end - at);
+            const to = Math.min(block?.length ?? 0, from + end - at);
+            // Two files laid over one block by a damaged index: the shorter's length is its.
+            if (to <= from)
+            {
+                throw new Error(`This bundle is damaged: its index has no byte ${at} of `
+                    + `"${file.path}", of ${file.size}`);
+            }
             visit(given, block, from, to, at - start);
             at += to - from;
         }

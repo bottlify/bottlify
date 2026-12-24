@@ -461,6 +461,32 @@ test('a range covers only the blocks it touches', async()=>{
     assert.equal(bundle.blockSize, BLOCK_SIZE);
 });
 
+test('a read of a file whose block a damaged index gives to a shorter one says so', async()=>{
+    const read = async(/** @type {number} */ at, /** @type {number} */ count)=>
+        bundleBytes.subarray(at, at + count);
+    const { header, blocks: [, end], index } = await withManifest(read, decodeBlock, {});
+    /** @param {(files: any[], blocks: number) => void} damage */
+    const damaged = damage=>{
+        const wrong = JSON.parse(Buffer.from(index).toString());
+        damage(wrong.files, wrong.blocks.length);
+        const text = Buffer.from(JSON.stringify(wrong));
+        const head = header.slice();
+        new DataView(head.buffer).setBigUint64(0x18, BigInt(text.length), true);
+        return openBundle(async(at, count)=>(at === 0 ? head : at === end ? text
+            : bundleBytes.subarray(at, at + count)), decodeBlock);
+    };
+    // The last file named gives the block its length.
+    const shared = await damaged(files=>files.push({ ...files.find(one=>/ramp/i.test(one.path)),
+        path: 'Short.bin', size: 100, blocks: 1 }));
+    const ramp = /** @type {import('./format.js').BundleFile} */ (shared.find('game\\ramp.dat'));
+    assert.throws(()=>shared.rangesFor(ramp, 0, 3000), /damaged.*byte 100 of "Game.Ramp\.dat"/);
+    assert.throws(()=>shared.rangesFor(ramp, 500, 10), /damaged.*byte 500/);
+    const past = await damaged((files, blocks)=>files.push({ path: 'Past.bin', size: 10,
+        firstBlock: blocks, blocks: 0 }));
+    const gone = /** @type {import('./format.js').BundleFile} */ (past.find('past.bin'));
+    assert.throws(()=>past.rangesFor(gone, 0, 10), /damaged.*byte 0 of "Past\.bin"/);
+});
+
 test('a read made inside another\'s handing over leaves each its own bytes and misses', async()=>{
     const bundle = await open();
     const whole = await cacheOf(bundle);
