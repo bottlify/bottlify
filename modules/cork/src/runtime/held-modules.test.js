@@ -194,6 +194,70 @@ test('a relink puts the regions entered lately in one module and the rest in sma
         }
     });
 
+test('a gathered module with many functions no region has is built again without them, and only it',
+    async t=>{
+        if (!probeFeatures().tailCalls)
+        {
+            t.skip(NO_TAIL_CALLS);
+            return;
+        }
+        const LOOP = 0x60000, FUNCTIONS = 60, WRITTEN = 24;
+        const at = (/** @type {number} */ k)=>0x4000 + (k << 12);
+        /** @type {number[]} */
+        const bytes = [];
+        for (const deadShare of [0, 0.25])
+        {
+            const m = machine({ store: memoryTranslationStore(), worker: true, relinkUnrun: true,
+                batchRegions: 8, maxBatchRegions: 8, relinkAfter: 1, relinkQuiet: 0,
+                deadShare });
+            try
+            {
+                // mov eax, k; hlt, each on a page of its own.
+                const all = Array.from({ length: FUNCTIONS }, (_, k)=>k);
+                all.forEach(k=>m.write(at(k), [0xb8, ...le32(k), 0xf4]));
+                await untilWorkerLoaded(m);
+                all.forEach(k=>m.runtime.noteHot(at(k), 0, 64));
+                const there = (/** @type {number} */ k)=>m.runtime.entryOf(at(k)) >= 0;
+                await until(m, ()=>all.every(there)
+                    && (diagnostics(m).relinked ?? 0) >= FUNCTIONS);
+                assert.equal(diagnostics(m).heldFunctions, FUNCTIONS);
+                for (const k of all.slice(0, WRITTEN))
+                {
+                    m.write(at(k), [0xb8, ...le32(k + 1), 0xf4]);
+                    m.runtime.codeWritten(at(k), 6);
+                }
+                assert.equal(diagnostics(m).heldFunctions, FUNCTIONS, 'their functions stay');
+                // mov ecx, n; L: dec ecx; jnz L; hlt: a look comes once in so much work.
+                m.write(LOOP, [0xb9, ...le32(5e7), 0x49, 0x75, 0xfd, 0xf4]);
+                m.runtime.noteHot(LOOP, 0, 64);
+                await until(m, ()=>m.runtime.entryOf(LOOP) >= 0);
+                m.runtime.run(m.runtime.entryOf(LOOP), 2e8);
+                for (let turns = 0; turns < 40; turns++)
+                {
+                    await m.runtime.translatePending();
+                    await turn();
+                }
+                const { lightened, heldFunctions, heldBytes } = diagnostics(m);
+                // Those written are translated again, in a module of their own.
+                assert.deepEqual(lightened, deadShare > 0
+                    ? { steps: 1, regions: FUNCTIONS - WRITTEN, dead: WRITTEN }
+                    : { steps: 0, regions: 0, dead: 0 });
+                assert.equal(heldFunctions, FUNCTIONS + 1 + (deadShare > 0 ? 0 : WRITTEN));
+                bytes.push(heldBytes);
+                for (const k of all.slice(WRITTEN))
+                {
+                    assert.equal(m.runtime.run(m.runtime.entryOf(at(k)), 100).kind, 'halt');
+                    assert.equal(m.reg(0), k);
+                }
+            }
+            finally
+            {
+                await m.runtime.flush();
+            }
+        }
+        assert.ok(bytes[1] < bytes[0], `${bytes} bytes held`);
+    });
+
 test('a relink lets go to the store what no entry ever reached, and it comes back when asked for',
     async t=>{
         if (!probeFeatures().tailCalls)

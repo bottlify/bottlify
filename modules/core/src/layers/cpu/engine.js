@@ -359,6 +359,9 @@ export function engineContractProblem(engineModule, url){
  *     gathered into one on the translation worker (0: never). Default 2^16.
  * @property {number} [relinkCold]  Regions in each module a relink builds of those no entry
  *     or crossing reached lately: a module is held or let go whole. Default 128.
+ * @property {number} [deadShare]  The share of a gathered module's functions no region has any
+ *     more from which on the others are gathered anew without them, 0 for never.
+ *     Default 0.25.
  * @property {boolean} [relinkUnrun]  A relink takes along regions no entry ever reached, else
  *     they are let go to the store. Default false.
  * @property {boolean} [summaries]  A stored region is taken by its record's summary, without

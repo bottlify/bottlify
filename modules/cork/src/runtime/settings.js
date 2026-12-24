@@ -465,6 +465,11 @@ export const SETTINGS = {
     relinkQuiet: { kind: 'test', value: 2 ** 30, shown: '2^30',
         doc: 'Instructions of translated code since the last batch module before the running'
             + ' regions are gathered.' },
+    // A region formed again, or that gave way to a larger one, leaves its function in the module,
+    // and its machine code with it: some 15 % of what a run held.
+    deadShare: { kind: 'test', value: 0.25,
+        doc: 'The share of a gathered module\'s functions no region has any more from which on its'
+            + ' other regions are gathered anew without them, the program quiet (0: never).' },
     relinkRegions: { kind: 'test', value: 512, doc: 'Regions in each gathered module.' },
     // A module is held or let go whole (`cacheBytes`), and one hot region in a
     // module of cold ones held them all.
