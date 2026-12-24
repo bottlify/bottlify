@@ -247,7 +247,7 @@ sequenceDiagram
   keeps a word for the device in the program's memory (`dinput/device-rows.js`), which goes to 0
   before anything is told of an input, and as the device is let go of or another window is
   activated. A count that is not on the caller's own stack is the host's.
-  A class that may be aggregated (DirectShow's filters and clocks) is made inside the program's
+  A class that may be aggregated (DirectShow's graphs, filters and clocks) is made inside the program's
   controlling unknown when CoCreateInstance is given one: the program gets the object's own
   IUnknown, which counts the object alone, and every other interface it hands out answers
   QueryInterface, AddRef and Release through the controlling unknown, as COM's aggregation
@@ -257,6 +257,8 @@ sequenceDiagram
   negotiation, allocators. If `IEnumPins::Skip` asks for more pins than remain, it returns
   `S_FALSE` and leaves the cursor in place for a retry.
   IEnumFilters holds the graph and returns referenced filters, newest first.
+  Both graph classes delegate their public interfaces to the controlling unknown
+  when aggregated. The enumerator retains the inner graph until its own release.
   After the graph changes, Next and Skip give VFW_E_ENUM_OUT_OF_SYNC until
   Reset. A clone shares the graph but has its own cursor.
   The AVI Splitter uses the stream header's sample size. Its buffer hint affects
