@@ -695,7 +695,7 @@ const D3DTEXF_LINEAR = 2;
  * @typedef {Object} SurfaceGdi  How a device context over guest pixels is made and unmade.
  * @property {(attributes: { width: number, height: number, pitch: number, bitCount: number,
  *   bits: number, palette: null, format: '565' | '555', sizeImage?: number,
- *   compression?: number, bitfields?: number[] }) => number} createSurfaceDc
+ *   compression?: number, bitfields?: number[], target?: boolean }) => number} createSurfaceDc
  * @property {(handle: number) => void} deleteSurfaceDc
  */
 
@@ -1116,6 +1116,7 @@ class ResourceSurface {
             // The section GetObject describes says no image size, and a
             // 16-bit one its masks (Wine's test_getdc).
             sizeImage: 0,
+            target: how.type === SURFACE_TYPE.RENDER_TARGET,
             ...(layout.bitfields ? { compression: BI_BITFIELDS, bitfields: layout.bitfields }
                 : {}),
         });
