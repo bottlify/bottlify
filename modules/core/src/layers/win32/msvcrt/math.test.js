@@ -219,6 +219,31 @@ test('errno as msvcrt sets it: EDOM for a NaN of arguments that were none, ERANG
     }
 });
 
+test('a 64-bit runtime\'s maths raises in MXCSR what its arithmetic would have: invalid for a'
+    + ' domain, zero divide for a pole, overflow', ()=>{
+    // Wine's kernel32 test_thread_fpu_cw: acos(2) and then _statusfp and MXCSR itself.
+    const [INVALID, ZERO_DIVIDE, OVERFLOW] = [0x1, 0x4, 0x28];
+    for (const [name, args, flags] of /** @type {[string, number[], number][]} */ ([
+        ['acos', [2], INVALID], ['sqrt', [-1], INVALID], ['pow', [-1, 1.5], INVALID],
+        ['log', [0], ZERO_DIVIDE], ['pow', [0, -1], ZERO_DIVIDE], ['exp', [1000], OVERFLOW],
+        ['pow', [1e200, 2], OVERFLOW], ['acos', [0.5], 0], ['sqrt', [NaN], 0]]))
+    {
+        for (const width of /** @type {const} */ ([4, 8]))
+        {
+            const memory = fakeMemory();
+            let mxcsr = 0x1f90;
+            const fpu = Object.assign(fakeFpu(), { mxcsr: ()=>mxcsr,
+                setMxcsr: (/** @type {number} */ word)=>{
+                    mxcsr = word;
+                } });
+            const table = /** @type {Record<string, any>} */ (createMathFunctions({ fpu,
+                guest: { ...memory.guest, pointerSize: width }, errno: ()=>{} }));
+            table[name].handler(args.flatMap(doubleSlots));
+            assert.equal(mxcsr, 0x1f90 | (width === 8 ? flags : 0), `${name}(${args}) at ${width}`);
+        }
+    }
+});
+
 test('atan, tanh and exp hand a NaN back as it came, payload and all', ()=>{
     const { fpu, table } = build();
     const nan = new Float64Array(new BigUint64Array([0xfff8000123456780n]).buffer)[0];
