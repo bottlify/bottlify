@@ -445,6 +445,9 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         }
 
         const frames = callbackFrames(thread);
+        // Begun by a call that waits already, and not by the next one to suspend, which is
+        // the routine's own: that one is a wait like any other.
+        const late = thread.awaitingHost === true;
         calls++;
         deepest = Math.max(deepest, frames.length + 1);
         started.push({ entry, by, thread: thread.name });
@@ -452,7 +455,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         {
             started.shift();
         }
-        frames.push({ frameBase, extent, settle, epoch, now, entry, by,
+        frames.push({ frameBase, extent, settle, epoch: late ? -1 : epoch, now, entry, by,
             since: Date.now() });
         // Off to run guest code, whatever it was doing before.
         outside.delete(innermost(thread));
