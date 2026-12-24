@@ -2044,6 +2044,17 @@ test('a bar takes a row more where its items need one, and only once it is drawn
     assert.equal(height(), one, 'wide enough for both again');
 });
 
+test('GetMenuState of an item with a submenu: its flags low, its items counted above', ()=>{
+    // Microsoft's GetMenuState page; Wine's menu.c, test_GetMenuItemRect.
+    const { memory, fns } = setup();
+    const [menu, popup] = [fns.CreateMenu.handler([]), fns.CreatePopupMenu.handler([])];
+    memory.putString(TITLE, 'Item');
+    fns.AppendMenuA.handler([popup, 0, 1, TITLE]);
+    fns.AppendMenuA.handler([popup, 0, 2, TITLE]);
+    fns.AppendMenuA.handler([menu, MF_POPUP | MF_GRAYED, popup, TITLE]);
+    assert.equal(fns.GetMenuState.handler([menu, 0, MF_BYPOSITION]), 0x200 | MF_POPUP | MF_GRAYED);
+});
+
 test('the menu bar is laid out for GetMenuItemRect, its layout stale once it changes', ()=>{
     const { memory, fns } = setup();
     const OBJID_MENU = -3;

@@ -92,7 +92,7 @@ import { classServers } from './process/servers.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
 import { IDLE_LOOK_MS } from './process/run-waits.js';
 import {
-    ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, isVirtual,
+    ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
 import {
     buildSystemHost, corkArtifacts, engineVersion, inputRecipient, journalEvents,
@@ -102,7 +102,7 @@ import { furnishVolume, openSession } from './process/session.js';
 import { mountBundle } from './process/bundle-mount.js';
 import { createLibraryLoader } from './process/library-loader.js';
 import { layerConfig } from './process/layer-config.js';
-import { processController } from './process/controller.js';
+import { processController, runStopped } from './process/controller.js';
 import {
     LIBRARY_ALIGN, RT_MANIFEST, exportTables, imageLies, libraryCandidates, moduleKeyOf,
     openImageFile, pathDirectories, placeLibrary, startDirectoryOf,
@@ -1336,7 +1336,8 @@ async function storeRootOf(options){
 function openRunPageFile(events, reader){
     return createPageFile(cacheSpace(reader, 'pages', { onlyCopy: true, disk: 'run' }), {
         onFailure: (error, severity)=>events.emit(severity ?? 'divergence',
-            { api: 'filesystem', detail: error.message }),
+            { api: 'filesystem', detail: error.message,
+                code: /** @type {{ code?: string }} */ (error).code }),
     });
 }
 
@@ -4848,6 +4849,9 @@ async function startApp(options, onFailure){
         return screen;
     };
 
+    /** The run under way, and whether it was asked to stop. @type {{ value: boolean } | null} */
+    let stopAsked = null;
+
     const stopProcesses = async()=>{
         // Includes children still building and workers outside standing.
         for (const child of reachable.values())
@@ -5017,13 +5021,59 @@ async function startApp(options, onFailure){
         /**
          * Runs the program, and whatever replaces it, to completion.
          *
-         * @param {Object} [runOptions]
+         * @param {Object} [runOptions]  a limit for who names one (`controller.js` `run`)
          * @param {number} [runOptions.maxTurns]
+         * @param {number | null} [runOptions.timeoutMs]
          * @returns {Promise<number>} the last program's exit code
          */
         async run(runOptions){
             runOptionsNow = runOptions;
-            return rootAcross ? runRoot() : runProcesses(runOptions);
+            const asked = stopAsked = { value: false };
+            try
+            {
+                const code = await (rootAcross ? runRoot() : runProcesses(runOptions));
+                if (!asked.value)
+                {
+                    return code;
+                }
+            }
+            catch (e){
+                if (!asked.value || /** @type {any} */ (e)?.reason !== 'stopped')
+                {
+                    throw e;
+                }
+            }
+            finally
+            {
+                stopAsked = null;
+            }
+            while (besides.size > 0)
+            {
+                await Promise.allSettled([...besides]);
+            }
+            throw runStopped();
+        },
+
+        /**
+         * Ends the run: every process of it, wherever it runs, paused or still being built.
+         * `run` then rejects with the reason `stopped`; the engine answers on until it is
+         * disposed. Nothing where no run is under way.
+         */
+        stop(){
+            if (stopAsked === null)
+            {
+                return;
+            }
+            stopAsked.value = true;
+            for (const child of reachable.values())
+            {
+                child.terminate(STOPPED_CODE);
+            }
+            for (const one of new Set([current, ...standing,
+                ...[...serving].map(line=>line.current)]))
+            {
+                one.stop();
+            }
         },
 
         /**

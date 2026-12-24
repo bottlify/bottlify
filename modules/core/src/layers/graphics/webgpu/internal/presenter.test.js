@@ -18,8 +18,9 @@ import assert from 'node:assert/strict';
 import { createBackend } from '../backend.js';
 import { createFakeDevice } from './checked-device.fixture.js';
 import {
-    GAMMA_ENTRIES, GAMMA_WGSL, createPresenter, expandRow, gammaTable, isIdentityRamp,
+    createPresenter, expandRow,
 } from './presenter.js';
+import { GAMMA_ENTRIES, GAMMA_WGSL, gammaTable, isIdentityRamp } from './run-screen.js';
 import { createScratches } from '../../../cache/scratch.js';
 import { testCache, testScratch } from '../../../cache/testing.fixture.js';
 

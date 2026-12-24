@@ -27,7 +27,8 @@
  *   pixel feeds several destination pixels.
  */
 
-import { applyRop, ropTable, ropUsesPattern, ropUsesSource } from './rop.js';
+import { combineRow, combineWord, ropTable, ropUsesPattern, ropUsesSource } from './rop.js';
+import { blitRows, drawPixel, wordsOf } from './words.js';
 import { TRANSPARENT_PIXEL } from './brush.js';
 import {
     MONOCHROME, colorToPixel, createSurface, intersectRect, isEmptyRect, surfaceBounds,
@@ -35,6 +36,8 @@ import {
 
 /** SRCCOPY's table: the source, whatever the destination and the pattern. */
 const SRCCOPY_TABLE = 0xcc;
+/** PATCOPY's: the pattern. */
+const PATCOPY_TABLE = 0xf0;
 
 /**
  * How the copies went: by rows, or a pixel at a time and why. A copy whose
@@ -191,11 +194,10 @@ export function bitBlt(options){
     const usesPattern = ropUsesPattern(table) || ropUsesPattern(background);
     const pattern = options.pattern;
     const convert = options.convert ?? null;
-    // Same memory means the copy can eat its own source, so the loops run away
-    // from the displacement rather than towards it.
+    // Same memory means the copy can eat its own source, so the rows are taken away
+    // from the displacement rather than towards it; a row is read before it is written.
     const overlapping = !!src && src.bytes === dest.bytes;
     const backwardY = overlapping && shiftY < 0;
-    const backwardX = overlapping && shiftY === 0 && shiftX < 0;
 
     // A plain copy between two surfaces whose words are their pixels moves
     // whole rows: a pixel at a time through the operation, a menu's button
@@ -246,35 +248,21 @@ export function bitBlt(options){
                 continue;
             }
             src.readRow(y + shiftY, area.left + shiftX, run, row, 0);
-            for (let i = 0; i < run; i++)
-            {
-                destWords[to + i] = applyRop(table, 0, row[i], destWords[to + i]);
-            }
+            combineRow(table, destWords, row, row, 0, run, to);
         }
         return true;
     }
 
-    tookPixels(`copy rop ${table.toString(16)}: ${mask ? 'mask' : convert ? 'conversion'
-        : usesPattern ? 'pattern' : !src ? 'no source' : !destWords ? 'destination has no words'
-            : !src.readRow ? 'source reads no rows' : 'one memory'}`
-        + `; to ${shapeOf(dest)}, from ${shapeOf(src)}`);
-    for (let step = 0; step < area.bottom - area.top; step++)
+    blitPaths.rows++;
+    const solid = pattern?.solid;
+    if (table === PATCOPY_TABLE && !mask && solid !== undefined && dest.fill)
     {
-        const y = backwardY ? area.bottom - 1 - step : area.top + step;
-        for (let column = 0; column < area.right - area.left; column++)
-        {
-            const x = backwardX ? area.right - 1 - column : area.left + column;
-            const p = usesPattern && pattern ? pattern(x, y) : 0;
-            if (p === TRANSPARENT_PIXEL)
-            {
-                continue;
-            }
-            const read = src ? src.read(x + shiftX, y + shiftY) : 0;
-            const s = convert && src ? convert(read) : read;
-            const operation = mask && !mask(x, y) ? background : table;
-            dest.write(x, y, applyRop(operation, p, s, dest.read(x, y)));
-        }
+        dest.fill(area.left, area.top, area.right, area.bottom, solid);
+        return true;
     }
+    blitRows({ dest, area, src: ropUsesSource(table) || ropUsesSource(background) ? src : null,
+        shiftX, shiftY, backward: backwardY, pattern: usesPattern ? pattern ?? null : null, convert,
+        mask, table, background });
     return true;
 }
 
@@ -595,7 +583,7 @@ function stretchRows(options, mode, table = SRCCOPY_TABLE){
             }
             const folded = foldBox(rows, count, from, toX[i], mode);
             words[base + i] = table === SRCCOPY_TABLE ? folded
-                : applyRop(table, 0, folded, words[base + i]);
+                : combineWord(table, 0, folded, words[base + i]);
         }
     }
     return true;
@@ -672,6 +660,16 @@ export function stretchBlt(options){
         blitPaths.rows++;
         return stretchRows(options, mode, table);
     }
+    const { width, height } = options;
+    if (width === options.srcWidth && height === options.srcHeight && width > 0 && height > 0
+        && mode !== HALFTONE)
+    {
+        // At its own size it is the blit, whose words are copied and not their colours.
+        return !isEmptyRect(intersectRect(surfaceBounds(options.src), { left: options.srcX,
+            top: options.srcY, right: options.srcX + width, bottom: options.srcY + height }))
+            && bitBlt(options);
+    }
+    const toWord = dest.toWord && wordsOf(dest);
     tookPixels(`stretch: ${declined}; to ${shapeOf(dest)}, from ${shapeOf(options.src)}`);
     return stretchEach(options, (x, y, src, left, top, right, bottom)=>{
         const p = usesPattern && pattern ? pattern(x, y) : 0;
@@ -680,8 +678,7 @@ export function stretchBlt(options){
             return;
         }
         const combined = combine(src, left, top, right, bottom, mode);
-        const s = convert ? convert(combined) : combined;
-        dest.write(x, y, applyRop(table, p, s, dest.read(x, y)));
+        drawPixel(dest, toWord, table, x, y, p, convert ? convert(combined) : combined);
     });
 }
 

@@ -1567,6 +1567,14 @@ function recordStretch(app, { afterSeconds, to, ...asked }, ended){
 }
 
 /**
+ * Whether the page's canvas shows each frame as it comes (`--headed`). Not over the stand-in GPU
+ * (`--fake-gpu`): it draws nothing, and a canvas takes no device but the browser's own.
+ *
+ * @param {{ live?: boolean, fakeGpu?: boolean }} request
+ */
+export const showsLive = request=>request.live === true && request.fakeGpu !== true;
+
+/**
  * @param {any} canvas   Where the last frame is shown: the page's, or an
  *     OffscreenCanvas of it inside a worker.
  * @param {{ drainElsewhere?: (table: Uint8Array, sampleRate: number) => void }} [how]
@@ -1953,12 +1961,13 @@ export function createHarness(canvas, how = {}){
                 // with it was fog, and one that stays was not.
                 probeTexture: request.probeTexture ?? null,
                 keepImages: request.keepImages ?? [],
+                digestTexels: request.digestTexels === true,
                 fog: request.fog !== false,
                 mips: request.mips !== false,
                 /** @param {any} frame */
                 presentTo: frame=>{
                     presentFrame(app, request, presentState, frame);
-                    if (request.live)
+                    if (showsLive(request))
                     {
                         showLive(handle.device, frame);
                     }
@@ -2097,7 +2106,7 @@ export function createHarness(canvas, how = {}){
                 endRun = ()=>done(-1);
             });
             result.exitCode = await Promise.race([app.run({
-                maxTurns: request.maxTurns ?? 200000,
+                maxTurns: request.maxTurns,
                 timeoutMs: request.maxMs ?? null,
             }), stopped]);
             result.stopped = `exited with ${result.exitCode}`;
@@ -2142,7 +2151,7 @@ export function createHarness(canvas, how = {}){
         if (presentState.presented?.surface && image)
         {
             // A live canvas is WebGPU's already and has the frame; a 2D context cannot be had.
-            if (!request.live)
+            if (!showsLive(request))
             {
                 show(canvas, image);
             }

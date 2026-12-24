@@ -81,6 +81,25 @@ export function createScreen(options){
         }
         return held;
     };
+    /** Whether a surface's view is of a shared run's memory, no copy. @param {HeldSurface} held */
+    const inPlace = held=>!(held.surface.bytes.buffer instanceof ArrayBuffer);
+    /**
+     * Two surfaces seen through the one buffer the memory has now: grown between
+     * the two, it has another over the same bytes, and their rows would go view
+     * by view for good. One in frames apart keeps its view, a copy of its own.
+     *
+     * @param {HeldSurface} one @param {HeldSurface} other
+     */
+    const seenAlike = (one, other)=>{
+        if (one.surface.bytes.buffer !== other.surface.bytes.buffer && inPlace(one)
+            && inPlace(other))
+        {
+            for (const held of [one, other])
+            {
+                held.surface = viewOfBuffer(held.buffer, held.pitch, held.width, held.height);
+            }
+        }
+    };
     /** @param {HeldSurface | null} held @returns {HeldSurface | null} it at the display's size */
     const displaySized = held=>{
         const size = options.size();
@@ -99,23 +118,22 @@ export function createScreen(options){
      * @param {number} width @param {number} height
      */
     const copyRows = (from, fromX, fromY, to, toX, toY, width, height)=>{
-        // A memory that grew between them hands out another buffer of the same
-        // bytes: both are viewed through its one now.
-        if (from.surface.bytes.buffer !== to.surface.bytes.buffer)
-        {
-            for (const held of [from, to])
-            {
-                held.surface = viewOfBuffer(held.buffer, held.pitch, held.width, held.height);
-            }
-            if (from.surface.bytes.buffer !== to.surface.bytes.buffer)
-            {
-                throw new Error('screen: its surfaces lie in memories apart');
-            }
-        }
+        seenAlike(fresh(from), fresh(to));
         const source = from.surface.bytes;
+        const target = to.surface.bytes;
+        if (source.buffer !== target.buffer)
+        {
+            // One in frames apart, whose view is its own.
+            for (let y = 0; y < height; y++)
+            {
+                const at = (fromY + y) * from.pitch + fromX * 4;
+                target.set(source.subarray(at, at + width * 4), (toY + y) * to.pitch + toX * 4);
+            }
+            return;
+        }
         const words = wordsOf(source.buffer);
         let at = (source.byteOffset + fromY * from.pitch) / 4 + fromX;
-        let into = (to.surface.bytes.byteOffset + toY * to.pitch) / 4 + toX;
+        let into = (target.byteOffset + toY * to.pitch) / 4 + toX;
         for (let y = 0; y < height; y++)
         {
             words.copyWithin(into, at, at + width);
@@ -168,7 +186,7 @@ export function createScreen(options){
         const next = { ...made, retired: false };
         if (held)
         {
-            copyRows(fresh(held), 0, 0, next, 0, 0,
+            copyRows(held, 0, 0, next, 0, 0,
                 Math.min(width, held.width), Math.min(height, held.height));
             retire(held);
         }
@@ -235,11 +253,11 @@ export function createScreen(options){
         const base = filling < 0 ? backgroundSurface() : null;
         if (base)
         {
-            target.surface.bytes.set(base.surface.bytes.subarray(0, base.pitch * base.height));
+            copyRows(base, 0, 0, target, 0, 0, target.width, target.height);
         }
         for (const { held, rect, cut } of pieces.slice(Math.max(0, filling)))
         {
-            copyRows(fresh(held), cut.left - rect.left, cut.top - rect.top, target,
+            copyRows(held, cut.left - rect.left, cut.top - rect.top, target,
                 cut.left, cut.top, cut.right - cut.left, cut.bottom - cut.top);
         }
         return target;

@@ -43,9 +43,10 @@ import {
     gpuFormatOf, normalMatrixFor, normalMatrixOf, viewerDirection, HARDWARE_SAMPLER,
     filledIndices, indicesFrom, listIndices, packLight, pipelineStateOf, samplerFlagsOf,
     screenExtent, transformPosition, uniformBlock, uniformsOf, pixelUniformsOf, fogModeOf,
-    fogOf, addressVariantOf, clipMaskOf, clipPlanesOf, isAffine, lodBiasOf, samplerDescriptorOf,
-    stageCascade, describeConstants, describeDeclaration,
+    fogOf, clipMaskOf, clipPlanesOf, isAffine, samplerDescriptorOf, stageCascade,
+    describeConstants, describeDeclaration,
 } from './render.js';
+import { addressVariantOf, lodBiasOf } from './sampling.js';
 import { parseShader } from '../d3d9/shader.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';

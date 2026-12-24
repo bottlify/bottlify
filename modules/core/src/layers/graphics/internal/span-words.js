@@ -70,7 +70,7 @@ export class SpanWords {
     /**
      * `count` of them from `index` into `into`, not one handed on as a number.
      *
-     * @param {number} index @param {number} count @param {Uint32Array} into
+     * @param {number} index @param {number} count @param {Uint32Array | Int32Array} into
      */
     copy(index, count, into){
         const near = index - this.from;
@@ -98,7 +98,8 @@ export class SpanWords {
      * Up to `count` of them, `RUN` at most, from `index` into `into` from `to`: where they lie
      * together, by their place, else as the port reads a run of dwords.
      *
-     * @param {number} index @param {number} count @param {Uint32Array} into @param {number} to
+     * @param {number} index @param {number} count @param {Uint32Array | Int32Array} into
+     * @param {number} to
      * @returns {number}  how many, 0 past the span
      */
     put(index, count, into, to){

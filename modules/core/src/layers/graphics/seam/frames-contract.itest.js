@@ -1742,67 +1742,73 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
     // A drained gate compares the seeded programs alone: its rings played early
     // take the paths the scenarios below are written to reach.
     const scenario = gate.drained ? ()=>{} : test;
-    test(`${named}: the GPU is given what it would be `
-        + `${gate.subject}, whatever a frame locked, uploaded, bound, referenced, drew and copied`,
-    async()=>{
-        /** @type {string[]} */
-        const wrong = [];
-        /** @type {Map<string, number>} */
-        const taken = new Map();
-        /** @type {Map<string, number>} */
-        const answered = new Map();
-        let moves = 0;
-        let drains = 0;
-        /** The methods the tables of the objects called hold as guest code, in its arm. */
-        /** @type {Set<string>} */
-        const asCode = new Set();
-        for (let seed = 1; seed <= 40 && wrong.length === 0; seed++)
-        {
-            const steps = generate(seed, 200, callsOf(version).upUnbinds, nine);
-            /** @type {Map<string, Played>} */
-            const played = new Map();
-            for (const [name, guestCode, worker, drained = false] of gate.arms)
+    /** @type {Map<string, number>} */
+    const taken = new Map();
+    /** @type {Map<string, number>} */
+    const answered = new Map();
+    let moves = 0;
+    let drains = 0;
+    /** The methods the tables of the objects called hold as guest code, in its arm. */
+    /** @type {Set<string>} */
+    const asCode = new Set();
+    for (const first of [1, 21])
+    {
+        test(`${named}: the GPU is given what it would be `
+            + `${gate.subject}, whatever a frame locked, uploaded, bound, referenced, drew and`
+            + ` copied (seeds ${first}..)`,
+        async()=>{
+            /** @type {string[]} */
+            const wrong = [];
+            for (let seed = first; seed < first + 20 && wrong.length === 0; seed++)
             {
-                const run = await play(version, guestCode, steps, worker, bits, drained);
-                if (guestCode)
+                const steps = generate(seed, 200, callsOf(version).upUnbinds, nine);
+                /** @type {Map<string, Played>} */
+                const played = new Map();
+                for (const [name, guestCode, worker, drained = false] of gate.arms)
                 {
-                    run.guestSlots.forEach(method=>asCode.add(method));
-                }
-                played.set(name, run);
-                drains += run.drains;
-                if (drained)
-                {
-                    continue;
-                }
-                moves += run.moves;
-                for (const [method, times] of run.inGuest)
-                {
-                    taken.set(method, (taken.get(method) ?? 0) + times);
-                }
-                if (!guestCode && !worker)
-                {
-                    for (const [method, times] of run.done)
+                    const run = await play(version, guestCode, steps, worker, bits, drained);
+                    if (guestCode)
                     {
-                        answered.set(method, (answered.get(method) ?? 0) + times);
+                        run.guestSlots.forEach(method=>asCode.add(method));
+                    }
+                    played.set(name, run);
+                    drains += run.drains;
+                    if (drained)
+                    {
+                        continue;
+                    }
+                    moves += run.moves;
+                    for (const [method, times] of run.inGuest)
+                    {
+                        taken.set(method, (taken.get(method) ?? 0) + times);
+                    }
+                    if (!guestCode && !worker)
+                    {
+                        for (const [method, times] of run.done)
+                        {
+                            answered.set(method, (answered.get(method) ?? 0) + times);
+                        }
+                    }
+                }
+                for (const [one, other] of gate.pairs)
+                {
+                    const a = /** @type {Played} */ (played.get(one));
+                    const b = /** @type {Played} */ (played.get(other));
+                    for (const found of [
+                        parting([one, a.answers], [other, b.answers], 'answer'),
+                        parting([one, a.gpu], [other, b.gpu], 'GPU draw')])
+                    {
+                        if (found)
+                        {
+                            wrong.push(`seed ${seed}: ${found}`);
+                        }
                     }
                 }
             }
-            for (const [one, other] of gate.pairs)
-            {
-                const a = /** @type {Played} */ (played.get(one));
-                const b = /** @type {Played} */ (played.get(other));
-                for (const found of [
-                    parting([one, a.answers], [other, b.answers], 'answer'),
-                    parting([one, a.gpu], [other, b.gpu], 'GPU draw')])
-                {
-                    if (found)
-                    {
-                        wrong.push(`seed ${seed}: ${found}`);
-                    }
-                }
-            }
-        }
-        assert.deepEqual(wrong, []);
+            assert.deepEqual(wrong, []);
+        });
+    }
+    test(`${named}: those programs made every call the gate is for, ${gate.subject}`, ()=>{
         if (gate.drained)
         {
             assert.ok(drains > 100, `the rings were played between calls (${drains})`);
@@ -1931,65 +1937,73 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
         assert.deepEqual(wrong, []);
     });
 
-    test(`${named}: the GPU is given what it would be `
-        + `${gate.subject}, whatever a frame streamed through its dynamic buffers`,
-    locks, async()=>{
-        /** @type {string[]} */
-        const wrong = [];
-        let moves = 0;
-        let drains = 0;
-        let heldAcross = 0;
-        /** The most storages the guest code handed out of each buffer in one program. */
-        /** @type {Record<string, number>} */
-        const storages = {};
-        for (let seed = 1; seed <= 60 && wrong.length === 0; seed++)
-        {
-            const steps = streaming(seed, 300, nine);
-            /** @type {Map<string, Played>} */
-            const played = new Map();
-            for (const [name, guestCode, worker, drained = false] of gate.arms)
+    let streamMoves = 0;
+    let streamDrains = 0;
+    let heldAcross = 0;
+    /** The most storages the guest code handed out of each buffer in one program. */
+    /** @type {Record<string, number>} */
+    const storages = {};
+    for (const first of [1, 31])
+    {
+        test(`${named}: the GPU is given what it would be `
+            + `${gate.subject}, whatever a frame streamed through its dynamic buffers`
+            + ` (seeds ${first}..)`,
+        locks, async()=>{
+            /** @type {string[]} */
+            const wrong = [];
+            for (let seed = first; seed < first + 30 && wrong.length === 0; seed++)
             {
-                const run = await play(version, guestCode, steps, worker, bits, drained);
-                played.set(name, run);
-                drains += run.drains;
-                if (guestCode && !drained)
+                const steps = streaming(seed, 300, nine);
+                /** @type {Map<string, Played>} */
+                const played = new Map();
+                for (const [name, guestCode, worker, drained = false] of gate.arms)
                 {
-                    moves += run.moves;
-                    heldAcross += run.heldAcross;
-                    for (const [on, count] of Object.entries(run.storages))
+                    const run = await play(version, guestCode, steps, worker, bits, drained);
+                    played.set(name, run);
+                    streamDrains += run.drains;
+                    if (guestCode && !drained)
                     {
-                        storages[on] = Math.max(storages[on] ?? 0, count);
+                        streamMoves += run.moves;
+                        heldAcross += run.heldAcross;
+                        for (const [on, count] of Object.entries(run.storages))
+                        {
+                            storages[on] = Math.max(storages[on] ?? 0, count);
+                        }
+                    }
+                }
+                for (const [one, other] of gate.pairs)
+                {
+                    const a = /** @type {Played} */ (played.get(one));
+                    const b = /** @type {Played} */ (played.get(other));
+                    for (const found of [
+                        parting([one, a.answers], [other, b.answers], 'answer'),
+                        parting([one, a.gpu], [other, b.gpu], 'GPU draw')])
+                    {
+                        if (found)
+                        {
+                            wrong.push(`seed ${seed}: ${found}`);
+                        }
                     }
                 }
             }
-            for (const [one, other] of gate.pairs)
+            assert.deepEqual(wrong, []);
+        });
+    }
+    test(`${named}: those streams moved every buffer round its storages, ${gate.subject}`,
+        locks, ()=>{
+            if (gate.drained)
             {
-                const a = /** @type {Played} */ (played.get(one));
-                const b = /** @type {Played} */ (played.get(other));
-                for (const found of [
-                    parting([one, a.answers], [other, b.answers], 'answer'),
-                    parting([one, a.gpu], [other, b.gpu], 'GPU draw')])
-                {
-                    if (found)
-                    {
-                        wrong.push(`seed ${seed}: ${found}`);
-                    }
-                }
+                assert.ok(streamDrains > 100,
+                    `the rings were played between calls (${streamDrains})`);
+                return;
             }
-        }
-        assert.deepEqual(wrong, []);
-        if (gate.drained)
-        {
-            assert.ok(drains > 100, `the rings were played between calls (${drains})`);
-            return;
-        }
-        // Every buffer moved round all its storages, and calls into the host
-        // came while a lock of a storage the device had not moved onto was held.
-        assert.ok(moves > 1500, `locks handed out storages the device had not moved onto (${
-            moves})`);
-        assert.deepEqual([...STREAMS, IB].filter(on=>!(storages[on] >= 3)), [],
-            `each buffer moved round its storages: ${JSON.stringify(storages)}`);
-        assert.ok(heldAcross > 30, `calls into the host under a held lock of a storage the`
+            // Every buffer moved round all its storages, and calls into the host
+            // came while a lock of a storage the device had not moved onto was held.
+            assert.ok(streamMoves > 1500, 'locks handed out storages the device had not moved'
+                + ` onto (${streamMoves})`);
+            assert.deepEqual([...STREAMS, IB].filter(on=>!(storages[on] >= 3)), [],
+                `each buffer moved round its storages: ${JSON.stringify(storages)}`);
+            assert.ok(heldAcross > 30, `calls into the host under a held lock of a storage the`
             + ` device had not moved onto (${heldAcross})`);
-    });
+        });
 }

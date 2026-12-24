@@ -475,6 +475,7 @@ export function processesBeside(deps){
                     {
                         reject(Object.assign(new Error(data.message), {
                             diagnostics: data.diagnostics,
+                            ...data.reason ? { reason: data.reason } : {},
                             code: data.memoryRefused ? 'MACHINE_MEMORY' : undefined,
                         }));
                         return;
@@ -728,8 +729,8 @@ export function processesBeside(deps){
      * @param {((code: number, ended: { systemLibraries?: string[] }) => void) | null}
      *     exited  its parent's; null for the run's own program, which resumes
      *     nothing
-     * @param {(ended: { code: number, diagnostics?: any, systemLibraries?: string[] })
-     *     => void} [over]
+     * @param {(ended: { code: number, diagnostics?: any, systemLibraries?: string[],
+     *     failure?: any }) => void} [over]
      *     told as it ends, whoever it was
      */
     const startAcross = (from, request, exited, over)=>{
@@ -753,7 +754,8 @@ export function processesBeside(deps){
         });
         reach.opened = opened.settle;
         const running = (async()=>{
-            /** @type {{ code: number, diagnostics?: any, systemLibraries?: string[] }} */
+            /** @type {{ code: number, diagnostics?: any, systemLibraries?: string[],
+             *     failure?: any }} */
             let ended;
             try
             {
@@ -792,7 +794,7 @@ export function processesBeside(deps){
                 }
                 events.emit('error', { reason: 'process', error: e });
                 ended = { code: request.parentId && memoryRefused(e) ? STATUS_NO_MEMORY : -1,
-                    diagnostics: whole };
+                    diagnostics: whole, failure: e };
             }
             finally
             {
@@ -1161,8 +1163,8 @@ export function processesBeside(deps){
                 code = await runProcesses(runOptionsNow(), line, true);
             }
             catch (e){
-                // A run the page ended under it is no failure of the child.
-                if (/** @type {any} */ (e)?.reason !== 'disposed')
+                // A run the page ended or stopped under it is no failure of the child.
+                if (!['disposed', 'stopped'].includes(/** @type {any} */ (e)?.reason))
                 {
                     events.emit('error', { reason: 'process', error: e });
                 }
@@ -1296,10 +1298,13 @@ export function processesBeside(deps){
     /**
      * Runs the run's program in a worker of its own, and every process it
      * starts, until the last of them is gone; the code is the last one's, as
-     * a launcher that started its game and went leaves the game's.
+     * a launcher that started its game and went leaves the game's. Rejects with what ended
+     * the program itself, as one run on this thread does; a child ended so ends alone.
      */
     const runRoot = async()=>{
         rootLibraries.value = [];
+        /** @type {any} */
+        let failure = null;
         startAcross({
             // Handed over once, to the worker that builds the process from
             // it: the engine's thread keeps no file of the program, whose
@@ -1321,12 +1326,17 @@ export function processesBeside(deps){
             id: options.processId ?? FIRST_PROCESS_ID,
         }, null, ended=>{
             rootLibraries.value = ended.systemLibraries ?? [];
+            failure = ended.failure ?? null;
             current().ended(ended.diagnostics);
             endServices();
         });
         while (besides.size > 0)
         {
             await Promise.allSettled([...besides]);
+        }
+        if (failure !== null)
+        {
+            throw failure;
         }
         noticeExit(lastBesideCode);
         return lastBesideCode;
@@ -1375,7 +1385,7 @@ const SYSTEM_OPTIONS = new Set(['system', 'relay', 'pacing', 'device', 'bundle',
  * asks its devices to write down or leave out (`layers/graphics/module.js` `knobs`).
  */
 const DEVICE_KNOBS = ['dumpDraws', 'dumpEvery', 'maxDraws', 'skipTexture', 'probeTexture',
-    'keepImages', 'fog', 'mips', 'nanProbe'];
+    'keepImages', 'digestTexels', 'fog', 'mips', 'nanProbe'];
 
 /**
  * A value as it crosses to another thread's start: data -- numbers, strings,

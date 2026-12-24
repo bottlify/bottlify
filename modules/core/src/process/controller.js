@@ -21,6 +21,10 @@ import {
     IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait, lookingForAnswer,
 } from './run-waits.js';
 
+/** What `run` rejects with once it was stopped: no failure, so no trace and no event. */
+export const runStopped = ()=>Object.assign(new Error('the run was stopped'),
+    { reason: 'stopped' });
+
 /**
  * A promise settled once, awaited for a microtask's turn: awaiting a value
  * that is not a promise makes one to await, at every turn.
@@ -78,6 +82,8 @@ export function processController(deps){
      * @template T @param {() => T} fn @returns {T}
      */
     const outside = fn=>(filesystem.unredirected ? filesystem.unredirected(fn) : fn());
+    /** Whether `stop` was asked of the run under way. */
+    const stopAsked = { value: false };
     return {
         /** Where the program was mapped and where it starts. */
         image,
@@ -91,7 +97,8 @@ export function processController(deps){
          *
          * @param {Object} [runOptions]
          * @param {number} [runOptions.maxTurns]
-         *     Turns in which the guest ran something. A turn that ran nothing
+         *     Turns in which the guest ran something, for a caller that wants an endless
+         *     program ended; no limit unless it is named. A turn that ran nothing
          *     is the machine waiting -- on a fetch, on a timer -- and waiting
          *     is not the work this bounds: with a yield every turn, a wait of
          *     a few seconds is tens of thousands of such turns.
@@ -103,7 +110,8 @@ export function processController(deps){
          *     bounds it here.
          * @returns {Promise<number>} the guest's exit code
          */
-        async run({ maxTurns = 200000, timeoutMs = null } = {}){
+        async run({ maxTurns = Infinity, timeoutMs = null } = {}){
+            stopAsked.value = false;
             let worked = 0;
             const startedAt = performance.now();
             // Read at the top of a turn, where a bounded wait has just
@@ -166,7 +174,7 @@ export function processController(deps){
                 }
                 return names[others ? 1 : 0];
             };
-            while (worked < maxTurns && !expired() && !wasDisposed())
+            while (worked < maxTurns && !expired() && !wasDisposed() && !stopAsked.value)
             {
                 if (paused())
                 {
@@ -640,6 +648,10 @@ export function processController(deps){
             {
                 throw gone();
             }
+            if (stopAsked.value)
+            {
+                throw runStopped();
+            }
             throw fail('runaway', new Error(worked < maxTurns
                 ? `program did not finish within ${timeoutMs} ms`
                 : `program did not finish within ${maxTurns} turns`));
@@ -676,7 +688,12 @@ export function processController(deps){
          */
         pause: pauseRun,
         resume: resumeRun,
-        stop: ()=>cpu.stop(),
+        /** Ends the run at its next turn, a paused one too: `run` rejects as `stopped`. */
+        stop(){
+            stopAsked.value = true;
+            resumeRun();
+            cpu.stop();
+        },
 
         /**
          * Answers a message box the page was shown. A program's own boxes are

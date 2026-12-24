@@ -33,7 +33,8 @@ import { throughGuestHandler, toFrameHandler4 } from './lib/eh-tables.mjs';
  * x86-64 C++ fixture is compiled to assembly first, so its exception tables
  * can be rewritten before it is assembled (`lib/eh-tables.mjs`): into the
  * form `__CxxFrameHandler4` reads, and with chosen functions' frames handed
- * to a language handler of the program's own.
+ * to a language handler of the program's own. A type library is compiled by
+ * widl, with the system's IDL where WIDL_INCLUDES says it is.
  *
  *     node scripts/build-fixtures.mjs [name...]
  */
@@ -41,6 +42,8 @@ import { throughGuestHandler, toFrameHandler4 } from './lib/eh-tables.mjs';
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const FIXTURES = join(ROOT, 'test', 'fixtures');
 const SOURCES = join(FIXTURES, 'src');
+/** Where widl finds oaidl.idl and what it imports. */
+const WIDL_INCLUDES = process.env.WIDL_INCLUDES ?? '/usr/include/wine/wine/windows';
 
 /**
  * What the fixtures import, per library. A name ending in `@N` is stdcall and
@@ -112,7 +115,9 @@ const IMPORTS = {
     'OLEAUT32.dll': {
         undecorated: [
             'SysFreeString@4', 'RegisterActiveObject@16', 'RevokeActiveObject@8',
-            'GetActiveObject@12',
+            'GetActiveObject@12', 'SysAllocStringLen@8', 'SysStringLen@4',
+            'SafeArrayCreateVector@12', 'SafeArrayDestroy@4', 'SafeArrayGetElement@12',
+            'SafeArrayPutElement@12', 'SafeArrayGetUBound@12',
         ],
     },
     'USER32.dll': {
@@ -252,6 +257,9 @@ const PROGRAMS = [
     // The out-of-process servers again at 64 bits, from the same sources.
     { name: 'com64', source: 'com.c', cxx: false, x64: true },
     { name: 'comservice64', source: 'comservice.c', cxx: false, x64: true },
+    // An interface its type library describes, at both widths (`LIBRARIES`).
+    { name: 'typed', source: 'typed.c', cxx: false },
+    { name: 'typed64', source: 'typed.c', cxx: false, x64: true },
     { name: 'wow64', source: 'wow64.c', cxx: false, x64: true },
     { name: 'wow64_child', source: 'wow64_child.c', cxx: false },
     { name: 'cxxeh64', source: 'cxxeh64.cpp', cxx: true, x64: true,
@@ -260,14 +268,22 @@ const PROGRAMS = [
         guestHandler: 'via_guest_handler', runtime: ['VCRUNTIME140.dll', 'VCRUNTIME140_1.dll'] },
 ];
 
+/** Each type library: its IDL, and the width whose vtables it describes. */
+const LIBRARIES = [
+    { name: 'typed32.tlb', source: 'typed.idl', bits: 32 },
+    { name: 'typed64.tlb', source: 'typed.idl', bits: 64 },
+];
+
 /** The fixtures named on the command line, or every one. */
 const named = process.argv.slice(2);
-const unknown = named.filter(name=>!PROGRAMS.some(program=>program.name === name));
+const unknown = named.filter(name=>![...PROGRAMS, ...LIBRARIES].some(one=>one.name === name));
 if (unknown.length > 0)
 {
     throw new Error(`no fixture named ${unknown.join(', ')}`);
 }
-const chosen = named.length > 0 ? PROGRAMS.filter(({ name })=>named.includes(name)) : PROGRAMS;
+/** @param {{ name: string }} fixture */
+const isChosen = ({ name })=>named.length === 0 || named.includes(name);
+const chosen = PROGRAMS.filter(isChosen);
 
 /**
  * @param {string} tool
@@ -284,6 +300,13 @@ const run = (tool, args)=>{
         throw new Error(`${tool} ${args.join(' ')} failed with ${result.status}`);
     }
 };
+
+for (const { name, source, bits } of LIBRARIES.filter(isChosen))
+{
+    run('widl', ['-I', WIDL_INCLUDES, `--win${bits}`, '-t', '-o', join(FIXTURES, name),
+        join(SOURCES, source)]);
+    console.log(`test/fixtures/${name}`);
+}
 
 const work = await mkdtemp(join(tmpdir(), 'bottlify-fixtures-'));
 try

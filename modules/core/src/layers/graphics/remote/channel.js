@@ -709,12 +709,18 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
     // Each promise is made apart from `called`: a closure there has every call, waited for or
     // not, make a context for it.
-    /** The answer to the call of `number`. @param {number} number @param {string} name */
-    const answerTo = (number, name)=>{
+    /**
+     * The answer to the call of `number`.
+     *
+     * @param {number} number @param {string} name
+     * @param {((reply: any) => void) | undefined} arrived
+     */
+    const answerTo = (number, name, arrived)=>{
         const since = now();
         return new Promise((resolve, reject)=>waiting.set(number, {
             settle: (reply, parts)=>{
                 waited(name, since, parts);
+                arrived?.(reply);
                 resolve(reply);
             },
             fail: reject,
@@ -731,9 +737,11 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         /**
          * @param {number} wait @param {string} name
          * @param {any} [result]  what a paced call answers once it is let on
+         * @param {(reply: any) => void} [arrived]  given a waited call's answer as it is read,
+         *     before anything the played side said after it
          * @returns {any}
          */
-        called(wait, name, result){
+        called(wait, name, result, arrived){
             if (failure)
             {
                 throw new Error(`remote: the played device stopped: ${failure}`);
@@ -756,7 +764,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 writer.u32(number);
                 recordEnded();
                 flush();
-                return answerTo(number, name);
+                return answerTo(number, name, arrived);
             }
             recordEnded();
             if (wait === WAIT.PACED)

@@ -170,9 +170,9 @@ function fakeDrawing(){
         getStretchBltMode(){
             return this.stretchMode;
         },
-        /** @param {number} hdc @param {number} x @param {number} y */
-        lineTo(hdc, x, y){
-            calls.push(['lineTo', hdc, x, y]);
+        /** Each line of a stroke. @param {number} hdc @param {{ x: number, y: number }[]} points */
+        strokeTo(hdc, points){
+            calls.push(...points.map(({ x, y })=>['lineTo', hdc, x, y]));
         },
         /** @param {number} hdc @param {any[]} points */
         polygon(hdc, points){
@@ -192,8 +192,9 @@ function fakeDrawing(){
         /** @param {number} hdc @param {number} x @param {number} y @param {number} color */
         setPixel(hdc, x, y, color){
             calls.push(['setPixel', hdc, x, y, color]);
+            return 0x00112233;
         },
-        getPixel: ()=>0x00112233,
+        getPixel: ()=>0x00445566,
         /** @param {number} hdc @param {number} x @param {number} y @param {string} text */
         /**
          * @param {number} hdc @param {number} x @param {number} y @param {number} options
@@ -301,7 +302,7 @@ test('with one, the calls reach it with the arguments they were given', ()=>{
     assert.equal(fns.BitBlt.handler([hdc, 1, 2, 3, 4, 0, 5, 6, SRCCOPY]), 1);
     assert.equal(fns.LineTo.handler([hdc, 7, 8]), 1);
     assert.equal(fns.SetPixel.handler([hdc, 9, 10, 0x00abcdef]), 0x00112233,
-        'the colour actually set is reported, not the one asked for');
+        'the colour as the bitmap has it, whatever the pixel became');
 
     assert.deepEqual(graphics.calls.filter(call=>call[0] === 'lineTo'), [['lineTo', hdc, 7, 8]]);
     assert.deepEqual(graphics.calls.filter(call=>call[0] === 'setPixel'),
@@ -1575,10 +1576,13 @@ function positionedDrawing(){
         graphics.calls.push(['bind', hdc]);
         states.set(hdc, state);
     };
-    /** @param {number} hdc @param {number} x @param {number} y */
-    drawing.lineTo = (hdc, x, y)=>{
-        graphics.calls.push(['lineTo', hdc, x, y]);
-        states.get(hdc).position = { x, y };
+    /** @param {number} hdc @param {{ x: number, y: number }[]} points */
+    drawing.strokeTo = (hdc, points)=>{
+        for (const { x, y } of points)
+        {
+            graphics.calls.push(['lineTo', hdc, x, y]);
+            states.get(hdc).position = { x, y };
+        }
     };
     /** @param {number} hdc @param {number} x @param {number} y */
     drawing.moveToEx = (hdc, x, y)=>{

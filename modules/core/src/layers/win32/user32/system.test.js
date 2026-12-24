@@ -16,8 +16,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ANY_WINDOW, WM_TIMER, createMessageQueue } from './messages.js';
 import {
-    DEVMODEA, DEVMODEW, DISPLAY_DEVICEA, DISPLAY_DEVICEW, DM_BITSPERPEL, DM_DISPLAYFREQUENCY,
-    DM_PELSHEIGHT, DM_PELSWIDTH, PAINTSTRUCT, RECT,
+    DEVMODE, DISPLAY_DEVICE, DM_BITSPERPEL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH,
+    PAINTSTRUCT, RECT,
 } from './structs.js';
 import { createWindowFunctions } from './windows.js';
 import { createInputRouter } from '../../input/router.js';
@@ -29,6 +29,9 @@ import { png } from '../../media/internal/png.fixture.js';
 import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { testDirectory } from './directory.fixture.js';
+
+const [DEVMODEA, DEVMODEW] = [DEVMODE.at(4, 1), DEVMODE.at(4, 2)];
+const [DISPLAY_DEVICEA, DISPLAY_DEVICEW] = [DISPLAY_DEVICE.at(4, 1), DISPLAY_DEVICE.at(4, 2)];
 
 const CLASS_NAME = 0x10000;
 const CLASS_STRUCT = 0x10100;
@@ -1696,6 +1699,12 @@ test('CharNext walks a string a byte at a time and stops at its end', ()=>{
     assert.equal(previous(2), 0);
     assert.equal(previous(3), 2);
     assert.equal(previous(6), 4, 'past a pair whose trail is NUL');
+    // Nothing is read there: Wine's test passes a start that is no memory, as this is none.
+    for (const page of [0, 1252])
+    {
+        assert.equal(fns.CharPrevExA.handler([page, 0x40000000, 0x40000010, 0]), 0x4000000f);
+    }
+    assert.throws(()=>fns.CharPrevExA.handler([932, 0x40000000, 0x40000010, 0]), 'walked to');
     assert.equal(fns.CharPrevExA.handler([0, TEXT_BUFFER, TEXT_BUFFER + 2, 0]), TEXT_BUFFER + 1,
         'one byte back in a single-byte page');
 });
@@ -2335,14 +2344,15 @@ test('resource string outputs terminate at the caller limit in both encodings', 
     }
 });
 
-test('the wallpaper output respects odd byte limits without writing past them', ()=>{
+test('the wallpaper is cut to a room in characters, terminated, and nothing written past it', ()=>{
     const { memory, fns } = setup();
     memory.writeMemory(TEXT_BUFFER, Uint8Array.of(0xac, 0x20, 0x34, 0x12, 0, 0));
     const spi = fns.SystemParametersInfoW;
     assert.equal(spi.handler([0x14, 0, TEXT_BUFFER, 0]), 1);
     memory.bytes.fill(0xcc, OUT_BUFFER, OUT_BUFFER + 8);
-    assert.equal(spi.handler([0x73, 3, OUT_BUFFER, 0]), 1);
-    assert.deepEqual([...memory.readMemory(OUT_BUFFER, 4)], [0xac, 0x20, 0x34, 0xcc]);
+    assert.equal(spi.handler([0x73, 2, OUT_BUFFER, 0]), 1);
+    assert.deepEqual([...memory.readMemory(OUT_BUFFER, 5)], [0xac, 0x20, 0, 0, 0xcc]);
+    memory.bytes.fill(0xcc, OUT_BUFFER, OUT_BUFFER + 8);
     assert.equal(fns.SystemParametersInfoA.handler([0x73, 8, OUT_BUFFER, 0]), 1);
     assert.deepEqual([...memory.readMemory(OUT_BUFFER, 4)], [0x80, 0x3f, 0, 0xcc]);
 });

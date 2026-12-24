@@ -846,20 +846,20 @@ export function createThreadingFunctions(host){
      * @param {number} attributes  SECURITY_ATTRIBUTES, or 0
      */
     const descriptorOf = attributes=>securityOf(attributes)?.descriptor ?? 0;
-    /** @param {number} security @param {number} pointer @param {boolean} wide @returns {Given} */
-    const givenBy = (security, pointer, wide)=>({ name: nameOf(pointer, wide),
+    /** @param {number} security @param {string | null} name @returns {Given} */
+    const givenBy = (security, name)=>({ name,
         sd: descriptorOf(security), inherit: inherits(security) });
 
     const createMutex = bothNamedForms(12, ([security, initialOwner, namePointer], wide)=>
-        createdHandle(creates.mutex(givenBy(security, namePointer, wide),
+        createdHandle(creates.mutex(givenBy(security, nameOf(namePointer, wide)),
             Boolean(initialOwner))));
 
     const createEvent = bothNamedForms(16, ([security, manual, initial, namePointer], wide)=>
-        createdHandle(creates.event(givenBy(security, namePointer, wide), Boolean(manual),
+        createdHandle(creates.event(givenBy(security, nameOf(namePointer, wide)), Boolean(manual),
             Boolean(initial))));
 
     const createSemaphore = bothNamedForms(16, ([security, initial, maximum, namePointer], wide)=>
-        createdHandle(creates.semaphore(givenBy(security, namePointer, wide), initial | 0,
+        createdHandle(creates.semaphore(givenBy(security, nameOf(namePointer, wide)), initial | 0,
             maximum | 0)));
 
     // The Ex forms: what the plain ones take as BOOLs arrives as flags, and an
@@ -876,7 +876,7 @@ export function createThreadingFunctions(host){
             [security, initial, maximum, namePointer]));
 
     const createWaitableTimer = bothNamedForms(12, ([security, manualReset, namePointer], wide)=>
-        createdHandle(creates.timer(givenBy(security, namePointer, wide),
+        createdHandle(creates.timer(givenBy(security, nameOf(namePointer, wide)),
             Boolean(manualReset))));
 
     /**

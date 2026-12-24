@@ -17,6 +17,9 @@
  */
 export const FIRST_PROCESS_ID = 0x1000;
 
+/** The exit code of a process its run was stopped under: ended, and not well. */
+export const STOPPED_CODE = 1;
+
 /**
  * Whether a run is timed by the program's own instructions (`EngineConfig.clock`
  * `virtual`), so that the same run is the same to the unit.

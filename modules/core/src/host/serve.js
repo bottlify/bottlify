@@ -761,7 +761,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
          * output is the whole point of having run it, and the process it was
          * written on is what the page disposes of next.
          *
-         * @param {{ maxTurns?: number }} [runOptions]
+         * @param {{ maxTurns?: number, timeoutMs?: number | null }} [runOptions]
          * @param {number} [volumeId]
          */
         async run(runOptions, volumeId){

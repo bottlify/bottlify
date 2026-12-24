@@ -10,7 +10,8 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeStart, describeCodeMarks,
-    describeStoresOnCode, describeTabMemory, describeWriteWatch, liveWriteWatch,
+    describeNoRoom, describeStoresOnCode, describeSpoiled, describeTabMemory,
+    describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
@@ -27,6 +28,15 @@ test('the run cache line carries the budget, what the keeper holds now and at mo
     {
         assert.ok(line.includes(part), `${part} in ${line}`);
     }
+});
+
+test('a memory dump taken beside a profile or after a snapshot is said to be spoiled', ()=>{
+    const alone = { memoryDumps: [18], cpuProfile: 0, heapSnapshots: [] };
+    assert.equal(describeSpoiled(alone), null);
+    assert.equal(describeSpoiled({ ...alone, heapSnapshots: [30] }), null, 'taken after it');
+    assert.equal(describeSpoiled({ ...alone, memoryDumps: [], cpuProfile: 5 }), null);
+    assert.match(String(describeSpoiled({ ...alone, cpuProfile: 5, heapSnapshots: [10] })),
+        /--cpu-profile and --heap-snapshot beside it/);
 });
 
 test('the tab memory line says it is an estimate and what measures the tab', ()=>{
@@ -296,4 +306,20 @@ test('what an executor took of the stored translations is one line', ()=>{
     heldBytes: 4 << 20 }), 'stored translations: 90 of 100 regions taken; 8 cut out of 2 batches'
         + ' (3.0 MiB) in 5 cuts (0.5 MiB), 1 of those batches taken whole since; holds 7 modules,'
         + ' 4.0 MiB');
+});
+
+test('a full disk is answered with the option that gives room, by its code alone', ()=>{
+    const full = { code: 'DISK_FULL', detail: 'whatever it says' };
+    for (const [memory, machine, option] of /** @type {const} */ ([[0, 96, '--machine 96'],
+        [0, 0, '--memory 1024'], [200, 0, '--memory 200'], [200, 288, '--memory 200'],
+        [1500, 96, '--machine 96']]))
+    {
+        const [, name, now] = /(--\w+) MB, .* \(now (\d+)\)$/.exec(
+            String(describeNoRoom(full, { memory, machine }))) ?? [];
+        assert.equal(`${name} ${now}`, option, 'the smaller of the two');
+    }
+    assert.equal(describeNoRoom({ code: 'NOT_FOUND' }, { memory: 0, machine: 0 }), null);
+    assert.equal(describeNoRoom(/** @type {any} */ ({ detail: 'no room to hold 1 bytes' }),
+        { memory: 0, machine: 0 }), null);
+    assert.equal(describeNoRoom(undefined, { memory: 0, machine: 0 }), null);
 });

@@ -14,7 +14,7 @@ import { formRegion } from '../../modules/cork/src/region.js';
 import { emitBatch } from '../../modules/cork/src/runtime/emit-built.js';
 import { ownLayout } from '../../modules/cork/src/runtime/layout.js';
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
-import { guestCode, kindOfName, namedCounts, work } from './qemu-count.mjs';
+import { guestCode, kindOfName, linesOf, namedCounts, work } from './qemu-count.mjs';
 
 test('what V8 lists of a region, of a wasm function beside it, of our JavaScript and of its own'
     + ' builtins is each told as its kind', async()=>{
@@ -67,7 +67,7 @@ test('what V8 lists of a region, of a wasm function beside it, of our JavaScript
 });
 
 /** @param {string[]} lines */
-const file = (...lines)=>[...lines, ''].join('\n');
+const file = (...lines)=>lines;
 const LISTED = file('1000 100 JS:r00401e80-22-liftoff', '1100 80 JS:r00401e80-22-turbofan',
     '1200 80 JS:r00401e80-copies-23-turbofan', '2000 40 JS:*emit file:///cork/src/emit/region.js:1:1',
     '3000 10 Builtin:LoadIC');
@@ -96,11 +96,32 @@ test('code is found under what was listed inside it and let go', ()=>{
 });
 
 test('a file of the plugin\'s that is cut short or of another version is no count', ()=>{
-    for (const [counted, marks] of /** @type {[string, number][]} */ ([
+    for (const [counted, marks] of /** @type {[string[], number][]} */ ([
         [file('0 1000 5', 'end 0'), 1], [file('0 1000 5 5'), 1],
-        [file('0 1000 5 5', 'end 0', '1 1000 5 5'), 2], ['', 1]]))
+        [file('0 1000 5 5', 'end 0', '1 1000 5 5'), 2], [[], 1], [[''], 1]]))
     {
         assert.throws(()=>namedCounts(counted, LISTED, marks), /not measured/);
+    }
+});
+
+test('a file is read by its lines whole, wherever its pieces are cut', ()=>{
+    const dir = mkdtempSync(join(tmpdir(), 'qemu-count-test-'));
+    try
+    {
+        const path = join(dir, 'lines');
+        // Over two pieces of a megabyte, no line's length dividing one.
+        const lines = Array.from({ length: 300_000 }, (_, k)=>`${k} ${'x'.repeat(k % 7)}`);
+        for (const end of ['\n', ''])
+        {
+            writeFileSync(path, lines.join('\n') + end);
+            assert.deepEqual([...linesOf(path)], lines);
+        }
+        writeFileSync(path, '');
+        assert.deepEqual([...linesOf(path)], []);
+    }
+    finally
+    {
+        rmSync(dir, { recursive: true, force: true });
     }
 });
 

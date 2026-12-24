@@ -180,8 +180,15 @@ export function createAuthzFunctions(host){
                     }
                     granted &= rights;
                 }
-                const asked = guest.u32(wholeAddress(request) + REQUEST.at(guest.pointerSize)
-                    .DesiredAccess);
+                const Q = REQUEST.at(guest.pointerSize);
+                const what = wholeAddress(request);
+                if (guest.ptr(what + Q.PrincipalSelfSid) !== 0
+                    || guest.ptr(what + Q.ObjectTypeList) !== 0)
+                {
+                    host.divergence?.('AuthzAccessCheck', 'the principal\'s own SID and the object'
+                        + ' type list are not looked at: each type gets the object\'s answer');
+                }
+                const asked = guest.u32(what + Q.DesiredAccess);
                 const named = asked & ~MAXIMUM_ALLOWED;
                 const ok = (named & ~granted) === 0 && (asked !== MAXIMUM_ALLOWED || granted !== 0);
                 const mask = !ok ? 0 : (asked & MAXIMUM_ALLOWED) !== 0 ? granted : named;

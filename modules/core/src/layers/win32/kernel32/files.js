@@ -32,7 +32,9 @@ import { ERROR_DISK_FULL, diskFull, guestPut } from './vfs.js';
 import { guestFields } from '../../../system/port.js';
 import { HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR } from './console.js';
 import { FILE_OBJECT_KINDS } from './handle-tags.js';
-import { FILE_IMPLIED, SYNCHRONIZE, allows, mappedAccess } from './access.js';
+import {
+    FILE_IMPLIED, SYNCHRONIZE, allows, fileRights, mappedAccess, openedRights,
+} from './access.js';
 import { fileAttributes, msToFileTime } from './filetime.js';
 import { decodeOem, encodeAnsi, encodeOem } from './locale.js';
 import { createCommFunctions } from './comm.js';
@@ -2418,7 +2420,8 @@ export function createFileFunctions(host){
             return { error: denied(path) };
         }
         host.setLastError(ERROR_SUCCESS);
-        return host.handles.open('file', { path, node, read: !write, write, position: 0 });
+        return host.handles.open('file', { path, node, read: !write, write, position: 0 },
+            openedRights({ read: !write, write }));
     };
 
     /**
@@ -3187,7 +3190,8 @@ export function createFileFunctions(host){
         {
             return { error: ERROR_INVALID_PARAMETER };
         }
-        const rights = wholeAddress(access);
+        const rights = fileRights(access,
+            ()=>onReadOnlyMedia(path) || readOnlyFile(files.stat(path)));
         const read = (rights & (GENERIC_READ | GENERIC_ALL | FILE_READ_DATA)) !== 0;
         const write = (rights
             & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)) !== 0;
@@ -6867,7 +6871,8 @@ export function createFileFunctions(host){
                     return fail(denied(path), HFILE_ERROR);
                 }
                 host.setLastError(ERROR_SUCCESS);
-                return host.handles.open('file', { path, node, read, write, position: 0 });
+                return host.handles.open('file', { path, node, read, write, position: 0 },
+                    openedRights({ read, write }));
             },
         },
 
@@ -6902,7 +6907,8 @@ export function createFileFunctions(host){
                 giveAttributes(path, (attribute >>> 0) & 0x7);
                 host.setLastError(ERROR_SUCCESS);
                 return host.handles.open('file',
-                    { path, node, read: true, write: true, position: 0 });
+                    { path, node, read: true, write: true, position: 0 },
+                    openedRights({ read: true, write: true }));
             },
         },
 
