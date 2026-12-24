@@ -84,11 +84,13 @@ const threadFields = slotLayout({
     frozen: 'number', exitCode: 'nullable', waitId: 'number', awaitingHost: 'boolean',
     answeredElsewhere: 'boolean',
 }, ['lastRanAt', 'readySince', 'quantumUsed', 'sinceWait', 'betweenWaits', 'perMs',
-    'cpuMs', 'crossRate', 'instructions', 'hostTotal', 'blockedAt', 'publishedAt']);
+    'cpuMs', 'crossRate', 'instructions', 'hostTotal', 'blockedAt', 'publishedAt',
+    'had', 'readyMs']);
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
     sinceWait: SINCE_WAIT, betweenWaits: BETWEEN_WAITS, perMs: RATE, cpuMs: CPU,
     crossRate: CROSS, instructions: RETIRED, hostTotal: HOST_TOTAL,
-    blockedAt: BLOCKED_AT, publishedAt: PUBLISHED_AT } = threadFields.index;
+    blockedAt: BLOCKED_AT, publishedAt: PUBLISHED_AT, had: HAD,
+    readyMs: READY_MS } = threadFields.index;
 
 /**
  * What `times` holds: when the last slice ended; the processor time the threads took;
@@ -100,6 +102,12 @@ const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
  */
 const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, BEGAN, BOOST_LEFT, TIMES] =
     [0, 1, 2, 3, 4, 5, 6, 7];
+
+/** @param {number} sum @param {number} one */
+const sumOf = (sum, one)=>sum + one;
+
+/** Over how many seconds together the time two threads could run at once is at its most. */
+const TOGETHER_SECONDS = 5;
 
 /** How many seconds back the busy time by thread is kept. */
 const BUSY_SECONDS = 10;
@@ -178,6 +186,14 @@ const COUPLED_WORK = 0.5;
  * executor. Chosen, not measured.
  */
 const VISIT_MS = 2;
+
+/**
+ * The share of what a thread runs that it stands for visitors before it goes to another
+ * executor after all: one ms for ten. Short visits can fill an executor: beside a thread of 0.5 ms
+ * of work and 0.25 of wait the one that stayed had a fifth of it, and the other executor idled. A
+ * game's sound thread takes a hundredth. Chosen, not measured.
+ */
+const VISIT_SHARE = 1 / 10;
 
 /** How many turns of `turnMs` a deadline must be beyond for a turn to take one. */
 const TURN_CLEAR = 4;
@@ -387,6 +403,9 @@ function isOpen(remotes, index){
  * @param {number} [options.quantumMs]  Host ms of the processor a thread is owed before its
  *        equals (`giveWay`), however many turns that is: a turn's end is the host's look, and
  *        a program is not to see it as a place lost. Unset, every turn is a whole quantum.
+ * @param {number} [options.leadMs]  Host ms a thread may have had more than the one that had the
+ *        least and still go before its equals when its wait ends (`rejoin`); the quantum unless
+ *        given.
  * @param {number} [options.soloQuantum]  Retired instructions per turn of a thread no other
  *        is ready beside, with no other executor and no deadline near (`SOLO_CLEAR_MS`); ten
  *        quanta unless given.
@@ -707,8 +726,9 @@ export function createScheduler(options){
     // than a state of its own: a thread suspended in the middle of a wait is
     // still in that wait, with its deadline, and has to come back to it.
     /** @param {any} thread */
-    const isReady = thread=>thread.state === ThreadState.READY && !thread.awaitingHost
-        && !(thread.suspendCount > 0);
+    const isAway = thread=>thread.awaitingHost === true || thread.suspendCount > 0;
+    /** @param {any} thread */
+    const isReady = thread=>thread.state === ThreadState.READY && !isAway(thread);
     /** The ready threads, into a list the caller keeps. @param {any[]} into */
     const ready = into=>{
         emptied(into);
@@ -831,9 +851,41 @@ export function createScheduler(options){
      * instructions of every slice, by how many threads could have run during
      * it -- the one running and those ready beside it, 1, 2, 3, 4 or more.
      * What a second executor would have had to run is the share past the
-     * first column.
+     * first column. A thread that gave its turn away is not counted: it asks
+     * for nothing. One that spins without a call is, and shows as ready much
+     * and useful little (`threadTimes`).
      */
     const parallel = { ms: [0, 0, 0, 0], instructions: [0, 0, 0, 0] };
+    /** The threads that could have run beside the slice running here. @type {any[]} */
+    const standing = [];
+    /** The ms of each of the last seconds in which two or more could run, by its number's rest. */
+    const togetherMs = new Float64Array(TOGETHER_SECONDS);
+    /**
+     * Of those seconds: the last, their sum, the most it came to and the second that was at; and
+     * the second of the run's first slice.
+     */
+    const together = { last: 0, sum: 0, most: 0, mostAt: 0, first: 0 };
+    /** A slice in which others could run too. @param {number} began @param {number} ms */
+    const noteTogether = (began, ms)=>{
+        const second = Math.floor(began / 1000);
+        if (second > together.last)
+        {
+            const from = Math.max(together.last, second - TOGETHER_SECONDS) + 1;
+            for (let at = from; at <= second; at++)
+            {
+                togetherMs[at % TOGETHER_SECONDS] = 0;
+            }
+            together.last = second;
+            together.sum = togetherMs.reduce(sumOf, 0);
+        }
+        togetherMs[second % TOGETHER_SECONDS] += ms;
+        together.sum += ms;
+        if (together.sum > together.most)
+        {
+            together.most = together.sum;
+            together.mostAt = second;
+        }
+    };
 
     /**
      * A due time the clock honours whether or not a thread is waiting for it.
@@ -936,6 +988,7 @@ export function createScheduler(options){
     };
 
     const quantumMs = options.quantumMs ?? 0;
+    const leadMs = options.leadMs ?? quantumMs;
     /**
      * To the back of the queue, its quantum whole again: what it had is used, or given away.
      * @param {any} thread
@@ -945,9 +998,82 @@ export function createScheduler(options){
         moveTo(threads, threads.indexOf(thread), threads.length - 1);
     };
     /**
+     * Ready or running, and not leaving with the slice it is in: its state says RUNNING to the
+     * slice's end, whatever stopped it there.
+     * @param {any} thread
+     */
+    const takesPart = thread=>(thread.state === ThreadState.RUNNING
+        || thread.state === ThreadState.READY) && !isAway(thread);
+    /** Set where `leastHad` met a thread that is back and not settled (`settleReturned`). */
+    let metReturned = false;
+    /**
+     * The least that a ready or running thread of `thread`'s priority or above, other than it,
+     * has had of the processors, less those back and not settled; where there is none, the most
+     * that any such thread has had.
+     * @param {any} thread
+     */
+    const leastHad = thread=>{
+        const priority = absolutePriority(thread.priority);
+        let least = Infinity;
+        for (let i = 0; i < threads.length; i++)
+        {
+            const other = threads[i];
+            if (other === thread || !takesPart(other))
+            {
+                continue;
+            }
+            if (other.away)
+            {
+                metReturned = true;
+            }
+            else if (absolutePriority(other.priority) >= priority)
+            {
+                least = Math.min(least, threadFields.numbers(other)[HAD]);
+            }
+        }
+        return least < Infinity ? least : mostHad(thread, priority);
+    };
+    /** @param {any} thread @param {number} priority */
+    const mostHad = (thread, priority)=>{
+        let most = 0;
+        for (let i = 0; i < threads.length; i++)
+        {
+            const other = threads[i];
+            if (other !== thread && other.state !== ThreadState.TERMINATED
+                && absolutePriority(other.priority) >= priority)
+            {
+                most = Math.max(most, threadFields.numbers(other)[HAD]);
+            }
+        }
+        return most;
+    };
+    /**
+     * A thread that waited, was suspended or stood in a host call has saved nothing up: back, it
+     * has had as much as the least of its equals that stayed. It leaves at its own slice's end or
+     * by a suspension; the ways back are many and some are not the scheduler's, so those back are
+     * settled where a wait ends beside them or one of them runs, not at each slice.
+     */
+    const settleReturned = ()=>{
+        for (let i = 0; i < threads.length; i++)
+        {
+            if (threads[i].away && takesPart(threads[i]))
+            {
+                const row = threadFields.numbers(threads[i]);
+                row[HAD] = Math.max(row[HAD], leastHad(threads[i]));
+            }
+        }
+        // Those that came back together are none of the ones that stayed.
+        for (let i = 0; i < threads.length; i++)
+        {
+            threads[i].away = threads[i].away && !takesPart(threads[i]);
+        }
+        metReturned = false;
+    };
+    /**
      * The place of a thread whose wait has ended: before those that compute, as Windows'
-     * boost for a wait satisfied puts it, and behind those woken before it. One whose quantum
-     * is used goes to the back, or a thread that waits often would starve its equals.
+     * boost for a wait satisfied puts it, and behind those woken before it. One that has had
+     * `leadMs` more than the ready thread that had the least goes to the back, or a thread that
+     * waits often would starve its equals (A311). Time slept through is not saved up.
      * @param {any} thread
      */
     const rejoin = thread=>{
@@ -961,7 +1087,17 @@ export function createScheduler(options){
             threadFields.numbers(thread)[QUANTUM_USED] = 0;
             return;
         }
-        if (threadFields.numbers(thread)[QUANTUM_USED] >= quantumMs)
+        const row = threadFields.numbers(thread);
+        let least = leastHad(thread);
+        if (metReturned)
+        {
+            settleReturned();
+            least = leastHad(thread);
+        }
+        thread.away = false;
+        row[HAD] = Math.max(row[HAD], least);
+        row[QUANTUM_USED] = row[HAD] - least;
+        if (row[QUANTUM_USED] >= leadMs)
         {
             giveWay(thread);
             return;
@@ -1196,6 +1332,7 @@ export function createScheduler(options){
      */
     const account = (next, instructions, from, at, asked = quantum, remote)=>{
         const began = remote ? remote.began : times[BEGAN];
+        next.ranHere = remote === undefined;
         const row = threadFields.numbers(next);
         // Resumed during the slice and suspended again by its end: passed over at a
         // choice it could have had (`resume`).
@@ -1223,7 +1360,19 @@ export function createScheduler(options){
             next.crossSeen = true;
         }
         next.crossingsAt = next.crossings;
-        const could = Math.min(readyAtSlice, 3);
+        // Nor did a slice that gave its turn away compute beside them.
+        const could = next.gaveTurn ? 0 : Math.min(standing.length, 3);
+        if (remote === undefined && standing.length > 0)
+        {
+            for (let i = 0; i < standing.length; i++)
+            {
+                threadFields.numbers(standing[i])[READY_MS] += held;
+            }
+            if (could > 0)
+            {
+                noteTogether(began, held);
+            }
+        }
         parallel.ms[could] += held;
         parallel.instructions[could] += instructions;
         const turn = recentTurns[recentAt];
@@ -1321,6 +1470,14 @@ export function createScheduler(options){
         next.boosted = false;
         next.takesTurn = false;
         row[QUANTUM_USED] += held;
+        row[HAD] += held;
+        next.away = !takesPart(next);
+        // What visits may still cost it, earned by what it runs, wherever (`waitsHere`).
+        next.patience = Math.min(VISIT_MS, next.patience + held * VISIT_SHARE);
+        if (staying !== null && staying !== next && remote === undefined)
+        {
+            staying.patience -= held;
+        }
         row[SINCE_WAIT] += held;
         // A turn given away is no wait: a thread spinning on Sleep(0) is no short visitor.
         if (next.state === ThreadState.BLOCKED && !next.gaveTurn)
@@ -1626,6 +1783,10 @@ export function createScheduler(options){
 
     /** @param {any} thread */
     const startsRunning = thread=>{
+        if (thread.away)
+        {
+            settleReturned();
+        }
         thread.state = ThreadState.RUNNING;
         if (thread.meeting !== null)
         {
@@ -1910,6 +2071,7 @@ export function createScheduler(options){
         if (!sliced)
         {
             sliced = true;
+            together.first = Math.floor(wall() / 1000);
             const first = beforeFirstSlice;
             beforeFirstSlice = null;
             first?.();
@@ -2371,11 +2533,16 @@ export function createScheduler(options){
         const began = wall();
         times[BEGAN] = began;
         readyAtSlice = 0;
+        emptied(standing);
         for (let at = 0; at < threads.length; at++)
         {
             if (threads[at] !== next && threads[at].state === ThreadState.READY)
             {
                 readyAtSlice++;
+                if (isReady(threads[at]) && !threads[at].gaveTurn)
+                {
+                    standing.push(threads[at]);
+                }
             }
         }
         inSlice = true;
@@ -2514,17 +2681,31 @@ export function createScheduler(options){
         && (concentrated || coupledNow(thread) > COUPLED
         || thread.crossSeen === true && threadFields.numbers(thread)[CROSS] > HOST_BOUND);
 
+    /**
+     * Whether `thread` runs less between its waits than `other`, or has by now; one that never
+     * waited runs longer than any that did.
+     * @param {any} thread @param {any} other
+     */
+    const runsShorter = (thread, other)=>{
+        const mine = threadFields.numbers(thread);
+        const its = threadFields.numbers(other);
+        return mine[BETWEEN_WAITS] < 0 !== its[BETWEEN_WAITS] < 0 ? its[BETWEEN_WAITS] < 0
+            : Math.max(mine[BETWEEN_WAITS], mine[SINCE_WAIT])
+                < Math.max(its[BETWEEN_WAITS], its[SINCE_WAIT]);
+    };
     /** The thread that waits for this executor's visitor in the turn being chosen. @type {any} */
     let staying = null;
     /**
-     * Whether `thread`, at home here, waits for the one taken here rather than go to another
-     * executor: that one mostly waits again within `VISIT_MS`, and has not run as long this
-     * time. One thread at most: a second would find the first here after the visitor.
+     * Whether `thread`, at home here or run here last, waits for the one taken here rather than
+     * go to another executor, be it its home: that one mostly waits again within `VISIT_MS`,
+     * and has not run as long this time, and visits have cost `thread` little (`VISIT_SHARE`).
+     * One thread at most: a second would find the first here after the visitor.
      * @param {any} thread @param {any} visitor
      */
     const waitsHere = (thread, visitor)=>{
         const row = threadFields.numbers(visitor);
-        if (staying !== null || thread.home !== 0 || !allowedOn(thread, 0)
+        if (staying !== null || thread.home !== 0 && !thread.ranHere
+            || !allowedOn(thread, 0) || thread.patience <= 0
             || row[BETWEEN_WAITS] < 0 || row[BETWEEN_WAITS] >= VISIT_MS
             || row[SINCE_WAIT] >= VISIT_MS)
         {
@@ -2580,11 +2761,13 @@ export function createScheduler(options){
                     break;
                 }
             }
-            if (home === 0 && here === null)
+            // One that ran here last, whatever its home, goes on here where nobody was chosen
+            // before it; behind a visitor it waits for that one (`waitsHere`).
+            if (here === null && (home === 0 || next.ranHere && allowedOn(next, 0)))
             {
                 here = next;
             }
-            else if (remoteAt >= 0)
+            else if (remoteAt >= 0 && !next.ranHere)
             {
                 goingRemotes.push(free[remoteAt]);
                 goingThreads.push(next);
@@ -2656,6 +2839,21 @@ export function createScheduler(options){
             if (here !== null && waitsHere(next, here))
             {
                 continue;
+            }
+            // One that ran here last and waits for the thread taken here no longer stays all the
+            // same where it runs longer between its waits, and that one goes: a game's main
+            // thread, sent away from its sound thread's longer visits, did half its work in play
+            // on another executor, its draws crossing back.
+            if (here !== null && next.ranHere && allowedOn(next, 0) && !keptHere(here)
+                && runsShorter(here, next))
+            {
+                const goes = freeFor(free, here);
+                if (goes >= 0)
+                {
+                    place(removeAt(free, goes), here);
+                    here = next;
+                    continue;
+                }
             }
             const at = freeFor(free, next);
             if (at >= 0)
@@ -3096,10 +3294,20 @@ export function createScheduler(options){
                 blockedAt: 0,
                 /** Host ms it ran of the quantum it is owed before its equals (`quantumMs`). */
                 quantumUsed: 0,
+                /** Host ms it has had of the processors, and no less than its equals when it began
+                 * or came back; and whether it is to come back yet (`settleReturned`). */
+                had: 0,
+                /** Host ms it stood ready while others' slices ran here. */
+                readyMs: 0,
+                away: false,
                 /** Host ms it ran since its last wait, and mostly runs between two; below 0
                  * before the first (`waitsHere`). */
                 sinceWait: 0,
                 betweenWaits: -1,
+                /** Whether its last slice was on the process's own executor. */
+                ranHere: false,
+                /** Host ms it may still stand for visitors here (`waitsHere`). */
+                patience: VISIT_MS,
                 /** Back from a wait and not run since (`rejoin`). */
                 rejoined: false,
                 /** In a wait that gave its turn away: its place is behind its equals. */
@@ -3144,6 +3352,7 @@ export function createScheduler(options){
             }
             waitingThreads[thread.waitId] = thread;
             threads.push(thread);
+            threadFields.numbers(thread)[HAD] = leastHad(thread);
             noteReady(thread);
             return thread;
         },
@@ -3587,6 +3796,7 @@ export function createScheduler(options){
                 return null;
             }
             thread.suspendCount = previous + 1;
+            thread.away = true;
             publishReady();
             // Running on another executor, the thread stops at that one's next
             // slice end rather than at whatever turn of this one comes next.
@@ -3912,7 +4122,10 @@ export function createScheduler(options){
                 worstSliceOn,
                 worstSliceMs: slowSlices.length > 0 ? Math.round(slowSlices[0].ms) : 0,
                 parallel: { ms: parallel.ms.map(Math.round),
-                    instructions: [...parallel.instructions] },
+                    instructions: [...parallel.instructions],
+                    most: together.most / (TOGETHER_SECONDS * 1000),
+                    mostOver: TOGETHER_SECONDS,
+                    mostAt: Math.max(0, together.mostAt - together.first) },
                 slowSlices: slowSlices.map(s=>`${Math.round(s.ms)}ms ${s.instructions} ${
                     s.thread ?? '?'} 0x${s.from.toString(16)}->0x${s.at.toString(16)}`).join('; '),
                 // Timed waits that ran out rather than being satisfied.
@@ -3994,13 +4207,13 @@ export function createScheduler(options){
                 // Each thread's running totals, for a reader that subtracts two
                 // readings to get a window: [instructions, ms in its slices
                 // (here or on another executor, answers waited for included),
-                // ms ready and waiting for an executor, ms its slices elsewhere
+                // ms ready while others' slices ran here, ms its slices elsewhere
                 // waited for this executor's answers, its host calls' ms here,
                 // its crossings, its priority now, the times it was raised for having
-                // starved]. Ready time is counted when the thread starts.
+                // starved].
                 threadTimes: JSON.stringify(Object.fromEntries(threads.map(thread=>[thread.name,
                     [thread.instructions, Math.round(thread.cpuMs),
-                        Math.round(thread.readyMs ?? 0), Math.round(thread.waitedMs ?? 0),
+                        Math.round(thread.readyMs), Math.round(thread.waitedMs ?? 0),
                         Math.round(thread.hostTotal), thread.crossings ?? 0,
                         absolutePriority(thread.priority), thread.boosts]]))),
                 current: current ? current.name : null,
