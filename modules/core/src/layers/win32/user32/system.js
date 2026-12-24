@@ -6711,17 +6711,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * Without the terminator, unlike the buffer size GetWindowTextA takes --
-         * a caller allocates this plus one, and a length that included the
-         * terminator would have it allocate one too many for ever.
-         */
-        GetWindowTextLength: {
-            text: true,
-            sig: 'int GetWindowTextLength(HWND hWnd)',
-            handler: ([hwnd], text)=>text.length((live(hwnd) ?? elsewhere(hwnd))?.title ?? ''),
-        },
-
-        /**
          * The process reported has to be the one GetCurrentProcessId reports,
          * or a program comparing the two decides its own window belongs to
          * somebody else. The thread is the one that created the window -- the
