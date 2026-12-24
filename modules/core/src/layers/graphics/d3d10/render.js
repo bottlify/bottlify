@@ -92,6 +92,7 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  *                          every resource's bytes without a GPU behind them.
  * @property {(descriptor: object) => any} createSampler
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
+ * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
  * @property {boolean} [compressedTextures]  Whether the GPU samples BC blocks as they are;
  *                                          without it they are decoded on the processor.
  * @property {boolean} [depthClipControl]  Whether the GPU device was made with
@@ -776,6 +777,10 @@ export function createRenderer(services){
     /** @param {OcclusionCounter} counter */
     const settle = counter=>{
         counter.settled = counter.ended && counter.outstanding === 0;
+        if (counter.settled)
+        {
+            services.occlusionCounted?.();
+        }
     };
 
     /** @type {any[]} commands recorded since the last present */
@@ -4384,7 +4389,7 @@ export function createRenderer(services){
             view.counterSet = false;
             const lock = counter.lock(0, 4, LockFlags.DISCARD);
             new DataView(lock.data.buffer, lock.data.byteOffset, 4)
-                .setUint32(0, view.counter >>> 0, true);
+                .setUint32(0, view.hiddenCount >>> 0, true);
             counter.unlock(lock);
         }
         counter.markRead();

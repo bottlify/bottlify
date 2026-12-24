@@ -1733,9 +1733,10 @@ export function createHarness(canvas, how = {}){
         // With the fake device the devices are played in a worker of their own
         // over another fake, as the player's split has them.
         // `captureGraphics` has the worker write down everything it is sent,
-        // for `tools/read/graphics-replay.mjs` to play again in node; the capture
-        // is posted to the driver's server at `captureGraphicsTo` at the end.
-        const captureGraphics = request.captureGraphics === true;
+        // for `tools/read/graphics-replay.mjs` to play again in node: posted as it
+        // is made to the driver's server, at the path `to`.
+        const captureGraphics = request.captureGraphics ? { ...request.captureGraphics,
+            to: new URL(request.captureGraphics.to, location.href).href } : null;
         const graphicsWorker = request.fakeGpu
             ? requireGraphicsWorker({ frames: 'count', capture: captureGraphics,
                 url: new URL(`./fake-graphics.worker.js?pipelineMs=${request.fakePipelineMs ?? 0}`
@@ -2211,18 +2212,9 @@ export function createHarness(canvas, how = {}){
         }
         if (captureGraphics && graphicsWorker)
         {
-            // Hundreds of megabytes: posted to the driver, which writes them
-            // down as they come, rather than carried in the result.
             const captured = await app.debug.captured().catch(notAnswered);
-            const bytes = captured.bytes ?? null;
-            const posted = bytes && typeof request.captureGraphicsTo === 'string'
-                ? await fetch(request.captureGraphicsTo, { method: 'POST', body: bytes })
-                    .then(answer=>(answer.ok ? answer.json()
-                        : { failed: `the driver answered ${answer.status}` }),
-                    (/** @type {any} */ error)=>({ failed: String(error?.message ?? error) }))
-                : null;
-            result.graphicsCapture = { bytes: bytes?.byteLength ?? 0, counts: captured.counts,
-                posted, notAnswered: captured.notAnswered ?? null };
+            result.graphicsCapture = { counts: captured.counts ?? null,
+                notAnswered: captured.notAnswered ?? null };
         }
 
         // A first ask, and a moment for the answers, so what is read is of the run's end; then

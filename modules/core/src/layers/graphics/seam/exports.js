@@ -485,6 +485,8 @@ export function createGraphicsLibraries(
         // A first-generation device is asked of a surface, whose object the
         // DirectDraw seam knows; that seam is made next, beside these tables.
         ownerOf: surface=>ddraw().ownerOf(surface),
+        copyRect: /** @type {import('../d3d7/legacy.js').CopyRect} */ (
+            (from, to, rect)=>ddraw().copyRect(from, to, rect)),
     }));
     const ddraw = built('DDRAW.dll', ()=>createDirectDrawSeam({
         publisher, memory, screen, gdi, present, flipQueued, callGuest, currentThread, scratch,
@@ -995,13 +997,13 @@ export function createGraphicsLibraries(
         figures: ()=>d3d8.made()?.figures() ?? d3d9.made()?.figures() ?? null,
 
         /**
-         * The Direct3D 8 and 9 devices' command rings played where they hold
-         * `least` bytes or more, between the engine's turns: how many were played.
+         * The Direct3D 8 and 9 devices' and OpenGL contexts' command rings played where they
+         * hold `least` bytes or more, between the engine's turns: how many were played.
          *
          * @param {number} least
          */
         drainRings: least=>(d3d8.made()?.drainRings(least) ?? 0)
-            + (d3d9.made()?.drainRings(least) ?? 0),
+            + (d3d9.made()?.drainRings(least) ?? 0) + (opengl?.drainRings(least) ?? 0),
 
         diagnostics(){
             // Each snapshot copies the upload lists and walks every texture.

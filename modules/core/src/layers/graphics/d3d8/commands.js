@@ -32,6 +32,18 @@ import { vertexCountOf } from './primitives.js';
 import { sizedList } from '../internal/sized-list.js';
 import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 
+/**
+ * What counts the calls of the run being made on this thread, while a seam asked for it
+ * (`seam/ring-tally.js`): the graphics worker's runs, and every other ring's, find none.
+ * @typedef {{ begin: () => void, made: (name: string) => void, end: () => void }} CallCounter
+ */
+/** @type {CallCounter | null} */
+let counting = null;
+/** @param {CallCounter | null} counter */
+export const countCalls = counter=>{
+    counting = counter;
+};
+
 /** Where a record's arguments start, in dwords. */
 const ARGS = 2;
 
@@ -439,6 +451,9 @@ export function commandSet(slots, table){
         // rings many times. A run made from inside another (a call that
         // drains a ring) gets one of its own.
         const run = running ? makeRun() : idleRun;
+        // A run made inside another is in that one's time already.
+        const counts = running === 0 ? counting : null;
+        counts?.begin();
         running++;
         try
         {
@@ -447,6 +462,7 @@ export function commandSet(slots, table){
         finally
         {
             running--;
+            counts?.end();
             // Nothing is kept of the records past the run, nor of its objects.
             run.lie.words = NO_INTS;
             run.records = EMPTY_BYTES;
@@ -574,6 +590,10 @@ export function commandSet(slots, table){
                 hr = /** @type {NonNullable<CommandEntry['make']>} */ (entry.make)(device, call);
             }
             made++;
+            if (counting !== null)
+            {
+                counting.made(/** @type {string} */ (names.get(entry)));
+            }
             if (traced.limit > 0)
             {
                 trace(names.get(entry), own, args, entry.args, length - ARGS - entry.args, hr);

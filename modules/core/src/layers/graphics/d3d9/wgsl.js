@@ -320,6 +320,11 @@ export function varyingLocation(usage, index){
  * @property {{ index: number, type: string, compared?: boolean }[]} samplers
  *     `compared` for a shadow map's (`SamplerVariant.compared`).
  * @property {number} constants   How many float registers the shader reaches.
+ * @property {number} ownConstants  Of them the program's, the first; the rest are the
+ *     renderer's to fill, named below.
+ * @property {boolean} [readsInts]  Whether it reads the program's integer registers, whose
+ *     block it then binds after the floats'.
+ * @property {boolean} [readsBools]  Whether it reads the booleans, bound after both.
  * @property {number} [viewportRegister]
  * @property {number} [fogRegister]  A vertex shader carrying fog: the fog colour's
  *           register, with the table curve's range in the one after it.
@@ -583,6 +588,8 @@ const FOUR_FLOATS = Object.freeze({ components: 4, scalar: 'f32', bgra: false })
  * @param {string[]} options.inputFields    Lines inside the input structure.
  * @param {string[]} options.outputFields   Lines inside the output structure.
  * @param {boolean} [options.clipDistances]  Whether the stage writes clip distances.
+ * @param {boolean} [options.readsInts]  Whether the body reads an integer register.
+ * @param {boolean} [options.readsBools]  Whether it reads a boolean one.
  */
 function moduleHeader(options){
     const group = options.vertex ? BIND_GROUP.VERTEX_CONSTANTS : BIND_GROUP.PIXEL_CONSTANTS;
@@ -595,9 +602,17 @@ function moduleHeader(options){
         ...(options.vertex ? [] : ['diagnostic(off, derivative_uniformity);']),
         `@group(${group}) @binding(0) var<uniform> c:`
             + ` array<vec4f, ${Math.max(1, options.constants)}>;`,
-        `@group(${group}) @binding(1) var<uniform> ci: array<vec4i, 16>;`,
-        `@group(${group}) @binding(2) var<uniform> cb: array<vec4u, 4>;`,
     ];
+    // Bound only where the stage reads one: every draw lays what its module declares.
+    let binding = 1;
+    if (options.readsInts)
+    {
+        header.push(`@group(${group}) @binding(${binding++}) var<uniform> ci: array<vec4i, 16>;`);
+    }
+    if (options.readsBools)
+    {
+        header.push(`@group(${group}) @binding(${binding}) var<uniform> cb: array<vec4u, 4>;`);
+    }
     const base = options.vertex ? VERTEX_SAMPLER_BINDING : 0;
     options.samplers.forEach((entry, at)=>{
         header.push(`@group(${BIND_GROUP.SAMPLERS}) @binding(${base + at * 2})`
@@ -741,6 +756,9 @@ export function translateShader(parsed, options = {}){
     let indent = 1;
     /** The highest float register read directly, or the whole file once one is indexed. */
     let constants = 0;
+    /** Whether an integer register, or a boolean one, is read that the shader does not define. */
+    let readsInts = false;
+    let readsBools = false;
     /**
      * The open blocks, innermost last, so that the one closing instruction
      * shared by three openers knows what it closes.
@@ -841,12 +859,14 @@ export function translateShader(parsed, options = {}){
                 {
                     return `ki${index}`;
                 }
+                readsInts = true;
                 return `ci[${index}${relative}]`;
             case REGISTER.CONSTBOOL:
                 if (definedBools.has(index))
                 {
                     return `kb${index}`;
                 }
+                readsBools = true;
                 return `(cb[${index >>> 2}][${index & 3}] != 0u)`;
             case REGISTER.ADDR:
                 // The address register in a vertex shader; a texture
@@ -2244,6 +2264,7 @@ export function translateShader(parsed, options = {}){
     const wgsl = [
         ...moduleHeader({
             vertex, constants: declared, samplers, inputFields, outputFields,
+            readsInts, readsBools,
             clipDistances: vertex && options.clip?.distances === true,
         }),
         D3D_MATH,
@@ -2276,6 +2297,8 @@ export function translateShader(parsed, options = {}){
 
     return {
         wgsl, entry, inputs, outputs, reads, samplers, constants: declared,
+        ownConstants: constants === Infinity ? (vertex ? 256 : 224) : constants,
+        readsInts, readsBools,
         ...(viewportRegister === undefined ? {} : { viewportRegister }),
         ...(fogRegister === undefined ? {} : { fogRegister }),
         ...(fogOver ? { fogOver } : {}),
@@ -2682,7 +2705,7 @@ export function fixedVertexStage(elements, shapes, alsoWrite = [], generated = [
     ].join('\n');
     return {
         wgsl, entry: 'vs_main', inputs, outputs, reads: [], samplers: [],
-        constants,
+        constants, ownConstants: 0,
         ...(clip ? { clipRegister: HYBRID_CONSTANTS.COUNT } : {}),
         ...(lighting ? { lightingRegister } : {}),
         error: position ? null : 'the declaration carries no position',

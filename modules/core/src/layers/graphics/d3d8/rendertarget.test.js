@@ -63,7 +63,7 @@ function harness(version, options = {}){
         scratches: testScratch,
         device: gpu.device,
         queue: gpu.queue,
-        presentTo: frame=>presented.push(frame),
+        presentTo: frame=>presented.push({ ...frame }),
         now: ()=>0,
     });
     const ram = new Uint8Array(RAM_SIZE);

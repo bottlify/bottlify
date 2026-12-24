@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
+import { UNIFORM } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { testCache } from '../../cache/testing.fixture.js';
@@ -55,6 +56,13 @@ DP4 result.position.z, vertex.position, mvp[2];
 DP4 result.position.w, vertex.position, mvp[3];
 MOV result.color, program.env[2];
 MOV result.texcoord[0], vertex.attrib[6];
+END
+`;
+/** One that takes the fixed block's product matrix, where the two above have it as parameters. */
+const INVARIANT_VERTEX_PROGRAM = `!!ARBvp1.0
+OPTION ARB_position_invariant;
+MOV result.color, vertex.color;
+MOV result.texcoord[0], vertex.texcoord[0];
 END
 `;
 const FRAGMENT_PROGRAMS = [`!!ARBfp1.0
@@ -118,10 +126,11 @@ async function rig(){
         context.glTexImage2D(GL.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL.RGBA, 4, 4, 0,
             GL.RGBA, GL.UNSIGNED_BYTE, new Uint8Array(64).fill(30 + face * 30));
     }
-    context.glGenProgramsARB(4);
-    [[GL.VERTEX_PROGRAM_ARB, 4, PLAIN_VERTEX_PROGRAM], [GL.VERTEX_PROGRAM_ARB, 1,
-        VERTEX_PROGRAM], [GL.FRAGMENT_PROGRAM_ARB, 3, FRAGMENT_PROGRAMS[1]],
-    [GL.FRAGMENT_PROGRAM_ARB, 2, FRAGMENT_PROGRAMS[0]]]
+    context.glGenProgramsARB(5);
+    [[GL.VERTEX_PROGRAM_ARB, 5, INVARIANT_VERTEX_PROGRAM],
+        [GL.VERTEX_PROGRAM_ARB, 4, PLAIN_VERTEX_PROGRAM], [GL.VERTEX_PROGRAM_ARB, 1,
+            VERTEX_PROGRAM], [GL.FRAGMENT_PROGRAM_ARB, 3, FRAGMENT_PROGRAMS[1]],
+        [GL.FRAGMENT_PROGRAM_ARB, 2, FRAGMENT_PROGRAMS[0]]]
         .forEach(([target, name, text])=>{
             bytes.set(new TextEncoder().encode(/** @type {string} */ (text)), 0x3000);
             context.glBindProgramARB(target, name);
@@ -197,12 +206,14 @@ function program(random, length){
         texGenPlane: ()=>['glTexGenfv', pick([GL.S, GL.T]),
             pick([GL.OBJECT_PLANE, GL.EYE_PLANE]), [small(), 1, 0, small()]],
         env: ()=>['glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE,
-            pick([GL.MODULATE, GL.REPLACE, GL.ADD])],
+            pick([GL.MODULATE, GL.REPLACE, GL.ADD, GL.BLEND])],
+        envColour: ()=>['glTexEnvfv', GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR,
+            [small(), small(), small(), 1]],
         matrixMode: ()=>['glMatrixMode', pick([GL.MODELVIEW, GL.MODELVIEW, GL.TEXTURE])],
         move: ()=>pick([['glLoadIdentity'], ['glTranslatef', small(), small(), 0],
             ['glRotatef', 90 * small(), 0, 0, 1]]),
         fragment: ()=>['glBindProgramARB', GL.FRAGMENT_PROGRAM_ARB, pick([2, 3])],
-        vertex: ()=>['glBindProgramARB', GL.VERTEX_PROGRAM_ARB, pick([1, 4])],
+        vertex: ()=>['glBindProgramARB', GL.VERTEX_PROGRAM_ARB, pick([1, 4, 5])],
         envParameter: ()=>['glProgramEnvParameter4fARB',
             pick([GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB]), pick([0, 2]),
             [small(), small(), small(), 1]],
@@ -268,6 +279,26 @@ const describe = value=>JSON.stringify(value, (key, field)=>{
     return ArrayBuffer.isView(field) ? Array.from(/** @type {any} */ (field)) : field;
 });
 
+/** Where the fixed block's fields lie, the end of the whole behind the last. */
+const FIELDS = Object.entries(UNIFORM).sort(([, a], [, b])=>a - b);
+
+/**
+ * The fields of the fixed uniform block a shader's text names, each by its bytes: of the
+ * others a draw is given what an earlier one left, or nothing.
+ *
+ * @param {Uint8Array} bytes @param {string} code
+ */
+const fieldsRead = (bytes, code)=>Object.fromEntries(FIELDS.slice(0, -1).flatMap(
+    ([name, at], k)=>{
+        if (!new RegExp(`\\buniforms\\.${name}\\b`).test(code))
+        {
+            return [];
+        }
+        const end = FIELDS[k + 1][1] * 4;
+        assert.ok(bytes.length >= end, `${name} is read past the ${bytes.length} bytes given`);
+        return [[name, bytes.slice(at * 4, end)]];
+    }));
+
 /**
  * What each draw of a frame was given, as the device holds it once the frame is submitted:
  * its pipeline, its groups (a uniform block by its bytes), buffers, rectangles, reference,
@@ -286,6 +317,8 @@ function drawsGiven(calls){
     /** @type {any[]} */
     let buffers = [];
     let groupCount = 0;
+    /** The bound pipeline's shader text. */
+    let code = '';
     /**
      * The pass's state a draw reads, in one order whatever order it was set in: what a draw
      * before set that this one does not read (a group past its pipeline's, a blend constant
@@ -293,7 +326,8 @@ function drawsGiven(calls){
      */
     const passGiven = ()=>({ pipeline: state.pipeline,
         groups: Object.fromEntries(Object.entries(state.groups)
-            .filter(([index])=>Number(index) < groupCount)),
+            .filter(([index])=>Number(index) < groupCount)
+            .map(([index, group])=>[index, describe(group(code))])),
         viewport: state.setViewport, scissor: state.setScissorRect,
         reference: state.reference,
         // The blend constant, where the pipeline blends by it.
@@ -327,15 +361,22 @@ function drawsGiven(calls){
                 state.pipeline = describe(call.pipeline);
                 buffers = call.pipeline.descriptor.vertex.buffers;
                 groupCount = call.pipeline.descriptor.layout.descriptor.bindGroupLayouts.length;
+                code = call.pipeline.descriptor.vertex.module.descriptor.code;
                 break;
             case 'setBindGroup':
-                state.groups[call.index] = describe({
+                // By the pipeline the draw is made with, which may be set after it.
+                state.groups[call.index] = (/** @type {string} */ text)=>({
                     layout: call.group.descriptor.layout,
                     entries: call.group.descriptor.entries.map((/** @type {any} */ entry)=>{
                         const dynamic = call.resolved.find((/** @type {any} */ one)=>
                             one.binding === entry.binding);
-                        return dynamic ? { binding: entry.binding, bytes: dynamic.range }
-                            : entry;
+                        if (!dynamic)
+                        {
+                            return entry;
+                        }
+                        return { binding: entry.binding, bytes: call.index === 0
+                            && entry.binding === 0 && /struct Uniforms \{/.test(text)
+                            ? fieldsRead(dynamic.range, text) : dynamic.range };
                     }),
                 });
                 break;

@@ -641,8 +641,10 @@ async function run(profiler = null){
             },
         },
         fog: {
+            // Its coordinates are generated: the array of the surfaces before it is off.
             enter: ()=>{
                 record('glDisableClientState', GL.COLOR_ARRAY);
+                record('glDisableClientState', GL.TEXTURE_COORD_ARRAY);
                 record('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
                 for (const [coordinate, cap] of [[GL.S, GL.TEXTURE_GEN_S],
                     [GL.T, GL.TEXTURE_GEN_T]])
@@ -675,6 +677,7 @@ async function run(profiler = null){
         write = ringAt;
         epoch++;
         writing(ringAt, count * (2560 + indexCount * 4));
+        let ms = 0;
         for (let d = first; d < first + count; d++)
         {
             const step = plan[d] ?? null;
@@ -689,20 +692,41 @@ async function run(profiler = null){
             kind.draw(d);
             const gui = step?.kind === 'shader' && d % 2 === 1;
             const source = gui ? guiIndicesAt : indicesAt + d * indexCount * 4;
+            if (gui)
+            {
+                // A draw out of client arrays is no ring's: its routine calls the host, which
+                // plays what the ring holds first.
+                ms += playRun() + timed(()=>gl('glDrawElements', GL.TRIANGLES, indexCount,
+                    GL.UNSIGNED_INT, source));
+                write = ringAt;
+                continue;
+            }
             record('glDrawElements', GL.TRIANGLES, indexCount, GL.UNSIGNED_INT, source);
             bytes.copyWithin(write, source, source + indexCount * 4);
             view.setUint32(write - 20, 24 + indexCount * 4, true);
             write += indexCount * 4;
         }
-        // In guest memory, as a game's ring is read where a shared view of it is not at hand.
-        const records = new GuestSpan(shared.guest, ringAt, write - ringAt);
-        const now = keptLooks();
+        return ms + playRun();
+    };
+    /** The engine's time in `work`, the worker's played in it left out. @param {() => void} work */
+    const timed = work=>{
         const t0 = performance.now() - workerMs;
-        ringNow.records = records;
-        ringNow.since = since;
-        engineSide(playNow);
-        since = now;
+        work();
         return performance.now() - workerMs - t0;
+    };
+    /** Plays what the ring holds. */
+    const playRun = ()=>{
+        if (write === ringAt)
+        {
+            return 0;
+        }
+        // In guest memory, as a game's ring is read where a shared view of it is not at hand.
+        ringNow.records = new GuestSpan(shared.guest, ringAt, write - ringAt);
+        const now = keptLooks();
+        ringNow.since = since;
+        const ms = timed(()=>engineSide(playNow));
+        since = now;
+        return ms;
     };
     let since = 0;
     // The ring a read plays, and its play: made once, so the engine's side counts the
@@ -723,6 +747,22 @@ async function run(profiler = null){
         play(d, Math.min(batch, ranges - d));
     }
     const flush = ()=>sender?.flush();
+    /**
+     * Plays what was sent until the swap is: a batch that filled a recording holds the ring
+     * until that is on the queue (`remote/opengl.js` spent), what came after it a turn later.
+     */
+    const takeFrame = async()=>{
+        take?.();
+        for (let turn = 0; turn < 100; turn++)
+        {
+            if (queued !== undefined)
+            {
+                return;
+            }
+            await new Promise(resolve=>setImmediate(resolve));
+            take?.();
+        }
+    };
     const copiesBefore = copyFigures();
     let grown = { from: 0, to: 0 };
     for (let f = 0; f < frames; f++)
@@ -766,7 +806,7 @@ async function run(profiler = null){
         // The played frame ends here, on its own: the worker's.
         marks.mark(MARKS.worker);
         await swapped;
-        take?.();
+        await takeFrame();
         if (queued === undefined)
         {
             throw new Error('the swap did not queue a frame');

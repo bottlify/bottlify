@@ -13,6 +13,8 @@ import { createDirectDraw } from './ddraw/objects.js';
 import { createDirect3D8 } from './d3d8/device.js';
 import { markWorkerFrame, publishFigures } from './figures.js';
 import { ringTrace } from './d3d8/commands.js';
+import { noIndexReads } from './d3d8/drawn.js';
+import { ringPlay } from './seam/ring-tally.js';
 import { createDirect3D9 } from './d3d9/device.js';
 import { createDirect3D10 } from './d3d10/root.js';
 import { profileBehaviour, profileCaps } from './seam/adapter.js';
@@ -478,6 +480,7 @@ export function createGraphicsModule(){
              * the run's: a given one is attached, never disposed here.
              *
              * @type {{ backend: any, factories: any, created: string[], seam: any,
+             *     indexReads: import('./d3d8/drawn.js').IndexReads,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
              *     gammaOwners: Set<any>, remote: any, blockCompression: any,
              *     bring: (library: string) => Promise<void> | null,
@@ -485,6 +488,8 @@ export function createGraphicsModule(){
              *     ledger: ReturnType<typeof trackDevice> | null }}
              */
             const state = {
+                /** The index ranges looked up for Direct3D 8 and 9 draws. */
+                indexReads: noIndexReads(),
                 remote: null,
                 bring: ()=>null,
                 blockCompression: null,
@@ -747,6 +752,17 @@ export function createGraphicsModule(){
                  * @param {number} address @param {number} length
                  */
                 watchWrites: (address, length)=>memory.watchWrites(address, length) ?? null,
+                indexReads: state.indexReads,
+                /**
+                 * The number of the last write to a range's pages, for a reader that keeps what
+                 * it worked out of them; null where the engine keeps no watch.
+                 *
+                 * @param {number} address @param {number} length
+                 */
+                lastWrite(address, length){
+                    const written = memory.watchWrites(address, length, true);
+                    return typeof written === 'number' ? written : null;
+                },
                 /**
                  * A diagnostic: each draw from a buffer recorded for the
                  * graphics worker compares what it reads with what the worker
@@ -823,6 +839,7 @@ export function createGraphicsModule(){
                     // A surface's pixels are an address the program writes through
                     // and the presenter reads back, so they come out of the guest's
                     // heap -- not the byte arrays the services hand the others.
+                    divergence: config?.divergence,
                     allocate: config?.allocate,
                     free: config?.free,
                     screenWidth: services.screen.width,
@@ -851,6 +868,8 @@ export function createGraphicsModule(){
                     // What a buffer's unlock uploads, and a recording sends, is
                     // the pages written since: without it every byte is compared.
                     watchWrites: services.watchWrites,
+                    lastWrite: services.lastWrite,
+                    indexReads: services.indexReads,
                     checkDraws: services.checkDraws,
                     createSampler: device ? (/** @type {any} */ descriptor)=>
                         device.device.createSampler(descriptor) : undefined,
@@ -910,6 +929,8 @@ export function createGraphicsModule(){
                     guest: services.guest,
                     // The pages written since, as Direct3D 8 is given them.
                     watchWrites: services.watchWrites,
+                    lastWrite: services.lastWrite,
+                    indexReads: services.indexReads,
                     checkDraws: services.checkDraws,
                     createSampler: device
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
@@ -1891,6 +1912,14 @@ export function createGraphicsModule(){
                 ringTrace: (/** @type {number | undefined} */ count)=>ringTrace(count),
 
                 /**
+                 * Where the play of the Direct3D 8 and 9 rings goes on this thread, told
+                 * from now on while `on` (`ring-tally.js`): a debugging switch.
+                 *
+                 * @param {boolean} [on]
+                 */
+                ringPlay: (/** @type {boolean | undefined} */ on)=>ringPlay(on),
+
+                /**
                  * Turns the draw check on or off as the program runs: each draw
                  * recorded for the graphics worker from a buffer compares the
                  * bytes it reads with what the worker was sent of them, from
@@ -1913,7 +1942,7 @@ export function createGraphicsModule(){
                 opengl: guarded('opengl', ()=>state.seam.opengl),
 
                 /**
-                 * The Direct3D 8 and 9 command rings played where they hold
+                 * The Direct3D 8 and 9 and OpenGL command rings played where they hold
                  * `RING_DRAIN_BYTES` or more: called between the engine's turns.
                  */
                 drainRings: ()=>state.seam?.drainRings?.(RING_DRAIN_BYTES),
@@ -1986,6 +2015,8 @@ export function createGraphicsModule(){
                     // State the program set in the guest, and the calls that never
                     // crossed: the saving is a number here, not a belief.
                     shadow: instance.seam.shadow(),
+                    // Draws whose indices were read again, and those that needed not.
+                    indexReads: { ...instance.indexReads },
                     backend: instance.backend ? instance.backend.diagnostics() : null,
                     // The dynamic buffers' uploads as numbers, which a report keeps
                     // where it drops the structure above.
