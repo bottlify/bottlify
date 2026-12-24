@@ -416,19 +416,12 @@ export function libraryCandidates(name, imagePath, currentDirectory, how = {}){
 }
 
 /**
- * A C runtime and the C++ library over it. `kept`: the engine's C runtime answers whatever the
- * bottle has. `apart`: a file of the C++ library alone stands over the engine's C runtime.
- *
- * @typedef {{ c: string, cxx: string, kept?: boolean, apart?: boolean }} RuntimePair
- */
-
-/**
  * Whose each pair of runtimes is, asked once as a process starts: the bottle's where it has the
  * C runtime's file, the engine's where not. A C++ library throws and allocates through the C
  * runtime under it, so a process has one C runtime of a pair, never two. A file a setup puts in
  * place while a process runs counts from the next process on.
  *
- * @param {readonly RuntimePair[]} pairs
+ * @param {readonly import('../layers/win32/module.js').RuntimePair[]} pairs
  * @param {(name: string) => boolean} carried  Whether the bottle has a file of the name.
  * @returns {{ files: string[], passed: string[] }}  `passed`: a file there is, not used.
  */

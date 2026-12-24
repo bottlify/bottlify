@@ -2501,7 +2501,7 @@ async function buildApp(options){
     // A runtime the bottle carries has no table here at all, so whatever asks
     // for it finds the file.
     const runtimes = runtimesOf(
-        /** @type {() => import('./process/libraries.js').RuntimePair[]} */ (
+        /** @type {() => import('./layers/win32/module.js').RuntimePair[]} */ (
             win32.runtimePairs)?.() ?? [],
         name=>libraryCandidates(name, options.imagePath ?? 'C:\\app.exe',
             searchedLast.currentDirectory, { path: searchedLast.path }).some(standsAt));

@@ -276,12 +276,19 @@ const VCRUNTIME_EXPORTS = [
 ];
 
 /**
+ * A C runtime and the C++ library over it. `kept`: the engine's C runtime answers whatever the
+ * bottle has. `apart`: a file of the C++ library alone stands over the engine's C runtime.
+ *
+ * @typedef {{ c: string, cxx: string, kept?: boolean, apart?: boolean }} RuntimePair
+ */
+
+/**
  * The Visual C++ runtimes a setup installs and the engine has tables of: whose serves a process
  * is asked once (`runtimesOf`). 2005's C runtime stays the engine's, its calls being guest code
  * (decision A330). A C++ library's file alone stands over ours but for 2013's, which imports 63
  * names ours does not have.
  *
- * @type {readonly import('../../process/libraries.js').RuntimePair[]}
+ * @type {readonly RuntimePair[]}
  */
 const RUNTIME_PAIRS = Object.freeze([
     { c: 'MSVCR71.dll', cxx: 'MSVCP71.dll', apart: true },
