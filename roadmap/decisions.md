@@ -1829,8 +1829,10 @@ executor is not sent away for a visitor there that mostly runs under 2 ms betwee
 (`VISIT_MS`, chosen): a sound thread's few microseconds sent a game's main thread to another
 executor for the whole run, each of its calls crossing back. It waits the visitor out; nothing is
 moved on a reckoned gain. *2026-12-22.* Nor is a thread that ran there last, whatever its home, as
-long as visits cost it a tenth of what it runs or less (`VISIT_SHARE`, chosen): short visits can
-fill an executor, and the thread that stayed had a fifth of it while the other idled. Doom 3's load
+long as visits cost it a tenth of what it runs or less (`VISIT_SHARE`, chosen; settled by what a call
+costs from another executor, on a real machine: the visits' share at which staying costs as much as
+the calls would): short visits can fill an executor, and the thread that stayed had a fifth of it
+while the other idled. Doom 3's load
 is one thread's work, that thread at home on the second executor: its sound thread's 0.3 ms sent it
 there 477 times, for 84 % of the load's instructions, and 198 084 of its calls crossed back; now 16
 times, for 0.2 %, and 1022 (512 MB, two executors, a run each). This says on which executor a thread
@@ -3152,10 +3154,11 @@ changes: 11.3 and 11.4 ms. *2026-12-22.*
 that is.** The host looks every quarter of a millisecond, and that is its own business: on Windows a
 thread runs until its quantum is used, it waits or it gives its turn away. Losing its place at each
 look, a thread was cut in half between two calls that belong together, a file's seek and its read.
-What it used is one figure, kept through its waits. A thread whose wait ends goes before its equals,
-behind those woken earlier, unless its quantum is used; `Sleep(0)` and `SwitchToThread` put it
-behind them. A305's raise is above all this. The 5 ms are chosen, not Windows' (some 30 ms there):
-at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms. Medians of five
+A thread whose wait ends goes before its equals, behind those woken earlier, unless it has had 5 ms
+of the processors more than the ready thread, of its priority or above, that has had the least;
+`Sleep(0)` and `SwitchToThread` put it behind them. Time slept, suspended or spent waiting for the
+host is not saved up. A305's raise is above all this. The 5 ms are chosen, not Windows' (some 30 ms
+there): at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms. Medians of five
 runs, the lookups of three, Node 24.24.0, 4 cores:
 
 | | instruction turns | 0.25 ms turns | with the 5 ms |
@@ -3167,8 +3170,24 @@ runs, the lookups of three, Node 24.24.0, 4 cores:
 | calls of a `Sleep(0)` loop beside an equal, a run (3 runs) | 2172 | 2150 | 330 |
 
 The first column never lets the computing thread finish: that is why the short turn exists. The
-price: on one executor one run of five had 42 frames of 450 over 25 ms, the others 2 to 6.
-*2026-12-22.*
+price: on one executor one run of five had 42 frames of 450 over 25 ms, the others 2 to 6. The
+table is from before 2026-12-24, when what a thread had was counted from its last turn at the back,
+however long it slept in between, and a used 5 ms sent it behind its equals at a wait's end: 1 ms of
+work and 10 of wait by turns was late in 333 waits of 1666 beside one computing thread, by 5 ms, by
+35 beside seven. Now none that asks for no more than its part is (virtual clock,
+`kernel/internal/turns.itest.js`).
+
+Windows raises a thread's priority when its wait ends and lowers it a level at each time slice it
+completes ([Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts)).
+That was tried and starves: one that waits before each slice ends never completes it, and its equals
+had nothing until A305's raise. A wait that pays for the quantum by its length was tried in four
+forms: two threads that wait by turns pay for one another, and on several executors a wait was paid
+for by what ran elsewhere while a thread stood here for 1.75 s, in 2 mixes of 1600. Comparing what
+threads had needs neither. Over 2400 mixes on one, two and three executors nobody ready stands past
+5 ms for each thread and each pair of one that waits and one that computes; the longest is 55, 26
+and 17 ms, where the rule before had 40, 20 and 10, and a third more to twice as many late waits. The
+price beside that: a thread of 1 ms of work and 1 of wait has half the processor beside one that
+computes, its part, where it had a third. *2026-12-22, revised 2026-12-24.*
 
 **A309. An object's value in a D3DX effect is a pointer of the process, a structure's members follow
 one another unpadded (`d3dx9/effect-model.js`).** A texture, a string or a shader takes four bytes of a
