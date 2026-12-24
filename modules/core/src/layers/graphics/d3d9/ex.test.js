@@ -298,3 +298,15 @@ test("a back buffer an Ex device's program holds past a reset is the chain's no 
     assert.notEqual(fresh.surface, old);
     assert.notEqual(fresh.surface.container, null);
 });
+
+test('an Ex device keeps its shader constants over a Reset', ()=>{
+    // ResetEx loses no state information, as its documentation has it.
+    const device = make(true);
+    assert.equal(device.SetVertexShaderConstantF(3, [1, 2, 3, 4], 1), D3D_OK);
+    assert.equal(device.Reset(), D3D_OK);
+    /** @type {{ values?: ArrayLike<number> }} */
+    const out = {};
+    assert.equal(device.GetVertexShaderConstantF(3, 1, out), D3D_OK);
+    assert.deepEqual([.../** @type {any} */ (out.values)], [1, 2, 3, 4]);
+    assert.equal(device.release(), 0);
+});

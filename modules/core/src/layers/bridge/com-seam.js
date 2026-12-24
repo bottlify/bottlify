@@ -41,6 +41,7 @@
 
 import { wholeAddress } from '../../system/address.js';
 import { partsOf } from '../../system/signature.js';
+import { SmallSet } from '../../system/small.js';
 
 /** IID_IUnknown. Every object answers to it. */
 export const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
@@ -227,7 +228,8 @@ function adaptedTable(description){
  * @property {any} api  The library's object.
  * @property {ReadonlyMap<string, ComInterfaceDescription>} declared
  *           Its interfaces, by id, as the first publish named them.
- * @property {Set<number>} pointers  Every pointer the way back knows for it.
+ * @property {{ has: (pointer: number) => boolean, size: number } & Iterable<number>} pointers
+ *           Every pointer the way back knows for it.
  * @property {(id: string) => void} remember
  *           Puts the pointer the bridge has laid out for `id` on the way back:
  *           a pointer QueryInterface answered never came through `publish`,
@@ -267,12 +269,33 @@ function adaptedTable(description){
  * @param {ComSeat} seat
  * @returns {ComCounting}
  */
-export const countedByTheObject = ({ api })=>({
-    addRef: id=>api.addRef?.(id) ?? 1,
-    release: id=>api.release?.(id) ?? 0,
-    destroyed: ()=>api.destroyed === true,
-    reachable: id=>api.reachable?.(id) === true,
-});
+export const countedByTheObject = ({ api })=>new CountedByTheObject(api);
+
+class CountedByTheObject {
+    /** @param {any} api */
+    constructor(api){
+        this.api = api;
+    }
+
+    /** @param {string | undefined} id */
+    addRef(id){
+        return this.api.addRef?.(id) ?? 1;
+    }
+
+    /** @param {string | undefined} id */
+    release(id){
+        return this.api.release?.(id) ?? 0;
+    }
+
+    destroyed(){
+        return this.api.destroyed === true;
+    }
+
+    /** @param {string} id */
+    reachable(id){
+        return this.api.reachable?.(id) === true;
+    }
+}
 
 /**
  * @typedef {Object} ComPublisher
@@ -297,6 +320,181 @@ export const countedByTheObject = ({ api })=>({
  *           did not get one takes another path silently, and which one it
  *           wanted is the only trace of that.
  */
+
+/**
+ * An interface list as an object's queries read it, made once for each list.
+ *
+ * @typedef {{ byId: Map<string, ComInterfaceDescription>,
+ *     identity: ComInterfaceDescription | undefined }} Declared
+ * @type {WeakMap<object, Declared>}
+ */
+const declaredLists = new WeakMap();
+/** @param {readonly ComInterfaceDescription[]} interfaces @returns {Declared} */
+function declaredIn(interfaces){
+    let declared = declaredLists.get(interfaces);
+    if (!declared)
+    {
+        declared = { byId: new Map(interfaces.map(entry=>[entry.id, entry])),
+            identity: interfaces.find(entry=>entry.identity === true) };
+        declaredLists.set(interfaces, declared);
+    }
+    return declared;
+}
+
+/**
+ * What the bridge is given for a library's object (`internal/vtable.js`), and what its
+ * counting is (`ComSeat`). A class, its methods the prototype's: a program holds these by the
+ * ten thousand, and a literal's closures were kilobytes each.
+ */
+class Adapter {
+    #seam;
+    #declared;
+    /** @type {ComCounting} */
+    #counts;
+
+    /** @param {any} seam @param {any} api @param {Declared} declared @param {any} context */
+    constructor(seam, api, declared, context){
+        this.#seam = seam;
+        this.#declared = declared;
+        this.api = api;
+        /** @type {SmallSet<number>} */
+        this.pointers = new SmallSet();
+        /**
+         * The interfaces it was published as: what `unpublish` gives back.
+         *
+         * @type {SmallSet<string>}
+         */
+        this.ids = new SmallSet();
+        this.nullInterface = seam.nullInterface;
+        this.#counts = seam.counting(this, context);
+    }
+
+    get declared(){
+        return this.#declared.byId;
+    }
+
+    /** @param {string} id */
+    #has(id){
+        return !this.#seam.offers || this.#seam.offers(this.api, id);
+    }
+
+    /** @param {string} id */
+    interfaceFor(id){
+        const unknown = id === IID_IUNKNOWN;
+        // An object that says which interfaces it has says it now: one
+        // may come to answer an interface it did not when published.
+        if (!unknown && !this.#has(id))
+        {
+            return this.#seam.refuse(id);
+        }
+        const { byId, identity } = this.#declared;
+        const named = unknown ? identity : byId.get(id);
+        if (!named)
+        {
+            return unknown ? { id, methods: IUNKNOWN_METHODS } : this.#seam.refuse(id);
+        }
+        if (!unknown && named.refuses?.(this.api) !== undefined)
+        {
+            return this.#seam.refuse(id);
+        }
+        const whole = named.sharedWith === undefined ? undefined : byId.get(named.sharedWith);
+        const answer = whole ?? named;
+        return answer.id === id
+            ? { id, methods: adaptedTable(answer) }
+            : { id, sharedWith: answer.id, methods: adaptedTable(answer) };
+    }
+
+    /**
+     * What QueryInterface answers for `id`.
+     *
+     * @param {string} id @param {string} [through]  the interface asked through
+     */
+    queryFor(id, through){
+        const { answers } = this.#seam;
+        return !answers || answers(this.api, id, through) ? this.interfaceFor(id) : null;
+    }
+
+    /**
+     * What QueryInterface answers for an interface it has not: its
+     * description's word, the object's own, or E_NOINTERFACE. One the
+     * object has not at all is refused for that, before why this one
+     * could not be made.
+     *
+     * @param {string} id
+     * @returns {number | undefined}
+     */
+    refusal(id){
+        return (this.#has(id) ? this.declared.get(id)?.refuses?.(this.api) : undefined)
+            ?? this.#seam.refusal?.(this.api, id);
+    }
+
+    /** @param {string} [id] */
+    addRef(id){
+        return this.#counts.addRef(id);
+    }
+
+    /** @param {string} [id] */
+    release(id){
+        return this.#counts.release(id);
+    }
+
+    get destroyed(){
+        return this.#counts.destroyed();
+    }
+
+    /** @param {string} id */
+    reachable(id){
+        return this.#counts.reachable?.(id) ?? false;
+    }
+
+    guestState(){
+        return this.#counts.guestState?.() ?? 0;
+    }
+
+    countCell(){
+        return this.#counts.countCell?.() ?? 0;
+    }
+
+    ownerCell(){
+        return this.#counts.ownerCell?.() ?? 0;
+    }
+
+    afterRelease(){
+        return this.#counts.afterRelease?.();
+    }
+
+    /** @param {number} pointer */
+    forgotten(pointer){
+        if (this.pointers.delete(wholeAddress(pointer)))
+        {
+            this.#seam.byPointer.delete(wholeAddress(pointer));
+        }
+    }
+
+    /** The way back from a pointer the bridge laid out. @param {number} pointer @param {string} id */
+    record(pointer, id){
+        this.#seam.byPointer.set(wholeAddress(pointer), { api: this.api, id });
+        this.pointers.add(wholeAddress(pointer));
+        this.ids.add(id);
+    }
+
+    /** @param {string} id */
+    remember(id){
+        const pointer = this.#seam.publishInterface(this, id);
+        if (pointer !== 0 && !this.pointers.has(wholeAddress(pointer)))
+        {
+            this.record(pointer, id);
+        }
+    }
+
+    forgetAll(){
+        for (const pointer of this.pointers)
+        {
+            this.#seam.byPointer.delete(pointer);
+        }
+        this.pointers.clear();
+    }
+}
 
 /**
  * @param {Object} deps
@@ -339,146 +537,26 @@ export function createComPublisher({ publishInterface, unpublishInterface,
     /** @type {Record<string, number>} */
     const refusals = {};
 
-    /** @param {any} adapter @param {number} pointer @param {string} id */
-    const record = (adapter, pointer, id)=>{
-        byPointer.set(wholeAddress(pointer), { api: adapter.api, id });
-        adapter.pointers.add(wholeAddress(pointer));
-        adapter.ids.add(id);
+    /** @param {string} id */
+    const refuse = id=>{
+        refusals[id] = (refusals[id] ?? 0) + 1;
+        return null;
     };
-
-    /** @param {any} adapter */
-    const forgetAll = adapter=>{
-        for (const pointer of adapter.pointers)
-        {
-            byPointer.delete(pointer);
-        }
-        adapter.pointers.clear();
-    };
-
-    /**
-     * @param {any} api @param {readonly ComInterfaceDescription[]} interfaces
-     * @param {any} context
-     */
-    const adapt = (api, interfaces, context)=>{
-        const declared = new Map(interfaces.map(entry=>[entry.id, entry]));
-        /** @param {string} id */
-        const refuse = id=>{
-            refusals[id] = (refusals[id] ?? 0) + 1;
-            return null;
-        };
-        /** @type {Set<number>} */
-        const pointers = new Set();
-        /** @type {Set<string>} */
-        const ids = new Set();
-        /** @param {string} id */
-        const has = id=>!offers || offers(api, id);
-        /** @type {ComCounting} */
-        let counts;
-        const adapter = {
-            api,
-            pointers,
-            /** The interfaces it was published as: what `unpublish` gives back. */
-            ids,
-            ...nullInterface === undefined ? {} : { nullInterface },
-            /** @param {string} id */
-            interfaceFor(id){
-                const unknown = id === IID_IUNKNOWN;
-                // An object that says which interfaces it has says it now: one
-                // may come to answer an interface it did not when published.
-                if (!unknown && !has(id))
-                {
-                    return refuse(id);
-                }
-                const named = unknown
-                    ? interfaces.find(entry=>entry.identity === true)
-                    : declared.get(id);
-                if (!named)
-                {
-                    return unknown ? { id, methods: IUNKNOWN_METHODS } : refuse(id);
-                }
-                if (!unknown && named.refuses?.(api) !== undefined)
-                {
-                    return refuse(id);
-                }
-                const whole = named.sharedWith === undefined
-                    ? undefined
-                    : declared.get(named.sharedWith);
-                const answer = whole ?? named;
-                return answer.id === id
-                    ? { id, methods: adaptedTable(answer) }
-                    : { id, sharedWith: answer.id, methods: adaptedTable(answer) };
-            },
-            ...answers === undefined ? {} : {
-                /**
-                 * What QueryInterface answers for `id`.
-                 *
-                 * @param {string} id @param {string} [through]  the interface asked through
-                 */
-                queryFor: (/** @type {string} */ id, /** @type {string} */ through)=>(
-                    answers(api, id, through)
-                        ? adapter.interfaceFor(id)
-                        : null),
-            },
-            /**
-             * What QueryInterface answers for an interface it has not: its
-             * description's word, the object's own, or E_NOINTERFACE. One the
-             * object has not at all is refused for that, before why this one
-             * could not be made.
-             *
-             * @param {string} id
-             * @returns {number | undefined}
-             */
-            refusal: id=>(has(id) ? declared.get(id)?.refuses?.(api) : undefined)
-                ?? refusal?.(api, id),
-            /** @param {string} [id] */
-            addRef: id=>counts.addRef(id),
-            /** @param {string} [id] */
-            release: id=>counts.release(id),
-            get destroyed(){
-                return counts.destroyed();
-            },
-            /** @param {string} id */
-            reachable: id=>counts.reachable?.(id) ?? false,
-            guestState: ()=>counts.guestState?.() ?? 0,
-            countCell: ()=>counts.countCell?.() ?? 0,
-            ownerCell: ()=>counts.ownerCell?.() ?? 0,
-            afterRelease: ()=>counts.afterRelease?.(),
-            /** @param {number} pointer */
-            forgotten(pointer){
-                if (pointers.delete(wholeAddress(pointer)))
-                {
-                    byPointer.delete(wholeAddress(pointer));
-                }
-            },
-        };
-        counts = counting({
-            api,
-            declared,
-            pointers,
-            remember: id=>{
-                const pointer = publishInterface(adapter, id);
-                if (pointer !== 0 && !pointers.has(wholeAddress(pointer)))
-                {
-                    record(adapter, pointer, id);
-                }
-            },
-            forgetAll: ()=>forgetAll(adapter),
-        }, context);
-        return adapter;
-    };
+    const seam = { byPointer, refuse, publishInterface, counting, offers, answers, refusal,
+        nullInterface };
 
     return {
         publish(api, interfaces, id, context){
             let adapter = adapters.get(api);
             if (!adapter)
             {
-                adapter = adapt(api, interfaces, context);
+                adapter = new Adapter(seam, api, declaredIn(interfaces), context);
                 adapters.set(api, adapter);
             }
             const pointer = publishInterface(adapter, id);
             if (pointer !== 0)
             {
-                record(adapter, pointer, id);
+                adapter.record(pointer, id);
             }
             return pointer;
         },
@@ -493,7 +571,7 @@ export function createComPublisher({ publishInterface, unpublishInterface,
                 unpublishInterface?.(adapter, id);
             }
             adapter.ids.clear();
-            forgetAll(adapter);
+            adapter.forgetAll();
         },
         objectAt: pointer=>(wholeAddress(pointer) === 0
             ? null

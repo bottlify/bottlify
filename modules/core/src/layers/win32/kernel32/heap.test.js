@@ -13,10 +13,10 @@ import { accessorsOver } from '../common/guest.fixture.js';
 import { testRun } from '../../cpu/testing.fixture.js';
 import { createGuest } from '../common/guest.js';
 import {
-    GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PROCESS_ALLOCATE, RELEASE_PART, TABLES, TABLE_ROWS,
-    arenaRegion,
-    createAddressIndex, createHeapAllocator, createHeapFunctions,
+    GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PROCESS_ALLOCATE, RELEASE_PART, TABLES,
+    createAddressIndex, createHeapAllocator, createHeapFunctions, freeRunEnd, heapRunEnd,
 } from './heap.js';
+import { createPageRun } from './process-memory.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { GUEST_HEAP, createGuestHeap } from './guest-heap.js';
 
@@ -2361,8 +2361,9 @@ test('VirtualQuery of a copy-on-write view looks at the writes of the run it ans
     // Who asks of a buffer is told to its end, and no page past it is looked at.
     looked = 0;
     const from = (written + 1) * PAGE_SIZE;
-    assert.deepEqual(/** @type {any} */ (fns)[PAGE_STATE](from, from + 2 * PAGE_SIZE),
-        { state: 0x1000, protect: 0x08, end: from + 2 * PAGE_SIZE });
+    const run = createPageRun();
+    /** @type {any} */ (fns)[PAGE_STATE](from, from + 2 * PAGE_SIZE, run);
+    assert.deepEqual([...run], [0x1000, 0x08, from + 2 * PAGE_SIZE]);
     assert.ok(looked <= 3, `${looked} pages looked at for a buffer of two`);
 });
 
@@ -2520,20 +2521,6 @@ test('VirtualProtect with nowhere to write the old protection fails with ERROR_N
     assert.notEqual(base, 0);
     assert.equal(fns.VirtualProtect.handler([base, 4096, 0x02, 0]), 0);
     assert.deepEqual(errors, [998]);
-});
-
-test('the report counts the rows of the tables of pages, and the runs in them', ()=>{
-    const fns = /** @type {any} */ (createHeapFunctions(fakeHost(RESERVING_ARENA)));
-    const old = fns.VirtualAlloc.handler([0, 4096, 0x3000, 0x04]);
-    const base = fns.VirtualAlloc.handler([0, 0x8000, 0x3000, 0x04]);
-    assert.equal(fns.VirtualProtect.handler([base + 0x2000, 0x1000, 0x02, old]), 1);
-    assert.equal(fns.VirtualProtect.handler([base + 0x4000, 0x1000, 0x01, old]), 1);
-    const { committed, protections, unreadable } = fns[TABLE_ROWS]();
-    assert.deepEqual(committed, { rows: 2, runs: 2 });
-    assert.deepEqual(protections, { rows: 2, runs: 6 }, 'five runs of the one parted, one whole');
-    assert.deepEqual(unreadable, { rows: 1, runs: 1 });
-    fns.VirtualFree.handler([base, 0, 0x8000]);
-    assert.deepEqual(fns[TABLE_ROWS]().protections, { rows: 1, runs: 1 });
 });
 
 test('the Ex forms act on the running process, and refuse any other', ()=>{
@@ -3072,9 +3059,18 @@ test('the VirtualQuery answer for an arena page outside every reservation is the
             {
                 continue;
             }
-            assert.deepEqual(arenaRegion(allocator, page, base, base + size,
-                one=>one.owner === reserve), walked(allocator, page, base + size, reservations),
-            `seed ${seed}, step ${step}, page 0x${page.toString(16)}`);
+            const at = `seed ${seed}, step ${step}, page 0x${page.toString(16)}`;
+            const whole = walked(allocator, page, base + size, reservations);
+            const free = freeRunEnd(allocator, page, base, base + size);
+            /** @param {number} [until] */
+            const used = until=>heapRunEnd(allocator, page, base, base + size,
+                one=>one.owner === reserve, until);
+            assert.deepEqual(free !== 0 ? { free: true, end: free } : { free: false, end: used() },
+                whole, at);
+            // Told to a bound: to it at least where the run goes on, and never past the run.
+            const until = page + 1 + next(0x8000);
+            const told = used(until);
+            assert.ok(free !== 0 || told <= whole.end && told >= Math.min(until, whole.end), at);
         }
     }
 });
@@ -3120,7 +3116,12 @@ test('the address index answers what one sorted array answers, across splits and
         assert.equal(index.atOrBefore(probe), modelAtOrBefore(probe), `step ${step} at ${probe}`);
         if (step % 500 === 0)
         {
-            assert.deepEqual([...index.above(probe)], model.filter(block=>block.address > probe),
+            const above = [];
+            for (let one = index.above(probe); one; one = index.next())
+            {
+                above.push(one);
+            }
+            assert.deepEqual(above, model.filter(block=>block.address > probe),
                 `step ${step} above ${probe}`);
         }
     }

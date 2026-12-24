@@ -243,8 +243,10 @@ function connection(send, loan = null){
             const compileAt = performance.now();
             const { compiled, compileError } = compileHere(batch.module);
             // Code a program is running, moved to this module: not compiled between its frames.
+            // Of the regions it asked for, those that were formed again are fewer.
             const ahead = data.ahead !== undefined && compiled !== null && layout.placed === true
-                ? aheadHere(compiled, workspace.memory, layout, features, data.ahead) : {};
+                ? aheadHere(compiled, workspace.memory, layout, features,
+                    data.ahead.slice(0, batch.results.length)) : {};
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // compressing its megabytes there held the thread some twenty

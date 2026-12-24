@@ -223,6 +223,7 @@ function machine(){
  *           windowClientSize?: (window: number) => { width: number,
  *               height: number } | null,
  *           allocateCode?: (bytes: number) => number, caps?: object,
+ *           windowExists?: (window: number) => boolean,
  *           guestCode?: boolean, windowShown?: (window: number) => boolean }} [options]
  *     Whether the device keeps a block in guest memory, as it does under a
  *     running processor, how a window's client area is measured when a
@@ -230,7 +231,8 @@ function machine(){
  *     the desktop shows.
  */
 function seamed(
-    { shadow = false, windowClientSize, allocateCode, caps, guestCode, windowShown } = {},
+    { shadow = false, windowClientSize, allocateCode, caps, guestCode, windowShown,
+        windowExists } = {},
 )
 {
     const box = machine();
@@ -278,7 +280,7 @@ function seamed(
         // to be answered with; a test wanting the unmeasurable path passes a
         // measurer of its own that answers nothing.
         windowClientSize: windowClientSize ?? measureWindow,
-        windowShown,
+        windowShown, windowExists,
         publisher,
         allocate: shadow ? box.allocate : undefined,
         allocateCode,
@@ -2338,6 +2340,28 @@ test('a back buffer asked for as zero by zero is the window, described and store
     h.release(root);
 });
 
+test('Present checks that a window still exists without measuring it again', ()=>{
+    let measured = 0;
+    let alive = true;
+    const h = seamed({ windowClientSize: hwnd=>{
+        measured++;
+        return hwnd === HWND ? { width: 640, height: 480 } : null;
+    }, windowExists: hwnd=>alive && hwnd === HWND, windowShown: ()=>false });
+    const root = h.create();
+    const device = h.createDevice(root, {
+        BackBufferWidth: 0, BackBufferHeight: 0, Windowed: 1,
+    });
+    const at = measured;
+    assert.ok(at > 0);
+    assert.equal(h.device(device, 'Present', [0, 0, 0, 0]), D3D_OK, 'hidden but alive');
+    assert.equal(measured, at);
+    alive = false;
+    assert.equal(h.device(device, 'Present', [0, 0, 0, 0]), D3DERR_INVALIDCALL);
+    assert.equal(measured, at);
+    h.release(device);
+    h.release(root);
+});
+
 test('a present into a window that is gone is refused', ()=>{
     // Wine's d3d8 test_destroyed_window.
     let gone = false;
@@ -2580,12 +2604,15 @@ test('a present is shown in the window it goes into, wherever the device\'s wind
     assert.deepEqual(presents, [['chain', true], ['chain', false], ['device', false],
         ['device', true]]);
     assert.deepEqual(h.divergences.filter(line=>/shown window|not shown/.test(line)), []);
-    assert.deepEqual(h.libraries.presentedWindow(), { window: GAME, fullscreen: false },
+    const first = h.libraries.presentedWindow();
+    assert.deepEqual(first, { window: GAME, fullscreen: false },
         'the window the last picture shown went into, which the screen keeps it in');
 
     shownWindows.add(HWND);
     presents.length = 0;
     assert.equal(h.device(device, 'Present', [0, 0, 0, 0]), D3D_OK);
+    assert.deepEqual(first, { window: GAME, fullscreen: false });
+    assert.deepEqual(h.libraries.presentedWindow(), { window: HWND, fullscreen: false });
     assert.equal(presentChain(0), D3D_OK);
     assert.deepEqual(presents, [['device', true], ['chain', true]]);
     assert.ok(h.divergences.some(line=>/two shown windows/.test(line)), h.divergences.join('\n'));

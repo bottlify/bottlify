@@ -917,7 +917,20 @@ class Dispatcher {
             return null;
         }
         const span = Math.min(PEEK_LIMIT, region.base + region.size - address);
-        const bytes = this.memory.window(address, span);
+        let bytes;
+        try
+        {
+            bytes = this.memory.window(address, span);
+        }
+        catch (e){
+            if (!isGuestRaise(e))
+            {
+                throw e;
+            }
+            // Backed, and its page cannot be brought back: a report of a run that ended for
+            // want of memory is not lost for a line of it.
+            return null;
+        }
         // A printable character and a zero is how a UTF-16 string starts: the
         // W functions' paths and messages are read as that.
         const step = span >= 4 && bytes[1] === 0 && bytes[0] !== 0 ? 2 : 1;

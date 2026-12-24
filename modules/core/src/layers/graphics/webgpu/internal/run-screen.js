@@ -237,12 +237,26 @@ export function createRunScreen(options){
     };
 
     /**
-     * The finished frame, onto the canvas. That is configured in the frame's own format the first
-     * time and not again: a reconfigure clears it, and the last frame of a process that ended is
-     * to stay until the next has something to show.
+     * The canvas in a frame's own format, so the copy is a copy and not a conversion. Configured
+     * the first time and not again: a reconfigure clears it, and the last frame of a process that
+     * ended is to stay until the next has something to show.
      *
-     * @param {any} frame
+     * @param {string} format
      */
+    const configured = format=>{
+        if (screenFormat !== format)
+        {
+            screen.configure({
+                device: gpu,
+                format,
+                usage: TEXTURE_USAGE.COPY_DST | TEXTURE_USAGE.RENDER_ATTACHMENT,
+                alphaMode: 'opaque',
+            });
+            screenFormat = format;
+        }
+    };
+
+    /** The finished frame, onto the canvas. @param {any} frame */
     const showNow = frame=>{
         const surface = frame.surface;
         if (!gpu || !queue || !screen)
@@ -264,18 +278,7 @@ export function createRunScreen(options){
                 canvas.width = surface.width;
                 canvas.height = surface.height;
             }
-            if (screenFormat !== surface.format)
-            {
-                // Configured in the frame's own format, so the copy is a
-                // copy and not a conversion.
-                screen.configure({
-                    device: gpu,
-                    format: surface.format,
-                    usage: TEXTURE_USAGE.COPY_DST | TEXTURE_USAGE.RENDER_ATTACHMENT,
-                    alphaMode: 'opaque',
-                });
-                screenFormat = surface.format;
-            }
+            configured(surface.format);
             const encoder = gpu.createCommandEncoder({ label: 'present' });
             const canvasTexture = screen.getCurrentTexture();
             if (gammaInEffect && readable(surface.texture))
@@ -347,6 +350,7 @@ export function createRunScreen(options){
      * @type {Map<number, { texture: any, width: number, height: number, format: string }>}
      */
     const layers = new Map();
+    let disposed = false;
     /** @type {Record<string, number>} frames shown or kept, by the process that drew them */
     const framesFrom = {};
     /** @type {{ texture: any, width: number, height: number, format: string } | null} */
@@ -424,12 +428,17 @@ export function createRunScreen(options){
     };
 
     /**
-     * A copy of a source's frame, as its layer.
+     * The worker can upload straight into the layer. The backend draws
+     * over its own surface again, so that one needs a copy.
      *
      * @param {number} source @param {any} surface
      */
     const keep = (source, surface)=>{
         let layer = layers.get(source);
+        if (layer === surface)
+        {
+            return;
+        }
         if (!layer || layer.width !== surface.width || layer.height !== surface.height
             || layer.format !== surface.format)
         {
@@ -450,7 +459,6 @@ export function createRunScreen(options){
         // The layer names both the destination texture and the extent of the copy.
         encoder.copyTextureToTexture({ texture: surface.texture }, layer, layer);
         /** @type {any} */ (queue).submit([encoder.finish(LAYER)]);
-        counters.layered++;
     };
 
     /**
@@ -554,6 +562,7 @@ export function createRunScreen(options){
         }
         const source = frame.source >>> 0;
         keep(source, frame.surface);
+        counters.layered++;
         const windows = options.windows();
         const showing = visibleProcess(windows);
         if (showing === -1)
@@ -578,6 +587,16 @@ export function createRunScreen(options){
         keeps: Boolean(gpu && queue),
 
         show,
+
+        /** Black until something is shown: a canvas with nothing on it lets the page through. */
+        blank(){
+            configured(FORMAT);
+            const encoder = gpu.createCommandEncoder({ label: 'blank' });
+            encoder.beginRenderPass({ label: 'blank', colorAttachments: [{
+                view: screen.getCurrentTexture().createView(), loadOp: 'clear',
+                clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] }).end();
+            queue.submit([encoder.finish()]);
+        },
 
         /**
          * A process's windows over its own picture: where they are on its desktop, inside it, and
@@ -624,6 +643,31 @@ export function createRunScreen(options){
                 unveil(source);
                 reshow();
             }
+        },
+
+        /**
+         * A worker picture belongs to this layer until forget, even if the
+         * connection closes. Undefined leaves the upload to the connection.
+         * A refused picture (null) leaves the last good one in place.
+         * @param {any} device @param {number} source @param {any} frame
+         * @param {(previous: any, frame: any) => any} write
+         */
+        uploadLayer(device, source, frame, write){
+            if (disposed || !options.windows || !gpu || device !== gpu || !queue)
+            {
+                return undefined;
+            }
+            const id = source >>> 0;
+            const previous = layers.get(id);
+            // A layer copied from the local backend need not have the
+            // render attachment usage an external image requires.
+            const surface = write(previous && 'destination' in previous ? previous : null, frame);
+            if (surface && surface !== previous)
+            {
+                previous?.texture.destroy?.();
+                layers.set(id, surface);
+            }
+            return surface;
         },
 
         /**
@@ -684,6 +728,7 @@ export function createRunScreen(options){
         }),
 
         dispose(){
+            disposed = true;
             for (const layer of layers.values())
             {
                 layer.texture.destroy?.();

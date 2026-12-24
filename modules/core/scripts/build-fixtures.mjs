@@ -263,6 +263,7 @@ const PROGRAMS = [
     { name: 'pool64', source: 'pool64.c', cxx: false, x64: true },
     { name: 'low64', source: 'low64.c', cxx: false, x64: true },
     { name: 'big64', source: 'big64.c', cxx: false, x64: true },
+    { name: 'short64', source: 'short64.c', cxx: false, x64: true },
     { name: 'far64', source: 'far.c', cxx: false, x64: true },
     { name: 'pages64', source: 'pages.c', cxx: false, x64: true },
     { name: 'stretch64', source: 'stretch64.c', cxx: false, x64: true },

@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
+import { createWriteStamps } from '../../remote/write-stamps.js';
 import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
 import { threadCpuMs } from '../../../../../../../tools/fixtures/cpu-time.mjs';
 import { PageMarks, WRITTEN_SPANS, changedSpans, pageMarksOf, writtenSpans as spansFound }
@@ -13,6 +15,31 @@ import { PageMarks, WRITTEN_SPANS, changedSpans, pageMarksOf, writtenSpans as sp
 
 /** What `writtenSpans` found, as a list of its own. @param {Parameters<typeof spansFound>} args */
 const writtenSpans = (...args)=>WRITTEN_SPANS.slice(0, spansFound(...args));
+
+test('a draw takes the pages written straight into its spans', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const stamps = createWriteStamps(run);
+    const base = 0x10000;
+    const length = 32 * 4096;
+    const tracked = { watch: stamps.watch(base, length), dirty: pageMarksOf(base, length, false) };
+    const draw = ()=>{
+        stamps.mark(base, length);
+        spansFound(tracked, base, length, 0, length);
+    };
+    const made = await bytesPerCall(draw);
+    assert.deepEqual(WRITTEN_SPANS.slice(0, 2), [0, length]);
+    stamps.mark(base + 4096, 1);
+    assert.deepEqual(writtenSpans(tracked, base, length, 0, length), [4096, 8192]);
+    assert.deepEqual(writtenSpans(tracked, base, length, 0, length), []);
+    const high = 2 ** 32 + base;
+    const wide = { watch: stamps.watch(high, length), dirty: pageMarksOf(high, length, false) };
+    stamps.mark(high + 8192, 1);
+    assert.deepEqual(writtenSpans(wide, high, length, 0, length), [8192, 12288]);
+    assert.deepEqual(writtenSpans(tracked, base, length, 0, length), []);
+    stamps.close();
+    assert.ok(made < 12, `${made} bytes a draw`);
+});
 
 /**
  * The same answer byte by byte: every changed byte is in a span, and a span

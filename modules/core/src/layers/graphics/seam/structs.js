@@ -20,6 +20,7 @@
  * is a boolean that happens to be true.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { blankLight, blankMaterial } from '../d3d8/state-values.js';
 import { GUID, POINT as POINT_LAYOUT, RECT as RECT_LAYOUT, fieldOf, highOf, struct, union }
     from '../../../system/layout.js';
@@ -675,7 +676,7 @@ export function createFields(memory){
                 run.give(placedAt);
             }
             placedAt = at;
-            const buffer = run.memory.buffer;
+            const buffer = bufferReaching(run.memory, at + bytes);
             outgoing.bytes = new Uint8Array(buffer, at, bytes);
             outgoing.floats = new Float32Array(buffer, at, bytes >>> 2);
             outgoing.dwords = new Uint32Array(buffer, at, bytes >>> 2);

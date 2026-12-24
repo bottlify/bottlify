@@ -21,7 +21,15 @@
  * @param {Put} put @param {number} by
  * @returns {Put}
  */
-export function putAt(put, by){
+export const putAt = (put, by)=>(by === 0 ? put : shifted(put, by));
+
+/**
+ * Apart from `putAt`: most parts are a whole range, and what a function holds for one it
+ * makes is made at each of its calls.
+ *
+ * @param {Put} put @param {number} by @returns {Put}
+ */
+function shifted(put, by){
     /** @type {Put} */
     const part = (bytes, at)=>put(bytes, by + at);
     if (put.into && put.adopted)

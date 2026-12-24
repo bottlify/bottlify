@@ -21,6 +21,7 @@ import {
 import { engineContractProblem } from './layers/cpu/engine.js';
 import { SETTINGS } from './settings.js';
 import { createPresenter } from './layers/graphics/webgpu/internal/presenter.js';
+import { displayThere } from './layers/graphics/remote/screen-there.js';
 import {
     baseOf, compositionPlan, visibleProcess,
 } from './layers/graphics/webgpu/internal/compose.js';
@@ -61,7 +62,7 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/shared-charge.js';
-import { createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
+import { bufferReaching, createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
     openDoorbell } from '@bottlify/cellar';
 import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
@@ -70,6 +71,7 @@ import { frameworkNeeded } from './layers/win32/mscoree/need.js';
 import { shareTransport } from './layers/win32/wsock32/transport.js';
 import { RunNames } from './system/object-names.js';
 import { ProcessDirectory } from './system/process-directory.js';
+import { runOver } from './system/run-scratch.js';
 import { createSharedViews } from './layers/win32/kernel32/shared-views.js';
 import { pipeStandIn } from './layers/win32/kernel32/pipes.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './layers/win32/kernel32/console.js';
@@ -83,7 +85,7 @@ import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
 import { joinedScratches, openRunCache } from './process/run-cache.js';
 import { createRunAccount } from './layers/cache/account.js';
-import { cacheSpace } from './layers/cache/module.js';
+import { cacheSpace, ownedSpace } from './layers/cache/module.js';
 import { processesBeside } from './process/beside.js';
 import { processMemories } from './process/memories.js';
 import { compatibilityOf } from './process/image-resources.js';
@@ -102,7 +104,7 @@ import { furnishVolume, openSession } from './process/session.js';
 import { mountBundle } from './process/bundle-mount.js';
 import { createLibraryLoader } from './process/library-loader.js';
 import { layerConfig } from './process/layer-config.js';
-import { processController, runStopped } from './process/controller.js';
+import { processController, runLate, runStopped } from './process/controller.js';
 import {
     LIBRARY_ALIGN, RT_MANIFEST, exportTables, imageLies, libraryCandidates, moduleKeyOf,
     openImageFile, pathDirectories, placeLibrary, startDirectoryOf,
@@ -130,6 +132,9 @@ const hashText = (hash, text)=>fnv1aWord(text.length, fnv1aString(text, hash));
  * implements. Neither should. Assembling a process is what knows both.
  */
 
+
+/** The longest a timer waits: one asked for more goes off at once. */
+const LONGEST_TIMER = 2 ** 31 - 1;
 
 /** @typedef {import('./app-options.js').BundleLayer} BundleLayer */
 
@@ -3653,7 +3658,9 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
 function volumeMemory(run){
     const sharingMemory = createSharingMemory(run);
     const revisionsAt = run.place(26 * 4);
-    return { revisions: new Int32Array(run.memory.buffer, revisionsAt, 26).fill(0),
+    const revisions = new Int32Array(bufferReaching(run.memory, revisionsAt + 26 * 4),
+        revisionsAt, 26).fill(0);
+    return { revisions,
         sharing: openSharedSharing(sharingMemory, run.identity), sharingMemory };
 }
 
@@ -3943,8 +3950,10 @@ async function startApp(options, onFailure){
         try
         {
             const drawing = await open(run);
-            options = { ...options, device: drawing?.worker
-                ? { ...local, worker: drawing.worker, link: drawing.link } : local };
+            // `shows`: the worker has the canvas; else its context, where the starter kept it.
+            const { screen = local.screen, shows = false } = /** @type {any} */ (drawing ?? {});
+            options = { ...options, device: { ...local, screen, ...drawing?.worker
+                ? { worker: drawing.worker, link: drawing.link, shows } : {} } };
         }
         catch (e){
             if (!runGiven)
@@ -4154,6 +4163,9 @@ async function startApp(options, onFailure){
     if (runCache)
     {
         onFailure(()=>runCache.close());
+        // Where its processes run in workers this thread has no frames, and places memory all
+        // the same: a link to the next one, while those that hold the RAM may sleep.
+        await run.givesRoom(runCache.pageFile);
     }
 
     // The pieces of the run's writable layers are the run's, as its volume is:
@@ -4179,8 +4191,16 @@ async function startApp(options, onFailure){
     // here -- from the GPU the worker opened and the canvas the device carries
     // -- and handed to every machine, so a replacement does not reconfigure
     // the canvas or clear the frame the parent last presented.
+    /** The first process's surfaces and the screen, where that is the graphics thread's. */
+    const displayed = options.device?.shows && runCache && !options.graphics?.presenter
+        ? await displayThere(run, options.device.worker, options.device.link,
+            options.processId ?? FIRST_PROCESS_ID,
+            system.windows?.placed ?? null, options.device.frameClock?.count ?? (()=>0),
+            ownedSpace(runCache.reader, runCache.own('frames')).space.hold,
+            detail=>events.emit('loss', { api: 'graphics', detail }), options.device.device)
+        : null;
     /** @type {any} */
-    const presenter = options.graphics?.presenter ?? (options.device
+    const presenter = options.graphics?.presenter ?? (options.device && !displayed
         ? createPresenter({
             device: options.device.device,
             queue: options.device.queue,
@@ -4211,8 +4231,10 @@ async function startApp(options, onFailure){
         })
         // A process in a worker of its own has no GPU: its surfaces' pictures
         // go to the thread that has one, as bytes, each burst as it flushes.
-        : options.graphics?.display ? createPresenter({ display: options.graphics.display })
-            : null);
+        : displayed ? createPresenter({ display: displayed, now: options.device.now,
+            maxFps: options.maxFps ?? SETTINGS.frame.maxFps })
+            : options.graphics?.display ? createPresenter({ display: options.graphics.display })
+                : null);
 
     // The translation store is the run's as well: a child's machine is built
     // beside its paused parent's, and a second store opened on the same
@@ -4383,6 +4405,8 @@ async function startApp(options, onFailure){
      * system alone and runs no program (`buildSystemHost`).
      */
     const rootAcross = processesAtOnce && !options.system;
+    /** The number of the program the run began with. */
+    const programId = options.processId ?? FIRST_PROCESS_ID;
     /** @type {import('./layers/win32/ole32/remote.js').ClassTableHooks} */
     const serveHere = {
         launch: (request, process)=>{
@@ -4534,7 +4558,10 @@ async function startApp(options, onFailure){
     // on this thread, the system takes those frames to the run's presenter.
     const shownHere = rootAcross && presenter && options.device?.worker && options.device.device
         ? connectGraphicsWorker({ worker: options.device.worker, link: options.device.link,
-            device: options.device.device, presentTo: frame=>presenter.show(frame), run })
+            device: options.device.device,
+            ...options.device.shows ? {} : { presentTo: (/** @type {any} */ frame)=>
+                presenter.show(frame) },
+            uploadLayer: presenter.uploadLayer, run })
         : null;
     // The first process's journal is the run's: every process built after it,
     // beside it or in its place, writes there, and a reader of the facade's
@@ -4853,6 +4880,59 @@ async function startApp(options, onFailure){
     /** The run under way, and whether it was asked to stop. @type {{ value: boolean } | null} */
     let stopAsked = null;
 
+    /**
+     * Every process of the run stopped, wherever it runs.
+     *
+     * @param {boolean} [program]  the program that began the run too, not alone what it started
+     */
+    const stopAll = (program = true)=>{
+        for (const [id, child] of reachable)
+        {
+            if (program || id !== programId)
+            {
+                child.terminate(STOPPED_CODE);
+            }
+        }
+        for (const one of new Set([current, ...standing,
+            ...[...serving].map(line=>line.current)]))
+        {
+            if (program || one !== mainLine.current)
+            {
+                one.stop();
+            }
+        }
+    };
+
+    /**
+     * A run's time, held over what its program started and left: at its end they are stopped,
+     * and `failure` says why. The program's own loop ends by itself, and says where it stood.
+     *
+     * @param {number | null | undefined} timeoutMs
+     */
+    const holdTime = timeoutMs=>{
+        const held = { failure: /** @type {Error | null} */ (null), done: ()=>{} };
+        if (timeoutMs === null || timeoutMs === undefined)
+        {
+            return held;
+        }
+        const timer = setTimeout(()=>{
+            const apart = reachable.has(programId);
+            if (besides.size > (apart ? 1 : 0))
+            {
+                held.failure = runLate(timeoutMs);
+                if (!apart && !standing.has(mainLine.current))
+                {
+                    // As `fail` has it: a handler may answer with an error of its own.
+                    held.failure = events.emit('error', { reason: 'runaway',
+                        error: held.failure }) ?? held.failure;
+                }
+            }
+            stopAll(false);
+        }, Math.min(timeoutMs, LONGEST_TIMER));
+        held.done = ()=>clearTimeout(timer);
+        return held;
+    };
+
     const stopProcesses = async()=>{
         // Includes children still building and workers outside standing.
         for (const child of reachable.values())
@@ -5026,15 +5106,21 @@ async function startApp(options, onFailure){
          *
          * @param {Object} [runOptions]  a limit for who names one (`controller.js` `run`)
          * @param {number} [runOptions.maxTurns]
-         * @param {number | null} [runOptions.timeoutMs]
+         * @param {number | null} [runOptions.timeoutMs]  of the run, and what the program
+         *     left running with it
          * @returns {Promise<number>} the last program's exit code
          */
         async run(runOptions){
             runOptionsNow = runOptions;
             const asked = stopAsked = { value: false };
+            const time = holdTime(runOptions?.timeoutMs);
             try
             {
                 const code = await (rootAcross ? runRoot() : runProcesses(runOptions));
+                if (time.failure !== null)
+                {
+                    throw time.failure;
+                }
                 if (!asked.value)
                 {
                     return code;
@@ -5048,6 +5134,7 @@ async function startApp(options, onFailure){
             }
             finally
             {
+                time.done();
                 stopAsked = null;
             }
             while (besides.size > 0)
@@ -5068,15 +5155,7 @@ async function startApp(options, onFailure){
                 return;
             }
             stopAsked.value = true;
-            for (const child of reachable.values())
-            {
-                child.terminate(STOPPED_CODE);
-            }
-            for (const one of new Set([current, ...standing,
-                ...[...serving].map(line=>line.current)]))
-            {
-                one.stop();
-            }
+            stopAll();
         },
 
         /**
@@ -5110,7 +5189,7 @@ async function startApp(options, onFailure){
                 await shownHere?.dispose();
                 presenter?.dispose?.();
                 return translationPool?.dispose();
-            }),
+            }).finally(runOver),
 
         /**
          * The presenter this run draws through: the canvas, the format it was

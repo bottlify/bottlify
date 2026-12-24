@@ -19,8 +19,9 @@
  * each frame it reads back what the device holds. Its seed is the last number
  * on its command line. Every seed is run down both paths, and everything the
  * program can observe -- what its manager was handed, every HRESULT, what the
- * device holds, its exit code -- must be the same; the steps' path must
- * besides have made its guest calls without the turns. A thread of the
+ * device holds, its exit code -- must be the same; and every guest call of a
+ * step must have been made in its slice on the one path and have parked its
+ * thread on the other, the same number of them. A thread of the
  * program's keeps busy beside the renderer, and the steps run a third time on
  * two executors, where a call may be answered for the one that is not the
  * process's own: whether one of the effect's was is not measured here, only
@@ -38,8 +39,9 @@ import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.
 const SEEDS = Number(process.env.EFFECT_SEEDS ?? 6);
 
 /**
- * One run of the program: what it printed, its exit code, the run loop's
- * turns, its guest calls and the slices other executors ran.
+ * One run of the program: what it printed, its exit code, its guest calls, those
+ * of them that steps made in their slice and that parked, and the slices other
+ * executors ran.
  *
  * @param {Uint8Array} executable @param {number} seed @param {boolean} drive
  * @param {number} [executors]
@@ -51,8 +53,6 @@ async function run(executable, seed, drive, executors = 1){
         imagePath: 'C:\\App\\effect.exe',
         commandLine: `effect.exe ${seed}`,
         driveGuestCalls: drive,
-        // The turns are counted: by instructions, not by the time a loaded machine takes.
-        quantum: 100_000,
         // Every executor open from the first instruction: opened as threads
         // want them, a run this short is over before the second one is.
         ...(executors > 1 ? { cpu: { cores: executors } } : {}),
@@ -72,8 +72,8 @@ async function run(executable, seed, drive, executors = 1){
         /** @param {string} name */
         const metrics = name=>tables.find((/** @type {any} */ layer)=>layer.name === name)
             ?.metrics;
-        return { code, printed, turns: metrics('kernel')?.turns ?? 0,
-            callbacks: metrics('bridge')?.callbacks ?? 0,
+        const { callbacks, driveSteps, driveParked } = metrics('bridge');
+        return { code, printed, callbacks, inSlice: driveSteps, parked: driveParked,
             executorSlices: metrics('kernel')?.executorSlices ?? 0 };
     }
     finally
@@ -83,10 +83,8 @@ async function run(executable, seed, drive, executors = 1){
 }
 
 test('an effect\'s passes set through the program\'s state manager as steps leave what they leave'
-    + ' through promises, without a turn for each guest call', { timeout: 300000 }, async()=>{
+    + ' through promises, no guest call of theirs parked', { timeout: 300000 }, async()=>{
     const executable = await readFile(new URL('../test/fixtures/effect.exe', import.meta.url));
-    let stepsTurns = 0;
-    let promiseTurns = 0;
     let executorSlices = 0;
     let guestCalls = 0;
     for (let seed = 1; seed <= SEEDS; seed++)
@@ -101,19 +99,20 @@ test('an effect\'s passes set through the program\'s state manager as steps leav
         assert.equal(steps.callbacks, promises.callbacks, `seed ${seed}: the same guest calls`);
         assert.equal(shared.printed, promises.printed, `seed ${seed} on two executors`);
         assert.equal(shared.code, promises.code, `seed ${seed} on two executors`);
+        // Calls, not turns: the run loop's turns are the scheduler's and grow with its load.
+        const made = promises.parked;
+        for (const [how, one, inSlice, parked] of /** @type {[string, any, number, number][]} */ ([
+            ['steps', steps, made, 0], ['promises', promises, 0, made],
+            ['steps on two executors', shared, made, 0]]))
+        {
+            assert.deepEqual([one.inSlice, one.parked], [inSlice, parked],
+                `seed ${seed}, ${how}: made in the slice, and parked`);
+        }
+        assert.ok(made > 0, `seed ${seed}: the effect's host methods called the guest`);
         executorSlices += shared.executorSlices;
-        stepsTurns += steps.turns;
-        promiseTurns += promises.turns;
-        guestCalls += promises.callbacks;
+        guestCalls += made;
     }
-    console.log(`effect steps: ${SEEDS} seeds, ${guestCalls} guest calls, ${stepsTurns} turns as`
-        + ` steps, ${promiseTurns} through promises, ${executorSlices} slices on another executor`);
-    // The steps' path ran: its guest calls took no turns of their own, where
-    // through promises each takes one. (The effect's methods are the guest's
-    // own code, so the calls left are the few its host methods still make.)
-    assert.ok(guestCalls > 0, 'the host made guest calls');
-    assert.ok(promiseTurns - stepsTurns >= guestCalls / 2,
-        `${stepsTurns} turns as steps against ${promiseTurns} through promises,`
-        + ` ${guestCalls} calls`);
+    console.log(`effect steps: ${SEEDS} seeds, ${guestCalls} guest calls in their slice as`
+        + ` steps, parked through promises, ${executorSlices} slices on another executor`);
     assert.ok(executorSlices > 0, 'no slice ran on another executor');
 });

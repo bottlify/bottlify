@@ -1,0 +1,203 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Small programs that show a few frames and leave the last one standing, for a comparison of
+ * pictures (`tools/gates/player-gate.mjs`): each with the pixels its last picture has.
+ */
+
+import {
+    IDIRECT3D8_SLOTS, IDIRECT3DDEVICE8_SLOTS,
+} from '../../modules/core/src/layers/graphics/seam/vtables.js';
+import { callProgram, le } from './call-program.mjs';
+
+const WIDTH = 640;
+const HEIGHT = 480;
+/** The frames before the last, each of another colour: one of them left standing is seen. */
+const EARLIER = [0x800000, 0x008000];
+const LAST = 0x204060;
+const PATCH = 0xc08040;
+const OVER = 0x3399cc;
+const WS_POPUP_VISIBLE = 0x90000000;
+const WS_EX_TOPMOST = 8;
+const FOREVER = 0x7fffffff;
+
+/** @param {number} value */
+const floatBits = value=>new Uint32Array(new Float32Array([value]).buffer)[0];
+/** @param {number} value */
+const f32 = value=>le(floatBits(value), 4);
+/** @param {string} words */
+const text = words=>[...Buffer.from(words), 0];
+/** @param {readonly (readonly [string, number, string?])[]} slots @param {string} name */
+const slotIn = (slots, name)=>3 + slots.findIndex(([entry])=>entry === name);
+/** A COLORREF of 0xRRGGBB. @param {number} rgb */
+const colorref = rgb=>(rgb & 0xff) << 16 | rgb & 0xff00 | rgb >>> 16;
+
+/** @typedef {{ x: number, y: number, rgb: number }} Sample */
+
+// These read no messages, so each window is painted as it is made: one that owes a paint holds the
+// screen back.
+const window = {
+    imports: ['CreateWindowExA', 'UpdateWindow', 'GetDC'],
+    data: { className: text('STATIC'), title: text('still') },
+    /** @param {import('./call-program.mjs').Writer} p */
+    make: p=>{
+        p.call('CreateWindowExA', 0, p.at('className'), p.at('title'), WS_POPUP_VISIBLE, 0, 0,
+            WIDTH, HEIGHT, 0, 0, 0, 0);
+        p.keep('window');
+        p.call('UpdateWindow', { of: 'window' });
+    },
+};
+
+/**
+ * Direct3D 8 with the screen to itself: cleared, a patch cleared in it, a shaded triangle.
+ *
+ * @param {{ after: (p: import('./call-program.mjs').Writer) => void,
+ *     imports?: Record<string, string[]>, data?: Record<string, number[]>,
+ *     variables?: string[] }} shape
+ */
+const direct3d8 = ({ after, imports = {}, data = {}, variables = [] })=>callProgram({
+    bits: 32,
+    imports: {
+        'KERNEL32.dll': ['Sleep'],
+        'USER32.dll': [...window.imports, ...imports['USER32.dll'] ?? []],
+        'D3D8.dll': ['Direct3DCreate8'],
+        ...imports['GDI32.dll'] ? { 'GDI32.dll': imports['GDI32.dll'] } : {},
+    },
+    cells: [],
+    variables: ['window', 'direct3d', 'device', ...variables],
+    data: {
+        ...window.data,
+        // 640x480 X8R8G8B8, one back buffer, DISCARD, exclusive.
+        present: [WIDTH, HEIGHT, 22, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0].flatMap(word=>le(word, 4)),
+        patch: [400, 40, 600, 140].flatMap(word=>le(word, 4)),
+        vertices: [[40, 440, 0xffff0000], [320, 200, 0xff00ff00], [600, 440, 0xff0000ff]]
+            .flatMap(([x, y, colour])=>[...f32(x), ...f32(y), ...f32(0.5), ...f32(1),
+                ...le(colour, 4)]),
+        ...data,
+    },
+    routines: {},
+    main: p=>{
+        /** @param {string} name @param {number[]} args */
+        const device = (name, ...args)=>
+            p.method('device', slotIn(IDIRECT3DDEVICE8_SLOTS, name), ...args);
+        window.make(p);
+        p.call('Direct3DCreate8', 220);
+        p.keep('direct3d');
+        p.method('direct3d', slotIn(IDIRECT3D8_SLOTS, 'CreateDevice'), 0, 1, { of: 'window' },
+            0x20, p.at('present'), p.at('device'));
+        device('SetVertexShader', 0x44);
+        for (const colour of [...EARLIER, LAST])
+        {
+            device('Clear', 0, 0, 1, 0xff000000 + colour, floatBits(1), 0);
+            device('Clear', 1, p.at('patch'), 1, 0xff000000 + PATCH, floatBits(1), 0);
+            device('BeginScene');
+            device('DrawPrimitiveUP', 4, 1, p.at('vertices'), 20);
+            device('EndScene');
+            device('Present', 0, 0, 0, 0);
+        }
+        after(p);
+    },
+});
+
+/** @type {Sample[]} */
+const DRAWN = [{ x: 5, y: 5, rgb: LAST }, { x: 630, y: 200, rgb: LAST },
+    { x: 500, y: 90, rgb: PATCH }];
+
+const openGl = ()=>callProgram({
+    bits: 32,
+    imports: {
+        'KERNEL32.dll': ['Sleep'],
+        'USER32.dll': window.imports,
+        'GDI32.dll': ['ChoosePixelFormat', 'SetPixelFormat', 'SwapBuffers'],
+        'OPENGL32.dll': ['wglCreateContext', 'wglMakeCurrent', 'glClearColor', 'glClear',
+            'glEnable', 'glDisable', 'glScissor', 'glBegin', 'glColor3ub', 'glVertex2f', 'glEnd'],
+    },
+    cells: [],
+    variables: ['window', 'dc', 'format', 'context'],
+    data: {
+        ...window.data,
+        // PIXELFORMATDESCRIPTOR: 40 bytes, version 1, to a window, OpenGL, two buffers, 32 bits.
+        wanted: [40, 0, 1, 0, 0x25, 0, 0, 0, 0, 32, ...new Array(30).fill(0)],
+    },
+    routines: {},
+    main: p=>{
+        /** @param {number} rgb */
+        const clear = rgb=>{
+            p.call('glClearColor', ...[rgb >>> 16, rgb >>> 8 & 0xff, rgb & 0xff].map(value=>
+                floatBits(value / 255)), floatBits(1));
+            p.call('glClear', 0x4000);
+        };
+        window.make(p);
+        p.call('GetDC', { of: 'window' });
+        p.keep('dc');
+        p.call('ChoosePixelFormat', { of: 'dc' }, p.at('wanted'));
+        p.keep('format');
+        p.call('SetPixelFormat', { of: 'dc' }, { of: 'format' }, p.at('wanted'));
+        p.call('wglCreateContext', { of: 'dc' });
+        p.keep('context');
+        p.call('wglMakeCurrent', { of: 'dc' }, { of: 'context' });
+        for (const colour of [...EARLIER, LAST])
+        {
+            clear(colour);
+            p.call('glEnable', 0x0c11);
+            // From the bottom: rows 40 to 140 of the picture.
+            p.call('glScissor', 400, HEIGHT - 140, 200, 100);
+            clear(PATCH);
+            p.call('glDisable', 0x0c11);
+            p.call('glBegin', 4);
+            for (const [x, y, ...rgb] of [[-0.8, -0.8, 255, 0, 0], [0, 0.1, 0, 255, 0],
+                [0.8, -0.8, 0, 0, 255]])
+            {
+                p.call('glColor3ub', ...rgb);
+                p.call('glVertex2f', floatBits(x), floatBits(y));
+            }
+            p.call('glEnd');
+            p.call('SwapBuffers', { of: 'dc' });
+        }
+        p.call('Sleep', FOREVER);
+    },
+});
+
+/** @param {import('./call-program.mjs').Writer} p */
+const stay = p=>p.call('Sleep', FOREVER);
+
+/**
+ * `ends`: the program is over with its last frame, which stays on the screen.
+ *
+ * @type {Record<string, { program: () => Uint8Array, samples: Sample[], ends?: boolean }>}
+ */
+export const STILL = {
+    d3d8: { program: ()=>direct3d8({ after: stay }), samples: DRAWN },
+    gl: { program: openGl, samples: DRAWN },
+    // A window GDI draws, over the picture a device has the screen with.
+    'window-over': {
+        program: ()=>direct3d8({
+            imports: { 'USER32.dll': ['FillRect'], 'GDI32.dll': ['CreateSolidBrush', 'GdiFlush'] },
+            variables: ['over', 'dc', 'brush'],
+            data: { all: [0, 0, 200, 120].flatMap(word=>le(word, 4)) },
+            after: p=>{
+                p.call('CreateWindowExA', WS_EX_TOPMOST, p.at('className'), p.at('title'),
+                    WS_POPUP_VISIBLE, 100, 80, 200, 120, { of: 'window' }, 0, 0, 0);
+                p.keep('over');
+                p.call('UpdateWindow', { of: 'over' });
+                p.call('GetDC', { of: 'over' });
+                p.keep('dc');
+                p.call('CreateSolidBrush', colorref(OVER));
+                p.keep('brush');
+                p.call('FillRect', { of: 'dc' }, p.at('all'), { of: 'brush' });
+                p.call('GdiFlush');
+                stay(p);
+            },
+        }),
+        // Its corners, and the pixels just outside them.
+        samples: [...DRAWN, { x: 100, y: 80, rgb: OVER }, { x: 299, y: 199, rgb: OVER },
+            { x: 99, y: 79, rgb: LAST }, { x: 300, y: 200, rgb: LAST }],
+    },
+    // At once, it would be gone before its frames are played.
+    ends: { program: ()=>direct3d8({ after: p=>p.call('Sleep', 1000) }), samples: DRAWN,
+        ends: true },
+};

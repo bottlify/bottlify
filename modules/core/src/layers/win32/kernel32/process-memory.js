@@ -57,10 +57,20 @@ const WRITABLE = DIRECT | 0x08 | 0x80;
 export const VIRTUAL_MEMORY = Symbol('virtual memory');
 
 /**
- * @typedef {(address: number, until?: number) =>
- *     { state: number, protect: number, end?: number }} PageState
- *     until: past where the run of pages need not be told
+ * What a page is and the run of pages like it from there, written into the asker's array
+ * (`PageRun`), which it keeps: asked at every transfer of a file, an object a time was garbage.
+ *
+ * @typedef {(address: number, until: number, into: Float64Array) => void} PageState
+ *     until: past where the run need not be told
  */
+
+/** Where `PageState` writes: the pages' state, their protection, and where the run ends. */
+export const PageRun = Object.freeze({ STATE: 0, PROTECT: 1, END: 2 });
+/** The array an asker keeps for it. */
+export const createPageRun = ()=>new Float64Array(Object.keys(PageRun).length);
+
+/** This file's own, for one question at a time. */
+const pageRun = createPageRun();
 
 /**
  * How many bytes from `address`, up to `length`, a copy may read - or, with
@@ -77,26 +87,24 @@ export function accessibleSpan(pageState, address, length, write){
     while (at < end)
     {
         const page = at - at % PAGE_SIZE;
-        /** @type {ReturnType<PageState>} */
-        let answer;
         try
         {
-            answer = pageState(page, end);
+            pageState(page, end, pageRun);
         }
         catch (e){
             // Past the address space: nothing there to copy.
             void e;
             break;
         }
-        const { state, protect, end: runEnd } = answer;
+        const protect = pageRun[PageRun.PROTECT];
         const base = protect & 0xff;
-        if (state !== MEM_COMMIT || (protect & PAGE_GUARD) !== 0 || base === 0
+        if (pageRun[PageRun.STATE] !== MEM_COMMIT || (protect & PAGE_GUARD) !== 0 || base === 0
             || base === PAGE_NOACCESS
             || write && (protect & (write === 'direct' ? DIRECT : WRITABLE)) === 0)
         {
             break;
         }
-        at = Math.max(page + PAGE_SIZE, runEnd ?? 0);
+        at = Math.max(page + PAGE_SIZE, pageRun[PageRun.END]);
     }
     return Math.min(at, end) - address;
 }
@@ -106,7 +114,8 @@ export function accessibleSpan(pageState, address, length, write){
 export function isGuard(pageState, address){
     try
     {
-        return (pageState(address - address % PAGE_SIZE, address).protect & PAGE_GUARD) !== 0;
+        pageState(address - address % PAGE_SIZE, address, pageRun);
+        return (pageRun[PageRun.PROTECT] & PAGE_GUARD) !== 0;
     }
     catch {
         // Past the address space.
@@ -218,7 +227,9 @@ export function createProcessMemory(host){
             writeCount(written, 0);
             return STATUS_SUCCESS;
         }
-        const { state, protect } = host.pageState(base - base % PAGE_SIZE);
+        host.pageState(base - base % PAGE_SIZE, base, pageRun);
+        const state = pageRun[PageRun.STATE];
+        const protect = pageRun[PageRun.PROTECT];
         const kind = protect & 0xff;
         const open = state === MEM_COMMIT && (protect & WRITABLE) !== 0;
         if (lift && (state !== MEM_COMMIT || kind === PAGE_NOACCESS || kind === PAGE_READONLY))

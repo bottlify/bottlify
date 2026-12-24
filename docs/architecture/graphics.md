@@ -3,8 +3,8 @@
 | Where | What it does |
 | --- | --- |
 | Page | Hands the `<canvas>` to the engine once (`transferControlToOffscreen`) and fits it into the window, keeping its proportions (`ui/src/components/PlayScreen.jsx`) |
-| Engine thread | Every graphics API the program uses. The Direct3D 7, 8, 9, 10 and 11 devices and the OpenGL contexts keep the state and answer the program, but draw nothing themselves. Vulkan still draws right here through the WebGPU backend. DirectDraw and GDI draw into software surfaces in the program's memory, which the presenter uploads. The presenter also puts the finished frame into the `OffscreenCanvas` |
-| Graphics thread | The twins of the Direct3D 7, 8, 9, 10 and 11 devices and the OpenGL contexts play the same calls on the thread's own WebGPU device and return the frame as an `ImageBitmap` |
+| Engine thread | Every graphics API the program uses. The Direct3D 7, 8, 9, 10 and 11 devices and the OpenGL contexts keep the state and answer the program, but draw nothing themselves. Vulkan still draws right here through the WebGPU backend. DirectDraw and GDI draw into software surfaces in the program's memory, whose pictures the presenter converts and hands on |
+| Graphics thread | The twins of the Direct3D 7, 8, 9, 10 and 11 devices and the OpenGL contexts play the same calls on the thread's own WebGPU device. The run's screen is here too: it puts the finished frame into the `OffscreenCanvas` |
 | OPFS | Not used. Pipeline and shader caches live in memory only |
 
 ```mermaid
@@ -17,12 +17,14 @@ flowchart TB
   end
   TW["<b>Graphics thread</b><br/>the devices' twins:<br/>WebGPU backend, its own device"]
   PR["<b>Engine thread</b><br/>presenter"]
+  SC["<b>Graphics thread</b><br/>the run's screen"]
   CV["the page's canvas"]
   D89 -->|"batch of calls"| TW
-  TW -->|"ImageBitmap"| PR
+  TW -->|"the frame, on the same device"| SC
   D7 --> PR
   SW -->|"surface upload"| PR
-  PR -->|"OffscreenCanvas"| CV
+  PR -->|"pictures in the run's memory,<br/>Vulkan's as ImageBitmap"| SC
+  SC -->|"OffscreenCanvas"| CV
 ```
 
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
@@ -212,7 +214,13 @@ flowchart TB
   draws take their blocks from and its replay reads, is memory held in the run's cache
   (`d3d8/render.js` `createUniformArena`, `cache/scratch.js` `hold`), one hold a generation:
   outgrown mid-frame, it holds a larger one and lets the old go only at its next reset, after
-  the frame that read it replayed, and all of them when the device goes. The glyphs GDI draws
+  the frame that read it replayed, and all of them when the device goes. A draw takes a block
+  there only where its constants hold other bits than the last draw's of the frame
+  (`webgpu/internal/kept-block.js`): each forms its block whole, a shader stage's float
+  registers up to the last its shader reads and the few the renderer adds, or the fixed
+  function's, and one that holds the same is read again, laid in the uniform ring once.
+  A stage's integer and boolean registers are blocks of their own, bound only where its
+  shader reads one. The glyphs GDI draws
   text with (`gdi/fonts.js`) are pages of the run's cache under `glyphs/`, each a face's request
   and a run of 32 codes: a record a code (its advance, its box, where its coverage starts) and
   the coverage of the glyphs drawn so far, a glyph drawn for the first time putting its page
@@ -333,13 +341,16 @@ flowchart TB
 - **OpenGL's command ring.** A context's state calls, buffer data up to 16 KiB and its draws
   go into a ring of a megabyte in the context's block, found through the calling thread's TEB
   (`graphics/opengl/commands.js`, `seam/routines/command.js`), and the host plays it on its
-  way into any other GL call. A draw (`glDrawArrays`, `glDrawElements`,
+  way into any other GL call and between the engine's turns, as Direct3D 9's (`drainRings`),
+  after those of the contexts that share its objects. A draw (`glDrawArrays`, `glDrawElements`,
   `glDrawRangeElementsEXT`) is the guest's while every array enabled is a buffer object's: one
   of the program's memory would be read when the ring is played, after the program may have
   written it again. Its indices, up to 16 KiB, are copied when no element buffer is bound. The
   routines that bind buffers, set pointers and enable arrays keep what the draw's routine
   checks in the block (`GL_BLOCK`), and the host writes the context's own after each of its
-  entries (`drawSources`); a draw played under another state is said. A draw whose copied
+  entries (`drawSources`); a draw played under another state is said. With a graphics worker the
+  engine's own context makes no draw of the ring that could leave nothing there but an error it
+  can rule out (`passedOn`): the worker's alone does. A draw whose copied
   indices the engine's write watch finds unwritten since before the ring was last read names
   them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the renderer keeps
   that range, so a graphics worker is sent the copy once and the address after, until the
@@ -437,7 +448,14 @@ flowchart TB
   An occlusion query's count is asked of the renderer once its end is issued, and the program's
   polls are answered `S_FALSE`, as a driver answers them, until the count comes back; each answer
   brings every other count the renderer already holds, each marked with the `Issue(END)` it
-  belongs to.
+  belongs to, and the renderer sends each count unasked once it has it. Direct3D 10 and 11's
+  occlusion queries and OpenGL's queries go the same way (`graphics/remote/counted.js`): "is it
+  there" is answered on the program's side, and only `GL_QUERY_RESULT` waits. A query polled a
+  second time in vain has the recording it ended in drawn, if a swap did not send that already,
+  so a program that polls with no swap is answered. An answer into OpenGL's query buffer is such
+  a poll too, and a result asked for there is in the buffer once the call is over. "Is it there"
+  each side puts in its own copy of that buffer as it knows it, so for a moment the program may
+  read 0 where a draw reads 1: both are answers GL allows.
 - **Shaders.** Direct3D 8/9 shader bytecode is parsed and translated to WGSL
   (`graphics/d3d9/shader.js`, `wgsl.js`), as is Direct3D 10 and 11's shader model 4 and 5
   (`graphics/d3d10/wgsl.js`), whose doubles WGSL lacks: they are IEEE binary64 worked out in
@@ -498,9 +516,23 @@ flowchart TB
   the keyboard to the process of the window with the focus (`inputTarget`); with no such window,
   to no program. One process or four, on one thread or
   in workers, it is the same manager.
+- **Where the frame is shown.** The presenter is two halves: `webgpu/internal/presenter.js` beside
+  the processes reads their surfaces, and the run's screen, `webgpu/internal/run-screen.js`, keeps
+  each process's newest picture, lays windows over it, applies the gamma ramp and draws on the
+  canvas. The screen is on the graphics thread, which is given the canvas once it has answered with
+  a device (`remote/screen-there.js` on the engine's thread, `remote/screen-here.js` there), and on
+  the engine's thread where there is no graphics thread, on SwiftShader and with `'pixels'`. A
+  played frame is copied to the canvas as the worker's task ends, the newest of each process. A
+  process's frames come by its ring and its own surfaces by the link, so each picture says when
+  its program presented it, on that program's thread, and one older than the newest is not shown;
+  of two presents of one device that wait for their pipelines at once, a later one done first
+  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster.
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
-  engine thread and a warning goes to the console. A lost WebGPU device is not recovered
-  ([`core/limits.md`](../core/limits/graphics.md)). An OpenGL entry point that is declared and
+  engine thread and a warning goes to the console. A lost WebGPU device is not recovered for the
+  program's devices ([`core/limits.md`](../core/limits/graphics.md)); the screen takes another
+  device on the same canvas, so what its windows draw themselves is still seen. The canvas goes
+  black, the frames nobody can show are counted (`lost` in the presenter's figures), and the first
+  of them is said as a `loss`. An OpenGL entry point that is declared and
   not implemented answers 0, and each call is a loss in the report (`opengl/exports.js`).
 
 Where to look in the code: [`core/src/layers/graphics/`](../../modules/core/src/layers/graphics/) (`d3d7`, `d3d8`, `d3d9`, `d3d10`, `ddraw`,

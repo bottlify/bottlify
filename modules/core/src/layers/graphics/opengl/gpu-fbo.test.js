@@ -196,7 +196,7 @@ test('a GLSL program draws into a texture, upside down, and the window samples i
 
     // The fixed block's row order, and the vertex block's matrices.
     const fixed = blocksAt(gpu, 0).filter((/** @type {Float32Array} */ b)=>
-        b.length >= UNIFORM.floats);
+        b.length >= UNIFORM.modelView);
     assert.deepEqual(fixed.map((/** @type {Float32Array} */ b)=>[b[UNIFORM.misc + 2],
         b[UNIFORM.misc + 3], b[UNIFORM.clipControl]]),
     [[-1, 16, -1], [1, 32, 1]], 'a framebuffer object\'s rows run up, the window\'s down');

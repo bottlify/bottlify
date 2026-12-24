@@ -926,6 +926,8 @@ export function createKernelModule(){
                  * run until this thread's event loop brings what a thread waits for.
                  */
                 framesComing: ()=>live() ? state.scheduler.framesComing() : null,
+                /** Whether a thread no executor runs can run now. */
+                threadReady: ()=>live() && state.scheduler.threadReady(),
 
                 /** What the soonest deadline is a wait on, or null. */
                 nextDeadlineOn: ()=>live() ? state.scheduler.nextDeadlineOn() : null,

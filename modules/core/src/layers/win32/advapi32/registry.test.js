@@ -21,6 +21,7 @@ import {
     shellFolderDirectories,
     shellFolders,
 } from './registry.js';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { WINDOWS_VERSIONS } from '../kernel32/versions.js';
 import { USER_SID_TEXT } from './tokens.js';
 
@@ -56,6 +57,18 @@ test('the hive announces a burst of changes once, and a restore not at all', asy
     hive.deleteValue(key, 'Missing');
     await Promise.resolve();
     assert.equal(announced, 1, 'and neither is deleting what was not there');
+});
+
+test('a value is written out as its bytes in numbers, an object made for none of them', async()=>{
+    const hive = createHive();
+    const bytes = new Uint8Array(1 << 18).map((_, at)=>at * 7);
+    hive.setValue(machine(hive, 'Software\\Test'), 'Blob', REG_BINARY, bytes);
+    const again = createHive();
+    again.fromJSON(JSON.parse(JSON.stringify(hive.toJSON())));
+    assert.deepEqual(again.toJSON(), hive.toJSON());
+    const made = await bytesMadeIn(['advapi32/registry.js'], ()=>hive.toJSON(),
+        { windows: 4, interval: 4096 });
+    assert.ok(made / bytes.length < 16, `${(made / bytes.length).toFixed(1)} bytes a byte`);
 });
 
 test('the machine\'s own writes are furnished and announce nothing; a program\'s announce',

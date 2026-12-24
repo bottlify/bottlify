@@ -41,6 +41,161 @@ for (const seed of [21, 22, 23, 24])
     });
 }
 
+/**
+ * Loops that call through tables of their own: callees of a few instructions, some of more
+ * blocks than one formed in may have, one loop with none but those.
+ *
+ * @param {number} seed
+ */
+function callingLoops(seed){
+    const next = random(seed);
+    const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+    const le = (/** @type {number} */ v)=>[v & 0xff, v >>> 8 & 0xff, v >>> 16 & 0xff, v >>> 24 & 0xff];
+    /** @type {[number, number[]][]} */
+    const writes = [];
+    const callees = Array.from({ length: 24 }, (_, i)=>{
+        const at = 0x20000 + i * 0x400;
+        const large = i % 4 === 3;
+        // add edx, n; then, where it is large, test edx, edx; jz +1; inc edx, many times; ret
+        writes.push([at, [0x81, 0xc2, ...le(pick(1000)),
+            ...large ? Array.from({ length: 90 }, ()=>[0x85, 0xd2, 0x74, 0x01, 0x42]).flat() : [],
+            0xc3]]);
+        return { at, large };
+    });
+    const starts = [0, 1, 2, 3].map(k=>{
+        const start = 0x2000 + k * 0x1000;
+        const table = 0x80000 + k * 0x100;
+        const some = k === 0 ? callees.filter(({ large })=>large)
+            : Array.from({ length: 1 + pick(6) }, ()=>callees[pick(24)]);
+        const slots = Array.from({ length: 16 }, ()=>some[pick(some.length)].at);
+        writes.push([table, slots.flatMap(le)]);
+        // mov ecx, 800; L: mov eax, ecx; and eax, 15; mov eax, [table + eax*4]; call eax;
+        // dec ecx; jnz L; hlt
+        const turn = [0x89, 0xc8, 0x83, 0xe0, 0x0f, 0x8b, 0x04, 0x85, ...le(table), 0xff, 0xd0,
+            0x49, 0x75];
+        writes.push([start, [0xb9, ...le(800), ...turn, -(turn.length + 1) & 0xff, 0xf4]]);
+        return start;
+    });
+    return { writes, starts, callees: callees.map(({ at })=>at) };
+}
+
+for (const seed of [31, 32, 33])
+{
+    test(`regions translators form again for their calls are those formed here (seed ${seed})`,
+        async()=>{
+            const { writes, starts, callees } = callingLoops(seed);
+            const run = async(/** @type {object} */ config, /** @type {boolean} */ shared)=>{
+                const m = machine({ callTargets: true, predictAfter: 32, ...config }, { shared });
+                const figures = ()=>/** @type {any} */ (m.runtime.diagnostics());
+                try
+                {
+                    await untilTranslatorsLoaded(m, shared ? 1 : 0);
+                    writes.forEach(([at, code])=>m.write(at, code));
+                    for (const at of [...callees, ...starts])
+                    {
+                        m.runtime.noteHot(at, 0, 64);
+                    }
+                    await translateUntil(m, ()=>starts.every(at=>m.runtime.entryOf(at) >= 0));
+                    /** @type {number[]} */
+                    const sums = [];
+                    // Until nothing more is formed again: every call due, and its callees in,
+                    // refused for good or its samples taken out.
+                    for (let turns = 0, still = 0, last = ''; still < 60; turns++)
+                    {
+                        assert.ok(turns < 4000, `never settled: ${last}`);
+                        for (const at of starts)
+                        {
+                            m.setReg(2, 0);
+                            m.setReg(4, 0xf0000);
+                            assert.equal(m.runtime.run(m.runtime.entryOf(at), 1e7).kind, 'halt');
+                            sums.push(m.reg(2));
+                        }
+                        await m.runtime.translatePending();
+                        await new Promise(resolve=>setTimeout(resolve, 1));
+                        const { reforms, prediction } = figures();
+                        const now = `${reforms} ${prediction.notFormed} ${prediction.quiet}`;
+                        still = now === last ? still + 1 : 0;
+                        last = now;
+                    }
+                    assert.ok(sums.every((sum, i)=>sum === sums[i % starts.length]));
+                    // Where each loop came to: its region, and the callees its call has. How
+                    // often it was formed on the way is the samples' to say.
+                    const ends = starts.map(at=>{
+                        const { hash, targets, blocks } = /** @type {any} */ (m.runtime)
+                            .recordOf(m.runtime.entryOf(at));
+                        return { hash, targets, blocks };
+                    });
+                    return { figures: figures(), ends, sums: sums.slice(0, starts.length) };
+                }
+                finally
+                {
+                    await m.runtime.flush();
+                }
+            };
+            const here = await run({}, false);
+            const apart = await run({ worker: true, translators: 1, run: await runOf() }, true);
+            assert.deepEqual([apart.ends, apart.sums], [here.ends, here.sums]);
+            assert.ok(here.ends.some(({ targets })=>targets?.[0]?.[1].length > 1), 'callees in');
+            assert.ok(here.figures.prediction.quiet > 0, 'and a call with none');
+            const { reforms, reformsApart } = apart.figures;
+            assert.ok(reforms >= 3);
+            assert.equal(reformsApart, reforms, 'every one by the translator');
+        });
+}
+
+for (const seed of [41, 42, 43])
+{
+    test(`regions translators form again with copies are those formed here (seed ${seed})`,
+        async()=>{
+            const next = random(seed);
+            const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+            // mov ecx, n; L: call F; dec ecx; jnz L; hlt; F: some of add, xor, inc of edx; ret -
+            // F a block of the loop, with no entry until translated code keeps leaving for it.
+            const loops = Array.from({ length: 5 }, (_, k)=>({ at: 0x2000 + k * 0x1000,
+                code: [0xb9, 50 + pick(200), 0, 0, 0, 0xe8, 0x04, 0, 0, 0, 0x49, 0x75, 0xf8, 0xf4,
+                    ...Array.from({ length: 1 + pick(5) }, ()=>[[0x83, 0xc2, pick(128)],
+                        [0x83, 0xf2, pick(128)], [0x42]][pick(3)]).flat(), 0xc3] }));
+            const inner = loops.map(({ at })=>at + 14);
+            const run = async(/** @type {Record<string, unknown>} */ config, /** @type {boolean} */ shared)=>{
+                const m = machine(config, { shared });
+                try
+                {
+                    await untilTranslatorsLoaded(m, shared ? 1 : 0);
+                    for (const { at, code } of loops)
+                    {
+                        m.write(at, code);
+                        m.runtime.noteHot(at, 0, 64);
+                    }
+                    await translateUntil(m, ()=>loops.every(({ at })=>m.runtime.entryOf(at) >= 0));
+                    assert.ok(inner.every(at=>m.runtime.entryOf(at) < 0), 'none enters a loop');
+                    inner.forEach(at=>Array.from({ length: 64 }, ()=>m.runtime.missAt?.(at)));
+                    await translateUntil(m, ()=>inner.every(at=>m.runtime.entryOf(at) >= 0));
+                    const ends = [...loops.map(({ at })=>at), ...inner].map(at=>{
+                        m.setReg(2, 0);
+                        m.setReg(4, 0xf0000);
+                        m.write(0xf0000, [0x0d, at >>> 8 & 0xf0, 0, 0]);
+                        const { kind } = m.runtime.run(m.runtime.entryOf(at), 1e6);
+                        const { hash, blocks } = /** @type {any} */ (m.runtime)
+                            .recordOf(m.runtime.entryOf(at));
+                        return { at, kind, edx: m.reg(2), hash, blocks };
+                    });
+                    const { copied, reforms, reformsApart } = /** @type {any} */ (
+                        m.runtime.diagnostics());
+                    return { ends, copied, reforms, reformsApart };
+                }
+                finally
+                {
+                    await m.runtime.flush();
+                }
+            };
+            const here = await run({}, false);
+            const apart = await run({ worker: true, translators: 1, run: await runOf() }, true);
+            assert.deepEqual(apart.ends, here.ends);
+            assert.deepEqual([here.copied, here.reformsApart, here.reforms], [5, 0, 0]);
+            assert.deepEqual([apart.copied, apart.reformsApart, apart.reforms], [5, 5, 0]);
+        });
+}
+
 test('a loop met while the region it is in is with a translator is not made twice', async()=>{
     for (let round = 0; round < 6; round++)
     {

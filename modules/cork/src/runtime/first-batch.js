@@ -19,7 +19,7 @@ import { formRegion, formShared, formedWith, instructionCount, releaseBlocks } f
 import { createClaims } from './claims.js';
 import { NO_FACTS } from './region-facts.js';
 import { keyOf, ANY_TOP } from './entries.js';
-import { formFirst } from './first-form.js';
+import { formAgain, formFirst } from './first-form.js';
 import { createHeldReader } from './held-reader.js';
 import { createLiveBytes } from './live-bytes.js';
 import { pageFlagsAt } from './layout.js';
@@ -54,17 +54,23 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
  *     | 'frameFallback' | 'ownWindows'>} CompiledAs
  */
 /**
- * An address to form a region at. `registers`: the program's own, by number, null past 4 GiB.
+ * An address to form a region at. `registers`: the program's own, by number, null past 4 GiB;
+ * `again`: of a region that runs, what it is formed again for, `copies` as it has them.
  * @typedef {CompiledAs & { entry: number, entryTop: number, seam?: number,
- *     registers?: (number | null)[] }} FirstJob
+ *     registers?: (number | null)[], again?: import('./first-form.js').Again,
+ *     copies?: boolean }} FirstJob
  */
+/** By call, the callees a region formed again could not take, with why (`formAgain`).
+ * @typedef {[number, number[], string][]} Missed */
 /**
  * What came of one: the region's summary, or why there is none, `covered` by another of the
- * batch, or of another not published yet, or `nothing` to translate there.
- * @typedef {{ entry: number, entryTop: number, hash: string, x87: boolean,
+ * batch, or of another not published yet, `nothing` to translate there, or `unformed` where
+ * no callee it was to be formed again with could be.
+ * @typedef {{ entry: number, entryTop: number, hash: string, x87: boolean, missed?: Missed,
  *     summary: import('./summary.js').RegionSummary, stops?: number[],
  *     bases?: [number, number][], refused: [string, number][] }
- *     | { entry: number, entryTop: number, none: 'covered' | 'nothing' }} First
+ *     | { entry: number, entryTop: number, missed?: Missed,
+ *         none: 'covered' | 'nothing' | 'unformed' }} First
  */
 /** What the engine's thread is told of a batch: each region, and how many stops they were given
  * at code that never ran, and at code others hold.
@@ -152,13 +158,40 @@ function formAll({ jobs, ram, form, around }, claims, progress){
     const pages = new Set();
     const stops = { unrun: 0, held: 0 };
     const all = [...jobs];
+    /**
+     * A region the batch makes: what is told of it, the job it is emitted by and its pages.
+     * @param {number} index  its job's @param {import('../region.js').Region} region
+     * @param {import('./summary.js').RegionSummary} summary
+     * @param {{ missed?: Missed }} [told]
+     */
+    const keep = (index, region, summary, told = {})=>{
+        const job = all[index];
+        const { entry, entryTop } = job;
+        const x87 = usesX87(region);
+        const { hash, stops: given, bases, refused } = region;
+        for (const page of region.reads ?? region.pages)
+        {
+            pages.add(page);
+        }
+        const formedBy = { ...given === undefined ? {} : { stops: given },
+            ...bases === undefined ? {} : { bases } };
+        firsts.push({ entry, entryTop, hash, x87, summary: summary.slice(),
+            ...formedBy, refused: [...refused], ...told });
+        from.push(index);
+        made.push({ entry, entryTop, hash, ...compiledAs(job, x87), copies: job.copies === true,
+            ...job.again === undefined ? {} : { targets: job.again.targets },
+            ...formedBy, formable: [...region.formable ?? region.pages] });
+        releaseBlocks(region);
+    };
     for (let index = 0; index < all.length; index++)
     {
         progress?.(index);
         const job = all[index];
         const { entry, entryTop, registers } = job;
+        const { again } = job;
         const keys = [keyOf(entry, ANY_TOP), keyOf(entry, entryTop)];
-        if (keys.some(key=>covered.has(key) || claims?.taken(key, ticket)))
+        // One formed again runs, and takes the place of itself alone.
+        if (again === undefined && keys.some(key=>covered.has(key) || claims?.taken(key, ticket)))
         {
             firsts.push({ entry, entryTop, none: 'covered' });
             continue;
@@ -170,11 +203,24 @@ function formAll({ jobs, ram, form, around }, claims, progress){
             ? (/** @type {number} */ address)=>address >>> 12 === home && open(address)
             : (/** @type {number} */ address)=>!stubs.has(address >>> 12) && open(address)
                 && brings(entry, address);
+        /** @param {Parameters<typeof formedWith>[0]} told @param {boolean} [first] */
+        const formed = (told, first = false)=>formRegion(stable, entry, { ...form,
+            records: false, translatable, shared: onStubs ? undefined : shared,
+            ...first && registers !== undefined
+                ? { baseOf: reg=>registers[reg] ?? null } : {}, ...formedWith(told) });
+        if (again !== undefined)
+        {
+            const { region, missed } = formAgain(formed, again);
+            if (region === null)
+            {
+                firsts.push({ entry, entryTop, none: 'unformed', missed });
+                continue;
+            }
+            keep(index, region, summaryOf(region, entryTop), { missed });
+            continue;
+        }
         const { region, unrun, held: stopped } = formFirst({
-            form: (told, first)=>formRegion(stable, entry, { ...form, records: false,
-                translatable, shared: onStubs ? undefined : shared,
-                ...first && registers !== undefined
-                    ? { baseOf: reg=>registers[reg] ?? null } : {}, ...formedWith(told) }),
+            form: formed,
             seen: ran,
             running,
         }, entryTop, job.seam);
@@ -205,20 +251,7 @@ function formAll({ jobs, ram, form, around }, claims, progress){
             covered.add(key);
             claims?.claim(key, ticket);
         }
-        for (const page of region.reads ?? region.pages)
-        {
-            pages.add(page);
-        }
-        const { hash, stops: given, bases, refused } = region;
-        firsts.push({ entry, entryTop, hash, x87, summary: summary.slice(),
-            ...given === undefined ? {} : { stops: given },
-            ...bases === undefined ? {} : { bases }, refused: [...refused] });
-        from.push(index);
-        made.push({ entry, entryTop, hash, ...compiledAs(job, x87), copies: false,
-            ...given === undefined ? {} : { stops: given },
-            ...bases === undefined ? {} : { bases },
-            formable: [...region.formable ?? region.pages] });
-        releaseBlocks(region);
+        keep(index, region, summary);
     }
     if (claims !== null && claimed !== null && claimed.before.length > 0)
     {
@@ -227,7 +260,8 @@ function formAll({ jobs, ram, form, around }, claims, progress){
         {
             const { entry, entryTop } = made[i];
             const first = firsts[from[i]];
-            if ('none' in first || !claims.taken(keyOf(entry, ANY_TOP), ticket)
+            if ('none' in first || all[from[i]].again !== undefined
+                || !claims.taken(keyOf(entry, ANY_TOP), ticket)
                 && !claims.taken(keyOf(entry, entryTop), ticket))
             {
                 continue;

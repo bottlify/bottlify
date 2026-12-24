@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { bufferNow } from '../system/buffer-now.js';
+
 /**
  * The journal, dictionary and counters are already in the run. Send each
  * place by offset and restore its backing from the receiving end of the link.
@@ -34,8 +36,7 @@ export function journalPlaces(value, memory){
             }
             else
             {
-                out[key] = item === 'shared' && memory instanceof WebAssembly.Memory
-                    ? memory.buffer : memory;
+                out[key] = item === 'shared' ? bufferNow(memory) : memory;
             }
         }
         else

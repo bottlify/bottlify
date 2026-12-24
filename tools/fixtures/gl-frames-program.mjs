@@ -19,7 +19,7 @@
  * carries all of it, so the host reads a frame's records together, where a draw
  * of client arrays has it read a few at each. `reserve` is `buildExe`'s.
  * With `stream` each frame sets the draw buffer, polygon, shading and
- * texture state, alternates large, empty and small stores and patches the last
+ * texture state, makes runs of small or empty stores between large ones and patches the last
  * by subdata and mapping.
  * The uploaded draw samples a texture on alternate frames and rewrites its
  * client indices while the preceding draws still need their copies.
@@ -72,15 +72,16 @@ const PARAMETERS = 8;
 
 /**
  * @param {{ frames?: number, draws?: number, vsync?: boolean, buffered?: boolean,
- *     stream?: boolean, reserve?: number }} [shape]
+ *     stream?: boolean, reserve?: number, high?: boolean }} [shape]
  * @returns {Uint8Array}
  */
 export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
-    buffered = false, stream = false, reserve = 0 } = {})
+    buffered = false, stream = false, reserve = 0, high = false } = {})
 {
     const f = floatBits;
     return buildExe({
         reserve,
+        high,
         imports: importsWith({
             'OPENGL32.dll': ['glClear', 'glLoadMatrixf', 'glColor4f', 'glBindTexture',
                 'glBegin', 'glEnd', 'glTexCoord2f', 'glVertex3f', 'glEnable',
@@ -162,6 +163,9 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 8192, 0, GL.STATIC_DRAW]),
                 ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 0, 0, GL.STATIC_DRAW]),
                 ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 8192, 0, GL.STATIC_DRAW]),
+                ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 0, 0, GL.STATIC_DRAW]),
+                ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 36, at('vertices'),
+                    GL.STATIC_DRAW]),
                 ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 72, at('vertices'),
                     GL.STATIC_DRAW]),
                 ...extension('glBufferSubDataARB', [GL.ARRAY_BUFFER, 36, 36, at('vertices') + 36]),
