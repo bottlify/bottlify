@@ -1903,11 +1903,12 @@ test('a shared turn is counted in the same interval it contributes to the total'
  *     priority?: number }} Other  What it does
  *     in ms, a `wait` of 0 for one that never waits; its work may be another at each visit. One
  *     `handed` waits for the long thread, which wakes it at each of its calls into the host.
- * @param {{ others: Other[], home: number, first?: 'long' | 'others' | 'none', ms?: number }} how
+ * @param {{ others: Other[], home: number, first?: 'long' | 'others' | 'none', ms?: number,
+ *     placement?: 'firstBeside' }} how
  *     The long thread's home; the others' is this executor. `first`: who runs before the rest
  *     begin, the long one for a ms, the others for a tenth of the time, so their visits are known.
  */
-function besideLong({ others, home, first = 'long', ms: length = 1000 }){
+function besideLong({ others, home, first = 'long', ms: length = 1000, placement }){
     const PER_MS = 800_000;
     let wall = 0;
     let slept = false;
@@ -1996,7 +1997,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000 }){
         onExecutor: (/** @type {number} */ index, /** @type {() => void} */ run)=>run() };
     /** @type {any} */
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
-        pieceMost: 1_000_000, turnMs: 0.25, quantumMs: 5, boostMs: 62.5,
+        pieceMost: 1_000_000, turnMs: 0.25, quantumMs: 5, boostMs: 62.5, placement,
         wall: ()=>wall, now: ()=>wall,
         // Nothing to run anywhere: the clock goes to the next deadline.
         skipTo: (/** @type {number} */ deadline)=>{
@@ -2088,6 +2089,14 @@ test('a long thread elsewhere that hands work to a helper here is not called bac
         }
     }
 });
+
+test('for a run under observation the first thread lives on the other executor, idle here or not',
+    ()=>{
+        const { long, hereMs, recalls } = besideLong({ home: 0, placement: 'firstBeside', others: [
+            { work: 0.5, wait: 5, priority: 1 }, { work: 0.1, wait: 1, handed: true }] });
+        assert.ok(long > 950 && hereMs < 5, `it ran ${long} ms, ${hereMs} of them here`);
+        assert.equal(recalls, '{}');
+    });
 
 test('it is the visitor that goes when a long thread that runs here waits for it no longer', ()=>{
     for (const home of [0, 1])

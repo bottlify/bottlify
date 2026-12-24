@@ -423,7 +423,8 @@ function isOpen(remotes, index){
  *        the schedulers of the processes beside or after this one.
  * @param {import('./executor-need.js').NeedRule} [options.needRule]  When one executor more is
  *        opened and one let go.
- * @param {'spread' | 'concentrate' | null} [options.placement]  Where a process with
+ * @param {'spread' | 'concentrate' | 'firstBeside' | null} [options.placement]  Where a process
+ *     with
  *        executors of its own runs its threads: each on its own executor (`spread`, and
  *        none), or all taking turns on this one (`concentrate`), a debugging switch.
  * @param {(thread: any) => void} [options.runsAgain]  Told as a thread that waited for a
@@ -573,6 +574,10 @@ export function createScheduler(options){
     const wall = options.wall ?? (()=>performance.now());
     /** How the threads are placed: spread, unless the run concentrates them. */
     const concentrated = options.placement === 'concentrate';
+    /** For a run under observation: the process's first thread lives on another executor. */
+    const firstBeside = options.placement === 'firstBeside';
+    /** The first thread, kept from this executor while another is open. @type {any} */
+    let besideAlways = null;
     /**
      * Told what a parked thread is about to be resumed with: which wait it
      * was in and the value the call answers. The only record of that answer
@@ -1335,7 +1340,7 @@ export function createScheduler(options){
      */
     const account = (next, instructions, from, at, asked = quantum, remote)=>{
         const began = remote ? remote.began : times[BEGAN];
-        next.ranHere = remote === undefined;
+        next.ranHere = remote === undefined && next !== besideAlways;
         const row = threadFields.numbers(next);
         // Resumed during the slice and suspended again by its end: passed over at a
         // choice it could have had (`resume`).
@@ -2033,6 +2038,10 @@ export function createScheduler(options){
      * @returns {number} the executor's index, 0 for this one
      */
     const homeOf = (thread, remotes)=>{
+        if (thread === besideAlways)
+        {
+            return isOpen(remotes, 1) ? 1 : 0;
+        }
         if (thread.home !== undefined && allowedOn(thread, thread.home)
             && (thread.home === 0 || isOpen(remotes, thread.home)))
         {
@@ -2123,7 +2132,7 @@ export function createScheduler(options){
     const placedMayRunHere = ()=>{
         for (let at = 0; at < placed.length; at++)
         {
-            if (allowedOn(placed[at].thread, 0))
+            if (placed[at].thread !== besideAlways && allowedOn(placed[at].thread, 0))
             {
                 return true;
             }
@@ -2827,7 +2836,7 @@ export function createScheduler(options){
      *
      * @param {any} thread
      */
-    const keptHere = thread=>allowedOn(thread, 0)
+    const keptHere = thread=>thread !== besideAlways && allowedOn(thread, 0)
         && (concentrated || coupledNow(thread) > COUPLED
         || thread.crossSeen === true && threadFields.numbers(thread)[CROSS] > HOST_BOUND);
 
@@ -2936,7 +2945,7 @@ export function createScheduler(options){
         {
             for (let at = 0; at < goingThreads.length; at++)
             {
-                if (allowedOn(goingThreads[at], 0))
+                if (goingThreads[at] !== besideAlways && allowedOn(goingThreads[at], 0))
                 {
                     here = goingThreads[at];
                     free.push(goingRemotes[at]);
@@ -3491,6 +3500,10 @@ export function createScheduler(options){
                 throw e;
             }
             waitingThreads[thread.waitId] = thread;
+            if (firstBeside && threads.length === 0)
+            {
+                besideAlways = thread;
+            }
             threads.push(thread);
             queue.join(thread);
             hasHad(thread, leastHad(thread));
@@ -4320,7 +4333,7 @@ export function createScheduler(options){
                 wakes: { boundsUs: WAKE_BOUNDS_US,
                     here: { ...wakes.here, under: [...wakes.here.under] },
                     elsewhere: { ...wakes.elsewhere, under: [...wakes.elsewhere.under] } },
-                placement: JSON.stringify({ way: concentrated ? 'concentrate' : 'spread' }),
+                placement: JSON.stringify({ way: options.placement ?? 'spread' }),
                 // The processor each executor plays, where a trade moved one
                 // (`playPinned`), and how many trades.
                 played: trades === 0 ? '' : `${Array.from({ length: Math.max(played.length, 1) },

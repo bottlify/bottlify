@@ -419,7 +419,8 @@ export function createKernelModule(){
                 lookAside: ()=>state.lookAside?.(),
                 // Where a process of several executors runs its ready threads:
                 // spread, unless a debugging run concentrates them.
-                placement: config?.placement === 'concentrate' ? 'concentrate' : null,
+                placement: ['concentrate', 'firstBeside'].includes(config?.placement)
+                    ? config.placement : null,
                 needRule: { ...NEED_RULE, ...config?.needRule },
                 // The guest's Sleep reads it (`mirrorReady`).
                 readyChanged: (/** @type {number} */ count)=>{
