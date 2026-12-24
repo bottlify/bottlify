@@ -177,8 +177,12 @@ export function jobLoopCode(trap, count, width = 4){
     ]);
 }
 
-/** The bytes of the arguments `jobLoopCode`'s trap takes. */
-export const JOB_TRAP_BYTES = 12;
+/** What `jobLoopCode`'s trap is called as. */
+export const JOB_TRAP = 'DWORD NextJob(void *record, DWORD last, DWORD answer)';
+
+/** What `waitLoopCode`'s two traps are called as. */
+export const WAIT_STEP = 'DWORD NextWait(void *thread)';
+export const WAIT_DONE = 'DWORD WaitAnswered(void *thread, DWORD answer)';
 
 /**
  * The loop of a thread whose parameter names it to two traps in turn: one that waits, and one

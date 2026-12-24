@@ -56,6 +56,7 @@ import { isMain } from '../lib/common.mjs';
 import { testCache } from '../../modules/core/src/layers/cache/testing.fixture.js';
 import { testPageFile } from '../../modules/core/src/process/page-file.fixture.js';
 import { ORIGINAL_EXPORT } from '../../modules/core/src/layers/win32/msvcrt/invalid-parameter.js';
+import { callExport } from '../../modules/core/src/layers/bridge/internal/host-call.js';
 import { argBytesOf } from '../../modules/core/src/system/signature.js';
 import { logHost, testLog } from '../../modules/core/src/layers/log/testing.fixture.js';
 import { cpuForMemory } from '../../modules/core/src/layers/memory/cpu.fixture.js';
@@ -411,6 +412,7 @@ async function build(){
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},
+            callExport,
             publishInterface: ()=>0,
             label: ()=>{},
             // Handlers are called here directly, not through the dispatcher:

@@ -33,6 +33,7 @@ import { roomy } from '../cache/testing.fixture.js';
 import { memoryLayerAnswers } from './memory.fixture.js';
 import { kernelLayerAnswers } from './kernel.fixture.js';
 import { argBytesOf } from '../../system/signature.js';
+import { callExport } from '../bridge/internal/host-call.js';
 
 /** SM_CXSCREEN and SM_CYSCREEN, the two a program sizes itself from. */
 const SM_CXSCREEN = 0;
@@ -105,6 +106,7 @@ function stubHost(){
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},
+            callExport,
             publishInterface: ()=>0,
             onGuestFault: ()=>{},
             callbackCaller: ()=>null,

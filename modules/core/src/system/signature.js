@@ -509,6 +509,8 @@ const KIND_TYPES = [
         'REFERENCE_TIME', 'MFTIME', 'USN', 'CY', 'CURRENCY', 'int64', '__time64_t', 'GROUPID']],
     ['f32', [...SINGLE]],
     ['f64', [...DOUBLE]],
+    // Addresses whose names do not say so.
+    ['ptr', ['cef_string_list_t', 'cef_string_map_t', 'cef_string_userfree_t']],
     ['size', [...SIZES]],
     ['iptr', ['LONG_PTR', 'INT_PTR', 'LPARAM', 'LRESULT', 'intptr_t', 'SSIZE_T', 'ptrdiff_t',
         // A time_t is a pointer's width: 32 bits in the 32-bit C runtime, 64 in the 64-bit one.

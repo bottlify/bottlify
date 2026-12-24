@@ -154,6 +154,8 @@ export async function layerAt(base, { bits = 64, root = ROOT } = {}){
     // A handler that places its routine reads the code of the process's width.
     await import(pathToFileURL(join(root, 'modules/core/scripts/guest-code/loaded.mjs')).href);
     const { createBrought } = await load('win32/brought.fixture.js');
+    // An older checkout (diff-handlers.mjs) has none, and asks for none.
+    const { callExport } = await load('bridge/internal/host-call.js').catch(()=>({}));
     const window = new Uint8Array(WINDOW);
     /** @param {number} at @param {number} length */
     const slice = (at, length)=>{
@@ -224,6 +226,7 @@ export async function layerAt(base, { bits = 64, root = ROOT } = {}){
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},
+            callExport,
             publishInterface: ()=>0,
             label: ()=>{},
             placeLongCall: ()=>{},

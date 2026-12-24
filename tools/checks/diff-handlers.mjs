@@ -184,9 +184,12 @@ async function sideOf(root, bits){
             }
             const { answer, threw } = await outcome(spec.handler, args);
             const number = typeof answer === 'number' || typeof answer === 'bigint';
+            // A fraction no register holds is told as it is.
+            const fraction = typeof answer === 'number' && !Number.isInteger(answer);
             return threw !== undefined ? `threw ${threw}` : !number ? `${typeof answer}`
-                : bits === 64 ? decode.longAnswer(answer, null, decode.zeroExtendsOf(shape))
-                    .toString(16) : BigInt.asUintN(32, BigInt(answer)).toString(16);
+                : fraction ? `${answer}`
+                    : bits === 64 ? decode.longAnswer(answer, null, decode.zeroExtendsOf(shape))
+                        .toString(16) : BigInt.asUintN(32, BigInt(answer)).toString(16);
         },
     };
 }

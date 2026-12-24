@@ -5,7 +5,7 @@
  */
 
 import { createDeadlines } from '../../../system/deadlines.js';
-import { JOB_TRAP_BYTES, RUN, jobLoopCode, writeJob } from '../common/job-loop.js';
+import { JOB_TRAP, RUN, jobLoopCode, writeJob } from '../common/job-loop.js';
 
 /** SetThreadPriority's relative value for the highest priority there is. */
 const THREAD_PRIORITY_TIME_CRITICAL = 15;
@@ -254,7 +254,7 @@ export function createTimerService(deps){
     };
 
     const start = ()=>{
-        const stub = deps.register('<mm-timers>', { argBytes: JOB_TRAP_BYTES, handler: fetch });
+        const stub = deps.register('<mm-timers>', { sig: JOB_TRAP, handler: fetch });
         const code = jobLoopCode(stub, ARGUMENTS, deps.guest.pointerSize);
         const entry = deps.allocate(code.length);
         deps.guest.setBytes(entry, code);

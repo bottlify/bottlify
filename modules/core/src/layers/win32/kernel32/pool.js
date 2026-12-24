@@ -32,7 +32,7 @@
 import { createThreadpoolApi } from './threadpool-api.js';
 import { wholeAddress } from '../common/pointers.js';
 import { createDeadlines } from '../../../system/deadlines.js';
-import { ENDED, JOB_TRAP_BYTES, RAN, RUN, jobLoopCode, waitLoopCode, writeJob }
+import { ENDED, JOB_TRAP, RAN, RUN, WAIT_DONE, WAIT_STEP, jobLoopCode, waitLoopCode, writeJob }
     from '../common/job-loop.js';
 
 /** A pool this size runs more callbacks at once than a program has reason to ask for. */
@@ -307,8 +307,7 @@ export function createThreadPool(host){
         }
         if (loop === 0)
         {
-            const trap = host.register('<thread-pool>', { argBytes: JOB_TRAP_BYTES,
-                handler: fetch });
+            const trap = host.register('<thread-pool>', { sig: JOB_TRAP, handler: fetch });
             const code = jobLoopCode(trap, ARGUMENTS, width);
             const at = (host.allocateCode ?? host.allocate)(code.length);
             if (at === 0)
@@ -953,9 +952,9 @@ export function createThreadPool(host){
         }
         if (waitLoop === 0)
         {
-            const step = host.register('<registered-wait>', { argBytes: 4, handler: waitStep });
+            const step = host.register('<registered-wait>', { sig: WAIT_STEP, handler: waitStep });
             const done = host.register('<registered-wait-done>',
-                { argBytes: 8, handler: waitDone });
+                { sig: WAIT_DONE, handler: waitDone });
             const code = waitLoopCode(step, done, width);
             const at = (host.allocateCode ?? host.allocate)(code.length);
             if (at === 0)
