@@ -38,8 +38,8 @@ import {
 } from './blit.js';
 import { DSTINVERT, PATCOPY, PATINVERT, R2_COPYPEN } from './rop.js';
 import {
-    PS_NULL, PS_SOLID, createPainter, ellipse, fillRect, frameRect, line, polyPolygon, polygon,
-    rectangle,
+    PEN_DASHES, PS_NULL, PS_SOLID, createPainter, ellipse, fillRect, frameRect, polyPolygon,
+    polygon, polyline, rectangle,
 } from './shapes.js';
 import { MONOCHROME, colorToPixel, intersectRect, isEmptyRect, pixelToColor, surfaceBounds }
     from './surface.js';
@@ -207,23 +207,23 @@ export function createGdiDrawing(options = {}){
      * @param {any} context
      * @param {() => T} draw
      * @param {{ x: number, y: number }} [moving]  How far a blit moves its source.
-     * @param {import("./contract.js").Rect} [shape]  The draw's own rectangle in
+     * @param {import("./contract.js").Rect[]} [shapes]  The draw's own rectangles in
      *     device units, for one whose bounds Windows takes from its shape.
      * @returns {T}
      */
-    const clipped = (context, draw, moving, shape)=>{
+    const clipped = (context, draw, moving, shapes)=>{
         if (context.state.boundsState !== DCB_ENABLE)
         {
             return clippedPieces(context, draw, moving);
         }
-        if (shape)
+        if (shapes)
         {
             // Bounds from the shape, within the rectangle that holds the
             // clip and not the clip itself: a line the clip hides altogether
             // still widens them if it crosses that rectangle (Wine's dib.c
             // "clipped solid hlines").
-            widenBounds(context,
-                intersectRect(shape, context.clip ?? surfaceBounds(context.surface)));
+            const within = context.clip ?? surfaceBounds(context.surface);
+            shapes.forEach(shape=>widenBounds(context, intersectRect(shape, within)));
             return clippedPieces(context, draw, moving);
         }
         // SetBoundsRect's DCB_ENABLE: every pixel a draw changes widens the
@@ -349,8 +349,15 @@ export function createGdiDrawing(options = {}){
     const penOf = context=>{
         const record = objects.get(context.state.pen);
         const pen = record && record.type === 'pen' ? record.attributes : DEFAULT_PEN;
+        // Dashes are a one-pixel pen's: CreatePen's wider ones are whole.
+        const dashes = (pen.width | 0) <= 1
+            && ((pen.extended ?? 0) & PS_TYPE_MASK) !== PS_GEOMETRIC
+            ? PEN_DASHES[pen.style] : undefined;
         return { ...pen, color: context.surface.mono === true
-            ? monoPenColor(context, pen.color >>> 0) : resolveColor(context, pen.color) };
+            ? monoPenColor(context, pen.color >>> 0) : resolveColor(context, pen.color),
+        // Between them the background as itself, on a monochrome bitmap the nearer of its two.
+        ...dashes ? { dashes, gap: context.state.bkMode === OPAQUE
+            ? resolveColor(context, context.state.bkColor) : null } : {} };
     };
 
     /**
@@ -997,10 +1004,10 @@ export function createGdiDrawing(options = {}){
                 x, y, width, height,
                 rop,
                 pattern: patternOf(context),
-            }), undefined, {
+            }), undefined, [{
                 left: Math.min(x, x + width), top: Math.min(y, y + height),
                 right: Math.max(x, x + width), bottom: Math.max(y, y + height),
-            });
+            }]);
         },
 
         /**
@@ -1099,7 +1106,8 @@ export function createGdiDrawing(options = {}){
             const pen = penOf(context);
             const pattern = patternOf(context);
             const box = cornersInOrder(left, top, right, bottom);
-            clipped(context, ()=>rectangle(painterOf(context), box, pen, pattern), undefined, box);
+            clipped(context, ()=>rectangle(painterOf(context), box, pen, pattern), undefined,
+                [box]);
             return true;
         },
 
@@ -1122,7 +1130,8 @@ export function createGdiDrawing(options = {}){
             const pen = penOf(context);
             const pattern = patternOf(context);
             const box = cornersInOrder(left, top, right, bottom);
-            clipped(context, ()=>ellipse(painterOf(context), box, pen, pattern), undefined, box);
+            clipped(context, ()=>ellipse(painterOf(context), box, pen, pattern), undefined,
+                [box]);
             return true;
         },
 
@@ -1191,28 +1200,28 @@ export function createGdiDrawing(options = {}){
         },
 
         /**
-         * BOOL LineTo(HDC, int, int)
+         * LineTo, or the lines of a Polyline, an arc or a curve: one stroke from the
+         * current position through each point, its dashes running on round the corners.
          *
-         * The endpoint is not painted, and becomes the new current position --
-         * so the next LineTo starts by painting it.
+         * The last point is not painted, and becomes the new current position --
+         * so the next stroke starts by painting it.
          *
-         * @param {number} hdc
-         * @param {number} x
-         * @param {number} y
+         * @param {number} hdc @param {import("./shapes.js").Point[]} points
          * @returns {boolean}
          */
-        lineTo(hdc, x, y){
+        strokeTo(hdc, points){
             const context = contextOf(hdc);
             if (!context)
             {
                 return false;
             }
-            const from = context.state.position;
+            const through = [context.state.position,
+                ...points.map(({ x, y })=>({ x: x | 0, y: y | 0 }))];
             const pen = penOf(context);
-            clipped(context, ()=>line(painterOf(context), from.x, from.y, x | 0, y | 0, pen),
-                undefined, pen.style === PS_NULL ? undefined
-                    : lineShape(pen, from.x, from.y, x | 0, y | 0));
-            context.state.position = { x: x | 0, y: y | 0 };
+            clipped(context, ()=>polyline(painterOf(context), through, pen), undefined,
+                pen.style === PS_NULL ? undefined : through.slice(1).map((to, index)=>
+                    lineShape(pen, through[index].x, through[index].y, to.x, to.y)));
+            context.state.position = through[through.length - 1];
             return true;
         },
 

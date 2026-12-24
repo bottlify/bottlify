@@ -591,7 +591,7 @@ async function runChild(exePath, test, settings){
                     'modules/cork/src/runtime/translator.worker.js', ROOT).href,
                 ...settings.corkConfig } },
             storage: null,
-            ...settings.windows ? { windows: settings.windows } : {},
+            ...settings.windows ? { windows: /** @type {any} */ (settings.windows) } : {},
         });
         app.attachLog((/** @type {number} */ stream, /** @type {string} */ text)=>
             send({ type: 'output', stream, text }));

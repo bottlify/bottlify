@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { openedRights } from './kernel32/access.js';
 import { compileSpace } from './d3dx9/compile-cache.js';
 import { createConsoleFunctions } from './kernel32/console.js';
 import { processInformationLayout, startupInfoLayout } from './kernel32/startup-info.js';
@@ -2646,6 +2647,13 @@ export function createWin32Module(){
             const registerNames = ['eax', 'ebx', 'ecx', 'edx', 'esi', 'edi', 'ebp', 'esp', 'eip'];
             /** The handler of the dispatch's own frame: ExceptionContinueSearch. */
             let dispatcherFrameTrap = 0;
+            // Read when a fault asks: kernel32's table is built after this.
+            const guardPages = {
+                touch: (/** @type {number} */ address)=>Boolean(/** @type {any} */ (
+                    libraries['KERNEL32.dll'])?.[GUARD_PAGES]?.touch(address)),
+                commitGuard: (/** @type {number} */ page)=>Boolean(/** @type {any} */ (
+                    libraries['KERNEL32.dll'])?.[GUARD_PAGES]?.commitGuard(page)),
+            };
             const seh = createSeh({
                 guest,
                 isMapped,
@@ -2666,13 +2674,7 @@ export function createWin32Module(){
                 currentThread: ()=>kernel.currentThread(),
                 // A thread past the bottom of its stack has none to dispatch on.
                 stackOverflowed: (/** @type {number} */ esp)=>kernel.stackOverflowed(esp),
-                // Read when a fault asks: kernel32's table is built after this.
-                guardPages: {
-                    touch: address=>Boolean(/** @type {any} */ (libraries['KERNEL32.dll'])?.[
-                        GUARD_PAGES]?.touch(address)),
-                    commitGuard: page=>Boolean(/** @type {any} */ (libraries['KERNEL32.dll'])?.[
-                        GUARD_PAGES]?.commitGuard(page)),
-                },
+                guardPages,
                 /** @param {string} text */
                 trace: text=>trace(text),
                 // Its debugger, when its parent debugs it (`debug-events.js`).
@@ -2745,6 +2747,8 @@ export function createWin32Module(){
                         long: where.long }, { below: where.below ?? where.rsp }),
                     currentThread: ()=>kernel.currentThread(),
                     isMapped,
+                    teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
+                    guardPages,
                     stackOverflowed: (/** @type {number} */ rsp)=>kernel.stackOverflowed(rsp),
                     controlWord: config?.fpu?.controlWord,
                     setControlWord: config?.fpu?.setControlWord,
@@ -2834,6 +2838,8 @@ export function createWin32Module(){
             const raiseRpc = code=>libraries['KERNEL32.dll'].RaiseException.handler(
                 [code >>> 0, EXCEPTION_NONCONTINUABLE, 0, 0]);
             let rpcRaiseTrap = 0;
+            /** The status each thread sent to the trap is to raise. @type {WeakMap<object, number>} */
+            const raisedLater = new WeakMap();
             /**
              * The same from a handler that has awaited something, and is no
              * longer where its thread's registers are: the thread is sent from
@@ -2850,15 +2856,16 @@ export function createWin32Module(){
                     return Promise.resolve(raiseRpc(code));
                 }
                 rpcRaiseTrap ||= bridge.register('<RpcRaiseException>', {
-                    argBytes: 4,
-                    /** @param {number[]} args */
-                    handler: ([status])=>raiseRpc(status),
+                    argBytes: 0,
+                    handler: ()=>raiseRpc(raisedLater.get(
+                        /** @type {object} */ (bridge.callerThread())) ?? 0),
                 });
-                const esp = (call.restingStack - 8) >>> 0;
-                memory.writeU32(esp, call.hostReturn >>> 0);
-                memory.writeU32(esp + 4, code >>> 0);
-                return Promise.resolve(bridge.continueAt({ eip: rpcRaiseTrap, esp },
-                    { below: call.restingStack >>> 0 }));
+                raisedLater.set(thread, code >>> 0);
+                // The routine's return address, where the call's own was.
+                const stack = wholeAddress(call.restingStack) - guest.pointerSize;
+                guest.setPtr(stack, wholeAddress(call.hostReturn));
+                return Promise.resolve(bridge.continueAt({ eip: rpcRaiseTrap, esp: stack },
+                    { below: wholeAddress(call.restingStack) }));
             };
 
             /**
@@ -4295,6 +4302,8 @@ export function createWin32Module(){
                             /** @param {any} node */
                             size: node=>volume.standInSize?.(node)
                                 ?? filesystem.size(node),
+                            /** @param {any} node @param {number} size */
+                            grow: (node, size)=>volume.truncateOrFetch(node, size),
                             /** @param {any} node */
                             retain: node=>volume.retain(node),
                             /** @param {any} node */
@@ -4691,7 +4700,7 @@ export function createWin32Module(){
                         // CreateFileMapping take, and a descriptor closes its
                         // handle through the same CloseHandle a program calls.
                         handles: {
-                            open: file=>handles.open('file', file),
+                            open: file=>handles.open('file', file, openedRights(file)),
                             file: handle=>{
                                 try
                                 {
@@ -5149,6 +5158,11 @@ export function createWin32Module(){
                         // ones WinVerifyTrust judges a signature by.
                         // CryptQueryObject's files.
                         files: volume,
+                        fullPath: path=>filesystem.resolve(path).path,
+                        pathOfHandle: handle=>(kernel.handles.typeOf(handle) === 'file'
+                            ? kernel.handles.resolve(handle, 'file').path ?? null : null),
+                        callerThread: ()=>bridge.callerThread(),
+                        setLastErrorFor: setErrorOn,
                         trustedRoots: ()=>(config?.trustedRoots ?? defaultTrustedRoots()).map((
                         /** @type {Uint8Array | string} */ root)=>
                             (typeof root === 'string'
@@ -7132,6 +7146,9 @@ export function createWin32Module(){
                 {
                     libraries['ntdll.dll'][name] = /** @type {any} */ (seh64.table)[name];
                 }
+                // kernel32 exports it at 64 bits alone, in every Windows that has them.
+                libraries['KERNEL32.dll'].RtlCompareMemory =
+                    libraries['ntdll.dll'].RtlCompareMemory;
                 // The growable tables are ntdll's alone, from Windows 8 on: a
                 // JIT that finds none installs a callback range instead.
                 const growable = ['RtlAddGrowableFunctionTable', 'RtlGrowFunctionTable',

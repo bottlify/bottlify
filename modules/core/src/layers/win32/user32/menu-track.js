@@ -121,11 +121,11 @@ export const POPUP_CLASS = '#32768';
  *     laidOut: (menu: any, layout: Layout) => void, lineHeight: () => number,
  *     take: (thread: unknown) => any, threadId: (thread: unknown) => number | null,
  *     filter: (message: any, code: number, thread: unknown) => any, deliver: Function,
- *     translate: Function, repaintBar: (record: any) => unknown }} TrackingHost
+ *     translate: Function, repaintBar: (of: any) => any }} TrackingHost
  */
 
 /** The text of WM_CHAR's character. @param {number} code @param {boolean} unicode */
-const characterOf = (code, unicode)=>(unicode ? String.fromCharCode(code & 0xffff)
+export const letterOf = (code, unicode)=>(unicode ? String.fromCharCode(code & 0xffff)
     : decodeAnsi(Uint8Array.of(code & 0xff)));
 
 /** @param {TrackingHost} given */
@@ -141,11 +141,11 @@ export function createMenuTracking(given){
     /** @typedef {(size: { width: number, height: number }) => { x: number, y: number }} Place */
     /**
      * Follows a menu until something is chosen or it is dismissed: `start`, the item of the
-     * bar pressed, or `letter`, what a key opened it for, empty for its first; `place`, where a
+     * bar pressed, or `typed`, the letter a key opened it with, or none; `place`, where a
      * popup of the size goes. Answers the command, or 0, and whether there was any to choose.
      *
      * @param {any} owner  The window told of it. @param {any} menu
-     * @param {{ bar?: boolean, start?: number, letter?: string, flags?: number,
+     * @param {{ bar?: boolean, start?: number, typed?: string, flags?: number,
      *     place?: Place }} how
      * @param {unknown} thread @returns {Promise<{ id: number, empty: boolean }>}
      */
@@ -564,7 +564,7 @@ export function createMenuTracking(given){
                 if (placed)
                 {
                     levels.push({ menu, hwnd: 0, bar: true, ...placed, selected: -1 });
-                    await (how.letter === undefined ? pressed(start) : keyed(how.letter));
+                    await (how.typed === undefined ? pressed(start) : keyed(how.typed));
                 }
             }
             else
@@ -607,7 +607,7 @@ export function createMenuTracking(given){
                 }
                 else if (message === WM_CHAR || message === WM_SYSCHAR)
                 {
-                    const typedText = characterOf(entry.wParam, entry.unicode);
+                    const typedText = letterOf(entry.wParam, entry.unicode);
                     await (typedText > ' ' && typedText !== '\x7f' ? letter(typedText) : 0);
                 }
                 else if (message === WM_KEYDOWN || message === WM_SYSKEYDOWN)
@@ -653,6 +653,16 @@ export function createMenuTracking(given){
                 : { hwnd: owner.hwnd, message: WM_COMMAND, wParam: id & 0xffff, lParam: 0 });
         }
         return { id, empty };
+    };
+
+    /** Whether there is nobody to choose, which is said. @param {string} api */
+    const nobody = api=>{
+        if (host.unattended)
+        {
+            host.divergence?.(api,
+                'nobody to choose from a menu, the run is unattended: dismissed');
+        }
+        return host.unattended === true;
     };
 
     return {
@@ -722,17 +732,20 @@ export function createMenuTracking(given){
         },
 
         /**
-         * SC_KEYMENU to a window: its bar followed from a key. Answers once the menu is gone.
+         * SC_KEYMENU: a window's bar followed from the keyboard, its first item chosen and
+         * closed, or the one of the letter typed open.
          *
-         * @param {any} record @param {number} code  A character, or 0 for Alt or F10 alone.
-         * @param {boolean} unicode @param {unknown} thread
-         * @returns {number | Promise<number>}
+         * @param {any} record @param {string} typed  The letter, or none.
+         * @param {unknown} thread @returns {number | Promise<number>}
          */
-        keyed(record, code, unicode, thread){
+        keys(record, typed, thread){
             const menu = menuOf(record.menu);
-            return menu && menu.items.length > 0 && !active && given.bar(record)
-                ? follow(record, menu, { bar: true, letter: code === 0 ? ''
-                    : characterOf(code, unicode) }, thread).then(()=>0) : 0;
+            if (!menu || active || !given.bar(record) || nobody('SC_KEYMENU'))
+            {
+                return 0;
+            }
+            return menu.items.length === 0 ? 0
+                : follow(record, menu, { bar: true, typed }, thread).then(()=>0);
         },
 
         /**
@@ -751,10 +764,8 @@ export function createMenuTracking(given){
                     : !owner ? ERROR_INVALID_WINDOW_HANDLE : ERROR_POPUP_ALREADY_ACTIVE);
                 return 0;
             }
-            if (host.unattended)
+            if (nobody('TrackPopupMenu'))
             {
-                host.divergence?.('TrackPopupMenu',
-                    'nobody to choose from a menu, the run is unattended: dismissed');
                 return 0;
             }
             host.setLastError?.(0);

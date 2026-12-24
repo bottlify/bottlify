@@ -170,9 +170,9 @@ function fakeDrawing(){
         getStretchBltMode(){
             return this.stretchMode;
         },
-        /** @param {number} hdc @param {number} x @param {number} y */
-        lineTo(hdc, x, y){
-            calls.push(['lineTo', hdc, x, y]);
+        /** Each line of a stroke. @param {number} hdc @param {{ x: number, y: number }[]} points */
+        strokeTo(hdc, points){
+            calls.push(...points.map(({ x, y })=>['lineTo', hdc, x, y]));
         },
         /** @param {number} hdc @param {any[]} points */
         polygon(hdc, points){
@@ -1541,10 +1541,13 @@ function positionedDrawing(){
         graphics.calls.push(['bind', hdc]);
         states.set(hdc, state);
     };
-    /** @param {number} hdc @param {number} x @param {number} y */
-    drawing.lineTo = (hdc, x, y)=>{
-        graphics.calls.push(['lineTo', hdc, x, y]);
-        states.get(hdc).position = { x, y };
+    /** @param {number} hdc @param {{ x: number, y: number }[]} points */
+    drawing.strokeTo = (hdc, points)=>{
+        for (const { x, y } of points)
+        {
+            graphics.calls.push(['lineTo', hdc, x, y]);
+            states.get(hdc).position = { x, y };
+        }
     };
     /** @param {number} hdc @param {number} x @param {number} y */
     drawing.moveToEx = (hdc, x, y)=>{

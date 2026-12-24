@@ -886,6 +886,20 @@
    ]
   },
   {
+   "path": "tools/gates/gate-page.mjs",
+   "category": "gates",
+   "kind": "library",
+   "browser": true,
+   "question": "The page the gates run in, opened, called and closed; and the engine's Direct3D 11 device in it, with the rooms and holds a run gives",
+   "command": "",
+   "tests": [
+    "tools/gates/gate-pages.test.js"
+   ],
+   "parts": [
+    "tools/gates/drawing-device.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/gs-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -1211,6 +1225,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-tools-types.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does a tool import what is not there, call with an argument missing, or gain a type error (every file of tools/ read by TypeScript)?",
+   "command": "node tools/checks/check-tools-types.mjs [--write] [--list]",
+   "tests": [
+    "tools/checks/check-tools-types.test.js"
+   ],
+   "parts": [
+    "tools/checks/tools-types-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/after-merge.mjs",
    "category": "checks",
    "kind": "generator",
@@ -1300,6 +1328,20 @@
    "tests": [],
    "parts": [
     "tools/checks/struct-tables-baseline.json"
+   ]
+  },
+  {
+   "path": "tools/checks/check-text-pairs.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "no A function and its W twin are written apart past the baseline",
+   "command": "node tools/checks/check-text-pairs.mjs [--write] [--list [library]]",
+   "tests": [
+    "tools/checks/check-text-pairs.test.js"
+   ],
+   "parts": [
+    "tools/checks/text-pairs-baseline.json"
    ]
   },
   {
@@ -1924,7 +1966,9 @@
    "browser": false,
    "question": "A Chrome DevTools Protocol client",
    "command": "",
-   "tests": []
+   "tests": [
+    "tools/lib/cdp.test.js"
+   ]
   },
   {
    "path": "tools/lib/browser.mjs",
@@ -1937,6 +1981,7 @@
     "tools/lib/browser.test.js"
    ],
    "parts": [
+    "tools/lib/blank.html",
     "tools/lib/job-limit.ps1"
    ]
   },
@@ -2115,7 +2160,9 @@
    "browser": false,
    "question": "Build PE programs for the packages' tests",
    "command": "",
-   "tests": []
+   "tests": [
+    "tools/fixtures/make-pe.test.js"
+   ]
   },
   {
    "path": "tools/fixtures/tone-program.mjs",

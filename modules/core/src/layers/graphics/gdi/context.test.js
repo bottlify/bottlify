@@ -200,18 +200,18 @@ test('a line widens the bounds by its ends, grown by a geometric pen, not by its
     context.state.pen = objects.create('pen', { style: PS_SOLID, width: 1, color: RED_COLOR,
         extended: 0x00010000 });
     drawing.moveToEx(HDC, 100, 100);
-    drawing.lineTo(HDC, 160, 160);
+    drawing.strokeTo(HDC, [{ x: 160, y: 160 }]);
     assert.deepEqual(context.state.boundingRect, { left: 98, top: 98, right: 163, bottom: 163 });
     context.state.boundingRect = null;
     context.state.pen = objects.create('pen', { style: PS_SOLID, width: 1, color: RED_COLOR,
         extended: 0x00012000 });
     drawing.moveToEx(HDC, 100, 100);
-    drawing.lineTo(HDC, 160, 100);
+    drawing.strokeTo(HDC, [{ x: 160, y: 100 }]);
     assert.deepEqual(context.state.boundingRect, { left: 85, top: 85, right: 176, bottom: 116 });
     context.state.boundingRect = null;
     context.state.pen = objects.create('pen', { style: PS_SOLID, width: 1, color: RED_COLOR });
     drawing.moveToEx(HDC, 100, 100);
-    drawing.lineTo(HDC, 160, 100);
+    drawing.strokeTo(HDC, [{ x: 160, y: 100 }]);
     assert.deepEqual(context.state.boundingRect, { left: 100, top: 100, right: 161, bottom: 101 },
         'a cosmetic pen counts its two ends, the last one too though it is not painted');
 });
@@ -226,7 +226,7 @@ test('bounds come from the shape within the clip\'s rectangle, and a rectangle t
     drawing.setClipRegion(HDC, [{ left: 10, top: 10, right: 200, bottom: 20 },
         { left: 100, top: 100, right: 200, bottom: 200 }]);
     drawing.moveToEx(HDC, 10, 50);
-    drawing.lineTo(HDC, 150, 50);
+    drawing.strokeTo(HDC, [{ x: 150, y: 50 }]);
     assert.deepEqual(context.state.boundingRect, { left: 10, top: 50, right: 151, bottom: 51 });
     assert.equal(surface.read(50, 50), BACKGROUND, 'nothing drawn there');
     drawing.setClipRect(HDC, { left: 0, top: 0, right: 400, bottom: 300 });
@@ -238,7 +238,7 @@ test('bounds come from the shape within the clip\'s rectangle, and a rectangle t
     context.state.boundingRect = null;
     context.state.pen = objects.create('pen', { style: PS_SOLID, width: 7, color: RED_COLOR });
     drawing.moveToEx(HDC, 10, 10);
-    drawing.lineTo(HDC, 200, 10);
+    drawing.strokeTo(HDC, [{ x: 200, y: 10 }]);
     assert.deepEqual(context.state.boundingRect, { left: 5, top: 5, right: 206, bottom: 16 });
 });
 
@@ -301,14 +301,14 @@ test('MoveToEx and LineTo share one current position with the other half', ()=>{
     // its MoveToEx is the position this LineTo starts from, because there is
     // only one of them.
     context.state.position = { x: 2, y: 2 };
-    drawing.lineTo(HDC, 6, 2);
+    drawing.strokeTo(HDC, [{ x: 6, y: 2 }]);
     assert.equal(surface.read(2, 2), RED_PIXEL);
     assert.equal(surface.read(5, 2), RED_PIXEL);
     assert.equal(surface.read(6, 2), BACKGROUND, 'the endpoint belongs to the next segment');
     assert.deepEqual(context.state.position, { x: 6, y: 2 });
 
     // Which the next LineTo then paints, so a polyline has no gap at the join.
-    drawing.lineTo(HDC, 6, 6);
+    drawing.strokeTo(HDC, [{ x: 6, y: 6 }]);
     assert.equal(surface.read(6, 2), RED_PIXEL);
 
     assert.deepEqual(drawing.moveToEx(HDC, 1, 1), { x: 6, y: 6 });
@@ -644,7 +644,8 @@ test('a partial lock points at the same bytes a context wrote through', ()=>{
 // --- gdi32 over this drawing, end to end ---
 
 /** A 16-by-16 32-bit screen, the depth a compatible bitmap then has. */
-const WIRED_SCREEN = Object.freeze({ width: 16, height: 16, bitsPerPixel: 32 });
+/** @type {{ width: number, height: number, bitsPerPixel: number }} */
+const WIRED_SCREEN = { width: 16, height: 16, bitsPerPixel: 32 };
 
 /**
  * gdi32's bookkeeping over this layer's drawing, wired as the graphics module
@@ -652,14 +653,16 @@ const WIRED_SCREEN = Object.freeze({ width: 16, height: 16, bitsPerPixel: 32 });
  * section's in guest memory and a device-dependent bitmap's in bytes of its
  * own, and a window's context into the screen.
  */
-function wiredGdi(){
+function wiredGdi(display = WIRED_SCREEN){
     const bytes = new Uint8Array(0x40000);
     let next = 0x10000;
-    const screen = createSurface({ width: WIRED_SCREEN.width, height: WIRED_SCREEN.height });
+    const screen = createSurface({ width: display.width, height: display.height });
     /** @type {number[]} what was set as the last error, in order */
     const errors = [];
+    /** @type {string[]} the calls that said they draw less than Windows does */
+    const said = [];
     const guest = guestOver(bytes);
-    const gdi = createGdiFunctions({ hold: testHold,
+    const gdi = createGdiFunctions({ hold: testHold, divergence: api=>said.push(api),
         setLastError: code=>errors.push(code),
         guest,
         handles: fakeHandles(),
@@ -672,7 +675,7 @@ function wiredGdi(){
             },
             free: ()=>undefined,
         },
-        screen: WIRED_SCREEN,
+        screen: display,
         graphics: {
             createDrawing: options=>createGdiDrawing(options),
             surfaceFor(dc, bitmap){
@@ -691,7 +694,7 @@ function wiredGdi(){
     const fns = /** @type {Record<string, { handler: (args: number[]) => number }>} */ (
         /** @type {unknown} */ (gdi.table));
     const view = new DataView(bytes.buffer);
-    return { bytes, view, fns, screen, errors, guest };
+    return { bytes, view, fns, screen, errors, guest, said };
 }
 
 test('a pattern brush paints the bitmap it was made from, even once that bitmap is gone', ()=>{
@@ -2156,3 +2159,98 @@ test('a flood fill is bounded by the clip region and painted with the selected b
 function colorOf(pixel){
     return ((pixel & 0xff) << 16) | (pixel & 0xff00) | ((pixel >>> 16) & 0xff);
 }
+
+test('a dashed pen shows the background colour between its dashes only in OPAQUE mode', ()=>{
+    const { objects, drawing, surface, context } = fixture({ width: 40, height: 4 });
+    context.state.bkColor = BLUE_COLOR;
+    /** @param {any} attributes @param {number} bkMode @param {number} y */
+    const gap = (attributes, bkMode, y)=>{
+        context.state.pen = objects.create('pen', { width: 1, color: RED_COLOR, ...attributes });
+        context.state.bkMode = bkMode;
+        drawing.moveToEx(HDC, 0, y);
+        drawing.strokeTo(HDC, [{ x: 30, y }]);
+        return [surface.read(17, y), surface.read(20, y), surface.read(24, y)];
+    };
+    assert.deepEqual(gap({ style: 1 }, TRANSPARENT, 0), [RED_PIXEL, BACKGROUND, RED_PIXEL]);
+    assert.deepEqual(gap({ style: 1 }, OPAQUE, 1), [RED_PIXEL, BLUE_PIXEL, RED_PIXEL]);
+    // CreatePen's pen wider than a pixel is whole, whatever style it names.
+    assert.deepEqual(gap({ style: 1, width: 2 }, OPAQUE, 2), [RED_PIXEL, RED_PIXEL, RED_PIXEL]);
+});
+
+test('the dashes run on through the corners of a stroke, and begin again with the next', ()=>{
+    const { objects, drawing, surface, context } = fixture({ width: 40, height: 12 });
+    context.state.pen = objects.create('pen', { style: 1, width: 1, color: RED_COLOR });
+    context.state.bkMode = TRANSPARENT;
+    const painted = (/** @type {number} */ x, /** @type {number} */ y)=>
+        surface.read(x, y) === RED_PIXEL;
+    drawing.moveToEx(HDC, 0, 0);
+    // Steps far shorter than a dash, as an arc is made of.
+    drawing.strokeTo(HDC, [...new Array(15).keys()].map(step=>({ x: 2 * step + 2, y: 0 })));
+    assert.deepEqual([0, 17, 18, 23, 24, 29].map(x=>painted(x, 0)),
+        [true, true, false, false, true, true]);
+    drawing.strokeTo(HDC, [{ x: 30, y: 10 }]);
+    assert.equal(painted(30, 9), true, 'another call is another stroke');
+    drawing.moveToEx(HDC, 0, 11);
+    drawing.strokeTo(HDC, [{ x: 0, y: 1 }, { x: 20, y: 1 }]);
+    assert.deepEqual([7, 8, 13, 14].map(x=>painted(x, 1)), [true, false, false, true]);
+});
+
+test('the gap of a dashed pen on a monochrome bitmap is the background\'s nearer colour', ()=>{
+    // Wine's dib.c, "clipped opaque dashed diagonal lines" in "1 ddb": Windows' picture has
+    // black for a green background, not the 1 a blit writes for whatever background there is.
+    const { objects, drawing, context } = fixture({ width: 32, height: 1 });
+    const surface = /** @type {any} */ (surfaceForDdb({ width: 32, height: 1, bitCount: 1,
+        pixels: new Uint8Array(4) }));
+    context.surface = surface;
+    context.state.pen = objects.create('pen', { style: 1, width: 1, color: 0 });
+    context.state.bkMode = OPAQUE;
+    for (const [background, gap] of [[0x00ff00, 0], [RED_COLOR, 0], [0xffffff, 0xffffff]])
+    {
+        surface.fill(0, 0, 32, 1, 0xffffff);
+        context.state.bkColor = background;
+        drawing.moveToEx(HDC, 0, 0);
+        drawing.strokeTo(HDC, [{ x: 30, y: 0 }]);
+        assert.deepEqual([17, 18, 23, 24].map(x=>surface.read(x, 0) & 0xffffff), [0, gap, gap, 0]);
+    }
+});
+
+test('Polyline, a curve and a stroked path are one stroke of a dashed pen each', ()=>{
+    const { fns, guest, screen, said } = wiredGdi({ ...WIRED_SCREEN, width: 40, height: 12 });
+    const hdc = fns.GetDC.handler([0]);
+    const POINTS = 0x400;
+    fns.SelectObject.handler([hdc, fns.CreatePen.handler([1, 1, RED_COLOR])]);
+    fns.SetBkMode.handler([hdc, TRANSPARENT]);
+    const at = (/** @type {number[][]} */ points)=>points.forEach(([x, y], index)=>
+        guest.set32s(POINTS + index * 8, [x, y]));
+    const row = (/** @type {number} */ y)=>[0, 17, 18, 23, 24, 29].map(x=>
+        (screen.read(x, y) & 0xffffff) === RED_PIXEL);
+    const dashes = [true, true, false, false, true, true];
+    // Ten steps of three pixels, each shorter than a dash.
+    const steps = (/** @type {number} */ y)=>[...new Array(11).keys()].map(step=>[3 * step, y]);
+
+    at(steps(2));
+    assert.equal(fns.Polyline.handler([hdc, POINTS, 11]), 1);
+    assert.deepEqual(row(2), dashes, 'Polyline');
+    at([[0, 4], [10, 4], [20, 4], [30, 4]]);
+    assert.equal(fns.PolyBezier.handler([hdc, POINTS, 4]), 1);
+    assert.deepEqual(row(4), dashes, 'PolyBezier');
+    fns.BeginPath.handler([hdc]);
+    at(steps(6));
+    fns.Polyline.handler([hdc, POINTS, 11]);
+    fns.EndPath.handler([hdc]);
+    assert.equal(fns.StrokePath.handler([hdc]), 1);
+    assert.deepEqual(row(6), dashes, 'StrokePath');
+    // PT_LINETO, all of them after the move.
+    at(steps(8));
+    guest.setBytes(0x600, Uint8Array.of(6, ...new Array(10).fill(2)));
+    assert.equal(fns.PolyDraw.handler([hdc, POINTS, 0x600, 11]), 1);
+    assert.deepEqual(row(8), dashes, 'PolyDraw');
+
+    assert.deepEqual(said, []);
+    fns.Ellipse.handler([hdc, 0, 0, 9, 9]);
+    guest.set32s(POINTS, [0, 0, 0]);
+    guest.set32s(0x500, [4, 2]);
+    fns.ExtCreatePen.handler([7, 1, POINTS, 2, 0x500]);
+    fns.ExtCreatePen.handler([0x10001, 5, POINTS, 0, 0]);
+    assert.deepEqual(said, ['Ellipse', 'ExtCreatePen', 'ExtCreatePen'], 'what is drawn whole');
+});
