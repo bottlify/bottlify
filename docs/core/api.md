@@ -80,7 +80,7 @@ is ignored; `executors`, the older name of `cpu.cores`, is refused.
 | `screen` | `{ width, height, bitsPerPixel }` | 640 × 480, 32 | The display the program is told it has. |
 | `desktop` | `{ picture? }` | none | What the desktop shows where no window is: `picture` is `{ width, height, bits }`, 32 bits a pixel (B, G, R, unused), top row first, scaled to the screen. Absent: the desktop colour. |
 | `maxFps` | number | 60 | The display's refresh rate the program is told, which its vertical sync keeps to; 0 for none. |
-| `graphics` | `{ compressedTextures?, maxFrameLatency?, videoMemory?, driverRules? }` | `false`, 3, the `graphicsApi` preset's, `'legacy'` | The device's settings ([configuration.md](configuration.md#graphics)). |
+| `graphics` | `{ compressedTextures?, maxFrameLatency?, videoMemory?, driverRules? }` | `true`, 3, the `graphicsApi` preset's, `'legacy'` | The device's settings ([configuration.md](configuration.md#graphics)). |
 | `device.graphicsWorker` | `true` \| `'pixels'` \| `false` | `true` | Draw Direct3D 7–11 and OpenGL in a graphics worker that shows each frame on the canvas itself; on SwiftShader, and with `'pixels'`, it sends the frame's bytes back to the engine thread, which shows them; `false` draws on the engine thread. |
 | `audio` | `{ drained?, sampleRate?, port? }` | `false`, none, none | The sound output, as `openSpeaker().audioOptions()` gives it ([configuration.md](configuration.md#audio)). |
 
@@ -218,7 +218,7 @@ counts the frames that went so.
 | `run({ maxTurns?, timeoutMs? })` | Runs the program until it ends or is stopped; resolves with its exit code. There is no limit unless one is named: `maxTurns`, scheduler turns in which the program ran something, or `timeoutMs`, milliseconds by the wall clock whatever it did, both for ending a program that would not end. A program that exits or falls leaves what it started running, and the run goes on until the last of it ends; `timeoutMs` is the run's, and stops that too. Rejects with an error whose `reason` is `stopped` when `stop()` ended it, `disposed` when the run is disposed under it, `runaway` at `maxTurns` or `timeoutMs`, `guest-fault` at a fault nothing in the program handles - whatever `concurrency` is. A program that fell is told at once by the `error` event, though what it left may run on. A child ended so ends alone, with the code -1. |
 | `pause()`, `resume()` | Hold the run, and go on from the same place. |
 | `stop()` | Ends the run - the program, paused or not, and every process it started: `run()` rejects once they are gone. No `error` event is told, and the engine still answers (its report, its files) until `dispose()`. Nothing when no run is under way. |
-| `dispose()` | Ends the run - the program and every process it started - and frees the engine; the worker stays with the canvas. |
+| `dispose()` | Ends the run - the program and every process it started - and frees the engine; the worker stays with the canvas. What needs the engine is then refused, the error's `reason` `disposed`; a controller still held keeps none of the run's memory. |
 | `on(name, handler)` | Subscribes to an event (below); returns the function that unsubscribes. |
 | `answerMessageBox(id, button)` | Answers a `message-box` event with the id of the button pressed. |
 | `input.attach(canvas, { pointerLock? })`, `input.detach()` | Capture keyboard, mouse and gamepads from the canvas, or stop. |

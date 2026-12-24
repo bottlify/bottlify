@@ -190,8 +190,8 @@ export async function layerConfig(deps){
             ...(options.cpu?.executorWorker ? { executorWorker: options.cpu.executorWorker } : {}),
             // An executor whose worker went is a loss of the run's (`executorsLost`).
             divergence: reportDivergence,
-            executorsAfterMs: options.cpu?.executorsAfterMs,
             ...options.cpu?.outlived ? { outlived: options.cpu.outlived } : {},
+            executorsAfterMs: options.cpu?.executorsAfterMs,
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,
             engineUrl: corkArtifacts(options.cork).moduleUrl,

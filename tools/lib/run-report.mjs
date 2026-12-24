@@ -197,7 +197,7 @@ export function describeHeldTwice(corks){
  * how many of them had been let go before.
  *
  * @param {{ regions: number, afterSeconds: Record<string, number>,
- *     byTime: Record<string, number> } | undefined} returns
+ *     byTime: Record<string, number>, from: Record<string, number> } | undefined} returns
  * @returns {string}
  */
 export function describeReturns(returns){
@@ -205,10 +205,13 @@ export function describeReturns(returns){
     {
         return 'not measured';
     }
-    const { regions, afterSeconds: { more, ...ages }, byTime } = returns;
+    const { regions, afterSeconds: { more, ...ages }, byTime, from } = returns;
     return regions === 0 ? '0' : `${regions} regions (gone ${Object.entries(ages)
         .map(([age, n])=>`up to ${age} s ${n}`).join(', ')}, longer ${more}; for the first time`
-        + ` ${byTime[1]}, the second ${byTime[2]}, the third ${byTime[3]}, later ${byTime.more})`;
+        + ` ${byTime[1]}, the second ${byTime[2]},`
+        + ` the third ${byTime[3]}, later ${byTime.more}; cut out of`
+        + ` their stored module ${from.cut}, in it whole ${from.module}, in an instance still here`
+        + ` ${from.instance}, formed again ${from.formed})`;
 }
 
 /**
@@ -354,6 +357,29 @@ export function describeOpenings(opened, frames){
 }
 
 /**
+ * What mapping files (images, views) held the program's thread for, and what its waits for
+ * pages of memory did, in one line.
+ *
+ * @param {{ mappings: { count: number, ms: number, most: number, missed: number,
+ *     left: number },
+ *     roomWaits: { count: number, ms: number, most: number, refused: number } } | null
+ *     | undefined} told  the cpu layer's `frames`
+ * @returns {string}
+ */
+export function describeMappings(told){
+    if (!told)
+    {
+        return 'files mapped: not measured';
+    }
+    const { mappings, roomWaits } = told;
+    return `files mapped: ${mappings.count}, ${mappings.ms.toFixed(0)} ms in all, the longest`
+        + ` ${mappings.most.toFixed(0)} ms; ${mappings.missed} met bytes not here yet,`
+        + ` ${mappings.left} of them left to their first access; the thread waited for pages`
+        + ` ${roomWaits.count} times, ${roomWaits.ms.toFixed(0)} ms in all,`
+        + ` the longest ${roomWaits.most.toFixed(0)} ms, ${roomWaits.refused} refused`;
+}
+
+/**
  * What the other executors took off the process's own: how long a stretch would have taken one
  * executor, against how long it took. One would not have waited for the others, and would have run
  * their slices itself: by time, for as long as they computed there; by instructions, at the rate
@@ -433,29 +459,6 @@ export function describeTogether(together){
     ...threads.map(([name, [instructions, ran, ready]])=>`  ${name}: stood ready ${
         (ready / 1000).toFixed(1)} s, ran ${(ran / 1000).toFixed(1)} s, retired ${
         (instructions / 1e6).toFixed(0)} M`)];
-}
-
-/**
- * What mapping files (images, views) held the program's thread for, and what its waits for
- * pages of memory did, in one line.
- *
- * @param {{ mappings: { count: number, ms: number, most: number, missed: number,
- *     left: number },
- *     roomWaits: { count: number, ms: number, most: number, refused: number } } | null
- *     | undefined} told  the cpu layer's `frames`
- * @returns {string}
- */
-export function describeMappings(told){
-    if (!told)
-    {
-        return 'files mapped: not measured';
-    }
-    const { mappings, roomWaits } = told;
-    return `files mapped: ${mappings.count}, ${mappings.ms.toFixed(0)} ms in all, the longest`
-        + ` ${mappings.most.toFixed(0)} ms; ${mappings.missed} met bytes not here yet,`
-        + ` ${mappings.left} of them left to their first access; the thread waited for pages`
-        + ` ${roomWaits.count} times, ${roomWaits.ms.toFixed(0)} ms in all,`
-        + ` the longest ${roomWaits.most.toFixed(0)} ms, ${roomWaits.refused} refused`;
 }
 
 /**
