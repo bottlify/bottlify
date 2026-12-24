@@ -1145,18 +1145,7 @@ export function createSyncFunctions(host){
                 }
                 const previous = processors.threadMask(thread);
                 thread.affinityMask = wanted;
-                const self = host.currentThread();
-                if (thread === self && (wanted >>> processors.processorOf(self) & 1) === 0)
-                {
-                    // Woken at once with the answer: the scheduler gives the
-                    // thread an allowed processor when it next chooses.
-                    kernel.block(self, 'SetThreadAffinityMask', {
-                        deadline: kernel.clock.virtualTime(),
-                        result: previous,
-                    });
-                    return host.park();
-                }
-                return previous;
+                return processors.answer('SetThreadAffinityMask', previous, thread);
             },
         },
 
