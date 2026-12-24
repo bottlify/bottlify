@@ -2572,19 +2572,6 @@ export function createCorkHost(config){
             out.set(ram.subarray(at, at + size), offset);
         }
     };
-    /**
-     * The translator reads only RAM already present. Leave the rest zero. Held to `held` as
-     * `holds` is, not to the view's length, which V8 13.6 can take for a negative number from
-     * 2 GiB on (`tools/lib/view-lengths.mjs`): hot code's bytes were kept as zeros.
-     * @param {Uint8Array} out @param {number} offset @param {number} size @param {number} at
-     */
-    const codePiece = (out, offset, size, at)=>{
-        if (holds(at, size) || at < held)
-        {
-            out.set(ram.subarray(at, Math.min(at + size, held)), offset);
-        }
-    };
-
     // The boot state: the registers a thread starts with, and nothing run.
     block.fill(0);
     if (reg64 === null)
@@ -3122,11 +3109,6 @@ export function createCorkHost(config){
         read: (/** @type {number} */ address)=>{
             const at = placed(address);
             return holds(at, 1) ? ram[at] : 0;
-        },
-        readBytes: (/** @type {number} */ start, /** @type {number} */ end)=>{
-            const bytes = new Uint8Array(end - start);
-            framePieces(start, end - start, codePiece, bytes);
-            return bytes;
         },
         imports: {
             trap: raiseTrap,
