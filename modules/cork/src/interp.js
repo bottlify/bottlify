@@ -15,7 +15,7 @@
  * instruction named.
  */
 
-import { FRAME_OUT, FRAME_TRIMMED, deltaOf } from '@bottlify/cellar';
+import { FRAME_OUT, FRAME_TRIMMED, deltaOf, reaches } from '@bottlify/cellar';
 import { decode } from './decode/decoder.js';
 import { Fault, Unsupported, createState, evaluate, operandAddress } from './ir.js';
 import { ZF } from './decode/table.js';
@@ -393,6 +393,8 @@ export class BlockMemory {
         this.growsWithFrames = layout.place !== undefined || (layout.ramFloor === undefined
             && layout.tables < layout.ramBase + layout.ramSize);
         this.ramBytes = new Uint8Array(0);
+        /** Where `ramBytes` ends, for a memory that grows with the frames; else past any place. */
+        this.seenEnd = 0;
         this.pageFlags = new Uint8Array(0);
         this.frames = new Uint32Array(0);
         /**
@@ -484,6 +486,7 @@ export class BlockMemory {
             // A space's frames lie anywhere in its memory (`place`): all of it.
             Math.min(layout.place !== undefined ? Infinity : layout.ramSize,
                 buffer.byteLength - layout.ramBase));
+        this.seenEnd = this.growsWithFrames ? this.ramBytes.byteLength : Infinity;
         // The page flags as bytes: every access tests one or two, and a typed
         // array is cheaper than a DataView call.
         this.pageFlags = new Uint8Array(buffer, pageFlagsAt(layout), Tables.PAGE_FLAGS_SIZE);
@@ -529,7 +532,23 @@ export class BlockMemory {
             this.faultFrameIn(address, write);
             entry = this.frames[frame];
         }
-        return (address + deltaOf(entry)) >>> 0;
+        const at = (address + deltaOf(entry)) >>> 0;
+        return at < this.seenEnd ? at : this.seen(at);
+    }
+
+    /**
+     * A place past the views: another thread gave the frame since they were made, in memory it
+     * grew, which this thread may not have been told of (`reaches`). A byte read there would be
+     * no number and one written lost.
+     *
+     * @param {number} at
+     */
+    seen(at){
+        if (reaches(this.memory, this.ramBase + at + 1))
+        {
+            this.fit();
+        }
+        return at;
     }
 
     /**
@@ -548,7 +567,8 @@ export class BlockMemory {
             entry = Atomics.load(/** @type {BigInt64Array} */ (this.wideFrames),
                 address >>> Tables.MMU_SHIFT);
         }
-        return this.blockBase + address + Number(entry - (entry & 0xffffn));
+        const at = this.blockBase + address + Number(entry - (entry & 0xffffn));
+        return at < this.seenEnd ? at : this.seen(at);
     }
 
     /**
