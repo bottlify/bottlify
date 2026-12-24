@@ -11,24 +11,32 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { zstdDecompressSync } from 'node:zlib';
 import { openStretch, playStretch }
     from '../../modules/core/src/layers/cpu/internal/stretch.js';
 
+/** @typedef {ReturnType<typeof openStretch>} Stretch */
+
+/** A record read from its file, compressed or not. @param {string} file @returns {Stretch} */
+export const readStretch = file=>openStretch(file.endsWith('.zst')
+    ? zstdDecompressSync(readFileSync(file)) : readFileSync(file));
+
 /**
  * @param {string} root  the tree
- * @param {string} file  the record's
+ * @param {string | Stretch} from  the record, or its file
  * @param {object} cork  over cork's settings for a play: the guest's clock, all on this thread
  */
-export async function stretchHost(root, file, cork){
+export async function stretchHost(root, from, cork = {}){
     const engine = await import(`${root}/modules/cork/src/index.js`);
     const { createCorkHost } = await import(
         `${root}/modules/core/src/layers/cpu/internal/cork-host.js`);
     const { createRunAccount } = await import(`${root}/modules/core/src/layers/cache/account.js`);
     const { createMemory } = await import(`${root}/node_modules/@bottlify/cellar/src/index.js`);
     await engine.loadInterpreter();
-    const record = openStretch(readFileSync(file));
+    const record = typeof from === 'string' ? readStretch(from) : from;
     const { routines, ...config } = record.header.config;
-    const run = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 32 } });
+    const run = await createMemory({ memory: { hot: Math.max(config.memorySize, 2 ** 30),
+        window: 2 ** 32 } });
     const host = createCorkHost({ ...config, engine, run, memoryBudget: createRunAccount(run),
         cork: { clock: 'virtual', worker: false, sliceMs: Infinity, helpersAlso: routines,
             ...cork } });

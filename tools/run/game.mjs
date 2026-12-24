@@ -63,8 +63,8 @@ import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { heapSites, siteLines } from '../lib/heap-sites.mjs';
 import { toPng } from '../lib/png.mjs';
-import { HEAP_INTERVAL, describeProfile, heapSnapshot, profileWorkers, summarise }
-    from '../lib/profile.mjs';
+import { HEAP_INTERVAL, describeProfile, heapSnapshot, profileWorkers, summarise,
+    workerSnapshots } from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { diffLines, dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
@@ -74,7 +74,7 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
     describeRelinked,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeStoresOnCode, describeWriteWatch,
+    describeStoresOnCode, describeTabMemory, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -122,8 +122,8 @@ const REPO_ROOT = resolve(TOOL_ROOT, '..', '..');
  *   /memory                  every browser process's memory by allocator (memory-dump.mjs);
  *                            writes the trace, answers its path and the report's lines
  *   /snapshot                every worker's heap as a snapshot file, one at a time,
- *                            with `--cpu-profile` (which attaches the workers);
- *                            answers the files
+ *                            with `--worker --cpu-profile N` (which attaches the
+ *                            workers), in its window and after it; answers the files
  *   /stop                    the run ended now, as though its time were up
  *
  * @param {number} port
@@ -1534,7 +1534,7 @@ function describe(result, context, calls, symbols){
     say(`  ${describeStoreModules(result.storeModules)}`);
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
         : 'not measured'}`);
-    say(`  tab memory: ${result.tabMemory ? JSON.stringify(result.tabMemory) : 'not measured'}`);
+    say(`  ${describeTabMemory(result.tabMemory)}`);
     for (const line of describeLinks(result))
     {
         say(`  ${line}`);
@@ -2631,7 +2631,8 @@ export async function game(options){
         let nativeHeld = null;
         const nativeTimer = options.nativeHeap > 0 && nativeHeapStarted === null ? setTimeout(()=>{
             const raw = join(REPORTS_DIR, `game-${new Date().toISOString().replace(/[:.]/g, '-')}-native-heap.json`);
-            nativeHeld = fetchNativeHeap(/** @type {CdpEndpoint} */ (cdp), sessionId, raw)
+            nativeHeld = fetchNativeHeap(/** @type {CdpEndpoint} */ (cdp), sessionId, raw,
+                page.workers.keys())
                 .then(profile=>nameNativeHeap(profile, SYMBOLS_DIR))
                 .then(named=>[`raw profile: ${raw}`, ...nativeHeapLines(named)])
                 .catch(e=>`not measured: ${e?.message ?? e}`);
@@ -2957,12 +2958,8 @@ export async function game(options){
                     return { path, lines: memoryLines(await dumpMemory(cdp, path, page)) };
                 },
                 snapshots: async()=>{
-                    if (profiler === null)
-                    {
-                        return 'not taken: --cpu-profile attaches the workers';
-                    }
                     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-                    return profiler.snapshots(index=>join(REPORTS_DIR,
+                    return workerSnapshots(profiler, index=>join(REPORTS_DIR,
                         `game-${stamp}-snapshot-${index}.heapsnapshot`));
                 },
             })
@@ -3206,9 +3203,11 @@ the run as it stands: ${path}`;
             frames: framesIn(one, result.presentTimes ?? []),
         }));
         // The whole page: a picture taller than the window is cut off otherwise.
-        const shot = await cdp.send('Page.captureScreenshot',
-            { format: 'png', captureBeyondViewport: true }, sessionId);
-        writeFileSync(shotPath, Buffer.from(shot.data, 'base64'));
+        // A window that is not drawn (Electron's hidden one) has none; the report stands.
+        await cdp.send('Page.captureScreenshot',
+            { format: 'png', captureBeyondViewport: true }, sessionId)
+            .then(shot=>writeFileSync(shotPath, Buffer.from(shot.data, 'base64')))
+            .catch(e=>console.log(`screenshot: not taken, ${e?.message ?? e}`));
         // The last presented frame as the engine read it back, beside the
         // page's screenshot: the screenshot is what the compositor showed at
         // the moment of the stop, the frame is what the program drew.

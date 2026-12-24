@@ -22,7 +22,7 @@ export const SHIFT_JIS = 932;
 const HIRAGANA_FIRST = 0x829f;
 const HIRAGANA_LAST = 0x82f1;
 const KATAKANA_FIRST = 0x8340;
-/** ヶ, the last katakana; ン (0x8393) is the last with a hiragana twin. */
+/** Small KE (U+30F6), the last katakana; N (U+30F3, 0x8393) is the last with a hiragana twin. */
 const KATAKANA_LAST = 0x8396;
 const KATAKANA_WITH_HIRAGANA = 0x8393;
 /** Shift-JIS has no character with the trail byte 0x7f. */
@@ -52,12 +52,15 @@ const HALF_WIDTH_SIGNS = new Map([[0xa1, 0x8142], [0xa2, 0x8175], [0xa3, 0x8176]
  * Katakana half-width has no form of: the small wa and ka and ke written as
  * their large ones, and the archaic wi and we as i and e.
  */
-const NO_HALF_WIDTH = new Map([['ヮ', 'ワ'], ['ヵ', 'カ'], ['ヶ', 'ケ'], ['ヰ', 'イ'], ['ヱ', 'エ']]);
+const NO_HALF_WIDTH = new Map([
+    ['\u30ee', '\u30ef'], ['\u30f5', '\u30ab'], ['\u30f6', '\u30b1'],
+    ['\u30f0', '\u30a4'], ['\u30f1', '\u30a8'],
+]);
 
 /** @param {number} code  A katakana's Shift-JIS pair. */
 const katakanaIndex = code=>code - KATAKANA_FIRST - (code > NO_TRAIL + 0x8300 ? 1 : 0);
 
-/** @param {number} index  From ァ (U+30A1). */
+/** @param {number} index  From small A (U+30A1). */
 const katakanaCode = index=>KATAKANA_FIRST + index + (index >= NO_TRAIL - 0x40 ? 1 : 0);
 
 /** @param {number} code */

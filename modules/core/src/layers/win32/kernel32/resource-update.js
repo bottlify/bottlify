@@ -517,12 +517,14 @@ export function createResourceUpdates(host){
      * into the heap and let go after; 0 with the last error set where it
      * cannot be read. A promise when its bytes are not here yet.
      *
-     * @param {string} path @param {(file: Uint8Array) => number} use
-     * @returns {number | Promise<number>}
+     * @template T
+     * @param {string} path @param {(file: Uint8Array) => T} use
+     * @returns {T | number | Promise<T | number>}
      */
     const withImage = (path, use)=>{
-        /** @param {number | typeof NO_ROOM} answer */
-        const done = answer=>(answer === NO_ROOM ? fail(ERROR_NOT_ENOUGH_MEMORY) : answer);
+        /** @param {T | typeof NO_ROOM} answer */
+        const done = answer=>(answer === NO_ROOM ? fail(ERROR_NOT_ENOUGH_MEMORY)
+            : /** @type {T} */ (answer));
         const used = withFile(host.files, host, path, use);
         if (used === null)
         {
@@ -695,46 +697,51 @@ export function createResourceUpdates(host){
                 release(state);
                 return 1;
             }
-            /** @param {Uint8Array} file */
-            const write = file=>{
-                /** @type {{ range?: import('./vfs.js').FileRange | null }} */
-                const out = {};
+            /** The new file, in the program's heap. @type {import('./vfs.js').FileRange | null} */
+            let range = null;
+            /** @param {Uint8Array} file @returns {Uint8Array | number} */
+            const rebuilt = file=>{
                 try
                 {
-                    let rewritten;
-                    try
-                    {
-                        rewritten = rewriteResources(file, state.resources, length=>{
-                            out.range = fileRange(host, length);
-                            return out.range?.bytes ?? null;
-                        }, guest);
-                    }
-                    catch (e){
-                        void e;
-                        return fail(ERROR_BAD_EXE_FORMAT);
-                    }
-                    if (typeof rewritten === 'number')
-                    {
-                        return fail(rewritten);
-                    }
-                    const saved = saveFile(host.files, state.path, rewritten);
-                    return saved ? 1
-                        : fail(saved === null ? ERROR_ACCESS_DENIED : ERROR_DISK_FULL);
+                    return rewriteResources(file, state.resources, length=>{
+                        range = fileRange(host, length);
+                        return range?.bytes ?? null;
+                    }, guest);
                 }
-                finally
-                {
-                    out.range?.dispose();
+                catch (e){
+                    void e;
+                    return ERROR_BAD_EXE_FORMAT;
                 }
             };
+            /** @param {Uint8Array | number} built  0: the file could not be read, said already. */
+            const save = built=>{
+                if (typeof built === 'number')
+                {
+                    return built === 0 ? 0 : fail(built);
+                }
+                const saved = saveFile(host.files, state.path, built);
+                return saved ? 1 : fail(saved === null ? ERROR_ACCESS_DENIED : ERROR_DISK_FULL);
+            };
+            const done = ()=>{
+                range?.dispose();
+                release(state);
+            };
             // Read again rather than kept from Begin: the file is the
-            // program's between the two calls, as it is on Windows.
-            const written = withImage(state.path, write);
-            if (written instanceof Promise)
+            // program's between the two calls, as it is on Windows. Written
+            // once that read is closed: its own open would refuse the write.
+            const built = withImage(state.path, rebuilt);
+            if (built instanceof Promise)
             {
-                return written.finally(()=>release(state));
+                return built.then(save).finally(done);
             }
-            release(state);
-            return written;
+            try
+            {
+                return save(built);
+            }
+            finally
+            {
+                done();
+            }
         },
     };
 

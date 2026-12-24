@@ -8977,3 +8977,148 @@ test('a menu given up while its owner hears that it begins is never shown', asyn
     assert.equal(await fns.TrackPopupMenu.handler([menu, 0, 10, 10, 0, hwnd, 0]), 1);
     assert.deepEqual(heard, [WM_ENTERMENULOOP, WM_EXITMENULOOP]);
 });
+
+const [WM_CAPTURECHANGED, WM_ENTERMENU, WM_ENTERIDLE, GUI_MENU] = [0x0215, 0x0211, 0x0121, 0x14];
+
+/** Windows whose procedure `heard` is asked first. @param {(message: any) => any} heard */
+const listening = heard=>{
+    /** @type {any} */
+    const context = setup({ heap: true, reply: message=>heard(message)
+        ?? context.fns.DefWindowProcA.handler([message.hwnd, message.message, message.wParam,
+            message.lParam]) });
+    putClass(context.memory);
+    context.fns.RegisterClassA.handler([CLASS_STRUCT]);
+    return context;
+};
+
+test('the window losing the mouse is sent WM_CAPTURECHANGED, one that takes it again too', ()=>{
+    /** @type {any[]} */
+    const told = [];
+    const { fns, memory } = listening(({ hwnd, message, lParam })=>{
+        if (message === WM_CAPTURECHANGED)
+        {
+            told.push([hwnd, lParam >>> 0, fns.GetCapture.handler()]);
+            return 0;
+        }
+        return undefined;
+    });
+    const [first, second] = [0, 1].map(()=>createWindow(fns, memory, { style: WS_VISIBLE }));
+    const taken = (/** @type {any} */ name, /** @type {number[]} */ args)=>{
+        told.length = 0;
+        return [fns[name].handler(args), ...told];
+    };
+    assert.deepEqual(taken('SetCapture', [first]), [0]);
+    assert.deepEqual(taken('SetCapture', [first]), [first, [first, first, first]]);
+    assert.deepEqual(taken('SetCapture', [second]), [first, [first, second, second]]);
+    assert.deepEqual(taken('ReleaseCapture', []), [1, [second, 0, 0]]);
+    assert.deepEqual(taken('ReleaseCapture', []), [1]);
+});
+
+test('a menu takes the mouse from its owner too, and nobody takes it from the menu', async()=>{
+    // user32's window tests (test_capture_4): the owner had the mouse, and goes when told.
+    /** @type {any[]} */
+    const seen = [];
+    const menuState = ()=>{
+        memory.putU32s(TEXT_BUFFER, [48]);
+        assert.equal(fns.GetGUIThreadInfo.handler([0, TEXT_BUFFER]), 1);
+        return [memory.u32(TEXT_BUFFER + 4), memory.u32(TEXT_BUFFER + 20)];
+    };
+    const { fns, memory } = listening(({ hwnd, message, lParam })=>{
+        if (message !== WM_CAPTURECHANGED)
+        {
+            return undefined;
+        }
+        seen.push([lParam >>> 0, ...menuState(), fns.SetCapture.handler([hwnd]),
+            fns.ReleaseCapture.handler([]), fns.GetCapture.handler()]);
+        return fns.DestroyWindow.handler([hwnd]);
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const menu = fns.CreatePopupMenu.handler();
+    fns.AppendMenuA.handler([menu, 0, 7, 0]);
+    fns.SetCapture.handler([hwnd]);
+    assert.deepEqual(menuState(), [0, 0]);
+    assert.equal(await fns.TrackPopupMenu.handler([menu, 0x100, 10, 10, 0, hwnd, 0]), 0);
+    assert.deepEqual(seen, [[hwnd, GUI_MENU, hwnd, 0, 0, hwnd]]);
+    assert.deepEqual([fns.IsWindow.handler([hwnd]), ...menuState()], [0, 0, 0]);
+});
+
+test('a menu gives the mouse back before its popup closes', async()=>{
+    /** @type {any[]} */
+    const heard = [];
+    const { fns, memory } = listening(({ hwnd, message })=>{
+        if ([WM_ENTERMENU, WM_CAPTURECHANGED, 0x0125, 0x0212].includes(message))
+        {
+            heard.push([message, fns.GetCapture.handler()]);
+        }
+        return message === WM_ENTERIDLE ? fns.SendMessageA.handler([hwnd, WM_CANCELMODE, 0, 0])
+            : undefined;
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const menu = fns.CreatePopupMenu.handler();
+    fns.AppendMenuA.handler([menu, 0, 7, 0]);
+    assert.equal(await fns.TrackPopupMenu.handler([menu, 0x100, 10, 10, 0, hwnd, 0]), 0);
+    assert.deepEqual(heard, [[WM_ENTERMENU, 0], [WM_CAPTURECHANGED, 0], [0x0125, 0], [0x0212, 0]]);
+});
+
+test('a click is a click though the button is told that it loses the mouse', async()=>{
+    const [DOWN, UP, COMMAND] = [0x0201, 0x0202, 0x0111];
+    /** @type {any[]} */
+    const commands = [];
+    const { fns, memory } = listening(({ message, wParam, lParam })=>{
+        if (message === COMMAND)
+        {
+            commands.push([wParam >>> 0, lParam >>> 0]);
+        }
+        return undefined;
+    });
+    const parent = createWindow(fns, memory, { style: WS_VISIBLE });
+    const button = await fns.CreateWindowExA.handler([0, memory.putString(CLASS_NAME, 'button'), 0,
+        WS_CHILD | WS_VISIBLE, 0, 0, 50, 20, parent, 9, HINSTANCE, 0]);
+    // Twice: the second press finds the button as the first left it.
+    for (let press = 0; press < 2; press++)
+    {
+        await fns.SendMessageA.handler([button, DOWN, 1, 5 << 16 | 5]);
+        assert.equal(fns.GetCapture.handler(), button);
+        await fns.SendMessageA.handler([button, UP, 0, 5 << 16 | 5]);
+        assert.equal(fns.GetCapture.handler(), 0);
+    }
+    assert.deepEqual(commands, [[9, button], [9, button]]);
+});
+
+test('an open popup\'s items are where GetMenuItemRect says, and a click there chooses', async()=>{
+    // user32's menu tests (click_menu) press where they are told an item is.
+    const [MOVE, UP] = [0x0200, 0x0202];
+    /** @type {any[]} */
+    const found = [];
+    const { fns, memory, queue } = listening(({ message })=>{
+        if (message === WM_ENTERIDLE && found.length > 0)
+        {
+            // The click landed elsewhere: the menu is given up, not waited for.
+            return fns.SendMessageA.handler([hwnd, WM_CANCELMODE, 0, 0]);
+        }
+        if (message === WM_ENTERIDLE)
+        {
+            for (const [index, owner] of [[0, hwnd], [1, hwnd], [1, 0]])
+            {
+                assert.equal(fns.GetMenuItemRect.handler([owner, menu, index, RECT_BUFFER]), 1);
+                const [left, top] = [0, 4].map(at=>memory.u32(RECT_BUFFER + at) + 5);
+                found.push(fns.MenuItemFromPoint.handler([owner, menu, left, top]));
+                if (index === 1 && owner !== 0)
+                {
+                    queue.post({ hwnd, message: MOVE, wParam: 0, lParam: 0, x: left, y: top });
+                    queue.post({ hwnd, message: UP, wParam: 0, lParam: 0, x: left, y: top });
+                }
+            }
+            found.push(fns.MenuItemFromPoint.handler([hwnd, menu, 0, 0]));
+        }
+        return undefined;
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const menu = fns.CreatePopupMenu.handler();
+    for (const id of [7, 8])
+    {
+        fns.AppendMenuA.handler([menu, 0, id, 0]);
+    }
+    assert.equal(await fns.TrackPopupMenu.handler([menu, 0x100, 40, 40, 0, hwnd, 0]), 8);
+    assert.deepEqual(found, [0, 1, 1, -1]);
+});

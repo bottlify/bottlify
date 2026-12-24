@@ -2800,7 +2800,7 @@ test('thread identity, wait and exit state occupy a private Cellar row until tea
     const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
     const slots = openTable({ buffer, at: place.mock.calls[0].result,
         slots: true, local: true, rows: 32, columns: ['state', 'entry', 'tebAddress', 'stackTop',
-            'stackLimit', 'priority', 'suspendCount', 'frozen', 'exitCode', 'waitId',
+            'stackBase', 'stackLimit', 'priority', 'suspendCount', 'frozen', 'exitCode', 'waitId',
             'awaitingHost', 'answeredElsewhere'] });
     const row = slots.slot(slots.owned(first.id)[0]);
     assert.equal(first.stackLimit, undefined);
@@ -2812,15 +2812,16 @@ test('thread identity, wait and exit state occupy a private Cellar row until tea
     assert.equal(slots.get(row, 3), 0x100000300);
     assert.equal(slots.get(row, 4), 0x2000);
     assert.equal(slots.get(row, 5), first.stackTop);
-    slots.set(row, 7, -2);
+    assert.equal(slots.get(row, 6), first.stackTop, 'its stack ends where it starts, unless told');
+    slots.set(row, 8, -2);
     assert.equal(first.priority, -2);
     sched.suspend(first);
-    assert.equal(slots.get(row, 8), 1);
+    assert.equal(slots.get(row, 9), 1);
     sched.resume(first);
-    assert.equal(slots.get(row, 8), 0);
+    assert.equal(slots.get(row, 9), 0);
     sched.terminate(first, 0xffffffff);
-    assert.equal(slots.get(row, 10), 0xffffffff);
-    assert.equal(slots.get(row, 11), -1);
+    assert.equal(slots.get(row, 11), 0xffffffff);
+    assert.equal(slots.get(row, 12), -1);
     assert.equal(THREAD_STATES[slots.get(row, 2)], ThreadState.TERMINATED);
     for (let i = 0; i < 32; i++)
     {

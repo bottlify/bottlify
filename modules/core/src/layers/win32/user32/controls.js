@@ -679,9 +679,10 @@ export const imagePlace = (record, rect, shape)=>{
  *           GetComboBoxInfo, which CB_GETCOMBOBOXINFO answers with.
  * @property {(hwnd: number, thread?: unknown) => number | Promise<number>} setFocus
  * @property {() => number} focus
- * @property {(hwnd: number) => void} setCapture
+ * @property {(hwnd: number, thread?: unknown) => unknown} setCapture
+ *           The window that had the mouse is sent WM_CAPTURECHANGED before this answers.
  * @property {() => number} capture
- * @property {() => void} releaseCapture
+ * @property {(thread?: unknown) => unknown} releaseCapture
  * @property {(index: number) => number} sysColor
  * @property {(key: number) => boolean} keyDown
  * @property {(bytes: number) => number} [allocate]
@@ -821,10 +822,10 @@ export function thumbValue(rect, vertical, held, start){
 /**
  * The drawing and messaging the system classes share, handed to the common
  * controls so a control in comctl32 paints and tells its parent with the same
- * helpers the ones here use. Deliberately loose: it is a bag of the closures
- * below, and naming every one of them here would only restate them.
+ * helpers the ones here use. Its type is the object's own, so a control that
+ * asks for a helper nobody hands out does not pass the typecheck.
  *
- * @typedef {Record<string, any>} ControlToolkit
+ * @typedef {ReturnType<typeof createControlProcedures>['toolkit']} ControlToolkit
  */
 
 /**
@@ -832,17 +833,6 @@ export function thumbValue(rect, vertical, held, start){
  * shares with them.
  *
  * @param {ControlHost} host
- * @returns {{ procedures: Record<string, ControlProcedure>,
- *     helpers: { dialogProc: ControlProcedure,
- *         markDefault: (dialog: any, focused: number) => void,
- *         defaultControlColors: (message: number, hdc: number) => number,
- *         paintScrollBar: (hdc: number, rect: Rect, vertical: boolean,
- *             held: ScrollBarState) => void,
- *         scrollHit: (rect: Rect, vertical: boolean, held: ScrollBarState,
- *             x: number, y: number) => number,
- *         comboInfo: (combo: any) => { item: Rect, button: Rect, edit: number,
- *             list: number } },
- *     toolkit: ControlToolkit }}
  */
 export function createControlProcedures(host){
     const { guest } = host;
@@ -1493,9 +1483,9 @@ export function createControlProcedures(host){
                 {
                     return 0;
                 }
-                host.setCapture(record.hwnd);
-                return after(setPushed(record, true, thread),
-                    ()=>after(host.setFocus(record.hwnd, thread), ()=>0));
+                return after(host.setCapture(record.hwnd, thread),
+                    ()=>after(setPushed(record, true, thread),
+                        ()=>after(host.setFocus(record.hwnd, thread), ()=>0)));
             case WM_MOUSEMOVE: {
                 if (host.capture() !== record.hwnd)
                 {
@@ -1510,10 +1500,11 @@ export function createControlProcedures(host){
                 {
                     return 0;
                 }
-                host.releaseCapture();
+                // Read first: losing the mouse lets the button up.
                 const wasPushed = state.pushed === true;
                 const point = pointOf(message.lParam);
-                return after(setPushed(record, false, thread), ()=>
+                return after(after(host.releaseCapture(thread),
+                    ()=>setPushed(record, false, thread)), ()=>
                     (wasPushed && contains(clientRect(record), point.x, point.y)
                         ? clickButton(record, thread)
                         : 0));
@@ -4074,10 +4065,8 @@ export function createControlProcedures(host){
             // test_listbox_styles), shown without taking the activation.
             return after(/** @type {any} */ (host.place)(list.hwnd, HWND_TOPMOST, origin.x,
                 origin.y + size.height, Math.max(size.width, state.droppedWidth ?? 0),
-                rows * row + 2, SWP_NOACTIVATE | SWP_SHOWWINDOW, thread), ()=>{
-                host.setCapture(list.hwnd);
-                return 0;
-            });
+                rows * row + 2, SWP_NOACTIVATE | SWP_SHOWWINDOW, thread),
+            ()=>after(host.setCapture(list.hwnd, thread), ()=>0));
         });
     };
 
@@ -4097,12 +4086,9 @@ export function createControlProcedures(host){
             return 0;
         }
         state.dropped = 0;
-        if (host.capture() === hwnd)
-        {
-            host.releaseCapture();
-        }
+        const released = host.capture() === hwnd ? host.releaseCapture(thread) : 0;
         const hot = state.hot ?? -1;
-        return after(host.show?.(hwnd, SW_HIDE) ?? 0, ()=>{
+        return after(after(released, ()=>host.show?.(hwnd, SW_HIDE) ?? 0), ()=>{
             host.invalidate(combo);
             const changed = accept && hot >= 0 && hot < state.items.length && hot !== state.current;
             const chosen = changed ? after(showItem(combo, hot, thread),
@@ -4231,7 +4217,7 @@ export function createControlProcedures(host){
             if (message.message === WM_LBUTTONUP)
             {
                 state.grab = undefined;
-                host.releaseCapture();
+                return after(host.releaseCapture(thread), ()=>0);
             }
             return 0;
         }
@@ -4246,8 +4232,7 @@ export function createControlProcedures(host){
             if (hit === SB_THUMBTRACK)
             {
                 state.grab = point.y - bar.top - (thumbOf(bar, true, held).thumb?.start ?? 0);
-                host.setCapture(list.hwnd);
-                return 0;
+                return after(host.setCapture(list.hwnd, thread), ()=>0);
             }
             scrollDropped(combo, state.top + (hit === SB_LINEUP ? -1 : hit === SB_LINEDOWN ? 1
                 : hit === SB_PAGEUP ? -visible : hit === SB_PAGEDOWN ? visible : 0), visible);
@@ -4833,8 +4818,7 @@ export function createControlProcedures(host){
                     own.grab = (vertical ? point.y : point.x)
                         - (thumbOf(rect, vertical, held).thumb?.start ?? 0);
                     own.tracked = held.pos;
-                    host.setCapture(record.hwnd);
-                    return 0;
+                    return after(host.setCapture(record.hwnd, thread), ()=>0);
                 }
                 // The parent moves the position: the control only reports
                 // which way, as the real one does.
@@ -4867,9 +4851,8 @@ export function createControlProcedures(host){
                         record.hwnd, thread);
                 }
                 own.grab = undefined;
-                host.releaseCapture();
-                return after(host.send(record.parent, scroll,
-                    (SB_THUMBPOSITION | value << 16) >>> 0, record.hwnd, thread),
+                return after(after(host.releaseCapture(thread), ()=>host.send(record.parent, scroll,
+                    (SB_THUMBPOSITION | value << 16) >>> 0, record.hwnd, thread)),
                 ()=>host.send(record.parent, scroll, SB_ENDSCROLL, record.hwnd, thread));
             }
             case SBM_SETPOS: {

@@ -905,7 +905,7 @@ export function createCorkHost(config){
     // shared, whose growth leaves every view as it was: the views over the engine's
     // pages are taken once. Those over the RAM are taken again as it grows (`fitRam`).
     const stateBuffer = reaching(memory, Math.max(stateBase + blockSize, layout.regs + 128,
-        layout.xmm + 256));
+        layout.xmm + 256, layout.tsc + 8));
     const block = new Uint8Array(stateBuffer, stateBase, blockSize);
     const blockView = new DataView(stateBuffer, stateBase, blockSize);
     const reg32 = new Int32Array(stateBuffer, layout.regs, 8);
@@ -1100,11 +1100,19 @@ export function createCorkHost(config){
             }
         }
         while (faultIn(frame));
-        // The frame table does not say whether the host meant to write: told as a read.
-        throw Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
-            { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read',
-                ...inPageAt(address) });
+        throw noPage(address);
     };
+    /**
+     * The refused access of a frame that does not come back. The frame table does not say
+     * whether the host meant to write: told as a read.
+     *
+     * @param {number} address
+     */
+    const noPage = address=>Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
+        { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read',
+            ...inPageAt(address) });
+    /** Whether frame `frame` is paged out, trimmed or not filled yet. @param {number} frame */
+    const isAway = frame=>frames !== null && (ramWords[entryWord(frame)] & FRAME_AWAY) !== 0;
     /** A space's memory: every frame of it given its own place in the run's memory. */
     const mapped = spaced && mmuWord >= 0;
     if (mapped && keptAt < 0)
@@ -1460,18 +1468,18 @@ export function createCorkHost(config){
         }
     };
     /**
-     * `faultIn` for an access the wasm tier has begun, whose instruction's bytes it reads on
-     * where they lie: their frame `code` is pinned meanwhile, as a wait for bytes leaves the
-     * section.
+     * `faultIn` for an access that goes on in frame `beside` where it lies - the wasm tier's
+     * instruction's bytes, the other end of a copy: that one is pinned meanwhile, as a wait
+     * for bytes or for room leaves the section.
      *
-     * @param {number} frame @param {number} code
+     * @param {number} frame @param {number} beside
      */
-    const bringBeside = (frame, code)=>{
+    const bringBeside = (frame, beside)=>{
         if (frames === null)
         {
             return false;
         }
-        const pinned = frames.pin(code * 0x10000, 0x10000) === 'ok';
+        const pinned = frames.pin(beside * 0x10000, 0x10000) === 'ok';
         try
         {
             return faultIn(frame);
@@ -1480,7 +1488,7 @@ export function createCorkHost(config){
         {
             if (pinned)
             {
-                frames.release(code * 0x10000, 0x10000);
+                frames.release(beside * 0x10000, 0x10000);
             }
         }
     };
@@ -2050,6 +2058,27 @@ export function createCorkHost(config){
             : (address + entryOf(address) * 0x10000) >>> 0;
     };
     /**
+     * Where `address` lies, for an access that goes on to `next`: both frames are in the
+     * memory after, and stay where they lie until the section is left.
+     *
+     * @param {number} address @param {number} next
+     */
+    const placedWith = (address, next)=>{
+        for (;;)
+        {
+            // Placed again after each frame brought back: it may not have been held meanwhile.
+            const at = placed(address);
+            if (!isAway(frameOf(next)))
+            {
+                return at;
+            }
+            if (!bringBeside(frameOf(next), frameOf(address)))
+            {
+                throw noPage(next);
+            }
+        }
+    };
+    /**
      * The code byte at `address` for a report, 0 where none is backed: no frame is brought
      * back for it.
      *
@@ -2084,6 +2113,8 @@ export function createCorkHost(config){
     /**
      * Whether `[address, address + length)` lies in frames apart in the RAM: one
      * of its frames' entries is not the first's (one entry is one run of the RAM).
+     * A frame brought back may have put out one before it, so they are looked at
+     * again, and a range still coming back then is taken piece by piece.
      *
      * @param {number} address @param {number} length
      */
@@ -2092,15 +2123,30 @@ export function createCorkHost(config){
         {
             return false;
         }
-        const first = entryOf(address);
-        for (let frame = frameOf(address) + 1; frame <= frameOf(address + length - 1); frame++)
+        const low = frameOf(address);
+        const high = frameOf(address + length - 1);
+        if (low === high)
         {
-            if (entryOf(frame * 0x10000) !== first)
+            return false;
+        }
+        for (let look = 0; look < 2; look++)
+        {
+            const first = entryOf(address);
+            let brought = false;
+            for (let frame = low + 1; frame <= high; frame++)
             {
-                return true;
+                brought = isAway(frame) || brought;
+                if (entryOf(frame * 0x10000) !== first)
+                {
+                    return true;
+                }
+            }
+            if (!brought)
+            {
+                return false;
             }
         }
-        return false;
+        return true;
     };
     /**
      * The span in pieces each in one frame: its offset, length and where its
@@ -2242,8 +2288,9 @@ export function createCorkHost(config){
      */
     const splitWord = address=>{
         const size = 0x10000 - address % 0x10000;
-        const low = placed(address);
-        const high = placed(long ? address + size : (address + size) >>> 0);
+        const next = long ? address + size : (address + size) >>> 0;
+        const low = placedWith(address, next);
+        const high = placed(next);
         let word = 0;
         if (holds(low, size))
         {
@@ -2275,8 +2322,8 @@ export function createCorkHost(config){
      * thread on another executor (3.4 M of 157 M reads in a probe). A long one
      * - a texture, a file read - has no such reader and keeps the copy.
      *
-     * @param {Uint8Array} bytes @param {number} offset
-     * @param {number} length @param {number} address
+     * @param {Uint8Array} bytes  not a view of the RAM that overlaps the target (`shift`)
+     * @param {number} offset @param {number} length @param {number} address
      */
     const copyIn = (bytes, offset, length, address)=>{
         if (length > WORDWISE_BYTES || (address & 3) !== 0)
@@ -2297,6 +2344,41 @@ export function createCorkHost(config){
         for (; at < length; at++)
         {
             ram[address + at] = bytes[offset + at];
+        }
+    };
+    /**
+     * Bytes moved within the RAM, whatever overlaps: a short move to an aligned
+     * place a dword at a time as `copyIn`'s, from the end the bytes move toward, so
+     * none is written over before it is read; any other by the array's own memmove.
+     *
+     * @param {number} to @param {number} from @param {number} length  both ends held
+     */
+    const shift = (to, from, length)=>{
+        if (length > WORDWISE_BYTES || (to & 3) !== 0)
+        {
+            ram.copyWithin(to, from, from + length);
+            return;
+        }
+        const whole = length & ~3;
+        if (to > from)
+        {
+            for (let at = length - 1; at >= whole; at--)
+            {
+                ram[to + at] = ram[from + at];
+            }
+            for (let at = whole - 4; at >= 0; at -= 4)
+            {
+                dataWords[(to + at) / 4] = ramData.getInt32(from + at, true);
+            }
+            return;
+        }
+        for (let at = 0; at < whole; at += 4)
+        {
+            dataWords[(to + at) / 4] = ramData.getInt32(from + at, true);
+        }
+        for (let at = whole; at < length; at++)
+        {
+            ram[to + at] = ram[from + at];
         }
     };
     // A dword's bytes for the store that cannot go as one word: written
@@ -2365,13 +2447,16 @@ export function createCorkHost(config){
         }
     };
     /**
-     * The translator reads only RAM already present. Leave the rest zero.
+     * The translator reads only RAM already present. Leave the rest zero. Held to `held` as
+     * `holds` is, not to the view's length: in a record of a game on a machine of 2 GiB V8's
+     * Maglev (13.6) found a place in it past that length, and hot code's bytes were kept as
+     * zeros. No small program shows it yet.
      * @param {Uint8Array} out @param {number} offset @param {number} size @param {number} at
      */
     const codePiece = (out, offset, size, at)=>{
-        if (at < ram.length)
+        if (at < held)
         {
-            out.set(ram.subarray(at, Math.min(at + size, ram.length)), offset);
+            out.set(ram.subarray(at, Math.min(at + size, held)), offset);
         }
     };
 
@@ -2714,24 +2799,25 @@ export function createCorkHost(config){
             moved[TSC_SAMPLE] = Math.floor((at - tscBase) * TICKS_PER_MS);
         }
     };
-    /** @type {((read: (budget?: number) => number, budget?: number) => number) | null} */
-    let tscAnswered = null;
-    /** @param {number} [budget] */
-    const readTsc = budget=>(tscAnswered === null ? countTsc(budget)
-        : tscAnswered(countTsc, budget));
-    /** @param {number} [budget]  From the interpreter every read takes a fresh sample. */
+    /** The counter read, into `moved[LAST_TSC]`: a double handed on by value is an object made
+     * at every read. @param {number} [budget]  From the interpreter every read takes a fresh
+     * sample. */
     const countTsc = budget=>{
         const ran = budget === undefined ? TSC_LOOK_WORK : tscBudget - budget;
         if (tscLooks++ % TSC_LOOK_EVERY === 0 || ran < 0 || ran >= TSC_LOOK_WORK)
         {
             sampleTsc(budget);
         }
-        const count = shared === null
-            ? Math.max(moved[LAST_TSC] + 1, moved[TSC_SAMPLE])
-            : shared.later(moved[TSC_SAMPLE]);
-        moved[LAST_TSC] = count;
+        if (shared === null)
+        {
+            moved[LAST_TSC] = Math.max(moved[LAST_TSC] + 1, moved[TSC_SAMPLE]);
+        }
+        else
+        {
+            shared.later(moved, TSC_SAMPLE, LAST_TSC);
+        }
         // A read of the shared page after the counter must never go backwards.
-        const milliseconds = Math.floor(count / TICKS_PER_MS);
+        const milliseconds = Math.floor(moved[LAST_TSC] / TICKS_PER_MS);
         if (milliseconds !== mirroredMs)
         {
             mirror ??= shared?.mirrored() ?? null;
@@ -2742,7 +2828,28 @@ export function createCorkHost(config){
                 countForward(mirror.words, mirror.at[1], milliseconds);
             }
         }
-        return count;
+    };
+    /** @param {number} [budget] */
+    const countedTsc = budget=>{
+        countTsc(budget);
+        return moved[LAST_TSC];
+    };
+    /** @type {((read: (budget?: number) => number, budget?: number) => number) | null} */
+    let tscAnswered = null;
+    /** An interpreted `rdtsc`. */
+    const readTsc = ()=>(tscAnswered === null ? countedTsc() : tscAnswered(countedTsc));
+    const tscWord = new Float64Array(stateBuffer, layout.tsc, 1);
+    /** A translated one (`EngineImports.rdtsc`). @param {number} budget */
+    const putTsc = budget=>{
+        if (tscAnswered === null)
+        {
+            countTsc(budget);
+            tscWord[0] = moved[LAST_TSC];
+        }
+        else
+        {
+            tscWord[0] = tscAnswered(countedTsc, budget);
+        }
     };
     const ports = createPorts(()=>readTsc() / TICKS_PER_MS);
     // A slow slice's account of itself reads the clock around every range the
@@ -2839,7 +2946,7 @@ export function createCorkHost(config){
         // RAM held, nothing, which a copy keeps as zeros.
         read: (/** @type {number} */ address)=>{
             const at = placed(address);
-            return at < ram.length ? ram[at] : 0;
+            return at < held ? ram[at] : 0;
         },
         readBytes: (/** @type {number} */ start, /** @type {number} */ end)=>{
             const bytes = new Uint8Array(end - start);
@@ -2848,7 +2955,7 @@ export function createCorkHost(config){
         },
         imports: {
             trap: raiseTrap,
-            rdtsc: readTsc,
+            rdtsc: putTsc,
         },
         onFramesMapped: (/** @type {boolean} */ strayed)=>{
             if (spaceRun === null || runLeft !== null)
@@ -3483,9 +3590,11 @@ export function createCorkHost(config){
         return retired;
     };
 
+    /** What `watchStores` has the interpreter's stores go through. @type {any} */
+    let storesSeen;
     const openInterpreter = ()=>{
         const options = {
-            writeTrace: trace,
+            writeTrace: storesSeen ?? trace,
             memory,
             layout,
             rdtsc: readTsc,
@@ -3723,9 +3832,11 @@ export function createCorkHost(config){
      * `hlt` would; a `trap` exit re-looks-up wherever the handler left eip.
      *
      * @param {number} maxInstructions
+     * @param {boolean} [exact]  by the interpreter alone, which ends at the very instruction
+     *     asked for: a region looks at its budget where it loops or leaves
      * @returns {number}
      */
-    const runSlice = (/** @type {number} */ maxInstructions)=>{
+    const runSlice = (maxInstructions, exact = false)=>{
         // Between slices this thread holds no frame's delta: what waited on it is done.
         frames?.settle();
         section?.enter();
@@ -3735,15 +3846,15 @@ export function createCorkHost(config){
             // this look is open, so no code made for it runs after.
             gatherRun();
             followRun();
-            return runSliceInside(maxInstructions);
+            return runSliceInside(maxInstructions, exact);
         }
         finally
         {
             section?.leave();
         }
     };
-    /** @param {number} maxInstructions */
-    const runSliceInside = maxInstructions=>{
+    /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
+    const runSliceInside = (maxInstructions, exact)=>{
         const sliceAt = clock();
         const wallAt = now();
         if (sharedAt >= 0)
@@ -3832,7 +3943,7 @@ export function createCorkHost(config){
                 formMs += clock() - formAt;
             }
             const at = eip();
-            const entry = runtime.entryOf(at, x87Top());
+            const entry = exact ? -1 : runtime.entryOf(at, x87Top());
             if (entry >= 0)
             {
                 // With `timings`: what the tier ran in place of the run's misses,
@@ -3957,7 +4068,7 @@ export function createCorkHost(config){
                 continue;
             }
             const interpretAt = clock();
-            const stepped = interpretRange(at, Math.min(remaining, INTERPRET_CHUNK), false,
+            const stepped = interpretRange(at, Math.min(remaining, INTERPRET_CHUNK), exact,
                 jumpedIn);
             interpretMs += clock() - interpretAt;
             interpreted += stepped;
@@ -4113,6 +4224,47 @@ export function createCorkHost(config){
         countWrite(length);
         framePieces(address, length, copyPiece, bytes, from);
         invalidate(address, length);
+    };
+
+    /**
+     * memmove inside the guest's memory: pieces that lie in one frame at both ends,
+     * the last first where the bytes move up onto themselves.
+     *
+     * @param {number} to @param {number} from @param {number} length  checked by the caller
+     */
+    const moveData = (to, from, length)=>{
+        const target = hostAt(to);
+        const source = hostAt(from);
+        if (mapped)
+        {
+            writesBacked(target, target + length);
+        }
+        countWrite(length);
+        const up = target > source && target < source + length;
+        for (let done = 0; done < length;)
+        {
+            const left = length - done;
+            // How far each end is from its frame's edge, on the side still to go.
+            const size = mmuWord < 0 ? left : up
+                ? Math.min(left, (target + left - 1) % 0x10000 + 1,
+                    (source + left - 1) % 0x10000 + 1)
+                : Math.min(left, 0x10000 - (target + done) % 0x10000,
+                    0x10000 - (source + done) % 0x10000);
+            const offset = up ? left - size : done;
+            const at = placedWith(target + offset, source + offset);
+            const bytes = placed(source + offset);
+            reach(at + size);
+            if (!holds(bytes, size) || acrossEngine(at, size))
+            {
+                copyPiece(padded(bytes, size), 0, size, at);
+            }
+            else
+            {
+                shift(at, bytes, size);
+            }
+            done += size;
+        }
+        invalidate(target, length);
     };
 
     /** @type {Record<string, any>} */
@@ -4328,6 +4480,23 @@ export function createCorkHost(config){
         },
         halted: ()=>halted,
         haltedFlag: ()=>(halted ? 1 : 0),
+        /**
+         * Has every store the JavaScript interpreter makes, as `runSlice`'s `exact` runs all
+         * of them, made by `seen`: before the first one, for a run that is recorded.
+         * @param {(address: number, length: number, store: () => boolean) => void} seen
+         */
+        watchStores(seen){
+            if (trace)
+            {
+                throw new Error('watchWrites watches the stores already: a run is recorded'
+                    + ' without it');
+            }
+            /** @param {number} address @param {number} length @param {number} _
+             * @param {() => boolean} store */
+            const through = (address, length, _, store)=>seen(address, length, store);
+            storesSeen = engine.storeObserver(through);
+            interpreter = null;
+        },
         /** @param {number} value */
         setHaltedFlag(value){
             halted = value !== 0;
@@ -4470,6 +4639,7 @@ export function createCorkHost(config){
         writePhysical: writeBlock,
         writePhysicalInto,
         writeData: writeBlock,
+        moveData,
         /**
          * A dword the host stores into data: one word into the RAM, nothing
          * made for it, where it lies whole in the RAM clear of the engine's
@@ -5407,13 +5577,14 @@ export function createCorkHost(config){
                 name);
         host.traced = trace.overlaps;
         for (const name of ['writePhysical', 'writeData', 'writePhysicalInto', 'writeU32Data',
-            'fillData', 'wrote', 'markWritten'])
+            'fillData', 'moveData', 'wrote', 'markWritten'])
         {
             const access = host[name];
             host[name] = (/** @type {any[]} */ ...args)=>{
-                const length = name === 'writeU32Data' ? 4 : name === 'fillData' ? args[2]
-                    : name === 'writePhysical' || name === 'writeData'
-                        ? args[3] ?? args[1].length - (args[2] ?? 0) : args[1];
+                const length = name === 'writeU32Data' ? 4
+                    : name === 'fillData' || name === 'moveData' ? args[2]
+                        : name === 'writePhysical' || name === 'writeData'
+                            ? args[3] ?? args[1].length - (args[2] ?? 0) : args[1];
                 host.traceWrite(args[0], length, name, ()=>{
                     access(...args);
                     return true;
@@ -5428,7 +5599,7 @@ export function createCorkHost(config){
         const inside = section;
         for (const name of /** @type {const} */ (['readPhysical', 'contiguousPhysical',
             'foldPhysical', 'readInto', 'readU32', 'readU32sInto', 'readF32', 'writePhysical',
-            'writeData', 'writePhysicalInto', 'writeU32Data', 'fillData']))
+            'writeData', 'moveData', 'writePhysicalInto', 'writeU32Data', 'fillData']))
         {
             const access = /** @type {(...args: any[]) => any} */ (host[name]);
             // Four, the most one takes: a list of them was an array made at each access.
