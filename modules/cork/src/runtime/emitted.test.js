@@ -291,6 +291,8 @@ const EMITTED = {
     249: '9597e911469cae36',
     // An executor past the first lays out its own tables alone, so every table lies elsewhere.
     250: '48bd1fc05cc85f2b',
+    // An offset of a quadword is a whole address, where its high half was left out.
+    251: '0a186d2b393666dd',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -457,6 +459,10 @@ function digest(){
             run: { at: 32 << 20, bytes: 2 << 20 }, ...width,
             code: [0x8b, 0x03, 0x89, 0x03, 0xc3] }).wasm);
     }
+    // At an offset past 4 GiB: mov eax, [0x100200100]; ret.
+    hash.update('far offset:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        ramSize: 2 << 20, bits: 64, space: 2 ** 33,
+        code: [0xa1, 0x00, 0x01, 0x20, 0, 1, 0, 0, 0, 0xc3] }).wasm);
     return hash.digest('hex').slice(0, 16);
 }
 

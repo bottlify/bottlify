@@ -67,6 +67,9 @@ function programOf(seed, bits, home){
     const wide = bits === 64 ? [0x48] : [];
     /** @param {number} rm  6 esi, 7 edi @param {number} reg */
     const at = (rm, reg)=>[0x80 | reg << 3 | rm, ...le(pick(0x80) - 0x40 | 0)];
+    /** An operand at an address of the code's own. @param {number} reg */
+    const fixed = reg=>[...bits === 64 ? [4 | reg << 3, 0x25] : [5 | reg << 3],
+        ...le((pick(4) === 0 && !home ? TWIN : NEAR) + 0x100 + pick(0x80))];
     const forms = [
         ()=>[0x8b, ...at(6, 0)], //                      mov eax, [esi+d]
         ()=>[0x33, ...at(7, 3)], //                      xor ebx, [edi+d]
@@ -78,9 +81,13 @@ function programOf(seed, bits, home){
         ()=>[0xf3, 0x0f, 0x6f, ...at(6, 1), 0xf3, 0x0f, 0x7f, ...at(7, 1)], // movdqu, twice
         ()=>[0x50, 0x53, 0x58, 0x5b], //                 push eax; push ebx; pop eax; pop ebx
         ()=>[0xc1, 0xc3, 1 + pick(30)], //               rol ebx, n
+        // mov eax, [fixed]; xor ebx, [fixed]; add eax, [fixed]
+        ()=>[0x8b, ...fixed(0), 0x33, ...fixed(3), 0x03, ...fixed(0)],
         ...far ? [
             ()=>[0x4a, 0x8b, 0x84, 0xc6, ...at(6, 0).slice(1)], // mov rax, [rsi+r8*8+d]
             ()=>[0x42, 0x89, 0x9c, 0xc6, ...at(6, 0).slice(1)], // mov [rsi+r8*8+d], ebx
+            // mov al / eax, [offset]; mov [offset], al / eax: the offset a quadword
+            ()=>[0xa0 + pick(4), ...le(NEAR + 0x100 + pick(0x80)), ...le(1)],
             // push [rsp]; add dword [rsp], 3; pop rax
             ()=>[0xff, 0x34, 0x24, 0x83, 0x04, 0x24, 3, 0x58],
         ] : [],
