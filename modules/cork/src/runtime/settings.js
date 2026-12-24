@@ -249,6 +249,10 @@ export const SETTINGS = {
     functionStops: { kind: 'debug', value: false,
         doc: '`true` stops a region at a block of its function that another region holds, on no'
             + ' loop of the function, where a scan of the program\'s image knows it.' },
+    // A bytecode interpreter's loop was formed again for each case and each return into one.
+    switchOnce: { kind: 'test', value: false,
+        doc: 'A region too small for the cases of a loop\'s switch ends at that switch where'
+            + ' another region holds it, rather than holding as many of them again.' },
     // What no store holds formed where it is emitted (`first-batch.js`).
     formsApart: { kind: 'debug', value: true,
         doc: '`false` forms every new region on the engine\'s thread, rather than on the'

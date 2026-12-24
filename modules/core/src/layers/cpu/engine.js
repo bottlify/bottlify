@@ -359,6 +359,8 @@ export function engineContractProblem(engineModule, url){
  *     runs hot, where a scan of its image knows it. Default false.
  * @property {boolean} [functionStops]  A region stopped at a block of its function another
  *     region holds, on no loop of the function, by the same scan. Default false.
+ * @property {boolean} [switchOnce]  A region too small for the cases of a loop's switch ends at
+ *     that switch where another region holds it. Default false.
  * @property {boolean} [formsApart]  A region no store holds is formed by the translator that
  *     emits it, not on the engine's thread. Default true.
  * @property {boolean} [helpers]  A call to a compiler's or C runtime's function the dictionary

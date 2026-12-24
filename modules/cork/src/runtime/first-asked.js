@@ -121,6 +121,7 @@ export function createFirstAsked(state){
             around: { buffer: memory.buffer,
                 held: settings.translateOnce === false ? null : tables(),
                 images: settings.functionStops === true ? rt.imageScans.told() : [],
+                switchOnce: settings.switchOnce === true,
                 seen: rt.seen === null ? null : rt.seenPlace,
                 stacks: !rt.loose || (emitLayout.codeBase ?? 0) !== 0 ? null
                     : codeShared === null ? { pages: [...stackPages] }
