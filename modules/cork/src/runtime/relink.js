@@ -349,6 +349,37 @@ export function createRelink(state){
     const reformDue = ()=>callsDue.size > 0 || reformsWanted.size > 0;
 
     /**
+     * Where another executor's relink is in the store, what it covers here moves to it now,
+     * whether or not this one would relink - else each held its own copy - and with no
+     * translator: the modules are made.
+     *
+     * @param {any} store @returns {boolean} whether it looks for them now
+     */
+    const takeRelinked = store=>{
+        const stored = codeShared?.relinksStored() ?? storedSeen;
+        if (adopting !== null || relinkQueue !== null || stored === storedSeen || store === null)
+        {
+            return adopting !== null;
+        }
+        storedSeen = stored;
+        quietElsewhere = true;
+        const waiting = [...regions].filter(record=>!record.linked);
+        if (waiting.length === 0)
+        {
+            adoptionLeft = false;
+            return false;
+        }
+        if (!adopt(waiting, store, (left, moved)=>{
+            adoptionLeft = left.length > 0 && (adoptionLeft || moved > 0);
+        }))
+        {
+            return false;
+        }
+        counts.adoptions++;
+        return true;
+    };
+
+    /**
      * One step of a relink, when the translator is otherwise idle: once enough
      * batch modules have gathered and none has come for `relinkQuiet` instructions
      * of translated code, the running regions go in chunks of `relinkRegions` to be
@@ -369,25 +400,9 @@ export function createRelink(state){
             {
                 return true;
             }
-            // Another executor's relink is in the store: what it covers here moves to it
-            // now, whether or not this one would relink - else each held its own copy.
-            const stored = codeShared?.relinksStored() ?? storedSeen;
-            if (stored !== storedSeen && store !== null)
+            if (takeRelinked(store))
             {
-                storedSeen = stored;
-                quietElsewhere = true;
-                const waiting = [...regions].filter(record=>!record.linked);
-                if (waiting.length === 0)
-                {
-                    adoptionLeft = false;
-                }
-                else if (adopt(waiting, store, (left, moved)=>{
-                    adoptionLeft = left.length > 0 && (adoptionLeft || moved > 0);
-                }))
-                {
-                    counts.adoptions++;
-                    return false;
-                }
+                return false;
             }
             if (!relinkGathered())
             {
@@ -403,7 +418,8 @@ export function createRelink(state){
                 return false;
             }
             // shortcut: an executor whose thread went while relinking keeps the claim, and
-            // the others relink no more; a claim with an age, if a run shows it.
+            // the others relink no more, though a pool lends each a translator for it now and
+            // then (`relinkDue`); a claim with an age, if a run shows it.
             if (codeShared !== null && store !== null)
             {
                 if (!codeShared.claimRelink())
@@ -1075,6 +1091,7 @@ export function createRelink(state){
         reformStep,
         reformDue,
         relinkDue,
+        takeRelinked,
         copiesStep,
     };
 }

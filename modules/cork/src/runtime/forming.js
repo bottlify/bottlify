@@ -338,6 +338,10 @@ export function createForming(state){
         const quiet = !batchesOut() && toPublish.length === 0;
         if (quiet && freeTranslator() === null && translatorComes())
         {
+            if (!hasHot() && rt.takeRelinked(keeps))
+            {
+                return 0;
+            }
             if (copiesWanted.size > 0 || rt.reformDue() || rt.relinkDue())
             {
                 rt.wantTranslator();
