@@ -7,9 +7,9 @@
 /**
  * Whose a thread's heap is, by module of the source: from a snapshot of a build that keeps its
  * names (`npm run build -w @bottlify/core -- --readable`), whose chunks say where each module
- * begins, and the list of its scripts beside it, as `run/thread-heaps.mjs --snapshots DIR`
- * leaves both. A function is its module's by where it stands, a variable by where it is declared,
- * and anything else the nearest one's that leads to it.
+ * begins, as `run/thread-heaps.mjs --snapshots DIR` leaves it. A function is its module's by where
+ * it stands, a variable by where it is declared, and anything else the nearest one's that leads
+ * to it.
  *
  *     node tools/read/heap-by-module.mjs <DIR/thread.heapsnapshot> --dist DIST [--top 25]
  *         [--diff <earlier.heapsnapshot>] [--within MODULE]
@@ -58,8 +58,9 @@ const moduleAt = (chunk, line)=>chunk.lines.findLast(one=>one.line <= line)?.mod
  * Each thing's owner: the module of the nearest function or variable that leads to it, by the
  * strong edges, breadth first. What two modules hold alike is the nearer one's, or the first's.
  *
- * @param {any} snapshot  parsed @param {(scriptId: number) => Chunk | null} chunkOf  null for a
- *     script that is not ours
+ * @param {any} snapshot  parsed @param {(url: string | undefined, script: number) => Chunk | null}
+ *     chunkOf  by the script's address, which an older V8 does not say, and its number: null for
+ *     one that is not ours
  */
 export function heapByModule(snapshot, chunkOf){
     const { node_types: [nodeTypes], edge_types: [edgeTypes], node_fields: { length: NODE },
@@ -104,14 +105,19 @@ export function heapByModule(snapshot, chunkOf){
     };
     /** The functions, and the chunk of each. @type {Map<number, Chunk>} */
     const functions = new Map();
+    const fields = snapshot.snapshot.meta.location_fields;
+    const scriptAt = fields.indexOf('script_object_index');
     for (let at = 0; at < locations.length; at += PLACE)
     {
-        const chunk = chunkOf(locations[at + 1]);
+        // The script's node is named by its address.
+        const url = scriptAt < 0 ? undefined
+            : /\S+:\/\/\S+$/.exec(nameOf(locations[at + scriptAt] / NODE))?.[0];
+        const chunk = chunkOf(url, locations[at + fields.indexOf('script_id')]);
         if (chunk)
         {
             const closure = locations[at] / NODE;
             functions.set(closure, chunk);
-            own(closure, moduleAt(chunk, locations[at + 3]));
+            own(closure, moduleAt(chunk, locations[at + fields.indexOf('line')]));
         }
     }
     // The scope a chunk's modules share: a variable of it is its declarer's.
@@ -222,20 +228,20 @@ export function heapByModule(snapshot, chunkOf){
 
 /** @param {string} file @param {string} dist */
 function read(file, dist){
-    /** @type {Record<string, string>} */
-    const scripts = JSON.parse(readFileSync(file.replace(/\.heapsnapshot$/, '.scripts.json'),
-        'utf8'));
-    /** @type {Map<number, Chunk | null>} */
+    /** @type {Map<string, Chunk | null>} */
     const known = new Map();
-    return heapByModule(JSON.parse(readFileSync(file, 'utf8')), id=>{
-        if (!known.has(id))
+    return heapByModule(JSON.parse(readFileSync(file, 'utf8')), url=>{
+        if (url === undefined)
         {
-            const path = scripts[id] ? new URL(scripts[id]).pathname : '';
-            // The build is served under `/dist/`; the page's other scripts are the instrument's.
-            const [, own] = /^\/dist\/(.+\.js)$/.exec(path) ?? [];
-            known.set(id, own ? modulesOf(readFileSync(join(dist, own), 'utf8')) : null);
+            return null;
         }
-        return known.get(id) ?? null;
+        if (!known.has(url))
+        {
+            // The build is served under `/dist/`; the page's other scripts are the instrument's.
+            const [, own] = /^\/dist\/(.+\.js)$/.exec(new URL(url).pathname) ?? [];
+            known.set(url, own ? modulesOf(readFileSync(join(dist, own), 'utf8')) : null);
+        }
+        return known.get(url) ?? null;
     });
 }
 

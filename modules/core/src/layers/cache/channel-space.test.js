@@ -495,9 +495,10 @@ test('a worker owner\'s scratches and holds are held under its names, one past a
         // Each room is all the cache places for it.
         const heldBytes = grainsOf(300_000) + grainsOf(50_000) + grainsOf(20 << 20);
         assert.deepEqual(said.during.figures, { scratches: 1, holds: 2, held: 3, heldBytes,
-            grows: 2, refused: 0, byName: { blit: { held: 1, bytes: grainsOf(300_000) },
-                resource: { held: 1, bytes: grainsOf(50_000) },
-                large: { held: 1, bytes: grainsOf(20 << 20) } },
+            grows: 2, refused: 0, byName: Object.fromEntries(
+                Object.entries({ blit: 300_000, resource: 50_000, large: 20 << 20 })
+                    .map(([name, length])=>[name, { held: 1, bytes: grainsOf(length),
+                        most: grainsOf(length) }])),
             spare: { rooms: 0, bytes: 0, asked: { resource: 1, large: 1 },
                 taken: { blit: 2, resource: 1, large: 1 } } });
         assert.deepEqual(said.during.holding, { holds: 3, bytes: heldBytes },

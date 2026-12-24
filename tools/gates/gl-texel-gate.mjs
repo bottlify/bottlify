@@ -83,10 +83,9 @@ function blockOf(random, kind){
 }
 
 /** @typedef {{ name: string, levels: number, steps: any[], expected: number[][][],
- *     blocks: boolean, packs: boolean, cube?: boolean, loss?: string }} Case
+ *     blocks: boolean, packs: boolean, cube?: boolean }} Case
  *     `blocks`, it stays blocks as BC; `packs`, and as ASTC, which has no room for a block's
- *     fourth colour; `loss`, what the ASTC road says it cannot do: a copy out of a texture
- *     decoded for such a colour; `expected`, each level's texels, or each face's of a `cube` */
+ *     fourth colour; `expected`, each level's texels, or each face's of a `cube` */
 
 /**
  * The DXT1 cases of one seed: each format, the fourth colour coming by each way in.
@@ -153,11 +152,20 @@ export function blockCases(seed){
         add('a block of three colours written into it after it is drawn',
             [whole(patched), { kind: 'look' }, sub(base.slice(24))], [base]);
         // A copy between the format with alpha and the one without is an error (18.3.2 of 4.5).
-        add('the fourth colour copied into it', [whole(base), whole(black, 0, 1),
-            { kind: 'look' }, { kind: 'copied' }], [black]);
-        if (format !== SRGB_DXT1)
+        for (const [from, into, name] of /** @type {[number[], number[], string][]} */ ([
+            [black, base, 'the fourth colour copied into it'],
+            [base, black, 'copied out of one with no fourth colour, itself with one'],
+            [black, patched, 'the fourth colour copied over its own'],
+            [mended, base, 'no fourth colour copied into it']]))
         {
-            cases[cases.length - 1].loss = 'glCopyImageSubData copied nothing';
+            // Of 2 by 2 blocks: all of them, and the upper left one's place in the lower right.
+            for (const part of [false, true])
+            {
+                const box = part ? { from: 0, into: 4, side: 4 } : { from: 0, into: 0, side: 8 };
+                add(`${name}, ${part ? 'a block' : 'whole'}`, [whole(into), whole(from, 0, 1),
+                    { kind: 'look', both: true }, { kind: 'copied', ...box }],
+                [part ? [...into.slice(0, 24), ...from.slice(0, 8)] : from]);
+            }
         }
     }
     return cases;
@@ -297,17 +305,10 @@ async function main(){
                 continue;
             }
             let wrong = 0;
-            let lost = 0;
             /** @type {Set<string>} */
             const told = new Set();
             cases.forEach((c, k)=>{
                 const { seen, error, said, refused, decoded, transcoded } = results[k];
-                if (road === 'ASTC' && c.loss && said.length === 1
-                    && said[0].includes(c.loss))
-                {
-                    lost++;
-                    return;
-                }
                 const differs = wrongIn(c, seen);
                 // A road that quietly went by another would prove nothing.
                 const left = road === 'BC' && c.blocks && decoded > 0 ? 'its blocks were decoded'
@@ -325,10 +326,9 @@ async function main(){
                     }
                 }
             });
-            const right = cases.length - wrong - lost;
+            const right = cases.length - wrong;
             console.log(`${road}: ${right} of ${cases.length} textures read as the`
-                + ` specification has them, by ${STAGES.length} stages each`
-                + (lost ? `; ${lost} copies lost, and said to be` : ''));
+                + ` specification has them, by ${STAGES.length} stages each`);
             failed += wrong;
         }
     });

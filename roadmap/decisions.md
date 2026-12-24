@@ -1826,27 +1826,7 @@ process's executor, stays as a debugging switch. *2026-10-31.* A thread at home 
 executor is not sent away for a visitor there that mostly runs under 2 ms between two waits
 (`VISIT_MS`, chosen): a sound thread's few microseconds sent a game's main thread to another
 executor for the whole run, each of its calls crossing back. It waits the visitor out; nothing is
-moved on a reckoned gain. *2026-12-22.* Nor is a thread that ran there last, whatever its home, as
-long as visits cost it a tenth of what it runs or less (`VISIT_SHARE`, chosen; settled by what a call
-costs from another executor, on a real machine: the visits' share at which staying costs as much as
-the calls would): short visits can fill an executor, and the thread that stayed had a fifth of it
-while the other idled. Doom 3's load
-is one thread's work, that thread at home on the second executor: its sound thread's 0.3 ms sent it
-there 477 times, for 84 % of the load's instructions, and 198 084 of its calls crossed back; now 16
-times, for 0.2 %, and 1022 (512 MB, two executors, a run each). This says on which executor a thread
-runs; whose turn it is among equals on one is A311. Past that tenth, or beside a visit of 2 ms or
-more, the one that runs shorter between its waits goes to the other executor and the longer stays:
-while the longer went, Doom 3's main thread did half its work in play there (12 of 25 thousand
-million instructions in 105 s of the demo's Underground), its draws crossing back; now 0.4 %, as
-with neither rule. Two shapes pay for it, seen in the scheduler's fake and in no program: two threads
-of about 3 ms of work and 3 of wait beside a long one at home on the second executor had 1576 ms of
-work a second between the three and have 1439, the long one sharing the first where it had the second
-to itself; and of two long threads the one here pays for a visitor alone. One case is left as it is:
-a thread first run while a visitor has this executor goes to its home and is called back only when
-nothing runs here for `IDLE_RECALL_MS`. Counting short visits as idleness was tried for it, ten ms of
-it undone by each of theirs, and not taken: no program has shown the case. One whose engine's thread
-answers such calls by the ten thousand would.
-*2026-12-24.*
+moved on a reckoned gain. *2026-12-22.*
 
 **Visual C++ 7.1's to 10's x87 transcendentals are the host's functions, not the runtime's SSE2
 code.** A call to `_CIsin`, `_CIcos`, `_CItan`, `_CIatan`, `_CIasin`, `_CIacos`, `_CIlog`,
@@ -3113,8 +3093,9 @@ the old bytes instead. A frame that cannot be zeroed is mapped again; a reservat
 takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
 `VirtualQuery` answer by blocks and do not change. *2026-12-18.*
 
-**A302. A managed buffer's bytes are guest memory's alone, and a lock waits where a draw not played
-yet has still to read them.** Direct3D keeps a managed resource's system copy and one on the GPU.
+**A302. A Direct3D 8 or 9 buffer's bytes are guest memory's alone unless it is dynamic, and a lock
+waits where a draw not played yet has still to read them.** Direct3D keeps a managed resource's
+system copy and one on the GPU, and a default one's on the GPU, whose memory a lock lends out.
 Here the lock hands out the system copy, guest memory, and the renderer kept a third in the run's
 cache to upload from; now it sends the unlock's bytes straight from guest memory. Reading them back
 from the GPU instead would make a lock wait for a frame. What the processor reads of such a buffer to
@@ -3124,7 +3105,9 @@ bits) among its indices is rewritten too, and looking for one at every strip wou
 indices: they are looked through when the program next locks any of them to write, and if one is there
 the lock returns once the draws before it are played. A lock that finds none costs 5 us at 3000
 indices drawn, 39 at 30000 and 140 to 280 at 100000 (16-bit, median of 200 locks, node 24 over a
-test's shared memory; in a browser not measured). *2026-12-21, indices 2026-12-22.*
+test's shared memory; in a browser not measured). A dynamic buffer keeps the third copy: its many
+small writes gather there for one upload a frame. *2026-12-21, indices 2026-12-22, the default and
+system pools 2026-12-24.*
 
 **A303. Views of one file agree at the edges of a turn, through the file.**
 Windows keeps one copy of a file's pages, which every view and handle reads and writes. Here the
@@ -3199,18 +3182,15 @@ turns counted in instructions left that thread some 4 % (a frame of 8000 host ca
 the thread done in 8.0 s and not in 14; medians of five runs). On two executors or three neither
 changes: 11.3 and 11.4 ms. *2026-12-22.*
 
-**A311. A thread keeps its place among its equals for 3 ms of the processor, however many turns
+**A311. A thread keeps its place among its equals for 5 ms of the processor, however many turns
 that is.** The host looks every quarter of a millisecond, and that is its own business: on Windows a
 thread runs until its quantum is used, it waits or it gives its turn away. Losing its place at each
 look, a thread was cut in half between two calls that belong together, a file's seek and its read.
-A thread whose wait ends goes before its equals, behind those woken earlier, unless it has had 5 ms
-of the processors more than the ready thread, of its priority or above, that has had the least;
-`Sleep(0)` and `SwitchToThread` put it behind them. Time slept, suspended or spent waiting for the
-host is not saved up: a thread back from it has had as much as the least of those of its priority or
-above. One above them all, a sound's at time-critical priority, never stood longer than the 0.25 ms
-turn it woke in, before or now. A305's raise is above all this. The 3 ms are chosen, not Windows' (some 30 ms
-there): at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms. Medians
-of five runs, the lookups of three, Node 24.24.0, 4 cores:
+What it used is one figure, kept through its waits. A thread whose wait ends goes before its equals,
+behind those woken earlier, unless its quantum is used; `Sleep(0)` and `SwitchToThread` put it
+behind them. A305's raise is above all this. The 5 ms are chosen, not Windows' (some 30 ms there):
+at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms. Medians of five
+runs, the lookups of three, Node 24.24.0, 4 cores:
 
 | | instruction turns | 0.25 ms turns | with the 5 ms |
 | --- | --- | --- | --- |
@@ -3221,35 +3201,8 @@ of five runs, the lookups of three, Node 24.24.0, 4 cores:
 | calls of a `Sleep(0)` loop beside an equal, a run (3 runs) | 2172 | 2150 | 330 |
 
 The first column never lets the computing thread finish: that is why the short turn exists. The
-price: on one executor one run of five had 42 frames of 450 over 25 ms, the others 2 to 6. The
-table is from before 2026-12-24, when what a thread had was counted from its last turn at the back,
-however long it slept in between, and a used 5 ms sent it behind its equals at a wait's end: 1 ms of
-work and 10 of wait by turns was late in 333 waits of 1666 beside one computing thread, by 5 ms, by
-35 beside seven. Now none that asks for no more than its part is (virtual clock,
-`kernel/internal/turns.itest.js`).
-
-Windows raises a thread's priority when its wait ends and lowers it a level at each time slice it
-completes ([Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts)).
-That was tried and starves: one that waits before each slice ends never completes it, and its equals
-had nothing until A305's raise. A wait that pays for the quantum by its length was tried in four
-forms: two threads that wait by turns pay for one another, and on several executors a wait was paid
-for by what ran elsewhere while a thread stood here for 1.75 s, in 2 mixes of 1600. Comparing what
-threads had needs neither. The quantum was 5 ms; what it and the lead allowed at a wait's end buy,
-over 2400 mixes, 800 on each of one, two and three executors, 2 s of a virtual clock each:
-
-| quantum, lead | longest stand of a ready thread, ms | waits ended late, % |
-| --- | --- | --- |
-| 5, the rule before | 40, 20, 10 | 12.5, 9.9, 5.7 |
-| 5, 5 | 55, 26, 17 | 8.4, 6.4, 2.7 |
-| 5, 3 | 55, 28, 14 | 14.2, 10.2, 5.3 |
-| 3, 3 | 33, 15, 45 | 10.7, 8.7, 3.6 |
-| 3, 5: taken | 33, 15, 9 | 2.8, 3.6, 1.5 |
-| 2, 5 | 25, 12, 7 | 3.7, 3.6, 1.6 |
-
-The lookups cut in half, the reason for a quantum, are as they were: 16 of 3000 at 3 ms, 17 at 2, 29
-at 5, 25 with the rule before, medians of five runs that spread from 12 to 66. The price: a thread
-of 1 ms of work and 1 of wait has half the processor beside one that computes, its part, where it
-had a third. *2026-12-22, revised 2026-12-24.*
+price: on one executor one run of five had 42 frames of 450 over 25 ms, the others 2 to 6.
+*2026-12-22.*
 
 **A309. An object's value in a D3DX effect is a pointer of the process, a structure's members follow
 one another unpadded (`d3dx9/effect-model.js`).** A texture, a string or a shader takes four bytes of a
@@ -3445,6 +3398,18 @@ frame's draw of the same range was proven against, and drops the draws of that b
 (`tools/run/webkit-probe/index-order.html`). What a program writes goes to the GPU before a frame's
 first draw is encoded; what a Direct3D 11 view writes into an index buffer keeps its place among the
 frame's calls, and is not covered. No program that does so has been looked for. *2026-12-24.*
+
+**A332. With a graphics worker an OpenGL buffer's store that finds no room is a loss in the report
+and not `GL_OUT_OF_MEMORY`.** The worker alone keeps a buffer object's bytes and takes their room
+when it plays `glBufferData`, after the program has gone on; `glGetError` would have to wait for
+it at each call. The program is not told, the report is. Without a worker, and for a buffer the
+program has asked the bytes of, the error is raised as the specification has it. *2026-12-24.*
+
+**A333. A 64-bit process has Direct3D 1 to 7, which Windows' own 64-bit ddraw.dll has not.** There
+IDirectDraw7 hands out no IDirect3D7 and refuses a texture with E_NOINTERFACE (Wine's ddraw7.c,
+`is_ddraw64`); here both work as at 32 bits, one form for both widths. A program that asks and is
+answered draws, where on Windows it would have taken another way or stopped. Of Wine's checks at
+64 bits these stay failed: ddraw7.c 6354, 7792, 8456, 9614, 10530, 11134 and 13424. *2026-12-24.*
 
 **A340. In JavaScriptCore a bottle under 640 MiB reads memory by the frame table.** One run, faster
 in V8, is slower there where memory is short. Doom 3 in 512 MiB (Safari 26.6.2, M1, one executor, two

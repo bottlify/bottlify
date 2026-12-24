@@ -433,6 +433,22 @@ export function describeTogether(together){
     ...threads.map(([name, [instructions, ran, ready]])=>`  ${name}: stood ready ${
         (ready / 1000).toFixed(1)} s, ran ${(ran / 1000).toFixed(1)} s, retired ${
         (instructions / 1e6).toFixed(0)} M`)];
+ * Whether translated code reads the program's memory at a constant or by the frame table
+ * (`flatSpace`). Loud where by the table: a program that does little but read and write ran 1.45
+ * times slower so (24.12.2026), and figures of two runs on different roads say nothing.
+ *
+ * @param {any} cork  the translator's figures, or null
+ * @returns {string}
+ */
+export function describeMemoryRoad(cork){
+    if (typeof cork?.oneRun !== 'boolean')
+    {
+        return 'memory: oneRun not measured';
+    }
+    return cork.oneRun ? 'memory: oneRun true, read at a constant'
+        : `!!! oneRun: false, THE SLOW ROAD: ${cork.noRunFor ?? 'no reason given'}; a bottle under`
+            + ' 512 MB (640 in Safari) has none, and its figures are not to be set beside a larger'
+            + ' one\'s !!!';
 }
 
 /**

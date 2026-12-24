@@ -687,6 +687,7 @@ export function createDeviceRings(ringAt){
 /**
  * @typedef {Object} ShadowDeps
  * @property {(bytes: number) => number} allocate     Guest memory.
+ * @property {(address: number) => void} [free]  where it goes back (`close`)
  * @property {GuestPort} guest  the guest's memory: the block's words read in
  *     place, nothing kept past the call that read it
  * @property {(address: number, length: number) => number} [placedRun]  where a span
@@ -821,17 +822,32 @@ export function createShadow(deps){
     let taking = false;
 
     const { guest } = deps;
+    /** The heap's blocks the device's memory lies in, as the heap gave them (`close`). */
+    /** @type {number[]} */
+    const spans = [];
+    /** The blocks of `adoptBuffer`, whose memory is not this device's. @type {Set<number>} */
+    const adopted = new Set();
+    /** Whether the device is over: nothing is placed for it again. */
+    let closed = false;
     /** @param {number} bytes @returns {number} a page-aligned span, or 0 */
     const allocatePage = bytes=>{
         // Two pages, so that a whole page is ours whichever boundary the
         // allocation straddles.
         const span = deps.allocate(bytes + PAGE);
+        if (span !== 0)
+        {
+            spans.push(span);
+        }
         // Unsigned: a block above 2 GB is a key of the host's maps, and the
         // guest hands it back as the unsigned word it reads.
         return span === 0 ? 0 : ((span + PAGE - 1) & ~(PAGE - 1)) >>> 0;
     };
     /** @param {number} bytes @returns {number} a span out of the resource pages, or 0 */
     const carve = bytes=>{
+        if (closed)
+        {
+            return 0;
+        }
         if (pool.left < bytes)
         {
             pool.at = allocatePage(PAGE);
@@ -1690,9 +1706,27 @@ export function createShadow(deps){
         if (ringTally.on && commandReader !== null && !taking && commandReader.waiting() > 0)
         {
             ringTally.played(why, syncNow, commandReader.taken);
-            return;
         }
-        syncNow();
+        else
+        {
+            syncNow();
+        }
+        if (closed && !taking)
+        {
+            giveBack();
+        }
+    };
+    /** The device's memory back to the heap: nobody reads it once the ring is played to its end,
+     * whose records go to the graphics worker as copies. */
+    const giveBack = ()=>{
+        // A Direct3D 7 buffer outlives its device: free for another's block to take.
+        adopted.forEach(block=>guest.set32(block + BUFFER.DEVICE, 0));
+        adopted.clear();
+        blocks.clear();
+        address = 0;
+        commands = 0;
+        commandReader = null;
+        spans.splice(0).forEach(span=>deps.free?.(span));
     };
     /** What asks for the next play of the ring, for the tally. */
     let asking = UNNAMED;
@@ -1715,7 +1749,7 @@ export function createShadow(deps){
 
     /** The block, made and mirrored on first use. */
     const place = ()=>{
-        if (address === 0)
+        if (address === 0 && !closed)
         {
             address = allocatePage(PAGES * PAGE);
             if (address !== 0)
@@ -1926,6 +1960,20 @@ export function createShadow(deps){
         },
 
         /**
+         * The device's last reference went, and with it every resource with a block here: the ring
+         * is played to its end and the memory goes back, under the device's lock, so a routine of
+         * another thread is out of it. Inside a take, once that is over.
+         */
+        close(){
+            closed = true;
+            if (address !== 0 && !taking)
+            {
+                asking = 'the device let go of';
+                holding(syncAll);
+            }
+        },
+
+        /**
          * The ring played once it holds `least` bytes of records, at no call of
          * the program's: between the engine's turns, so the graphics worker plays
          * a frame while the program builds it, rather than all of it at the
@@ -2042,8 +2090,26 @@ export function createShadow(deps){
             });
             blocks.set(block, { buffer, hostLocked: guest.u32(block + BUFFER.LOCKED) !== 0 });
             blockOf.set(buffer, block);
+            adopted.add(block);
             return true;
         },
+
+        /** An adopted buffer is gone, the ring played, and its block goes back. @param {ShadowBuffer} buffer */
+        forgetBuffer(buffer){
+            const block = blockOf.get(buffer);
+            if (block === undefined)
+            {
+                return;
+            }
+            blockOf.delete(buffer);
+            for (const known of [blocks, lockedInGuest, heldLocks, adopted])
+            {
+                known.delete(block);
+            }
+        },
+
+        /** Whether the device is over (`close`). */
+        over: ()=>closed,
 
         /**
          * A texture's block, made on first use: how many levels it has, where

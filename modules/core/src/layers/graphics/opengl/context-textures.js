@@ -31,6 +31,7 @@ import {
     isTextureComplete, keepRgba, levelKey, markDirty as markLevelDirty, noteBlocks,
     noteFourthColour, ownRgba, replaceBytes, rgbaCache,
 } from './objects.js';
+import { GL_TEXTURE_SLOTS } from '../seam/block.js';
 import { collectDeleted, giveBackTexture } from './deleted-objects.js';
 import { transform } from './matrix.js';
 import { CONVENTIONAL_UNITS, TEXTURE_UNITS } from './state.js';
@@ -657,6 +658,17 @@ export function installTextureCalls(context, kernel){
             kernel.side.texCoordsVersion += changed ? 1 : 0;
         },
         activeUnit: ()=>active,
+        /**
+         * A unit's texture of each of `GL_TEXTURE_SLOTS`, into `words` from `at`.
+         *
+         * @param {number} unit @param {Uint32Array} words @param {number} at
+         */
+        unitTextures(unit, words, at){
+            for (let slot = 0; slot < GL_TEXTURE_SLOTS.length; slot++)
+            {
+                words[at + slot] = units[unit].bindings.get(GL_TEXTURE_SLOTS[slot]) ?? 0;
+            }
+        },
 
         /**
          * @param {number} query
@@ -3461,6 +3473,18 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
+        // The device copies between textures it holds in one form, and DXT1 has two there where
+        // it packs those with no fourth colour (`gpu.js` bcFormatOf): both go by the one's.
+        for (let k = 0; k < depth; k++)
+        {
+            const read = sliceOf(source, srcZ + k)?.level;
+            const written = sliceOf(destination, dstZ + k)?.level;
+            if (read && written && (read.fourthColour || written.fourthColour))
+            {
+                noteFourthColour(read);
+                noteFourthColour(written);
+            }
+        }
         const device = kernel.gpuBacked() && kernel.copyImage?.(
             { texture: source.texture, renderbuffer: source.renderbuffer, level: srcLevel,
                 x: srcX, y: srcY, z: srcZ },
@@ -3472,10 +3496,6 @@ export function installTextureCalls(context, kernel){
         {
             const read = sliceOf(source, srcZ + k);
             const written = sliceOf(destination, dstZ + k);
-            if (written && read?.level.fourthColour)
-            {
-                noteFourthColour(written.level);
-            }
             const raw = read ? readRaw(read.level, { ...from, z: read.z, depth: 1 }) : null;
             if (!written || !raw)
             {

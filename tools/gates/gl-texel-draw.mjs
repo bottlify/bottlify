@@ -133,8 +133,9 @@ export function openTexels(gpu, road){
                         step.width, step.height, step.format, data?.length, data);
                     break;
                 case 'copied':
-                    gl.glCopyImageSubData(names[1], GL.TEXTURE_2D, 0, 0, 0, 0, names[0],
-                        GL.TEXTURE_2D, 0, 0, 0, 0, SIDE, SIDE, 1);
+                    gl.glCopyImageSubData(names[1], GL.TEXTURE_2D, 0, step.from, step.from, 0,
+                        names[0], GL.TEXTURE_2D, 0, step.into, step.into, 0, step.side,
+                        step.side, 1);
                     break;
                 case 'texels':
                     gl.glTexImage2D(GL.TEXTURE_2D, 0, step.format, SIDE, SIDE, 0, step.given,
@@ -153,8 +154,12 @@ export function openTexels(gpu, road){
                     break;
                 }
                 default:
-                    bind(0);
-                    await look(['program']);
+                    // Drawn, a texture's bytes are the device's.
+                    for (const which of step.both ? [1, 0] : [0])
+                    {
+                        bind(which);
+                        await look(['program']);
+                    }
             }
         }
         bind(0);

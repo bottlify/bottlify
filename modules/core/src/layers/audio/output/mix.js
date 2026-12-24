@@ -983,6 +983,14 @@ function playVoiceBlock(slot, engine, block, blockFrames, arena, outputRate, pla
  */
 export function mixBlock(played, block, blockFrames){
     const outputRate = played.rate.look()[OUTPUT_RATE];
+    const counts = played.counts;
+    // The first block is counted before a slot is read: until then the engine frees what it
+    // closes itself (`settle`, `mixer.js`).
+    const first = counts.words[BLOCKS] === 0;
+    if (first)
+    {
+        counts.set(BLOCKS, 1);
+    }
     let maxProduced = 0;
     for (let slot = 0; slot < played.slots.length; slot++)
     {
@@ -993,9 +1001,8 @@ export function mixBlock(played, block, blockFrames){
             maxProduced = produced;
         }
     }
-    const counts = played.counts;
     counts.begin();
-    counts.put(BLOCKS, counts.words[BLOCKS] + 1);
+    counts.put(BLOCKS, counts.words[BLOCKS] + (first ? 0 : 1));
     if (maxProduced < blockFrames)
     {
         counts.put(STARVED_BLOCKS, counts.words[STARVED_BLOCKS] + 1);

@@ -18,57 +18,65 @@
  * different states share it with a chance far below anything a session sees.
  */
 
-/** @param {number} hash @returns {number} */
-const finish = hash=>{
-    let h = hash;
-    h ^= h >>> 16;
-    h = Math.imul(h, 0x85ebca6b);
-    h ^= h >>> 13;
-    h = Math.imul(h, 0xc2b2ae35);
-    h ^= h >>> 16;
-    return h | 0;
+/**
+ * Adds a pair's two mixes to a hash's halves, or takes them away. The mixes are written out and
+ * not answered by a function each: a number of 32 bits handed back is an object made.
+ *
+ * @param {Int32Array} hash @param {number} key @param {number} value
+ * @param {1 | -1} sign
+ */
+const mix = (hash, key, value, sign)=>{
+    let low = Math.imul(key ^ 0x9e3779b9, 0x85ebca6b) ^ (value | 0);
+    let high = Math.imul(value | 0, 0xcc9e2d51) ^ Math.imul((key + 0x7f4a7c15) | 0, 0x1b873593);
+    low = Math.imul(low ^ low >>> 16, 0x85ebca6b);
+    low = Math.imul(low ^ low >>> 13, 0xc2b2ae35);
+    high = Math.imul(high ^ high >>> 16, 0x85ebca6b);
+    high = Math.imul(high ^ high >>> 13, 0xc2b2ae35);
+    hash[0] += sign * (low ^ low >>> 16);
+    hash[1] += sign * (high ^ high >>> 16);
 };
-
-/** @param {number} key @param {number} value */
-const mixLow = (key, value)=>finish(Math.imul(key ^ 0x9e3779b9, 0x85ebca6b) ^ (value | 0));
-/** @param {number} key @param {number} value */
-const mixHigh = (key, value)=>finish(Math.imul(value | 0, 0xcc9e2d51)
-    ^ Math.imul((key + 0x7f4a7c15) | 0, 0x1b873593));
 
 /** @extends {Map<number, number>} */
 export class HashedStates extends Map {
     /** The hash's two halves; set before any pair is, since nothing is passed to the constructor. */
-    low = 0;
-    high = 0;
+    #hash = new Int32Array(2);
+
+    get low(){
+        return this.#hash[0];
+    }
+
+    get high(){
+        return this.#hash[1];
+    }
 
     /** @param {number} key @param {number} value */
     set(key, value){
-        if (super.has(key))
+        const old = super.get(key);
+        if (old === value)
         {
-            const old = /** @type {number} */ (super.get(key));
-            this.low = ((this.low | 0) - mixLow(key, old)) | 0;
-            this.high = ((this.high | 0) - mixHigh(key, old)) | 0;
+            return this;
+        }
+        if (old !== undefined)
+        {
+            mix(this.#hash, key, old, -1);
         }
         super.set(key, value);
-        this.low = ((this.low | 0) + mixLow(key, value)) | 0;
-        this.high = ((this.high | 0) + mixHigh(key, value)) | 0;
+        mix(this.#hash, key, value, 1);
         return this;
     }
 
     /** @param {number} key */
     delete(key){
-        if (super.has(key))
+        const old = super.get(key);
+        if (old !== undefined)
         {
-            const old = /** @type {number} */ (super.get(key));
-            this.low = ((this.low | 0) - mixLow(key, old)) | 0;
-            this.high = ((this.high | 0) - mixHigh(key, old)) | 0;
+            mix(this.#hash, key, old, -1);
         }
         return super.delete(key);
     }
 
     clear(){
         super.clear();
-        this.low = 0;
-        this.high = 0;
+        this.#hash.fill(0);
     }
 }

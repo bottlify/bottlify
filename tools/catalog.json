@@ -27,7 +27,7 @@
    ],
    "sample": "The Swapper undefined -- TheSwapper.exe\n  ran for 13ms, 4 guest instructions\nstopped: exited with 3221225477\nerrors -- what the engine did not do:\n  mscoree.dll!_CorExeMain: not implemented, answered with nothing\n1 imports nothing claimed:\n  mscoree.dll  (1)\n\nframes: 4 mapped (1 paged out) in 2 runs of one delta, 1 distinct deltas; the largest 4 at 0xc1710000; frames/runs by kind: own 4/2, lent 0/0, shared 0/0, unknown 0/0, past 0/0, null 65531/3; backed since open: map 3, ZERO 1, fill 1, disk 0, lend 0; placement: alternate 0, single takes 0, spaces 1\nframe audit: 0 of 3890 entries disagree with their frame\n    relinked functions: 40: taken 40; held for records on the disk 1 chunks, 10 ms, longest 10 ms; 0 records not there, 0 not waited for\n    module lives: instances 41 made, 0 collected, 41 alive, 31 past the 10 held; compiled 41 made, 41 alive; held by kind: batch 4 (5 regions), relinked 5 (35 regions), adopted 1 (16 regions)\n  store modules: 12 held (0.0 MiB), 30 added, 5 sent again, 18 let go, of them 18 retired after replacement or eviction\n  page file: 8.0 MiB held for 8 pieces being written (at most 9.0 MiB, put past 8.0 MiB), 26 holds taken; 12.0 MiB in 12 pieces in the cache, 12 put (12.0 MiB), 20 brought into memory to be written, 0 copied as another held them; 0 writes refused, 0 contents handed out",
    "source": "tools/cdp_test/reports/game-2026-11-14T03-28-29-645Z.txt (a run of steam-231160 without its .NET runtime; it printed \"undefined\" for the missing version, which the title line now leaves out). Separate frames line from Node 26.15.0, image-frames.fixture.js host with 64 MiB RAM, three pages mapped, one discarded and read, one of two source pages read; the frame audit line from a Doom 3 demo run (3f84befac918afe335547b36, --memory 512, 300 s) on core e108ce089 with Cellar 1a915de, 2026-12-19; the relinked functions line from 40 seeded functions in batches of 3, one translation worker, a store in a run's cache (as stored-functions.test.js runs them), Node 24.22.3 x64, 2026-12-22; the module lives line from the second of two executors meeting new code every turn while the first relinks (shared-code.test.js, no collection run), Node 26.15.0, 2026-12-19; the store modules line from the same pieces in 6 waves run by a process over a link to a store that keeps its modules (store-link.test.js), Node 26.15.0, 2026-12-19; the page file line from a 32-bit program writing a word into each MiB of a 20 MiB file of its bundle (tools/fixtures/file-programs.mjs, createApp on one thread), Node 24.22.3 x64, 2026-12-24",
-   "read": "The first lines are how the run ended (exit 0xC0000005 here); \"errors\" and \"imports nothing claimed\" are what the engine lacked, the first thing to implement. The rest of a report is the address space, the last host calls and, with flags, profiles and frames. The frames line shows frames/runs by kind. Changes of kind split local runs only. Null counts holes and past means physical offsets beyond RAM. Backing and placement count events since open, spaces counts the open spaces now. The frame audit line is Cellar's frames.audit at the run's end: entries that map a page not their frame's, or a frame away read with no check; any above 0 is a frame reading another's bytes or a page given back, named with its kind, bits, place and owner. The relinked functions line (cork section) counts a relink's or merge's regions as taken from the store's modules, or emitted again and why (no store to read: its records do not lie in the run's cache; no record or no module: gone, or still on the disk past the wait; other code, other options, another module since: the record is no longer of what runs), and how long relinks were held for records on the disk. The module lives line counts the translator's wasm instances and compiled modules made and collected: alive past held is code a relink replaced that something still keeps; it falls only after a collection, so a report read early overstates it; held by kind splits the held modules into batch (no relink gathered them), relinked here and adopted from another executor's relink, with their regions: many batch modules of a region or two are code no relink reached. The store modules line is what the run's thread keeps compiled for its processes (app.storeModules()): the retired count includes modules the holder dropped on request after replacement or eviction. A module another runtime still uses can stay charged until its last release. The page file line is what the programs wrote to their files: held is memory no disk relieves (its peak is what to look at when the cache ran out of room), in the cache is what may go to the disk; a refusal, a full disk or a piece not brought back ends the line with its reason.",
+   "read": "LOUD FIRST: `!!! oneRun: false, THE SLOW ROAD` is a bottle under 512 MB, in Safari 640, whose 32-bit code reads the frame table at each access (up to 1.45 times slower, 2026-12-24); its speed is not to be set beside a larger bottle's. The first lines are how the run ended (exit 0xC0000005 here); \"errors\" and \"imports nothing claimed\" are what the engine lacked, the first thing to implement. The rest of a report is the address space, the last host calls and, with flags, profiles and frames. The frames line shows frames/runs by kind. Changes of kind split local runs only. Null counts holes and past means physical offsets beyond RAM. Backing and placement count events since open, spaces counts the open spaces now. The frame audit line is Cellar's frames.audit at the run's end: entries that map a page not their frame's, or a frame away read with no check; any above 0 is a frame reading another's bytes or a page given back, named with its kind, bits, place and owner. The relinked functions line (cork section) counts a relink's or merge's regions as taken from the store's modules, or emitted again and why (no store to read: its records do not lie in the run's cache; no record or no module: gone, or still on the disk past the wait; other code, other options, another module since: the record is no longer of what runs), and how long relinks were held for records on the disk. The module lives line counts the translator's wasm instances and compiled modules made and collected: alive past held is code a relink replaced that something still keeps; it falls only after a collection, so a report read early overstates it; held by kind splits the held modules into batch (no relink gathered them), relinked here and adopted from another executor's relink, with their regions: many batch modules of a region or two are code no relink reached. The store modules line is what the run's thread keeps compiled for its processes (app.storeModules()): the retired count includes modules the holder dropped on request after replacement or eviction. A module another runtime still uses can stay charged until its last release. The page file line is what the programs wrote to their files: held is memory no disk relieves (its peak is what to look at when the cache ran out of room), in the cache is what may go to the disk; a refusal, a full disk or a piece not brought back ends the line with its reason.",
    "kind": "instrument"
   },
   {
@@ -2413,6 +2413,37 @@
     ]
   },
   {
+   "path": "tools/lib/gpu-trace.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "What the browser's GPU process did over some seconds, by thread and by Dawn's names, and its main thread's longest tasks (`game.mjs --gpu-trace FROM,TO`)",
+   "command": "",
+   "tests": [
+    "tools/lib/gpu-trace.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/tab-account.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Put a tab's whole memory in one table that adds up to its footprint: the bottle by who has room in it, both threads' heaps by section, the unnamed rest last",
+   "command": "",
+   "tests": [
+    "tools/lib/tab-account.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/take-tab.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Take that table from a run going on (`game.mjs --tab S`)",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/lib/memory-dump.mjs",
    "category": "lib",
    "kind": "library",
@@ -2565,6 +2596,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/once-programs.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Programs that show one picture through one drawing API (OpenGL, Direct3D 7, 8, 9, 11, DirectDraw 7) in a window that owes a paint, then sleep, or let the API go and draw there with GDI",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/vulkan-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
@@ -2634,6 +2674,15 @@
    "browser": false,
    "question": "A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport",
    "command": "node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/d3d9-scene-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 9 program shaped like a game's scene: draws by shader out of dynamic and managed buffers, textures with levels of detail, constants, a blend by a colour, a stencil, a scissor and an occlusion query, in a pass into a texture and one onto the screen, for what the graphics worker allocates a frame",
+   "command": "node tools/fixtures/d3d9-scene-program.mjs OUT.exe [FRAMES] [DRAWS] [RESERVE_MB]",
    "tests": []
   },
   {

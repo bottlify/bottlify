@@ -343,6 +343,7 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  * @param {(bytes: number) => number} [deps.allocate]
  *        Guest memory for the state a program sets without crossing into the
  *        host; without it every setter stays a trap.
+ * @param {(address: number) => void} [deps.free]  Where it goes back with the device.
  * @param {{ allocate: (bytes: number) => number, free: (address: number) => void }}
  *     [deps.privateHeap]  The process heap, where SetPrivateData keeps the bytes it is given.
  * @param {number} [deps.ringBytes]  A device's command ring's size (`shadow.js`).
@@ -377,7 +378,7 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  * @param {(window: number) => boolean} [deps.windowShown]  Whether a window and its
  *     ancestors are shown, which decides whether a present into it is (`present-window.js`);
  *     absent, every present is.
- * @param {(window: number, fullscreen: boolean) => void} [deps.shownIn]  Hears each
+ * @param {import('./present-window.js').ShownIn} [deps.shownIn]  Hears each
  *     picture shown, with its window (`present-window.js`).
  * @param {() => number} [deps.now]  The clock the display's raster runs on, in milliseconds.
  * @param {() => number} [deps.refresh]  The display's rate, in hertz: its raster's and its
@@ -391,7 +392,8 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  * @param {import('./shadow.js').ShadowPhases} [deps.phases]  Where a device's entry work is timed.
  */
 export function createDirect3D8Seam(
-    { focus: focusWindows = null, publisher, memory, screen, allocate, allocateCode, privateHeap,
+    { focus: focusWindows = null, publisher, memory, screen, allocate, free, allocateCode,
+        privateHeap,
         divergence, cursor, placeCursor, cursorAt, resolution, card = videoCard(), callGuest,
         currentThread, windowClientSize, windowExists, windowShown, shownIn,
         now = ()=>performance.now(), waitUntil, presented, refresh = ()=>REFRESH_HZ,
@@ -804,8 +806,10 @@ export function createDirect3D8Seam(
      * a full-screen device.
      *
      * @param {any} device @param {number} window  Where it goes.
+     * @param {any} [maker]  the swap chain, where it is not the device's own
      */
-    const shows = (device, window)=>presentWindows(window, fullScreen.has(device));
+    const shows = (device, window, maker = device)=>
+        presentWindows(window, fullScreen.has(device), maker);
 
     /**
      * A target or depth-stencil asked for with samples is made with one, and
@@ -3064,6 +3068,7 @@ export function createDirect3D8Seam(
                 const shadow = createShadow({
                     ringBytes,
                     allocate,
+                    free,
                     guest: memory.guest,
                     shared: memory.sharedMemory, placedRun: memory.placedRun,
                     pumpMemory: memory.pumpMemory,
@@ -3114,6 +3119,11 @@ export function createDirect3D8Seam(
                     } },
                 });
                 shadows.set(held.device, shadow);
+                // The last reference can be a resource's: the device's pointers end with it.
+                held.device.whenGone = ()=>{
+                    shadow.close();
+                    publisher.unpublish(held.device);
+                };
                 held.device.guestState = ()=>shadow.address();
                 // The device's count holds what is bound at a count of zero
                 // until it is unbound, which may be a record in the ring.
