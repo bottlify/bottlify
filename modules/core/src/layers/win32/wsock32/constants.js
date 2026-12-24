@@ -189,17 +189,18 @@ export const SO_ERROR = 0x1007;
 export const SO_TYPE = 0x1008;
 export const TCP_NODELAY = 0x0001;
 
-/** WSAStartup's WSADATA, laid out the way the guest compiled it. */
-export const WSADATA = Object.freeze({
-    wVersion: 0,
-    wHighVersion: 2,
-    szDescription: 4,
-    szSystemStatus: 261,
-    iMaxSockets: 390,
-    iMaxUdpDg: 392,
-    lpVendorInfo: 394,
-    SIZE: 400,
-});
+/**
+ * WSAStartup's WSADATA by the pointer's width: winsock2.h puts the limits and
+ * the vendor's pointer before the two texts under _WIN64.
+ */
+export const WSADATA = {
+    4: struct([['wVersion', 'u16'], ['wHighVersion', 'u16'], ['szDescription', 'u8', 257],
+        ['szSystemStatus', 'u8', 129], ['iMaxSockets', 'u16'], ['iMaxUdpDg', 'u16'],
+        ['lpVendorInfo', 'ptr']]),
+    8: struct([['wVersion', 'u16'], ['wHighVersion', 'u16'], ['iMaxSockets', 'u16'],
+        ['iMaxUdpDg', 'u16'], ['lpVendorInfo', 'ptr'], ['szDescription', 'u8', 257],
+        ['szSystemStatus', 'u8', 129]]),
+};
 
 /** What we tell a caller about ourselves, once it has asked. */
 export const WSADESCRIPTION = 'Bottlify Sockets';

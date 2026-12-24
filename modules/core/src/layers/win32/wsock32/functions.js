@@ -1614,22 +1614,23 @@ export function createWinsockFunctions(host){
                 started = true;
                 if (data !== 0)
                 {
-                    const block = new Uint8Array(WSADATA.SIZE);
+                    const at = WSADATA[POINTER].at(POINTER);
+                    const block = new Uint8Array(at.SIZE);
                     const view = new DataView(block.buffer);
                     // The version negotiated is the one asked for, capped at
                     // what we implement; the high version is what we could do.
                     const asked = requested & 0xffff;
-                    view.setUint16(WSADATA.wVersion, asked === 0 ? 0x0202 : asked, true);
-                    view.setUint16(WSADATA.wHighVersion, 0x0202, true);
-                    block.set(sz(WSADESCRIPTION), WSADATA.szDescription);
-                    block.set(sz(WSASYSSTATUS), WSADATA.szSystemStatus);
+                    view.setUint16(at.wVersion, asked === 0 ? 0x0202 : asked, true);
+                    view.setUint16(at.wHighVersion, 0x0202, true);
+                    block.set(sz(WSADESCRIPTION), at.szDescription);
+                    block.set(sz(WSASYSSTATUS), at.szSystemStatus);
                     // Winsock 2 says to ignore both limits and leaves them
                     // zero; a 1.x caller still reads them, and Windows tells
                     // it 32767 sockets and 65467-byte datagrams (Wine's
                     // sock.c test_startup). Zero there reads as no sockets.
                     const legacy = (asked & 0xff) < 2;
-                    view.setUint16(WSADATA.iMaxSockets, legacy ? 32767 : 0, true);
-                    view.setUint16(WSADATA.iMaxUdpDg, legacy ? 65467 : 0, true);
+                    view.setUint16(at.iMaxSockets, legacy ? 32767 : 0, true);
+                    view.setUint16(at.iMaxUdpDg, legacy ? 65467 : 0, true);
                     guest.setBytes(data, block);
                 }
                 return ok(0);

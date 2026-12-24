@@ -21,7 +21,7 @@ import { createLoopbackAdapter } from './loopback.js';
 import {
     AF_INET, FD_ACCEPT, FD_CLOSE, FD_CONNECT, FD_READ, FD_WRITE, FIONBIO, FIONREAD,
     INVALID_SOCKET, SOCKET_ERROR, SOCK_DGRAM, SOCK_STREAM,
-    SOL_SOCKET, SO_RCVBUF, SO_SNDBUF, SO_TYPE, WSADATA, WSAEINVAL, WSAEMSGSIZE, WSAENOTSOCK,
+    SOL_SOCKET, SO_RCVBUF, SO_SNDBUF, SO_TYPE, WSAEINVAL, WSAEMSGSIZE, WSAENOTSOCK,
     WSAEWOULDBLOCK,
     WSAHOST_NOT_FOUND, WSANOTINITIALISED, WSA_IO_PENDING, WS2_32_ORDINALS, WSOCK32_ORDINALS,
 } from './constants.js';
@@ -164,24 +164,32 @@ test('nothing works until WSAStartup, and then it does', ()=>{
     assert.notEqual(fx.call('socket', [AF_INET, SOCK_STREAM, 0]), INVALID_SOCKET);
 });
 
-test('WSAStartup fills in the version it agreed to', ()=>{
-    const fx = fixture();
-    assert.equal(fx.call('WSAStartup', [0x0101, OUT & ~3]), 0);
+// winsock2.h's WSADATA: under _WIN64 the limits and the vendor's pointer come before the texts.
+for (const [pointerSize, sockets, datagram, description, status, size] of
+    /** @type {[4 | 8, number, number, number, number, number][]} */ ([
+        [4, 390, 392, 4, 261, 400], [8, 4, 6, 16, 273, 408]]))
+{
+    test(`WSAStartup fills in the version it agreed to: ${pointerSize * 8} bits`, ()=>{
+        const base = pointerSize === 8 ? 2 ** 32 + 0x100000 : 0;
+        const fx = fixture({ pointerSize, at: base });
+        const { guest } = fx.host;
+        const data = base + 0x30000;
+        guest.fill(data, 0xcc, 512);
+        assert.equal(fx.call('WSAStartup', [0x0101, data]), 0);
+        assert.deepEqual([guest.u16(data), guest.u16(data + 2)], [0x0101, 0x0202],
+            'the version negotiated is the one asked for, the high one what we could do');
+        assert.deepEqual([guest.u16(data + sockets), guest.u16(data + datagram)], [32767, 65467],
+            'a 1.x caller is told the limits Windows reports');
+        assert.equal(guest.cstr(data + description, 64), 'Bottlify Sockets');
+        assert.equal(guest.cstr(data + status, 64), 'Running');
+        assert.deepEqual([guest.u8(data + size - 1), guest.u8(data + size)], [0, 0xcc],
+            'the structure whole, and nothing past it');
 
-    const view = new DataView(fx.bytes.buffer);
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.wVersion, true), 0x0101,
-        'the version negotiated is the one asked for');
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.wHighVersion, true), 0x0202,
-        'the high version is what we could do');
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.iMaxSockets, true), 32767,
-        'a 1.x caller is told the socket limit Windows reports');
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.iMaxUdpDg, true), 65467);
-
-    assert.equal(fx.call('WSAStartup', [0x0202, OUT & ~3]), 0);
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.iMaxSockets, true), 0,
-        'Winsock 2 leaves the limits it says to ignore at zero');
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.iMaxUdpDg, true), 0);
-});
+        assert.equal(fx.call('WSAStartup', [0x0202, data]), 0);
+        assert.deepEqual([guest.u16(data + sockets), guest.u16(data + datagram)], [0, 0],
+            'Winsock 2 leaves the limits it says to ignore at zero');
+    });
+}
 
 test('the last error belongs to the thread that caused it', ()=>{
     // A worker thread that fails a call must not have its reason overwritten by
