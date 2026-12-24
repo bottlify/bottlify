@@ -79,7 +79,8 @@ const short = async()=>{
             making(bitmap.bits);
             if (bitmap.bitCount !== 32)
             {
-                return surfaceForDibSection(bitmap, new Uint8Array(FRAME), bitmap.bits);
+                // A mask, every bit set.
+                return surfaceForDibSection(bitmap, new Uint8Array(FRAME).fill(255), bitmap.bits);
             }
             const bytes = window(bitmap.bits, FRAME);
             return Object.assign(surfaceForDibSection(bitmap, bytes, bitmap.bits) ?? {},
@@ -165,30 +166,38 @@ test('one the memory never holds both sides of is not drawn, and said as a loss'
     assert.equal(lost.length, 1);
 });
 
-test('a blit by a mask whose target goes out as the mask is taken is drawn on the target',
-    async()=>{
-        const { machine, putOut, foreign, first, onSurface } = await short();
-        const { fns, dc, at, section } = machine;
-        const from = section(128, 128);
-        fns.SelectObject.handler([from.dc, fns.CreateSolidBrush.handler([0x665544])]);
-        fns.PatBlt.handler([from.dc, 0, 0, 128, 128, PATCOPY]);
-        fns.PatBlt.handler([dc, 0, 0, 128, 128, BLACKNESS]);
-        const mask = section(128, 128, { bitCount: 1 });
-        let once = true;
-        onSurface(bits=>{
-            if (bits === mask.at && once)
-            {
-                once = false;
-                putOut(at);
-            }
+for (const name of ['MaskBlt', 'PlgBlt'])
+{
+    test(`${name} by a mask, its target gone out as the mask is taken, is drawn on the target`,
+        async()=>{
+            const { machine, putOut, foreign, first, onSurface } = await short();
+            const { fns, dc, at, section, view } = machine;
+            const from = section(128, 128);
+            fns.SelectObject.handler([from.dc, fns.CreateSolidBrush.handler([0x665544])]);
+            fns.PatBlt.handler([from.dc, 0, 0, 128, 128, PATCOPY]);
+            fns.PatBlt.handler([dc, 0, 0, 128, 128, BLACKNESS]);
+            const mask = section(128, 128, { bitCount: 1 });
+            let once = true;
+            onSurface(bits=>{
+                if (bits === mask.at && once)
+                {
+                    once = false;
+                    putOut(at);
+                }
+            });
+            // The three corners PlgBlt draws the source's to.
+            const corners = 0x200;
+            [0, 0, 128, 0, 0, 128].forEach((value, k)=>view.setInt32(corners + k * 4, value, true));
+            assert.equal(name === 'MaskBlt'
+                // Where the mask is 0 the background's operation: the source's too.
+                ? fns.MaskBlt.handler([dc, 0, 0, 128, 128, from.dc, 0, 0, mask.bitmap, 0, 0,
+                    (SRCCOPY & 0xffffff) * 256 + SRCCOPY])
+                : fns.PlgBlt.handler([dc, corners, from.dc, 0, 0, 128, 128, mask.bitmap, 0, 0]), 1);
+            assert.equal(once, false, 'the target went out as the mask was taken');
+            assert.equal(foreign(), 0);
+            assert.deepEqual(first(at), [0x66, 0x55, 0x44]);
         });
-        // Where the mask is 0 the background's operation: the source's too.
-        assert.equal(fns.MaskBlt.handler([dc, 0, 0, 128, 128, from.dc, 0, 0, mask.bitmap, 0, 0,
-            (SRCCOPY & 0xffffff) * 256 + SRCCOPY]), 1);
-        assert.equal(once, false, 'the target went out as the mask was taken');
-        assert.equal(foreign(), 0);
-        assert.deepEqual(first(at), [0x66, 0x55, 0x44]);
-    });
+}
 
 test('the screen\'s surfaces, and a window\'s context on one, are taken again once their pages'
     + ' moved', async()=>{
