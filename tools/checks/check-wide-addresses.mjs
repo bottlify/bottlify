@@ -77,24 +77,25 @@ import { testPageFile } from '../../modules/core/src/process/page-file.fixture.j
 import { ORIGINAL_EXPORT } from '../../modules/core/src/layers/win32/msvcrt/invalid-parameter.js';
 import { standIn } from './check-guest-pointers.mjs';
 import { checkReturns, cutsIn } from './check-wide-arguments.mjs';
-import { argBytesOf, partsOf, pointersOf, resultOf, shapeOf } from '../../modules/core/src/system/signature.js';
 import {
-    longAnswer, wholeAddresses, wholeNumbers, zeroExtendsOf,
+    argBytesOf, partsOf, pointersOf, resultOf, shapeOf, signatureIn,
+} from '../../modules/core/src/system/signature.js';
+import {
+    argumentPlan, longAnswer, typedArguments, zeroExtendsOf,
 } from '../../modules/core/src/layers/bridge/internal/arguments.js';
 import { logHost, testLog } from '../../modules/core/src/layers/log/testing.fixture.js';
 import { cpuForMemory } from '../../modules/core/src/layers/memory/cpu.fixture.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const LAYERS = join(ROOT, 'modules', 'core', 'src', 'layers');
 const KNOWN_FILE = new URL('./wide-addresses-known.json', import.meta.url);
 
 /** Where the two windows start: the low one where a 32-bit-safe program's memory is. */
 export const LOW = 0x00100000;
 export const HIGH = 0x90100000;
 /** Each window's bytes: the arguments' data first, then the layer's arena. */
-const WINDOW = 0x200000;
-const DATA = 0x10000;
-const ARENA = { offset: 0x40000, size: WINDOW - 0x40000 };
+export const WINDOW = 0x200000;
+export const DATA = 0x10000;
+export const ARENA = { offset: 0x40000, size: WINDOW - 0x40000 };
 
 /** What a stand-in throws for a member it does not have (`check-guest-pointers.mjs`). */
 const STAND_IN = 'STAND_IN';
@@ -105,7 +106,7 @@ const SMALL = 0x10;
 const PROBES = [16, 0x8000];
 
 /** Calls whose answer is the end of the process or thread, not a return. */
-const ENDS = /^(ExitProcess|ExitThread|FatalAppExit[AW]|FatalExit|FreeLibraryAndExitThread|RtlExitUserThread|RtlExitUserProcess|(Nt|Zw)Terminate(Process|Thread)|Terminate(Process|Thread|JobObject)|_?_?c?exit|_Exit|_amsg_exit|quick_exit|abort)$/;
+export const ENDS = /^(ExitProcess|ExitThread|FatalAppExit[AW]|FatalExit|FreeLibraryAndExitThread|RtlExitUserThread|RtlExitUserProcess|(Nt|Zw)Terminate(Process|Thread)|Terminate(Process|Thread|JobObject)|_?_?c?exit|_Exit|_amsg_exit|quick_exit|abort)$/;
 
 /**
  * What differs today, by `library!function`: the list only shrinks.
@@ -140,16 +141,18 @@ function argumentBytes(){
  * modules loaded for that base: made again once the two have parted.
  *
  * @param {number} base
+ * @param {{ bits?: 32 | 64, root?: string }} [of]  a 32-bit process's, or another checkout's layer
  */
-export async function layerAt(base){
+export async function layerAt(base, { bits = 64, root = ROOT } = {}){
     const query = `?at=${base}`;
     /** @param {string} path */
-    const load = path=>import(`${pathToFileURL(join(LAYERS, path)).href}${query}`);
+    const load = path=>import(`${pathToFileURL(join(root, 'modules/core/src/layers', path)).href}${
+        query}`);
     const { createMemoryModule } = await load('memory/module.js');
     const { createFilesystemModule } = await load('filesystem/module.js');
     const { win32Module } = await load('win32/module.js');
     // A handler that places its routine reads the code of the process's width.
-    await import('../../modules/core/scripts/guest-code/loaded.mjs');
+    await import(pathToFileURL(join(root, 'modules/core/scripts/guest-code/loaded.mjs')).href);
     const { createBrought } = await load('win32/brought.fixture.js');
     const window = new Uint8Array(WINDOW);
     /** @param {number} at @param {number} length */
@@ -237,7 +240,7 @@ export async function layerAt(base){
         provide: ()=>{},
     };
     const api = await createBrought(/** @type {any} */ ({
-        bits: 64,
+        bits,
         arena: { base: base + ARENA.offset, size: ARENA.size },
         idle: ()=>new Promise(()=>{}),
         fpu: standIn('fpu'),
@@ -248,6 +251,14 @@ export async function layerAt(base){
         base,
         window,
         libraries: api.libraries(),
+        /** What another layer of the engine, made over this one, publishes. */
+        above: async(/** @type {string} */ path, /** @type {string} */ name)=>{
+            const { [name]: module } = await load(path);
+            const made = await module.create({ pointerSize: bits / 8, bits }, { ...host,
+                /** @param {string} wanted */
+                requireApi: wanted=>(wanted === 'win32' ? api : host.requireApi(wanted)) });
+            return made.libraries();
+        },
         dispose: async()=>{
             await win32Module.dispose();
             await filesystemModule.dispose();
@@ -341,7 +352,7 @@ export async function mixedNumbers(layer, only = null){
                 continue;
             }
             called++;
-            const words = ((declared.argBytes ?? 0) >>> 2) + (thiscall ? 1 : 0);
+            const words = (declared.argBytes ?? 0) >>> 2;
             /** @type {Set<string>} */
             const where = new Set();
             const forms = [[0, false], [1, false], [0, true], [1, true], [2, true]].flatMap(
@@ -498,89 +509,6 @@ export function signatures(){
     };
 }
 
-/** MSVC's codes of a type that is a number: `I` unsigned int, `_K` unsigned __int64. */
-const MANGLED_NUMBERS = /^(?:[CDEFGHIJKMNO]|_[JKN])/;
-
-/**
- * The address places of a function by its MSVC name (`??2@YAPAXI@Z`,
- * operator new(unsigned int); `?allocate@?$allocator@D@std@@QEAAPEAD_K@Z`,
- * a member): such a name carries no comment the gate can read, but its
- * parameter types are in it. A pointer or reference (`P`, `Q`, `A`, `E` for
- * __ptr64, a qualifier, the type it points at) is an address, and so is a
- * member's `this`, its first argument; a number is none. Null for a name read
- * otherwise (a class, a back reference, a constructor, which has no return
- * type): every place is then tried.
- *
- * @param {string} name
- * @returns {number[] | null}
- */
-export function mangledPointers(name){
-    const global = /^\?[^@]*@Y[A-Z]/.exec(name);
-    if (global)
-    {
-        return mangledPlaces(name, global[0].length, false);
-    }
-    // A member's scope ends at an `@@` an access, `this`'s qualifiers and a
-    // calling convention follow; one inside a template argument is tried and
-    // fails to read.
-    for (const one of name.matchAll(/@@[ABEFIJMNQRUV]E?[A-D][A-H]/g))
-    {
-        const places = mangledPlaces(name, (one.index ?? 0) + one[0].length, true);
-        if (places)
-        {
-            return places;
-        }
-    }
-    return null;
-}
-
-/**
- * @param {string} name @param {number} at  where the return type starts
- * @param {boolean} member  a `this` first
- * @returns {number[] | null}
- */
-function mangledPlaces(name, at, member){
-    /** @returns {boolean | null} whether the type at `at` is an address; null for one not read */
-    const type = ()=>{
-        const number = MANGLED_NUMBERS.exec(name.slice(at));
-        if (number)
-        {
-            at += number[0].length;
-            return false;
-        }
-        if (name[at] === 'X')
-        {
-            at += 1;
-            return false;
-        }
-        if (/[PQA]/.test(name[at] ?? ''))
-        {
-            at += name[at + 1] === 'E' ? 3 : 2;
-            return type() === null ? null : true;
-        }
-        return null;
-    };
-    if (type() === null)
-    {
-        return null;
-    }
-    const places = member ? [0] : [];
-    for (let place = places.length; name.slice(at) !== '@Z' && name.slice(at) !== 'Z';
-        place += 1)
-    {
-        const pointer = type();
-        if (pointer === null)
-        {
-            return null;
-        }
-        if (pointer)
-        {
-            places.push(place);
-        }
-    }
-    return places;
-}
-
 /**
  * Whether two answers are the same call's at two bases. Either equal, or each
  * pointing at the same offset of its own window; and by the result's type:
@@ -682,7 +610,7 @@ export function writeDifferences(lowBefore, low, highBefore, high, lowBase, high
  * @param {Function} handler @param {number[]} args
  * @returns {Promise<{ answer?: unknown, threw?: string }>}
  */
-async function outcome(handler, args){
+export async function outcome(handler, args){
     try
     {
         const answer = handler(args);
@@ -834,12 +762,11 @@ export async function compare(low, high, only = null, rebuild = null){
             // flag handed an address differs by the base as its own value, a
             // length of 0x90100000 is negative as an int - no width's doing.
             const own = entry?.[ORIGINAL_EXPORT] ?? entry;
-            // The spec's own signature, else the comment the name is read from, else
-            // the decorated name's.
-            const typed = (own.sig !== undefined
-                ? shapeOf(own, { thiscall: own.convention === 'thiscall' }).addresses
-                : pointers.get(name) ?? mangledPointers(name))
-                ?.filter(place=>place < count);
+            // The spec's own signature or its decorated name's, else the comment the name is
+            // read from.
+            const form = { thiscall: own.convention === 'thiscall', name };
+            const typed = (signatureIn(own, form) !== undefined ? shapeOf(own, form).addresses
+                : pointers.get(name))?.filter(place=>place < count);
             // Without one, a place the spec itself lays out as a float or a
             // quadword's dword holds no address of its own and is not tried.
             const declared = shapeOf(own, { thiscall: own.convention === 'thiscall' });
@@ -892,8 +819,7 @@ export async function compare(low, high, only = null, rebuild = null){
                     const handed = owned ? shapeOf(owned,
                         { thiscall: owned.convention === 'thiscall', name }) : null;
                     const bridged = (/** @type {any[]} */ args)=>{
-                        wholeAddresses(handed?.addresses ?? null, args, args.high);
-                        wholeNumbers(handed?.numbers, args, args.high);
+                        typedArguments(argumentPlan(args.length, handed ?? {}), args, args.high);
                         return args;
                     };
                     const a = await outcome((mine?.[ORIGINAL_EXPORT] ?? mine).handler,

@@ -157,7 +157,8 @@ export function createSListFunctions(host){
      *     pop eax; push edx; push ecx; push eax; jmp <slist-push-list>
      */
     const pushListFast = {
-        argBytes: 16,
+        sig: 'PSLIST_ENTRY RtlInterlockedPushListSList(PSLIST_HEADER ListHead, '
+            + 'PSLIST_ENTRY List, PSLIST_ENTRY ListEnd, ULONG Count)',
         /** @param {TrapBuilder} builder */
         guest: builder=>{
             if (fastPush === 0)

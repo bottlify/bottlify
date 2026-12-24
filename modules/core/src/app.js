@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { gpuFacts } from './layers/graphics/webgpu/features.js';
 import { ByteRange, roomDenied } from './system/byte-range.js';
 import { createRunCursor, visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
@@ -904,8 +905,13 @@ export function coresHost(){
         oneCore: mobileOrSafari(scope.navigator ?? {}) };
 }
 
-/** The most cores a run that names none is given: an estimate, not a measurement. */
-export const AUTOMATIC_CORES = 8;
+/**
+ * The most cores a run that names none is given. A game's threads keep two busy, and each
+ * executor past them holds translations and a heap of its own: on eight processors six took
+ * 0.4 GB more of the tab than two in Call of Duty 4 and 0.8 GB more in Crysis, for no more
+ * frames (`roadmap/decisions.md` A326).
+ */
+export const AUTOMATIC_CORES = 2;
 
 /**
  * The cores a run that names none gets from where it runs. In a browser, the
@@ -3950,10 +3956,13 @@ async function startApp(options, onFailure){
         try
         {
             const drawing = await open(run);
-            // `shows`: the worker has the canvas; else its context, where the starter kept it.
-            const { screen = local.screen, shows = false } = /** @type {any} */ (drawing ?? {});
-            options = { ...options, device: { ...local, screen, ...drawing?.worker
-                ? { worker: drawing.worker, link: drawing.link, shows } : {} } };
+            // `shows`: the worker has the canvas; else its context, and a device, where the
+            // starter kept or made them.
+            const { screen = local.screen, device = local.device, queue = local.queue,
+                shows = false } = /** @type {any} */ (drawing ?? {});
+            options = { ...options, device: { ...local, screen, device, queue, ...drawing?.worker
+                ? { worker: drawing.worker, link: drawing.link, shows } : {} },
+            gpu: drawing?.adapter ?? options.gpu };
         }
         catch (e){
             if (!runGiven)
@@ -3962,6 +3971,10 @@ async function startApp(options, onFailure){
             }
             throw e;
         }
+    }
+    if (!options.gpu && options.device?.device)
+    {
+        options = { ...options, gpu: gpuFacts(options.device.adapter, options.device.device) };
     }
     if (options.memoryBudget === undefined)
     {
@@ -4197,7 +4210,8 @@ async function startApp(options, onFailure){
             options.processId ?? FIRST_PROCESS_ID,
             system.windows?.placed ?? null, options.device.frameClock?.count ?? (()=>0),
             ownedSpace(runCache.reader, runCache.own('frames')).space.hold,
-            detail=>events.emit('loss', { api: 'graphics', detail }), options.device.device)
+            detail=>events.emit('loss', { api: 'graphics', detail }),
+            ()=>options.device.device ?? options.device.own?.())
         : null;
     /** @type {any} */
     const presenter = options.graphics?.presenter ?? (options.device && !displayed
@@ -4556,7 +4570,8 @@ async function startApp(options, onFailure){
     // What every process's devices present comes back from the run's
     // graphics worker to the machine that opened it; where no process stands
     // on this thread, the system takes those frames to the run's presenter.
-    const shownHere = rootAcross && presenter && options.device?.worker && options.device.device
+    const shownHere = rootAcross && presenter && options.device?.worker
+        && (options.device.shows || options.device.device)
         ? connectGraphicsWorker({ worker: options.device.worker, link: options.device.link,
             device: options.device.device,
             ...options.device.shows ? {} : { presentTo: (/** @type {any} */ frame)=>
@@ -4700,7 +4715,7 @@ async function startApp(options, onFailure){
      * running beside it there.
      *
      * @type {Set<{ image: string, id: number, link: import('@bottlify/cellar').Link,
-     *     diagnostics: () => Promise<any>,
+     *     diagnostics: (whole?: boolean) => Promise<any>,
      *     profile: (worst: number) => Promise<any>,
      *     input: (event: any, size: { width: number, height: number } | null) => boolean,
      *     read: (address: number, length: number) => Promise<Uint8Array | null>,
@@ -4714,7 +4729,7 @@ async function startApp(options, onFailure){
      * their memory, and a list without it says the run has one process.
      *
      * @type {Set<{ image: string, id: number, beside: true,
-     *     diagnostics: () => Promise<any>,
+     *     diagnostics: (whole?: boolean) => Promise<any>,
      *     read: (address: number, length: number) => Uint8Array,
      *     hook: (address: number, how: any) => any }>}
      */
@@ -5033,7 +5048,7 @@ async function startApp(options, onFailure){
          * (`withHeldModules`), including how many it dropped on a runtime's
          * request after replacement or eviction. A run that keeps none says so.
          */
-        storeModules: ()=>translationStore?.stats?.()?.heldModules
+        storeModules: ()=>translationStore?.heldModules?.()
             ?? `${NOT_MEASURED}: this run keeps no compiled modules for its processes`,
         /**
          * A worker of the run's pool lent to a process of this app: its own
@@ -5068,7 +5083,7 @@ async function startApp(options, onFailure){
         // Its parent's TerminateProcess: this process's, not a server's that stands beside it.
         terminate: (/** @type {number} */ code)=>mainLine.current.terminate(code),
         /**
-         * Every process standing, each with its image and its own diagnostics:
+         * Every process standing, each with its image and its own diagnostics, whole:
          * the facade speaks for one of them, and an install several processes
          * deep that waits on itself shows nothing through one.
          *
@@ -5085,7 +5100,7 @@ async function startApp(options, onFailure){
             return Promise.all([
                 ...[...machines].map(async made=>({
                     image: images.get(made) || imagePath,
-                    diagnostics: await made.diagnostics(),
+                    diagnostics: await (made.debug.tables ?? made.diagnostics)(),
                     ...journal > 0 ? { journal: (made.log?.recent?.(journal) ?? [])
                         .map((/** @type {any} */ entry)=>({ time: entry.time,
                             text: String(entry.text) })) } : {},

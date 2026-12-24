@@ -18,7 +18,6 @@ sequenceDiagram
   P->>E: new Worker(engine.worker.js)
   P->>K: new Worker(log.worker.js)
   P->>E: the canvas as an OffscreenCanvas, the start request
-  E->>E: WebGPU device
   E->>G: new Worker(graphics.worker.js)
   G-->>E: its own WebGPU device is open
   E->>S: WebSocket /relay, if networking is wanted
@@ -44,7 +43,9 @@ sequenceDiagram
 
 The order matters in three places.
 
-- **The WebGPU device and the graphics thread open before the layers.** The engine's `createApp`
+- **The graphics thread opens before the layers, and with it the run's WebGPU device.** The engine
+  makes one of its own only where that thread does not open or does not show (SwiftShader), or a
+  Vulkan program makes its device. The engine's `createApp`
   receives the graphics thread in its device options (`device.worker`), so the `graphics` layer knows
   while it is being built where Direct3D and OpenGL will draw.
 - **The session is applied before the program's first instruction,** so the program sees its saves

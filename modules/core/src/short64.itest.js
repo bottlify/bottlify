@@ -57,7 +57,7 @@ async function run(what, { ram, machine, cores = 1, concurrency = 1, pageFile = 
                 });
             }
             const code = await app.run({ timeoutMs: 80_000 }) >>> 0;
-            const { metrics } = app.diagnostics().find((/** @type {any} */ table)=>
+            const { metrics } = (await app.debug.tables()).find((/** @type {any} */ table)=>
                 table.name === 'cpu');
             const { evictions, pagesIn } = metrics.cork.frameBacking;
             return { code, losses, evictions, pagesIn };

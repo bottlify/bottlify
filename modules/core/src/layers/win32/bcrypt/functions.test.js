@@ -271,7 +271,7 @@ test('an AES key imported from a BCRYPT_KEY_DATA_BLOB enciphers as one generated
     memory[0xa04] = 2;
     assert.equal(fns.BCryptImportKey.handler([algorithm, 0, 0x280, 0x320, 0, 0, 0xa00, 28, 0]),
         STATUS_INVALID_PARAMETER, 'a version that is not 1');
-    assert.equal(fns.BCryptGenerateKeyPair.handler(),
+    assert.equal(/** @type {any} */ (fns).BCryptGenerateKeyPair.handler(),
         STATUS_INVALID_HANDLE, 'no key pair: no such algorithm opens');
 });
 

@@ -104,6 +104,7 @@ function stubHost(){
             answeredElsewhere: ()=>{},
         },
         bridge: {
+            callerThread: ()=>null,
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},

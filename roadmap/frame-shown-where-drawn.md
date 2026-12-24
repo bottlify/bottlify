@@ -100,11 +100,9 @@ composes its windows in the program's own memory, so what a program may read bac
 - **Needed by:** Vulkan, which draws on the engine's thread; a run with no worker.
 - **Asked, not drawn with:** the adapter's name and features, which the program is told; the worker's
   device answers those as it opens.
-- **Made at every start today:** one adapter request, one device, one canvas context. No textures,
-  buffers or pipelines until the first picture; then a texture for each process, and more for windows
-  over a picture, a composition or a gamma ramp.
-- So where no Vulkan asks, one device the less a run, made only when asked for. What that saves in
-  time and memory is not measured.
+- **Made only when asked for** (2026-12-24): by `vkCreateDevice`, or once the graphics worker has
+  answered that it does not show. The start waited for an adapter and a device that nobody used.
+  What that saves in time and memory is not measured.
 
 ## Processes
 

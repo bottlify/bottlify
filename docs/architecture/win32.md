@@ -561,7 +561,9 @@ flowchart TD
   `Wow6432Node`, but for the keys both widths share (Windows 7's list), and in the classes only
   CLSID, DirectShow, Interface, Media Type and MediaFoundation have a 32-bit view, under
   `Classes\Wow6432Node`. KEY_WOW64_32KEY and KEY_WOW64_64KEY name a view per call, and a key keeps
-  the view it was reached through for the keys opened under it. Every layer of the process gets
+  the view it was reached through for the keys opened under it. A path that names `Wow6432Node`
+  itself is the 32-bit view's key for a process of either width, and one of its own keys opened
+  in that view has no 64-bit ones under it, KEY_WOW64_64KEY or not. Every layer of the process gets
   the view, so COM's lookups and the rest read what the process's own calls would. A 64-bit
   machine's own keys are in both views, as its setup writes them (`bothViews`). The Windows
   Installer writes each component's keys where its width's view has them (`registryPath`), as

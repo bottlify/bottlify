@@ -13,7 +13,7 @@ import { bufferReaching } from '@bottlify/cellar';
 import { windowsReader } from '../../../system/placed-windows.js';
 import { createRunScreen } from '../webgpu/internal/run-screen.js';
 import { sharedNow } from './channel.js';
-import { framePresenter } from './pictures.js';
+import { framePresenter, rectsOf } from './pictures.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
 
 /** @typedef {import('./connect.js').RunMemory} RunMemory */
@@ -363,16 +363,9 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
              */
             veil: (from, source, at, length, width, height, edges, serial)=>
                 taking(from, at, length, serial, bytes=>{
-                    /** @type {Rect[]} */
-                    const rects = [];
-                    for (let i = 0; i < edges.length; i += 4)
-                    {
-                        rects.push({ left: edges[i], top: edges[i + 1], right: edges[i + 2],
-                            bottom: edges[i + 3] });
-                    }
                     if (!ended.has(source))
                     {
-                        screen?.veil(source, { width, height }, rects, bytes);
+                        screen?.veil(source, { width, height }, rectsOf(edges), bytes);
                     }
                 }),
             /** @param {number} source */

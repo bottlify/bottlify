@@ -168,12 +168,11 @@ export function createMsvcp60Functions(crt, host){
             throw e;
         }
     };
-    /** @param {number} argBytes @param {(args: number[]) => any} handler */
-    const thiscall = (argBytes, handler)=>
-        ({ convention: 'thiscall', argBytes, handler: throwing(handler) });
-    /** @param {number} argBytes @param {(args: number[]) => any} handler */
-    const cdecl = (argBytes, handler)=>
-        ({ convention: 'cdecl', argBytes, handler: throwing(handler) });
+    // Each export's decorated name is its declaration (`signatureOfName`).
+    /** @param {(args: number[]) => any} handler */
+    const thiscall = handler=>({ convention: 'thiscall', handler: throwing(handler) });
+    /** @param {(args: number[]) => any} handler */
+    const cdecl = handler=>({ convention: 'cdecl', handler: throwing(handler) });
 
     /**
      * The strings' members by element size: the exceptions hold their message
@@ -731,104 +730,104 @@ export function createMsvcp60Functions(crt, host){
         /** @type {Record<string, any>} */
         const table = {
             [NULLSTR]: { data: ()=>new Uint8Array(unit) },
-            [`?_Nullstr@${STRING}CAP${CPTR.slice(1)}XZ`]: cdecl(0, ()=>nullstr()),
+            [`?_Nullstr@${STRING}CAP${CPTR.slice(1)}XZ`]: cdecl(()=>nullstr()),
             [`?npos@${STRING}2IB`]: { data: ()=>Uint8Array.of(0xff, 0xff, 0xff, 0xff) },
 
-            [`??0${STRING}QAE@${allocator}@Z`]: thiscall(8, ([self])=>{
+            [`??0${STRING}QAE@${allocator}@Z`]: thiscall(([self])=>{
                 tidy(self);
                 return self;
             }),
-            [`??_F${STRING}QAEXXZ`]: thiscall(4, ([self])=>{
+            [`??_F${STRING}QAEXXZ`]: thiscall(([self])=>{
                 tidy(self);
                 return 0;
             }),
-            [`??0${STRING}QAE@ABV01@@Z`]: thiscall(8, ([self, other])=>{
+            [`??0${STRING}QAE@ABV01@@Z`]: thiscall(([self, other])=>{
                 tidy(self);
                 return assignString(self, other);
             }),
-            [`??0${STRING}QAE@ABV01@II${allocator}@Z`]: thiscall(20, ([self, other, pos, count])=>{
+            [`??0${STRING}QAE@ABV01@II${allocator}@Z`]: thiscall(([self, other, pos, count])=>{
                 tidy(self);
                 return assignString(self, other, pos >>> 0, count);
             }),
-            [`??0${STRING}QAE@${CPTR}I${allocator}@Z`]: thiscall(16, ([self, from, count])=>{
+            [`??0${STRING}QAE@${CPTR}I${allocator}@Z`]: thiscall(([self, from, count])=>{
                 tidy(self);
                 return assignElements(self, source(from, count >>> 0));
             }),
-            [`??0${STRING}QAE@${CPTR}${allocator}@Z`]: thiscall(12, ([self, from])=>{
+            [`??0${STRING}QAE@${CPTR}${allocator}@Z`]: thiscall(([self, from])=>{
                 tidy(self);
                 return assignElements(self, zeroTerminated(from));
             }),
-            [`??0${STRING}QAE@I${element}${allocator}@Z`]: thiscall(16, ([self, count, c])=>{
+            [`??0${STRING}QAE@I${element}${allocator}@Z`]: thiscall(([self, count, c])=>{
                 tidy(self);
                 return assignFill(self, count, c);
             }),
-            [`??0${STRING}QAE@${CPTR}0${allocator}@Z`]: thiscall(16, ([self, first, last])=>{
+            [`??0${STRING}QAE@${CPTR}0${allocator}@Z`]: thiscall(([self, first, last])=>{
                 tidy(self);
                 return assignElements(self, between(first, last));
             }),
-            [`??1${STRING}QAE@XZ`]: thiscall(4, ([self])=>{
+            [`??1${STRING}QAE@XZ`]: thiscall(([self])=>{
                 tidy(self, true);
                 return 0;
             }),
 
-            [`??4${STRING}QAEAAV01@ABV01@@Z`]: thiscall(8, ([self, other])=>
+            [`??4${STRING}QAEAAV01@ABV01@@Z`]: thiscall(([self, other])=>
                 assignString(self, other)),
-            [`??4${STRING}QAEAAV01@${element}@Z`]: thiscall(8, ([self, c])=>
+            [`??4${STRING}QAEAAV01@${element}@Z`]: thiscall(([self, c])=>
                 assignElements(self, one(c))),
-            [`??4${STRING}QAEAAV01@${CPTR}@Z`]: thiscall(8, ([self, from])=>
+            [`??4${STRING}QAEAAV01@${CPTR}@Z`]: thiscall(([self, from])=>
                 assignElements(self, zeroTerminated(from))),
-            [`?assign@${STRING}QAEAAV12@ABV12@@Z`]: thiscall(8, ([self, other])=>
+            [`?assign@${STRING}QAEAAV12@ABV12@@Z`]: thiscall(([self, other])=>
                 assignString(self, other)),
-            [`?assign@${STRING}QAEAAV12@ABV12@II@Z`]: thiscall(16, ([self, other, pos, count])=>
+            [`?assign@${STRING}QAEAAV12@ABV12@II@Z`]: thiscall(([self, other, pos, count])=>
                 assignString(self, other, pos >>> 0, count)),
-            [`?assign@${STRING}QAEAAV12@I${element}@Z`]: thiscall(12, ([self, count, c])=>
+            [`?assign@${STRING}QAEAAV12@I${element}@Z`]: thiscall(([self, count, c])=>
                 assignFill(self, count, c)),
-            [`?assign@${STRING}QAEAAV12@${CPTR}0@Z`]: thiscall(12, ([self, first, last])=>
+            [`?assign@${STRING}QAEAAV12@${CPTR}0@Z`]: thiscall(([self, first, last])=>
                 assignElements(self, between(first, last))),
-            [`?assign@${STRING}QAEAAV12@${CPTR}@Z`]: thiscall(8, ([self, from])=>
+            [`?assign@${STRING}QAEAAV12@${CPTR}@Z`]: thiscall(([self, from])=>
                 assignElements(self, zeroTerminated(from))),
-            [`?assign@${STRING}QAEAAV12@${CPTR}I@Z`]: thiscall(12, ([self, from, count])=>
+            [`?assign@${STRING}QAEAAV12@${CPTR}I@Z`]: thiscall(([self, from, count])=>
                 assignElements(self, source(from, count >>> 0))),
 
-            [`??Y${STRING}QAEAAV01@ABV01@@Z`]: thiscall(8, ([self, other])=>
+            [`??Y${STRING}QAEAAV01@ABV01@@Z`]: thiscall(([self, other])=>
                 appendString(self, other)),
-            [`??Y${STRING}QAEAAV01@${element}@Z`]: thiscall(8, ([self, c])=>
+            [`??Y${STRING}QAEAAV01@${element}@Z`]: thiscall(([self, c])=>
                 appendElements(self, one(c))),
-            [`??Y${STRING}QAEAAV01@${CPTR}@Z`]: thiscall(8, ([self, from])=>
+            [`??Y${STRING}QAEAAV01@${CPTR}@Z`]: thiscall(([self, from])=>
                 appendElements(self, zeroTerminated(from))),
-            [`?append@${STRING}QAEAAV12@ABV12@@Z`]: thiscall(8, ([self, other])=>
+            [`?append@${STRING}QAEAAV12@ABV12@@Z`]: thiscall(([self, other])=>
                 appendString(self, other)),
-            [`?append@${STRING}QAEAAV12@ABV12@II@Z`]: thiscall(16, ([self, other, pos, count])=>
+            [`?append@${STRING}QAEAAV12@ABV12@II@Z`]: thiscall(([self, other, pos, count])=>
                 appendString(self, other, pos >>> 0, count)),
-            [`?append@${STRING}QAEAAV12@I${element}@Z`]: thiscall(12, ([self, count, c])=>
+            [`?append@${STRING}QAEAAV12@I${element}@Z`]: thiscall(([self, count, c])=>
                 ((count >>> 0) === npos ? fail('length')
                     : appendElements(self, filled(count >>> 0, c)))),
-            [`?append@${STRING}QAEAAV12@${CPTR}0@Z`]: thiscall(12, ([self, first, last])=>
+            [`?append@${STRING}QAEAAV12@${CPTR}0@Z`]: thiscall(([self, first, last])=>
                 appendElements(self, between(first, last))),
-            [`?append@${STRING}QAEAAV12@${CPTR}@Z`]: thiscall(8, ([self, from])=>
+            [`?append@${STRING}QAEAAV12@${CPTR}@Z`]: thiscall(([self, from])=>
                 appendElements(self, zeroTerminated(from))),
-            [`?append@${STRING}QAEAAV12@${CPTR}I@Z`]: thiscall(12, ([self, from, count])=>
+            [`?append@${STRING}QAEAAV12@${CPTR}I@Z`]: thiscall(([self, from, count])=>
                 appendElements(self, source(from, count >>> 0))),
 
-            [`?c_str@${STRING}QBE${CPTR}XZ`]: thiscall(4, ([self])=>cText(self)),
-            [`?data@${STRING}QBE${CPTR}XZ`]: thiscall(4, ([self])=>cText(self)),
-            [`?size@${STRING}QBEIXZ`]: thiscall(4, ([self])=>len(self)),
-            [`?length@${STRING}QBEIXZ`]: thiscall(4, ([self])=>len(self)),
-            [`?capacity@${STRING}QBEIXZ`]: thiscall(4, ([self])=>res(self)),
-            [`?max_size@${STRING}QBEIXZ`]: thiscall(4, ()=>MAX),
-            [`?empty@${STRING}QBE_NXZ`]: thiscall(4, ([self])=>(len(self) === 0 ? 1 : 0)),
-            [`?begin@${STRING}QAE${PTRN}XZ`]: thiscall(4, ([self])=>{
+            [`?c_str@${STRING}QBE${CPTR}XZ`]: thiscall(([self])=>cText(self)),
+            [`?data@${STRING}QBE${CPTR}XZ`]: thiscall(([self])=>cText(self)),
+            [`?size@${STRING}QBEIXZ`]: thiscall(([self])=>len(self)),
+            [`?length@${STRING}QBEIXZ`]: thiscall(([self])=>len(self)),
+            [`?capacity@${STRING}QBEIXZ`]: thiscall(([self])=>res(self)),
+            [`?max_size@${STRING}QBEIXZ`]: thiscall(()=>MAX),
+            [`?empty@${STRING}QBE_NXZ`]: thiscall(([self])=>(len(self) === 0 ? 1 : 0)),
+            [`?begin@${STRING}QAE${PTRN}XZ`]: thiscall(([self])=>{
                 freeze(self);
                 return textOf(self);
             }),
-            [`?begin@${STRING}QBE${CPTR}XZ`]: thiscall(4, ([self])=>textOf(self)),
-            [`?end@${STRING}QAE${PTRN}XZ`]: thiscall(4, ([self])=>{
+            [`?begin@${STRING}QBE${CPTR}XZ`]: thiscall(([self])=>textOf(self)),
+            [`?end@${STRING}QAE${PTRN}XZ`]: thiscall(([self])=>{
                 freeze(self);
                 return (textOf(self) + len(self) * unit) >>> 0;
             }),
-            [`?end@${STRING}QBE${CPTR}XZ`]: thiscall(4, ([self])=>
+            [`?end@${STRING}QBE${CPTR}XZ`]: thiscall(([self])=>
                 (textOf(self) + len(self) * unit) >>> 0),
-            [`??A${STRING}QAEAA${element}I@Z`]: thiscall(8, ([self, pos])=>{
+            [`??A${STRING}QAEAA${element}I@Z`]: thiscall(([self, pos])=>{
                 if (len(self) < (pos >>> 0) || textOf(self) === 0)
                 {
                     return nullstr();
@@ -836,9 +835,9 @@ export function createMsvcp60Functions(crt, host){
                 freeze(self);
                 return (textOf(self) + (pos >>> 0) * unit) >>> 0;
             }),
-            [`??A${STRING}QBEAB${element}I@Z`]: thiscall(8, ([self, pos])=>
+            [`??A${STRING}QBEAB${element}I@Z`]: thiscall(([self, pos])=>
                 (textOf(self) === 0 ? nullstr() : (textOf(self) + (pos >>> 0) * unit) >>> 0)),
-            [`?at@${STRING}QAEAA${element}I@Z`]: thiscall(8, ([self, pos])=>{
+            [`?at@${STRING}QAEAA${element}I@Z`]: thiscall(([self, pos])=>{
                 if (len(self) <= (pos >>> 0))
                 {
                     return fail('range');
@@ -846,23 +845,23 @@ export function createMsvcp60Functions(crt, host){
                 freeze(self);
                 return (textOf(self) + (pos >>> 0) * unit) >>> 0;
             }),
-            [`?at@${STRING}QBEAB${element}I@Z`]: thiscall(8, ([self, pos])=>
+            [`?at@${STRING}QBEAB${element}I@Z`]: thiscall(([self, pos])=>
                 (len(self) <= (pos >>> 0) ? fail('range')
                     : (textOf(self) + (pos >>> 0) * unit) >>> 0)),
 
-            [`?erase@${STRING}QAEAAV12@II@Z`]: thiscall(12, ([self, pos, count])=>
+            [`?erase@${STRING}QAEAAV12@II@Z`]: thiscall(([self, pos, count])=>
                 erase(self, pos >>> 0, count)),
-            [`?erase@${STRING}QAE${PTRN}${PTRN}@Z`]: thiscall(8, ([self, at])=>{
+            [`?erase@${STRING}QAE${PTRN}${PTRN}@Z`]: thiscall(([self, at])=>{
                 const pos = ((at >>> 0) - textOf(self)) / unit;
                 erase(self, pos, 1);
                 return (textOf(self) + pos * unit) >>> 0;
             }),
-            [`?erase@${STRING}QAE${PTRN}${PTRN}0@Z`]: thiscall(12, ([self, first, last])=>{
+            [`?erase@${STRING}QAE${PTRN}${PTRN}0@Z`]: thiscall(([self, first, last])=>{
                 const pos = ((first >>> 0) - textOf(self)) / unit;
                 erase(self, pos, ((last >>> 0) - (first >>> 0)) / unit);
                 return (textOf(self) + pos * unit) >>> 0;
             }),
-            [`?copy@${STRING}QBEI${PTRN}II@Z`]: thiscall(16, ([self, to, count, pos])=>{
+            [`?copy@${STRING}QBEI${PTRN}II@Z`]: thiscall(([self, to, count, pos])=>{
                 const length = len(self);
                 if (length < (pos >>> 0))
                 {
@@ -875,7 +874,7 @@ export function createMsvcp60Functions(crt, host){
                 }
                 return n;
             }),
-            [`?swap@${STRING}QAEXAAV12@@Z`]: thiscall(8, ([self, other])=>{
+            [`?swap@${STRING}QAEXAAV12@@Z`]: thiscall(([self, other])=>{
                 for (const at of [PTR, LEN, RES])
                 {
                     const mine = u32(self + at);
@@ -884,144 +883,143 @@ export function createMsvcp60Functions(crt, host){
                 }
                 return 0;
             }),
-            [`?reserve@${STRING}QAEXI@Z`]: thiscall(8, ([self, count])=>{
+            [`?reserve@${STRING}QAEXI@Z`]: thiscall(([self, count])=>{
                 if (res(self) < (count >>> 0))
                 {
                     grow(self, count >>> 0);
                 }
                 return 0;
             }),
-            [`?resize@${STRING}QAEXI${element}@Z`]: thiscall(12, ([self, count, c])=>
+            [`?resize@${STRING}QAEXI${element}@Z`]: thiscall(([self, count, c])=>
                 resize(self, count >>> 0, c)),
-            [`?resize@${STRING}QAEXI@Z`]: thiscall(8, ([self, count])=>
+            [`?resize@${STRING}QAEXI@Z`]: thiscall(([self, count])=>
                 resize(self, count >>> 0, 0)),
-            [`?substr@${STRING}QBE?AV12@II@Z`]: thiscall(16, ([self, out, pos, count])=>
+            [`?substr@${STRING}QBE?AV12@II@Z`]: thiscall(([self, out, pos, count])=>
                 made(out, elementsOf(self, pos >>> 0, count))),
 
-            [`?compare@${STRING}QBEHABV12@@Z`]: thiscall(8, ([self, other])=>
+            [`?compare@${STRING}QBEHABV12@@Z`]: thiscall(([self, other])=>
                 compare(whole(self), whole(other))),
-            [`?compare@${STRING}QBEHIIABV12@@Z`]: thiscall(16, ([self, pos, count, other])=>
+            [`?compare@${STRING}QBEHIIABV12@@Z`]: thiscall(([self, pos, count, other])=>
                 compare(elementsOf(self, pos >>> 0, count), whole(other))),
-            [`?compare@${STRING}QBEHIIABV12@II@Z`]: thiscall(24,
+            [`?compare@${STRING}QBEHIIABV12@II@Z`]: thiscall(
                 ([self, pos, count, other, opos, ocount])=>compare(
                     elementsOf(self, pos >>> 0, count), elementsOf(other, opos >>> 0, ocount))),
-            [`?compare@${STRING}QBEH${CPTR}@Z`]: thiscall(8, ([self, from])=>
+            [`?compare@${STRING}QBEH${CPTR}@Z`]: thiscall(([self, from])=>
                 compare(whole(self), zeroTerminated(from))),
-            [`?compare@${STRING}QBEHII${CPTR}@Z`]: thiscall(16, ([self, pos, count, from])=>
+            [`?compare@${STRING}QBEHII${CPTR}@Z`]: thiscall(([self, pos, count, from])=>
                 compare(elementsOf(self, pos >>> 0, count), zeroTerminated(from))),
-            [`?compare@${STRING}QBEHII${CPTR}I@Z`]: thiscall(20, ([self, pos, count, from, n])=>
+            [`?compare@${STRING}QBEHII${CPTR}I@Z`]: thiscall(([self, pos, count, from, n])=>
                 compare(elementsOf(self, pos >>> 0, count), read(from, n >>> 0))),
 
-            [`?find@${STRING}QBEIABV12@I@Z`]: thiscall(12, ([self, other, pos])=>
+            [`?find@${STRING}QBEIABV12@I@Z`]: thiscall(([self, other, pos])=>
                 find(whole(self), whole(other), pos >>> 0)),
-            [`?find@${STRING}QBEI${CPTR}I@Z`]: thiscall(12, ([self, from, pos])=>
+            [`?find@${STRING}QBEI${CPTR}I@Z`]: thiscall(([self, from, pos])=>
                 find(whole(self), zeroTerminated(from), pos >>> 0)),
-            [`?find@${STRING}QBEI${CPTR}II@Z`]: thiscall(16, ([self, from, pos, n])=>
+            [`?find@${STRING}QBEI${CPTR}II@Z`]: thiscall(([self, from, pos, n])=>
                 find(whole(self), read(from, n >>> 0), pos >>> 0)),
-            [`?find@${STRING}QBEI${element}I@Z`]: thiscall(12, ([self, c, pos])=>
+            [`?find@${STRING}QBEI${element}I@Z`]: thiscall(([self, c, pos])=>
                 find(whole(self), one(c), pos >>> 0)),
-            [`?rfind@${STRING}QBEIABV12@I@Z`]: thiscall(12, ([self, other, pos])=>
+            [`?rfind@${STRING}QBEIABV12@I@Z`]: thiscall(([self, other, pos])=>
                 rfind(whole(self), whole(other), pos >>> 0)),
-            [`?rfind@${STRING}QBEI${CPTR}I@Z`]: thiscall(12, ([self, from, pos])=>
+            [`?rfind@${STRING}QBEI${CPTR}I@Z`]: thiscall(([self, from, pos])=>
                 rfind(whole(self), zeroTerminated(from), pos >>> 0)),
-            [`?rfind@${STRING}QBEI${CPTR}II@Z`]: thiscall(16, ([self, from, pos, n])=>
+            [`?rfind@${STRING}QBEI${CPTR}II@Z`]: thiscall(([self, from, pos, n])=>
                 rfind(whole(self), read(from, n >>> 0), pos >>> 0)),
-            [`?rfind@${STRING}QBEI${element}I@Z`]: thiscall(12, ([self, c, pos])=>
+            [`?rfind@${STRING}QBEI${element}I@Z`]: thiscall(([self, c, pos])=>
                 rfind(whole(self), one(c), pos >>> 0)),
 
-            [`?replace@${STRING}QAEAAV12@IIABV12@@Z`]: thiscall(16, ([self, pos, count, other])=>
+            [`?replace@${STRING}QAEAAV12@IIABV12@@Z`]: thiscall(([self, pos, count, other])=>
                 replaceElements(self, pos >>> 0, count, whole(other))),
-            [`?replace@${STRING}QAEAAV12@IIABV12@II@Z`]: thiscall(24,
+            [`?replace@${STRING}QAEAAV12@IIABV12@II@Z`]: thiscall(
                 ([self, pos, count, other, opos, ocount])=>replaceElements(self, pos >>> 0, count,
                     elementsOf(other, opos >>> 0, ocount))),
-            [`?replace@${STRING}QAEAAV12@II${CPTR}@Z`]: thiscall(16, ([self, pos, count, from])=>
+            [`?replace@${STRING}QAEAAV12@II${CPTR}@Z`]: thiscall(([self, pos, count, from])=>
                 replaceElements(self, pos >>> 0, count, zeroTerminated(from))),
-            [`?replace@${STRING}QAEAAV12@II${CPTR}I@Z`]: thiscall(20,
+            [`?replace@${STRING}QAEAAV12@II${CPTR}I@Z`]: thiscall(
                 ([self, pos, count, from, n])=>replaceElements(self, pos >>> 0, count,
                     source(from, n >>> 0))),
-            [`?replace@${STRING}QAEAAV12@III${element}@Z`]: thiscall(20,
+            [`?replace@${STRING}QAEAAV12@III${element}@Z`]: thiscall(
                 ([self, pos, count, n, c])=>replaceElements(self, pos >>> 0, count,
                     filled(n >>> 0, c))),
-            [`?insert@${STRING}QAEAAV12@IABV12@@Z`]: thiscall(12, ([self, pos, other])=>
+            [`?insert@${STRING}QAEAAV12@IABV12@@Z`]: thiscall(([self, pos, other])=>
                 replaceElements(self, pos >>> 0, 0, whole(other))),
-            [`?insert@${STRING}QAEAAV12@I${CPTR}@Z`]: thiscall(12, ([self, pos, from])=>
+            [`?insert@${STRING}QAEAAV12@I${CPTR}@Z`]: thiscall(([self, pos, from])=>
                 replaceElements(self, pos >>> 0, 0, zeroTerminated(from))),
-            [`?insert@${STRING}QAEAAV12@I${CPTR}I@Z`]: thiscall(16, ([self, pos, from, n])=>
+            [`?insert@${STRING}QAEAAV12@I${CPTR}I@Z`]: thiscall(([self, pos, from, n])=>
                 replaceElements(self, pos >>> 0, 0, source(from, n >>> 0))),
-            [`?insert@${STRING}QAEAAV12@II${element}@Z`]: thiscall(16, ([self, pos, n, c])=>
+            [`?insert@${STRING}QAEAAV12@II${element}@Z`]: thiscall(([self, pos, n, c])=>
                 replaceElements(self, pos >>> 0, 0, filled(n >>> 0, c))),
 
-            [`?insert@${STRING}QAEAAV12@IABV12@II@Z`]: thiscall(20, ([self, pos, other, opos, n])=>
+            [`?insert@${STRING}QAEAAV12@IABV12@II@Z`]: thiscall(([self, pos, other, opos, n])=>
                 replaceElements(self, pos >>> 0, 0, elementsOf(other, opos >>> 0, n))),
-            [`?insert@${STRING}QAE${PTRN}${PTRN}${element}@Z`]: thiscall(12, ([self, at, c])=>{
+            [`?insert@${STRING}QAE${PTRN}${PTRN}${element}@Z`]: thiscall(([self, at, c])=>{
                 const pos = offsetOf(self, at);
                 replaceElements(self, pos, 0, one(c));
                 return (textOf(self) + pos * unit) >>> 0;
             }),
-            [`?insert@${STRING}QAEX${PTRN}I${element}@Z`]: thiscall(16, ([self, at, n, c])=>{
+            [`?insert@${STRING}QAEX${PTRN}I${element}@Z`]: thiscall(([self, at, n, c])=>{
                 replaceElements(self, offsetOf(self, at), 0, filled(n >>> 0, c));
                 return 0;
             }),
-            [`?insert@${STRING}QAEX${PTRN}${CPTR}1@Z`]: thiscall(16, ([self, at, first, last])=>{
+            [`?insert@${STRING}QAEX${PTRN}${CPTR}1@Z`]: thiscall(([self, at, first, last])=>{
                 replaceElements(self, offsetOf(self, at), 0, between(first, last));
                 return 0;
             }),
             ...Object.fromEntries(iteratorReplaces()),
 
-            [rbegin(false)]: thiscall(8, ([self, out])=>{
+            [rbegin(false)]: thiscall(([self, out])=>{
                 freeze(self);
                 set32(out, textOf(self) + len(self) * unit);
                 return out;
             }),
-            [rbegin(true)]: thiscall(8, ([self, out])=>{
+            [rbegin(true)]: thiscall(([self, out])=>{
                 set32(out, textOf(self) + len(self) * unit);
                 return out;
             }),
-            [rend(false)]: thiscall(8, ([self, out])=>{
+            [rend(false)]: thiscall(([self, out])=>{
                 freeze(self);
                 set32(out, textOf(self));
                 return out;
             }),
-            [rend(true)]: thiscall(8, ([self, out])=>{
+            [rend(true)]: thiscall(([self, out])=>{
                 set32(out, textOf(self));
                 return out;
             }),
-            [`?get_allocator@${STRING}QBE?AV?$allocator@${element}@2@XZ`]: thiscall(8,
-                ([, out])=>{
-                    set8(out, 0);
-                    return out;
-                }),
+            [`?get_allocator@${STRING}QBE?AV?$allocator@${element}@2@XZ`]: thiscall(([, out])=>{
+                set8(out, 0);
+                return out;
+            }),
             ...Object.fromEntries(setFinds()),
 
-            [`?_Copy@${STRING}AAEXI@Z`]: thiscall(8, ([self, n])=>{
+            [`?_Copy@${STRING}AAEXI@Z`]: thiscall(([self, n])=>{
                 copy(self, n >>> 0);
                 return 0;
             }),
-            [`?_Eos@${STRING}AAEXI@Z`]: thiscall(8, ([self, n])=>{
+            [`?_Eos@${STRING}AAEXI@Z`]: thiscall(([self, n])=>{
                 eos(self, n >>> 0);
                 return 0;
             }),
-            [`?_Freeze@${STRING}AAEXXZ`]: thiscall(4, ([self])=>{
+            [`?_Freeze@${STRING}AAEXXZ`]: thiscall(([self])=>{
                 freeze(self);
                 return 0;
             }),
-            [`?_Grow@${STRING}AAE_NI_N@Z`]: thiscall(12, ([self, n, trim])=>
+            [`?_Grow@${STRING}AAE_NI_N@Z`]: thiscall(([self, n, trim])=>
                 (grow(self, n >>> 0, (trim & 0xff) !== 0) ? 1 : 0)),
-            [`?_Split@${STRING}AAEXXZ`]: thiscall(4, ([self])=>{
+            [`?_Split@${STRING}AAEXXZ`]: thiscall(([self])=>{
                 split(self);
                 return 0;
             }),
-            [`?_Tidy@${STRING}AAEX_N@Z`]: thiscall(8, ([self, built])=>{
+            [`?_Tidy@${STRING}AAEX_N@Z`]: thiscall(([self, built])=>{
                 tidy(self, (built & 0xff) !== 0);
                 return 0;
             }),
-            [`?_Refcnt@${STRING}AAEAAE${CPTR}@Z`]: thiscall(8, ([, text])=>
+            [`?_Refcnt@${STRING}AAEAAE${CPTR}@Z`]: thiscall(([, text])=>
                 ((text >>> 0) - 1) >>> 0),
-            [`?_Pdif@${STRING}CAI${CPTR}0@Z`]: cdecl(8, ([left, right])=>
+            [`?_Pdif@${STRING}CAI${CPTR}0@Z`]: cdecl(([left, right])=>
                 ((right >>> 0) === 0 ? 0 : ((left >>> 0) - (right >>> 0)) / unit)),
-            [`?_Psum@${STRING}CA${PTRN}${PTRN}I@Z`]: cdecl(8, ([at, n])=>
+            [`?_Psum@${STRING}CA${PTRN}${PTRN}I@Z`]: cdecl(([at, n])=>
                 ((at >>> 0) === 0 ? 0 : ((at >>> 0) + (n >>> 0) * unit) >>> 0)),
-            [`?_Psum@${STRING}CA${CPTR}${CPTR}I@Z`]: cdecl(8, ([at, n])=>
+            [`?_Psum@${STRING}CA${CPTR}${CPTR}I@Z`]: cdecl(([at, n])=>
                 ((at >>> 0) === 0 ? 0 : ((at >>> 0) + (n >>> 0) * unit) >>> 0)),
         };
 
@@ -1046,15 +1044,15 @@ export function createMsvcp60Functions(crt, host){
             const put = (self, first, last, elements)=>replaceElements(self, offsetOf(self, first),
                 ((last >>> 0) - (first >>> 0)) / unit, elements);
             return [
-                [name('ABV12@'), thiscall(16, ([self, first, last, other])=>
+                [name('ABV12@'), thiscall(([self, first, last, other])=>
                     put(self, first, last, whole(other)))],
-                [name(`I${element}`), thiscall(20, ([self, first, last, n, c])=>
+                [name(`I${element}`), thiscall(([self, first, last, n, c])=>
                     put(self, first, last, filled(n >>> 0, c)))],
-                [name(`${CPTR}1`), thiscall(20, ([self, first, last, from, to])=>
+                [name(`${CPTR}1`), thiscall(([self, first, last, from, to])=>
                     put(self, first, last, between(from, to)))],
-                [name(CPTR), thiscall(16, ([self, first, last, from])=>
+                [name(CPTR), thiscall(([self, first, last, from])=>
                     put(self, first, last, zeroTerminated(from)))],
-                [name(`${CPTR}I`), thiscall(20, ([self, first, last, from, n])=>
+                [name(`${CPTR}I`), thiscall(([self, first, last, from, n])=>
                     put(self, first, last, source(from, n >>> 0)))],
             ];
         }
@@ -1102,13 +1100,13 @@ export function createMsvcp60Functions(crt, host){
                 };
                 const name = (/** @type {string} */ args)=>`?${kind}@${STRING}QBEI${args}@Z`;
                 return /** @type {[string, any][]} */ ([
-                    [name('ABV12@I'), thiscall(12, ([self, other, pos])=>
+                    [name('ABV12@I'), thiscall(([self, other, pos])=>
                         search(whole(self), whole(other), pos))],
-                    [name(`${element}I`), thiscall(12, ([self, c, pos])=>
+                    [name(`${element}I`), thiscall(([self, c, pos])=>
                         search(whole(self), one(c), pos))],
-                    [name(`${CPTR}I`), thiscall(12, ([self, from, pos])=>
+                    [name(`${CPTR}I`), thiscall(([self, from, pos])=>
                         search(whole(self), zeroTerminated(from), pos))],
-                    [name(`${CPTR}II`), thiscall(16, ([self, from, pos, n])=>
+                    [name(`${CPTR}II`), thiscall(([self, from, pos, n])=>
                         search(whole(self), read(from, n >>> 0), pos))],
                 ]);
             });
@@ -1139,16 +1137,16 @@ export function createMsvcp60Functions(crt, host){
             const answer = (/** @type {number} */ order)=>(holds(order) ? 1 : 0);
             for (const name of named(op, `YA_NABV?${ARG}0@0@Z`))
             {
-                table[name] = cdecl(8, ([left, right])=>answer(compare(whole(left), whole(right))));
+                table[name] = cdecl(([left, right])=>answer(compare(whole(left), whole(right))));
             }
             for (const name of named(op, `YA_NABV?${ARG}0@${CPTR}@Z`))
             {
-                table[name] = cdecl(8, ([left, right])=>
+                table[name] = cdecl(([left, right])=>
                     answer(compare(whole(left), zeroTerminated(right))));
             }
             for (const name of named(op, `YA_N${CPTR}ABV?${ARG}0@@Z`))
             {
-                table[name] = cdecl(8, ([left, right])=>
+                table[name] = cdecl(([left, right])=>
                     answer(compare(zeroTerminated(left), whole(right))));
             }
         }
@@ -1161,26 +1159,26 @@ export function createMsvcp60Functions(crt, host){
         const RESULT = `YA?AV?${ARG}0@`;
         for (const name of named('H', `${RESULT}ABV10@0@Z`))
         {
-            table[name] = cdecl(12, ([out, left, right])=>
+            table[name] = cdecl(([out, left, right])=>
                 made(out, join(whole(left), whole(right))));
         }
         for (const name of named('H', `${RESULT}ABV10@${CPTR}@Z`))
         {
-            table[name] = cdecl(12, ([out, left, right])=>
+            table[name] = cdecl(([out, left, right])=>
                 made(out, join(whole(left), zeroTerminated(right))));
         }
         for (const name of named('H', `${RESULT}ABV10@${element}@Z`))
         {
-            table[name] = cdecl(12, ([out, left, c])=>made(out, join(whole(left), one(c))));
+            table[name] = cdecl(([out, left, c])=>made(out, join(whole(left), one(c))));
         }
         for (const name of named('H', `${RESULT}${CPTR}ABV10@@Z`))
         {
-            table[name] = cdecl(12, ([out, left, right])=>
+            table[name] = cdecl(([out, left, right])=>
                 made(out, join(zeroTerminated(left), whole(right))));
         }
         for (const name of named('H', `${RESULT}${element}ABV10@@Z`))
         {
-            table[name] = cdecl(12, ([out, c, right])=>made(out, join(one(c), whole(right))));
+            table[name] = cdecl(([out, c, right])=>made(out, join(one(c), whole(right))));
         }
         stringsBy[unit] = { tidy, assignElements, assignString, cText, whole };
         return table;
@@ -1273,10 +1271,10 @@ export function createMsvcp60Functions(crt, host){
             Object.assign(exports, {
                 [typeOf(name)]: descriptor(`.?AV${name}@std@@`),
                 [`??0${name}@std@@QAE@ABV${NARROW}@1@@Z`]:
-                    thiscall(8, ([self, message])=>constructError(self, name, message)),
-                [copierOf(name)]: thiscall(8, ([self, other])=>copy(self, other, name)),
-                [`??1${name}@std@@UAE@XZ`]: thiscall(4, ([self])=>destroy(self)),
-                [`??4${name}@std@@QAEAAV01@ABV01@@Z`]: thiscall(8, ([self, other])=>{
+                    thiscall(([self, message])=>constructError(self, name, message)),
+                [copierOf(name)]: thiscall(([self, other])=>copy(self, other, name)),
+                [`??1${name}@std@@UAE@XZ`]: thiscall(([self])=>destroy(self)),
+                [`??4${name}@std@@QAEAAV01@ABV01@@Z`]: thiscall(([self, other])=>{
                     if (self !== other)
                     {
                         crt['??4exception@@QAEAAV0@ABV0@@Z'].handler([self, other]);
@@ -1285,7 +1283,7 @@ export function createMsvcp60Functions(crt, host){
                     return self;
                 }),
                 // The deleting destructor the vtable holds: one object, freed if asked.
-                [`??_G${name}@std@@UAEPAXI@Z`]: thiscall(8, ([self, flags])=>{
+                [`??_G${name}@std@@UAEPAXI@Z`]: thiscall(([self, flags])=>{
                     destroy(self);
                     if ((flags & 1) !== 0)
                     {
@@ -1294,7 +1292,7 @@ export function createMsvcp60Functions(crt, host){
                     return self;
                 }),
                 // Throws a copy of the object, as `throw *this` does.
-                [`?_Doraise@${name}@std@@MBEXXZ`]: thiscall(4, ([self])=>{
+                [`?_Doraise@${name}@std@@MBEXXZ`]: thiscall(([self])=>{
                     const object = allocate(ERROR_SIZE);
                     copy(object, self, name);
                     throw new Thrown(crt._CxxThrowException.handler([object,
@@ -1319,12 +1317,12 @@ export function createMsvcp60Functions(crt, host){
             {
                 // what(): the message the string holds; an object of no
                 // string answers as an empty one.
-                exports[`?what@${name}@std@@UBEPBDXZ`] = thiscall(4, ([self])=>
+                exports[`?what@${name}@std@@UBEPBDXZ`] = thiscall(([self])=>
                     members.cText(self + EXCEPTION_SIZE));
             }
         }
-        exports['?_Xran@std@@YAXXZ'] = cdecl(0, ()=>fail('range'));
-        exports['?_Xlen@std@@YAXXZ'] = cdecl(0, ()=>fail('length'));
+        exports['?_Xran@std@@YAXXZ'] = cdecl(()=>fail('range'));
+        exports['?_Xlen@std@@YAXXZ'] = cdecl(()=>fail('length'));
         return exports;
     }
 }

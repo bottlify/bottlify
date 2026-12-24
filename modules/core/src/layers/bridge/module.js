@@ -465,7 +465,9 @@ export function createBridgeModule(){
                     convention = Convention.STDCALL, handler,
                     preserveResult = false, lastError = true,
                 } = spec;
-                const argBytes = argBytesOf(spec);
+                const argBytes = argBytesOf(spec, { thiscall: convention === Convention.THISCALL,
+                    // `library!export`: a C++ export's decorated name is a declaration.
+                    name: name.slice(name.indexOf('!') + 1) });
                 if (argBytes === undefined)
                 {
                     throw new Error(`bridge: ${name} declares neither sig nor argBytes`);
@@ -1175,6 +1177,14 @@ export function createBridgeModule(){
                 callbackCaller: (thread, stack)=>(live() && thread
                     ? state.callbacks.callerOf(thread, stack >>> 0) : null),
 
+                /** Where a thread in a call the host has not answered goes on (`callback.js`). */
+                goesOnAt: (/** @type {any} */ thread)=>(live() && thread
+                    ? state.callbacks.goesOnAt(thread) : null),
+                /** @param {any} thread @param {any} where */
+                sendOn(thread, where){
+                    state.callbacks.sendOn(thread, where);
+                },
+
                 /**
                  * The recorded session: every event at this seam, in order.
                  *
@@ -1295,14 +1305,7 @@ export function createBridgeModule(){
                 version: '0.1.0',
                 status: 'ready',
                 metrics: {
-                    ...instance.dispatcher.diagnostics(),
-                    recentDetailed: instance.dispatcher.detailed(DETAILED_IN_TABLE),
-                    // The order calls arrived in, not just how many of each.
-                    // A program stuck between two functions, or one that took
-                    // a branch nobody expected, is legible here and nowhere
-                    // else: the histogram below says what it did, this says
-                    // what it was doing.
-                    sequence: instance.dispatcher.recent(80),
+                    ...instance.dispatcher.figures(),
                     // Per-hook, not folded into `hot`: a hook's own share of the
                     // trace is one line among thousands, and whether it is
                     // answering the call or falling through to the guest is
@@ -1328,6 +1331,16 @@ export function createBridgeModule(){
                     driveWorstCall: instance.drive.worstCall,
                     failure: instance.failure ? instance.failure.message : null,
                 },
+                whole: ()=>({
+                    ...instance.dispatcher.diagnostics(),
+                    recentDetailed: instance.dispatcher.detailed(DETAILED_IN_TABLE),
+                    // The order calls arrived in, not just how many of each.
+                    // A program stuck between two functions, or one that took
+                    // a branch nobody expected, is legible here and nowhere
+                    // else: the histogram says what it did, this says what it
+                    // was doing.
+                    sequence: instance.dispatcher.recent(80),
+                }),
             };
         },
 

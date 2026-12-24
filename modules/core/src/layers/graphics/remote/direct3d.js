@@ -81,11 +81,17 @@ export function answeredByRenderer(target, name, args){
  *
  * @param {(services: any) => any} factory  `createDirect3D9` or `createDirect3D8`
  * @param {any} services  the factory's, backend unused; `holdPages` holds the pages a
- *     call lends where they lie (`lending.js`), never copied
+ *     call lends where they lie (`lending.js`), never copied; `watchWrites` the engine's
+ *     write watch, or null by name where a test records without one
  * @param {import('./replay.js').Transport} transport
  * @returns {any}
  */
 export function recordedDirect3D(factory, services, transport){
+    if (services.watchWrites === undefined)
+    {
+        // What every process has: a gate that left it out never ran the lending games run.
+        throw new Error('remote: a recording is given the engine\'s write watch, or null');
+    }
     // The program's heap when the caller has one, which may refuse; addresses of nothing
     // otherwise, as the device itself would hand out, so the locked bytes' blocks are known.
     const guest = services.allocate ?? createRoom({}).allocate;

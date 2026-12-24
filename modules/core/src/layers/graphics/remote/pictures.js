@@ -24,6 +24,7 @@ const USAGE = { COPY_SRC: 0x01, COPY_DST: 0x02, TEXTURE_BINDING: 0x04, RENDER_AT
  *     height?: number, frameIndex: number, format: string, source?: number }} Picture
  * @typedef {{ texture: any, view: any, width: number, height: number, format: string,
  *     destination: { texture: any }, extent: number[] }} Upload
+ * @typedef {import('../webgpu/internal/compose.js').Rect} Rect
  * @typedef {ReturnType<typeof import(
  *     '../webgpu/internal/presenter.js').createPresenter>['uploadLayer']} UploadLayer
  */
@@ -153,6 +154,15 @@ export function framePresenter(device, presentTo, refused, uploadLayer){
     } };
 }
 
+/** Rectangles as they cross: four edges each. @param {Rect[]} rects */
+export const edgesOf = rects=>rects.flatMap(({ left, top, right, bottom })=>
+    [left, top, right, bottom]);
+
+/** @param {number[]} edges @returns {Rect[]} */
+export const rectsOf = edges=>Array.from({ length: edges.length / 4 }, (_, i)=>({
+    left: edges[4 * i], top: edges[4 * i + 1], right: edges[4 * i + 2],
+    bottom: edges[4 * i + 3] }));
+
 /**
  * The process holds the pixels until this side has submitted the upload.
  * A final drain on the same link orders their release after the last frame.
@@ -160,11 +170,27 @@ export function framePresenter(device, presentTo, refused, uploadLayer){
  * @param {Pick<import('@bottlify/cellar').MemoryHandle, 'place' | 'memory' | 'give'>} run
  * @param {any} device @param {Present} presentTo
  * @param {number} [source] @param {UploadLayer} [uploadLayer]
+ * @param {Pick<ReturnType<typeof import('../webgpu/internal/run-screen.js').createRunScreen>,
+ *     'veil' | 'unveil'>} [screen]  which lays its windows over its GPU's picture
  */
-export function processDisplay(run, device, presentTo, source, uploadLayer){
+export function processDisplay(run, device, presentTo, source = 0, uploadLayer, screen){
     const at = run.place(SHOWN_BYTES);
     const shown = openShown(run.memory, at, true);
     const presentation = framePresenter(device, presentTo, ()=>{}, uploadLayer);
+    /**
+     * @param {number} start @param {number} length @param {number} serial
+     * @param {(bytes: Uint8Array) => void} use
+     */
+    const taking = (start, length, serial, use)=>{
+        try
+        {
+            use(new Uint8Array(bufferReaching(run.memory, start + length), start, length));
+        }
+        finally
+        {
+            shown.show(serial, sharedNow());
+        }
+    };
     return {
         at,
         handlers: {
@@ -173,19 +199,16 @@ export function processDisplay(run, device, presentTo, source, uploadLayer){
              * @param {number} height @param {number} bytesPerRow @param {string} format
              * @param {number} frameIndex
              */
-            frame(start, length, width, height, bytesPerRow, format, frameIndex){
-                try
-                {
-                    const pixels = new Uint8Array(bufferReaching(run.memory, start + length),
-                        start, length);
-                    presentation.present({ pixels, width, height, bytesPerRow, format,
-                        frameIndex, source });
-                }
-                finally
-                {
-                    shown.show(frameIndex, sharedNow());
-                }
-            },
+            frame: (start, length, width, height, bytesPerRow, format, frameIndex)=>
+                taking(start, length, frameIndex, pixels=>presentation.present({ pixels, width,
+                    height, bytesPerRow, format, frameIndex, source })),
+            /**
+             * @param {number} start @param {number} length @param {number} width
+             * @param {number} height @param {number[]} edges @param {number} serial
+             */
+            veil: (start, length, width, height, edges, serial)=>taking(start, length, serial,
+                bytes=>screen?.veil(source, { width, height }, rectsOf(edges), bytes)),
+            unveil: ()=>void screen?.unveil(source),
             drain: ()=>shown.serial(),
         },
         dispose(){
@@ -329,6 +352,17 @@ export const sendFrames = (link, ...held)=>{
         send: ({ pixels, width, height, bytesPerRow, format })=>pictures.send(pixels,
             serial=>tellOpen(link, 'surfaces', 'frame', [pixels.byteOffset, pixels.length, width,
                 height, bytesPerRow, format, serial, sharedNow()])),
+        /**
+         * Its windows over its GPU's picture, laid on where the screen is.
+         *
+         * @param {number} _source  the link says whose
+         * @param {{ width: number, height: number }} desktop
+         * @param {Rect[]} rects @param {Uint8Array} bytes
+         */
+        veil: (_source, { width, height }, rects, bytes)=>pictures.send(bytes,
+            serial=>tellOpen(link, 'surfaces', 'veil', [bytes.byteOffset, bytes.length, width,
+                height, edgesOf(rects), serial])),
+        unveil: ()=>void tellOpen(link, 'surfaces', 'unveil', []),
         figures: pictures.figures,
     };
 };

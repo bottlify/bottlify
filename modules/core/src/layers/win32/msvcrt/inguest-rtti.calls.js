@@ -13,7 +13,9 @@ import { declareGuestCode } from '../../../system/guest-code.js';
 const FUNCTIONS = /** @type {const} */ ({
     __RTDynamicCast: {
         convention: 'cdecl',
-        params: ['ptr', 'i32', 'ptr', 'ptr'],
+        sig: 'void *__RTDynamicCast(void *object, LONG delta, void *from, void *to, '
+            + 'BOOL isReference)',
+        params: ['ptr', 'i32', 'ptr', 'ptr', 'i32'],
         returns: 'ptr',
         uses: ['u8', 'u32', 'i32', 'ptr', 'pointerBytes'],
         wide: true,

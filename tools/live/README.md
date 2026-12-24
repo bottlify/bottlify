@@ -45,7 +45,7 @@ ones need the graphics worker.
 | `hook(address, how)` | a watch in front of a routine: its calls in the trace with arguments and answer |
 | `ringTrace(n)` | keeps the last n Direct3D calls the guest's command rings carried (calls that never cross to the host one by one), 0 stops; answers what was kept |
 | `ringPlay(on)` | `true` counts from now on what plays the Direct3D 8 and 9 command rings on the engine's thread and where the time goes, `false` stops; answers the lines so far, a second: plays, calls and ms by what asked, a run's objects found, calls made and recording, and each kind's calls with its time from one run in sixteen, the clock's own read in it |
-| `callRingSkip('A,B')` | names kept out of the bridge's call ring, the one `app.diagnostics()` reads as the bridge's `recentDetailed` (each call with its caller `from`, arguments and answer) |
+| `callRingSkip('A,B')` | names kept out of the bridge's call ring, the one `app.debug.tables()` reads as the bridge's `recentDetailed` (each call with its caller `from`, arguments and answer) |
 | `processes()`, `diagnosticsOf(id)`, `readOf(id, address, length)`, `hookOf(id, address, how)` | every process standing, those running beside their parent (children, COM servers, services) marked `beside`; one process's diagnostics (`log.frames`, `log.drops`, `log.profile` and `log.live` read the process that presents, with nothing asked of it), its pipes among them (`win32.pipes`: each handle and what holds the other end); its memory; a watch (`hook`) in front of one of its routines, its calls in the `guest-return` events |
 | `figures('sharedTime,runCache')` | any part of the layers' diagnostics by name, of every process, and what the run keeps, as JSON; no name lists the names ([which to ask for](DIAGNOSING.md#the-figures-by-name)) |
 | `registry`, `exported(lib, name)` | the program's registry; whether a system library exports a name |
@@ -93,5 +93,5 @@ The person at the game holds the pause; nothing here presses resume or reloads t
    GPU's answer follows from its inputs. If it does, the inputs or the state around the draw
    (stencil, which pixels it reaches) are wrong; if not, the translation is.
 
-`app.diagnostics()` is the whole engine's account (what a report holds), and two reports of
+`app.debug.tables()` is the whole engine's account (what a report holds), and two reports of
 one run diffed (`live.mjs diff`) are a scene's window.

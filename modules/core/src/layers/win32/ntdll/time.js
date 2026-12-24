@@ -19,7 +19,6 @@
 import { CLOCK_TICK } from './query.js';
 import { STATUS } from './status.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 const STATUS_PRIVILEGE_NOT_HELD = 0xc0000061;
 const STATUS_TIMER_RESOLUTION_NOT_SET = 0xc0000245;
@@ -191,22 +190,14 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
             },
         },
 
-        RtlTimeToSecondsSince1970: signed(
-            'BOOLEAN RtlTimeToSecondsSince1970(PLARGE_INTEGER Time, '
-                + 'PULONG ElapsedSeconds)',
-            since(EPOCH_1970)),
-        RtlTimeToSecondsSince1980: signed(
-            'BOOLEAN RtlTimeToSecondsSince1980(PLARGE_INTEGER Time, '
-                + 'PULONG ElapsedSeconds)',
-            since(EPOCH_1980)),
-        RtlSecondsSince1970ToTime: signed(
-            'VOID RtlSecondsSince1970ToTime(ULONG ElapsedSeconds, '
-                + 'PLARGE_INTEGER Time)',
-            toTime(EPOCH_1970)),
-        RtlSecondsSince1980ToTime: signed(
-            'VOID RtlSecondsSince1980ToTime(ULONG ElapsedSeconds, '
-                + 'PLARGE_INTEGER Time)',
-            toTime(EPOCH_1980)),
+        RtlTimeToSecondsSince1970: since('BOOLEAN RtlTimeToSecondsSince1970(PLARGE_INTEGER Time, '
+            + 'PULONG ElapsedSeconds)', EPOCH_1970),
+        RtlTimeToSecondsSince1980: since('BOOLEAN RtlTimeToSecondsSince1980(PLARGE_INTEGER Time, '
+            + 'PULONG ElapsedSeconds)', EPOCH_1980),
+        RtlSecondsSince1970ToTime: toTime('VOID RtlSecondsSince1970ToTime(ULONG ElapsedSeconds, '
+            + 'PLARGE_INTEGER Time)', EPOCH_1970),
+        RtlSecondsSince1980ToTime: toTime('VOID RtlSecondsSince1980ToTime(ULONG ElapsedSeconds, '
+            + 'PLARGE_INTEGER Time)', EPOCH_1980),
 
         RtlSystemTimeToLocalTime: {
             sig: 'NTSTATUS RtlSystemTimeToLocalTime(PLARGE_INTEGER SystemTime, '
@@ -303,9 +294,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
     if (kernel32.QueryPerformanceCounter && kernel32.QueryPerformanceFrequency)
     {
         /**
-         * NTSTATUS NtQueryPerformanceCounter(PLARGE_INTEGER Counter, PLARGE_INTEGER Frequency)
-         *
-         * kernel32's counter, and its frequency where asked; no counter to
+         * Kernel32's counter, and its frequency where asked; no counter to
          * write is an access violation.
          */
         table.NtQueryPerformanceCounter = {
@@ -325,14 +314,13 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
                 return STATUS.SUCCESS;
             },
         };
-        /** BOOLEAN RtlQueryPerformanceCounter(PLARGE_INTEGER): kernel32's is forwarded here. */
+        /** Kernel32's is forwarded here. */
         table.RtlQueryPerformanceCounter = {
             sig: 'BOOLEAN RtlQueryPerformanceCounter(PLARGE_INTEGER)',
             /** @param {number[]} args */
             handler: ([counter])=>(kernel32.QueryPerformanceCounter.handler(
                 [wholeAddress(counter)]) !== 0 ? 1 : 0),
         };
-        /** BOOLEAN RtlQueryPerformanceFrequency(PLARGE_INTEGER) */
         table.RtlQueryPerformanceFrequency = {
             sig: 'BOOLEAN RtlQueryPerformanceFrequency(PLARGE_INTEGER)',
             /** @param {number[]} args */
@@ -342,7 +330,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
     }
     if (kernel32.QueryUnbiasedInterruptTime)
     {
-        /** BOOL RtlQueryUnbiasedInterruptTime(PULONGLONG): kernel32's under it. */
+        /** Kernel32's under it. */
         table.RtlQueryUnbiasedInterruptTime = {
             sig: 'BOOL RtlQueryUnbiasedInterruptTime(PULONGLONG)',
             /** @param {number[]} args */
@@ -351,11 +339,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
     }
     if (kernel32.GetTimeZoneInformation)
     {
-        /**
-         * NTSTATUS RtlQueryTimeZoneInformation(PRTL_TIME_ZONE_INFORMATION)
-         *
-         * The same 172 bytes as TIME_ZONE_INFORMATION, kernel32's report.
-         */
+        /** The same 172 bytes as TIME_ZONE_INFORMATION, kernel32's report. */
         table.RtlQueryTimeZoneInformation = {
             sig: 'NTSTATUS RtlQueryTimeZoneInformation(PRTL_TIME_ZONE_INFORMATION)',
             /** @param {number[]} args */
@@ -371,7 +355,6 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
     }
     if (kernel32.GetDynamicTimeZoneInformation)
     {
-        /** NTSTATUS RtlQueryDynamicTimeZoneInformation(PRTL_DYNAMIC_TIME_ZONE_INFORMATION) */
         table.RtlQueryDynamicTimeZoneInformation = {
             sig: 'NTSTATUS RtlQueryDynamicTimeZoneInformation(PRTL_DYNAMIC_TIME_ZONE_INFORMATION)',
             /** @param {number[]} args */
@@ -387,8 +370,9 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
     }
     if (kernel32.GetTickCount)
     {
-        /** ULONG NtGetTickCount(void): kernel32's clock. */
-        table.NtGetTickCount = { argBytes: 0, handler: ()=>kernel32.GetTickCount.handler([]) };
+        /** kernel32's clock. */
+        table.NtGetTickCount = { sig: 'ULONG NtGetTickCount(VOID)',
+            handler: ()=>kernel32.GetTickCount.handler([]) };
     }
     /**
      * The classes of NtQuerySystemInformation over this clock and zone: the
@@ -426,10 +410,10 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
     }
     return { table, systemClasses };
 
-    /** @param {bigint} epoch */
-    function since(epoch){
+    /** @param {string} sig @param {bigint} epoch */
+    function since(sig, epoch){
         return {
-            argBytes: 8,
+            sig,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [time, seconds])=>{
                 const value = guest.i64(wholeAddress(time)) - epoch;
@@ -443,10 +427,10 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
         };
     }
 
-    /** @param {bigint} epoch */
-    function toTime(epoch){
+    /** @param {string} sig @param {bigint} epoch */
+    function toTime(sig, epoch){
         return {
-            argBytes: 8,
+            sig,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [seconds, time])=>{
                 guest.set64(wholeAddress(time), epoch + BigInt(seconds >>> 0) * SECOND);

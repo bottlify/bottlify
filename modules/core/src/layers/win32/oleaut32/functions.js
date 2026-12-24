@@ -66,7 +66,7 @@ import { addressIn, VARIANT as VARIANT_LAYOUT, setScalarVariant } from '../commo
 import { safeArrayLayout } from '../common/safearray.js';
 import { utf16, utf16z } from '../common/utf16.js';
 import { compareGuestBytes, verifyGuestRange } from '../../../system/port.js';
-import { signed as signedSpec } from '../../../system/signature.js';
+import { argBytesOf, parametersOf, partsOf, wordsOf } from '../../../system/signature.js';
 
 /** The prefix, in bytes, and where the caller's pointer sits relative to it. */
 const PREFIX_BYTES = 4;
@@ -296,7 +296,7 @@ const VARCMP_NULL = 3;
  */
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
  * All stdcall, which is the bridge's default, so none of them says so.
  *
@@ -2010,58 +2010,55 @@ export function createAutomationFunctions(host){
         return S_OK;
     };
 
-    const registerTypeLib = {
-        argBytes: 12,
-        /** @param {number[]} args */
-        handler: ([ptlib, fullPath, helpDir])=>{
-            const loaded = typeLibraries?.libraryAt(ptlib >>> 0) ?? null;
-            if (!loaded)
+    /** @param {number[]} args */
+    const registerTypeLib = ([ptlib, fullPath, helpDir])=>{
+        const loaded = typeLibraries?.libraryAt(ptlib >>> 0) ?? null;
+        if (!loaded)
+        {
+            return E_INVALIDARG;
+        }
+        const { library } = loaded;
+        const hive = host.hive;
+        const key = library.guid === null
+            ? null
+            : registrationKey(library.guid, library.majorVersion, library.minorVersion, true);
+        if (!key || !hive)
+        {
+            return TYPE_E_REGISTRYACCESS;
+        }
+        hive.setValue(key, '', REG_SZ, regSz(library.helpString ?? library.name));
+        const path = (wholeAddress(fullPath) !== 0 && guest.wstr(wholeAddress(fullPath), WHOLE))
+            || loaded.path;
+        hive.setValue(hive.create(key, '0\\win32').key, '', REG_SZ, regSz(path));
+        hive.setValue(hive.create(key, 'FLAGS').key, '', REG_SZ, regSz(String(library.flags)));
+        const help = (wholeAddress(helpDir) !== 0 && guest.wstr(wholeAddress(helpDir), WHOLE))
+            || path.slice(0, path.lastIndexOf('\\'));
+        hive.setValue(hive.create(key, 'HELPDIR').key, '', REG_SZ, regSz(help));
+        // Every interface the universal marshaler can carry is registered
+        // to it, with the library that describes it: that is how a proxy
+        // for one is found when it crosses into another process.
+        const root = hive.root(HKEY_CLASSES_ROOT);
+        for (const type of library.typeInfos)
+        {
+            const dual = (type.flags & TYPEFLAG_FDUAL) !== 0;
+            const carried = type.kind === TKIND_DISPATCH || (type.kind === TKIND_INTERFACE
+                && (type.flags & (TYPEFLAG_FOLEAUTOMATION | TYPEFLAG_FDUAL)) !== 0);
+            if (!carried || type.guid === null)
             {
-                return E_INVALIDARG;
+                continue;
             }
-            const { library } = loaded;
-            const hive = host.hive;
-            const key = library.guid === null
-                ? null
-                : registrationKey(library.guid, library.majorVersion, library.minorVersion, true);
-            if (!key || !hive)
-            {
-                return TYPE_E_REGISTRYACCESS;
-            }
-            hive.setValue(key, '', REG_SZ, regSz(library.helpString ?? library.name));
-            const path = (wholeAddress(fullPath) !== 0 && guest.wstr(wholeAddress(fullPath), WHOLE))
-                || loaded.path;
-            hive.setValue(hive.create(key, '0\\win32').key, '', REG_SZ, regSz(path));
-            hive.setValue(hive.create(key, 'FLAGS').key, '', REG_SZ, regSz(String(library.flags)));
-            const help = (wholeAddress(helpDir) !== 0 && guest.wstr(wholeAddress(helpDir), WHOLE))
-                || path.slice(0, path.lastIndexOf('\\'));
-            hive.setValue(hive.create(key, 'HELPDIR').key, '', REG_SZ, regSz(help));
-            // Every interface the universal marshaler can carry is registered
-            // to it, with the library that describes it: that is how a proxy
-            // for one is found when it crosses into another process.
-            const root = hive.root(HKEY_CLASSES_ROOT);
-            for (const type of library.typeInfos)
-            {
-                const dual = (type.flags & TYPEFLAG_FDUAL) !== 0;
-                const carried = type.kind === TKIND_DISPATCH || (type.kind === TKIND_INTERFACE
-                    && (type.flags & (TYPEFLAG_FOLEAUTOMATION | TYPEFLAG_FDUAL)) !== 0);
-                if (!carried || type.guid === null)
-                {
-                    continue;
-                }
-                const entry = hive.create(root, `Interface\\${type.guid}`).key;
-                hive.setValue(entry, '', REG_SZ, regSz(type.name));
-                const proxy = regSz(type.kind === TKIND_DISPATCH && !dual
-                    ? PSDISPATCH : PSOAINTERFACE);
-                hive.setValue(hive.create(entry, 'ProxyStubClsid').key, '', REG_SZ, proxy);
-                hive.setValue(hive.create(entry, 'ProxyStubClsid32').key, '', REG_SZ, proxy);
-                const reference = hive.create(entry, 'TypeLib').key;
-                hive.setValue(reference, '', REG_SZ, regSz(library.guid ?? ''));
-                hive.setValue(reference, 'Version', REG_SZ,
-                    regSz(versionKey(library.majorVersion, library.minorVersion)));
-            }
-            return S_OK;
-        },
+            const entry = hive.create(root, `Interface\\${type.guid}`).key;
+            hive.setValue(entry, '', REG_SZ, regSz(type.name));
+            const proxy = regSz(type.kind === TKIND_DISPATCH && !dual
+                ? PSDISPATCH : PSOAINTERFACE);
+            hive.setValue(hive.create(entry, 'ProxyStubClsid').key, '', REG_SZ, proxy);
+            hive.setValue(hive.create(entry, 'ProxyStubClsid32').key, '', REG_SZ, proxy);
+            const reference = hive.create(entry, 'TypeLib').key;
+            hive.setValue(reference, '', REG_SZ, regSz(library.guid ?? ''));
+            hive.setValue(reference, 'Version', REG_SZ,
+                regSz(versionKey(library.majorVersion, library.minorVersion)));
+        }
+        return S_OK;
     };
 
     /**
@@ -2084,22 +2081,22 @@ export function createAutomationFunctions(host){
      * missing string holds no number -- DISP_E_TYPEMISMATCH, as Windows
      * answers -- and a missing out pointer is an invalid argument.
      *
-     * @param {string} api
+     * @param {string} sig
      * @param {(text: string, flags: number) => Uint8Array | number} convert
      */
-    const fromString = (api, convert)=>({
-        argBytes: 16,
+    const fromString = (sig, convert)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([strIn, lcid, flags, out])=>{
-            if ((strIn >>> 0) === 0)
+            if (strIn === 0)
             {
                 return DISP_E_TYPEMISMATCH;
             }
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
-            english(api, lcid);
+            english(partsOf(sig).name, lcid);
             const answer = convert(guest.wstr(wholeAddress(strIn), WHOLE), flags >>> 0);
             if (typeof answer === 'number')
             {
@@ -2115,17 +2112,13 @@ export function createAutomationFunctions(host){
      * argument, or the HRESULT spelling it failed with. The out pointer is
      * required, E_POINTER without it.
      *
-     * @param {number} argBytes @param {(args: number[]) => string | number} spell
-     * @param {{ quadwords?: number[], floats?: Record<number, 'f32' | 'f64'>,
-     *     addresses?: number[] }} [marshal]  How a 64-bit caller passes the value (`wideOf`).
+     * @param {string} sig @param {(args: number[]) => string | number} spell
      */
-    const toBstr = (argBytes, spell, marshal = {})=>({
-        argBytes,
-        ...marshal,
-        addresses: [...marshal.addresses ?? [], argBytes / 4 - 1],
+    const toBstr = (sig, spell)=>({
+        sig,
         /** @param {number[]} args */
         handler: args=>{
-            const out = wholeAddress(args[argBytes / 4 - 1]);
+            const out = wholeAddress(args[argBytesOf({ sig }) / 4 - 1]);
             if (out === 0)
             {
                 return E_POINTER;
@@ -2298,14 +2291,15 @@ export function createAutomationFunctions(host){
      * VarAdd and the other operators of two variants: both read before the
      * result is written, since a program may name one of them as the result.
      *
+     * @param {string} name
      * @param {(left: import('./arithmetic.js').Value,
      *     right: import('./arithmetic.js').Value) => import('./arithmetic.js').Outcome} operation
      */
-    const binary = operation=>({
-        argBytes: 12,
+    const binary = (name, operation)=>({
+        sig: `HRESULT ${name}(LPVARIANT pvarLeft, LPVARIANT pvarRight, LPVARIANT pvarResult)`,
         /** @param {number[]} args */
         handler: ([pleft, pright, presult])=>{
-            if ((pleft >>> 0) === 0 || (pright >>> 0) === 0 || (presult >>> 0) === 0)
+            if (pleft === 0 || pright === 0 || presult === 0)
             {
                 return E_INVALIDARG;
             }
@@ -2319,14 +2313,15 @@ export function createAutomationFunctions(host){
     /**
      * VarNeg and VarNot.
      *
+     * @param {string} name
      * @param {(operand: import('./arithmetic.js').Value) => import('./arithmetic.js').Outcome}
      *     operation
      */
-    const unary = operation=>({
-        argBytes: 8,
+    const unary = (name, operation)=>({
+        sig: `HRESULT ${name}(LPVARIANT pvarIn, LPVARIANT pvarResult)`,
         /** @param {number[]} args */
         handler: ([pin, presult])=>{
-            if ((pin >>> 0) === 0 || (presult >>> 0) === 0)
+            if (pin === 0 || presult === 0)
             {
                 return E_INVALIDARG;
             }
@@ -2343,81 +2338,44 @@ export function createAutomationFunctions(host){
      * program registers binds it all the same; called, it says so, and the
      * value goes as nothing and comes back empty.
      *
-     * @param {string} name @param {(args: number[]) => number | Promise<number>} answer
+     * @param {string} sig @param {(args: number[]) => number | Promise<number>} answer
      */
-    const noWireForm = (name, answer)=>({
-        argBytes: 12,
+    const noWireForm = (sig, answer)=>({
+        sig,
         /** @param {number[]} args */
         handler: args=>{
-            report('OLE Automation', `${name}: the wire form of this type is not implemented,`
-                + ' so it is marshaled as nothing');
+            report('OLE Automation', `${partsOf(sig).name}: the wire form of this type is not`
+                + ' implemented, so it is marshaled as nothing');
             return answer(args);
         },
     });
 
     /**
-     * How each type a Var<to>From<from> takes arrives on the stack -- its
-     * VARTYPE and the bytes it takes there -- and how many bytes each type
-     * the answer can be is written as. A DECIMAL arrives by pointer and a
-     * string as an OLECHAR pointer, a locale and flags.
+     * What a Var<to>From<from> takes and writes, as oleauto.h declares it: a
+     * VARTYPE has one C type in every one of them, a DECIMAL comes by pointer
+     * and a string with a locale and flags. Each with its VARTYPE, a target
+     * with the bytes written.
+     *
+     * @type {Readonly<Record<string, [vt: number, taken: string]>>}
      */
     const CONVERSION_SOURCES = Object.freeze({
-        I1: [VT_I1, 4], UI1: [VT_UI1, 4], I2: [VT_I2, 4], UI2: [VT_UI2, 4], I4: [VT_I4, 4],
-        UI4: [VT_UI4, 4], I8: [VT_I8, 8], UI8: [VT_UI8, 8], R4: [VT_R4, 4], R8: [VT_R8, 8],
-        Date: [VT_DATE, 8], Cy: [VT_CY, 8], Bool: [VT_BOOL, 4], Dec: [VT_DECIMAL, 4],
-        Str: [VT_BSTR, 12],
+        I1: [VT_I1, 'CHAR cIn'], UI1: [VT_UI1, 'BYTE bIn'], I2: [VT_I2, 'SHORT sIn'],
+        UI2: [VT_UI2, 'USHORT uiIn'], I4: [VT_I4, 'LONG lIn'], UI4: [VT_UI4, 'ULONG ulIn'],
+        I8: [VT_I8, 'LONG64 i64In'], UI8: [VT_UI8, 'ULONG64 ui64In'], R4: [VT_R4, 'FLOAT fltIn'],
+        R8: [VT_R8, 'DOUBLE dblIn'], Date: [VT_DATE, 'DATE dateIn'], Cy: [VT_CY, 'CY cyIn'],
+        Bool: [VT_BOOL, 'VARIANT_BOOL boolIn'], Dec: [VT_DECIMAL, 'const DECIMAL *pdecIn'],
+        Str: [VT_BSTR, 'LPCOLESTR strIn, LCID lcid, ULONG dwFlags'],
     });
+    /** @type {Readonly<Record<string, [vt: number, bytes: number, given: string]>>} */
     const CONVERSION_TARGETS = Object.freeze({
-        I1: [VT_I1, 1], UI1: [VT_UI1, 1], I2: [VT_I2, 2], UI2: [VT_UI2, 2], I4: [VT_I4, 4],
-        UI4: [VT_UI4, 4], I8: [VT_I8, 8], UI8: [VT_UI8, 8], R4: [VT_R4, 4], R8: [VT_R8, 8],
-        Date: [VT_DATE, 8], Cy: [VT_CY, 8], Bool: [VT_BOOL, 2], Dec: [VT_DECIMAL, 14],
+        I1: [VT_I1, 1, 'CHAR *pcOut'], UI1: [VT_UI1, 1, 'BYTE *pbOut'],
+        I2: [VT_I2, 2, 'SHORT *psOut'], UI2: [VT_UI2, 2, 'USHORT *puiOut'],
+        I4: [VT_I4, 4, 'LONG *plOut'], UI4: [VT_UI4, 4, 'ULONG *pulOut'],
+        I8: [VT_I8, 8, 'LONG64 *pi64Out'], UI8: [VT_UI8, 8, 'ULONG64 *pui64Out'],
+        R4: [VT_R4, 4, 'FLOAT *pfltOut'], R8: [VT_R8, 8, 'DOUBLE *pdblOut'],
+        Date: [VT_DATE, 8, 'DATE *pdateOut'], Cy: [VT_CY, 8, 'CY *pcyOut'],
+        Bool: [VT_BOOL, 2, 'VARIANT_BOOL *pboolOut'], Dec: [VT_DECIMAL, 14, 'DECIMAL *pdecOut'],
     });
-
-    /**
-     * How a 64-bit caller passes arguments of these types and stack widths, in
-     * order from the first dword: an eight-byte integer (CY, I8, UI8) in one
-     * slot, a double (R8, DATE) and a float (R4) in an XMM register among the
-     * first four -- the bridge's `quadwords` and `floats` -- and an address (a
-     * DECIMAL's, a string's, an out pointer's: `OUT`) whole, the `addresses`.
-     *
-     * @param {[number, number][]} widths  each argument's VARTYPE and stack bytes
-     * @returns {{ quadwords?: number[], floats?: Record<number, 'f32' | 'f64'>,
-     *     addresses?: number[] }}
-     */
-    const wideOf = widths=>{
-        /** @type {number[]} */
-        const quadwords = [];
-        /** @type {number[]} */
-        const addresses = [];
-        /** @type {Record<number, 'f32' | 'f64'>} */
-        const floats = {};
-        let word = 0;
-        for (const [type, bytes] of widths)
-        {
-            if (type === VT_R8 || type === VT_DATE)
-            {
-                floats[word] = 'f64';
-            }
-            else if (type === VT_R4)
-            {
-                floats[word] = 'f32';
-            }
-            else if (bytes === 8)
-            {
-                quadwords.push(word);
-            }
-            else if (type === VT_DECIMAL || type === VT_BSTR || type === VT_BYREF)
-            {
-                addresses.push(word);
-            }
-            word += bytes / 4;
-        }
-        return { ...quadwords.length > 0 ? { quadwords } : {},
-            ...Object.keys(floats).length > 0 ? { floats } : {},
-            ...addresses.length > 0 ? { addresses } : {} };
-    };
-    /** @type {[number, number]} an out pointer, as `wideOf` reads it */
-    const OUT = [VT_BYREF, 4];
 
     /**
      * A Var<to>From<from>'s argument as a value, read by its type's width
@@ -2488,24 +2446,25 @@ export function createAutomationFunctions(host){
      * one VariantChangeType makes. A date from a string is read as a date,
      * by VarDateFromStr below.
      *
-     * @type {Record<string, { argBytes?: number, sig?: string, addresses?: number[],
+     * @type {Record<string, { sig: string,
      *     handler: (args: number[]) => number | Promise<number> }>}
      */
     const conversions = {};
-    for (const [to, [target, size]] of Object.entries(CONVERSION_TARGETS))
+    for (const [to, [target, size, given]] of Object.entries(CONVERSION_TARGETS))
     {
-        for (const [from, [source, width]] of Object.entries(CONVERSION_SOURCES))
+        for (const [from, [source, taken]] of Object.entries(CONVERSION_SOURCES))
         {
             if (to === from)
             {
                 continue;
             }
             const api = `Var${to}From${from}`;
+            const sig = `HRESULT ${api}(${taken}, ${given})`;
+            const last = argBytesOf({ sig }) / 4 - 1;
             conversions[api] = {
-                argBytes: width + 4,
-                ...wideOf([[source, width], OUT]),
+                sig,
                 handler: args=>{
-                    const out = wholeAddress(args[width / 4]);
+                    const out = wholeAddress(args[last]);
                     const value = argumentValue(source, args);
                     if (typeof value === 'number')
                     {
@@ -2587,12 +2546,10 @@ export function createAutomationFunctions(host){
         }).finally(()=>host.heap.free(block));
     };
 
-    for (const [to, [target, size]] of Object.entries(CONVERSION_TARGETS))
+    for (const [to, [target, size, given]] of Object.entries(CONVERSION_TARGETS))
     {
-        /** HRESULT Var<to>FromDisp(IDispatch *pdispIn, LCID lcid, <to> *pOut) */
         conversions[`Var${to}FromDisp`] = {
-            argBytes: 12,
-            addresses: [0, 2],
+            sig: `HRESULT Var${to}FromDisp(IDispatch *pdispIn, LCID lcid, ${given})`,
             handler: ([dispatch, lcid, out])=>{
                 if (wholeAddress(out) === 0)
                 {
@@ -2612,38 +2569,51 @@ export function createAutomationFunctions(host){
         };
     }
 
+    /** The VARTYPE of what the VarCy* and VarDec* operators take, by its C type. */
+    const OPERANDS = Object.freeze({ CY: VT_CY, LPCY: VT_CY, LPDECIMAL: VT_DECIMAL, LONG: VT_I4,
+        int: VT_I4, LONG64: VT_I8, double: VT_R8 });
+
+    /**
+     * An operator's arguments: each one's VARTYPE and its first dword.
+     *
+     * @param {string} sig
+     */
+    const operandsOf = sig=>{
+        let word = 0;
+        return parametersOf(partsOf(sig).params).map(({ written, words })=>{
+            const at = word;
+            word += words;
+            return { type: OPERANDS[/** @type {keyof typeof OPERANDS} */ (
+                written.split(' ')[0])], at };
+        });
+    };
+
     /**
      * VarCy* and VarDec*: the operators over two CYs or two DECIMALs, an
-     * answer of the same type, each argument arriving as Var<to>From<from>'s
-     * do. An answer is written only when there is one.
+     * answer of the same type through the last argument, written only when
+     * there is one.
      *
-     * @param {number} type  VT_CY or VT_DECIMAL
-     * @param {[number, number][]} widths  each operand's VARTYPE and stack bytes, in order
+     * @param {string} sig
      * @param {(...operands: import('./arithmetic.js').Value[]) =>
      *     import('./arithmetic.js').Outcome} operation
      */
-    const exactOperation = (type, widths, operation)=>{
-        const argBytes = widths.reduce((sum, [, bytes])=>sum + bytes, 4);
+    const exactOperation = (sig, operation)=>{
+        const taken = operandsOf(sig);
+        const { type, at: last } = /** @type {{ type: number, at: number }} */ (taken.pop());
         return {
-            argBytes,
-            ...wideOf([...widths, OUT]),
-            /** @param {number[]} args */
-            handler: args=>{
-                const out = wholeAddress(args[argBytes / 4 - 1]);
+            sig,
+            handler: (/** @type {number[]} */ args)=>{
+                const out = wholeAddress(args[last]);
                 /** @type {import('./arithmetic.js').Value[]} */
                 const operands = [];
-                let at = 0;
-                for (const [operandType, bytes] of widths)
+                for (const one of taken)
                 {
-                    const value = operandType === VT_I4
-                        ? variantValue(VT_I4, { integer: BigInt(args[at] | 0) })
-                        : argumentValue(operandType, args.slice(at, at + bytes / 4));
+                    const value = argumentValue(one.type, args.slice(one.at));
                     if (typeof value === 'number')
                     {
                         return value;
                     }
                     operands.push(value);
-                    at += bytes / 4;
                 }
                 if (out === 0)
                 {
@@ -2691,20 +2661,22 @@ export function createAutomationFunctions(host){
      * VarCyCmp, VarCyCmpR8, VarDecCmp and VarDecCmpR8: VARCMP_LT, VARCMP_EQ
      * or VARCMP_GT, a double first made the left side's type.
      *
-     * @param {number} type @param {[number, number][]} widths
+     * @param {string} sig
      */
-    const exactComparison = (type, widths)=>{
-        const argBytes = widths.reduce((sum, [, bytes])=>sum + bytes, 0);
+    const exactComparison = sig=>{
+        const [{ type }, second] = operandsOf(sig);
         return {
-            argBytes,
-            ...wideOf(widths),
-            /** @param {number[]} args */
-            handler: args=>{
-                const left = argumentValue(type, args.slice(0, widths[0][1] / 4));
-                const read = argumentValue(widths[1][0], args.slice(widths[0][1] / 4));
-                if (typeof left === 'number' || typeof read === 'number')
+            sig,
+            handler: (/** @type {number[]} */ args)=>{
+                const left = argumentValue(type, args);
+                const read = argumentValue(second.type, args.slice(second.at));
+                if (typeof left === 'number')
                 {
-                    return typeof left === 'number' ? left : read;
+                    return left;
+                }
+                if (typeof read === 'number')
+                {
+                    return read;
                 }
                 const right = coerce(read, type);
                 if (typeof right === 'number')
@@ -2723,14 +2695,13 @@ export function createAutomationFunctions(host){
      * nothing else checked -- a sign of 0x7f negates to 0xff, a scale of 29
      * stays -- and zero negated is a negative zero.
      *
-     * @param {(sign: number) => number} change
+     * @param {string} name @param {(sign: number) => number} change
      */
-    const decimalSign = change=>({
-        argBytes: 8,
-        addresses: [0, 1],
+    const decimalSign = (name, change)=>({
+        sig: `HRESULT ${name}(LPDECIMAL pdecIn, LPDECIMAL pdecResult)`,
         /** @param {number[]} args */
         handler: ([pin, pout])=>{
-            if ((pin >>> 0) === 0 || (pout >>> 0) === 0)
+            if (pin === 0 || pout === 0)
             {
                 return E_INVALIDARG;
             }
@@ -2746,16 +2717,15 @@ export function createAutomationFunctions(host){
      * places read from its `args`), the sign kept as it was even where the
      * answer is zero -- -0.1 rounds to -0.
      *
-     * @param {number} argCount
+     * @param {string} sig
      * @param {(magnitude: bigint, scale: number, negative: boolean, args: number[]) =>
      *     import('./varmath.js').Exact | number} operation
      */
-    const decimalMagnitude = (argCount, operation)=>({
-        argBytes: argCount * 4,
-        addresses: [0, argCount - 1],
+    const decimalMagnitude = (sig, operation)=>({
+        sig,
         /** @param {number[]} args */
         handler: args=>{
-            const out = wholeAddress(args[argCount - 1]);
+            const out = wholeAddress(args[argBytesOf({ sig }) / 4 - 1]);
             const value = argumentValue(VT_DECIMAL, args);
             if (typeof value === 'number')
             {
@@ -2784,48 +2754,50 @@ export function createAutomationFunctions(host){
         },
     });
 
-    /** @type {[number, number]} */
-    const CY = [VT_CY, 8];
-    /** @type {[number, number]} */
-    const DEC = [VT_DECIMAL, 4];
-    /** @type {[number, number]} */
-    const PLACES = [VT_I4, 4];
-    /** @type {[number, number]} */
-    const I8 = [VT_I8, 8];
-    /** @type {[number, number]} */
-    const R8 = [VT_R8, 8];
-    Object.assign(conversions, {
-        VarCyAdd: exactOperation(VT_CY, [CY, CY], add),
-        VarCySub: exactOperation(VT_CY, [CY, CY], subtract),
-        VarCyMul: exactOperation(VT_CY, [CY, CY], multiply),
-        VarCyMulI4: exactOperation(VT_CY, [CY, PLACES], multiply),
-        VarCyMulI8: exactOperation(VT_CY, [CY, I8], multiply),
-        VarCyAbs: exactOperation(VT_CY, [CY], value=>(/** @type {import('./varmath.js').Exact} */
-            (value.exact).value < 0n ? negate(value) : value)),
-        VarCyNeg: exactOperation(VT_CY, [CY], negate),
-        VarCyFix: exactOperation(VT_CY, [CY], whole(false)),
-        VarCyInt: exactOperation(VT_CY, [CY], whole(true)),
-        VarCyRound: exactOperation(VT_CY, [CY, PLACES], roundExact),
-        VarCyCmp: exactComparison(VT_CY, [CY, CY]),
-        VarCyCmpR8: exactComparison(VT_CY, [CY, R8]),
-        VarDecAdd: exactOperation(VT_DECIMAL, [DEC, DEC], add),
-        VarDecSub: exactOperation(VT_DECIMAL, [DEC, DEC], subtract),
-        VarDecMul: exactOperation(VT_DECIMAL, [DEC, DEC], multiply),
-        VarDecDiv: exactOperation(VT_DECIMAL, [DEC, DEC], divide),
-        VarDecAbs: decimalSign(sign=>sign & 0x7f),
-        VarDecNeg: decimalSign(sign=>sign ^ 0x80),
-        VarDecFix: decimalMagnitude(2, (magnitude, scale)=>({
-            value: magnitude / 10n ** BigInt(scale), scale: 0 })),
-        VarDecInt: decimalMagnitude(2, (magnitude, scale, negative)=>{
-            const unit = 10n ** BigInt(scale);
-            return { value: magnitude / unit + (negative && magnitude % unit !== 0n ? 1n : 0n),
-                scale: 0 };
-        }),
-        VarDecRound: decimalMagnitude(3, (magnitude, scale, negative, [, places])=>(
+    for (const spec of [
+        exactOperation('HRESULT VarCyAdd(CY cyLeft, CY cyRight, LPCY pcyResult)', add),
+        exactOperation('HRESULT VarCySub(CY cyLeft, CY cyRight, LPCY pcyResult)', subtract),
+        exactOperation('HRESULT VarCyMul(CY cyLeft, CY cyRight, LPCY pcyResult)', multiply),
+        exactOperation('HRESULT VarCyMulI4(CY cyLeft, LONG lRight, LPCY pcyResult)', multiply),
+        exactOperation('HRESULT VarCyMulI8(CY cyLeft, LONG64 lRight, LPCY pcyResult)', multiply),
+        exactOperation('HRESULT VarCyAbs(CY cyIn, LPCY pcyResult)', value=>(
+            /** @type {import('./varmath.js').Exact} */ (value.exact).value < 0n
+                ? negate(value) : value)),
+        exactOperation('HRESULT VarCyNeg(CY cyIn, LPCY pcyResult)', negate),
+        exactOperation('HRESULT VarCyFix(CY cyIn, LPCY pcyResult)', whole(false)),
+        exactOperation('HRESULT VarCyInt(CY cyIn, LPCY pcyResult)', whole(true)),
+        exactOperation('HRESULT VarCyRound(CY cyIn, int cDecimals, LPCY pcyResult)', roundExact),
+        exactComparison('HRESULT VarCyCmp(CY cyLeft, CY cyRight)'),
+        exactComparison('HRESULT VarCyCmpR8(CY cyLeft, double dblRight)'),
+        exactOperation('HRESULT VarDecAdd(LPDECIMAL pdecLeft, LPDECIMAL pdecRight, '
+            + 'LPDECIMAL pdecResult)', add),
+        exactOperation('HRESULT VarDecSub(LPDECIMAL pdecLeft, LPDECIMAL pdecRight, '
+            + 'LPDECIMAL pdecResult)', subtract),
+        exactOperation('HRESULT VarDecMul(LPDECIMAL pdecLeft, LPDECIMAL pdecRight, '
+            + 'LPDECIMAL pdecResult)', multiply),
+        exactOperation('HRESULT VarDecDiv(LPDECIMAL pdecLeft, LPDECIMAL pdecRight, '
+            + 'LPDECIMAL pdecResult)', divide),
+        decimalSign('VarDecAbs', sign=>sign & 0x7f),
+        decimalSign('VarDecNeg', sign=>sign ^ 0x80),
+        decimalMagnitude('HRESULT VarDecFix(LPDECIMAL pdecIn, LPDECIMAL pdecResult)',
+            (magnitude, scale)=>({ value: magnitude / 10n ** BigInt(scale), scale: 0 })),
+        decimalMagnitude('HRESULT VarDecInt(LPDECIMAL pdecIn, LPDECIMAL pdecResult)',
+            (magnitude, scale, negative)=>{
+                const unit = 10n ** BigInt(scale);
+                return { value: magnitude / unit
+                    + (negative && magnitude % unit !== 0n ? 1n : 0n), scale: 0 };
+            }),
+        decimalMagnitude('HRESULT VarDecRound(LPDECIMAL pdecIn, int cDecimals, '
+            + 'LPDECIMAL pdecResult)', (magnitude, scale, negative, [, places])=>(
             (places | 0) < 0 ? E_INVALIDARG : round({ value: magnitude, scale }, places | 0))),
-        VarDecCmp: exactComparison(VT_DECIMAL, [DEC, DEC]),
-        VarDecCmpR8: exactComparison(VT_DECIMAL, [DEC, R8]),
+        exactComparison('HRESULT VarDecCmp(LPDECIMAL pdecLeft, LPDECIMAL pdecRight)'),
+        exactComparison('HRESULT VarDecCmpR8(LPDECIMAL pdecLeft, double dblRight)'),
+    ])
+    {
+        conversions[partsOf(spec.sig).name] = spec;
+    }
 
+    Object.assign(conversions, {
         VarR8Round: {
             sig: 'HRESULT VarR8Round(double dblIn, int nDig, double *pDblOut)',
             /** @param {number[]} args */
@@ -2844,16 +2816,18 @@ export function createAutomationFunctions(host){
      * VarBstrFrom<from> for the types without a spelling of their own below:
      * the text VariantChangeType makes of the value.
      */
-    for (const [from, [source, width]] of Object.entries(CONVERSION_SOURCES))
+    for (const [from, [source, taken]] of Object.entries(CONVERSION_SOURCES))
     {
         if (source !== VT_BSTR)
         {
-            /** HRESULT VarBstrFrom<from>(<from> in, LCID lcid, ULONG dwFlags, BSTR *pbstrOut) */
-            conversions[`VarBstrFrom${from}`] = toBstr(width + 12, args=>{
-                english(`VarBstrFrom${from}`, args[width / 4]);
-                const value = argumentValue(source, args);
-                return typeof value === 'number' ? value : spelled(value, args[width / 4 + 1]);
-            }, wideOf([[source, width]]));
+            const width = wordsOf(taken);
+            const name = `VarBstrFrom${from}`;
+            conversions[name] = toBstr(
+                `HRESULT ${name}(${taken}, LCID lcid, ULONG dwFlags, BSTR *pbstrOut)`, args=>{
+                    english(name, args[width]);
+                    const value = argumentValue(source, args);
+                    return typeof value === 'number' ? value : spelled(value, args[width + 1]);
+                });
         }
     }
 
@@ -3273,8 +3247,8 @@ export function createAutomationFunctions(host){
      * @param {string} api @param {(real: number, args: number[]) => string} spell
      */
     const fixedFormat = (api, spell)=>({
-        argBytes: 28,
-        addresses: [0, 6],
+        sig: `HRESULT ${api}(LPVARIANT pvarIn, int iNumDig, int iIncLead, int iUseParens, `
+            + 'int iGroup, ULONG dwFlags, BSTR *pbstrOut)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ args)=>{
             const out = wholeAddress(args[6]);
@@ -3743,24 +3717,20 @@ export function createAutomationFunctions(host){
             },
         },
 
-        VARIANT_UserSize: signedSpec(
-            'ULONG VARIANT_UserSize(ULONG *pFlags, ULONG StartingSize, '
-                + 'VARIANT *pVar)',
-            noWireForm('VARIANT_UserSize', ([, start])=>start >>> 0)),
+        VARIANT_UserSize: noWireForm('ULONG VARIANT_UserSize(ULONG *pFlags, ULONG StartingSize, '
+            + 'VARIANT *pVar)', ([, start])=>start >>> 0),
 
-        VARIANT_UserMarshal: {
-            sig: 'unsigned char * VARIANT_UserMarshal(ULONG *pFlags, unsigned char *pBuffer, '
-                + 'VARIANT *pVar)',
-            ...noWireForm('VARIANT_UserMarshal', ([, buffer])=>wholeAddress(buffer)),
-        },
+        VARIANT_UserMarshal: noWireForm('unsigned char * VARIANT_UserMarshal(ULONG *pFlags, '
+            + 'unsigned char *pBuffer, VARIANT *pVar)', ([, buffer])=>wholeAddress(buffer)),
 
-        VARIANT_UserUnmarshal: { sig: 'unsigned char * VARIANT_UserUnmarshal(ULONG *pFlags, '
-                                     + 'unsigned char *pBuffer, VARIANT *pVar)',
-        ...noWireForm('VARIANT_UserUnmarshal', ([, buffer, pvar])=>{
-            const owed = nothingOwed();
-            clear(wholeAddress(pvar), owed);
-            return settle(owed, host.callerThread?.(), wholeAddress(buffer));
-        }) },
+        VARIANT_UserUnmarshal: noWireForm(
+            'unsigned char * VARIANT_UserUnmarshal(ULONG *pFlags, unsigned char *pBuffer, '
+                + 'VARIANT *pVar)',
+            ([, buffer, pvar])=>{
+                const owed = nothingOwed();
+                clear(wholeAddress(pvar), owed);
+                return settle(owed, host.callerThread?.(), wholeAddress(buffer));
+            }),
 
         /** Its contents, as VariantClear */
         VARIANT_UserFree: {
@@ -3773,25 +3743,21 @@ export function createAutomationFunctions(host){
             },
         },
 
-        LPSAFEARRAY_UserSize: signedSpec(
-            'ULONG LPSAFEARRAY_UserSize(ULONG *pFlags, '
-                + 'ULONG StartingSize, LPSAFEARRAY *ppsa)',
-            noWireForm('LPSAFEARRAY_UserSize', ([, start])=>start >>> 0)),
+        LPSAFEARRAY_UserSize: noWireForm('ULONG LPSAFEARRAY_UserSize(ULONG *pFlags, '
+            + 'ULONG StartingSize, LPSAFEARRAY *ppsa)', ([, start])=>start >>> 0),
 
-        LPSAFEARRAY_UserMarshal: {
-            sig: 'unsigned char * LPSAFEARRAY_UserMarshal(ULONG *pFlags, unsigned char *pBuffer, '
+        LPSAFEARRAY_UserMarshal: noWireForm(
+            'unsigned char * LPSAFEARRAY_UserMarshal(ULONG *pFlags, unsigned char *pBuffer, '
                 + 'LPSAFEARRAY *ppsa)',
-            ...noWireForm('LPSAFEARRAY_UserMarshal', ([, buffer])=>wholeAddress(buffer)),
-        },
+            ([, buffer])=>wholeAddress(buffer)),
 
-        LPSAFEARRAY_UserUnmarshal: {
-            sig: 'unsigned char * LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, '
-                + 'unsigned char *pBuffer, LPSAFEARRAY *ppsa)',
-            ...noWireForm('LPSAFEARRAY_UserUnmarshal', ([, buffer, ppsa])=>{
+        LPSAFEARRAY_UserUnmarshal: noWireForm(
+            'unsigned char * LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *pBuffer, '
+                + 'LPSAFEARRAY *ppsa)',
+            ([, buffer, ppsa])=>{
                 guest.setPtr(wholeAddress(ppsa), 0);
                 return wholeAddress(buffer);
             }),
-        },
 
         /** The array, as SafeArrayDestroy */
         LPSAFEARRAY_UserFree: {
@@ -3992,23 +3958,20 @@ export function createAutomationFunctions(host){
          * locale and flags are accepted and ignored, since this build speaks
          * one language; the out pointer is required, E_POINTER without it.
          */
-        VarBstrFromBool: signedSpec(
-            'HRESULT VarBstrFromBool(VARIANT_BOOL boolIn, LCID lcid, '
-                + 'ULONG dwFlags, BSTR *pbstrOut)',
-            toBstr(16, ([boolIn])=>(boolIn ? 'True' : 'False'))),
+        VarBstrFromBool: toBstr('HRESULT VarBstrFromBool(VARIANT_BOOL boolIn, LCID lcid, '
+            + 'ULONG dwFlags, BSTR *pbstrOut)', ([boolIn])=>(boolIn ? 'True' : 'False')),
 
         /**
          * As many places as the value needs, '.' before them, no thousands
          * separators: 1.5, 0.0009, -922337203685477.5808.
          */
-        VarBstrFromCy: signedSpec(
-            'HRESULT VarBstrFromCy(CY cyIn, LCID lcid, ULONG dwFlags, '
-                + 'BSTR *pbstrOut)',
-            toBstr(20, ([low, high, lcid])=>{
+        VarBstrFromCy: toBstr(
+            'HRESULT VarBstrFromCy(CY cyIn, LCID lcid, ULONG dwFlags, BSTR *pbstrOut)',
+            ([low, high, lcid])=>{
                 english('VarBstrFromCy', lcid);
                 return textOfCurrency(BigInt.asIntN(64,
                     BigInt(high >>> 0) << 32n | BigInt(low >>> 0)));
-            }, { quadwords: [0] })),
+            }),
 
         /**
          * M/D/YYYY h:mm:ss AM, as the English short date and time spell it: the
@@ -4016,13 +3979,12 @@ export function createAutomationFunctions(host){
          * VAR_TIMEVALUEONLY or VAR_DATEVALUEONLY asks for. A day no DATE can
          * name is an invalid argument.
          */
-        VarBstrFromDate: signedSpec(
-            'HRESULT VarBstrFromDate(DATE dateIn, LCID lcid, '
-                + 'ULONG dwFlags, BSTR *pbstrOut)',
-            toBstr(20, ([low, high, lcid, flags])=>{
+        VarBstrFromDate: toBstr(
+            'HRESULT VarBstrFromDate(DATE dateIn, LCID lcid, ULONG dwFlags, BSTR *pbstrOut)',
+            ([low, high, lcid, flags])=>{
                 english('VarBstrFromDate', lcid);
                 return textOfDate(doubleOf(low, high), flags >>> 0) ?? E_INVALIDARG;
-            }, { floats: { 0: 'f64' } })),
+            }),
         VarRound: {
             sig: 'HRESULT VarRound(LPVARIANT pvarIn, int cDecimals, LPVARIANT pvarResult)',
             /** @param {number[]} args */
@@ -4159,26 +4121,15 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT VarSub, VarMul, VarDiv, VarIdiv, VarMod, VarAnd, VarOr, VarXor
-         *     (the same three)
          * The operators of Visual Basic and of every language's variant type,
          * by the type tables arithmetic.js keeps. An interface is not asked for
          * its value property: beside anything but a null it is a mismatch.
          */
-        VarAdd: signedSpec(
-            'HRESULT VarAdd(LPVARIANT pvarLeft, LPVARIANT pvarRight, '
-                + 'LPVARIANT pvarResult)',
-            binary(add)),
-        VarSub: binary(subtract),
-        VarMul: binary(multiply),
-        VarDiv: binary(divide),
-        VarIdiv: binary(integerDivide),
-        VarMod: binary(modulo),
-        VarAnd: binary(and),
-        VarOr: binary(or),
-        VarXor: binary(xor),
-        VarNeg: signedSpec('HRESULT VarNeg(LPVARIANT pvarIn, LPVARIANT pvarResult)', unary(negate)),
-        VarNot: unary(not),
+        ...Object.fromEntries(Object.entries({ VarAdd: add, VarSub: subtract, VarMul: multiply,
+            VarDiv: divide, VarIdiv: integerDivide, VarMod: modulo, VarAnd: and, VarOr: or,
+            VarXor: xor }).map(([name, operation])=>[name, binary(name, operation)])),
+        VarNeg: unary('VarNeg', negate),
+        VarNot: unary('VarNot', not),
 
         /**
          * A date in the English order -- month, day, year, then year, month,
@@ -4187,14 +4138,13 @@ export function createAutomationFunctions(host){
          * 1930 to 2029, and a date written without a year is in this one.
          * VAR_TIMEVALUEONLY and VAR_DATEVALUEONLY keep one half of the answer.
          */
-        VarDateFromStr: signedSpec(
-            'HRESULT VarDateFromStr(OLECHAR *strIn, LCID lcid, '
-                + 'ULONG dwFlags, DATE *pdateOut)',
-            fromString('VarDateFromStr', (text, flags)=>{
+        VarDateFromStr: fromString(
+            'HRESULT VarDateFromStr(OLECHAR *strIn, LCID lcid, ULONG dwFlags, DATE *pdateOut)',
+            (text, flags)=>{
                 const date = dateFromText(text, flags, thisYear);
                 return date === null ? DISP_E_TYPEMISMATCH
                     : valueBytes(view=>view.setFloat64(0, date, true));
-            })),
+            }),
 
         VarUdateFromDate: {
             sig: 'HRESULT VarUdateFromDate(DATE dateIn, ULONG dwFlags, UDATE *pudateOut)',
@@ -4493,7 +4443,7 @@ export function createAutomationFunctions(host){
                 }
                 /** @param {number} result */
                 const register = result=>(result === S_OK
-                    ? registerTypeLib.handler([guest.ptr(wholeAddress(out)), file, 0])
+                    ? registerTypeLib([guest.ptr(wholeAddress(out)), file, 0])
                     : result);
                 return loaded instanceof Promise ? loaded.then(register) : register(loaded);
             },
@@ -4546,10 +4496,11 @@ export function createAutomationFunctions(host){
          * help directory beside it. The ITypeLib has to be one this library
          * handed out, because the description behind it is what is written.
          */
-        RegisterTypeLib: signedSpec(
-            'HRESULT RegisterTypeLib(ITypeLib *ptlib, '
-                + 'LPCOLESTR szFullPath, LPCOLESTR szHelpDir)',
-            registerTypeLib),
+        RegisterTypeLib: {
+            sig: 'HRESULT RegisterTypeLib(ITypeLib *ptlib, LPCOLESTR szFullPath, '
+                + 'LPCOLESTR szHelpDir)',
+            handler: registerTypeLib,
+        },
 
         /** Removes what RegisterTypeLib wrote, leaves down to the library key. */
         UnRegisterTypeLib: {

@@ -7,7 +7,8 @@
 /**
  * What a module keeps for every run of a thread (a reader made once, a view of the memory it
  * read last) lets go of a run's memory here, once the run is over: a page's thread plays one
- * program after another, and would hold the last one's memory through each.
+ * program after another, as the graphics worker with its canvas does, and would hold the last
+ * one's memory through each.
  */
 
 /** @type {(() => void)[]} */
@@ -23,7 +24,7 @@ export function atRunsEnd(forget){
     letGo.push(forget);
 }
 
-/** A run of this thread is over: its app is disposed of. */
+/** A run of this thread is over: its app is disposed of, or the graphics worker has left it. */
 export function runOver(){
     for (const forget of letGo)
     {

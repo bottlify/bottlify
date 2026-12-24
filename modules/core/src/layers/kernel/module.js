@@ -1609,7 +1609,7 @@ export function createKernelModule(){
                         /** @type {string} */ name, /** @type {number} */ at)=>
                         `${what} ${name}@0x${(at >= 0 ? at : at >>> 0).toString(16)}`),
                     mixedParks: instance.mixedParks.slice(),
-                    handles: instance.handles.diagnostics(),
+                    handles: instance.handles.figures(),
                     sync: instance.sync.summary(),
                     contended: instance.sync.contended(),
                     // The events the guest sets, resets and takes by itself:
@@ -1617,12 +1617,15 @@ export function createKernelModule(){
                     // A string: a report keeps the flat metrics only.
                     eventWords: JSON.stringify(instance.words?.diagnostics().event ?? {}),
                     semaphoreWords: JSON.stringify(instance.words?.diagnostics().semaphore ?? {}),
-                    // Each event as the guest and the host see it: the handle's word in
-                    // the table, the event's own word and any unplaced state.
-                    events: describeEvents(instance),
                     processes: instance.processes.diagnostics(),
                     time: instance.clock.diagnostics(),
                 },
+                whole: ()=>({
+                    handles: instance.handles.diagnostics(),
+                    // Each event as the guest and the host see it: the handle's word in
+                    // the table, the event's own word and any unplaced state.
+                    events: describeEvents(instance),
+                }),
             };
         },
 

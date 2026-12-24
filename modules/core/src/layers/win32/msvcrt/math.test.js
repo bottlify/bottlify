@@ -14,7 +14,7 @@ import { GUEST_EXCEPTION } from '../common/raise.js';
 import { EDOM, ERANGE } from './globals.js';
 import { fakeMemory, fakeFpu, doubleSlots } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { argBytesOf, shapeOf } from '../../../system/signature.js';
 
 const build = ()=>{
     const memory = fakeMemory();
@@ -116,7 +116,7 @@ test('frexp splits into a mantissa in [0.5, 1) and an exponent', ()=>{
     assert.equal(memory.i32(exponent), 5);
 });
 
-test('at 64 bits past 4 GiB: frexp, modf and _cabs reach their pointers whole', ()=>{
+test('at 64 bits past 4 GiB: frexp and modf reach their pointers whole', ()=>{
     // The window's first byte: its address's low dword is zero.
     const base = 0x100000000;
     const bytes = new Uint8Array(0x100);
@@ -131,10 +131,8 @@ test('at 64 bits past 4 GiB: frexp, modf and _cabs reach their pointers whole', 
     table.modf.handler([...doubleSlots(-2.5), base + 8]);
     assert.equal(fpu.result, -0.5);
     assert.equal(view.getFloat64(8, true), -2, 'the integral part where it points');
-    view.setFloat64(0x10, 3, true);
-    view.setFloat64(0x18, 4, true);
-    table._cabs.handler([base + 0x10]);
-    assert.equal(fpu.result, 5, 'a struct _complex by its address, whole');
+    assert.deepEqual(shapeOf(table._cabs).structs, { 0: 4 }, 'a copy the bridge follows');
+    assert.equal(table._cabs.long, undefined, 'no code of _hypot\'s, which takes two doubles');
 });
 
 test('frexp answers zero for both halves at zero', ()=>{

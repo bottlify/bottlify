@@ -18,6 +18,7 @@
  * line the docs give it.
  */
 
+import { FIRST_CALL_BYTES } from './compiled-ahead.js';
 import { CallStack } from '../emit/region.js';
 import { measuredCallDepth } from './stack-probe.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
@@ -299,6 +300,10 @@ export const SETTINGS = {
         doc: 'Execution counts per block, with `mechanisms` (how calls, returns and jumps'
             + ' went) and `forms` (each instruction form\'s executions and wasm bytes); a run'
             + ' with it keeps no translation store.' },
+    firstCallBytes: { kind: 'test', value: FIRST_CALL_BYTES,
+        doc: 'The wasm body from which on a new region waits for a translator to compile it,'
+            + ' rather than its first call on the engine\'s thread; the rest of its batch'
+            + ' does not wait.' },
     enteredMs: { kind: 'debug', value: 20_000,
         doc: 'Milliseconds a window: in which of the last seven a held region was entered is'
             + ' known, so a relink has the functions of those that run compiled ahead, and'
@@ -309,6 +314,9 @@ export const SETTINGS = {
         doc: '`copies` in the diagnostics: the guest code live regions hold more than once, by'
             + ' what brought each copy. Every region is formed again for it, seconds of a game\'s'
             + ' run each time the diagnostics are asked.' },
+    heldDigests: { kind: 'debug', value: false,
+        doc: '`heldDigests` in the diagnostics: every held module and region by a digest, with its'
+            + ' wasm bytes, by which a run\'s report says what several executors hold.' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'
