@@ -18,6 +18,8 @@
  * about.
  */
 
+import { utf16le } from '../../../system/text.js';
+
 /** dwInfoType. */
 export const CT_CTYPE1 = 1;
 export const CT_CTYPE2 = 2;
@@ -108,12 +110,7 @@ function propertiesOf(needs){
         // Out of the text: the last high one and the first low one would be a character.
         units[code] = code >= SURROGATES && code < PAST_SURROGATES ? 0 : code;
     }
-    let text = '';
-    for (let from = 0; from < units.length; from += 4096)
-    {
-        text += String.fromCharCode.apply(null, /** @type {any} */ (
-            units.subarray(from, from + 4096)));
-    }
+    const text = utf16le.decode(new Uint8Array(units.buffer));
     const found = new Uint32Array(units.length);
     for (let bit = 0; bit < PATTERNS.length; bit++)
     {
