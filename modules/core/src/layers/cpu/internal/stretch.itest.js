@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { zstdDecompressSync } from 'node:zlib';
 import * as engine from '@bottlify/cork';
 import { createMemory } from '@bottlify/cellar';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
@@ -17,21 +18,29 @@ import { createCorkHost } from './cork-host.js';
 import { openStretch, packStretch, playStretch, stretchRecorder, trimStretch }
     from './stretch.js';
 
-const ARCHIVE = new URL('../../../../test/fixtures/archive.exe', import.meta.url);
+/** @param {string} name */
+const fixture = name=>new URL(`../../../../test/fixtures/${name}`, import.meta.url);
+/** The same program at both widths. */
+const ARCHIVES = { 32: 'archive.exe', 64: 'archive64.exe' };
 /** Where the state's first x87 register lies, past the registers, both EIPs and the flags. */
 const X87_REGISTER = 44;
 /** Where the stretch begins in the run and how long it is, in instructions. */
 const FROM = 2e6;
 const LENGTH = 2e6;
+/** Where stretch64.exe keeps what its threads share: 9 GiB. */
+const FAR = 0x240000000;
 
-/** A run of two threads racing for an archive's shared state, begun with stretches on. */
-const started = async()=>createApp({ executable: new Uint8Array(readFileSync(ARCHIVE)),
+/** A run of two threads racing for an archive's shared state, begun with stretches on.
+ * @param {32 | 64} [bits] */
+const started = async(bits = 32)=>createApp({
+    executable: new Uint8Array(readFileSync(fixture(ARCHIVES[bits]))),
     exitNotice: false, commandLine: 'archive.exe |opens 500 20000 1',
     cpu: { cores: 1, stretch: true }, cork: { config: { clock: 'virtual' } } });
 
-/** A stretch of that run, its memory summed at every trap, as its file's bytes. */
-async function recorded(){
-    const app = await started();
+/** A stretch of that run, its memory summed at every trap, as its file's bytes.
+ * @param {32 | 64} [bits] */
+async function recorded(bits){
+    const app = await started(bits);
     const asked = app.debug.stretch({ from: FROM, instructions: LENGTH, proof: 1 });
     await app.run({ maxTurns: Number.MAX_SAFE_INTEGER });
     const { record, instructions } = await asked;
@@ -55,57 +64,125 @@ async function bareHost(record, cork){
 /** @param {any} record @param {Record<string, any>} cork @param {object} [how] */
 const played = async(record, cork, how)=>playStretch(await bareHost(record, cork), record, how);
 
-test('a stretch of a run plays on a bare host, translated in any way or not at all, whatever it'
-    + ' counts, and what the host did that the record lacks is found', async()=>{
-    await engine.loadInterpreter();
-    const bytes = await recorded();
-    const record = openStretch(new Uint8Array(bytes));
-    const said = await Promise.all([{}, { helpers: false }, { translate: false }]
-        .map(cork=>played(record, cork)));
-    assert.ok(said[0].crossings > 10, `${said[0].crossings} crossings`);
-    for (const one of said)
-    {
-        assert.equal(one.crossings, said[0].crossings);
-        assert.equal(one.instructions, record.header.instructions);
-    }
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a stretch of a ${bits}-bit run plays on a bare host, translated in any way or not at all,`
+    + ' whatever it counts, and what the host did that the record lacks is found', async()=>{
+        await engine.loadInterpreter();
+        const bytes = await recorded(bits);
+        const record = openStretch(new Uint8Array(bytes));
+        const said = await Promise.all([{}, { helpers: false }, { translate: false }]
+            .map(cork=>played(record, cork)));
+        assert.ok(said[0].crossings > 10, `${said[0].crossings} crossings`);
+        for (const one of said)
+        {
+            assert.equal(one.crossings, said[0].crossings);
+            assert.equal(one.instructions, record.header.instructions);
+        }
 
-    // One byte of the image otherwise than it was: a store of the host's not recorded.
-    const other = openStretch(new Uint8Array(bytes));
-    other.image[0][4 + 0x40] ^= 1;
-    await assert.rejects(played(other, {}), /stretch: /);
-    // And a record of a crossing the program does not make.
-    const elsewhere = openStretch(new Uint8Array(bytes));
-    elsewhere.journal[0][16] ^= 1;
-    await assert.rejects(played(elsewhere, {}), /stretch: not measured/);
-    assert.throws(()=>openStretch(new Uint8Array(bytes.subarray(0, bytes.length - 4))),
-        /cut short/);
+        // One byte of the image otherwise than it was: a store of the host's not recorded.
+        const other = openStretch(new Uint8Array(bytes));
+        other.image[0][4 + 0x40] ^= 1;
+        await assert.rejects(played(other, {}), /stretch: /);
+        // And a record of a crossing the program does not make.
+        const elsewhere = openStretch(new Uint8Array(bytes));
+        // An entry's EIP, after how it stopped, its value and its count.
+        elsewhere.journal[0][bits === 64 ? 20 : 16] ^= 1;
+        await assert.rejects(played(elsewhere, {}), /stretch: not measured/);
+        assert.throws(()=>openStretch(new Uint8Array(bytes.subarray(0, bytes.length - 4))),
+            /cut short/);
+    });
+
+    test(`a ${bits}-bit stretch without the pages its program never meets plays as the whole one,`
+    + ' whatever plays it, and a page kept otherwise than it was is found', async()=>{
+        await engine.loadInterpreter();
+        const whole = openStretch(new Uint8Array(await recorded(bits)));
+        const pagesOf = (/** @type {any} */ { image })=>image.reduce(
+            (/** @type {number} */ all, /** @type {Uint8Array} */ piece)=>all + piece.length, 0) / 4100;
+        /** @type {Set<number>} */
+        const touched = new Set();
+        const first = await played(whole, {}, { proof: false, touched });
+        const left = trimStretch(whole, touched);
+        assert.equal(pagesOf(left), touched.size);
+        assert.ok(touched.size > 0 && touched.size < pagesOf(whole),
+            `${touched.size} of ${pagesOf(whole)} pages`);
+        // Its sums are still the whole memory's.
+        await assert.rejects(played(left, {}), /is not the recorded one/);
+
+        await played(left, {}, { proof: 'anew' });
+        const bytes = Buffer.concat(packStretch(left));
+        for (const cork of [{}, { translate: false }])
+        {
+            assert.deepEqual(await played(openStretch(new Uint8Array(bytes)), cork), first);
+        }
+        const other = openStretch(new Uint8Array(bytes));
+        other.image[0][4 + 0x40] ^= 1;
+        await assert.rejects(played(other, {}), /stretch: /);
+    });
+}
+
+test('a 64-bit stretch past 8 GiB: stores of the system\'s, pages given, closed and taken back, a'
+    + ' loop cut there, and a page that lies 8 GiB off is found', async()=>{
+    await engine.loadInterpreter();
+    /** @param {{ from: number, instructions: number }} span */
+    const taken = async span=>{
+        const app = await createApp({
+            executable: new Uint8Array(readFileSync(fixture('stretch64.exe'))),
+            exitNotice: false, cpu: { cores: 1, stretch: true },
+            cork: { config: { clock: 'virtual' } } });
+        const asked = app.debug.stretch({ ...span, proof: 1 });
+        await app.run({ maxTurns: Number.MAX_SAFE_INTEGER });
+        // Before the answer is waited for: a run that ended first says so only then.
+        await Promise.all([app.dispose(), asked]);
+        return Buffer.concat(packStretch((await asked).record));
+    };
+    const bytes = new Uint8Array(await taken({ from: 0, instructions: 4.5e7 }));
+    const { header, journal } = openStretch(bytes);
+    assert.equal(header.version, 5);
+    // Its first round's registers are the same at every turn, so the memory is asked for.
+    const [{ stores }] = header.cutAt;
+    assert.ok(header.cuts >= 2 && stores.length > 0 && stores[0] >= FAR, JSON.stringify(stores));
+    for (const cork of [{}, { helpers: false }, { flatSpace: false }, { translate: false }])
+    {
+        const { crossings, sums } = await played(openStretch(bytes), cork);
+        assert.ok(crossings > 150 && sums > 100, `${crossings} crossings, ${sums} sums`);
+    }
+    // A store of the system's there (2, its address, its length), the address's high word lost:
+    // made in the block 8 GiB below.
+    const lost = openStretch(bytes.slice());
+    const words = new Uint32Array(lost.journal[0].slice().buffer);
+    const store = words.findIndex((word, k)=>word === 2 && words[k + 2] === FAR / 2 ** 32 >>> 0
+        && words[k + 1] - FAR % 2 ** 32 >>> 0 < 0x10000 && words[k + 4] === 0);
+    assert.ok(store > 0);
+    words[store + 2] = 0;
+    await assert.rejects(played({ ...lost, journal: [new Uint8Array(words.buffer),
+        ...journal.slice(1)] }, {}), /is not the recorded one/);
+
+    // The page nobody reads again, put 8 GiB on, where the program has one of zeros.
+    const moved = openStretch(new Uint8Array(await taken({ from: 3000, instructions: 2.5e7 })));
+    const page = FAR / 4096 - 2 ** 21 + 8;
+    const view = new DataView(moved.image[0].buffer, moved.image[0].byteOffset,
+        moved.image[0].byteLength);
+    let at = 0;
+    while (view.getUint32(at, true) !== page)
+    {
+        at += 4100;
+    }
+    await played(moved, {});
+    view.setUint32(at, page + 2 ** 21, true);
+    await assert.rejects(played(moved, {}), /is not the recorded one/);
 });
 
-test('a stretch without the pages its program never meets plays as the whole one, whatever plays'
-    + ' it, and a page kept otherwise than it was is found', async()=>{
+test('a record of version 2, kept from the recorder that wrote it, plays', async()=>{
     await engine.loadInterpreter();
-    const whole = openStretch(new Uint8Array(await recorded()));
-    const pagesOf = (/** @type {any} */ { image })=>image.reduce(
-        (/** @type {number} */ all, /** @type {Uint8Array} */ piece)=>all + piece.length, 0) / 4100;
-    /** @type {Set<number>} */
-    const touched = new Set();
-    const first = await played(whole, {}, { proof: false, touched });
-    const left = trimStretch(whole, touched);
-    assert.equal(pagesOf(left), touched.size);
-    assert.ok(touched.size > 0 && touched.size < pagesOf(whole),
-        `${touched.size} of ${pagesOf(whole)} pages`);
-    // Its sums are still the whole memory's.
-    await assert.rejects(played(left, {}), /is not the recorded one/);
-
-    await played(left, {}, { proof: 'anew' });
-    const bytes = Buffer.concat(packStretch(left));
-    for (const cork of [{}, { translate: false }])
+    const kept = zstdDecompressSync(readFileSync(fixture('archive.stretch2.zst')));
+    for (const cork of [{}, { flatSpace: false }, { translate: false }])
     {
-        assert.deepEqual(await played(openStretch(new Uint8Array(bytes)), cork), first);
+        const record = openStretch(new Uint8Array(kept));
+        assert.equal(record.header.version, 2);
+        const { crossings, sums, instructions } = await played(record, cork);
+        assert.deepEqual([crossings, sums, instructions], [44, 40, 1010169]);
     }
-    const other = openStretch(new Uint8Array(bytes));
-    other.image[0][4 + 0x40] ^= 1;
-    await assert.rejects(played(other, {}), /stretch: /);
 });
 
 for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
@@ -134,6 +211,13 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
         {
             await played(openStretch(new Uint8Array(bytes)), cork);
         }
+        // Half of an odd number of instructions is no number of them: an interpreter asked for it
+        // made none, for good.
+        const odd = openStretch(new Uint8Array(bytes));
+        odd.header.cutAt.forEach((/** @type {any} */ cut)=>{
+            cut.watched |= 1;
+        });
+        await played(odd, { translate: false });
         // The memory is asked for where some turn's registers are another's alone: a ring's
         // ranges are as many as its words, and what a frame was given uninitialised may be stale.
         const record0 = openStretch(new Uint8Array(bytes));
@@ -257,6 +341,9 @@ test('a record of another form is refused by name, one from before cuts had thei
         await played(as({ version: 3, cutAt: [] }), {});
         assert.throws(()=>as({ version: 1, cutAt: undefined }), /not measured, .* version 1,/);
         await played(as({ version: 2, cutAt: undefined }), {});
+        assert.throws(()=>as({ version: 5 }), /not measured, .* version 5, not 4/);
+        assert.throws(()=>as({ version: 4, config: { ...header.config, bits: 64 } }),
+            /not measured, .* version 4, not 5/);
     });
 
 test('a run whose writes are watched is not recorded, and says so', async()=>{

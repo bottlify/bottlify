@@ -25,12 +25,13 @@ const Stop = Object.freeze({ TRAP: 1, FAULT: 2, END: 3, CUT: 4 });
 /** What the host did before the guest went on. */
 const Did = Object.freeze({ REGISTERS: 1, WRITE: 2, FILL: 3, BACK: 4, UNBACK: 5, ACCESS: 6,
     PRESENT: 7, LEFT: 8, SUM: 9 });
-/** The records' form: one of another version is not read, but one of a version before that has
- * no cut told in its own way, back to the first that could be. */
-const VERSION = 4;
+/** The records' version, by the program's width: one of another is not read, but a 32-bit one of
+ * a version before that has no cut told in its own way, back to the first that could be. */
+const VERSION = { 32: 4, 64: 5 };
 const OLDEST = 2;
-/** An entry: how it stopped, its value, the instructions (low and high), EIP. */
-const ENTRY_BYTES = 20;
+/** An entry at the most: how it stopped, its value, the instructions (low and high), EIP. The
+ * value and EIP may be addresses: a word each in a 32-bit program's record, two in a 64-bit's. */
+const ENTRY_BYTES = 28;
 const PAGE = 4096;
 /** A slice given past a turn's budget, to its next crossing, and one played. */
 const TURN = 1e6;
@@ -55,18 +56,6 @@ const FRAME = 65536;
 const CLOSED = 1;
 
 /**
- * The fields of the state block that are the program's, by the name a layout gives them and
- * their bytes. A tree whose block lies otherwise plays the same record.
- */
-const FIELDS = /** @type {const} */ ([['regs', 32], ['eip', 4], ['previousIp', 4], ['eflags', 4],
-    ['x87', 128], ['x87Top', 1], ['x87Empty', 1], ['x87Control', 2], ['x87Status', 2],
-    ['x87Exact', 1], ['xmm', 128], ['mxcsr', 4], ['fsBase', 4], ['stackLo', 4], ['stackHi', 4],
-    ['stackSafe', 4], ['stackRoom', 4]]);
-const FIELD_BYTES = FIELDS.reduce((sum, [, bytes])=>sum + bytes, 0) + 3 & ~3;
-
-/** The field each byte of the state is of. @type {string[]} */
-const FIELD_OF = FIELDS.flatMap(([name, bytes])=>new Array(bytes).fill(name));
-/**
  * The fields that may stand otherwise at a cut where they are the same at every turn of the loop:
  * an SSE register may hold what lay under esp, which a call done as its operation leaves
  * otherwise than the program's own (`helpers.js`), and the address before EIP is the tier's.
@@ -74,48 +63,116 @@ const FIELD_OF = FIELDS.flatMap(([name, bytes])=>new Array(bytes).fill(name));
 const EXCUSED = new Set(['previousIp', 'xmm']);
 const EMPTY_X87 = 'an empty x87 register';
 
-/**
- * By what name a byte of a state is excused so, or null: of the two fields, or of an x87
- * register its tag calls empty, or of the quadword beside one that holds none (`x87Exact`). A
- * program sees the last through MMX alone, whose registers these are, so they are kept, put
- * back, and asked for where they tell.
- *
- * @param {Uint8Array} state @param {number} k
- */
-function excuse(state, k){
-    const field = FIELD_OF[k];
-    if (field !== 'x87')
-    {
-        return EXCUSED.has(field) ? field : null;
+/** What of a record hangs on the program's width: its state's bytes, and its addresses' words. */
+class Form {
+    /** @param {32 | 64} bits */
+    constructor(bits){
+        this.long = bits === 64;
+        this.version = VERSION[bits];
+        const word = bits / 8;
+        /**
+         * The fields of the state block that are the program's, by the name a layout gives them
+         * and their bytes. A tree whose block lies otherwise plays the same record.
+         * @type {[string, number][]}
+         */
+        this.fields = [['regs', this.long ? 128 : 32], ['eip', word], ['previousIp', word],
+            ['eflags', word], ['x87', 128], ['x87Top', 1], ['x87Empty', 1], ['x87Control', 2],
+            ['x87Status', 2], ['x87Exact', 1], ['xmm', this.long ? 256 : 128], ['mxcsr', 4],
+            ['fsBase', word], ...this.long ? /** @type {[string, number][]} */ ([['gsBase', word]])
+                : [], ['stackLo', 4], ['stackHi', 4], ['stackSafe', 4], ['stackRoom', 4]];
+        /** The field each byte of the state is of. @type {string[]} */
+        this.fieldOf = this.fields.flatMap(([name, bytes])=>new Array(bytes).fill(name));
+        this.bytes = this.fieldOf.length + 3 & ~3;
+        const at = (/** @type {string} */ name)=>this.fieldOf.indexOf(name);
+        this.at = { esp: 4 * word, x87: at('x87'), empty: at('x87Empty'), exact: at('x87Exact'),
+            stackLow: at('stackLo'), stackHigh: at('stackHi') };
     }
-    const at = k - X87_AT;
-    const bit = 1 << (at >> 4);
-    return ((at & 8) !== 0 ? (state[EXACT_AT] & bit) === 0 : (state[EMPTY_AT] & bit) !== 0)
-        ? EMPTY_X87 : null;
+
+    /**
+     * By what name a byte of a state is excused so, or null: of the two fields, or of an x87
+     * register its tag calls empty, or of the quadword beside one that holds none (`x87Exact`).
+     * A program sees the last through MMX alone, whose registers these are, so they are kept,
+     * put back, and asked for where they tell.
+     *
+     * @param {Uint8Array} state @param {number} k
+     */
+    excuse(state, k){
+        const field = this.fieldOf[k];
+        if (field !== 'x87')
+        {
+            return EXCUSED.has(field) ? field : null;
+        }
+        const at = k - this.at.x87;
+        const bit = 1 << (at >> 4);
+        return ((at & 8) !== 0 ? (state[this.at.exact] & bit) === 0
+            : (state[this.at.empty] & bit) !== 0) ? EMPTY_X87 : null;
+    }
+
+    /** The state's bytes that are always asked for, as one mark. @param {Uint8Array} state */
+    markOf(state){
+        return String.fromCharCode(...state.filter((_, k)=>this.excuse(state, k) === null));
+    }
+
+    /** Where the thread's stack begins and ends, and its esp. @param {Uint8Array} state */
+    stackOf(state){
+        const view = new DataView(state.buffer, state.byteOffset, state.byteLength);
+        return { low: view.getUint32(this.at.stackLow, true),
+            high: view.getUint32(this.at.stackHigh, true), esp: view.getUint32(this.at.esp, true)
+                + (this.long ? view.getUint32(this.at.esp + 4, true) * 2 ** 32 : 0) };
+    }
+
+    /** @param {number} value  a trap's or a fault's, as a record holds it */
+    address(value){
+        return this.long ? value : value >>> 0;
+    }
+
+    /** @param {any} host  its EIP */
+    eip(host){
+        return this.long ? Number(host.readReg64('rip')) : host.readReg32('eip') >>> 0;
+    }
+
+    /** @param {any} host  the program's state, the fields one after another
+     * @param {Uint8Array} into */
+    read(host, into){
+        // Folds the flags a region left as a record into their word.
+        host.getEflags();
+        const block = host.block();
+        const layout = host.blockLayout();
+        let at = 0;
+        for (const [name, bytes] of this.fields)
+        {
+            const from = layout[name] ?? -1;
+            from < 0 ? into.fill(0, at, at + bytes)
+                : into.set(block.subarray(from, from + bytes), at);
+            at += bytes;
+        }
+        return into;
+    }
+
+    /** @param {any} host @param {Uint8Array} state */
+    write(host, state){
+        host.getEflags();
+        const block = host.block();
+        const layout = host.blockLayout();
+        let at = 0;
+        for (const [name, bytes] of this.fields)
+        {
+            const to = layout[name] ?? -1;
+            if (to >= 0)
+            {
+                block.set(state.subarray(at, at + bytes), to);
+            }
+            at += bytes;
+        }
+        // Through the host, which keeps more of them than the block says.
+        this.long ? host.writeReg64('rip', host.readReg64('rip'))
+            : host.writeReg32('eip', host.readReg32('eip'));
+    }
 }
 
-/** The state's bytes that are always asked for, as one mark. @param {Uint8Array} state */
-const markOf = state=>String.fromCharCode(...state.filter((_, k)=>excuse(state, k) === null));
-
-/** Where a field begins in the state's bytes. @param {string} name */
-const fieldAt = name=>{
-    let at = 0;
-    for (const [field, bytes] of FIELDS)
-    {
-        if (field === name)
-        {
-            return at;
-        }
-        at += bytes;
-    }
-    throw new Error(`stretch: no field ${name}`);
-};
-const ESP_AT = fieldAt('regs') + 4 * 4;
-const X87_AT = fieldAt('x87');
-const EMPTY_AT = fieldAt('x87Empty');
-const EXACT_AT = fieldAt('x87Exact');
-const STACK_LOW_AT = fieldAt('stackLo');
-const STACK_HIGH_AT = fieldAt('stackHi');
+const FORMS = { 32: new Form(32), 64: new Form(64) };
+/** The form of a program's record, by what its host was made as. @param {{ bits?: number }} config */
+const formOf = ({ bits })=>FORMS[bits === 64 ? 64 : 32];
 
 /**
  * The stacks of the threads that stopped, which a sum leaves out: a routine the translator
@@ -127,10 +184,9 @@ class Stacks {
         this.ends = new Map();
     }
 
-    /** @param {Uint8Array} state  of the thread that stopped */
-    stopped(state){
-        const view = new DataView(state.buffer, state.byteOffset, state.byteLength);
-        this.ends.set(view.getUint32(STACK_LOW_AT, true), view.getUint32(STACK_HIGH_AT, true));
+    /** @param {{ low: number, high: number }} stack  of the thread that stopped */
+    stopped({ low, high }){
+        this.ends.set(low, high);
     }
 
     /** Zeroes what a frame's bytes hold of them. @param {number} frame @param {Uint8Array} bytes */
@@ -146,44 +202,11 @@ class Stacks {
     }
 }
 
-/** @param {any} host  the program's state, the fields one after another @param {Uint8Array} into */
-function readState(host, into){
-    // Folds the flags a region left as a record into their word.
-    host.getEflags();
-    const block = host.block();
-    const layout = host.blockLayout();
-    let at = 0;
-    for (const [name, bytes] of FIELDS)
-    {
-        const from = layout[name] ?? -1;
-        from < 0 ? into.fill(0, at, at + bytes) : into.set(block.subarray(from, from + bytes), at);
-        at += bytes;
-    }
-    return into;
-}
-
-/** @param {any} host @param {Uint8Array} state */
-function writeState(host, state){
-    host.getEflags();
-    const block = host.block();
-    const layout = host.blockLayout();
-    let at = 0;
-    for (const [name, bytes] of FIELDS)
-    {
-        const to = layout[name] ?? -1;
-        if (to >= 0)
-        {
-            block.set(state.subarray(at, at + bytes), to);
-        }
-        at += bytes;
-    }
-    // Through the host, which keeps more of them than the block says.
-    host.writeReg32('eip', host.readReg32('eip'));
-}
-
 /** Bytes and words appended, in pieces that are never copied to grow. */
 class Journal {
-    constructor(){
+    /** @param {boolean} [long]  an address takes two words */
+    constructor(long = false){
+        this.long = long;
         /** @type {Uint8Array[]} */
         this.pieces = [];
         this.piece = new Uint8Array(1 << 22);
@@ -214,6 +237,21 @@ class Journal {
             this.view.setUint32(this.at, value >>> 0, true);
             this.at += 4;
         }
+    }
+
+    /** @param {number[]} values  as addresses of the program, low word first */
+    addresses(...values){
+        for (const value of values)
+        {
+            this.long ? this.words(value, value / 2 ** 32) : this.words(value);
+        }
+    }
+
+    /** What the host did to a stretch of the memory. @param {number} did @param {number} at
+     * @param {number} to  its end, or its length */
+    deed(did, at, to){
+        this.words(did);
+        this.addresses(at, to);
     }
 
     /** @param {Uint8Array} bytes  padded to a word */
@@ -247,6 +285,9 @@ function* backedFrames(host){
     }
 }
 
+/** What tells an address from the one some 4 GiB before it, which a sum would weigh the same. */
+const FAR_WEIGHT = 0x3c6ef372;
+
 /**
  * A sum of the guest's memory as it is now, the same whether a page of zeros is there or not.
  * @param {any} host @param {Stacks} stacks
@@ -258,11 +299,12 @@ function sumOf(host, stacks){
         const bytes = host.readPhysical(frame * FRAME, FRAME, true).slice();
         stacks.clear(frame, bytes);
         const held = new Uint32Array(bytes.buffer);
+        const first = frame * held.length * 2 + 1 + (frame >>> 16) * FAR_WEIGHT;
         for (let at = 0; at < held.length; at++)
         {
             if (held[at] !== 0)
             {
-                sum = sum + Math.imul(held[at], (frame * held.length + at) * 2 + 1) >>> 0;
+                sum = sum + Math.imul(held[at], first + at * 2) >>> 0;
             }
         }
     }
@@ -278,9 +320,10 @@ function sumAt(host, ranges){
     for (let i = 0; i < ranges.length; i += 2)
     {
         const held = host.readPhysical(ranges[i], ranges[i + 1], true);
+        const first = ranges[i] * 2 + 1 + Math.floor(ranges[i] / 2 ** 32) * FAR_WEIGHT;
         for (let k = 0; k < held.length; k++)
         {
-            sum = sum + Math.imul(held[k] + 1, (ranges[i] + k) * 2 + 1) >>> 0;
+            sum = sum + Math.imul(held[k] + 1, first + k * 2) >>> 0;
         }
     }
     return sum;
@@ -291,12 +334,9 @@ function sumAt(host, ranges){
  * esp: a routine the translator knows leaves other bytes there (`Stacks`). On a stack of the
  * program's own, whose end nothing says, none is left out.
  *
- * @param {Set<number>} bytes @param {Uint8Array} state  of the thread
+ * @param {Set<number>} bytes @param {{ low: number, high: number, esp: number }} stack
  */
-function rangesOf(bytes, state){
-    const view = new DataView(state.buffer, state.byteOffset, state.byteLength);
-    const [low, high, esp] = [STACK_LOW_AT, STACK_HIGH_AT, ESP_AT]
-        .map(at=>view.getUint32(at, true));
+function rangesOf(bytes, { low, high, esp }){
     const free = esp > low && esp <= high ? esp : low;
     /** @type {number[]} */
     const ranges = [];
@@ -343,10 +383,7 @@ const STORES = {
  *     => Promise<Stretch>, end: () => void }}  end: the run is over
  */
 export function stretchRecorder(host, engine, config){
-    if (config.bits === 64)
-    {
-        throw new Error('stretch: a 64-bit program\'s run is not recorded: not measured');
-    }
+    const form = formOf(config);
     let armed = false;
     /** @type {{ from: number, instructions: number, proof: number,
      *     done: (record: Stretch) => void, failed: (error: Error) => void } | null} */
@@ -372,8 +409,8 @@ export function stretchRecorder(host, engine, config){
     const marks = new Set();
     let alike = true;
     let place = 0;
-    const arrived = new Uint8Array(FIELD_BYTES);
-    const again = new Uint8Array(FIELD_BYTES);
+    const arrived = new Uint8Array(form.bytes);
+    const again = new Uint8Array(form.bytes);
     /** @param {number} address @param {number} length @param {() => boolean} store */
     const storeSeen = (address, length, store)=>{
         if (!watching || !own.backed(Math.floor(address / FRAME))
@@ -398,8 +435,8 @@ export function stretchRecorder(host, engine, config){
      * instruction at a time, or until the guest leaves. */
     const watchEnd = ()=>{
         watching = true;
-        place = own.readReg32('eip');
-        marks.add(markOf(readState(host, arrived)));
+        place = form.eip(own);
+        marks.add(form.markOf(form.read(host, arrived)));
         for (let more = 1; more > 0 && watched < 2 * WATCHED;)
         {
             more = own.runSlice(1, true);
@@ -408,10 +445,10 @@ export function stretchRecorder(host, engine, config){
             {
                 return;
             }
-            if (own.readReg32('eip') === place)
+            if (form.eip(own) === place)
             {
-                readState(host, again).forEach((byte, k)=>byte === arrived[k] || tells.add(k));
-                const mark = markOf(again);
+                form.read(host, again).forEach((byte, k)=>byte === arrived[k] || tells.add(k));
+                const mark = form.markOf(again);
                 alike = marks.has(mark);
                 marks.add(mark);
                 if (watched >= WATCHED)
@@ -422,8 +459,8 @@ export function stretchRecorder(host, engine, config){
         }
     };
     const stacks = new Stacks();
-    const before = new Uint8Array(FIELD_BYTES);
-    const after = new Uint8Array(FIELD_BYTES);
+    const before = new Uint8Array(form.bytes);
+    const after = new Uint8Array(form.bytes);
     const words = [before, after].map(bytes=>new Uint32Array(bytes.buffer));
     /** @type {Journal} */
     let journal;
@@ -442,7 +479,7 @@ export function stretchRecorder(host, engine, config){
     let left = false;
 
     const begin = ()=>{
-        journal = new Journal();
+        journal = new Journal(form.long);
         ticks = new Journal();
         const pages = new Journal();
         const flags = pageFlagsOf(host, engine);
@@ -476,8 +513,8 @@ export function stretchRecorder(host, engine, config){
         beganAt = enteredAt = performance.now();
         guestMs = 0;
         traps = 0;
-        header = { version: VERSION, presents: 0, cuts: 0, cutAt: [], config, frames, closed,
-            state: [...readState(host, before)], began: own.instructionCount() };
+        header = { version: form.version, presents: 0, cuts: 0, cutAt: [], config, frames, closed,
+            state: [...form.read(host, before)], began: own.instructionCount() };
         image = pages.done();
         armed = true;
     };
@@ -496,9 +533,12 @@ export function stretchRecorder(host, engine, config){
         const count = own.instructionCount() - header.began;
         const now = performance.now();
         guestMs += now - enteredAt;
-        stacks.stopped(readState(host, before));
+        stacks.stopped(form.stackOf(form.read(host, before)));
         const valueAt = journal.room(ENTRY_BYTES) + 4;
-        journal.words(how, value, count % 2 ** 32, count / 2 ** 32, own.readReg32('eip'));
+        journal.words(how);
+        journal.addresses(value);
+        journal.words(count % 2 ** 32, count / 2 ** 32);
+        journal.addresses(form.eip(own));
         const { proof, instructions, done } = /** @type {NonNullable<typeof asked>} */ (asked);
         switched = { view: journal.view, at: how === Stop.CUT ? valueAt : -1 };
         if (how === Stop.CUT)
@@ -507,10 +547,10 @@ export function stretchRecorder(host, engine, config){
             // Of a place not met again no byte is known to tell nothing. What may be stale tells
             // only where some other turn is the same without it, and so does the memory: what a
             // known routine left under esp is a frame's of its own later, never written yet.
-            const met = own.readReg32('eip') === place && watched > 0;
-            const stores = met && alike ? rangesOf(stored, before) : [];
+            const met = form.eip(own) === place && watched > 0;
+            const stores = met && alike ? rangesOf(stored, form.stackOf(before)) : [];
             header.cutAt.push({ state: [...before], watched, stores, sum: sumAt(own, stores),
-                tells: met ? [...tells].filter(k=>alike || excuse(before, k) === null)
+                tells: met ? [...tells].filter(k=>alike || form.excuse(before, k) === null)
                     : [...before.keys()] });
         }
         if (count >= instructions)
@@ -539,7 +579,7 @@ export function stretchRecorder(host, engine, config){
             return;
         }
         lentWrites();
-        readState(host, after);
+        form.read(host, after);
         const [was, is] = words;
         const changed = is.reduce((sum, word, at)=>sum + Number(word !== was[at]), 0);
         if (changed > 0)
@@ -575,7 +615,7 @@ export function stretchRecorder(host, engine, config){
             if (armed)
             {
                 const [at, length] = where(args);
-                journal.words(Did.WRITE, at, length);
+                journal.deed(Did.WRITE, at, length);
                 journal.put(own.readPhysical(at, length, true));
             }
             return answer;
@@ -586,7 +626,10 @@ export function stretchRecorder(host, engine, config){
         own.fillData(at, value, length);
         if (armed)
         {
-            journal.words(Did.FILL, at, value, length);
+            journal.words(Did.FILL);
+            journal.addresses(at);
+            journal.words(value);
+            journal.addresses(length);
         }
     };
     for (const [name, did] of /** @type {const} */ ([['back', Did.BACK], ['unback', Did.UNBACK]]))
@@ -596,7 +639,7 @@ export function stretchRecorder(host, engine, config){
             const answer = own[name](low, high, ...rest);
             if (armed)
             {
-                journal.words(did, low, high);
+                journal.deed(did, low, high);
             }
             return answer;
         };
@@ -609,11 +652,11 @@ export function stretchRecorder(host, engine, config){
             const answer = own[name](low, high, ...rest);
             if (armed && answer !== false)
             {
-                journal.words(Did.BACK, low, high);
+                journal.deed(Did.BACK, low, high);
                 for (let at = low; at < high; at += FRAME)
                 {
                     const length = Math.min(FRAME, high - at);
-                    journal.words(Did.WRITE, at, length);
+                    journal.deed(Did.WRITE, at, length);
                     journal.put(own.readPhysical(at, length, true));
                 }
             }
@@ -625,7 +668,8 @@ export function stretchRecorder(host, engine, config){
         const answer = own.pageAccess(at, length, open);
         if (armed)
         {
-            journal.words(Did.ACCESS, at, length, Number(open));
+            journal.deed(Did.ACCESS, at, length);
+            journal.words(Number(open));
         }
         return answer;
     };
@@ -668,7 +712,8 @@ export function stretchRecorder(host, engine, config){
             is.forEach((value, word)=>{
                 if (value !== was[word])
                 {
-                    journal.words(Did.WRITE, one.at + word * 4, 4, value);
+                    journal.deed(Did.WRITE, one.at + word * 4, 4);
+                    journal.words(value);
                 }
             });
             one.held = now;
@@ -763,11 +808,12 @@ export function openStretch(bytes){
     const said = utf8.decode(bytes.subarray(4, at));
     const { image, journal, ticks, ...header } = JSON.parse(said);
     const cutsTold = header.cutAt?.length > 0;
-    if (header.version !== VERSION && (header.version < OLDEST || header.version > VERSION
-        || cutsTold))
+    const { version, long } = formOf(header.config);
+    if (header.version !== version && (header.version < OLDEST || header.version > version
+        || cutsTold || long))
     {
         throw new Error(`stretch: not measured, a record of version ${header.version}${
-            cutsTold ? ' with its cuts in another form' : ''}, not ${VERSION}`);
+            cutsTold ? ' with its cuts in another form' : ''}, not ${version}`);
     }
     const pieces = (/** @type {number[]} */ lengths)=>lengths.map(length=>{
         at += length;
@@ -804,8 +850,9 @@ export function trimStretch({ header, image, journal, ticks }, touched){
 
 /** A record's words and bytes read in order, over its pieces. */
 class Reader {
-    /** @param {Uint8Array[]} pieces */
-    constructor(pieces){
+    /** @param {Uint8Array[]} pieces @param {boolean} [long]  an address takes two words */
+    constructor(pieces, long = false){
+        this.long = long;
         /** @type {Uint8Array[]} */
         this.pieces = pieces;
         this.piece = -1;
@@ -843,6 +890,11 @@ class Reader {
         return value;
     }
 
+    /** An address of the program (`Journal.addresses`). */
+    address(){
+        return this.word() + (this.long ? this.word() * 2 ** 32 : 0);
+    }
+
     /** @param {number} length */
     take(length){
         if (length === 0)
@@ -872,6 +924,7 @@ class Reader {
 export function playStretch(host, { header, image, journal, ticks }, { crossed = ()=>{},
     proof = true, touched } = {})
 {
+    const form = formOf(header.config);
     const counts = new Reader(ticks);
     let ticked = 0;
     host.answerTsc(()=>{
@@ -908,10 +961,10 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
     }
     const state = Uint8Array.from(header.state);
     const stateWords = new Uint32Array(state.buffer);
-    writeState(host, state);
+    form.write(host, state);
     host.publishGuestClock();
 
-    const deeds = new Reader(journal);
+    const deeds = new Reader(journal, form.long);
     /** @type {number[]} */
     const frames = [];
     let crossings = 0;
@@ -929,9 +982,9 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
         recorded = next.count;
         met = host.instructionCount();
         next.how = deeds.word();
-        next.value = deeds.word();
+        next.value = deeds.address();
         next.count = deeds.word() + deeds.word() * 2 ** 32;
-        next.eip = deeds.word();
+        next.eip = deeds.address();
     };
     let cuts = 0;
     /** The cut that comes next, where the record has where it is.
@@ -946,25 +999,25 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
      * summed for the first of these alone, and its ranges may be many. */
     const nearest = { arrivals: 0, alike: 0, bytes: Infinity, what: '' };
     /** The cut's state, and by byte what it is excused as: null where it is asked for. */
-    const wanted = { cut: /** @type {any} */ (null), state: new Uint8Array(FIELD_BYTES),
+    const wanted = { cut: /** @type {any} */ (null), state: new Uint8Array(form.bytes),
         excused: /** @type {(string | null)[]} */ ([]) };
     /** Whether the guest stands at that cut. */
     const atCut = (/** @type {NonNullable<ReturnType<typeof cutNow>>} */ cut)=>{
-        if (host.readReg32('eip') >>> 0 !== next.eip)
+        if (form.eip(host) !== next.eip)
         {
             return false;
         }
-        readState(host, state);
+        form.read(host, state);
         if (wanted.cut !== cut)
         {
             const { tells } = cut;
             const own = Uint8Array.from(cut.state);
             // The address before EIP is the tier's, whatever the loop's turns say of it.
-            Object.assign(wanted, { cut, state: own, excused: FIELD_OF.map((field, k)=>
-                tells.includes(k) && field !== 'previousIp' ? null : excuse(own, k)) });
+            Object.assign(wanted, { cut, state: own, excused: form.fieldOf.map((field, k)=>
+                tells.includes(k) && field !== 'previousIp' ? null : form.excuse(own, k)) });
         }
         let told = 0;
-        for (let k = 0; k < FIELD_OF.length; k++)
+        for (let k = 0; k < form.fieldOf.length; k++)
         {
             told += Number(state[k] !== wanted.state[k] && wanted.excused[k] === null);
         }
@@ -974,9 +1027,9 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
         {
             nearest.bytes = told;
             nearest.what = `${ahead()} from the count${told === 0 ? ', the loop\'s memory other'
-                : FIELD_OF.map((field, k)=>state[k] === wanted.state[k]
+                : form.fieldOf.map((field, k)=>state[k] === wanted.state[k]
                     || wanted.excused[k] !== null ? '' : `, ${field}+${
-                        k - FIELD_OF.indexOf(field)} ${state[k].toString(16)} for ${
+                        k - form.fieldOf.indexOf(field)} ${state[k].toString(16)} for ${
                         wanted.state[k].toString(16)}`).join('')}`;
         }
         if (told > 0 || sumAt(host, cut.stores) !== cut.sum)
@@ -993,15 +1046,15 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
     const parted = (/** @type {number} */ how, /** @type {number} */ value)=>new Error(
         `stretch: not measured, crossing ${crossings} was recorded as ${next.how} of 0x${
             next.value.toString(16)} at 0x${next.eip.toString(16)} after ${next.count
-        } instructions, and met as ${how} of 0x${(value >>> 0).toString(16)} at 0x${
-            host.readReg32('eip').toString(16)}, ${-ahead()} past there${nearest.arrivals === 0
+        } instructions, and met as ${how} of 0x${form.address(value).toString(16)} at 0x${
+            form.eip(host).toString(16)}, ${-ahead()} past there${nearest.arrivals === 0
             ? '' : `; ${nearest.arrivals} arrivals at the place, ${nearest.alike
             } in its state, the nearest ${nearest.what}`}`);
     const stacks = new Stacks();
     const meet = (/** @type {number} */ how, /** @type {number} */ value)=>{
         if (proof)
         {
-            stacks.stopped(readState(host, state));
+            stacks.stopped(form.stackOf(form.read(host, state)));
         }
         // Of a record from before cuts had their state, one the guest ran past: what the host did
         // there is done late, unless another thread was to go on.
@@ -1014,8 +1067,8 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
             // Past the stretch's end: the crossing is no part of it.
             return;
         }
-        if (how !== next.how || value >>> 0 !== next.value
-            || host.readReg32('eip') >>> 0 !== next.eip)
+        if (how !== next.how || form.address(value) !== next.value
+            || form.eip(host) !== next.eip)
         {
             throw parted(how, value);
         }
@@ -1035,33 +1088,33 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
             switch (did)
             {
                 case Did.REGISTERS:
-                    readState(host, state);
+                    form.read(host, state);
                     for (let count = deeds.word(); count > 0; count--)
                     {
                         const word = deeds.word();
                         stateWords[word] = deeds.word();
                     }
-                    writeState(host, state);
+                    form.write(host, state);
                     break;
                 case Did.WRITE:
                 {
-                    const address = deeds.word();
-                    host.writePhysical(address, deeds.take(deeds.word()));
+                    const address = deeds.address();
+                    host.writePhysical(address, deeds.take(deeds.address()));
                     break;
                 }
                 case Did.FILL:
-                    host.fillData(deeds.word(), deeds.word(), deeds.word());
+                    host.fillData(deeds.address(), deeds.word(), deeds.address());
                     break;
                 case Did.BACK:
-                    host.back(deeds.word(), deeds.word());
+                    host.back(deeds.address(), deeds.address());
                     break;
                 case Did.UNBACK:
-                    host.unback(deeds.word(), deeds.word());
+                    host.unback(deeds.address(), deeds.address());
                     break;
                 case Did.ACCESS:
                 {
-                    const address = deeds.word();
-                    const length = deeds.word();
+                    const address = deeds.address();
+                    const length = deeds.address();
                     for (let page = Math.floor(address / PAGE); page * PAGE < address + length;
                         page++)
                     {
@@ -1135,7 +1188,7 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
         }
         if (at.left || host.halted())
         {
-            if (next.how !== Stop.END || host.readReg32('eip') >>> 0 !== next.eip)
+            if (next.how !== Stop.END || form.eip(host) !== next.eip)
             {
                 throw parted(Stop.END, 0);
             }
@@ -1144,12 +1197,13 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
             continue;
         }
         const cut = next.how === Stop.CUT ? cutNow() : undefined;
-        const near = (cut?.watched ?? 0) / 2;
+        // Whole: of half an instruction a slice makes none, for good.
+        const near = Math.floor((cut?.watched ?? 0) / 2);
         if (next.how === Stop.CUT && (cut === undefined ? ahead() <= 0
             : ahead() <= near && atCut(cut)))
         {
             // The stopped thread's stack is one the sums leave out, as at a crossing.
-            proof && stacks.stopped(readState(host, state));
+            proof && stacks.stopped(form.stackOf(form.read(host, state)));
             apply();
             continue;
         }
