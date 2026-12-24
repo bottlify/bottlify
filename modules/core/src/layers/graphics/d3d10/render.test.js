@@ -704,6 +704,76 @@ test('vertices and indices nobody maps, rewritten in part between draws that sti
     assert.deepEqual(h.divergences, []);
 });
 
+test('a dynamic buffer rewritten in part between draws of a frame reaches each draw as it was'
+    + ' when it was made, and a texel by a page\'s edge is the only one that changes', async()=>{
+    const guest = guestMemory();
+    const h = harness({ guest: guest.storage });
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    const access = { CPUAccessFlags: D3D10_CPU_ACCESS.WRITE, MiscFlags: 0 };
+    /** @type {{ resource?: any }} */
+    const made = {};
+    const kept = new Uint8Array(3 * 4096);
+    assert.equal(device.CreateBuffer({ ByteWidth: kept.length, Usage: D3D10_USAGE.DYNAMIC,
+        BindFlags: D3D10_BIND.VERTEX_BUFFER, ...access }, null, made), S_OK);
+    device.IASetVertexBuffers(0, [made.resource], [16], [0]);
+    /** @param {any} resource @param {number} type @param {number} at @param {number[]} bytes */
+    const write = (resource, type, at, bytes)=>{
+        /** @type {{ pData?: number }} */
+        const mapped = {};
+        assert.equal(resource.Map(0, type, 0, mapped), S_OK);
+        guest.store(/** @type {number} */ (mapped.pData) + at, Uint8Array.from(bytes));
+        resource.Unmap(0);
+    };
+    /** @type {number[][]} */
+    const expected = [];
+    for (const [type, at] of /** @type {const} */ ([[D3D10_MAP.WRITE_DISCARD, 0],
+        [D3D10_MAP.WRITE_NO_OVERWRITE, 4096], [D3D10_MAP.WRITE_DISCARD, 0],
+        [D3D10_MAP.WRITE_NO_OVERWRITE, 8192], [null, 0], [D3D10_MAP.WRITE_DISCARD, 4096]]))
+    {
+        const bytes = [expected.length + 1, 2, 3, 4];
+        kept.set(bytes, at);
+        if (type === null)
+        {
+            // As a command list plays what a deferred context mapped.
+            device.WriteMapped(made.resource, kept.slice());
+        }
+        else
+        {
+            write(made.resource, type, at, bytes);
+        }
+        device.Draw(3, 0);
+        expected.push([0, 4096, 8192].map(place=>kept[place]));
+    }
+    /** @type {any} */
+    const texture = {};
+    assert.equal(device.CreateTexture2D({ ...TEXTURE_2X2, Width: 80, Height: 40,
+        Usage: D3D10_USAGE.DYNAMIC, ...access }, null, texture), S_OK);
+    const texels = new Uint8Array(80 * 40 * 4);
+    for (const at of [4092, 4096, 8188, 8192, 0, texels.length - 4])
+    {
+        write(texture.resource, D3D10_MAP.WRITE_DISCARD, at, [at & 255, at >> 8, 7, 9]);
+        texels.set([at & 255, at >> 8, 7, 9], at);
+    }
+    await h.present();
+    /** @type {number[][]} */
+    const read = [];
+    let bound = /** @type {any} */ (null);
+    for (const call of h.gpu.calls)
+    {
+        bound = call.op === 'setVertexBuffer' ? call.buffer : bound;
+        call.op === 'draw' && read.push([0, 4096, 8192].map(at=>bound.bytes[at]));
+    }
+    // What NO_OVERWRITE writes beside a draw's vertices is in the buffer that draw reads.
+    expected[0][1] = expected[1][1];
+    expected[2][2] = expected[3][2];
+    assert.deepEqual(read, expected);
+    const gpu = h.gpu.of('createTexture').find((/** @type {any} */ call)=>
+        call.descriptor.size.width === 80).texture;
+    assert.deepEqual([...gpu.bytes], [...texels]);
+    assert.deepEqual(h.divergences, []);
+});
+
 test('a vertex slot the layout reads with nothing bound reads zeros: WebGPU refuses a frame'
     + ' with the slot left empty', async()=>{
     const h = harness();
