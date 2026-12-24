@@ -3900,22 +3900,18 @@ test('translated accesses after a host handoff use the replacement frame', async
     pages.give(page);
 });
 
-test('reopening a 64-bit executor clears its tables and leaves the image hash alone', async t=>{
+test('a 64-bit executor opened again has its own tables to zero, not the image hash', async t=>{
     const run = await spaceRun();
     t.after(()=>run.close());
     const owner = spaceHost({ run, bits: 64, codeBase: 2 ** 32, space: 2 ** 33, executors: 2 });
     const image = owner.stateLayout();
     const base = owner.executorBase(1);
     const peer = engine.executorLayout(image, base);
-    const bytes = new Uint8Array(run.memory.buffer);
-    owner.makeRoomFor(1);
-    bytes[image.tables + engine.Tables.HASH] = 1;
-    bytes[peer.tables + engine.Tables.HASH] = 2;
-    bytes[base] = 3;
-    owner.makeRoomFor(1);
-    assert.equal(bytes[peer.tables + engine.Tables.HASH], 0);
-    assert.equal(bytes[base], 0);
-    assert.equal(bytes[image.tables + engine.Tables.HASH], 1);
+    assert.equal(owner.makeRoomFor(1), undefined, 'fresh pages are zero');
+    const stale = owner.makeRoomFor(1);
+    const within = (/** @type {number} */ at)=>at >= stale.from && at < stale.to;
+    assert.ok(within(peer.tables + engine.Tables.HASH) && within(base));
+    assert.ok(!within(image.tables + engine.Tables.HASH));
 });
 
 test('a recycled 64-bit process slot starts with empty image and low hashes', async t=>{

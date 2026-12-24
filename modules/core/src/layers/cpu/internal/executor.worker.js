@@ -25,7 +25,7 @@ import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
 import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor, signalStopped }
     from './executor-channel.js';
-import { joined, openWords } from '@bottlify/cellar';
+import { bufferReaching, joined, openWords } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
 import { tellOpen } from '../../../system/link-tell.js';
@@ -45,6 +45,8 @@ import { tellOpen } from '../../../system/link-tell.js';
  * @property {import('../../../system/placed-words.js').PlacedWords} [unbroken]  the routines no
  *     slice ends inside
  * @property {import('../engine.js').WasmInterpreterModule | null} [interpreter]
+ * @property {{ from: number, to: number }} [stale]  its own pages, where an executor before it
+ *     left its state: names of functions in a table that went with its worker
  * @property {boolean} [store]  the process answers for the run's translation store
  * @property {string} [records]  its record prefix when held in the same cache
  * @property {import('../../cache/module.js').Joined | null} [cache]  the run's cache as
@@ -134,6 +136,31 @@ const executorAccount = cork=>{
     return account;
 };
 
+/** The longest it takes the process's regions before its first thread (`takeAhead`). */
+const TAKE_AHEAD_MS = 3000;
+
+/**
+ * Takes the regions the process runs, by key: from the run's store, where the process's own
+ * executor put them. No thread is on it yet, so nothing waits. Answers how long it took and
+ * whether it has them all.
+ *
+ * @param {number[]} keys
+ */
+async function takeAhead(keys){
+    const began = performance.now();
+    const runtime = running.cork();
+    running.catchUp();
+    runtime.takeAhead(keys);
+    while (!runtime.settled() && performance.now() - began < TAKE_AHEAD_MS)
+    {
+        running.catchUp();
+        running.formPending();
+        await new Promise(resolve=>setTimeout(resolve, 1));
+    }
+    return { ms: performance.now() - began, settled: runtime.settled(),
+        regions: runtime.counters().regions };
+}
+
 /** What its translator did and where its time went, for the process's account. */
 const report = ()=>(running === null ? null : { ...executorAccount(running.corkDiagnostics()),
     interpreterReused,
@@ -149,6 +176,7 @@ const side = linkSide({ handlers: { translator: loans.handlers, worker: {
     diagnostics: ()=>(inGuest ? new Promise(resolve=>{
         reportsAsked.push(resolve);
     }) : report()),
+    takeAhead: keys=>takeAhead(keys),
 } }, lost: detail=>{
     if (opened !== null)
     {
@@ -205,8 +233,12 @@ function framesAcross(link){
  *     here  the run's memory as this worker joined it, and its side of the link to the process
  */
 async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken, store,
-    cache, records, interpreter }, here)
+    cache, records, interpreter, stale }, here)
 {
+    if (stale !== undefined)
+    {
+        new Uint8Array(bufferReaching(memory, stale.to), stale.from, stale.to - stale.from).fill(0);
+    }
     const link = side.open(here.parent);
     opened = link;
     const engine = await import(engineUrl);

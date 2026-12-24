@@ -723,6 +723,8 @@ export function createForming(state){
         get resumeWanted(){ return resumeWanted; },
         set resumeWanted(value){ resumeWanted = value; },
         translateNow,
+        /** Whether a batch is being formed, looked up or waits to be published. */
+        formingNow: ()=>forming !== null || storePending || toPublish.length > 0,
         calleesBatched,
         formedReach,
         formedPast,

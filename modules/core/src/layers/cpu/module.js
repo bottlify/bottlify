@@ -374,6 +374,10 @@ export function executorRow(instance, remote){
     return figures ? {
         index: remote.index,
         instructions,
+        // The regions it took before its first thread, of those the process ran (`takeAhead`).
+        ahead: remote.ahead?.() ?? null,
+        // How long its opening took, and what of it held this thread the longest.
+        opened: remote.opened?.() ?? null,
         retired: figures.retired,
         translatedShare: figures.translatedShare,
         regions: figures.regions,
@@ -876,7 +880,10 @@ export function createCpuModule(){
                 }
                 // One closed while idle opens again once its worker can touch nothing.
                 const closing = state.closing.get(index) ?? Promise.resolve();
-                state.opening.set(index, closing.then(()=>open(index)).then(remote=>{
+                state.opening.set(index, closing.then(()=>open(index)).then(async remote=>{
+                    // Its worker gone meanwhile is found as any other loss is, below.
+                    const walk = state.cork?.enteredLately?.();
+                    await (walk && remote.takeAhead?.(walk)?.catch(()=>{}));
                     state.closedRows.delete(index);
                     state.opening.delete(index);
                     if (state.openExecutor !== open)

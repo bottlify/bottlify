@@ -55,6 +55,9 @@ import { createForming } from './forming.js';
 export { translatorWorkerUrl } from './translators.js';
 
 /** Exit codes by number, as the region functions answer them. */
+/** The heat of code another executor runs already (`takeAhead`): past every sampled start's. */
+const TAKEN_HEAT = 256;
+
 const KINDS = /** @type {ExitKind[]} */ (
     ['untranslated', 'budget', 'trap', 'halt', 'fault', 'stale', 'interpreted',
         // `RETURNED` goes to a region's own wasm call, never to the host; were it
@@ -633,6 +636,50 @@ export function createCorkRuntime(env){
         },
         invalidatePage,
         stored,
+        /**
+         * The regions entered lately, by key: what another executor needs to run what this one
+         * runs (`takeAhead`). Walked a stretch at a time, as a game has tens of thousands: `more`
+         * goes on for about `ms` and says whether any are left.
+         *
+         * @returns {{ keys: number[], more: (ms: number) => boolean }}
+         */
+        enteredLately(){
+            /** @type {number[]} */
+            const keys = [];
+            const each = rt.regions.values();
+            return { keys, more(ms){
+                const until = performance.now() + ms;
+                for (let looked = 1; ; looked++)
+                {
+                    const { value, done } = each.next();
+                    if (done)
+                    {
+                        return false;
+                    }
+                    if (rt.entered.lately(value.entry))
+                    {
+                        keys.push(keyOf(value.entry, value.entryTop));
+                    }
+                    if (looked % 64 === 0 && performance.now() >= until)
+                    {
+                        return true;
+                    }
+                }
+            } };
+        },
+        /**
+         * Asks for the regions another executor runs (`enteredLately`), all at the highest heat:
+         * from the store where it has them, as before a program's own start.
+         * @param {number[]} keys
+         */
+        takeAhead(keys){
+            for (const key of keys)
+            {
+                api.noteHot(Math.floor(key / 16), key % 16, TAKEN_HEAT);
+            }
+        },
+        /** Whether nothing asked for is left to translate, or out with the store or a worker. */
+        settled: ()=>queue.size === 0 && inFlight.size === 0 && !rt.formingNow(),
         codeWritten,
         takeWrites,
         markWritten,

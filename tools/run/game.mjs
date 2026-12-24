@@ -74,7 +74,7 @@ import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describePageFile, describeRelinked, describeShare,
+    describePageFile, describeOpening, describeRelinked, describeShare,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
@@ -1387,6 +1387,7 @@ function describe(result, context, calls, symbols){
                     + ` ${seconds(one.answeredMsAgo)} old:`);
             }
             const computing = spent.slicesMs - spent.answerWaitMs;
+            say(`      ${describeOpening(one)}`);
             // Where this executor's interpreter spent its instructions (`timings`).
             const from = (one.interpretedFrom ?? []).slice(0, 12).map((/** @type {any} */ at)=>
                 `0x${(at.address >>> 0).toString(16)} ${(at.count / 1e6).toFixed(2)} M`

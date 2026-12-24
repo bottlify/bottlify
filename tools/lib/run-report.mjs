@@ -39,6 +39,22 @@ export function describeRelinked(cork){
 }
 
 /**
+ * How an executor opened: how long that took, the longest it held the engine's thread at a
+ * stretch and by what, and the process's regions it took before its first thread.
+ *
+ * @param {{ opened?: { ms: number, heldMs: number, heldBy: string } | null,
+ *     ahead?: { asked: number, regions: number, ms: number, settled: boolean } | null }} row
+ * @returns {string}
+ */
+export function describeOpening({ opened, ahead }){
+    return opened ? `opened in ${opened.ms.toFixed(0)} ms, holding the engine's thread for`
+        + ` ${opened.heldMs.toFixed(1)} ms at most (${opened.heldBy}); ${ahead
+            ? `${ahead.regions} regions taken of ${ahead.asked} the process ran, in ${
+                ahead.ms.toFixed(0)} ms${ahead.settled ? '' : ', more left'}`
+            : 'no region taken ahead'}` : 'its opening: not measured';
+}
+
+/**
  * How much of what an executor retired its translated code did. A part of more than there was,
  * or of nothing, is no share: it says what was counted instead.
  *
