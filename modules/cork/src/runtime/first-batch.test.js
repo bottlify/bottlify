@@ -85,7 +85,8 @@ for (const seed of [31, 32, 33])
         async()=>{
             const { writes, starts, callees } = callingLoops(seed);
             const run = async(/** @type {object} */ config, /** @type {boolean} */ shared)=>{
-                const m = machine({ callTargets: true, predictAfter: 32, ...config }, { shared });
+                const m = machine({ callTargets: true, predictAfter: 32, reformWait: 0,
+                    ...config }, { shared });
                 const figures = ()=>/** @type {any} */ (m.runtime.diagnostics());
                 try
                 {
