@@ -4347,7 +4347,9 @@ export function createWindowFunctions(host){
      * @returns {number | Promise<number>}
      */
     const askText = (hwnd, message, room, out, text)=>
-        sendAcross(hwnd, message, room, out, host.callerThread?.(), text.wide);
+        // Null for a window that went while its thread was waited for.
+        andThen(sendAcross(hwnd, message, room, out, host.callerThread?.(), text.wide),
+            answer=>answer ?? 0);
 
     /**
      * WM_NCCALCSIZE: the procedure is handed where the window goes, in its
