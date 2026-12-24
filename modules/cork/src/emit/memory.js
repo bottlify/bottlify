@@ -441,12 +441,13 @@ function takeFrameEntry(e, size, testPages, whole){
     // Whether the access may leave: its frame away, its bytes past a seam or, for a read under
     // CHECK, its page or the next one closed. With no seam the next frame lies after this one
     // and the access goes on: held there, it would leave for the interpreter at every turn.
-    entryOf(e, entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
+    // Away has CHECK too, so a seam alone, as a stack's last frame has, asks one thing.
+    const away = ()=>entryOf(e, entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
     if (size > 1)
     {
         // The compare's one bit, against SEAM moved to it.
         crossesFrame(e, size);
-        entryOf(e, entry).i32const(Math.log2(FRAME_SEAM)).op(I32.shrU).op(I32.and).op(I32.or);
+        entryOf(e, entry).i32const(Math.log2(FRAME_SEAM)).op(I32.shrU).op(I32.and);
     }
     if (testPages)
     {
@@ -456,7 +457,16 @@ function takeFrameEntry(e, size, testPages, whole){
         loadFlags(e, pageFlagsAt(e.layout), size > 1 ? 'i32_16u' : 'i32_8u')
             .i32const(size > 1 ? e.context.shut * 0x0101 : e.context.shut)
             .op(I32.and);
-        b.else().i32const(0).end().op(I32.or);
+        away();
+        b.op(I32.or).else().i32const(0).end();
+    }
+    else
+    {
+        away();
+    }
+    if (size > 1)
+    {
+        b.op(I32.or);
     }
     // Then whether it does: not where the next page alone is closed and the bytes end before
     // it. Nothing is called to decide it: what a call inside a loop needs saved took the

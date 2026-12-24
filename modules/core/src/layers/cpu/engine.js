@@ -241,6 +241,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [firstCallBytes]  The wasm body from which on a new region waits for a
  *     translator to compile it, rather than its first call on the engine's thread; the rest of
  *     its batch does not wait. Default 16384.
+ * @property {boolean} [heldDigests]  A diagnostic: every held module and region by a digest, with
+ *     its wasm bytes (`heldDigests` in the figures).
  * @property {number} [enteredMs]  Milliseconds a window: in which of the last seven a held region
  *     was entered is known (`entered` in the figures).
  * @property {boolean} [timings]         A diagnostic: the host clock read around the translator's
@@ -844,6 +846,9 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [evictedColdBytes]  Their wasm bytes.
  * @property {number} [evictedRegions]  Their regions.
  * @property {number} [broughtBack]  Regions of those published again (from the store).
+ * @property {{ regions: number, afterSeconds: Record<string, number>,
+ *     byTime: Record<string, number> }} [returns]  Those by the seconds they were gone, up to
+ *     each, and by the time it was that they had been let go.
  * @property {string} [emitLayout]  The id of the layout translations are made for: the
  *     process's shared one on every executor of a process of several.
  * @property {number} [crossingsAll]  Crossings out of placed modules since the start,
