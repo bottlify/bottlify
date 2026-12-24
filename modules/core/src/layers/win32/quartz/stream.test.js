@@ -850,8 +850,8 @@ testAtWidths('the graph finds the name it assigned and releases each FILTER_INFO
         await releaseAll(object);
     });
 
-/** @param {4 | 8} width */
-async function timedGraph(width){
+/** @param {4 | 8} width @param {bigint} [stop] */
+async function timedGraph(width, stop){
     const m = machine(width);
     const { guest, stream } = m.host;
     const registry = createComRegistry();
@@ -878,9 +878,22 @@ async function timedGraph(width){
     /** @type {number[]} */
     const members = [];
     const sink = { clock: 0, start: 0n };
+    const seeking = stop === undefined ? 0 : m.guestObject([ignored, add, drop,
+        ignored, ignored, ignored, ignored, ignored, ignored, ignored, ignored,
+        ([, out])=>(guest.set64(out, stop), S_OK)]);
     for (let i = 0; i < 2; i++)
     {
-        const filter = m.guestObject([()=>E_NOINTERFACE, add, drop, ignored,
+        /** @param {number[]} args */
+        const query = ([, iid, at])=>{
+            if (i || !seeking || guest.guid(iid) !== IID_IMEDIA_SEEKING)
+            {
+                return E_NOINTERFACE;
+            }
+            add();
+            guest.setPtr(at, seeking);
+            return S_OK;
+        };
+        const filter = m.guestObject([query, add, drop, ignored,
             ([self])=>(stopped.push(self), S_OK), ()=>S_OK, args=>{
                 const [, low, high] = args;
                 starts.push(width === 8 ? BigInt(low) : BigInt(high) << 32n | BigInt(low));
@@ -1436,3 +1449,57 @@ testAtWidths('the graph takes duration and stop independently across seeking fil
         await releaseAll(object);
         assert.equal(refs, 0);
     });
+
+testAtWidths('the graph reports elapsed stream time across a pause and a new run', async width=>{
+    const { m, graph, control, time, starts } = await timedGraph(width);
+    const { guest, stream } = m.host;
+    const seeking = stream.publish(graph, IID_IMEDIA_SEEKING);
+    const position = stream.publish(graph, IID_IMEDIA_POSITION);
+    const out = m.allocate(8);
+    /** @param {bigint} expected */
+    const check = async expected=>{
+        assert.equal(await m.invoke(seeking, 'GetCurrentPosition', [out]), S_OK);
+        assert.equal(guest.i64(out), expected);
+        assert.equal(await m.invoke(seeking, 'GetPositions', [out, 0]), S_OK);
+        assert.equal(guest.i64(out), expected);
+        assert.equal(await m.invoke(position, 'get_CurrentPosition', [out]), S_OK);
+        assert.equal(m.view.getFloat64(out, true), Number(expected) / 10_000_000);
+    };
+    await check(0n);
+    assert.equal(await m.invoke(control, 'Run'), S_OK);
+    await check(0n);
+    time.now = starts[0] + 1234567n;
+    await check(1234567n);
+    assert.equal(await m.invoke(control, 'Pause'), S_OK);
+    time.now += 40000001n;
+    await check(1234567n);
+    assert.equal(await m.invoke(control, 'Run'), S_OK);
+    time.now += 42n;
+    await check(1234609n);
+    time.result = 0x80004005;
+    assert.equal(await m.invoke(seeking, 'GetCurrentPosition', [out]) >>> 0, time.result);
+    assert.equal(await m.invoke(control, 'Stop'), S_OK);
+    await check(0n);
+    await releaseAll(graph);
+});
+
+testAtWidths('a completed stream stays at its stop position until stopped', async width=>{
+    const end = 0x20000000000001n;
+    const { m, graph, control, time } = await timedGraph(width, end);
+    const { guest, stream } = m.host;
+    const seeking = stream.publish(graph, IID_IMEDIA_SEEKING);
+    const events = stream.publish(graph, IID_IMEDIA_EVENT_SINK);
+    const out = m.allocate(16);
+    assert.equal(await m.invoke(control, 'Run'), S_OK);
+    assert.equal(await m.invoke(events, 'Notify', [EC_COMPLETE, 0, 0]), S_OK);
+    time.now += 9n;
+    assert.equal(await m.invoke(seeking, 'GetCurrentPosition', [out]), S_OK);
+    assert.equal(guest.i64(out), end);
+    assert.equal(await m.invoke(seeking, 'GetPositions', [out, out + 8]), S_OK);
+    assert.equal(guest.i64(out), end);
+    assert.equal(guest.i64(out + 8), end);
+    assert.equal(await m.invoke(control, 'Stop'), S_OK);
+    assert.equal(await m.invoke(seeking, 'GetCurrentPosition', [out]), S_OK);
+    assert.equal(guest.i64(out), 0n);
+    await releaseAll(graph);
+});

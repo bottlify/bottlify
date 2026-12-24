@@ -652,9 +652,14 @@ function createQuartz(host, base){
             await filters.each(thread, graph.filters, VTABLE.FilterStop);
             graph.state = STATE_STOPPED;
             graph.pausedTime = null;
+            graph.finished = false;
             return result;
         }
         graph.state = state;
+        if (state === STATE_STOPPED)
+        {
+            graph.finished = false;
+        }
         if (state === STATE_RUNNING && graph.source)
         {
             graph.source.startedAt = null;
@@ -1732,19 +1737,78 @@ function createQuartz(host, base){
         return seconds ? answerDouble(out, length) : answerTime(out, reference(length));
     };
 
+    /**
+     * The clock runs through the startup lead and past the last sample.
+     * Only the time in between belongs to the stream.
+     * @param {FilterGraphState} graph @param {number} out @param {number} stop
+     * @param {boolean} seconds
+     */
+    const streamPosition = async(graph, out, stop, seconds)=>{
+        const thread = host.stream?.currentThread();
+        if (graph.finished)
+        {
+            const hr = await seekLimit(graph, VTABLE.SeekingGetStopPosition, out, seconds);
+            if (hr === S_OK && stop)
+            {
+                guest.set64(stop, guest.i64(out));
+            }
+            if (hr !== E_NOTIMPL || stop)
+            {
+                return hr;
+            }
+        }
+        let time = graph.pausedTime ?? 0n;
+        if (graph.state === STATE_RUNNING && graph.syncSource && streaming)
+        {
+            const start = graph.runStart;
+            const now = await streaming.referenceTime(thread, graph.syncSource);
+            if (typeof now === 'number')
+            {
+                return now;
+            }
+            time = now - start;
+        }
+        if (time < 0n)
+        {
+            time = 0n;
+        }
+        if (seconds)
+        {
+            return answerDouble(out, Number(time) / TICKS_PER_SECOND);
+        }
+        guest.set64(out, time);
+        return stop ? seekLimit(graph, VTABLE.SeekingGetStopPosition, stop) : S_OK;
+    };
+
+    /**
+     * @param {FilterGraphState} graph @param {number} out @param {number} [stop]
+     * @param {boolean} [seconds]
+     */
+    const currentPosition = (graph, out, stop = 0, seconds = false)=>{
+        if (!out)
+        {
+            return E_POINTER;
+        }
+        if (streaming && graph.filters.length && !graph.loaded)
+        {
+            return streamPosition(graph, out, stop, seconds);
+        }
+        const shown = position(graph);
+        if (seconds)
+        {
+            return answerDouble(out, shown);
+        }
+        answerTime(out, reference(shown));
+        return stop ? seekLimit(graph, VTABLE.SeekingGetStopPosition, stop) : S_OK;
+    };
+
     /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
     const mediaPosition = {
         /** HRESULT get_Duration(REFTIME *plength) */
         get_Duration: (graph, [out])=>seekLimit(graph, VTABLE.SeekingGetDuration, out, true),
 
-        /**
-         * HRESULT get_CurrentPosition(REFTIME *pllTime)
-         *
-         * Counted in frames handed over rather than in wall clock: a program
-         * that waits for the position to reach the duration is waiting for the
-         * film to have been shown, not for the time to have passed.
-         */
-        get_CurrentPosition: (graph, [out])=>answerDouble(out, position(graph)),
+        /** HRESULT get_CurrentPosition(REFTIME *pllTime) */
+        get_CurrentPosition: (graph, [out])=>currentPosition(graph, out, 0, true),
 
         /** HRESULT get_StopTime(REFTIME *pllTime) */
         get_StopTime: (graph, [out])=>seekLimit(graph, VTABLE.SeekingGetStopPosition, out, true),
@@ -1875,7 +1939,7 @@ function createQuartz(host, base){
         GetStopPosition: (graph, [out])=>seekLimit(graph, VTABLE.SeekingGetStopPosition, out),
 
         /** HRESULT GetCurrentPosition(LONGLONG *pCurrent) */
-        GetCurrentPosition: (graph, [out])=>answerTime(out, reference(position(graph))),
+        GetCurrentPosition: (graph, [out])=>currentPosition(graph, out),
 
         /** HRESULT GetPreroll(LONGLONG *pllPreroll) */
         GetPreroll: (graph, [out])=>answerTime(out, 0),
@@ -1884,7 +1948,7 @@ function createQuartz(host, base){
         GetPositions: (graph, [current, stop])=>{
             if (current)
             {
-                answerTime(current, reference(position(graph)));
+                return currentPosition(graph, current, stop);
             }
             return stop ? seekLimit(graph, VTABLE.SeekingGetStopPosition, stop) : S_OK;
         },
@@ -1923,6 +1987,10 @@ function createQuartz(host, base){
      */
     const eventSink = {
         Notify: (graph, [code])=>{
+            if (code === EC_COMPLETE && graph.filters.length && !graph.loaded)
+            {
+                graph.finished = true;
+            }
             if (code === EC_COMPLETE || code === EC_USERABORT || code === EC_ERRORABORT)
             {
                 raise(graph, code, S_OK, 0);
