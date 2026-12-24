@@ -1094,13 +1094,14 @@ export function createDrawingFunctions(
      * @param {number} usage  What the colour table holds.
      * @param {any} dc  Whose palette a palette-relative table indexes.
      * @param {number} [lines]  How many rows the bits hold: all of them by default.
-     * @param {boolean} [lazy]  The bits and the colour table read when the drawing
-     *     first asks for them, for a caller that hands the DIB on and is done with it
-     *     before it returns: a picture the clip leaves out is never read.
+     * @param {number} [into]  The bitmap it is drawn into.
      * @returns {{ header: import('./structs.js').BitmapInfoHeaderFields, bits: Uint8Array,
-     *             colors: number[], masks: number[] } | null}
+     *     rows?: (row: number, from: number, length: number, into: Uint8Array,
+     *         at: number) => void, colors: number[], masks: number[] } | null}
+     *     Its bits and colours read as the drawing asks for them, before the call
+     *     returns: a picture the clip leaves out never is.
      */
-    const readDib = (info, bits, usage, dc, lines, lazy = false)=>{
+    const readDib = (info, bits, usage, dc, lines, into = dc?.bitmap)=>{
         const header = readBitmapInfoHeader(guest, info);
         const masked = header.compression === BI_BITFIELDS
             && (header.bitCount === 16 || header.bitCount === 32);
@@ -1128,12 +1129,25 @@ export function createDrawingFunctions(
         const readColors = ()=>(header.bitCount <= 8
             ? readColorTable(info + header.size, count, usage, dc, colorEntryBytes(header))
             : []);
-        // A copy: the bits are kept by the bitmap or read after the call goes on.
-        const readBits = ()=>guest.snapshot(bits, rle ? header.sizeImage : stride * rows);
-        if (!lazy)
-        {
-            return { header, bits: readBits(), colors: readColors(), masks };
-        }
+        const length = rle ? header.sizeImage : stride * rows;
+        const readBits = ()=>guest.snapshot(bits, length);
+        let checked = false;
+        // Read where they lie, all of them known to be there before the first is
+        // drawn. Not into a DIB section: its bits are the guest's own, and may be these.
+        /**
+         * @param {number} row @param {number} from @param {number} run
+         * @param {Uint8Array} target @param {number} at
+         */
+        const readRow = (row, from, run, target, at)=>{
+            if (!checked)
+            {
+                verifyGuestRange(guest, bits, length);
+                checked = true;
+            }
+            guest.snapshot(bits + row * stride + from, run, target, at);
+        };
+        const byRows = rle || (objects.get(into)?.attributes?.section >>> 0) !== 0
+            ? {} : { rows: readRow };
         /** @type {Uint8Array | null} */
         let read = null;
         /** @type {number[] | null} */
@@ -1141,6 +1155,7 @@ export function createDrawingFunctions(
         return {
             header,
             masks,
+            ...byRows,
             get bits(){
                 const bytes = read ?? readBits();
                 read = bytes;
@@ -1174,14 +1189,15 @@ export function createDrawingFunctions(
         const shape = objects.get(bitmap)?.attributes;
         const monochrome = shape?.bitCount === 1 && (shape.section >>> 0) === 0;
         const image = usage === DIB_PAL_INDICES && !monochrome ? null
-            : readDib(info, bits, usage, dc, lines);
+            : readDib(info, bits, usage, dc, lines, bitmap);
         if (!image || image.masks.some(mask=>mask === 0))
         {
             return 0;
         }
         if (usage === DIB_PAL_INDICES)
         {
-            image.colors = image.colors.map((_, index)=>((index & 1) === 0 ? 0 : 0xffffff));
+            Object.defineProperty(image, 'colors', { value: image.colors.map(
+                (_, index)=>((index & 1) === 0 ? 0 : 0xffffff)) });
         }
         const header = image.header;
         const answer = lend(bitmap, target=>bound(target, false)?.setDIBitsToDevice(target, {
@@ -2032,8 +2048,7 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                const image = readDib(wholeAddress(info), bits >>> 0, usage >>> 0, dcOf(dest),
-                    undefined, true);
+                const image = readDib(wholeAddress(info), bits >>> 0, usage >>> 0, dcOf(dest));
                 if (!image)
                 {
                     return 0;

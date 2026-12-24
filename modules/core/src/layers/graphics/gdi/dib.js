@@ -53,7 +53,19 @@ const SUPPORTED_DEPTHS = new Set([1, 4, 8, 16, 24, 32]);
 const RGB_MASKS = { 16: [0x7c00, 0x03e0, 0x001f], 32: [0x00ff0000, 0x0000ff00, 0x000000ff] };
 
 /**
- * @typedef {Object} DibImage
+ * Reads `length` bytes of a supplied row from byte `from`, where they lie, into `into`.
+ *
+ * @typedef {(row: number, from: number, length: number, into: Uint8Array, at: number) => void}
+ *     DibRows
+ */
+
+/**
+ * @typedef {{ rows?: DibRows } & DibParts} DibImage
+ *     An uncompressed one is read by its `rows`, where it has them, instead of its `bits`.
+ */
+
+/**
+ * @typedef {Object} DibParts
  * @property {import("../../win32/gdi32/structs.js").BitmapInfoHeaderFields} header
  * @property {Uint8Array} bits
  * @property {number} [offset]     Where the first supplied row starts inside `bits`.
@@ -227,6 +239,128 @@ function indexAt(bits, row, x, bitCount){
 }
 
 /**
+ * An uncompressed DIB as a blit reads a surface: a row of its pixels at a
+ * time, straight into where they go. A row that was not supplied is black.
+ *
+ * @param {DibImage} image
+ */
+function dibSurface(image){
+    const { width, bitCount, compression } = image.header;
+    const height = Math.abs(image.header.height);
+    const topDown = image.header.height < 0;
+    const pitch = dibPitch(width, bitCount);
+    const startScan = image.startScan ?? 0;
+    const scanLines = Math.min(image.scanLines ?? height, height - startScan);
+    const channels = bitCount === 16 || bitCount === 32 ? channelsFor(image) : [];
+    const colors = bitCount <= 8 ? image.colors ?? [] : [];
+    // A BI_RGB pixel's fourth byte is no channel, yet it is the pixel's: a copy
+    // into a 32-bit bitmap keeps it, as an alpha a later AlphaBlend reads.
+    const words = bitCount === 32 && compression !== BI_BITFIELDS;
+    const { rows } = image;
+    /** What a row's pixels are taken from: the one read last, or all the bits. */
+    const line = rows ? new Uint8Array(words ? 0 : pitch) : image.bits;
+    /**
+     * Pixels of the row that begins at `start` of `line`. A loop for each depth: one that asked
+     * the depth at every pixel took twice as long.
+     *
+     * @param {number} start @param {number} x @param {number} count
+     * @param {Uint32Array} into @param {number} at
+     */
+    const unpack = (start, x, count, into, at)=>{
+        const end = at + count;
+        let from = start + x * (bitCount >>> 3);
+        if (bitCount === 24)
+        {
+            for (; at < end; at++, from += 3)
+            {
+                into[at] = line[from] | (line[from + 1] << 8) | (line[from + 2] << 16);
+            }
+        }
+        else if (bitCount === 32)
+        {
+            for (; at < end; at++, from += 4)
+            {
+                const word = line[from] | (line[from + 1] << 8) | (line[from + 2] << 16)
+                    | (line[from + 3] << 24);
+                into[at] = words ? word : unpackPixel(word, channels);
+            }
+        }
+        else if (bitCount === 16)
+        {
+            for (; at < end; at++, from += 2)
+            {
+                into[at] = unpackPixel(line[from] | (line[from + 1] << 8), channels);
+            }
+        }
+        else if (bitCount === 8)
+        {
+            for (; at < end; at++, from++)
+            {
+                into[at] = colors[line[from]] ?? 0;
+            }
+        }
+        else
+        {
+            for (; at < end; at++, x++)
+            {
+                into[at] = colors[indexAt(line, start, x, bitCount)] ?? 0;
+            }
+        }
+    };
+    /** The words last read into, and their bytes. @type {Uint32Array | null} */
+    let target = null;
+    /** @type {Uint8Array} */
+    let bytes = line;
+    /** The row `read` last asked for, and which. */
+    const held = new Uint32Array(width);
+    let heldRow = -1;
+    const surface = {
+        width,
+        height,
+        /** @param {number} y @param {number} x @param {number} count @param {Uint32Array} into @param {number} at */
+        readRow(y, x, count, into, at){
+            const row = (topDown ? y : height - 1 - y) - startScan;
+            if (row < 0 || row >= scanLines)
+            {
+                into.fill(0, at, at + count);
+                return;
+            }
+            if (words && rows)
+            {
+                if (target !== into)
+                {
+                    target = into;
+                    bytes = new Uint8Array(into.buffer, into.byteOffset, into.byteLength);
+                }
+                rows(row, x * 4, count * 4, bytes, at * 4);
+                return;
+            }
+            let start = 0;
+            if (rows)
+            {
+                const from = (x * bitCount) >>> 3;
+                rows(row, from, Math.ceil(((x + count) * bitCount) / 8) - from, line, from);
+            }
+            else
+            {
+                start = (image.offset ?? 0) + row * pitch;
+            }
+            unpack(start, x, count, into, at);
+        },
+        /** @param {number} x @param {number} y */
+        read(x, y){
+            if (y !== heldRow)
+            {
+                surface.readRow(y, 0, width, held, 0);
+                heldRow = y;
+            }
+            return held[x];
+        },
+    };
+    return /** @type {import("./surface.js").DepthSurface} */ (/** @type {unknown} */ (surface));
+}
+
+/**
  * Decodes a DIB into a top-down 32-bit surface, which is the only pixel format
  * anything downstream of here knows about.
  *
@@ -234,17 +368,10 @@ function indexAt(bits, row, x, bitCount){
  * `scanLines` -- are left at zero, so a partial `SetDIBitsToDevice` cannot pick
  * up whatever the rest of the DIB would have been.
  *
- * With `area` only that part of the picture is decoded, into a surface of its
- * size whose (0, 0) is the area's corner: a program that keeps its whole
- * screen as one DIB and copies a button's worth of it at a time had every
- * pixel of the screen decoded for every button.
- *
  * @param {DibImage} image
- * @param {{ left: number, top: number, right: number, bottom: number }} [area]
- *        Top-down picture coordinates, within the picture.
  * @returns {import("./contract.js").Surface | null}
  */
-export function decodeDib(image, area){
+export function decodeDib(image){
     if (!isConvertibleDib(image))
     {
         return null;
@@ -253,95 +380,14 @@ export function decodeDib(image, area){
     {
         return decodeRle(image).surface;
     }
-    const header = image.header;
-    const width = header.width;
-    const height = Math.abs(header.height);
-    const topDown = header.height < 0;
-    const pitch = dibPitch(width, header.bitCount);
-    const bits = image.bits;
-    const base = image.offset ?? 0;
-    const colors = image.colors ?? [];
-    const startScan = image.startScan ?? 0;
-    const scanLines = Math.min(image.scanLines ?? height, height - startScan);
-    const left = area?.left ?? 0;
-    const top = area?.top ?? 0;
-    const right = area?.right ?? width;
-    const bottom = area?.bottom ?? height;
-    const out = createSurface({ width: Math.max(0, right - left),
-        height: Math.max(0, bottom - top) });
-    const channels = header.bitCount === 16 || header.bitCount === 32 ? channelsFor(image) : [];
-    // A new surface is 32 bits deep, top-down and packed, so its pixels are
-    // written as words: through `write` a pixel cost a tenth of a microsecond,
-    // most of a menu's frame for a program that redraws its buttons from a DIB.
-    const stride = out.width;
-    const words = new Uint32Array(out.bytes.buffer, out.bytes.byteOffset, stride * out.height);
-    const bitCount = header.bitCount;
-
-    for (let index = 0; index < scanLines; index++)
+    const source = dibSurface(image);
+    const { width, height } = source;
+    const out = createSurface({ width, height });
+    // A new surface is 32 bits deep, top-down and packed.
+    const words = /** @type {Uint32Array} */ (out.words);
+    for (let y = 0; y < height; y++)
     {
-        const dibRow = startScan + index;
-        if (dibRow < 0)
-        {
-            // Supplied rows can begin above a top-down picture's first.
-            continue;
-        }
-        // The one place the sign of biHeight is consulted: a bottom-up DIB's
-        // row zero is the picture's last row.
-        const y = topDown ? dibRow : height - 1 - dibRow;
-        if (y < top || y >= bottom)
-        {
-            continue;
-        }
-        const row = base + (index * pitch);
-        const line = ((y - top) * stride) - left;
-        if (bitCount === 24)
-        {
-            for (let x = left, at = row + (left * 3); x < right; x++, at += 3)
-            {
-                words[line + x] = ((bits[at + 2] << 16) | (bits[at + 1] << 8) | bits[at]) >>> 0;
-            }
-        }
-        else if (bitCount === 32 && header.compression !== BI_BITFIELDS)
-        {
-            // A BI_RGB pixel's fourth byte is no channel, yet it is the
-            // pixel's: a raster operation works on the whole word and a copy
-            // into a thirty-two-bit bitmap keeps it, as an alpha a later
-            // AlphaBlend reads.
-            for (let x = left, at = row + (left * 4); x < right; x++, at += 4)
-            {
-                words[line + x] = (bits[at] | (bits[at + 1] << 8) | (bits[at + 2] << 16)
-                    | (bits[at + 3] << 24)) >>> 0;
-            }
-        }
-        else if (bitCount === 32)
-        {
-            for (let x = left, at = row + (left * 4); x < right; x++, at += 4)
-            {
-                words[line + x] = unpackPixel(bits[at] | (bits[at + 1] << 8)
-                    | (bits[at + 2] << 16) | (bits[at + 3] << 24), channels) >>> 0;
-            }
-        }
-        else if (bitCount === 16)
-        {
-            for (let x = left, at = row + (left * 2); x < right; x++, at += 2)
-            {
-                words[line + x] = unpackPixel(bits[at] | (bits[at + 1] << 8), channels) >>> 0;
-            }
-        }
-        else if (bitCount === 8)
-        {
-            for (let x = left; x < right; x++)
-            {
-                words[line + x] = (colors[bits[row + x]] ?? 0) >>> 0;
-            }
-        }
-        else
-        {
-            for (let x = left; x < right; x++)
-            {
-                words[line + x] = (colors[indexAt(bits, row, x, bitCount)] ?? 0) >>> 0;
-            }
-        }
+        source.readRow?.(y, 0, width, words, y * width);
     }
     return out;
 }
@@ -489,6 +535,16 @@ function sourceRow(ySrc, srcHeight, height, fromTop){
  */
 
 /**
+ * A DIB of which only `scanLines` rows from `startScan` were handed in. Its
+ * bits and colours stay as they are read, when they are.
+ *
+ * @param {DibImage} image @param {number} startScan @param {number} scanLines
+ * @returns {DibImage}
+ */
+const supplied = (image, startScan, scanLines)=>Object.create(image,
+    { startScan: { value: startScan }, scanLines: { value: scanLines } });
+
+/**
  * SetDIBitsToDevice: the part of a DIB's source rectangle the caller supplied
  * scan lines for, onto the device, and nothing of the rest.
  *
@@ -542,24 +598,11 @@ export function setDIBitsToDevice(options){
     const rectangleTop = height - ySrc - rows;
     const top = Math.max(height - first - scans, rectangleTop);
     const bottom = Math.min(height - first, height - ySrc);
-    // Only what the copy reads is decoded: those rows, and the source
-    // rectangle's columns that lie in the picture.
-    const xSrc = options.xSrc | 0;
-    const left = Math.max(0, xSrc);
-    const right = Math.min(header.width, xSrc + (options.width | 0));
-    const area = { left, top: Math.max(0, top), right: Math.max(left, right),
-        bottom: Math.max(Math.max(0, top), Math.min(height, bottom)) };
     if (!isConvertibleDib(options.image))
     {
         return 0;
     }
-    const reads = area.right > area.left && area.bottom > area.top;
-    const source = reads ? decodeDib({
-        ...options.image,
-        startScan: topDown ? height - first - scans : first,
-        scanLines: scans,
-    }, area) : null;
-    if (source && bottom > top && (options.width | 0) > 0)
+    if (bottom > top && (options.width | 0) > 0)
     {
         bitBlt({
             dest: options.dest,
@@ -568,9 +611,10 @@ export function setDIBitsToDevice(options){
             y: (options.yDest | 0) + (top - rectangleTop),
             width: options.width | 0,
             height: bottom - top,
-            src: source,
-            srcX: xSrc - area.left,
-            srcY: top - area.top,
+            src: dibSurface(supplied(options.image, topDown ? height - first - scans : first,
+                scans)),
+            srcX: options.xSrc | 0,
+            srcY: top,
             rop: SRCCOPY,
         });
     }
@@ -633,7 +677,10 @@ export function stretchDIBits(options){
     // leaves the picture out, after every block an installer copies.
     const reaches = !isEmptyRect(stretchTarget(options.dest, options.clip, options.xDest,
         options.yDest, options.destWidth, options.destHeight));
-    const source = reaches && !isRle(header) ? decodeDib(options.image) : null;
+    // Folded a pixel at a time, a box of rows for each, the picture is decoded once.
+    const source = !reaches || isRle(header) ? null
+        : /** @type {any} */ (options.dest).words ? dibSurface(options.image)
+            : decodeDib(options.image);
     const drawn = !reaches || (!source ? stretchRle(options) : stretchBlt({
         dest: options.dest,
         clip: options.clip,

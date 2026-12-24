@@ -108,43 +108,49 @@ const FIRST = [0x11, 0x2211, 0x80000311, 0x7f0f0f11, 0x10011, 0xffffff11].flatMa
 
 const POOL = [...COMPARES, ...BETWEEN, ...BRANCHES, ...AFTER, ...FIRST];
 const SEQUENCES = 4000;
+/** Tests a run is judged in: each makes every sequence and judges those of its own index. */
+const PARTS = 2;
 
-test('a float compare or a bit test fused with its branch over the instructions between'
-    + ' them leaves the flags and the state as the instruction model does', async()=>{
-    const judge = createJudge({ pool: POOL });
-    const next = random(0xf05ed);
-    /** @param {number} from @param {number} count */
-    const pick = (from, count)=>from + Math.floor(next() * count);
-    let judged = 0;
-    /** @type {string[]} */
-    const failures = [];
-    for (let k = 0; k < SEQUENCES; k++)
-    {
-        // a compare, zero to four between, a branch
-        const body = [pick(POOL.length - FIRST.length, FIRST.length), pick(0, COMPARES.length)];
-        for (let n = Math.floor(next() * 5); n > 0; n--)
+for (let part = 0; part < PARTS; part++)
+{
+    test('a float compare or a bit test fused with its branch over the instructions between'
+        + ' them leaves the flags and the state as the instruction model does'
+        + ` (${part + 1} of ${PARTS})`, async()=>{
+        const judge = createJudge({ pool: POOL });
+        const next = random(0xf05ed);
+        /** @param {number} from @param {number} count */
+        const pick = (from, count)=>from + Math.floor(next() * count);
+        let judged = 0;
+        /** @type {string[]} */
+        const failures = [];
+        for (let k = 0; k < SEQUENCES; k++)
         {
-            body.push(pick(COMPARES.length, BETWEEN.length));
+            // a compare, zero to four between, a branch
+            const body = [pick(POOL.length - FIRST.length, FIRST.length), pick(0, COMPARES.length)];
+            for (let n = Math.floor(next() * 5); n > 0; n--)
+            {
+                body.push(pick(COMPARES.length, BETWEEN.length));
+            }
+            const after = COMPARES.length + BETWEEN.length + BRANCHES.length;
+            body.push(pick(COMPARES.length + BETWEEN.length, BRANCHES.length), after, after + 1);
+            const result = k % PARTS === part ? await judge.judge(body, []) : null;
+            if (result === null)
+            {
+                continue;
+            }
+            judged++;
+            if (result.divergences.length > 0 && failures.length < 10)
+            {
+                const what = result.divergences.slice(0, 4)
+                    .map(one=>`${one.name} ${String(one.expected)} != ${String(one.actual)}`);
+                failures.push(`${body.map(i=>POOL[i].name).join('; ')}: ${what.join('; ')}`);
+            }
         }
-        const after = COMPARES.length + BETWEEN.length + BRANCHES.length;
-        body.push(pick(COMPARES.length + BETWEEN.length, BRANCHES.length), after, after + 1);
-        const result = await judge.judge(body, []);
-        if (result === null)
-        {
-            continue;
-        }
-        judged++;
-        if (result.divergences.length > 0 && failures.length < 10)
-        {
-            const what = result.divergences.slice(0, 4)
-                .map(one=>`${one.name} ${String(one.expected)} != ${String(one.actual)}`);
-            failures.push(`${body.map(i=>POOL[i].name).join('; ')}: ${what.join('; ')}`);
-        }
-    }
-    assert.ok(judged > SEQUENCES * 0.9, `only ${judged} of ${SEQUENCES} ran`);
-    assert.ok(judge.published() > judged * 0.9, `${judge.published()} of ${judged} translated`);
-    assert.deepEqual(failures, []);
-});
+        assert.ok(judged > SEQUENCES / PARTS * 0.9, `only ${judged} of ${SEQUENCES / PARTS} ran`);
+        assert.ok(judge.published() > judged * 0.9, `${judge.published()} of ${judged} translated`);
+        assert.deepEqual(failures, []);
+    });
+}
 
 /** Operands a compare tells apart: a NaN, equal lanes, and what the registers held. */
 const OPERANDS = [
@@ -204,55 +210,58 @@ const READERS = [
 
 const READ_POOL = [...OPERANDS, ...RECORDED, ...NEUTRAL, ...BRANCHES, SKIPPED, ...READERS];
 
-test('a float compare whose flags are read past its branch leaves them as the instruction'
-    + ' model does, whoever reads them', async()=>{
-    const judge = createJudge({ pool: READ_POOL });
-    const next = random(0xfc3b);
-    /** @param {number} from @param {number} count */
-    const pick = (from, count)=>from + Math.floor(next() * count);
-    const recorded = OPERANDS.length;
-    const neutral = recorded + RECORDED.length;
-    const branches = neutral + NEUTRAL.length;
-    const skipped = branches + BRANCHES.length;
-    const readers = skipped + 1;
-    let judged = 0;
-    /** @type {string[]} */
-    const failures = [];
-    for (let k = 0; k < SEQUENCES; k++)
-    {
-        // operands, a compare, what stands between, then a branch or none, and the readers
-        const body = [];
-        for (let n = Math.floor(next() * 3); n > 0; n--)
+for (let part = 0; part < PARTS; part++)
+{
+    test('a float compare whose flags are read past its branch leaves them as the instruction'
+        + ` model does, whoever reads them (${part + 1} of ${PARTS})`, async()=>{
+        const judge = createJudge({ pool: READ_POOL });
+        const next = random(0xfc3b);
+        /** @param {number} from @param {number} count */
+        const pick = (from, count)=>from + Math.floor(next() * count);
+        const recorded = OPERANDS.length;
+        const neutral = recorded + RECORDED.length;
+        const branches = neutral + NEUTRAL.length;
+        const skipped = branches + BRANCHES.length;
+        const readers = skipped + 1;
+        let judged = 0;
+        /** @type {string[]} */
+        const failures = [];
+        for (let k = 0; k < SEQUENCES; k++)
         {
-            body.push(pick(0, OPERANDS.length));
+            // operands, a compare, what stands between, then a branch or none, and the readers
+            const body = [];
+            for (let n = Math.floor(next() * 3); n > 0; n--)
+            {
+                body.push(pick(0, OPERANDS.length));
+            }
+            body.push(pick(recorded, RECORDED.length));
+            for (let n = Math.floor(next() * 3); n > 0; n--)
+            {
+                body.push(pick(neutral, NEUTRAL.length));
+            }
+            if (next() < 0.75)
+            {
+                body.push(pick(branches, BRANCHES.length), skipped);
+            }
+            for (let n = 1 + Math.floor(next() * 3); n > 0; n--)
+            {
+                body.push(pick(readers, READERS.length));
+            }
+            const result = k % PARTS === part ? await judge.judge(body, []) : null;
+            if (result === null)
+            {
+                continue;
+            }
+            judged++;
+            if (result.divergences.length > 0 && failures.length < 10)
+            {
+                const what = result.divergences.slice(0, 4)
+                    .map(one=>`${one.name} ${String(one.expected)} != ${String(one.actual)}`);
+                failures.push(`${body.map(i=>READ_POOL[i].name).join('; ')}: ${what.join('; ')}`);
+            }
         }
-        body.push(pick(recorded, RECORDED.length));
-        for (let n = Math.floor(next() * 3); n > 0; n--)
-        {
-            body.push(pick(neutral, NEUTRAL.length));
-        }
-        if (next() < 0.75)
-        {
-            body.push(pick(branches, BRANCHES.length), skipped);
-        }
-        for (let n = 1 + Math.floor(next() * 3); n > 0; n--)
-        {
-            body.push(pick(readers, READERS.length));
-        }
-        const result = await judge.judge(body, []);
-        if (result === null)
-        {
-            continue;
-        }
-        judged++;
-        if (result.divergences.length > 0 && failures.length < 10)
-        {
-            const what = result.divergences.slice(0, 4)
-                .map(one=>`${one.name} ${String(one.expected)} != ${String(one.actual)}`);
-            failures.push(`${body.map(i=>READ_POOL[i].name).join('; ')}: ${what.join('; ')}`);
-        }
-    }
-    assert.ok(judged > SEQUENCES * 0.9, `only ${judged} of ${SEQUENCES} ran`);
-    assert.ok(judge.published() > judged * 0.9, `${judge.published()} of ${judged} translated`);
-    assert.deepEqual(failures, []);
-});
+        assert.ok(judged > SEQUENCES / PARTS * 0.9, `only ${judged} of ${SEQUENCES / PARTS} ran`);
+        assert.ok(judge.published() > judged * 0.9, `${judge.published()} of ${judged} translated`);
+        assert.deepEqual(failures, []);
+    });
+}
