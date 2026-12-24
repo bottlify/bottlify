@@ -10,7 +10,6 @@
  */
 
 import { bufferReaching } from '@bottlify/cellar';
-import { errorText } from '../../../system/error-text.js';
 import { windowsReader } from '../../../system/placed-windows.js';
 import { createRunScreen } from '../webgpu/internal/run-screen.js';
 import { sharedNow } from './channel.js';
@@ -103,6 +102,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
      */
     const put = (frame, at, on = device)=>{
         const { source } = frame;
+        gone = gone === null ? null : gone + 1;
         if (!screen || on !== device || late(source, at))
         {
             return;
@@ -196,6 +196,8 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             display.taken.show(serial, sharedNow());
         }
     };
+    /** Frames not shown since there is no device for good. @type {number | null} */
+    let gone = null;
     /** When the screen's devices were lost, the last ones. @type {number[]} */
     const losses = [];
     /**
@@ -238,7 +240,10 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             });
         }
         catch (e){
-            tell('failed', [`no other GPU device for the canvas: ${errorText(e)}`]);
+            tell('failed', [`no other GPU device for the canvas: ${
+                e instanceof Error ? e.message : e}`]);
+            gone = 0;
+            tell('gone', []);
         }
         making = null;
         made();
@@ -270,7 +275,8 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             return kept;
         },
         showing: ()=>make !== null,
-        figures: ()=>(screen ? { unseen, ...screen.figures() } : null),
+        figures: ()=>(screen ? { unseen, ...screen.figures() }
+            : gone === null ? null : { unseen, lost: gone }),
         answers: {
             /**
              * Whether this browser gives a worker's canvas a WebGPU context, asked of another

@@ -21,7 +21,7 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { createPresenter } from '../webgpu/internal/presenter.js';
 import { sharedNow } from './channel.js';
 import { screenHere } from './screen-here.js';
-import { displayThere, giveCanvas } from './screen-there.js';
+import { displayThere, giveCanvas, surfacesThere } from './screen-there.js';
 import { openShown } from './shown.js';
 
 /** @param {number} state @returns {(n: number) => number} the next whole number below n */
@@ -71,6 +71,10 @@ async function arm(there){
     /** @type {any} */
     let played = null;
     let presenter;
+    /** What was told or posted to the worker, by name. @type {string[]} */
+    const crossed = [];
+    /** @type {any} */
+    let way = null;
     /** Where the first process is told which of its pictures was taken. */
     let display = 0;
     if (there)
@@ -89,20 +93,27 @@ async function arm(there){
             closed: false,
             call: async(/** @type {string} */ _to, /** @type {string} */ method,
                 /** @type {any[]} */ args)=>played.answers[method](...structuredClone(args)),
-            tell: (/** @type {string} */ _to, /** @type {string} */ method,
-                /** @type {any[]} */ args)=>void played.answers[method](...structuredClone(args)),
+            tell(/** @type {string} */ _to, /** @type {string} */ method,
+                /** @type {any[]} */ args)
+            {
+                crossed.push(method);
+                played.answers[method](...structuredClone(args));
+            },
         });
-        const worker = { postMessage: (/** @type {any} */ data)=>
-            listeners.forEach(take=>take({ data })) };
+        way = { link, handlers };
+        const worker = { postMessage: (/** @type {any} */ data)=>{
+            crossed.push(data.type);
+            listeners.forEach(take=>take({ data }));
+        } };
         const { surfaces } = played.answers;
         played.answers.surfaces = async(/** @type {number} */ source)=>{
             display = await surfaces(source);
             return display;
         };
-        assert.ok(await giveCanvas(worker, { link, handlers }, gpu.canvas, null,
+        assert.ok(await giveCanvas(worker, way, gpu.canvas, null,
             { shown(){}, failed: message=>losses.push(message) }));
         presenter = createPresenter({
-            display: await displayThere(run, worker, { link, handlers }, 1, placed, ()=>0,
+            display: await displayThere(run, worker, way, 1, placed, ()=>0,
                 holdIn(run), detail=>losses.push(detail), gpu.device, bitmapCanvas(gpu)) });
     }
     else
@@ -113,7 +124,7 @@ async function arm(there){
             windows: ()=>reader.windows(), foreground: ()=>reader.foreground(),
             onPresentFailed: ({ message })=>losses.push(message) });
     }
-    return { gpu, losses, run, answers: played?.answers, lost: played?.lost,
+    return { gpu, losses, run, crossed, link: way, answers: played?.answers, lost: played?.lost,
         /** The last picture handed over that was taken. */
         taken: ()=>openShown(/** @type {any} */ (run.memory.buffer), display).serial(),
         presenter, writeWindows,
@@ -401,9 +412,28 @@ test('the next device is watched as well, and three lost within a minute are the
     lose.at(-1)?.({ reason: 'unknown' });
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(lose.length, 3, 'no fourth is asked for');
-    assert.match(there.losses.join(), /4 lost within 60 s/);
+    assert.match(there.losses.join(), /4 lost within 60 s.*no picture is shown from here on/);
     handOver(there, 5, 1, 1, 2);
-    assert.equal(there.taken(), 1, 'a picture nobody shows is still given back');
+    assert.equal(there.taken(), 1, 'one under way then is still given back');
+    // From here on none crosses: this process's, a child's, Vulkan's, a box over a picture.
+    const { crossed } = there;
+    const before = crossed.length;
+    const view = there.presenter.attach({ backend: ()=>null, source: 1,
+        readMemory: (_address, length)=>new Uint8Array(length) });
+    const surface = { buffer: 0, width: 4, height: 2, pitch: 16, bitCount: 32, palette: null };
+    view.present(surface);
+    await new Promise(resolve=>setImmediate(resolve));
+    view.overlay(surface, [{ left: 0, top: 0, right: 2, bottom: 2 }]);
+    there.presenter.show(filled(there.gpu, 6, 1));
+    const child = await surfacesThere(there.run, there.link, 2);
+    crossed.length = before;
+    child.handlers.frame(0, 32, 4, 2, 16, 'bgra8unorm', 7);
+    assert.equal(child.handlers.drain(), 7, 'its memory is the child\'s again');
+    assert.deepEqual(crossed.slice(before), []);
+    assert.equal(/** @type {any} */ (there.presenter.diagnostics()).lost, 4);
+    there.frame(filled(there.gpu, 7, 1), 9);
+    assert.equal(there.figures().lost, 1, 'and what is played there is counted there');
+    assert.equal(there.losses.length, 2, 'said once');
 });
 
 test('a lost device costs the picture, not the screen: the next is on another device', async()=>{
