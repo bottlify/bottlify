@@ -3223,7 +3223,7 @@ included, as 5-5-5 and 4-4-4 are. Under `LAYOUT_RTL`, `FillRect`, `FrameRect`, `
 where a region is one column before them. A picture from Windows of any of these settles it.
 *2026-12-24.*
 
-**A319. A sound no device has taken for half a second is played by the clock, one that never
+**A318. A sound no device has taken for half a second is played by the clock, one that never
 started as one that stopped.** PlaySound without `SND_ASYNC`, MCI's `play ... wait` and MCI's
 notice end with the sound, and before the person's first click a page's sound context takes
 nothing: a program held until then would stand at its first beep. So the sound ends at its own
