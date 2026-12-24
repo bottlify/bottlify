@@ -305,7 +305,7 @@ test('direct output sites have no staged write and replacing each writer restore
     // Only the call fragments go into the fixture program. No project inventory
     // or baseline is used. Packed moves and the two WIC layouts now share code.
     const sites = [
-        ['dwrite/analyzer', 'guest.setF32(target +'],
+        ['dwrite/analyzer', 'guest.setF32(advancesOut +'],
         ['gdiplus/image', 'writePacked(guest, src'],
         ['common/packed', 'guest.set8(dest + i, value'],
         ['common/packed', 'writeRecords(guest, dest, size'],
