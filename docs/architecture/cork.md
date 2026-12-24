@@ -113,7 +113,10 @@ for the access keeps testing one window for several (`closedReached`).
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit
   go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
-  most `relinkCold` per module, so a loop need not keep code used once during loading. The worker compiles
+  most `relinkCold` per module, so a loop need not keep code used once during loading. An old
+  module goes with its last region, so its rest follows as soon as its busy ones have moved
+  (`relinkChunks`): old and new are held side by side for a part of a relink, not for all of it
+  (`relinkWave`). The worker compiles
   the functions a program entered lately before it hands such a module over
   ([`compiled-ahead.js`](../../modules/cork/src/runtime/compiled-ahead.js)): the engine would
   compile each at its first call, between two frames of a program already running the code.
