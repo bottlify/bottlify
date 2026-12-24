@@ -4552,4 +4552,5 @@ test('the translator is told whether the browser keeps one code for a module\'s 
         + ' Chrome/140.0.0.0 Safari/537.36'), true);
     assert.equal(told('Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15'
         + ' (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1'), false);
+    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'), false);
 });
