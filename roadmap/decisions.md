@@ -3439,12 +3439,12 @@ where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. D3D
 the engine's before a copy in `system32`: two of it in a process share no format. A file put in
 place while a process runs counts from the next one. *2026-12-24.*
 
-
-**A341. In JavaScriptCore a bottle is 512 MiB unless the page asks for more; elsewhere 1 GiB.** Safari
-pays for a memory's length and not for what of it is written: with 1 GiB Doom 3's tab held 2,791 MB in
-the second minute and 3,019 at most, with 512 MiB 2,253 and 2,525, at 54 and 51 frames a second (Safari
-26.6.2, M1, one run each); 410 MB of the larger were pages we never gave out. A program that commits
-more than 512 MiB has the page file there, or a page that sets `memorySize`. *2026-12-24.*
+**A331. In Safari, draws by indices the GPU itself wrote earlier in the same frame may be missing.**
+Safari 26.6.2 holds indices written between a draw's encoding and its submit to what an earlier
+frame's draw of the same range was proven against, and drops the draws of that buffer without a word
+(`tools/run/webkit-probe/index-order.html`). What a program writes goes to the GPU before a frame's
+first draw is encoded; what a Direct3D 11 view writes into an index buffer keeps its place among the
+frame's calls, and is not covered. No program that does so has been looked for. *2026-12-24.*
 
 **A340. In JavaScriptCore a bottle under 640 MiB reads memory by the frame table.** One run, faster
 in V8, is slower there where memory is short. Doom 3 in 512 MiB (Safari 26.6.2, M1, one executor, two
