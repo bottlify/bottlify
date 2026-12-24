@@ -1,0 +1,120 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The run's screen (`webgpu/internal/run-screen.js`) on the graphics thread, which has the canvas:
+ * a played device's frame goes onto it there and nothing of it comes back. What the engine's
+ * thread has to say to the screen - a process's own surfaces, windows over a picture, a gamma
+ * ramp, a process that ended - goes there on the run's link, pictures by their place in the run's
+ * memory. The end there is `screen-here.js`.
+ */
+
+import { bufferReaching } from '@bottlify/cellar';
+import { tellOpen } from '../../../system/link-tell.js';
+import { handPictures } from './pictures.js';
+import { SHOWN_BYTES, openShown } from './shown.js';
+
+/** @typedef {import('@bottlify/cellar').Link} Link */
+/** @typedef {import('./connect.js').RunMemory} RunMemory */
+/** @typedef {import('../webgpu/internal/compose.js').Rect} Rect */
+/** @typedef {{ at: number, length: number }} Range */
+
+/**
+ * The canvas, handed to the worker once that has answered with a device.
+ *
+ * @param {any} worker @param {{ link: Link, handlers: Record<string, any> }} link
+ * @param {any} canvas
+ * @param {Range | null} clock  the run's frame clock in its memory, which the worker ticks
+ * @param {{ shown: (width: number, height: number, count: number) => void,
+ *     failed: (message: string) => void }} on
+ */
+export async function giveCanvas(worker, link, canvas, clock, on){
+    link.handlers.screen = on;
+    worker.postMessage({ type: 'canvas', canvas }, [canvas]);
+    await link.link.call('graphics', 'canvas', [clock]);
+}
+
+/**
+ * Where a process's own surfaces are shown on the graphics thread: what `processDisplay` is on
+ * this one, its frames handed on.
+ *
+ * @param {RunMemory} run @param {Link} link @param {number} source
+ */
+export async function surfacesThere(run, link, source){
+    const at = Number(await link.call('graphics', 'surfaces', [source]));
+    const shown = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
+        bufferReaching(run.memory, at + SHOWN_BYTES))), at);
+    return {
+        at,
+        handlers: {
+            /** @param {any[]} frame */
+            frame: (...frame)=>void tellOpen(link, 'graphics', 'surface', [source, ...frame]),
+            drain: ()=>shown.serial(),
+        },
+        dispose: ()=>void tellOpen(link, 'graphics', 'surfacesGone', [source]),
+    };
+}
+
+/**
+ * The first process's display and the screen there, as the presenter's half beside it calls them.
+ *
+ * @param {RunMemory} run @param {Link} link @param {number} source
+ * @param {import('../../../system/placed-windows.js').PlacedWindows | null} windows
+ * @param {() => number} count  the frames shown so far
+ * @param {import('../../cache/scratch.js').Hold | null} hold
+ * @param {(detail: string) => void} lost
+ */
+export async function displayThere(run, link, source, windows, count, hold, lost){
+    const { at } = await surfacesThere(run, link, source);
+    await link.call('graphics', 'windows', [windows?.at ?? -1]);
+    const pictures = handPictures(run.memory, at, hold, lost);
+    let drewHere = false;
+    /** @param {string} method @param {any[]} args */
+    const tell = (method, args)=>tellOpen(link, 'graphics', method, args);
+    return {
+        bytes: pictures.bytes,
+        /** @param {{ pixels: Uint8Array, width: number, height: number, bytesPerRow: number,
+         *     format: string }} frame */
+        send: ({ pixels, width, height, bytesPerRow, format })=>pictures.send(pixels, serial=>
+            tell('surface', [source, pixels.byteOffset, pixels.length, width, height, bytesPerRow,
+                format, serial])),
+        figures: pictures.figures,
+        screen: {
+            keeps: true,
+            appliesGamma: true,
+            // Two devices share no texture: a frame of this thread's has no way there.
+            show(){
+                if (!drewHere)
+                {
+                    drewHere = true;
+                    lost('a frame drawn on the engine\'s thread is not shown: the canvas is the'
+                        + ' graphics worker\'s');
+                }
+            },
+            uploadLayer: undefined,
+            /**
+             * @param {number} of @param {{ width: number, height: number }} desktop
+             * @param {Rect[]} rects @param {Uint8Array} bytes
+             */
+            veil: (of, { width, height }, rects, bytes)=>pictures.send(bytes, serial=>
+                tell('veil', [of, bytes.byteOffset, bytes.length, width, height,
+                    rects.flatMap(rect=>[rect.left, rect.top, rect.right, rect.bottom]),
+                    serial])),
+            /** @param {number} of */
+            unveil: of=>void tell('unveil', [of]),
+            /** @param {number} of */
+            forget: of=>void tell('forgetPicture', [of]),
+            /** @param {import('../webgpu/internal/run-screen.js').GammaRamp | null} ramp */
+            ramp: ramp=>void tell('ramp', [ramp
+                && [ramp.red, ramp.green, ramp.blue].map(channel=>Array.from(channel))]),
+            // Each frame's times and labels are the graphics thread's, in its own figures.
+            presented: ()=>({ count: count(), history: null }),
+            shown: ()=>({ count: count(), by: {} }),
+            figures: ()=>({ shown: count(), composes: true, on: 'graphics worker' }),
+            dispose(){},
+        },
+    };
+}

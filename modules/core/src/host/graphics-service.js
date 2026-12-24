@@ -13,7 +13,7 @@ import { GRAPHICS_LINK, serveGraphics } from '../layers/graphics/remote/worker.j
  * device is requested by the first graphics.open call on this link.
  *
  * @param {Parameters<typeof serveGraphics>[0]} scope
- * @param {Pick<Parameters<typeof serveGraphics>[1], 'gpu' | 'canvas'>} graphics
+ * @param {Pick<Parameters<typeof serveGraphics>[1], 'gpu' | 'canvas' | 'clockAt'>} graphics
  */
 export function joinGraphics(scope, graphics){
     /** @type {Record<string, Record<string, (...args: any[]) => any>>} */

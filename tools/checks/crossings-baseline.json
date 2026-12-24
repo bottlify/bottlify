@@ -232,6 +232,13 @@
     "reason": "one decoder per captureRecords call, outside the record loop"
    }
   },
+  "core/src/layers/graphics/remote/screen-there.js": {
+   "postMessage": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "the canvas moves to the graphics worker once a run, and only a message carries one"
+   }
+  },
   "core/src/layers/graphics/remote/wire.js": {
    "new TextEncoder": {
     "count": 1,

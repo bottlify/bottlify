@@ -26,6 +26,7 @@ import { linkable, openEngineEnd, placePageLink } from './page-link.js';
 import { journalPlaces } from './keeper.js';
 import { ringPacing } from './ring-pacing.js';
 import { createFrameClock } from './frame-clock.js';
+import { giveCanvas } from '../layers/graphics/remote/screen-there.js';
 import { openGraphicsWorker } from './graphics-worker.js';
 import { exitVolume } from './exit-volume.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../layers/graphics/webgpu/features.js';
@@ -325,6 +326,10 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
      * @type {any}
      */
     let viewport = null;
+    /** Whether it went to a graphics worker, and the size of what is shown there. */
+    let canvasGiven = false;
+    /** @type {{ width: number, height: number } | null} */
+    let shownSize = null;
     /** The GPU device of the running program. @type {any} */
     let device = null;
     /**
@@ -544,15 +549,28 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             const opened = viewport ? await openDevice(options) : null;
             device = opened?.device ?? null;
             const adapter = opened?.adapter ?? { vendor: '', architecture: '', description: '' };
-            const screen = viewport ? contextOf(viewport) : null;
-            if (viewport && !screen)
+            const { graphicsWorker = true, ...deviceKnobs } = options.device ?? {};
+            if (viewport && canvasGiven)
+            {
+                throw Object.assign(new Error('the graphics worker of the program before has this'
+                    + ' canvas: a second program needs a canvas of its own'),
+                { reason: 'gpu' });
+            }
+            // The canvas is the graphics worker's once that has answered with a device; asked
+            // for a context here it could not be sent there any more.
+            const waits = viewport && (graphicsWorker === true || graphicsWorker === 'canvas')
+                && !screenOf && typeof OffscreenCanvas === 'function'
+                && viewport instanceof OffscreenCanvas;
+            /** What the frames shown there said of their size, for the pointer's scale. */
+            const picture = viewport && { width: viewport.width, height: viewport.height };
+            const screen = viewport && !waits ? contextOf(viewport) : null;
+            if (viewport && !screen && !waits)
             {
                 throw Object.assign(new Error('the canvas would not give a WebGPU context'),
                     { reason: 'gpu' });
             }
-            const { bundle, storage, watch, hooks, device: knobs, network: relay,
+            const { bundle, storage, watch, hooks, network: relay,
                 ...rest } = options;
-            const { graphicsWorker = true, ...deviceKnobs } = knobs ?? {};
             // Neither worker setup nor pacing needs to keep the image after loading.
             const { concurrency, cork, watchBuffers } = rest;
             const software = rest.gpuAdapter === 'software';
@@ -569,7 +587,30 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 {
                     console.warn(`graphics worker: ${answer.reason}. Drawing on the engine thread`);
                 }
-                return answer;
+                if (!waits)
+                {
+                    return answer;
+                }
+                // SwiftShader loses `mapAsync` where a canvas has a context, but for a page
+                // that says otherwise.
+                const { vendor = '', architecture = '', description = '' } = answer.adapter ?? {};
+                if (!answer.worker || graphicsWorker !== 'canvas'
+                    && /swiftshader/i.test(`${vendor} ${architecture} ${description}`))
+                {
+                    return { ...answer, screen: contextOf(viewport) };
+                }
+                canvasGiven = true;
+                await giveCanvas(answer.worker, /** @type {any} */ (answer.link), viewport,
+                    frameClock && { at: frameClock.memory.byteOffset,
+                        length: frameClock.memory.byteLength }, {
+                        shown(width, height, count){
+                            picture.width = width;
+                            picture.height = height;
+                            emit('frame', { width, height, presented: count });
+                        },
+                        failed: message=>emit('present-failed', { index: -1, message }),
+                    });
+                return { ...answer, shows: true };
             };
             if (relay)
             {
@@ -732,7 +773,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             // events themselves come from the page, through `input`.
             if (viewport)
             {
-                app.input.attach(viewport, { listen: false });
+                app.input.attach(canvasGiven ? picture : viewport, { listen: false });
+                shownSize = canvasGiven ? picture : null;
             }
 
             /** @type {import('./messages.js').Started['audio']} */
@@ -906,7 +948,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             app.log.setLevel(category, level),
         'log.setDefaultLevel': (/** @type {string | number} */ level)=>
             app.log.setDefaultLevel(level),
-        'input.attach': ()=>viewport && app.input.attach(viewport, { listen: false }),
+        'input.attach': ()=>viewport
+            && app.input.attach(shownSize ?? viewport, { listen: false }),
         'input.detach': ()=>app.input.detach(),
         /**
          * Subscribes the page to an event. Observing only: a handler on the

@@ -22,6 +22,7 @@ import {
 import { engineContractProblem } from './layers/cpu/engine.js';
 import { SETTINGS } from './settings.js';
 import { createPresenter } from './layers/graphics/webgpu/internal/presenter.js';
+import { displayThere } from './layers/graphics/remote/screen-there.js';
 import {
     baseOf, compositionPlan, visibleProcess,
 } from './layers/graphics/webgpu/internal/compose.js';
@@ -84,7 +85,7 @@ import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
 import { joinedScratches, openRunCache } from './process/run-cache.js';
 import { createRunAccount } from './layers/cache/account.js';
-import { cacheSpace } from './layers/cache/module.js';
+import { cacheSpace, ownedSpace } from './layers/cache/module.js';
 import { processesBeside } from './process/beside.js';
 import { processMemories } from './process/memories.js';
 import { compatibilityOf } from './process/image-resources.js';
@@ -3941,8 +3942,10 @@ async function startApp(options, onFailure){
         try
         {
             const drawing = await open(run);
-            options = { ...options, device: drawing?.worker
-                ? { ...local, worker: drawing.worker, link: drawing.link } : local };
+            // `shows`: the worker has the canvas; else its context, where the starter kept it.
+            const { screen = local.screen, shows = false } = /** @type {any} */ (drawing ?? {});
+            options = { ...options, device: { ...local, screen, ...drawing?.worker
+                ? { worker: drawing.worker, link: drawing.link, shows } : {} } };
         }
         catch (e){
             if (!runGiven)
@@ -4175,8 +4178,15 @@ async function startApp(options, onFailure){
     // here -- from the GPU the worker opened and the canvas the device carries
     // -- and handed to every machine, so a replacement does not reconfigure
     // the canvas or clear the frame the parent last presented.
+    /** The first process's surfaces and the screen, where that is the graphics thread's. */
+    const displayed = options.device?.shows && runCache && !options.graphics?.presenter
+        ? await displayThere(run, options.device.link.link, options.processId ?? FIRST_PROCESS_ID,
+            system.windows?.placed ?? null, options.device.frameClock?.count ?? (()=>0),
+            ownedSpace(runCache.reader, runCache.own('frames')).space.hold,
+            detail=>events.emit('loss', { api: 'graphics', detail }))
+        : null;
     /** @type {any} */
-    const presenter = options.graphics?.presenter ?? (options.device
+    const presenter = options.graphics?.presenter ?? (options.device && !displayed
         ? createPresenter({
             device: options.device.device,
             queue: options.device.queue,
@@ -4207,8 +4217,10 @@ async function startApp(options, onFailure){
         })
         // A process in a worker of its own has no GPU: its surfaces' pictures
         // go to the thread that has one, as bytes, each burst as it flushes.
-        : options.graphics?.display ? createPresenter({ display: options.graphics.display })
-            : null);
+        : displayed ? createPresenter({ display: displayed, now: options.device.now,
+            maxFps: options.maxFps ?? SETTINGS.frame.maxFps })
+            : options.graphics?.display ? createPresenter({ display: options.graphics.display })
+                : null);
 
     // The translation store is the run's as well: a child's machine is built
     // beside its paused parent's, and a second store opened on the same
@@ -4530,7 +4542,9 @@ async function startApp(options, onFailure){
     // on this thread, the system takes those frames to the run's presenter.
     const shownHere = rootAcross && presenter && options.device?.worker && options.device.device
         ? connectGraphicsWorker({ worker: options.device.worker, link: options.device.link,
-            device: options.device.device, presentTo: frame=>presenter.show(frame),
+            device: options.device.device,
+            ...options.device.shows ? {} : { presentTo: (/** @type {any} */ frame)=>
+                presenter.show(frame) },
             uploadLayer: presenter.uploadLayer, run })
         : null;
     // The first process's journal is the run's: every process built after it,

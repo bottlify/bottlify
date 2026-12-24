@@ -1,0 +1,213 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The gate of the screen on the graphics thread: seeded programs of three processes, their
+ * surfaces, played frames, windows, windows over a picture, ramps and ends, with the run's screen
+ * on this thread and with it across the link. The canvas is the same pixel for pixel after every
+ * step.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
+import { placeWindows, windowsReader, windowsWriter } from '../../../system/placed-windows.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { createBackend } from '../webgpu/backend.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createPresenter } from '../webgpu/internal/presenter.js';
+import { screenHere } from './screen-here.js';
+import { displayThere, giveCanvas } from './screen-there.js';
+
+/** @param {number} state @returns {(n: number) => number} the next whole number below n */
+const random = state=>n=>{
+    state = (Math.imul(state, 1664525) + 1013904223) | 0;
+    return (state >>> 16) % n;
+};
+
+/** @param {any} memory */
+const holdIn = memory=>(/** @type {string} */ _name, /** @type {number} */ length)=>{
+    const at = memory.place(length);
+    return { bytes: new Uint8Array(memory.memory.buffer, at, length),
+        release: ()=>memory.give(at) };
+};
+
+/**
+ * One program's presenter, its screen on this thread or across a link whose tells are played in
+ * order, as the worker's are.
+ *
+ * @param {boolean} there
+ */
+async function arm(there){
+    const gpu = createFakeDevice();
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    const placed = placeWindows(run);
+    const writeWindows = windowsWriter(placed);
+    /** @type {any[]} */
+    const losses = [];
+    /** @type {any} */
+    let played = null;
+    let presenter;
+    if (there)
+    {
+        /** @type {((event: any) => void)[]} */
+        const listeners = [];
+        const scope = { addEventListener: (/** @type {string} */ _type, /** @type {any} */ take)=>
+            listeners.push(take), removeEventListener(){} };
+        /** @type {Record<string, any>} */
+        const handlers = {};
+        played = screenHere({ scope, opened: async()=>({ run,
+            device: Object.assign(gpu.device, { queue: gpu.queue }) }),
+        tell: (method, args)=>handlers.screen[method](...args), clockAt: ()=>({ tick(){} }) });
+        const link = /** @type {any} */ ({
+            closed: false,
+            call: async(/** @type {string} */ _to, /** @type {string} */ method,
+                /** @type {any[]} */ args)=>played.answers[method](...structuredClone(args)),
+            tell: (/** @type {string} */ _to, /** @type {string} */ method,
+                /** @type {any[]} */ args)=>void played.answers[method](...structuredClone(args)),
+        });
+        await giveCanvas({ postMessage: (/** @type {any} */ data)=>
+            listeners.forEach(take=>take({ data })) }, { link, handlers },
+        gpu.canvas, null,
+        { shown(){}, failed: message=>losses.push(message) });
+        presenter = createPresenter({
+            display: await displayThere(run, link, 1, placed, ()=>0, holdIn(run),
+                detail=>losses.push(detail)) });
+    }
+    else
+    {
+        const reader = windowsReader(placed);
+        presenter = createPresenter({ scratches: testScratch,
+            device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
+            windows: ()=>reader.windows(), foreground: ()=>reader.foreground(),
+            onPresentFailed: ({ message })=>losses.push(message) });
+    }
+    return { gpu, losses, presenter, writeWindows,
+        /** A frame a device played, where devices are played. @param {any} frame */
+        frame: frame=>(there ? played.put(frame) : presenter.show(frame)),
+        figures: ()=>(there ? played.figures() : presenter.diagnostics()),
+        close: ()=>run.close?.(),
+    };
+}
+
+/** @param {number} seed @param {boolean} there */
+async function play(seed, there){
+    const next = random(seed);
+    const { gpu, losses, presenter, writeWindows, frame, figures } = await arm(there);
+    const ram = Uint8Array.from({ length: 16384 }, (_, i)=>i * 7 + (i >> 8));
+    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        now: ()=>0, presentTo: shown=>presenter.show({ ...shown, source: 1 }) });
+    const view = presenter.attach({ backend: ()=>backend, source: 1,
+        readMemory: (address, length)=>ram.slice(address, address + length) });
+    /** @type {any[]} */
+    const windows = [];
+    /** @type {number | null} */
+    let foreground = null;
+    const surface = ()=>{
+        const bitCount = [8, 16, 32][next(3)];
+        const palette = Array.from({ length: 256 }, (_, i)=>i * 0x10203 & 0xffffff);
+        return { buffer: next(32) * 64, width: 16, height: 8, bitCount,
+            pitch: 16 * bitCount / 8 + next(2) * 4, palette: bitCount === 8 ? palette : null };
+    };
+    /** @param {number} k */
+    const ramp = k=>({ red: Uint16Array.from({ length: 256 }, (_, i)=>(k ? 255 - i : i) * 257),
+        green: Uint16Array.from({ length: 256 }, (_, i)=>(k ? i >> 1 : i) * 257),
+        blue: Uint16Array.from({ length: 256 }, (_, i)=>i * (256 + k)) });
+    const steps = {
+        surface: ()=>view.present(surface()),
+        frame(){
+            const [width, height] = [[16, 8], [16, 8], [12, 10]][next(3)];
+            const texture = gpu.device.createTexture({ label: 'back buffer',
+                size: { width, height }, format: 'bgra8unorm', usage: 0x17 });
+            texture.bytes.fill(next(256));
+            frame({ surface: { texture, width, height, format: 'bgra8unorm', label: 'frame' },
+                frameIndex: 1, source: 1 + next(3) });
+        },
+        overlay(){
+            const rects = Array.from({ length: next(3) }, ()=>{
+                const left = next(12);
+                const top = next(6);
+                return { left, top, right: left + 1 + next(16 - left),
+                    bottom: top + 1 + next(8 - top) };
+            });
+            view.overlay(rects.length ? surface() : null, rects);
+        },
+        gamma: ()=>presenter.setGammaRamp(1, next(3) ? ramp(next(2)) : null),
+        windows(){
+            if (next(3) === 0)
+            {
+                windows.splice(next(windows.length || 1), 1);
+            }
+            else
+            {
+                const left = next(8) - 2;
+                const top = next(5) - 1;
+                windows.unshift({ processId: 1 + next(3), visible: next(4) > 0,
+                    rect: { left, top, right: left + 4 + next(12), bottom: top + 3 + next(8) } });
+            }
+            foreground = [null, 1, 2, 3][next(4)];
+            writeWindows(windows, foreground);
+        },
+        forget: ()=>presenter.forget(1 + next(3)),
+    };
+    const often = /** @type {(keyof typeof steps)[]} */ (['surface', 'surface', 'frame', 'frame',
+        'frame', 'overlay', 'overlay', 'gamma', 'windows', 'windows', 'forget']);
+    /** @type {{ step: string, size: string, ramped: string, picture: string }[]} */
+    const seen = [];
+    let passes = 0;
+    for (let k = 0; k < 60; k++)
+    {
+        const step = often[next(often.length)];
+        steps[step]();
+        await new Promise(resolve=>setImmediate(resolve));
+        // The fake device draws no pass: of a frame shown through a ramp, the ramp it was given.
+        const drawn = gpu.of('draw').length;
+        const ramped = drawn > passes ? gpu.of('writeBuffer').at(-1).bytes : [];
+        passes = drawn;
+        const { bytes } = gpu.screen.getCurrentTexture();
+        seen.push({ step, size: `${gpu.canvas.width}x${gpu.canvas.height}`,
+            ramped: Buffer.from(ramped).toString('base64'),
+            picture: Buffer.from(bytes ?? []).toString('base64') });
+    }
+    const { composed, veiled, gammaShown } = figures();
+    assert.deepEqual(losses, []);
+    assert.deepEqual(presenter.diagnostics().sent, there ? { held: 0, refused: 0 } : null,
+        'every picture handed over was taken, and its memory given back');
+    return { seen, met: { composed, veiled, gammaShown } };
+}
+
+test('the canvas is the same with the screen on this thread and on the graphics thread', async()=>{
+    const met = { composed: 0, veiled: 0, gammaShown: 0 };
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        const here = await play(seed, false);
+        const there = await play(seed, true);
+        assert.deepEqual(there.seen, here.seen, `seed ${seed}`);
+        for (const each of /** @type {(keyof typeof met)[]} */ (Object.keys(met)))
+        {
+            met[each] += there.met[each];
+        }
+    }
+    assert.ok(Object.values(met).every(count=>count > 40), JSON.stringify(met));
+});
+
+test('of several frames of one process in a task the newest is shown, once', async()=>{
+    const { gpu, frame, figures } = await arm(true);
+    for (const value of [1, 2, 3])
+    {
+        const texture = gpu.device.createTexture({ label: 'back buffer',
+            size: { width: 4, height: 2 }, format: 'bgra8unorm', usage: 0x17 });
+        texture.bytes.fill(value);
+        frame({ surface: { texture, width: 4, height: 2, format: 'bgra8unorm' }, frameIndex: value,
+            source: 1 });
+    }
+    assert.equal(gpu.of('getCurrentTexture').length, 0, 'none before the task ends');
+    await Promise.resolve();
+    assert.equal(gpu.of('getCurrentTexture').length, 1);
+    assert.ok(gpu.screen.getCurrentTexture().bytes.every((/** @type {number} */ b)=>b === 3));
+    const { shown, unseen } = figures();
+    assert.deepEqual({ shown, unseen }, { shown: 1, unseen: 2 });
+});
