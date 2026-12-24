@@ -8951,6 +8951,7 @@ export function createGpuRenderer(services){
             // What the store holds and has done, the frames' bytes kept for their replays
             // among it.
             keptTexels: texelStore.figures(),
+            texelsHeld: texelStore.line(),
             resident: pipelines.size,
             samplers: samplers.size,
             unflushed,
