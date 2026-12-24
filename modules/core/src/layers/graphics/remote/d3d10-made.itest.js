@@ -37,7 +37,18 @@ const roomsThatClose = ()=>{
                 throw Object.assign(new Error(`no room for ${name}`), { name: 'NoRoom' });
             }
             return rooms.holds(name, length);
-        } } };
+        } },
+    /** The backend's rooms, a mapped buffer's bytes among them. */
+    scratches: (/** @type {string} */ name)=>{
+        const scratch = testScratch(name);
+        return { ...scratch, bytes: (/** @type {number} */ length)=>{
+            if (door.closed)
+            {
+                throw Object.assign(new Error(`no room for ${name}`), { name: 'NoRoom' });
+            }
+            return scratch.bytes(length);
+        } };
+    } };
 };
 
 /** @param {32 | 64} bits @param {10 | 11} version */
@@ -49,7 +60,7 @@ async function rig(bits, version){
     const recorded = roomsThatClose();
     const played = roomsThatClose();
     const twin = playedDirect3D10(createDirect3D10, { ...played.rooms,
-        backend: createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        backend: createBackend({ scratches: played.scratches, device: gpu.device, queue: gpu.queue,
             presentTo: ()=>{}, now: ()=>0 }),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (_api, detail, severity)=>{
@@ -72,8 +83,9 @@ async function rig(bits, version){
 
 /** Each kind of object that keeps bytes. @type {Record<string, (device: any, out: any) => number>} */
 const MAKES = {
+    // One the GPU keeps in another format, whose bytes the device that draws holds.
     CreateTexture2D: (device, out)=>device.CreateTexture2D({ Width: 16, Height: 16, MipLevels: 1,
-        ArraySize: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM, SampleDesc: { Count: 1, Quality: 0 },
+        ArraySize: 1, Format: DXGI_FORMAT.R16G16B16A16_UNORM, SampleDesc: { Count: 1, Quality: 0 },
         Usage: D3D10_USAGE.DYNAMIC, BindFlags: D3D10_BIND.SHADER_RESOURCE,
         CPUAccessFlags: D3D10_CPU_ACCESS.WRITE, MiscFlags: 0 }, null, out),
     CreateTexture1D: (device, out)=>device.CreateTexture1D({ Width: 16, MipLevels: 1,
@@ -91,6 +103,10 @@ const MAKES = {
 
 /** What the recording side keeps no bytes of, and so never refuses for want of room. */
 const KEPT_WHERE_DRAWN = new Set(['CreateTexture3D']);
+
+/** What the recording side holds no room for: all but a shader, which it reads itself. */
+const RECORDED_ELSEWHERE = new Set(['CreateTexture1D', 'CreateTexture2D', 'CreateTexture3D',
+    'CreateBuffer']);
 
 for (const bits of WIDTHS)
 {
@@ -136,17 +152,23 @@ for (const bits of WIDTHS)
                     return;
                 }
                 recorded.closed = true;
+                if (RECORDED_ELSEWHERE.has(name))
+                {
+                    [before, after, made()].forEach(used);
+                    assert.equal(losses.length, said, 'nothing it can be refused');
+                    if (name === 'CreateBuffer' && version === 10)
+                    {
+                        assert.equal(await after.Map(0, D3D10_MAP.WRITE_DISCARD, 0, {}), S_OK);
+                        after.Unmap(0);
+                    }
+                    return;
+                }
                 made(E_OUTOFMEMORY);
                 recorded.closed = false;
                 const last = made();
                 assert.ok(losses.length > said, 'and one made for nobody');
                 assert.match(losses.at(-1) ?? '', new RegExp(`${name} refused the program`));
                 [before, after, last].forEach(used);
-                if (name === 'CreateBuffer' && version === 10)
-                {
-                    assert.equal(await last.Map(0, D3D10_MAP.WRITE_DISCARD, 0, {}), S_OK);
-                    last.Unmap(0);
-                }
             });
         }
     }

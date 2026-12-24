@@ -83,10 +83,12 @@ async function run(seed, recorded, eleven, bits){
         const given = usage === D3D10_USAGE.IMMUTABLE || pick.below(2) === 0;
         const content = given ? bytes(size) : new Uint8Array(size);
         const staging = usage === D3D10_USAGE.STAGING;
+        const access = staging ? D3D10_CPU_ACCESS.READ | D3D10_CPU_ACCESS.WRITE
+            : usage === D3D10_USAGE.DYNAMIC ? D3D10_CPU_ACCESS.WRITE : 0;
         const out = /** @type {any} */ ({});
         handing(content, span=>assert.equal(device.CreateBuffer({ ByteWidth: size, Usage: usage,
             BindFlags: staging ? 0 : bind, MiscFlags: 0,
-            CPUAccessFlags: staging ? D3D10_CPU_ACCESS.READ | D3D10_CPU_ACCESS.WRITE : 0 },
+            CPUAccessFlags: access },
         given ? { pSysMem: span, SysMemPitch: 0, SysMemSlicePitch: 0 } : null, out), S_OK));
         const one = { resource: out.resource, usage, bind, bytes: content, id: ids++ };
         live.push(one);
@@ -110,6 +112,46 @@ async function run(seed, recorded, eleven, bits){
         }
         one.resource.Unmap(0);
     };
+    /**
+     * A dynamic buffer written in part, after a DISCARD or under NO_OVERWRITE where nothing drawn
+     * reads yet: what was not written is what it was. Now and then nothing at all is written, or a
+     * frame goes while it is mapped.
+     *
+     * @param {One} one
+     */
+    const rewrite = async one=>{
+        if (pick.below(4) === 0)
+        {
+            // Mapped on a deferred context, and put where its command list plays.
+            trace.push(`deferred rewrite b${one.id}`);
+            const whole = bytes(one.bytes.length);
+            handing(whole, span=>context.WriteMapped(one.resource, span));
+            one.bytes.set(whole);
+            return;
+        }
+        const discard = !written.has(one) || pick.below(2) === 0;
+        written.add(one);
+        const out = /** @type {any} */ ({});
+        assert.equal(await one.resource.Map(0, discard ? D3D10_MAP.WRITE_DISCARD
+            : D3D10_MAP.WRITE_NO_OVERWRITE, 0, out), S_OK);
+        const times = pick.below(3);
+        trace.push(`rewrite b${one.id} ${discard ? 'DISCARD' : 'NO_OVERWRITE'} ${times} times`);
+        for (let time = 0; time < times; time++)
+        {
+            const at = pick.below(one.bytes.length);
+            const fresh = bytes(1 + pick.below(one.bytes.length - at));
+            guest.store(out.pData + at, fresh);
+            one.bytes.set(fresh, at);
+            if (pick.below(4) === 0)
+            {
+                trace.push('flush while it is mapped');
+                context.Flush();
+            }
+        }
+        one.resource.Unmap(0);
+    };
+    /** Those mapped once: the first map of a dynamic buffer is a DISCARD. @type {Set<One>} */
+    const written = new Set();
     /** Anywhere, or whole words. @param {number} below */
     const place = below=>(pick.below(3) === 0 ? pick.below(below) : pick.below(below) & ~3);
 
@@ -122,9 +164,12 @@ async function run(seed, recorded, eleven, bits){
             const bind = pick.pick([D3D10_BIND.VERTEX_BUFFER, D3D10_BIND.INDEX_BUFFER,
                 D3D10_BIND.STREAM_OUTPUT, D3D10_BIND.CONSTANT_BUFFER]);
             make(pick.pick([D3D10_USAGE.DEFAULT, D3D10_USAGE.DEFAULT, D3D10_USAGE.IMMUTABLE,
-                D3D10_USAGE.STAGING].filter(usage=>usage !== D3D10_USAGE.IMMUTABLE
-                    || bind !== D3D10_BIND.STREAM_OUTPUT)), bind,
-            bind === D3D10_BIND.CONSTANT_BUFFER ? 16 * (1 + pick.below(6)) : 1 + pick.below(90));
+                D3D10_USAGE.DYNAMIC, D3D10_USAGE.DYNAMIC, D3D10_USAGE.STAGING].filter(usage=>
+                bind !== D3D10_BIND.STREAM_OUTPUT || usage === D3D10_USAGE.DEFAULT
+                    || usage === D3D10_USAGE.STAGING)), bind,
+            bind === D3D10_BIND.CONSTANT_BUFFER ? 16 * (1 + pick.below(6))
+                // Now and then one over several pages, which the write watch tells apart.
+                : 1 + pick.below(pick.below(4) === 0 ? 20_000 : 90));
         }
         else if (choice < 5 && one.usage === D3D10_USAGE.DEFAULT)
         {
@@ -138,6 +183,10 @@ async function run(seed, recorded, eleven, bits){
             span, 0, 0));
             one.bytes.set(fresh, left);
         }
+        else if (choice < 7 && one.usage === D3D10_USAGE.DYNAMIC)
+        {
+            await rewrite(one);
+        }
         else if (choice < 7 && one.usage === D3D10_USAGE.STAGING)
         {
             await map(one, true);
@@ -145,7 +194,7 @@ async function run(seed, recorded, eleven, bits){
         else if (choice < 10)
         {
             const others = live.filter(other=>other !== one
-                && other.usage !== D3D10_USAGE.IMMUTABLE);
+                && other.usage !== D3D10_USAGE.IMMUTABLE && other.usage !== D3D10_USAGE.DYNAMIC);
             if (others.length === 0)
             {
                 continue;
@@ -188,11 +237,17 @@ async function run(seed, recorded, eleven, bits){
     // No copy stays of a buffer the program cannot map, but a constant one's.
     const constants = live.some(one=>one.bind === D3D10_BIND.CONSTANT_BUFFER
         && one.usage !== D3D10_USAGE.STAGING);
-    const kept = [rooms, own].flatMap(from=>Object.keys(from.figures().byName))
-        .filter(name=>!/mapped-buffer$/.test(name));
+    const kept = Object.keys(rooms.figures().byName).filter(name=>!/mapped-buffer$/.test(name));
+    assert.deepEqual(Object.keys(own.figures().byName).filter(name=>
+        !/buffer-(given|later)$/.test(name)), [], 'what is mapped the recording side keeps not');
+    assert.ok(constants || own.figures().held === 0, `seed ${seed}: the recording side's`);
     assert.ok(constants || kept.length === 0, `seed ${seed}: ${kept}`);
-    assert.ok(constants || Object.keys(shadows.figures().byName).length === 0,
+    // The backend's copy of a dynamic one is the only one where it is drawn.
+    const dynamic = live.filter(one=>one.usage === D3D10_USAGE.DYNAMIC).length;
+    assert.ok(constants || shadows.figures().held === dynamic,
         `seed ${seed}: the backend's own copies`);
+    assert.ok(constants || rooms.figures().held === live.filter(one=>
+        one.usage === D3D10_USAGE.STAGING).length, `seed ${seed}: of staging ones alone`);
 }
 
 for (const recorded of [false, true])
