@@ -2206,7 +2206,13 @@ export function createScheduler(options){
     /** The placement whose crossing `answerCrossing` answers. @type {any} */
     let answeringOn = null;
     /** The thread and slice the processor had while another's crossing is answered. */
-    const heldProcessor = { thread: /** @type {any} */ (null), inSlice: false };
+    const heldProcessor = { thread: /** @type {any} */ (null), inSlice: false,
+        on: /** @type {Placement | null} */ (null) };
+    /** Takes that thread's registers, from where they are kept (`settle`). */
+    const takeHeld = ()=>{
+        const { thread } = heldProcessor;
+        thread.context = cpu.captureContext(thread.context);
+    };
     /**
      * A crossing of the thread on another executor (`answeringOn`), answered
      * with it as the current thread. One function for every crossing, not a
@@ -2233,6 +2239,7 @@ export function createScheduler(options){
         {
             heldProcessor.thread = was;
             heldProcessor.inSlice = wasInSlice;
+            heldProcessor.on = on;
             onProcessor = heldProcessor;
         }
         current = on.thread;
@@ -2247,6 +2254,7 @@ export function createScheduler(options){
             {
                 onProcessor = null;
                 heldProcessor.thread = null;
+                heldProcessor.on = null;
             }
             inSlice = wasInSlice;
             // Another executor can end this thread during the crossing.
@@ -3846,11 +3854,20 @@ export function createScheduler(options){
             const here = onProcessor ?? { thread: current, inSlice };
             if (thread === here.thread && thread !== null)
             {
-                if (here.inSlice)
+                if (here.inSlice || onProcessor !== null && answeringOn !== heldProcessor.on)
                 {
                     return false;
                 }
-                thread.context = cpu.captureContext(thread.context);
+                if (onProcessor === null)
+                {
+                    thread.context = cpu.captureContext(thread.context);
+                }
+                else
+                {
+                    // The processor holds the asker's while its call is answered, and that
+                    // executor's block this thread's: taken off there.
+                    cpu.onExecutor(answeringOn.remote.index, takeHeld);
+                }
                 return true;
             }
             const runs = ()=>placedElsewhere(thread);
