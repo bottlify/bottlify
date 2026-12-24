@@ -40,9 +40,10 @@ export function createLineMeasure(){
          * not to stand empty. By the fastest request, one that had the line most to itself.
          */
         carried(){
-            const speeds = last.filter(one=>one.bytes >= SPEED_BYTES)
-                .map(one=>one.bytes / Math.max(1, one.wholeMs - one.firstMs));
-            return Math.round(Math.max(0, ...speeds) * this.roundTrip());
+            return Math.round(this.speed() * this.roundTrip());
         },
+        /** Bytes a ms, 0 before a request that tells. */
+        speed: ()=>Math.max(0, ...last.filter(one=>one.bytes >= SPEED_BYTES)
+            .map(one=>one.bytes / Math.max(1, one.wholeMs - one.firstMs))),
     };
 }

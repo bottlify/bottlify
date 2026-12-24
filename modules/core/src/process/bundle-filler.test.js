@@ -15,75 +15,96 @@ const BLOCK = 100;
  * A filler over `count` blocks back to back, two a request, its clock a test's.
  *
  * @param {import('node:test').TestContext} t @param {number} count
- * @param {{ order?: number[], here?: number[], full?: () => boolean, during?: () => void }} [how]
+ * @param {{ order?: number[], here?: number[], full?: () => boolean, during?: () => void,
+ *     bringMs?: number }} [how]
  */
-function filling(t, count, { order, here = [], full = ()=>false, during = ()=>{} } = {}){
+function filling(t, count, { order, here = [], full = ()=>false, during = ()=>{},
+    bringMs = 0 } = {})
+{
     t.mock.timers.enable({ apis: ['setTimeout'] });
     let now = 0;
     t.mock.method(performance, 'now', ()=>now);
     /** @type {number[][]} */
     const brought = [];
     const kept = new Set(here);
-    const filler = createFiller({ count, order, full, quietMs: 1000,
+    let taken = 0;
+    const filler = createFiller({ count, order, full, taken: ()=>taken, loading: ()=>1000,
         block: index=>({ offset: index * BLOCK, packed: BLOCK }),
         absent: index=>!kept.has(index),
         requestBytes: ()=>2 * BLOCK,
         async bring(blocks){
             brought.push(blocks.map(block=>block.index));
+            if (bringMs > 0)
+            {
+                await new Promise(resolve=>setTimeout(resolve, bringMs));
+            }
             blocks.forEach(block=>kept.add(block.index));
             during();
         } });
-    return { filler, brought, kept,
-        /** @param {number} ms */
-        async pass(ms){
-            now += ms;
-            t.mock.timers.tick(ms);
+    /** Time gone by, `each` called every quarter of a second of it.
+     * @param {number} ms @param {() => void} [each] */
+    const pass = async(ms, each)=>{
+        for (let gone = 0; gone < ms; gone += 250)
+        {
+            each?.();
+            now += 250;
+            t.mock.timers.tick(250);
             for (let k = 0; k < 20; k++)
             {
                 await turn();
             }
-        } };
+        }
+    };
+    /** @param {number} index @param {number} bytes */
+    const read = (index, bytes)=>{
+        taken += bytes;
+        filler.read(index);
+    };
+    return { filler, brought, kept, pass, read };
 }
 
-test('nothing is filled while the program reads, nor before it has read nothing for a second',
+test('nothing is filled while the program loads or waits for a read, nor before a second is seen',
     async t=>{
-        const { filler, brought, pass } = filling(t, 4);
+        const { filler, brought, pass, read } = filling(t, 4);
         const ran = filler.run();
-        await pass(999);
-        assert.deepEqual(brought, []);
-        filler.read(0);
-        await pass(999);
-        assert.deepEqual(brought, [], 'a read of what is here counts as one');
+        await pass(4000, ()=>read(0, 300));
+        assert.deepEqual(brought, [], '1200 bytes a second are a load');
         filler.readWaits();
         await pass(5000);
         assert.deepEqual(brought, [], 'nor beside a read that waits, however long');
         filler.readGoesOn();
-        await pass(999);
-        assert.deepEqual(brought, []);
-        await pass(1);
+        await pass(500);
         assert.deepEqual(brought, [[0, 1], [2, 3]]);
         await ran;
+    });
+
+test('a program that reads a little all the time has its bundle whole within the minute',
+    async t=>{
+        const { filler, kept, pass, read } = filling(t, 240, { bringMs: 250 });
+        filler.run();
+        let at = 0;
+        await pass(60_000, ()=>read(at++ % 240, 160));
+        assert.equal(kept.size, 240);
     });
 
 test('the filler goes on from where the program read last, round the bundle, each block once',
     async t=>{
         /** @type {(() => void)[]} */
         const reads = [];
-        const { filler, brought, pass } = filling(t, 10, { here: [6],
+        const { filler, brought, pass, read } = filling(t, 10, { here: [6],
             during: ()=>reads.shift()?.() });
-        reads.push(()=>filler.read(2));
-        filler.read(5);
+        reads.push(()=>read(2, 1));
+        read(5, 1);
         const ran = filler.run();
         await pass(1000);
-        assert.deepEqual(brought, [[5]], 'one here is not asked for again');
-        await pass(1000);
         await ran;
-        assert.deepEqual(brought.slice(1), [[2, 3], [4], [7, 8], [9], [0, 1]]);
+        assert.deepEqual(brought, [[5], [2, 3], [4], [7, 8], [9], [0, 1]],
+            'one here is not asked for again');
     });
 
 test('what the last run asked for comes first, in its order', async t=>{
-    const { filler, brought, pass } = filling(t, 8, { order: [6, 3] });
-    filler.read(0);
+    const { filler, brought, pass, read } = filling(t, 8, { order: [6, 3] });
+    read(0, 1);
     const ran = filler.run();
     await pass(1000);
     await ran;
