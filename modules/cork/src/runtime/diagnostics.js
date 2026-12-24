@@ -833,7 +833,8 @@ export function createDiagnostics(state){
             ...nanFirst(view(), layout),
             stalls: [...stalls],
             ...settings.timings === true
-                ? { heldOver: HELD_MS, held: structuredClone(heldBy) } : {},
+                ? { heldOver: HELD_MS, held: Object.fromEntries(
+                    Object.entries(heldBy).map(([what, one])=>[what, { ...one }])) } : {},
             ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.traceStore
                 ? { storeTrace } : {}),
             invalidations: counts.invalidations,
