@@ -26,11 +26,8 @@ const JUMPS_AWAY = 3;
  * Asks for the blocks a forward reader comes to next while the program works on those it has.
  * Those ahead of it, here or on their way, are kept between half of `depth` and all of it, and
  * end where its file does. For a reader that jumps nothing is asked, and what was on its way
- * for one left behind is cancelled.
- *
- * What is ahead must still be there as its reader comes: where memory is short, blocks ahead
- * had one another put out, and a file of 50 MB came over the line twenty times. One gone halves
- * what may be ahead, down to nothing; each step that finds its block gives a little back.
+ * for one left behind is cancelled. Where memory is short, blocks ahead put one another out: one
+ * gone before its reader comes halves what may be ahead, and steps that find theirs give it back.
  *
  * @param {ReadersDeps} deps
  */
