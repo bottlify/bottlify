@@ -500,6 +500,7 @@ test('a clear is a triangle over the target under the masks it was asked with', 
 
 test('the shown copy is opaque and reads the back buffer top row first', ()=>{
     const { code } = generateShow();
+    assert.doesNotMatch(code, /var<uniform>/);
     assert.match(code,
         /return vec4f\(textureSample\(sourceTexture, sourceSampler, input\.uv\)\.rgb, 1\.0\)/);
     assert.match(code, /out\.uv = vec2f\(\(x \+ 1\.0\) \* 0\.5, \(1\.0 - y\) \* 0\.5\)/);

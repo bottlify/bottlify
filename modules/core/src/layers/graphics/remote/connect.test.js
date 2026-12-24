@@ -6,9 +6,13 @@
 
 import { test } from 'node:test';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { createPresenter } from '../webgpu/internal/presenter.js';
 import { markWorkerFrame, publishFigures } from '../figures.js';
 import assert from 'node:assert/strict';
-import { connectGraphicsWorker, lendBackend, lentOf } from './connect.js';
+import { connectGraphicsWorker, lendBackend, lentOf, toldFrames } from './connect.js';
+import { processDisplay } from './pictures.js';
+import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import { SAID_STRINGS, sharedNow } from './channel.js';
 import { FRAME, KIND, openRingIn, openRingOut, ringsAt } from './ring.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
@@ -262,7 +266,7 @@ test('a frame the worker sends back is presented as one drawn here, its texture 
     const device = fakeDevice();
     /** @type {any[]} */
     const shown = [];
-    const end = connectIn({ worker, device, presentTo: frame=>shown.push(frame) });
+    const end = connectIn({ worker, device, presentTo: frame=>shown.push({ ...frame }) });
     const pixels = new Uint8Array(256 * 2);
     worker.answer({ type: 'frame', pixels, bytesPerRow: 256, width: 2, height: 2, frameIndex: 4,
         format: 'bgra8unorm' });
@@ -330,12 +334,57 @@ test('a frame shown is said taken where the worker reads it, its bell rung, and 
         }
     });
 
+test('the worker writes into each process layer and a refused resize leaves it up', async t=>{
+    const worker = fakeWorker();
+    const gpu = fakeDevice();
+    let copies = 0;
+    const device = { ...gpu, queue: { ...gpu.queue, submit(){} },
+        createCommandEncoder: ()=>({ copyTextureToTexture(){ copies++; }, finish(){} }) };
+    /** @type {any[]} */
+    const seen = [];
+    const presenter = createPresenter({ device, queue: device.queue, windows: ()=>[],
+        scratches: testScratch, presentTo: frame=>seen.push(frame.surface.texture) });
+    t.after(()=>presenter.dispose());
+    const end = connectIn({ worker, device, presentTo: presenter.show,
+        uploadLayer: presenter.uploadLayer });
+    t.after(()=>end.dispose());
+    let closed = 0;
+    const send = (/** @type {number} */ source, width = 2)=>worker.answer({
+        type: 'frame', source, frameIndex: closed + 1, format: 'bgra8unorm',
+        bitmap: { width, height: 2, close(){ closed++; } },
+    });
+    send(1);
+    send(2);
+    send(1);
+    assert.equal(copies, 0, 'no second submission to keep the picture');
+    assert.notEqual(seen[0], seen[1]);
+    assert.equal(seen[2], seen[0]);
+    device.queue.copyExternalImageToTexture = ()=>{
+        throw Object.assign(new Error(), { name: 'InvalidStateError' });
+    };
+    send(1, 4);
+    assert.equal(closed, 4);
+    assert.equal(seen.length, 3);
+    const run = testRun.run;
+    const at = run.place(512);
+    t.after(()=>run.give(at));
+    const display = processDisplay(run, device, presenter.show, 1, presenter.uploadLayer);
+    t.after(()=>display.dispose());
+    display.handlers.frame(at, 512, 2, 2, 256, 'bgra8unorm', 5);
+    assert.equal(seen[3], seen[0], 'the old layer is still the target');
+    assert.equal(copies, 0);
+    assert.equal(device.calls.filter(call=>call === 'destroy').length, 1, 'refused texture');
+    presenter.forget(1);
+    presenter.forget(2);
+    assert.equal(device.calls.filter(call=>call === 'destroy').length, 3, 'both layers');
+});
+
 test('a frame the worker counted is presented with no picture, and nothing is drawn', async()=>{
     const worker = fakeWorker();
     const device = fakeDevice();
     /** @type {any[]} */
     const shown = [];
-    const end = connectIn({ worker, device, presentTo: frame=>shown.push(frame),
+    const end = connectIn({ worker, device, presentTo: frame=>shown.push({ ...frame }),
         source: 3 });
     worker.answer({ type: 'frame', frameIndex: 9, source: 3 });
     assert.deepEqual(shown, [{ surface: null, frameIndex: 9, source: 3 }]);
@@ -356,7 +405,7 @@ test('a picture this thread\'s device refuses has the worker send bytes from the
         };
         /** @type {any[]} */
         const shown = [];
-        const end = connectIn({ worker, device, presentTo: frame=>shown.push(frame) });
+        const end = connectIn({ worker, device, presentTo: frame=>shown.push({ ...frame }) });
         let closed = false;
         const bitmap = { width: 2, height: 2, close: ()=>{
             closed = true;
@@ -413,7 +462,7 @@ test('on the run\'s link a frame read back comes as its place in the run\'s memo
     /** @type {any[]} */
     const shown = [];
     const end = connectIn({ worker, link: linked.link, device,
-        presentTo: frame=>shown.push(frame) });
+        presentTo: frame=>shown.push({ ...frame }) });
     try
     {
         linked.worker.pump();
@@ -1089,3 +1138,20 @@ test('what two roots lent is summed, and of their claims\' waits the longest is 
     ]), { lent: 7, lentBytes: 70,
         waitedFor: { read: waits(3, 17, 8, 4096), room: waits(1, 5, 5, 16) } });
 });
+
+test('a frame is shown from where the worker laid it, though this thread sees the memory short',
+    ()=>{
+        const real = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+        new Uint8Array(real.buffer, 4096, 512).fill(7);
+        const { memory, goStale } = staleMemory(real);
+        /** @type {Uint8Array[]} */
+        const shown = [];
+        const told = toldFrames(/** @type {any} */ ({ memory }), data=>shown.push(data.pixels));
+        goStale();
+        const frame = (/** @type {number} */ at)=>told.frame(1, -1, at, 256, 2, 2, 0, 1, 0, 0, 0,
+            0, 0, 0);
+        frame(4096);
+        assert.deepEqual([shown[0].length, shown[0][511]], [512, 7]);
+        frame(4096);
+        assert.equal(shown[1], shown[0], 'the view of a place is kept');
+    });

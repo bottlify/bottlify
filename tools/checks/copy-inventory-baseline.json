@@ -232,7 +232,7 @@
    "block copied (TypedArray.from)": 5
   },
   "src/layers/graphics/d3d8/render.js": {
-   "block copied (.slice)": 3,
+   "block copied (.slice)": 2,
    "block into a JS array (Array.from)": 1,
    "block into a JS array ([...])": 1,
    "block into block (.set)": 19,
@@ -494,9 +494,6 @@
   "src/layers/graphics/seam/shader-validator.js": {
    "host -> guest (writeMemory)": 1
   },
-  "src/layers/graphics/seam/shadow.js": {
-   "block into block (.set)": 1
-  },
   "src/layers/graphics/seam/structs.js": {
    "block copied (.slice)": 2,
    "block into block (.set)": 3,
@@ -549,6 +546,9 @@
   "src/layers/graphics/webgpu/internal/uploadable.js": {
    "block into block (.set)": 1
   },
+  "src/layers/graphics/webgpu/internal/word-table.js": {
+   "block copied (.slice)": 1
+  },
   "src/layers/input/dinput/devices.js": {
    "block into block (.set)": 2
   },
@@ -586,8 +586,7 @@
    "guest read use": 2
   },
   "src/layers/media/internal/decoder.js": {
-   "block copied (.slice)": 1,
-   "block into block (.set)": 2
+   "block copied (.slice)": 1
   },
   "src/layers/media/internal/encoded-image.js": {
    "block into block (.set)": 1

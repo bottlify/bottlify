@@ -167,6 +167,7 @@ function harness(options = {}){
         samplers,
         windows,
         device,
+        guest,
         /** @param {number} address @param {Uint8Array} bytes */
         write(address, bytes){
             ram.set(bytes, address - RAM_BASE);
@@ -928,6 +929,15 @@ test('recorded: an unlocked buffer is read through a window, not a copy', async(
 
 test('a watched unlock fills GPU staging from individual guest pages at a lock offset', async()=>{
     const h = harness({ watchWrites: ()=>({ take: ()=>[] }) });
+    const read = h.guest.snapshot;
+    let offset = -1;
+    h.guest.snapshot = (address, length, into, at)=>{
+        if (length === 0x10000)
+        {
+            offset = at ?? 0;
+        }
+        return read(address, length, into, at);
+    };
     /** @type {{ buffer?: any }} */
     const out = {};
     assert.equal(h.device.CreateVertexBuffer(0x12000, 0, FVF_QUAD, D3DPOOL.DEFAULT, out),
@@ -937,6 +947,7 @@ test('a watched unlock fills GPU staging from individual guest pages at a lock o
     assert.equal(out.buffer.Lock(0x1000, 0x10000, locked, 0), D3D_OK);
     h.write(/** @type {number} */ (locked.pBits) + 0xffe, Uint8Array.of(1, 2, 3, 4));
     assert.equal(out.buffer.Unlock(), D3D_OK);
+    assert.equal(offset, 0x1000, 'read into the backing at the locked offset');
     assert.ok(h.windows.length && h.windows.every(length=>length <= 0x1000));
     await h.present();
     const upload = h.gpu.of('writeBuffer').find((/** @type {any} */ call)=>
@@ -1345,6 +1356,9 @@ test('recorded: a lock with neither flag sends only the locked range when no dra
         assert.equal(out.buffer.Lock(200, 20, locked, D3DLOCK.NOOVERWRITE), D3D_OK);
         assert.equal(out.buffer.Unlock(), D3D_OK);
         await h.present();
+        assert.deepEqual(device.diagnostics().shapes.locks, {
+            '1024:none': 1, '1024:nooverwrite': 1,
+        });
 
         const writes = gpu.of('writeBuffer').filter((/** @type {any} */ call)=>
             call.buffer.descriptor.label.startsWith('vertices'));
@@ -1837,6 +1851,7 @@ test('recorded: a texture rewritten after a draw sampled it reaches only the dra
         // The next frame is recorded before this one reaches the queue.
         draw();
         assert.equal(device.Present(), D3D_OK);
+        assert.equal(gpu.count('submit'), 1);
         write(2);
         draw();
         await h.present();
@@ -1849,6 +1864,15 @@ test('recorded: a texture rewritten after a draw sampled it reaches only the dra
         draw();
         await h.present();
         assert.deepEqual(order().slice(10), ['writeTexture', 'draw', 'submit']);
+
+        draw();
+        assert.equal(device.Present(), D3D_OK);
+        await Promise.resolve();
+        write(4);
+        draw();
+        await h.present();
+        assert.deepEqual(order().slice(13), ['draw', 'submit', 'writeTexture', 'draw', 'submit'],
+            'the previous draw was submitted before the direct write');
     });
 
 test('a lock of a rectangle takes up that rectangle alone', async()=>{
@@ -2489,6 +2513,18 @@ test('states without number in a frame that never ends are let go of at a bound'
     assert.equal(device.diagnostics().preparedDropped, MOST);
 });
 
+test('the last uniform block can go without a draw from another run', async()=>{
+    const held = new WeakRef(uniformBlock({
+        worldViewProjection: IDENTITY,
+        viewport: viewportState({ x: 0, y: 0, width: 1, height: 1 }),
+        textureFactor: 0, fogColor: 0, alphaRef: 0,
+    }).buffer);
+    v8.setFlagsFromString('--expose-gc');
+    await new Promise(resolve=>setImmediate(resolve));
+    /** @type {() => void} */ (vm.runInNewContext('gc'))();
+    assert.ok(held.deref() === undefined, 'the view of the stage words kept the storage');
+});
+
 test('a frame replayed holds nothing its commands named once its list is taken again', async()=>{
     const { device } = harness({ gpu: { quiet: true } });
     assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
@@ -2612,6 +2648,19 @@ test('recorded: a stride past the format\'s steps over the rest, and one short o
         assert.ok(strides.includes(32), `pipelines read at ${strides}`);
     });
 
+test('present reads the counters the device draws into', async()=>{
+    const h = harness();
+    const figures = h.device.figures();
+    assert.equal(figures.last, null);
+    await twoDraws(h);
+    assert.equal(figures.draws, 2);
+    assert.equal(figures.last.draws, 2);
+    const snapshot = h.device.diagnostics();
+    await twoDraws(h);
+    assert.equal(figures.draws, 4);
+    assert.equal(snapshot.draws, 2);
+});
+
 test('recorded: a frame with nothing drawn still presents the back buffer', async()=>{
     const h = harness();
     await h.present();
@@ -2619,6 +2668,28 @@ test('recorded: a frame with nothing drawn still presents the back buffer', asyn
     assert.equal(h.presented.length, 2);
     assert.equal(h.gpu.count('submit'), 2, 'one submit per frame, drawn or not');
     assert.equal(h.presented[0].surface, h.presented[1].surface, 'the same back buffer');
+});
+
+test('a ready frame needs only its queued turn, behind any frame still building', async()=>{
+    const { gpu, device } = harness({ gpu: { pipelineDelayMs: 20 } });
+    const draw = ()=>{
+        assert.equal(device.BeginScene(), D3D_OK);
+        assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
+        assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(60), 20), D3D_OK);
+        assert.equal(device.EndScene(), D3D_OK);
+        assert.equal(device.Present(), D3D_OK);
+    };
+    draw();
+    assert.equal(device.Present(), D3D_OK);
+    assert.equal(gpu.count('submit'), 0, 'the blank frame must not pass the draw');
+    await device.idle();
+    assert.equal(gpu.count('submit'), 2);
+    draw();
+    assert.equal(gpu.count('submit'), 2, 'the batch can return before encoding');
+    await Promise.resolve();
+    assert.equal(gpu.count('submit'), 3, 'no pipeline or earlier frame left to wait for');
+    await device.idle();
+    assert.equal(gpu.count('submit'), 3);
 });
 
 test('recorded: frames replay in order, one at a time, however fast Present is called', async()=>{
@@ -4163,7 +4234,9 @@ test('recorded: a draw that changes no state reuses the preparation before it', 
     assert.equal(lookups, 1, 'the pipeline was looked up once, not once a draw');
     assert.equal(draws[0].state, draws[1].state, 'one state object, not two alike');
     assert.equal(draws[0].stageBindings, draws[1].stageBindings);
-    assert.equal(draws[0].pipeline, draws[1].pipeline, 'and one entry in the frame pipeline list');
+    assert.equal(draws[0].pipeline, draws[1].pipeline);
+    assert.equal(draws[0].build, null, 'the arena lets go of the build after replay');
+    assert.equal(draws[1].build, null);
     assert.notEqual(draws[0].uniforms, draws[1].uniforms,
         'each draw still owns its own block in the arena');
 });
@@ -5123,6 +5196,45 @@ test('a frozen frame is played again only once the GPU has drawn its last playin
     await new Promise(done=>setTimeout(done, 0));
     assert.equal(liveDump.replayLast(), true, 'and again once it has');
 });
+
+for (const [again, how] of /** @type {[string, (dump: any) => any][]} */ ([
+    ['played again', dump=>dump.replayLast()],
+    ['searched for the draw of a pixel', dump=>dump.pick(4, 4)]]))
+{
+    test(`a frame ${again} keeps its draws until then, whatever is shown meanwhile`, async()=>{
+        /** The draws of what was asked, with two more frames shown before its turn, or none. */
+        const played = async(/** @type {boolean} */ shownMeanwhile)=>{
+            /** @type {any} */
+            const liveDump = { dumpFrames: 0 };
+            const { device, gpu } = harness({ width: 64, height: 64, liveDump });
+            const show = (/** @type {number[]} */ ...lefts)=>{
+                assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
+                assert.equal(device.BeginScene(), D3D_OK);
+                for (const left of lefts)
+                {
+                    assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 2,
+                        quad([left, 0, left + 8, 8], argb(255, 255, 0, 0)), 20), D3D_OK);
+                }
+                assert.equal(device.EndScene(), D3D_OK);
+                assert.equal(device.Present(), D3D_OK);
+            };
+            show(0, 16);
+            await device.idle();
+            const before = gpu.count('draw');
+            const asked = how(liveDump);
+            // The second would record into the first one's room, let go of too early.
+            shownMeanwhile && show(32);
+            shownMeanwhile && show(40);
+            await asked;
+            await device.idle();
+            assert.deepEqual(device.diagnostics().failures ?? [], []);
+            return gpu.count('draw') - before - (shownMeanwhile ? 2 : 0);
+        };
+        const alone = await played(false);
+        assert.ok(alone >= 2);
+        assert.equal(await played(true), alone);
+    });
+}
 
 test('a frame submitted early for a read-back keeps the lines of its draws', async()=>{
     const h = harness({ width: 64, height: 64, dumpDraws: true });

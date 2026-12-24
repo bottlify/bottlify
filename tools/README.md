@@ -515,6 +515,25 @@ crossing on both, calls a frame (over all frames) differing by a tenth and at le
 
 From `two runs of a Direct3D 9 title's level, standing still, game.mjs --worker --graphics-worker --coi --log --log-times, the log cleared once in the level: main (cab947fe6) and dev (4b35e50c5) back to back on an M1 with 8 GB with another game's run beside them, 2026-12-11`. A frame is the calls after one present up to and with the next (Present, PresentEx, Present1, Flip, SwapBuffers). Each frame line is its index in the log, its present's time from the first present, its length in ms, its host calls in all, then every function that crossed with its count; a COM method is named by its interface where the engine declares the IID. The summary gives each function the frames it crossed in, its count a frame where it did (min/median/max) and its total. diff lists the functions that cross in the window's frames on one log and never on the other, with the frames (consecutive frames of one count joined) - what a guest routine or a ring answers on one build and the host on the other - then those on both whose calls a frame moved. Calls a frame depend on the frame's length: a build that draws slower crosses more a frame for the same work a second.
 
+### Which long slices are V8 compiling a wasm function as it is first called, on which thread, and how large are those functions?
+
+[`read/first-calls.mjs`](read/first-calls.mjs): `node tools/read/first-calls.mjs <trace.json> [<reports/game-STAMP>] [--window 300] [--top 5] (a run of game.mjs with a --chrome-flag for each flag the file's head names, and --journal kernel.slice=debug)`
+
+```
+$ first-calls.mjs trace.json tools/run/reports/game-<stamp> --top 3
+thread 21231:21260: 5688 first calls, 6784 ms; the longest #28 145 KB 87 ms (cpu 42), #23 120 KB 83 ms (cpu 39), #27 149 KB 78 ms (cpu 39), ...
+     96.26 s: 296 of 300 ms in 9: #28 145 KB 87 ms (cpu 42), #25 149 KB 75 ms (cpu 37), #23 145 KB 52 ms (cpu 41), #26 144 KB 43 ms (cpu 40), #24 145 KB 38 ms (cpu 34)
+     83.11 s: 244 of 300 ms in 62: #23 115 KB 46 ms (cpu 26), #63 93 KB 41 ms (cpu 17), ...
+...
+slices of 60 ms and more: 590 of their 747 ms in first calls of thread 21231:21260, the clocks laid where that is most
+     96.60 s main 297 ms, 106535 instructions: 296 ms in 9 first calls: #28 145 KB 87 ms (cpu 42), #25 149 KB 75 ms (cpu 37), ...
+     63.44 s main 90 ms, 811536 instructions: 0 ms in 0 first calls
+    100.71 s main 86 ms, 100094 instructions: 84 ms in 3 first calls: #23 120 KB 83 ms (cpu 39), ...
+...
+```
+
+From `Doom 3's demo in game/demo_mc_underground, one run, game.mjs --worker --graphics-worker --coi --fake-gpu --memory 512 --executors 2 --run-seconds 150 --journal kernel.slice=debug on 9ef811f0c with throwaway clocks in the run loop, headless Chromium 1243, a 4-core cloud VM, 2026-12-24`. V8 compiles most wasm functions when they are first called, on the thread that calls, and a slice of guest code then lasts long with few instructions. 'cpu' is the processor time of the compile: far under its ms, the machine was busy with something else. The number after # is the function's index in its module; the trace does not name the module. The two files have no clock in common: the journal is laid on the trace where the long slices hold the most first calls, so a small share of them held means no fit and nothing learnt. A thread is a number; the engine's is the one the slices fit. A slice with no first call in it was long for another reason: long-frames.mjs.
+
 ### What was the engine's thread in through every frame past 15 ms and every slice past 5 ms, by name, summed over a run?
 
 [`read/long-frames.mjs`](read/long-frames.mjs): `node tools/read/long-frames.mjs <reports/game-STAMP> [--from S] [--to S] [--frame 15] [--top 14] [--worst 12] [--json] (a run of game.mjs with --worker --cpu-profile N --journal kernel.slice=debug)`
@@ -921,6 +940,10 @@ allocated a frame, sampled: engine 44 KB, worker 175 KB; a draw: engine 74 bytes
 
 From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on 59ac02d38 with the engine's time as of this change, node 24.22.3 on a 4-core Linux VM, 2026-12-22`. A line a run: the median over the frames after the warm ones of the engine's time a frame (in the device's calls, less the worker's takes made in them, and without what the bench spends writing the ring) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller, under a line that says whether each site is told from the caller it may have been compiled into (it is under node's --no-turbo-inlining --no-maglev-inlining: 99 KB a frame made in a one-line function read as 0 without them); the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.
 
+Objects from the first frame keep their ids. Later ids count from that boundary across
+all frames, so a copy encoder needed only for a partial first upload cannot shift every
+later id.
+
 ### How much JS heap and time does each translation stage cost per region, how many bytes of buffers are made and copied per wasm byte from emitting to stored, and how much a relink from stored modules costs beside one that emits?
 
 [`bench/emit-stages.mjs`](bench/emit-stages.mjs): `node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write | --buffers]`
@@ -1161,7 +1184,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`gates/tess-gate.mjs`](gates/tess-gate.mjs) - Does the WGSL tessellator agree with the reference one? (CI) (`npm run cdp:tess`)
 - [`gates/gate-page.mjs`](gates/gate-page.mjs) - The page the gates run in, opened, called and closed; and the engine's Direct3D 11 device in it, with the rooms and holds a run gives
 - [`gates/gs-gate.mjs`](gates/gs-gate.mjs) - Do geometry shaders and stream output write what Direct3D writes? (CI) (`npm run cdp:gs`)
-- [`gates/vertex-pull-gate.mjs`](gates/vertex-pull-gate.mjs) - Do vertex streams a stage pulls itself match WebGPU's own fetch? (CI) (`npm run cdp:pull`)
+- [`gates/vertex-pull-gate.mjs`](gates/vertex-pull-gate.mjs) - Do vertex streams a stage pulls itself match WebGPU's own fetch, and is a normalised number the nearest float? (CI) (`npm run cdp:pull`)
 - [`gates/arb-frames-gate.mjs`](gates/arb-frames-gate.mjs) - Does an OpenGL program that loads an ARB vertex program show its frames in a browser through the launcher's path (engine worker, process worker, graphics worker, page), the run not stopped? (CI) (`npm run cdp:arb`)
 - [`gates/player-gate.mjs`](gates/player-gate.mjs) - Does the player page show the same picture with the canvas in the graphics worker as with the frames sent back to the engine's thread, by the browser's own screenshot? (CI) (`npm run cdp:player`)
 - [`gates/high-address-gate.mjs`](gates/high-address-gate.mjs) - Does a frame leave the same garbage in Chromium wherever the program's memory lies, below 1 GB or above it? (`npm run cdp:high`)
@@ -1180,6 +1203,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-guest-pointers.mjs`](checks/check-guest-pointers.mjs) - A handler faults on a bad guest pointer only as Windows does, and makes no host buffer of a wrong length first (`npm run check:boundaries`)
 - [`checks/check-guest-access.mjs`](checks/check-guest-access.mjs) - Does a layer read or write guest memory past the memory port (memory.port, host.guest): a local accessor or string helper of its own, a read copied again? (`node tools/checks/check-guest-access.mjs [--write] [--list]`)
 - [`checks/check-code-width.mjs`](checks/check-code-width.mjs) - Does a place in core put machine code into guest memory without saying for which width (i386 code in a 64-bit process)? (`node tools/checks/check-code-width.mjs [--list]`)
+- [`checks/check-stale-views.mjs`](checks/check-stale-views.mjs) - Does core make a view of a shared memory by memory.buffer, which a thread sees short for a while after another grew it, instead of bufferReaching or viewReaching? (`node tools/checks/check-stale-views.mjs [src]`)
 - [`checks/check-machine-buffer.mjs`](checks/check-machine-buffer.mjs) - Does a site in core or cork make shared or large memory outside the machine buffer (a SharedArrayBuffer, a WebAssembly.Memory, a Cellar maker, an ArrayBuffer past 1 MiB) beyond the baseline? (`node tools/checks/check-machine-buffer.mjs [--write] [--list]`)
 - [`checks/check-copies.mjs`](checks/check-copies.mjs) - Does core make a new copy of bytes the machine already holds: a guest block read into a new array and handed on, kept beside guest memory in a field, read for one value, or a typed array duplicated into a message or a GPU write? (`node tools/checks/check-copies.mjs [--write] [--list [--under layers/graphics]]`)
 - [`checks/check-view-lengths.mjs`](checks/check-view-lengths.mjs) - Does core or cork ask a view over a wasm memory for its `length`, which V8 13.6 can take for a negative number once the memory has grown past 2 GiB, where `byteLength` is right? (`node tools/checks/check-view-lengths.mjs`)
@@ -1220,6 +1244,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/emit-digest.mjs`](checks/emit-digest.mjs) - The 32-bit translation is unchanged (--check against emit-digest.json) (`npm run check:boundaries`)
 - [`checks/check-emit-density.mjs`](checks/check-emit-density.mjs) - The wasm bytes a guest byte takes did not grow, at 32 and at 64 bits (against emit-density.json; --write keeps a gain) (`npm run check:boundaries`)
 - [`checks/check-catalog.mjs`](checks/check-catalog.mjs) - Every file under tools/ is in this catalog, in its category, and every instrument has a real sample (`npm run check:boundaries`)
+- [`checks/check-cellar-commit.mjs`](checks/check-cellar-commit.mjs) - Does this tree stand with the commit of Cellar it needs (tools/checks/cellar-commit.json), or were its tests run over another? (`node tools/checks/check-cellar-commit.mjs`)
 - [`checks/check-cork-settings.mjs`](checks/check-cork-settings.mjs) - cork's settings, its docs and the core's EngineConfig are one table (`npm run check:boundaries`)
 - [`checks/check-garbage.mjs`](checks/check-garbage.mjs) - Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, sound, OpenGL, Direct3D 8 and 9? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list (`node tools/checks/check-garbage.mjs [scenario...] [--write | --anew] [--list]`)
 
@@ -1229,6 +1254,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`generators/x86-corpus.mjs`](generators/x86-corpus.mjs) - Rewrite the 32-bit instruction corpus a real processor answered (gcc -m32) (`node tools/generators/x86-corpus.mjs`)
 - [`generators/x64-corpus.mjs`](generators/x64-corpus.mjs) - Rewrite the 64-bit instruction corpus (clang) (`node tools/generators/x64-corpus.mjs`)
 - [`generators/mp3-fixtures.mjs`](generators/mp3-fixtures.mjs) - Rewrite the reference samples the MPEG layer III decoder is held to (minimp3 from git history) (`node tools/generators/mp3-fixtures.mjs --reference <dir>/minimp3.js`)
+- [`generators/films.mjs`](generators/films.mjs) - Rewrite the films the video decoder is held to, and what the reference build decodes them to (ffmpeg) (`node tools/generators/films.mjs --reference <checkout> --wasm <video-decoder.wasm>`)
 - [`generators/x64-decode-fixture.mjs`](generators/x64-decode-fixture.mjs) - Rewrite the 64-bit decoder's reference from compiled code (`node tools/generators/x64-decode-fixture.mjs`)
 - [`generators/sign-specs.mjs`](generators/sign-specs.mjs) - Move each signature comment over a host function into its spec as sig, and take out the fields the signature derives (--table <module> gives the specs an old table of address arguments knew by name theirs) (`node tools/generators/sign-specs.mjs [--write] [--table <module>] [path...]`)
 - [`generators/bc-corpus.mjs`](generators/bc-corpus.mjs) - Rewrite the BC6H/BC7 decoder corpus (`node tools/generators/bc-corpus.mjs`)
@@ -1264,6 +1290,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/stretch-host.mjs`](lib/stretch-host.mjs) - A tree's bare cpu host, made to play a recorded stretch of a run.
 - [`lib/by-turns.mjs`](lib/by-turns.mjs) - The time of one program under two trees that run by turns, a process each.
 - [`lib/qemu-count.mjs`](lib/qemu-count.mjs) - node under qemu-x86_64 with the counting plugin: marks, totals by kind of code (the guest's translated code by tier, our JavaScript, V8's own), the plugin built
+- [`lib/cellar-commit.mjs`](lib/cellar-commit.mjs) - How does the Cellar in node_modules stand to the commit this tree needs: right, wrong, or not measured?
 - [`lib/btl.mjs`](lib/btl.mjs) - The tools' path to core's bundle reader and writer
 - [`lib/relay-option.mjs`](lib/relay-option.mjs) - --network and --roots for the runners
 - [`lib/disk-directory.mjs`](lib/disk-directory.mjs) - A folder of this disk shaped as OPFS, for the translation store in Node
@@ -1299,6 +1326,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/managed-exe.mjs`](fixtures/managed-exe.mjs) - A managed (.NET) program image for the packages' tests
 - [`fixtures/d3d9-program.mjs`](fixtures/d3d9-program.mjs) - A Direct3D 9 test program
 - [`fixtures/d3d9-frames-program.mjs`](fixtures/d3d9-frames-program.mjs) - A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport (`node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]`)
+- [`fixtures/d3d11-frames-program.mjs`](fixtures/d3d11-frames-program.mjs) - A Direct3D 11 program of either width shaped like a game's frame: draws that map and update constants, polled occlusion queries, the pipeline read back by the getters and a present a frame, for counting what each of its calls costs in crossings (`node tools/fixtures/d3d11-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [SAVES] [64]`)
 - [`fixtures/d3d8-frames-program.mjs`](fixtures/d3d8-frames-program.mjs) - A Direct3D 8 program shaped like a game's frame: a dynamic vertex buffer filled, transforms, states, textures and draws from a buffer and from memory, then a present (`node tools/fixtures/d3d8-frames-program.mjs OUT.exe [FRAMES] [DRAWS]`)
 - [`fixtures/gl-frames-program.mjs`](fixtures/gl-frames-program.mjs) - An OpenGL 1.x program shaped like a game's frame: a matrix, a colour, a texture, an immediate-mode triangle and a client-array draw a draw, then SwapBuffers (`node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [vsync]`)
 - [`fixtures/gl-arb-program.mjs`](fixtures/gl-arb-program.mjs) - An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end (`node tools/fixtures/gl-arb-program.mjs OUT.exe`)

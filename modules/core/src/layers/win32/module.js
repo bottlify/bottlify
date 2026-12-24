@@ -993,10 +993,12 @@ export function createWin32Module(){
              *     modalLoop: import('./user32/windows.js').WindowService['modalLoop'],
              *     painting: () => boolean, refreshContext?: (hdc: number) => void,
              *     surfaceOf?: (hwnd: number) => { hwnd: number, rect: any } | null,
+             *     windowExists: (hwnd: number) => boolean,
              *     modalPump?: (thread: unknown) => number | Promise<number>,
              *     surfaces?: () => { hwnd: number, rect: any, shown: boolean,
              *         shape: any[] }[], shownWindow?: (hwnd: number) => boolean }} */
             let windowService = {
+                windowExists: ()=>false,
                 list: ()=>[], clientRect: ()=>null, place: ()=>false, cover: ()=>{}, active: ()=>0,
                 deactivated: ()=>false, deactivations: ()=>0, rawInput: ()=>{},
                 modalLoop: ()=>0, painting: ()=>false,
@@ -4089,10 +4091,7 @@ export function createWin32Module(){
                         },
                         version: reported,
                         setRegisters,
-                        // Actually waiting is the scheduler's, and there is no timed
-                        // wait yet. Crediting the clock is what we can honour, and
-                        // it is what keeps a guest from believing no time passed.
-                        // A real wait: the thread stops and the scheduler moves the
+                        // The thread stops and the scheduler moves the
                         // guest's clock when nothing else can run.
                         /** @param {number} milliseconds */
                         sleep: milliseconds=>kernel.sleep(kernel.currentThread(), milliseconds),
@@ -7704,6 +7703,8 @@ export function createWin32Module(){
                  * @param {number} hwnd
                  */
                 windowShown: hwnd=>windowService.shownWindow?.(hwnd) ?? false,
+                /** @param {number} hwnd */
+                windowExists: hwnd=>windowService.windowExists(hwnd),
                 /** The window the program is active through, as GetForegroundWindow answers. */
                 activeWindow: ()=>windowService.active(),
 

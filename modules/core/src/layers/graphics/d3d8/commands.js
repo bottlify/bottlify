@@ -30,7 +30,7 @@ import { lightFromDwords, materialOf } from '../seam/structs.js';
 import { blankLight, blankMaterial } from './state-values.js';
 import { vertexCountOf } from './primitives.js';
 import { sizedList } from '../internal/sized-list.js';
-import { SpanWords } from '../internal/span-words.js';
+import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 
 /** Where a record's arguments start, in dwords. */
 const ARGS = 2;
@@ -67,6 +67,18 @@ const first = (kind, length)=>{
     }
     return /** @type {any} */ (firsts[kind][length] ??= all.subarray(0, length));
 };
+
+/**
+ * The guest was told D3D_OK as it made the record. A refusal here means
+ * the checks on the two sides disagree.
+ * @param {(key: string, detail: string) => void} report
+ */
+export function commandRefusals(report){
+    /** @param {string} name @param {number} hr */
+    return (name, hr)=>report(`commands:${name}`, name === 'commands'
+        ? 'a command ring held a record its routines could not have written'
+        : `${name} made in the guest was answered D3D_OK; the device answers ${hr.toString(16)}`);
+}
 
 /**
  * What a method's call is made of: `arg(i)` its arguments as dwords, `object()`
@@ -288,7 +300,7 @@ const EMPTY_BYTES = new Uint8Array(0);
 const FOUND = /** @type {any[]} */ ([]);
 
 /** The words of `commandObjects`' and `tokensApplied`'s walks, neither made inside the other. */
-const WALKED = new SpanWords();
+const WALKED = lastingSpanWords();
 
 /** The record `argOf` reads: one reader for every run, not one made a run. */
 const READ = { all: /** @type {CommandWords} */ (EMPTY_WORDS), at: 0 };
@@ -440,6 +452,7 @@ export function commandSet(slots, table){
             run.records = EMPTY_BYTES;
             run.objects = NO_OBJECTS;
             run.part.source = EMPTY_BYTES;
+            run.near.leave();
         }
     };
     let running = 0;

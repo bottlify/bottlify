@@ -23,7 +23,7 @@
  */
 
 import { ErrorCode, fsError } from './errors.js';
-import { lockOwned, unlockOwned } from '@bottlify/cellar';
+import { bufferReaching, lockOwned, unlockOwned } from '@bottlify/cellar';
 import { FNV_OFFSET, fnv1aString } from '../../../system/hash.js';
 
 /** How many files the run may hold open at once, across every process. */
@@ -78,9 +78,9 @@ const ACCESS = READ | WRITE | DELETE | IMAGE;
  */
 export function createSharingMemory(run){
     const words = HEADER + SLOTS * SLOT_WORDS;
-    // Placed before the buffer is read, which a place may grow; a place is zeros.
+    // A place is zeros.
     const at = run.place(words * 4);
-    return new Int32Array(run.memory.buffer, at, words);
+    return new Int32Array(bufferReaching(run.memory, at + words * 4), at, words);
 }
 
 /** Signed, as the slot's Int32Array reads it back. @param {string} key @param {number} seed */

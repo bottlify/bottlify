@@ -34,7 +34,7 @@ import { I32, I64 } from './flags.js';
 import { Exit, Local, STATE_PARAMS, regionMark } from './region.js';
 import { BlockEdges, RESET, WINDOW } from './edges.js';
 import { guestOf } from '../region.js';
-import { closeTables, doublesOver, f64Table, i32Table, lastingI32Table, openTables,
+import { atWorkspaceEnd, closeTables, doublesOver, f64Table, i32Table, lastingI32Table, openTables,
     optionalTables, u8Table } from './workspace.js';
 import {
     atTables, codeRangesAt, deltaType, fixedAt, intoRange, mmuAt, offsetPast,
@@ -2337,7 +2337,10 @@ function newPlanner(){
     return build;
 }
 
-const buildPlan = newPlanner();
+let buildPlan = newPlanner();
+atWorkspaceEnd(()=>{
+    buildPlan = newPlanner();
+});
 
 /** @param {import('../decode/decoder.js').Instruction} ins */
 const interrupts = ins=>HOST_OPS.has(ins.op) || isX87Opcode(ins.opcode);

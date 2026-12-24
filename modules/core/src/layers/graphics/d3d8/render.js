@@ -37,7 +37,9 @@
 
 import { ByteWindow, GuestSpan, putBytes, sourceFields, viewOf } from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
+import { wordsOf } from '../internal/buffer-words.js';
 import { writeRange } from '../../../system/port.js';
+import { floatBits } from '../../../system/floats.js';
 import { createFrameHistory } from './frame-history.js';
 import { IDENTITY, multiplyMatrices } from './matrix.js';
 import { vertexCountOf } from './primitives.js';
@@ -82,9 +84,10 @@ import {
     readsNormal, tailOf, coordinateTransformOf, vertexTailOf,
 } from '../webgpu/internal/fixedfunction.js';
 import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipeline.js';
+import { createWordTable } from '../webgpu/internal/word-table.js';
 import { bitsFloat, fromHalf, toHalf } from '../../../system/floats.js';
 import { toBase64 } from '../../../system/base64.js';
-import { fnv1a, fnv1aKey } from '../../../system/hash.js';
+import { fnv1a } from '../../../system/hash.js';
 
 /**
  * Direct3D 7's D3DRENDERSTATE_COLORKEYENABLE. Its number is free in Direct3D
@@ -1317,27 +1320,6 @@ const NO_POINTS_FLOATS = new Float32Array(NO_POINTS);
 const asFloats = values=>(values === IDENTITY ? IDENTITY_FLOATS
     : values === PLANAR_IDENTITY ? PLANAR_IDENTITY_FLOATS : values);
 
-/** The storage `wordsOver` last made a view of, and the view. */
-let wordsStorage = /** @type {ArrayBufferLike | null} */ (null);
-/** @type {Uint32Array<ArrayBufferLike>} */
-let wordsView = new Uint32Array(0);
-
-/**
- * A block's words through one view of the storage it lies in: every block
- * of a frame is taken out of one arena, and a view made for each would be
- * garbage by the draw.
- *
- * @param {ArrayBufferLike} storage
- */
-const wordsOver = storage=>{
-    if (storage !== wordsStorage)
-    {
-        wordsStorage = storage;
-        wordsView = new Uint32Array(storage);
-    }
-    return wordsView;
-};
-
 /**
  * @param {UniformValues} values
  * @param {(floats: number) => Float32Array} [take]
@@ -1376,7 +1358,7 @@ export function uniformBlock(values, take = floats=>new Float32Array(floats)){
     block[at.alphaRef] = (values.alphaRef & 0xff) / 255;
     // Raw bit patterns, not colours: the shader reads these fields as u32.
     const stages = values.stages ?? [];
-    const words = wordsOver(block.buffer);
+    const words = wordsOf(block.buffer);
     const first = block.byteOffset / 4 + at.stage0;
     const high = block.byteOffset / 4 + at.stagesHigh;
     for (let index = 0; index < SAMPLED_STAGES; index++)
@@ -3302,22 +3284,62 @@ const describe = surface=>{
 /** What `describe` is answered in, one for all. @type {{ desc?: any }} */
 const described = { desc: undefined };
 
-/** One D3DRECT, clipped to another. @param {any} rect @param {any} bounds */
-const clip = (rect, bounds)=>({
-    x1: Math.max(rect.x1, bounds.x1),
-    y1: Math.max(rect.y1, bounds.y1),
-    x2: Math.min(rect.x2, bounds.x2),
-    y2: Math.min(rect.y2, bounds.y2),
-});
+/** @typedef {{ x1: number, y1: number, x2: number, y2: number }} ClearRect */
 
-/** What is left of each of some rects clipped to a bound. @param {readonly any[]} rects @param {any} bounds */
-const clippedTo = (rects, bounds)=>rects.map(rect=>clip(rect, bounds))
-    .filter(area=>area.x2 > area.x1 && area.y2 > area.y1);
-/** @type {any[]} */
+/**
+ * Intersect once with both limits. A device can name just the first few
+ * rectangles. No list means all of the viewport under the scissor.
+ * @param {readonly ClearRect[] | null} rects @param {number} count
+ * @param {RenderModel['viewport']['rect']} view @param {RenderModel['scissor']} scissor
+ * @returns {ClearRect[]}
+ */
+function clearAreas(rects, count, view, scissor){
+    const left = Math.max(view.x, scissor?.left ?? -Infinity);
+    const top = Math.max(view.y, scissor?.top ?? -Infinity);
+    const right = Math.min(view.x + view.width, scissor?.right ?? Infinity);
+    const bottom = Math.min(view.y + view.height, scissor?.bottom ?? Infinity);
+    const areas = [];
+    if (!rects?.length)
+    {
+        if (right > left && bottom > top)
+        {
+            areas.push({ x1: left, y1: top, x2: right, y2: bottom });
+        }
+        return areas;
+    }
+    for (let at = 0; at < count && at < rects.length; at++)
+    {
+        const rect = rects[at];
+        const x1 = Math.max(left, rect.x1);
+        const y1 = Math.max(top, rect.y1);
+        const x2 = Math.min(right, rect.x2);
+        const y2 = Math.min(bottom, rect.y2);
+        if (x2 > x1 && y2 > y1)
+        {
+            areas.push({ x1, y1, x2, y2 });
+        }
+    }
+    return areas;
+}
+
+/** @param {(string | null)[]} formats @param {number} colorWrite */
+function clearTargets(formats, colorWrite){
+    return formats.map(format=>format ? { format, colorWrite } : null);
+}
+
+/** @type {ClearRect[]} */
 const NO_AREAS = [];
 
 /** Bytes to the next multiple of four, which every buffer offset here must be. */
 const alignUp = (/** @type {number} */ bytes)=>(bytes + 3) & ~3;
+
+/** @param {Uint8Array} bytes @param {number} at @param {number} value */
+function vertexWord(bytes, at, value){
+    bytes[at] = value;
+    bytes[at + 1] = value >>> 8;
+    bytes[at + 2] = value >>> 16;
+    bytes[at + 3] = value >>> 24;
+}
 
 /** The vertex a clear quad is made of: x, y, z, rhw and a D3DCOLOR. */
 const CLEAR_FVF = FVF.XYZRHW | FVF.DIFFUSE;
@@ -3517,20 +3539,21 @@ export function createRenderer(options){
 
     /** @param {any} buffer @param {any} gpu  the copy the bytes go into */
     const writtenOf = (buffer, gpu)=>{
-        if (!options.watchWrites || typeof buffer?.base !== 'number' || !(buffer.length > 0))
+        const base = buffer?.base;
+        if (!options.watchWrites || typeof base !== 'number' || !(buffer.length > 0))
         {
             return null;
         }
         const known = writtenPages.get(buffer);
         // Its address by page and place there, small numbers both: an address kept in a field is
         // made on the heap anew each time it is read, once a draw.
-        const page = Math.floor(buffer.base / 4096);
-        const offset = buffer.base - page * 4096;
+        const page = Math.floor(base / 4096);
+        const offset = base - page * 4096;
         if (known && known.page === page && known.offset === offset && known.gpu === gpu)
         {
             return known;
         }
-        const watch = options.watchWrites(buffer.base, buffer.length);
+        const watch = options.watchWrites(base, buffer.length);
         if (!watch)
         {
             return null;
@@ -3542,17 +3565,17 @@ export function createRenderer(options){
             // Looked at from now: only the look, not the pages, is wanted.
             if (watch.changed)
             {
-                watch.changed(buffer.base, buffer.length);
+                watch.changed(base, buffer.length);
             }
             else
             {
-                watch.take(buffer.base, buffer.length);
+                watch.take(base, buffer.length);
             }
         }
         const tracked = { page, offset, gpu, watch,
-            dirty: pageMarksOf(buffer.base, buffer.length, !moved),
+            dirty: pageMarksOf(base, buffer.length, !moved),
             // A device told what its calls bring is brought these too (`replay.js` `sentTo`).
-            stale: pageMarksOf(buffer.base, buffer.length, moved && !watch.brought) };
+            stale: pageMarksOf(base, buffer.length, moved && !watch.brought) };
         writtenPages.set(buffer, tracked);
         return tracked;
     };
@@ -3909,7 +3932,7 @@ export function createRenderer(options){
      * count coming back. Which is the longer says what an earlier answer needs.
      */
     const timing = { replays: 0, replayMs: 0, worstReplayMs: 0, readBacks: 0, readBackMs: 0,
-        worstReadBackMs: 0, gpuFrames: 0, gpuMs: 0, worstGpuMs: 0, occlusions: 0,
+        worstReadBackMs: 0, worstGpuMs: 0, occlusions: 0,
         occlusionToReplayMs: 0, worstOcclusionToReplayMs: 0, occlusionGpuMs: 0,
         worstOcclusionGpuMs: 0 };
     const clock = ()=>(typeof performance === 'undefined' ? Date.now() : performance.now());
@@ -3921,9 +3944,10 @@ export function createRenderer(options){
      */
     const occlusionTrace = [];
 
+    /** The counts a present reads directly. @type {import('../figures.js').FrameFigures} */
+    const figures = { draws: 0, gpuFrames: 0, gpuMs: 0, last: null };
     const counters = {
         frames: 0,
-        draws: 0,
         clears: 0,
         /**
          * The shapes of the draws a run made: which entry point, and how the
@@ -3936,13 +3960,6 @@ export function createRenderer(options){
             baseVertex: 0, maxBaseVertex: 0, minIndex: 0, furtherStreams: 0,
             /** @type {Record<string, number>} stream zero's stride, by count */
             strides: /** @type {Record<string, number>} */ ({}),
-            /**
-             * Buffer locks for writing, by buffer size and flags
-             * ("size:none|nooverwrite|discard"), and draws from a buffer ever
-             * locked for writing, by its size.
-             * @type {Record<string, number>}
-             */
-            locks: /** @type {Record<string, number>} */ ({}),
             /**
              * Counted by each buffer (`lockedBuffers`) and written here as
              * the diagnostics are read.
@@ -4993,20 +5010,20 @@ export function createRenderer(options){
             // A pipeline of the same shader under another key, to draw with a
             // pipeline object other than the cached one.
             alternate: probeTexture !== null && recording
-                ? recording.pipelines.push(backend.pipelineFor(
-                    { ...prepared.state, colorWrite: prepared.state.colorWrite ^ 8 })) - 1
-                : -1,
+                ? buildFor(recording, backend.pipelineFor(
+                    { ...prepared.state, colorWrite: prepared.state.colorWrite ^ 8 }))
+                : null,
             // The same draw through a fragment shader whose source differs, so
             // the module is compiled afresh; the alpha test it adds passes.
             alternateShader: probeTexture !== null && recording
-                ? recording.pipelines.push(backend.pipelineFor(
-                    { ...prepared.state, alphaTest: true, alphaFunc: D3DCMP.GREATEREQUAL })) - 1
-                : -1,
+                ? buildFor(recording, backend.pipelineFor(
+                    { ...prepared.state, alphaTest: true, alphaFunc: D3DCMP.GREATEREQUAL }))
+                : null,
             // A pre-transformed quad that samples the same texture over the
             // top of the target with plain coordinates: what the texture looks
             // like to a draw with no transform at all.
             quad: probeTexture !== null && recording
-                ? recording.pipelines.push(backend.pipelineFor({
+                ? buildFor(recording, backend.pipelineFor({
                     fvf: FVF.XYZRHW | FVF.DIFFUSE | (1 << FVF.TEXCOUNT_SHIFT),
                     vertexShader: 0,
                     pixelShader: 0,
@@ -5031,8 +5048,8 @@ export function createRenderer(options){
                     }],
                     specularEnable: false,
                     lighting: null,
-                })) - 1
-                : -1,
+                }))
+                : null,
             bytes: retainedDrawBytes(vertices),
             // The block as recorded, because the arena it lives in is reused
             // before the read-back lands.
@@ -6108,7 +6125,7 @@ export function createRenderer(options){
             {
                 texelStore.fill(key, length, read);
             }
-            frame.texels.push(key);
+            (frame.texels ??= []).push(key);
             frame.commands.push({ kind: 'upload', surface, ...upload, key });
             return;
         }
@@ -6436,6 +6453,35 @@ export function createRenderer(options){
                 return close(length);
             },
             /**
+             * Two triangles in the draw's own lock. The shared edge is
+             * the top right and bottom left of the rectangle.
+             * @param {{ x1: number, x2: number, y1: number, y2: number }} area
+             * @param {number} z @param {number} color
+             */
+            clearQuad(area, z, color){
+                const length = 6 * CLEAR_STRIDE;
+                const lock = open(length);
+                try
+                {
+                    for (let index = 0; index < 6; index++)
+                    {
+                        const at = lock.offset + index * CLEAR_STRIDE;
+                        const right = index === 1 || index === 4 || index === 5;
+                        const bottom = index === 2 || index === 3 || index === 5;
+                        vertexWord(lock.bytes, at, floatBits(right ? area.x2 : area.x1));
+                        vertexWord(lock.bytes, at + 4, floatBits(bottom ? area.y2 : area.y1));
+                        vertexWord(lock.bytes, at + 8, floatBits(z));
+                        vertexWord(lock.bytes, at + 12, floatBits(1));
+                        vertexWord(lock.bytes, at + 16, color);
+                    }
+                }
+                finally
+                {
+                    buffer.unlock(lock);
+                }
+                return close(length);
+            },
+            /**
              * A strip, a fan or a filled list as the list it draws (`putList`).
              *
              * @param {number} type @param {IndexOrder} order @param {number} fill
@@ -6721,17 +6767,60 @@ export function createRenderer(options){
     const toldBehind = ()=>{
         const behind = clock() - behindSince;
         behindSince = -1;
-        timing.gpuFrames++;
-        timing.gpuMs += behind;
+        figures.gpuFrames++;
+        figures.gpuMs += behind;
         timing.worstGpuMs = Math.max(timing.worstGpuMs, behind);
     };
     const notTold = ()=>{
         behindSince = -1;
     };
-    /** What each pipeline came to, by its promise. @type {WeakMap<any, PromiseSettledResult<any>>} */
-    const settledPipelines = new WeakMap();
-    /** `outcomesOf`'s answer. @type {any[]} */
-    const outcomes = [];
+    /**
+     * A build has one outcome, even when several frames arrive before it.
+     * Each command reads that outcome. Only builds still in flight need a
+     * place in a frame's wait.
+     * @typedef {{ pending: Promise<void> | null, status: string, value: any, reason: unknown,
+     *     serial: number, index: number }} Build
+     */
+    /** @type {WeakMap<object, Build>} */
+    const builds = new WeakMap();
+
+    /** @param {Build} build @param {Promise<any>} pipeline */
+    const finishBuild = async(build, pipeline)=>{
+        try
+        {
+            build.value = await pipeline;
+            build.status = 'fulfilled';
+        }
+        catch (e){
+            build.reason = e;
+            build.status = 'rejected';
+        }
+        build.pending = null;
+    };
+
+    /** @param {any} frame @param {Promise<any>} pipeline */
+    const buildFor = (frame, pipeline)=>{
+        let build = builds.get(pipeline);
+        if (!build)
+        {
+            build = { pending: null, status: 'pending', value: null, reason: null,
+                serial: 0, index: 0 };
+            builds.set(pipeline, build);
+            build.pending = finishBuild(build, pipeline);
+        }
+        if (build.serial !== frame.arena.serial)
+        {
+            // Diagnostics number distinct pipelines in order of first use.
+            // A later frame can start recording before this one replays.
+            build.serial = frame.arena.serial;
+            build.index = frame.pipelineCount++;
+            if (build.pending)
+            {
+                (frame.pending ??= []).push(build.pending);
+            }
+        }
+        return build;
+    };
 
     /** Arenas of frames already replayed, for the next recording to take. @type {any[]} */
     const arenas = [];
@@ -6750,12 +6839,53 @@ export function createRenderer(options){
      * @param {any} recorded
      */
     const releaseFrame = recorded=>{
-        arenas.push(recorded.arena);
-        for (const key of recorded.texels)
+        // A draw stays in the arena. Its pipeline belongs to the backend,
+        // which may evict it before another frame records as many draws.
+        for (let at = 0; at < recorded.commands.length; at++)
         {
-            texelStore.drop(key);
+            const command = recorded.commands.items[at];
+            if (command.build)
+            {
+                command.build = null;
+            }
+            if (command.check)
+            {
+                command.check.alternate = command.check.alternateShader = command.check.quad = null;
+            }
         }
-        recorded.texels.length = 0;
+        arenas.push(recorded.arena);
+        if (recorded.texels)
+        {
+            for (const key of recorded.texels)
+            {
+                texelStore.drop(key);
+            }
+            recorded.texels = null;
+        }
+    };
+
+    /**
+     * A frame done with, once nobody plays it again: a replay still queued reads its draws and
+     * their blocks, which the next recording would write over.
+     *
+     * @param {any} recorded
+     */
+    const letGoOfFrame = recorded=>{
+        if (recorded.replays > 0)
+        {
+            recorded.leaving = true;
+            return;
+        }
+        releaseFrame(recorded);
+    };
+    /** A replay of a frame shown is over: the last lets go of one done with. @param {any} shown */
+    const replayOver = shown=>{
+        shown.replays--;
+        if (shown.leaving && shown.replays === 0)
+        {
+            shown.leaving = false;
+            releaseFrame(shown);
+        }
     };
     /** What each frame drew, the one being recorded among them (`frame-history.js`). */
     const frameHistory = createFrameHistory(240, import.meta.BOTTLIFY_DIAGNOSTICS !== false);
@@ -6800,17 +6930,15 @@ export function createRenderer(options){
             arena.reset();
             arena.commands.clear();
             recording = {
-                commands: arena.commands, pipelines: [], pass: null, viewport: null,
+                commands: arena.commands, pending: null, pipelineCount: 0,
+                pass: null, viewport: null,
                 // The rectangle last set, null where it is the viewport's.
                 scissor: /** @type {{ x: number, y: number, width: number, height: number } | null} */ (null),
                 arena,
-                // Where each pipeline asked for is in `pipelines`: preparations
-                // that differ in no pipeline state share one entry, which the
-                // replay waits on once.
-                pipelineIndices: /** @type {Map<any, number>} */ (new Map()),
-                // The keys of its uploads' texels in the store, let go of with the arena.
-                texels: /** @type {string[]} */ ([]),
+                texels: null,
                 drawsTaken: 0, occlusion: false, cut: /** @type {number | undefined} */ (undefined), parked: false,
+                // Replays of it still to come, and whether it goes once they are over.
+                replays: 0, leaving: false,
             };
         }
         return recording;
@@ -6958,9 +7086,11 @@ export function createRenderer(options){
             }
             const value = colorToFloats(color);
             const frame = ensureFrame();
-            frame.commands.push({ kind: 'pass', target: made, depth: null,
-                clearColor: { ...value,
-                    a: FORMAT_INFO[describe(surface).Format]?.alpha === true ? value.a : 1 } });
+            if (FORMAT_INFO[describe(surface).Format]?.alpha !== true)
+            {
+                value.a = 1;
+            }
+            frame.commands.push({ kind: 'pass', target: made, depth: null, clearColor: value });
             // The first's pass is opened again by what comes next.
             frame.pass = null;
         }
@@ -6997,20 +7127,21 @@ export function createRenderer(options){
 
     /**
      * @param {RenderModel} model
-     * @param {{ clearColor?: any, clearDepth?: number, clearStencil?: number } | null} clearing
+     * @param {any} [clearColor] @param {number} [clearDepth] @param {number} [clearStencil]
      */
-    const beginPass = (model, clearing)=>{
+    const beginPass = (model, clearColor, clearDepth, clearStencil)=>{
         const frame = ensureFrame();
         const target = surfaceFor(model.renderTarget);
         drawsInto(model.renderTarget);
         model.extraTargets?.forEach(drawsInto);
         const depth = depthFor(model, target);
         const extra = extraSurfacesOf(model, target);
-        frame.commands.push({ kind: 'pass', target, depth, extra,
-            clearColor: clearing?.clearColor, clearDepth: clearing?.clearDepth,
-            clearStencil: clearing?.clearStencil,
-            targetId: liveDump ? textures.get(model.renderTarget)?.id ?? '' : undefined });
-        frame.pass = { target, depth, extra };
+        const pass = { kind: 'pass', target, depth, extra, clearColor, clearDepth, clearStencil,
+            clear: clearColor !== undefined, clearValue: clearColor,
+            depthStencilAttachment: undefined,
+            targetId: liveDump ? textures.get(model.renderTarget)?.id ?? '' : undefined };
+        frame.commands.push(pass);
+        frame.pass = pass;
         frame.viewport = null;
         frame.scissor = null;
     };
@@ -7023,7 +7154,7 @@ export function createRenderer(options){
         if (!frame.pass || frame.pass.target !== target || frame.pass.depth !== depth
             || !sameExtras(frame.pass.extra, extraSurfacesOf(model, target)))
         {
-            beginPass(model, null);
+            beginPass(model);
         }
         return frame;
     };
@@ -7319,64 +7450,9 @@ export function createRenderer(options){
      * state after it.
      */
     let nextStateNumber = 0;
-    const STATE_NUMBERS_LIMIT = 1024;
 
-    /** @param {Int32Array} stored @param {Int32Array} scratch @returns {boolean} */
-    const sameWords = (stored, scratch)=>{
-        for (let index = 0; index < stored.length; index++)
-        {
-            if (stored[index] !== scratch[index])
-            {
-                return false;
-            }
-        }
-        return true;
-    };
-
-    /**
-     * A table numbering states laid out as words: equal numbers are equal
-     * words. Looked up by an FNV-1a hash of them, with nothing built for a
-     * hit; a hit is compared in full, so a collision costs a comparison and
-     * never names two states alike.
-     */
-    const createNumbering = ()=>{
-        /** @type {Map<number, { values: Int32Array, number: number }[]>} */
-        const buckets = new Map();
-        let size = 0;
-        /** @param {Int32Array} words @param {number} count @returns {number} */
-        return (words, count)=>{
-            const hash = fnv1aKey(words, count);
-            const bucket = buckets.get(hash);
-            if (bucket !== undefined)
-            {
-                for (let index = 0; index < bucket.length; index++)
-                {
-                    const entry = bucket[index];
-                    if (entry.values.length === count && sameWords(entry.values, words))
-                    {
-                        return entry.number;
-                    }
-                }
-            }
-            if (size >= STATE_NUMBERS_LIMIT)
-            {
-                buckets.clear();
-                size = 0;
-            }
-            const entry = { values: words.slice(0, count), number: nextStateNumber++ };
-            const held = buckets.get(hash);
-            if (held !== undefined)
-            {
-                held.push(entry);
-            }
-            else
-            {
-                buckets.set(hash, [entry]);
-            }
-            size++;
-            return entry.number;
-        };
-    };
+    /** A table numbering states laid out as words: equal numbers are equal words. */
+    const createNumbering = ()=>createWordTable(()=>nextStateNumber++);
 
     /**
      * The usages a hybrid's fixed vertex stage carries through: what a pixel
@@ -7806,7 +7882,7 @@ export function createRenderer(options){
     const throughShaders = { version: undefined, contentVersion: 0, stride: 0, topology: '',
         state: /** @type {any} */ (null), uniforms: EMPTY_BLOCK, template: null,
         stageBindings: [], lighting: null, fogSetting: '', layout: null, textures: NO_TEXTURES,
-        truncated: null, usedAt: 0, pipelineKey: null, recordedIn: 0, pipelineIndex: 0,
+        truncated: null, usedAt: 0, pipelineKey: null, recordedIn: 0, firstDraw: 0,
         program: blankProgram() };
 
 
@@ -8098,7 +8174,7 @@ export function createRenderer(options){
             pipelineKey: null,
             usedAt: 0,
             recordedIn: 0,
-            pipelineIndex: 0,
+            firstDraw: 0,
             source: {
                 // The pipeline is cached by this and the state, neither of which
                 // names what is bound: what the translations read of it -- a 1.x
@@ -8298,7 +8374,7 @@ export function createRenderer(options){
             pipelineKey: null,
             usedAt: 0,
             recordedIn: 0,
-            pipelineIndex: 0,
+            firstDraw: 0,
             vertex,
             state,
             truncated: cascade.truncated,
@@ -8610,11 +8686,11 @@ export function createRenderer(options){
                 pipeline = mipPipeline(format);
                 mipPipelines.set(format, pipeline);
             }
-            frame.pipelines.push(pipeline);
+            const build = buildFor(frame, pipeline);
             frame.commands.push({
                 kind: 'mips',
                 record,
-                pipeline: frame.pipelines.length - 1,
+                build, pipeline: build.index,
                 // D3DTEXF_POINT picks a texel of the four; every other filter
                 // a program may name is made linearly.
                 linear: record.texture.GetAutoGenFilterType?.() !== D3DTEXF.POINT,
@@ -8703,7 +8779,7 @@ export function createRenderer(options){
         return { gpu, layout };
     };
 
-    /** The frame shown last, which a frozen run shows again (`replayLast`). @type {{ recorded: any, surface: any } | null} */
+    /** The frame shown last, which a frozen run shows again (`replayLast`). @type {any} */
     let lastShown = null;
     /** Whether a replay of it is on its way, so a slow GPU is not handed a queue of them. */
     let replayingLast = false;
@@ -8722,9 +8798,11 @@ export function createRenderer(options){
             return false;
         }
         replayingLast = true;
+        shown.replays++;
         const shotAsked = liveDump?.snapshot ? snapshotAsked(liveDump) : null;
-        const played = chain.then(()=>replay(shown.recorded, shown.surface,
-            shotAsked ? shotAsked.map(one=>one.gpu) : null, { cut }))
+        const played = chain.then(()=>replay(shown, shown.surface,
+            shotAsked ? surfacesOf(shotAsked) : null, { cut }))
+            .finally(()=>replayOver(shown))
             .then(shots=>handSnapshots(shotAsked, shots))
             .catch(failure);
         chain = played;
@@ -8756,6 +8834,23 @@ export function createRenderer(options){
         {
             throw new Error('pick: no frame has been shown');
         }
+        // Held for the whole search: each of its replays is asked for once the one before is read.
+        shown.replays++;
+        try
+        {
+            return await pickIn(shown, x, y, tolerance, depth);
+        }
+        finally
+        {
+            replayOver(shown);
+        }
+    };
+
+    /**
+     * @param {any} shown @param {number | undefined} x @param {number | undefined} y
+     * @param {number} tolerance @param {number} depth
+     */
+    const pickIn = async(shown, x, y, tolerance, depth)=>{
         const { lines, sceneDraws, scene: read } = shownDraws();
         // A program that draws its scene into a texture and puts it on the
         // screen with a pass at the end is read in that texture, at the place
@@ -8767,7 +8862,7 @@ export function createRenderer(options){
             (y ?? shown.surface.height / 2) * height / shown.surface.height)));
         /** @param {number} cut @returns {Promise<number[]>} red, green, blue */
         const pixelAt = async cut=>{
-            const job = chain.then(()=>replay(shown.recorded, shown.surface, read, { cut }));
+            const job = chain.then(()=>replay(shown, shown.surface, read, { cut }));
             chain = job.catch(failure);
             const bytes = /** @type {{ data: Uint8Array }} */ (await job).data;
             const at = (py * width + px) * 4;
@@ -8842,7 +8937,7 @@ export function createRenderer(options){
         /** Draws by the surface they went into, and the last of each. */
         /** @type {Map<any, { count: number, last: number }>} */
         const into = new Map();
-        for (const command of lastShown.recorded.commands.copy())
+        for (const command of lastShown.commands.copy())
         {
             if (command.kind === 'pass')
             {
@@ -9109,6 +9204,8 @@ export function createRenderer(options){
         // A shader draw's preparation is its own, and the pipeline is its
         // pieces': asked for once per recording, as a fixed-function one is.
         const holder = prepared.program?.held ?? prepared;
+        const pool = frame.arena.draws;
+        let build;
         if (holder.recordedIn !== frame.arena.serial)
         {
             // By its key at each recording: a pipeline kept here would outlive the cache's
@@ -9118,22 +9215,19 @@ export function createRenderer(options){
                     holder.pipelineKey ??= programKey(prepared.state, prepared.program.source))
                 : backend.pipelineFor(prepared.state,
                     holder.pipelineKey ??= pipelineKey(prepared.state));
-            let index = frame.pipelineIndices.get(pipeline);
-            if (index === undefined)
-            {
-                index = frame.pipelines.length;
-                frame.pipelines.push(pipeline);
-                frame.pipelineIndices.set(pipeline, index);
-            }
-            holder.pipelineIndex = index;
+            build = buildFor(frame, pipeline);
+            holder.firstDraw = frame.drawsTaken;
             holder.recordedIn = frame.arena.serial;
+        }
+        else
+        {
+            build = pool[holder.firstDraw].build;
         }
         // The draw commands of a frame are kept with its arena and written
         // over by the next frame that takes the arena, which is after this
         // one has replayed: a draw that made an object of its own made the
         // collector run under the frame, and a collection there is a gap in
         // the sound as much as in the picture.
-        const pool = frame.arena.draws;
         let command = pool[frame.drawsTaken];
         if (!command)
         {
@@ -9143,7 +9237,8 @@ export function createRenderer(options){
         frame.drawsTaken++;
         // Six corners an instance, one instance a point.
         command.points = prepared.state.points !== undefined;
-        command.pipeline = holder.pipelineIndex;
+        command.build = build;
+        command.pipeline = build.index;
         command.state = prepared.state;
         command.uniforms = prepared.uniforms;
         const bindings = unsampledTargets(model, prepared.stageBindings);
@@ -9288,7 +9383,8 @@ export function createRenderer(options){
      * draw it is taken for (`record`).
      */
     const blankDraw = ()=>({
-        kind: 'draw', points: false, pipeline: 0, state: /** @type {any} */ (null),
+        kind: 'draw', points: false, pipeline: 0, build: null,
+        state: /** @type {any} */ (null),
         uniforms: /** @type {any} */ (null), stageBindings: /** @type {any} */ (null),
         program: /** @type {any} */ (null), vertices: /** @type {any} */ (null),
         indices: /** @type {any} */ (null), count: 0, first: 0, baseVertex: 0,
@@ -9331,7 +9427,7 @@ export function createRenderer(options){
      * @property {number} usedAt                When a cache last served it (`keptRecently`).
      * @property {number} recordedIn            The recording the index below belongs to, by its
      *     arena's serial.
-     * @property {number} pipelineIndex
+     * @property {number} firstDraw          The draw that asked for this pipeline.
      * @property {any} program                  The programmable half, or null.
      */
 
@@ -10379,7 +10475,7 @@ export function createRenderer(options){
             pipelineKey: null,
             usedAt: 0,
             recordedIn: 0,
-            pipelineIndex: 0,
+            firstDraw: 0,
             program: null,
         };
         countLighting(model, preparedState);
@@ -10468,11 +10564,28 @@ export function createRenderer(options){
      * by size in an object whose keys are sizes of megabytes was a
      * dictionary's read and write at every such draw.
      *
-     * @type {WeakMap<object, { draws: number, whileLocked: number }>}
+     * @typedef {{ draws: number, whileLocked: number, none: number, nooverwrite: number,
+     *     discard: number }} LockCounts
      */
+    /** @type {WeakMap<object, LockCounts>} */
     const lockedBuffers = new WeakMap();
-    /** The same counts by buffer size. @type {Map<number, { draws: number, whileLocked: number }>} */
+    /** The same counts by buffer size. @type {Map<number, LockCounts>} */
     const lockedBySize = new Map();
+    const locksByFlags = ()=>{
+        /** @type {Record<string, number>} */
+        const locks = {};
+        for (const [size, counted] of lockedBySize)
+        {
+            for (const kind of /** @type {const} */ (['none', 'nooverwrite', 'discard']))
+            {
+                if (counted[kind])
+                {
+                    locks[`${size}:${kind}`] = counted[kind];
+                }
+            }
+        }
+        return locks;
+    };
     /**
      * One of those counts by buffer size, for the diagnostics: the sizes a
      * draw was counted for, as the counters were kept before.
@@ -10703,18 +10816,18 @@ export function createRenderer(options){
             const entry = bufferFor(buffer);
             const kind = (flags & D3DLOCK.NOOVERWRITE) !== 0 ? 'nooverwrite'
                 : (flags & D3DLOCK.DISCARD) !== 0 ? 'discard' : 'none';
-            const lockKey = `${buffer.length}:${kind}`;
-            counters.shapes.locks[lockKey] = (counters.shapes.locks[lockKey] ?? 0) + 1;
-            if (!lockedBuffers.has(buffer))
+            let counted = lockedBuffers.get(buffer);
+            if (!counted)
             {
-                let counted = lockedBySize.get(buffer.length);
-                if (counted === undefined)
+                counted = lockedBySize.get(buffer.length);
+                if (!counted)
                 {
-                    counted = { draws: 0, whileLocked: 0 };
+                    counted = { draws: 0, whileLocked: 0, none: 0, nooverwrite: 0, discard: 0 };
                     lockedBySize.set(buffer.length, counted);
                 }
                 lockedBuffers.set(buffer, counted);
             }
+            counted[kind]++;
             verify?.locked(buffer, flags, offset, length);
             // A managed buffer's first lock sends all of it: the first time
             // Direct3D puts its system copy where the GPU reads it, it puts
@@ -10812,8 +10925,7 @@ export function createRenderer(options){
                     const size = UNSENT_SPANS[index + 1] - start;
                     first = Math.min(first, start - held.offset);
                     last = Math.max(last, start - held.offset + size);
-                    guest.snapshot(buffer.base + start, size, size === held.length ? held.data
-                        : held.data.subarray(start - held.offset, start - held.offset + size));
+                    guest.snapshot(buffer.base + start, size, held.bytes, start);
                 }
                 entry.gpu.unlock(held, Math.min(first, last), last);
                 entry.held = null;
@@ -10823,11 +10935,11 @@ export function createRenderer(options){
             {
                 if (bytes)
                 {
-                    putBytes(held.data, 0, bytes, held.offset, held.length);
+                    putBytes(held.bytes, held.offset, bytes, held.offset, held.length);
                 }
                 else
                 {
-                    guest.snapshot(buffer.base + held.offset, held.length, held.data);
+                    guest.snapshot(buffer.base + held.offset, held.length, held.bytes, held.offset);
                 }
                 entry.gpu.unlock(held);
                 entry.held = null;
@@ -11309,11 +11421,11 @@ export function createRenderer(options){
                 stretchPipelines.set(into.format, pipeline);
             }
             const frame = ensureFrame();
-            frame.pipelines.push(pipeline);
+            const build = buildFor(frame, pipeline);
             // Drawn at the frame's end: the caller's rectangles are filled again by then.
             frame.commands.push({ kind: 'stretch', source: from, destination: into,
                 rect: { ...rect }, destRect: { ...destRect }, linear,
-                pipeline: frame.pipelines.length - 1 });
+                build, pipeline: build.index });
             return true;
         },
 
@@ -11488,35 +11600,46 @@ export function createRenderer(options){
             const target = depthWriteBuffer(gpu.width, count, hasStencil(gpu.format));
             fill(target);
             const frame = ensureFrame();
-            frame.pipelines.push(backend.depthPipelines(gpu.format));
+            const build = buildFor(frame, backend.depthPipelines(gpu.format));
             frame.commands.push({ kind: 'depthWrite', surface: gpu, words: target.words,
-                pipeline: frame.pipelines.length - 1 });
+                build, pipeline: build.index });
         },
 
         /**
          * @param {RenderModel} model
-         * @param {readonly { x1: number, y1: number, x2: number, y2: number }[]} rects
+         * @param {readonly ClearRect[] | null} rects
          * @param {number} flags D3DCLEAR
          * @param {number} color D3DCOLOR
          * @param {number} z
          * @param {number} stencil
+         * @param {number} [count]
+         * @param {RenderModel['scissor']} [scissor]  Only a D3D9 Clear under the scissor test.
          */
-        clear(model, rects, flags, color, z, stencil){
+        clear(model, rects, flags, color, z, stencil, count = rects?.length ?? 0, scissor){
             const target = describe(model.renderTarget);
             const rect = model.viewport.rect;
-            const viewport = {
-                x1: rect.x,
-                y1: rect.y,
-                x2: rect.x + rect.width,
-                y2: rect.y + rect.height,
-            };
-            const areas = rects.length > 0 ? clippedTo(rects, viewport)
-                : rect.width > 0 && rect.height > 0 ? [viewport] : NO_AREAS;
-            if (areas.length === 0)
+            if (!rects?.length && !(rect.width > 0 && rect.height > 0))
             {
                 return;
             }
-            if (dumping())
+            // A depth surface larger than the target is cleared only under
+            // the target's corner: a pass's load clear would take all of it.
+            const depthDesc = model.depthStencil ? describe(model.depthStencil) : null;
+            const widerDepth = depthDesc !== null && (flags & ~D3DCLEAR.TARGET) !== 0
+                && (depthDesc.Width > target.Width || depthDesc.Height > target.Height);
+            const full = !rects?.length && !scissor && !widerDepth && rect.x <= 0 && rect.y <= 0
+                && rect.x + rect.width >= target.Width && rect.y + rect.height >= target.Height;
+            const tell = dumping();
+            let areas = NO_AREAS;
+            if (!full || tell || model.extraTargets?.length)
+            {
+                areas = clearAreas(rects, count, rect, scissor);
+                if (!areas.length)
+                {
+                    return;
+                }
+            }
+            if (tell)
             {
                 // A target drawn into by passes that each write some of its
                 // channels keeps the rest from its clear: without the clears a
@@ -11538,23 +11661,16 @@ export function createRenderer(options){
             {
                 clearOtherSizes(model, areas, color);
             }
-            // A depth surface larger than the target is cleared only under
-            // the target's corner: a pass's load clear would take all of it.
-            const depthDesc = model.depthStencil ? describe(model.depthStencil) : null;
-            const widerDepth = depthDesc !== null && (flags & ~D3DCLEAR.TARGET) !== 0
-                && (depthDesc.Width > target.Width || depthDesc.Height > target.Height);
             // A viewport may reach past the target: what covers it is all of it.
-            const whole = areas.length === 1 && areas[0].x1 <= 0 && areas[0].y1 <= 0
-                && areas[0].x2 >= target.Width && areas[0].y2 >= target.Height && !widerDepth;
-            if (whole)
+            if (full || (areas.length === 1 && areas[0].x1 <= 0 && areas[0].y1 <= 0
+                && areas[0].x2 >= target.Width && areas[0].y2 >= target.Height && !widerDepth))
             {
-                const value = colorToFloats(color);
+                const value = (flags & D3DCLEAR.TARGET) !== 0 ? colorToFloats(color) : undefined;
                 // Under D3DRS_SRGBWRITEENABLE the clear's colour is encoded as
                 // a draw's is (Wine's d3d9 clear_test: 0x7f clears as 0xbb);
                 // the pass clears the target's plain view, so it is encoded
                 // here. A partial clear's quad is encoded by its pipeline.
-                if ((flags & D3DCLEAR.TARGET) !== 0
-                    && encodesSrgb(model, surfaceFor(model.renderTarget).format))
+                if (value && encodesSrgb(model, surfaceFor(model.renderTarget).format))
                 {
                     value.r = srgbEncode(value.r);
                     value.g = srgbEncode(value.g);
@@ -11564,13 +11680,12 @@ export function createRenderer(options){
                 // channel is undefined, and a zero there would make the
                 // presented frame transparent. One with alpha, whichever format
                 // it is, keeps what the clear gives it.
-                const alpha = FORMAT_INFO[target.Format]?.alpha === true ? value.a : 1;
-                value.a = alpha;
-                beginPass(model, {
-                    clearColor: (flags & D3DCLEAR.TARGET) !== 0 ? value : undefined,
-                    clearDepth: (flags & D3DCLEAR.ZBUFFER) !== 0 ? z : undefined,
-                    clearStencil: (flags & D3DCLEAR.STENCIL) !== 0 ? stencil : undefined,
-                });
+                if (value && FORMAT_INFO[target.Format]?.alpha !== true)
+                {
+                    value.a = 1;
+                }
+                beginPass(model, value, (flags & D3DCLEAR.ZBUFFER) !== 0 ? z : undefined,
+                    (flags & D3DCLEAR.STENCIL) !== 0 ? stencil : undefined);
                 return;
             }
             const depthFormat = formatsOf(model).depthFormat;
@@ -11588,6 +11703,8 @@ export function createRenderer(options){
             // the next draw.
             const drawn = wholeDepth(model);
             const frame = ensureViewport(drawn);
+            const extra = formatsOf(model).extraFormats;
+            const colorWrite = (flags & D3DCLEAR.TARGET) !== 0 ? 0xf : 0;
             const state = {
                 ...pipelineStateOf(model, {
                     diverge: stateDiverge,
@@ -11605,13 +11722,10 @@ export function createRenderer(options){
                 destBlend: D3DBLEND.ZERO,
                 // A target without alpha keeps one there, as a whole clear
                 // leaves it: a blend by the destination's alpha reads one.
-                colorWrite: (flags & D3DCLEAR.TARGET) !== 0 ? 0xf : 0,
+                colorWrite,
                 // Every bound target is cleared, the quad's colour in each
                 // (Wine's d3d9 multiple_rendertargets_test).
-                ...(formatsOf(model).extraFormats ? { extraTargets: formatsOf(model).extraFormats
-                    ?.map(format=>(format
-                        ? { format, colorWrite: (flags & D3DCLEAR.TARGET) !== 0 ? 0xf : 0 }
-                        : null)) } : {}),
+                ...(extra ? { extraTargets: clearTargets(extra, colorWrite) } : {}),
                 alphaTest: false,
                 // Its source too: table fog left on by the scene asked the
                 // shader for a curve the mode of nothing does not declare,
@@ -11656,32 +11770,18 @@ export function createRenderer(options){
                 pipelineKey: null,
                 usedAt: 0,
                 recordedIn: 0,
-                pipelineIndex: 0,
+                firstDraw: 0,
                 program: null,
             });
             const quadColour = formatsOf(model).targetHasAlpha ? color >>> 0
                 : (color | 0xff000000) >>> 0;
             for (const area of areas)
             {
-                const vertices = new DataView(new ArrayBuffer(CLEAR_STRIDE * 6));
-                const corners = [
-                    [area.x1, area.y1], [area.x2, area.y1], [area.x1, area.y2],
-                    [area.x1, area.y2], [area.x2, area.y1], [area.x2, area.y2],
-                ];
-                corners.forEach(([x, y], index)=>{
-                    const at = index * CLEAR_STRIDE;
-                    vertices.setFloat32(at, x, true);
-                    vertices.setFloat32(at + 4, y, true);
-                    vertices.setFloat32(at + 8, z, true);
-                    vertices.setFloat32(at + 12, 1, true);
-                    vertices.setUint32(at + 16, quadColour, true);
-                });
                 frame.commands.push({ kind: 'scissor', rect: {
                     x: area.x1, y: area.y1, width: area.x2 - area.x1, height: area.y2 - area.y1,
                 } });
-                record(drawn, prepared, geometryOf(
-                    scratchVertices.take(new Uint8Array(vertices.buffer), vertices.byteLength),
-                    null, 6), false);
+                const vertices = scratchVertices.clearQuad(area, z, quadColour);
+                record(drawn, prepared, geometryOf(vertices, null, 6), false);
             }
             frame.commands.push({ kind: 'scissor', rect: {
                 x: rect.x, y: rect.y, width: rect.width, height: rect.height,
@@ -12024,8 +12124,13 @@ export function createRenderer(options){
             // at replay, which happens after another frame may have begun.
             recorded.dump = dump;
             const parts = dump.length > 0 ? [...submittedDump, dump] : submittedDump;
-            submittedDump = [];
-            const written = parts.some(part=>part.length > 0);
+            // A submit adds only dumps with lines. An empty list need not
+            // travel with the frame unless a dump was explicitly requested.
+            const written = parts.length > 0;
+            if (submittedDump.length || dumpDraws)
+            {
+                submittedDump = [];
+            }
             // A frame nobody asked to write down leaves the last one that was:
             // a dump asked for on a running program is read a report later.
             if (written || dumpDraws)
@@ -12047,7 +12152,10 @@ export function createRenderer(options){
                     dumps.shift();
                 }
             }
-            dump = [];
+            if (dump.length)
+            {
+                dump = [];
+            }
             kept = 0;
             const shown = describe(model.backBuffer);
             const rect = model.viewport.rect;
@@ -12055,6 +12163,7 @@ export function createRenderer(options){
                 shown.Height, rect, enabledLights(model));
             // Its replay comes later, and says how long it took then.
             recorded.told = told;
+            figures.last = presentedFrame;
             presentedFrame.index = told.index;
             presentedFrame.draws = told.draws;
             presentedFrame.offscreenDraws = told.offscreenDraws;
@@ -12071,23 +12180,36 @@ export function createRenderer(options){
             const replayed = ++counters.frames;
             sweepStates();
             const shotAsked = liveDump?.snapshot ? snapshotAsked(liveDump) : null;
-            chain = chain.then(()=>replay(recorded, surface,
-                shotAsked ? shotAsked.map(one=>one.gpu) : null)).then(shots=>{
-                submittedFrames = replayed;
-                handSnapshots(shotAsked, shots);
-            }).catch(failure);
             if (liveDump)
             {
-                if (lastShown?.recorded.parked)
+                if (lastShown?.parked)
                 {
-                    releaseFrame(lastShown.recorded);
+                    letGoOfFrame(lastShown);
                 }
-                lastShown = { recorded, surface };
+                recorded.surface = surface;
+                lastShown = recorded;
                 liveDump.replayLast = replayLast;
                 liveDump.shownDraws = shownDraws;
                 liveDump.pick = pickDraw;
                 liveDump.shaderText = shaderText;
             }
+            // The caller can acknowledge the batch before encoding it. Doing
+            // that work here parks the program behind a frame it need not wait for.
+            chain = chain.then(()=>{
+                try
+                {
+                    const wait = replay(recorded, surface,
+                        shotAsked ? surfacesOf(shotAsked) : null);
+                    if (wait)
+                    {
+                        return submittedAfter(wait, replayed, shotAsked);
+                    }
+                    submittedFrames = replayed;
+                }
+                catch (e){
+                    failure(e);
+                }
+            }, failure);
             if (handOver !== null)
             {
                 // After the replay, which appends what the GPU was given to
@@ -12235,17 +12357,16 @@ export function createRenderer(options){
          *
          * @returns {import('../figures.js').FrameFigures}
          */
-        figures: ()=>({ draws: counters.draws, gpuFrames: timing.gpuFrames,
-            gpuMs: timing.gpuMs, last: presentedFrame.index < 0 ? null : presentedFrame }),
+        figures: ()=>figures,
 
         diagnostics(){
             return Object.defineProperty({
                 frames: counters.frames,
-                draws: counters.draws,
+                draws: figures.draws,
                 clears: counters.clears,
                 textureStorage: options.textureStorage?.() ?? null,
                 shapes: { ...counters.shapes, strides: { ...counters.shapes.strides },
-                    locks: { ...counters.shapes.locks },
+                    locks: locksByFlags(),
                     lockedDraws: lockedCounts('draws'),
                     drawsWhileLocked: lockedCounts('whileLocked'),
                     unlocks: { ...counters.shapes.unlocks },
@@ -12297,7 +12418,7 @@ export function createRenderer(options){
                 // cascade cut short, a texture uploaded, how many textures
                 // the frame drew with.
                 recentFrames: frameHistory.told(),
-                timing: { ...timing },
+                timing: { ...timing, gpuFrames: figures.gpuFrames, gpuMs: figures.gpuMs },
                 occlusionTrace: occlusionTrace.slice(),
                 // Empty unless the build asked for it; see `dumpDraws`.
                 lastDump: joinDump(lastDump),
@@ -12389,46 +12510,6 @@ export function createRenderer(options){
             chain = chain.then(()=>liveDump?.written?.(joinDump(lines), timing.readBacks));
         }
         return /** @type {Promise<any>} */ (read);
-    }
-
-    /**
-     * Settles once each of `pipelines` has, or null where all have: a frame's were built
-     * frames before, and `Promise.allSettled` made several objects of each every time.
-     *
-     * @param {any[]} pipelines  promises of them
-     * @returns {Promise<any> | null}
-     */
-    function unsettled(pipelines){
-        /** @type {Set<any> | null} */
-        let owed = null;
-        for (let index = 0; index < pipelines.length; index++)
-        {
-            if (!settledPipelines.has(pipelines[index]))
-            {
-                (owed ??= new Set()).add(pipelines[index]);
-            }
-        }
-        return owed && Promise.all([...owed].map(async pipeline=>{
-            const [outcome] = await Promise.allSettled([pipeline]);
-            settledPipelines.set(pipeline, outcome);
-        }));
-    }
-
-    /**
-     * What each of a frame's pipelines came to, in a list filled again for the next frame.
-     *
-     * @param {any[]} pipelines
-     */
-    function outcomesOf(pipelines){
-        while (outcomes.length > pipelines.length)
-        {
-            outcomes.pop();
-        }
-        for (let index = 0; index < pipelines.length; index++)
-        {
-            outcomes[index] = settledPipelines.get(pipelines[index]);
-        }
-        return outcomes;
     }
 
     /**
@@ -12548,6 +12629,24 @@ export function createRenderer(options){
         }
     }
 
+    /** @param {{ gpu: any }[]} shots */
+    function surfacesOf(shots){
+        return shots.map(one=>one.gpu);
+    }
+
+    /** @param {Promise<any>} wait @param {number} index @param {any} shots */
+    async function submittedAfter(wait, index, shots){
+        try
+        {
+            const pixels = await wait;
+            submittedFrames = index;
+            handSnapshots(shots, pixels);
+        }
+        catch (e){
+            failure(e);
+        }
+    }
+
     /**
      * @param {any} recorded
      * @param {any} surface what to present, or null for a flush
@@ -12556,11 +12655,26 @@ export function createRenderer(options){
      *     shown again with its draws past `cut` passed over: it counts no
      *     occlusion, reads nothing back and gives its arena back to nobody --
      *     the first replay did, and a second would hand it to two recordings
-     * @returns {Promise<any>} the snapshot's pixels, when one was asked for
+     * @returns {Promise<any> | undefined} pending submission or the snapshot's pixels
      */
-    async function replay(recorded, surface, snapshot = null, again = null){
-        const waitFrom = clock();
-        await unsettled(recorded.pipelines);
+    function replay(recorded, surface, snapshot = null, again = null){
+        const start = clock();
+        const wait = recorded.pending && Promise.all(recorded.pending);
+        return wait || snapshot?.depthOf
+            ? afterBuild(wait, start, recorded, surface, snapshot, again)
+            : play(start, recorded, surface, snapshot, again, null);
+    }
+
+    /**
+     * @param {Promise<unknown> | null} wait @param {number} start
+     * @param {any} recorded @param {any} surface @param {any} snapshot @param {any} again
+     */
+    async function afterBuild(wait, start, recorded, surface, snapshot, again){
+        if (wait)
+        {
+            await wait;
+            recorded.pending = null;
+        }
         // A read of depths (`readDepth`) through the pipelines of its format.
         const depthRead = snapshot?.depthOf
             ? await Promise.allSettled([snapshot.built]).then(([made])=>made)
@@ -12569,6 +12683,14 @@ export function createRenderer(options){
         {
             failure(depthRead.reason);
         }
+        return play(start, recorded, surface, snapshot, again, depthRead);
+    }
+
+    /**
+     * @param {number} waitFrom @param {any} recorded @param {any} surface
+     * @param {any} snapshot @param {any} again @param {PromiseSettledResult<any> | null} depthRead
+     */
+    function play(waitFrom, recorded, surface, snapshot, again, depthRead){
         const began = clock();
         if (began - waitFrom >= PIPELINE_WAIT_MS)
         {
@@ -12577,7 +12699,7 @@ export function createRenderer(options){
             waits.ms += began - waitFrom;
             waits.worst = Math.max(waits.worst, began - waitFrom);
         }
-        const frame = backend.beginFrame({ cut: recorded.cut });
+        const frame = backend.beginFrame(recorded);
         // A frame counts when a query is open as it starts or opens in it,
         // and then every pass of it can: a BEGIN may land in any of them.
         const counts = again === null && (countingQuery !== null
@@ -12587,15 +12709,15 @@ export function createRenderer(options){
         frameOcclusion = occlusion;
         /** @type {(() => Promise<number[]>) | null} */
         let counted = null;
-        /** @type {any[]} */
-        const checks = [];
+        /** @type {any[] | null} */
+        let checks = null;
         /** @type {(() => Promise<Uint8Array[]>) | null} */
         let read = null;
         /** @type {(() => Promise<any>) | null} */
         let shot = null;
         try
         {
-            replayInto(frame, outcomesOf(recorded.pipelines), recorded, surface,
+            replayInto(frame, recorded, surface,
                 again?.cut ?? -1);
             if (occlusion && occlusion.touched.size > 0)
             {
@@ -12626,10 +12748,10 @@ export function createRenderer(options){
                 const check = recorded.commands.items[index].check;
                 if (check?.block)
                 {
-                    checks.push(check);
+                    (checks ??= []).push(check);
                 }
             }
-            if (checks.length > 0)
+            if (checks)
             {
                 read = checksOut(frame, checks);
             }
@@ -12640,13 +12762,13 @@ export function createRenderer(options){
             {
                 // The frame a paused run plays again keeps its arena -- its
                 // draws and their blocks -- until another frame is shown.
-                if (recorded === lastShown?.recorded)
+                if (recorded === lastShown)
                 {
                     recorded.parked = true;
                 }
                 else
                 {
-                    releaseFrame(recorded);
+                    letGoOfFrame(recorded);
                 }
             }
             // Ended whatever happened. One object owns the command encoder and
@@ -12678,11 +12800,16 @@ export function createRenderer(options){
         {
             countLater(counted, occlusion);
         }
+        return read && checks ? readChecks(recorded, checks, read, shot) : shot?.();
+    }
+
+    /**
+     * @param {any} recorded @param {any[]} checks
+     * @param {() => Promise<Uint8Array[]>} read @param {(() => Promise<any>) | null} shot
+     */
+    async function readChecks(recorded, checks, read, shot){
         const pixels = shot ? await shot() : undefined;
-        if (read)
-        {
-            await writeChecks(recorded, checks, await read());
-        }
+        await writeChecks(recorded, checks, await read());
         return pixels;
     }
 
@@ -12739,7 +12866,7 @@ export function createRenderer(options){
             drawInOrder(pass, command);
         }
         endCounting(pass, slot);
-        counters.draws++;
+        figures.draws++;
         counters.programmable++;
     }
 
@@ -12839,29 +12966,63 @@ export function createRenderer(options){
     }
 
     /**
-     * A pass's colour targets: the first alone, or with Direct3D 9's
-     * targets past it (`extra`), every one cleared to the colour a clear
-     * gives.
-     *
-     * @param {any} command @param {any} clearColor  undefined for no clear
+     * A pass through a stand-in must copy every target, including Direct3D
+     * 9's targets after the first. A slot between two bound ones may be empty.
+     * @param {any} frame @param {any} opened @param {boolean} into
      */
-    function colourTargetsOf(command, clearColor){
-        if (!command.extra)
+    function copyStandIns(frame, opened, into){
+        const count = opened.extra?.length ?? 0;
+        for (let index = 0; index <= count; index++)
         {
-            return { target: command.target, clear: clearColor !== undefined,
-                clearValue: clearColor };
+            const standIn = index ? opened.extra[index - 1] : opened.target;
+            const real = index ? opened.extraWithin?.[index - 1] : opened.within;
+            if (standIn && real)
+            {
+                copyCorner(frame, into ? real : standIn, into ? standIn : real, real);
+            }
         }
-        const targets = [command.target, ...command.extra];
-        return clearColor === undefined ? { targets }
-            : { targets, clearValues: targets.map(()=>clearColor) };
+    }
+
+    /** @param {any} frame @param {any} pass @param {any} opened */
+    function giveBack(frame, pass, opened){
+        if (pass && opened?.within)
+        {
+            copyStandIns(frame, opened, false);
+        }
     }
 
     /**
-     * @param {any} frame @param {any[]} pipelines
+     * After an upload or a copy, reopen the pass loading what was there.
+     * The clear belongs only to its first opening.
+     * @param {any} frame @param {any} opened @param {boolean} load
+     */
+    function openPass(frame, opened, load){
+        const value = load ? undefined : opened.clearColor;
+        if (opened.within && value === undefined)
+        {
+            copyStandIns(frame, opened, true);
+        }
+        const depthStencilAttachment = opened.depth ? depthAttachment(opened, load) : undefined;
+        if (!opened.extra)
+        {
+            // The command already names the target and the clear. Hand the
+            // backend that command with the attachment for this opening.
+            opened.clear = value !== undefined;
+            opened.clearValue = value;
+            opened.depthStencilAttachment = depthStencilAttachment;
+            return countingPass(frame, opened);
+        }
+        const targets = [opened.target, ...opened.extra];
+        return countingPass(frame, value === undefined ? { targets, depthStencilAttachment }
+            : { targets, clearValues: targets.map(()=>value), depthStencilAttachment });
+    }
+
+    /**
+     * @param {any} frame
      * @param {any} recorded @param {any} surface
      * @param {number} [cut]  draws played before the rest are passed over; -1 all
      */
-    function replayInto(frame, pipelines, recorded, surface, cut = -1){
+    function replayInto(frame, recorded, surface, cut = -1){
         const droppedShaders = skipShaders();
         /** Draws reached so far, against `cut`. */
         let drawsReached = 0;
@@ -12873,60 +13034,6 @@ export function createRenderer(options){
         let viewport = null;
         /** @type {any} */
         let scissor = null;
-        /**
-         * Every target of a stand-in pass into its stand-in (`toStandIn`), or
-         * back out of it.
-         *
-         * @param {boolean} toStandIn
-         */
-        const copyStandIns = toStandIn=>{
-            const pairs = [[opened.target, opened.within],
-                ...(opened.extra ?? []).map((/** @type {any} */ one, /** @type {number} */ at)=>
-                    [one, opened.extraWithin?.[at]])];
-            for (const [standIn, real] of pairs)
-            {
-                if (standIn && real)
-                {
-                    copyCorner(frame, toStandIn ? real : standIn, toStandIn ? standIn : real, real);
-                }
-            }
-        };
-        // A pass drawing into a stand-in gives the target its pixels back as
-        // it closes: before anything else reads or writes the target.
-        const giveBack = ()=>{
-            if (pass && opened?.within)
-            {
-                copyStandIns(false);
-            }
-            pass = null;
-        };
-        // An upload or a copy closes the pass it lands in; the pass is
-        // reopened, loading what is there, before the next command that
-        // needs one.
-        const reopen = ()=>{
-            if (pass || !opened)
-            {
-                return;
-            }
-            if (opened.within)
-            {
-                copyStandIns(true);
-            }
-            pass = countingPass(frame, {
-                ...colourTargetsOf(opened, undefined),
-                depthStencilAttachment: opened.depth
-                    ? depthAttachment({ depth: opened.depth })
-                    : undefined,
-            });
-            if (viewport)
-            {
-                pass.setViewport(viewport);
-            }
-            if (scissor)
-            {
-                pass.setScissor(scissor);
-            }
-        };
         const commands = recorded.commands;
         for (let played = 0; played < commands.length; played++)
         {
@@ -12954,24 +13061,15 @@ export function createRenderer(options){
             }
             if (command.kind === 'pass')
             {
-                giveBack();
+                giveBack(frame, pass, opened);
                 opened = widened(command);
                 drawArea = reachableArea(command.target);
-                if (opened.within && command.clearColor === undefined)
-                {
-                    copyStandIns(true);
-                }
-                pass = countingPass(frame, {
-                    ...colourTargetsOf(opened, command.clearColor),
-                    depthStencilAttachment: command.depth
-                        ? depthAttachment(command)
-                        : undefined,
-                });
+                pass = openPass(frame, opened, false);
                 continue;
             }
             if (command.kind === 'upload')
             {
-                giveBack();
+                giveBack(frame, pass, opened);
                 // The frame holds its uploads' keys until it is let go of: one
                 // missing is the frame's texels lost, not an upload to skip.
                 if (!texelStore.has(command.key))
@@ -12987,8 +13085,8 @@ export function createRenderer(options){
             }
             if (command.kind === 'mips')
             {
-                giveBack();
-                const made = pipelines[command.pipeline];
+                giveBack(frame, pass, opened);
+                const made = command.build;
                 if (made.status === 'rejected')
                 {
                     failure(made.reason);
@@ -13002,8 +13100,8 @@ export function createRenderer(options){
             }
             if (command.kind === 'stretch')
             {
-                giveBack();
-                const made = pipelines[command.pipeline];
+                giveBack(frame, pass, opened);
+                const made = command.build;
                 if (made.status === 'rejected')
                 {
                     failure(made.reason);
@@ -13017,7 +13115,7 @@ export function createRenderer(options){
             }
             if (command.kind === 'copy')
             {
-                giveBack();
+                giveBack(frame, pass, opened);
                 frame.copyTexture(
                     { texture: command.source.texture, mipLevel: command.source.mipLevel ?? 0,
                         origin: { ...command.sourceOrigin, z: command.source.layer ?? 0 } },
@@ -13031,8 +13129,8 @@ export function createRenderer(options){
             }
             if (command.kind === 'depthWrite')
             {
-                giveBack();
-                const made = pipelines[command.pipeline];
+                giveBack(frame, pass, opened);
+                const made = command.build;
                 if (made.status === 'rejected')
                 {
                     failure(made.reason);
@@ -13044,7 +13142,18 @@ export function createRenderer(options){
                 pass = null;
                 continue;
             }
-            reopen();
+            if (!pass && opened)
+            {
+                pass = openPass(frame, opened, true);
+                if (viewport)
+                {
+                    pass.setViewport(viewport);
+                }
+                if (scissor)
+                {
+                    pass.setScissor(scissor);
+                }
+            }
             if (command.kind === 'viewport')
             {
                 // Setting the viewport sets the scissor to it, so a pass
@@ -13066,7 +13175,7 @@ export function createRenderer(options){
             {
                 continue;
             }
-            const outcome = pipelines[command.pipeline];
+            const outcome = command.build;
             if (outcome.status === 'rejected')
             {
                 failure(outcome.reason);
@@ -13095,7 +13204,7 @@ export function createRenderer(options){
                     target: opened.target,
                     clear: false,
                     depthStencilAttachment: opened.depth
-                        ? depthAttachment({ depth: opened.depth })
+                        ? depthAttachment(opened, true)
                         : undefined,
                 });
                 if (viewport)
@@ -13148,7 +13257,7 @@ export function createRenderer(options){
                 drawInOrder(pass, command);
             }
             endCounting(pass, slot);
-            counters.draws++;
+            figures.draws++;
             if (command.check?.probe && opened)
             {
                 // The target as this draw left it. The copy closes the pass,
@@ -13229,9 +13338,8 @@ export function createRenderer(options){
                     held.data.set(check.uniforms);
                     hostBlock.unlock(held);
                 }
-                const alternate = check.alternate >= 0
-                    && pipelines[check.alternate]?.status === 'fulfilled'
-                    ? pipelines[check.alternate].value
+                const alternate = check.alternate?.status === 'fulfilled'
+                    ? check.alternate.value
                     : null;
                 const stage0 = command.stageBindings[0];
                 const freshView = check.sampled
@@ -13293,9 +13401,8 @@ export function createRenderer(options){
                             : null,
                     }],
                     ['newshader', {
-                        pipeline: check.alternateShader >= 0
-                            && pipelines[check.alternateShader]?.status === 'fulfilled'
-                            ? pipelines[check.alternateShader].value
+                        pipeline: check.alternateShader?.status === 'fulfilled'
+                            ? check.alternateShader.value
                             : null,
                     }],
                 ];
@@ -13351,9 +13458,8 @@ export function createRenderer(options){
                     }
                     check[name] = frame.snapshot(scratch.target);
                 }
-                const quadPipeline = check.quad >= 0
-                    && pipelines[check.quad]?.status === 'fulfilled'
-                    ? pipelines[check.quad].value
+                const quadPipeline = check.quad?.status === 'fulfilled'
+                    ? check.quad.value
                     : null;
                 if (quadPipeline)
                 {
@@ -13404,7 +13510,7 @@ export function createRenderer(options){
                     target: opened.target,
                     clear: false,
                     depthStencilAttachment: opened.depth
-                        ? depthAttachment({ depth: opened.depth })
+                        ? depthAttachment(opened, true)
                         : undefined,
                 });
                 if (viewport)
@@ -13417,30 +13523,30 @@ export function createRenderer(options){
                 }
             }
         }
-        giveBack();
+        giveBack(frame, pass, opened);
         if (surface)
         {
             frame.present(surface);
         }
     }
 
-    /** @param {any} command a pass command with a depth target */
-    function depthAttachment(command){
+    /** @param {any} command a pass command with a depth target @param {boolean} load */
+    function depthAttachment(command, load){
+        const depth = load ? undefined : command.clearDepth;
+        const stencil = load ? undefined : command.clearStencil;
+        /** @type {any} */
         const attachment = {
             view: command.depth.view,
-            depthLoadOp: command.clearDepth === undefined ? 'load' : 'clear',
+            depthLoadOp: depth === undefined ? 'load' : 'clear',
             depthStoreOp: 'store',
-            depthClearValue: command.clearDepth === undefined ? 1 : command.clearDepth,
+            depthClearValue: depth === undefined ? 1 : depth,
         };
-        if (!hasStencil(command.depth.format))
+        if (hasStencil(command.depth.format))
         {
-            return attachment;
+            attachment.stencilLoadOp = stencil === undefined ? 'load' : 'clear';
+            attachment.stencilStoreOp = 'store';
+            attachment.stencilClearValue = stencil === undefined ? 0 : stencil;
         }
-        return {
-            ...attachment,
-            stencilLoadOp: command.clearStencil === undefined ? 'load' : 'clear',
-            stencilStoreOp: 'store',
-            stencilClearValue: command.clearStencil === undefined ? 0 : command.clearStencil,
-        };
+        return attachment;
     }
 }

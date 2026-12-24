@@ -7,8 +7,9 @@
 /**
  * first-form - a region formed for the first time: stopped where its code never ran, which
  * the walk itself asks (`ran` of `formRegion`), and where other regions hold its code
- * (`translated-once.js`). The engine's thread and a translator
- * both form here, each with its own way to the bytes and to what the running regions hold.
+ * (`translated-once.js`). And one formed again for the callees its indirect calls were seen to
+ * go to (`formAgain`). The engine's thread and a translator both form here, each with its own
+ * way to the bytes and to what the running regions hold.
  */
 
 import { releaseBlocks } from '../region.js';
@@ -54,4 +55,54 @@ export function formFirst({ form, seen, running, note }, entryTop, seam){
     const region = form({ stops: [...held, ...stops ?? []], bases }, false);
     releaseBlocks(reachable);
     return { region, unrun, held };
+}
+
+/**
+ * What a running region is formed again for: `targets` every callee its calls are to have, by
+ * the call's address, `added` those new to it, `quiet` whether a call of it is to be sampled no
+ * more; `stops` and `bases` as it was formed with.
+ * @typedef {{ targets: [number, number[]][], added: [number, number[]][], quiet: boolean,
+ *     stops?: number[], bases?: [number, number][] }} Again
+ */
+/**
+ * The region formed so, or none where no callee new to it could be formed in - a small leaf
+ * is - and nothing else is gained; and by call the callees that could not, with why.
+ *
+ * @param {(told: { targets: [number, number[]][], stops?: number[],
+ *     bases?: [number, number][] }) => Region} form @param {Again} again
+ * @returns {{ region: Region | null, missed: [number, number[], string][] }}
+ */
+export function formAgain(form, { targets, added, quiet, stops, bases }){
+    const region = form({ targets, stops, bases });
+    const { blocks } = region;
+    const starts = new Set(blocks.map(block=>block.start));
+    /** @type {[number, number[], string][]} */
+    const missed = [];
+    // Formed without the profile at a quiet call, the region is worth publishing whether or
+    // not a callee was formed in.
+    let taken = quiet;
+    for (const [site, callees] of added)
+    {
+        const at = blocks.find(block=>site >= block.start && site < block.end);
+        // A callee's far branch the region left as cold (`coldBranch`), taken often: followed,
+        // its callee was formed in with it, or is too large for that now and stays a wasm
+        // call, the branch no longer in the region - which no longer leaves there either way.
+        // A call is in its region however its callees went.
+        if (at === undefined)
+        {
+            taken = true;
+            continue;
+        }
+        const out = callees.filter(target=>!starts.has(target));
+        taken ||= out.length < callees.length;
+        if (out.length > 0)
+        {
+            missed.push([site, out, at.exit.apart ?? 'full']);
+        }
+    }
+    if (!taken)
+    {
+        releaseBlocks(region);
+    }
+    return { region: taken ? region : null, missed };
 }

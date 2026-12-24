@@ -364,6 +364,19 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/read/first-calls.mjs",
+   "category": "read",
+   "question": "Which long slices are V8 compiling a wasm function as it is first called, on which thread, and how large are those functions?",
+   "command": "node tools/read/first-calls.mjs <trace.json> [<reports/game-STAMP>] [--window 300] [--top 5] (a run of game.mjs with a --chrome-flag for each flag the file's head names, and --journal kernel.slice=debug)",
+   "tests": [
+    "tools/read/first-calls.test.js"
+   ],
+   "sample": "$ first-calls.mjs trace.json tools/run/reports/game-<stamp> --top 3\nthread 21231:21260: 5688 first calls, 6784 ms; the longest #28 145 KB 87 ms (cpu 42), #23 120 KB 83 ms (cpu 39), #27 149 KB 78 ms (cpu 39), ...\n     96.26 s: 296 of 300 ms in 9: #28 145 KB 87 ms (cpu 42), #25 149 KB 75 ms (cpu 37), #23 145 KB 52 ms (cpu 41), #26 144 KB 43 ms (cpu 40), #24 145 KB 38 ms (cpu 34)\n     83.11 s: 244 of 300 ms in 62: #23 115 KB 46 ms (cpu 26), #63 93 KB 41 ms (cpu 17), ...\n...\nslices of 60 ms and more: 590 of their 747 ms in first calls of thread 21231:21260, the clocks laid where that is most\n     96.60 s main 297 ms, 106535 instructions: 296 ms in 9 first calls: #28 145 KB 87 ms (cpu 42), #25 149 KB 75 ms (cpu 37), ...\n     63.44 s main 90 ms, 811536 instructions: 0 ms in 0 first calls\n    100.71 s main 86 ms, 100094 instructions: 84 ms in 3 first calls: #23 120 KB 83 ms (cpu 39), ...\n...",
+   "source": "Doom 3's demo in game/demo_mc_underground, one run, game.mjs --worker --graphics-worker --coi --fake-gpu --memory 512 --executors 2 --run-seconds 150 --journal kernel.slice=debug on 9ef811f0c with throwaway clocks in the run loop, headless Chromium 1243, a 4-core cloud VM, 2026-12-24",
+   "read": "V8 compiles most wasm functions when they are first called, on the thread that calls, and a slice of guest code then lasts long with few instructions. 'cpu' is the processor time of the compile: far under its ms, the machine was busy with something else. The number after # is the function's index in its module; the trace does not name the module. The two files have no clock in common: the journal is laid on the trace where the long slices hold the most first calls, so a small share of them held means no fit and nothing learnt. A thread is a number; the engine's is the one the slices fit. A slice with no first call in it was long for another reason: long-frames.mjs.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/read/long-frames.mjs",
    "category": "read",
    "question": "What was the engine's thread in through every frame past 15 ms and every slice past 5 ms, by name, summed over a run?",
@@ -689,7 +702,7 @@
    "tests": [],
    "sample": "remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3\nrun 1: engine 1.69 ms a frame (min 1.48, max 3.18); worker 3.44 ms a frame (min 2.84)\nrun 2: engine 2.20 ms a frame (min 1.82, max 3.03); worker 3.81 ms a frame (min 3.28)\nrun 3: engine 2.02 ms a frame (min 1.75, max 2.93); worker 3.53 ms a frame (min 3.14)\nallocated a frame, sampled: engine 44 KB, worker 175 KB; a draw: engine 74 bytes, worker 299 bytes\n  engine   11 KB  readU32 pointers.fixture.js:123\n  engine    7 KB  subarray :0 <- window pointers.fixture.js:128\n  engine    3 KB  take write-stamps.js:31\n  engine    3 KB  commandObjects commands.js:291\n  engine    3 KB  call replay.js:1835\n  engine    2 KB  unwrap replay.js:882\n  worker   68 KB  constantBlocks programmable.js:197\n  worker   12 KB  splice :0 <- noteRead buffers.js:306\n  worker   12 KB  noteRead buffers.js:306\n  worker    3 KB  take write-stamps.js:31\n  worker    3 KB  get timeOrigin performance:154\n  worker    3 KB  sleptAsync bell.js:876",
    "source": "node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on 59ac02d38 with the engine's time as of this change, node 24.22.3 on a 4-core Linux VM, 2026-12-22",
-   "read": "A line a run: the median over the frames after the warm ones of the engine's time a frame (in the device's calls, less the worker's takes made in them, and without what the bench spends writing the ring) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller, under a line that says whether each site is told from the caller it may have been compiled into (it is under node's --no-turbo-inlining --no-maglev-inlining: 99 KB a frame made in a one-line function read as 0 without them); the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.",
+   "read": "A line a run: the median over the frames after the warm ones of the engine's time a frame (in the device's calls, less the worker's takes made in them, and without what the bench spends writing the ring) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller, under a line that says whether each site is told from the caller it may have been compiled into (it is under node's --no-turbo-inlining --no-maglev-inlining: 99 KB a frame made in a one-line function read as 0 without them); the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.\n\nObjects from the first frame keep their ids. Later ids count from that boundary across\nall frames, so a copy encoder needed only for a partial first upload cannot shift every\nlater id.",
    "kind": "instrument"
   },
   {
@@ -928,7 +941,7 @@
    "category": "gates",
    "kind": "gate",
    "browser": true,
-   "question": "Do vertex streams a stage pulls itself match WebGPU's own fetch? (CI)",
+   "question": "Do vertex streams a stage pulls itself match WebGPU's own fetch, and is a normalised number the nearest float? (CI)",
    "command": "npm run cdp:pull",
    "tests": []
   },
@@ -1092,6 +1105,17 @@
    "command": "node tools/checks/check-code-width.mjs [--list]",
    "tests": [
     "tools/checks/check-code-width.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/check-stale-views.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does core make a view of a shared memory by memory.buffer, which a thread sees short for a while after another grew it, instead of bufferReaching or viewReaching?",
+   "command": "node tools/checks/check-stale-views.mjs [src]",
+   "tests": [
+    "tools/checks/check-stale-views.test.js"
    ]
   },
   {
@@ -1640,6 +1664,18 @@
    ]
   },
   {
+   "path": "tools/checks/check-cellar-commit.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does this tree stand with the commit of Cellar it needs (tools/checks/cellar-commit.json), or were its tests run over another?",
+   "command": "node tools/checks/check-cellar-commit.mjs",
+   "tests": [],
+   "parts": [
+    "tools/checks/cellar-commit.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-cork-settings.mjs",
    "category": "checks",
    "kind": "check",
@@ -1721,6 +1757,16 @@
    "browser": false,
    "question": "Rewrite the reference samples the MPEG layer III decoder is held to (minimp3 from git history)",
    "command": "node tools/generators/mp3-fixtures.mjs --reference <dir>/minimp3.js",
+   "tests": [],
+   "parts": []
+  },
+  {
+   "path": "tools/generators/films.mjs",
+   "category": "generators",
+   "kind": "generator",
+   "browser": false,
+   "question": "Rewrite the films the video decoder is held to, and what the reference build decodes them to (ffmpeg)",
+   "command": "node tools/generators/films.mjs --reference <checkout> --wasm <video-decoder.wasm>",
    "tests": [],
    "parts": []
   },
@@ -1965,6 +2011,17 @@
    ],
    "parts": [
     "tools/lib/qemu-count.c"
+   ]
+  },
+  {
+   "path": "tools/lib/cellar-commit.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "How does the Cellar in node_modules stand to the commit this tree needs: right, wrong, or not measured?",
+   "command": "",
+   "tests": [
+    "tools/lib/cellar-commit.test.js"
    ]
   },
   {
@@ -2300,6 +2357,15 @@
    "browser": false,
    "question": "A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport",
    "command": "node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/d3d11-frames-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 11 program of either width shaped like a game's frame: draws that map and update constants, polled occlusion queries, the pipeline read back by the getters and a present a frame, for counting what each of its calls costs in crossings",
+   "command": "node tools/fixtures/d3d11-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [SAVES] [64]",
    "tests": []
   },
   {

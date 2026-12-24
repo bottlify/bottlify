@@ -46,6 +46,7 @@ import {
 } from './constants.js';
 import { DEVICE_DESCRIPTIONS } from './caps.js';
 import { D3D7_COMMANDS } from './commands.js';
+import { commandRefusals } from '../d3d8/commands.js';
 import { DRAW } from '../seam/block.js';
 import { D3DCLEAR, D3DLOCK, D3DFMT_INDEX, D3DTSS } from '../d3d8/constants.js';
 import { createDefaultRenderStates } from '../d3d8/renderstates.js';
@@ -642,21 +643,22 @@ export function createDirect3D7(ddraw, services = {}){
              * The whole buffer, always: D3D7 has no offset or size to lock.
              *
              * @param {number} flags DDLOCK
-             * @param {{ data?: number, size?: number }} out
+             * @param {{ data?: number, size?: number } | null} out  Null on replay.
              */
             Lock(flags, out){
                 // A buffer locked is locked again, its memory handed out once
                 // more, and one Unlock ends both (Wine's ddraw7
                 // test_process_vertices).
-                if (locked)
+                if (out)
                 {
                     out.data = base;
                     out.size = length;
+                }
+                if (locked)
+                {
                     return D3D_OK;
                 }
                 locked = true;
-                out.data = base;
-                out.size = length;
                 if (renderer)
                 {
                     renderer.lockBuffer(buffer, 0, length, bufferLockFlags(flags >>> 0));
@@ -712,19 +714,20 @@ export function createDirect3D7(ddraw, services = {}){
              * before the first draw that does (`seam/d3d7.js`). A buffer that
              * only ever feeds ProcessVertices is then never read here at all.
              *
-             * @param {{ data?: number, size?: number }} out
+             * @param {{ data?: number, size?: number } | null} out  Null on replay.
              */
             LockInPlace(out){
-                if (locked)
+                if (out)
                 {
                     out.data = base;
                     out.size = length;
+                }
+                if (locked)
+                {
                     return D3D_OK;
                 }
                 locked = true;
                 inPlace = true;
-                out.data = base;
-                out.size = length;
                 return D3D_OK;
             },
 
@@ -850,6 +853,10 @@ export function createDirect3D7(ddraw, services = {}){
         const stateBlocks = new Map();
         /** @param {(token: number, draws: boolean) => void} visit */
         const visitStateBlocks = visit=>{
+            if (!stateBlocks.size)
+            {
+                return;
+            }
             // These blocks hold no state the draw checks read.
             for (const token of stateBlocks.keys())
             {
@@ -1321,6 +1328,8 @@ export function createDirect3D7(ddraw, services = {}){
         };
         const stopWatchingColor = ddraw.watchColorFills?.(colorFilled) ?? (()=>{});
 
+        const refusedCommand = commandRefusals((key, detail)=>
+            services.divergence?.('IDirect3DDevice7::commands', detail));
         const device = {
             description,
             get refCount(){
@@ -1390,35 +1399,25 @@ export function createDirect3D7(ddraw, services = {}){
              * mistake: its routine answered D3D_OK.
              *
              * @param {import('../internal/guest-span.js').ByteSource} records @param {readonly any[]} [objects]
+             * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
              */
-            commands(records, objects = []){
-                return D3D7_COMMANDS.runCommands(device, records, objects, (name, hr)=>
-                    services.divergence?.('IDirect3DDevice7::commands', name === 'commands'
-                        ? 'a command ring held a record its routines could not have written'
-                        : `${name} made in the guest was answered D3D_OK; the device answers ${
-                            hr.toString(16)}`));
+            commands(records, objects = [], from, to){
+                return D3D7_COMMANDS.runCommands(device, records, objects,
+                    refusedCommand, from, to);
             },
 
             /**
              * What the command routines check a call against (`seam/shadow.js`):
-             * a scene, a depth surface -- of which this version's Clear asks
-             * no more, stencil or not -- the target's size and the planes.
-             *
-             * @returns {import('../seam/shadow.js').ShadowRingState}
+             * a scene, a depth surface (Clear asks no more, stencil or not),
+             * the target's size and the planes.
+             * @param {import('../seam/shadow.js').RingWriter} write
              */
-            ringState(){
+            ringState(write){
                 const depth = attachedDepth(renderTarget) !== null;
-                return {
-                    drawable: (inScene ? DRAW.SCENE : 0)
-                        | (depth ? DRAW.DEPTH | DRAW.STENCIL : 0),
-                    targetWidth: renderTarget.width,
-                    targetHeight: renderTarget.height,
-                    clipPlanes: 32,
-                    taken: [],
-                    cooperative: 0,
-                    strides,
-                    visitStateBlocks,
-                };
+                write.draw((inScene ? DRAW.SCENE : 0) | (depth ? DRAW.DEPTH | DRAW.STENCIL : 0),
+                    renderTarget.width, renderTarget.height, 32, 0, 0);
+                write.strides(strides);
+                write.blocks(visitStateBlocks);
             },
 
             BeginScene(){

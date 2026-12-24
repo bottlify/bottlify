@@ -212,6 +212,9 @@ export function createBell(run){
     };
 }
 
+/** How long a slice waited for with the event loop held may say nothing (`runSlice`). */
+const SILENT_MS = 60_000;
+
 /**
  * Opens executor `index` of the process whose first executor is `host`.
  *
@@ -227,6 +230,7 @@ export function createBell(run){
  *         refused: (refusal: any) => void,
  *         pageFile?: import('@bottlify/cellar').PageFile | null,
  *         warm?: (space: string, key: string) => boolean | string | Promise<void>,
+ *         thread?: (id: number) => void,
  *         lost: (detail: string) => void },
  *     storeFailed: (detail: string) => void }} options
  *     host: the process's cork host, made for `config.executors`; run: the run's memory as
@@ -239,7 +243,8 @@ export function createBell(run){
  *     space), where a record of the store the executor asks for is put once and read in place;
  *     account: what the executor's takes of the run's account ask across its link, as the
  *     process's own host does here (`memoryRoom`, `onMemoryRefused`, `pageFile`, `onLoss`):
- *     functions cross no worker, the link's calls do; storeFailed: a record of the store it
+ *     functions cross no worker, the link's calls do; `thread` is told its thread's id in the
+ *     run's memory; storeFailed: a record of the store it
  *     asked for that was not written or read, said as a loss
  */
 export async function createRemoteExecutor({ host, index, engineUrl, config, run,
@@ -492,6 +497,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     // and how it ended; a trap's value, answered with what the answer did to it.
     /** @type {import('@bottlify/cellar').Link} */
     let link;
+    /** Its thread's, in the run's memory. @type {number} */
+    let id;
     // Its values whose length no protocol bounds - a report, a record of the store - cross
     // in places of the run's memory (`linkSide`).
     const side = linkSide({ lost: detail=>account.lost(`executor ${index}: ${detail}`),
@@ -563,7 +570,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         const warm = host.compiledInterpreter?.() ?? null;
         try
         {
-            ({ link } = await attach(warm));
+            ({ link, id } = await attach(warm));
         }
         catch (e){
             // A synchronous clone refusal delivered nothing. Cellar
@@ -573,8 +580,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             {
                 throw e;
             }
-            ({ link } = await attach(null));
+            ({ link, id } = await attach(null));
         }
+        account.thread?.(id);
         link = side.open(link);
         ready = true;
         // Its link is pumped here, not served: its `built` is handled as it comes.
@@ -747,12 +755,13 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             return slice;
         },
         /**
-         * Runs a slice to its end, answering what it raises.
+         * Runs a slice to its end, answering what it raises. It holds the event loop, by which
+         * the word comes that a worker is gone: past `silentMs` with nothing rung it is over.
          *
-         * @param {number} budget
+         * @param {number} budget @param {number} [silentMs]
          * @returns {RemoteSlice}
          */
-        runSlice(budget){
+        runSlice(budget, silentMs = SILENT_MS){
             executor.start(budget);
             for (;;)
             {
@@ -762,7 +771,12 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 {
                     return ended;
                 }
-                bell.wait(seen);
+                bell.wait(seen, silentMs);
+                if (bell.rung() === seen)
+                {
+                    throw new Error(`executor ${index}: no word of its slice for ${silentMs} ms,`
+                        + ' its worker gone or stuck');
+                }
             }
         },
         /**

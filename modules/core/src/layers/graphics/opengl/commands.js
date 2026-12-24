@@ -44,7 +44,7 @@
 import {
     commandSet, commandWord, placedRecords, recordWords, walkWords, wordBase,
 } from '../d3d8/commands.js';
-import { SpanWords } from '../internal/span-words.js';
+import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 import { COMMAND } from '../seam/block.js';
 import { BytePieces, ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
@@ -663,13 +663,14 @@ export function markRing(records, since, keep){
     const words = Math.floor(records.byteLength / 4);
     for (let at = 0; at < words;)
     {
+        // In their order: the words are copied from the one asked for on (`SpanWords`).
+        const slot = near ? near.at(at) : placed[base + at];
         const length = (near ? near.at(at + 1) : placed[base + at + 1]) >>> 2;
         if (length === 0 || at + length > words)
         {
             break;
         }
-        const entry = length < KEPT_RECORD_WORDS ? undefined
-            : ELEMENTS[commandWord(all, base + at)];
+        const entry = length < KEPT_RECORD_WORDS ? undefined : ELEMENTS[slot];
         const elements = entry?.elements;
         if (entry && elements)
         {
@@ -700,8 +701,8 @@ export function markRing(records, since, keep){
 }
 
 /** The words of `markRing`'s walk and then `ringRun`'s, and those `playPieces` reads. */
-const WALKED = new SpanWords();
-const PIECES = new SpanWords();
+const WALKED = lastingSpanWords();
+const PIECES = lastingSpanWords();
 
 /** `markRing`'s answer, its own. */
 const MARKED = { draws: /** @type {number[]} */ ([]), count: 0, written: 0 };

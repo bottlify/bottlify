@@ -2017,11 +2017,7 @@ export function showKey(targetFormat){
 
 /** @returns {{ code: string, label: string }} */
 export function generateShow(){
-    const code = `struct ShowUniforms {
-    unused: vec4f,
-};
-@group(0) @binding(0) var<uniform> uniforms: ShowUniforms;
-@group(0) @binding(1) var sourceTexture: texture_2d<f32>;
+    const code = `@group(0) @binding(1) var sourceTexture: texture_2d<f32>;
 @group(0) @binding(2) var sourceSampler: sampler;
 
 struct ShowVertex {
@@ -2041,7 +2037,6 @@ fn vertexMain(@builtin(vertex_index) index: u32) -> ShowVertex {
 
 @fragment
 fn fragmentMain(input: ShowVertex) -> @location(0) vec4f {
-    let unused = uniforms.unused;
     return vec4f(textureSample(sourceTexture, sourceSampler, input.uv).rgb, 1.0);
 }
 `;

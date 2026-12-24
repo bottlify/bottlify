@@ -47,6 +47,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { generationOf } from '../webgpu/internal/object-cache.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import {
     clear as referenceClear, createReferenceSurface, toBase64,
 } from '../webgpu/internal/reference.js';
@@ -467,6 +468,30 @@ test('recorded: the triangle is one pipeline, its state, and one draw', async()=
     }
 });
 
+test('each new pipeline of a frame is built from its own draw\'s state, not the last\'s', async()=>{
+    // The state is one object filled again at each draw, and a pipeline is built over turns.
+    const h = harness();
+    const { vertices } = bindTriangle(h, TRIANGLE, [1, 0, 0, 1]);
+    const { device } = h;
+    const [LINES, STRIP, LIST] = [D3D10_PRIMITIVE_TOPOLOGY.LINELIST,
+        D3D10_PRIMITIVE_TOPOLOGY.TRIANGLESTRIP, D3D10_PRIMITIVE_TOPOLOGY.TRIANGLELIST];
+    for (const [topology, stride, mask] of [[LINES, 16, 0xffffffff], [STRIP, 32, 1],
+        [LIST, 48, 0xffffffff]])
+    {
+        device.IASetPrimitiveTopology(topology);
+        device.IASetVertexBuffers(0, [vertices], [stride], [0]);
+        device.OMSetBlendState(null, null, mask);
+        device.Draw(3, 0);
+    }
+    await h.present();
+    assert.deepEqual(h.gpu.of('createRenderPipeline').map(({ descriptor })=>[
+        descriptor.primitive.topology, descriptor.vertex.buffers[0].arrayStride,
+        descriptor.multisample.mask, descriptor.label.split('|')[6]]), [
+        ['line-list', 16, 0xffffffff, 'line-list'], ['triangle-strip', 32, 1, 'triangle-strip'],
+        ['triangle-list', 48, 0xffffffff, 'triangle-list']]);
+    assert.deepEqual(h.divergences, []);
+});
+
 test('a second frame with the same state reuses the pipeline and draws again', async()=>{
     const h = harness();
     bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
@@ -478,6 +503,29 @@ test('a second frame with the same state reuses the pipeline and draws again', a
     assert.equal(h.gpu.count('draw'), 2);
     assert.equal(h.gpu.count('submit'), 2);
     assert.equal(h.device.diagnostics().pipelines, 1);
+});
+
+test('a draw whose pipeline is made asks the shader translator for nothing: what its stages'
+    + ' bind was read once a shader', async()=>{
+    // A stride of whole words is fetched by the GPU; one of 18 bytes the vertex stage reads itself.
+    for (const stride of [16, 18])
+    {
+        const h = harness();
+        const { vertices } = bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+        h.device.IASetVertexBuffers(0, [vertices], [stride], [0]);
+        const frame = async()=>{
+            for (let draw = 0; draw < 20; draw++)
+            {
+                h.device.Draw(3, 0);
+            }
+            await h.present();
+        };
+        await frame();
+        assert.equal(await bytesMadeIn('/d3d10/wgsl.js', frame, { idle: ['/d3d10/wgsl.js'] }), 0,
+            `a stride of ${stride}`);
+        assert.equal(h.gpu.count('createRenderPipeline'), 1);
+        assert.deepEqual(h.divergences, []);
+    }
 });
 
 test('a draw with no viewport, target or vertex shader draws nothing and is counted', async()=>{

@@ -915,6 +915,23 @@ test('a viewport past its target is taken, and draws keep its mapping', async()=
         && args[2] === 8 && args[3] === 16), 'the viewport reaches the pass as it was set');
 });
 
+test('Clear clips just the rectangles named by the count to both limits', async()=>{
+    const h = harness({ width: 8, height: 8 });
+    const { device } = h;
+    assert.equal(device.SetScissorRect({ left: 2, top: 1, right: 20, bottom: 5 }), D3D_OK);
+    assert.equal(device.SetRenderState(D3DRS.SCISSORTESTENABLE, 1), D3D_OK);
+    const areas = [{ x1: 0, y1: 2, x2: 12, y2: 6 }, { x1: 2, y1: 1, x2: 4, y2: 4 }];
+    assert.equal(device.Clear(1, areas, D3DCLEAR.TARGET, 0, 1, 0), D3D_OK);
+    assert.equal(device.Clear(0, null, D3DCLEAR.TARGET, 0, 1, 0), D3D_OK);
+    await h.present();
+    const cuts = device.diagnostics().lastFrame
+        .filter((/** @type {any} */ command)=>command.kind === 'scissor')
+        .map((/** @type {any} */ command)=>command.rect);
+    const whole = { x: 0, y: 0, width: 8, height: 8 };
+    assert.deepEqual(cuts, [{ x: 2, y: 2, width: 6, height: 3 }, whole,
+        { x: 2, y: 1, width: 6, height: 4 }, whole]);
+});
+
 test('a draw under the scissor test is cut to the scissor rectangle, and only then', async()=>{
     // D3DRS_SCISSORTESTENABLE with SetScissorRect "defines the rendering area
     // within the render target" (Microsoft's IDirect3DDevice9::SetScissorRect)

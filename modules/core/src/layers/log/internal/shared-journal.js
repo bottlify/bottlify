@@ -31,6 +31,7 @@
  * report; what crosses to a reader is their places.
  */
 
+import { bufferNow } from '../../../system/buffer-now.js';
 import { createDictionaryMemory, createJournalMemory as createRecords,
     dictionaryBytes, journalBytes, openDictionary, openJournal } from '@bottlify/cellar';
 
@@ -73,8 +74,7 @@ const RECORD_HEADER = 16;
  *
  * @param {JournalBuffers['dictionary']} place
  */
-const dictionaryMemory = ({ memory, at })=>({ at, buffer: /** @type {SharedArrayBuffer} */ (
-    memory instanceof WebAssembly.Memory ? memory.buffer : memory) });
+const dictionaryMemory = ({ memory, at })=>({ at, buffer: bufferNow(memory) });
 
 /**
  * @typedef {Object} DecodedRecord
@@ -143,12 +143,12 @@ const align = (value, to)=>Math.ceil(value / to) * to;
  * names go into the dictionary under its thread's identity, which any thread may
  * share.
  *
- * @param {JournalViews} memory
+ * @param {JournalViews} views
  * @param {import('@bottlify/cellar').Identity} identity  the writing thread's
  */
-export function createJournalWriter(memory, identity){
-    const { journal } = memory;
-    const names = openDictionary(dictionaryMemory(memory.buffer.dictionary), { identity });
+export function createJournalWriter(views, identity){
+    const { journal } = views;
+    const names = openDictionary(dictionaryMemory(views.buffer.dictionary), { identity });
     /** Records too big for the journal, which cannot be written at all. */
     let oversized = 0;
 

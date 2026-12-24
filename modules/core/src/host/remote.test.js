@@ -12,8 +12,9 @@ import { createMemory } from '@bottlify/cellar';
 import { createApp } from './create.js';
 import { createRemoteApp } from './remote.js';
 import {
-    postAsItIs, serveEngine, watchFrom, WORKER_YIELD_MS,
+    postAsItIs, serveEngine, watchFrom,
 } from './serve.js';
+import { WORKER_YIELD_MS } from './engine-pacing.js';
 import { serveKeeper } from './keeper.js';
 import { openFrameClock } from './frame-clock.js';
 import { PAGE_YIELD_MS } from '../app.js';
