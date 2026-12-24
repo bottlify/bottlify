@@ -3947,6 +3947,27 @@ export function createCorkHost(config){
             section?.leave();
         }
     };
+    /**
+     * What a slice looks at as it begins, for an executor that runs none yet: how the space's
+     * run may be read, what the others wrote over code, how far the memory reaches. Code taken
+     * before that is of a kind the first slice lets go of.
+     */
+    const catchUp = ()=>{
+        section?.enter();
+        try
+        {
+            followRun();
+            if (sharedAt >= 0)
+            {
+                runtime.takeCodeWrites();
+            }
+            fitRam();
+        }
+        finally
+        {
+            section?.leave();
+        }
+    };
     /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
     const runSliceInside = (maxInstructions, exact)=>{
         const sliceAt = clock();
@@ -4380,6 +4401,7 @@ export function createCorkHost(config){
         /** The translator's runtime, for the layer's sampler and diagnostics. */
         cork: ()=>runtime,
         formPending,
+        catchUp,
         /** The memory's bytes past the guest's RAM: the engine's, every executor's. */
         engineBytes: ()=>engineBytes,
         /** What the translator was given to hold its modules in, if anything. */
@@ -4511,6 +4533,8 @@ export function createCorkHost(config){
          * executor does not open. Only the process's own executor makes room.
          *
          * @param {number} index
+         * @returns {{ from: number, to: number } | false | undefined}  the pages its worker
+         *     zeroes before it begins, on its own thread: ten milliseconds here were a frame
          */
         makeRoomFor: index=>{
             if (executor !== 0 || !(index >= 1 && index < executors))
@@ -4522,8 +4546,7 @@ export function createCorkHost(config){
             // table that went away with the worker.
             if (readied.has(index))
             {
-                new Uint8Array(memory.buffer, range.from, range.to - range.from).fill(0);
-                return;
+                return range;
             }
             if (!byLength && !tab.take(range.to - range.from, 'engine'))
             {

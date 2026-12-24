@@ -212,6 +212,38 @@ export function createBell(run){
     };
 }
 
+/** The most of the process's regions a new executor takes before its first thread, the last. */
+const TAKEN_MOST = 8192;
+/** How long this thread lists them at a stretch. */
+const LISTED_MS = 1;
+
+/**
+ * How long something done in parts held this thread: the longest part, by name, and from the
+ * first to the last. A part is over (`part`) where this thread is let go, and the next begins
+ * as it is taken again (`again`).
+ */
+function heldClock(){
+    const began = performance.now();
+    let at = began;
+    const held = { ms: 0, heldMs: 0, heldBy: '' };
+    return {
+        again(){
+            at = performance.now();
+        },
+        /** @param {string} name */
+        part(name){
+            const now = performance.now();
+            if (now - at > held.heldMs)
+            {
+                held.heldMs = now - at;
+                held.heldBy = name;
+            }
+            held.ms = now - began;
+        },
+        held,
+    };
+}
+
 /**
  * Opens executor `index` of the process whose first executor is `host`.
  *
@@ -247,8 +279,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     bell = createBell(run), unbroken = undefined, store = null, cache = null, account,
     storeFailed })
 {
-    // Its pages zeroed first where a gone process left its engine's state there.
-    if (host.makeRoomFor?.(index) === false)
+    // Pages an executor before it left its state in are its worker's to zero (`stale`).
+    const opening = heldClock();
+    const stale = host.makeRoomFor?.(index);
+    if (stale === false)
     {
         throw new Error(`executor ${index}: the machine's or the tab's memory has no room for`
             + ' its pages');
@@ -261,7 +295,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     // Its words in the run's memory for its life (`Word`), given back once it is closed.
     const statePlaced = placeWords(run, STATE_WORDS);
     const state = openWords(statePlaced);
-    const worker = await open(workerUrl, `executor e${index}`);
+    const opened = open(workerUrl, `executor e${index}`);
+    opening.part('its pages and its worker');
+    const worker = await opened;
+    opening.again();
     /** @type {string | null} */
     let failed = null;
     /**
@@ -545,7 +582,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         /** @param {import('../engine.js').WasmInterpreterModule | null} interpreter */
         const attach = interpreter=>run.attach(worker.raw, {
             extra: { engineUrl, memory, state: statePlaced, bell: bell.placed, unbroken,
-                interpreter,
+                interpreter, stale,
                 store: store !== null, cache: joined === null ? null : { shared: joined.shared },
                 records: sharedRecords(store, joined),
                 // In a space, where its process's own range lies (`slotAt`): a run of frames
@@ -563,7 +600,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         const warm = host.compiledInterpreter?.() ?? null;
         try
         {
-            ({ link } = await attach(warm));
+            const attached = attach(warm);
+            opening.part('its setup sent');
+            ({ link } = await attached);
+            opening.again();
         }
         catch (e){
             // A synchronous clone refusal delivered nothing. Cellar
@@ -577,6 +617,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         }
         link = side.open(link);
         ready = true;
+        opening.part('its link');
         // Its link is pumped here, not served: its `built` is handled as it comes.
         // A side that ended is pumped no more: a closed side refuses every call.
         while (!built.done())
@@ -623,6 +664,44 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         }
     }, { bell: bell.memory });
     const loans = translatorSender(link, worker);
+    /** @type {{ asked: number, regions: number, ms: number, settled: boolean } | null} */
+    let ahead = null;
+    /**
+     * A call of its worker's, answered between its runs of guest code. A slice out has its side
+     * pumped by `step`; between slices nothing else does, so this pumps it, woken by the bell
+     * every send to it rings.
+     *
+     * @param {'diagnostics' | 'takeAhead'} method @param {any[]} args
+     * @returns {Promise<any>}
+     */
+    const askWorker = async(method, args)=>{
+        const asked = link.call('worker', method, args);
+        const quit = { asleep: false, ended: false };
+        let settled = false;
+        const done = ()=>{
+            settled = true;
+            bell.quit(quit);
+        };
+        asked.then(done, done);
+        for (;;)
+        {
+            if (settled)
+            {
+                return asked;
+            }
+            if (lost !== null || closing)
+            {
+                throw new Error(`executor ${index}: ${lost ?? 'closed'} before it answered`);
+            }
+            const seen = bell.rung();
+            if (!running)
+            {
+                link.pump();
+            }
+            quit.ended = false;
+            await bell.waitAsync(seen, Infinity, quit);
+        }
+    };
     const executor = {
         index,
         /**
@@ -797,40 +876,36 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         /** What it has retired since it opened: the slices taken, and the one out so far. */
         retired: ()=>taken.retired + executor.retiredSoFar(),
         /**
-         * Its translator's diagnostics, asked on its link and answered between its runs of
-         * guest code. A slice out has its side pumped by `step`; between slices nothing
-         * else does, so this pumps it, woken by the bell every send to it rings.
+         * Its translator's diagnostics.
          *
          * @returns {Promise<Record<string, any> | null>}
          */
-        async diagnostics(){
-            const asked = link.call('worker', 'diagnostics', []);
-            const quit = { asleep: false, ended: false };
-            let settled = false;
-            const done = ()=>{
-                settled = true;
-                bell.quit(quit);
-            };
-            asked.then(done, done);
-            for (;;)
+        diagnostics: ()=>askWorker('diagnostics', []),
+        /**
+         * Has its translator take the regions the process runs (`enteredLately`) before a
+         * thread is put on it: one put there with none ran interpreted for half a second, and
+         * the frame waited for it. Resolved once it has them, or has had `TAKE_AHEAD_MS`.
+         *
+         * @param {{ keys: number[], more: (ms: number) => boolean }} walk
+         */
+        async takeAhead(walk){
+            opening.again();
+            while (walk.more(LISTED_MS))
             {
-                if (settled)
-                {
-                    return asked;
-                }
-                if (lost !== null || closing)
-                {
-                    throw new Error(`executor ${index}: ${lost ?? 'closed'} before it answered`);
-                }
-                const seen = bell.rung();
-                if (!running)
-                {
-                    link.pump();
-                }
-                quit.ended = false;
-                await bell.waitAsync(seen, Infinity, quit);
+                opening.part('the process\'s regions listed');
+                await new Promise(resolve=>setTimeout(resolve, 0));
+                opening.again();
             }
+            const coming = askWorker('takeAhead', [walk.keys.slice(-TAKEN_MOST)]);
+            opening.part('the process\'s regions listed');
+            ahead = { asked: Math.min(walk.keys.length, TAKEN_MOST), ...await coming };
+            opening.again();
+            opening.part('');
         },
+        /** How long its opening took, and the longest it held this thread (`heldClock`). */
+        opened: ()=>opening.held,
+        /** What it took before its first thread, null where it was asked for nothing. */
+        ahead: ()=>ahead,
         lendTranslator: loans.lend,
         recallTranslator: loans.recall,
         /** The milliseconds its translator emitted on its own thread, ever. */

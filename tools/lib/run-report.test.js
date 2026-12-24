@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
-    describeShare,
+    describeOpening, describeShare,
     describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describePageFile, describeStart, describeCodeMarks,
@@ -209,6 +209,15 @@ test('the relinked functions line says whence each came, and the batch rooms lin
     'batch rooms: 5 batches lent, 1 of'
         + ' them nothing; 9 ranges, 3.0 MiB; 0.5 MiB in arrays of their own; takes 1.3 ms, longest'
         + ' 0.50 ms');
+});
+
+test('the opening line says what held the engine\'s thread and what was taken ahead', ()=>{
+    const opened = { ms: 533.2, heldMs: 2.14, heldBy: 'its setup sent' };
+    assert.equal(describeOpening({ opened, ahead: { asked: 674, regions: 670, ms: 180.4,
+        settled: true } }), 'opened in 533 ms, holding the engine\'s thread for 2.1 ms at most'
+        + ' (its setup sent); 670 regions taken of 674 the process ran, in 180 ms');
+    assert.match(describeOpening({ opened, ahead: null }), /; no region taken ahead$/);
+    assert.equal(describeOpening({}), 'its opening: not measured');
 });
 
 test('the share line is of what its own executor retired, no share of more than there was', ()=>{
