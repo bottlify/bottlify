@@ -35,8 +35,8 @@ const ERRORS = {
 
 /** What `_Throw_Cpp_error` is told, as an errno: `std::thread`'s and `std::mutex`' failures. */
 const CPP_ERRORS = [16, 22, 3, 12, 1, 36, 11];
-/** And `_Throw_C_error`, by `_Thrd_result`: timed out or busy; any other is no room for more. */
-const C_ERRORS = new Map([[2, 16], [3, 16]]);
+/** And `_Throw_C_error`, by `_Thrd_result`; one that is none of these throws nothing. */
+const C_ERRORS = new Map([[1, 11], [2, 11], [3, 16], [4, 22]]);
 /** A _Cvtvec: three words and a bit a byte. */
 const CVTVEC_SIZE = 44;
 /** The generic category's object among the library's data. */
@@ -166,10 +166,14 @@ export function createMsvcp120Functions(crt, host){
     };
 
     /** A system_error: the exception, then its error code - an errno and its category. */
-    const raiseSystem = (/** @type {number} */ errno)=>raise('system_error', nameOf(errno), object=>{
-        guest.set32(object + size, errno);
-        guest.setPtr(object + size + pointer, host.addressOf(CATEGORY));
-    });
+    const raiseSystem = (/** @type {number} */ errno)=>{
+        const text = generic.get(errno);
+        // The message it was given and the code's own, which are one here.
+        return raise('system_error', textAt(`${text}: ${text}`), object=>{
+            guest.set32(object + size, errno);
+            guest.setPtr(object + size + pointer, host.addressOf(CATEGORY));
+        });
+    };
 
     /** @type {Record<string, any>} */
     const table = {
@@ -299,7 +303,10 @@ export function createMsvcp120Functions(crt, host){
     table['?_Throw_Cpp_error@std@@YAXH@Z'] = cdecl('void _Throw_Cpp_error(int code)',
         throwCppError);
     table['?_Throw_C_error@std@@YAXH@Z'] = cdecl('void _Throw_C_error(int code)',
-        ([code])=>raiseSystem(C_ERRORS.get(code) ?? 11));
+        ([code])=>{
+            const errno = C_ERRORS.get(code);
+            return errno === undefined ? 0 : raiseSystem(errno);
+        });
     /** The locale's code page, its longest character, that it is "C", and its lead bytes. */
     table._Getcvt = { ...cdecl('void *_Getcvt(void *out)', ([out])=>{
         const at = wholeAddress(out);

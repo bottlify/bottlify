@@ -39,6 +39,8 @@ export const LET_GO = new Uint32Array(1);
 export const START_PAD = new Uint32Array(1);
 /** The lock every call_once shares and, eight bytes on, what waits for one that runs. */
 export const ONCE = new Uint32Array(1);
+/** Calls a call_once's routine under a frame of the exceptions' (`onceUnwound`). */
+export const GUARDED = new Uint32Array(1);
 
 /** _Mtx_init's flags. */
 export const MUTEX_PLAIN = 0x1;
@@ -58,8 +60,12 @@ const OWNER = 7;
 const INFINITE = 0xffffffff;
 const NOBODY = 0xffffffff;
 /** A once_flag's states: not begun, done, running. */
+const NOT_BEGUN = 0;
 const DONE = 1;
 const RUNNING = 2;
+/** EXCEPTION_RECORD's flags of an unwind, and the answer that lets the search go on. */
+const UNWINDING = 0x6;
+const CONTINUE_SEARCH = 1;
 
 /**
  * int _Mtx_lock(_Mtx_t *mutex)
@@ -231,7 +237,7 @@ export function _Cnd_broadcast({ ptr, callStd }, condition){
  * void _Call_onceEx(int *once, void (*routine)(void *), void *argument)
  *
  * The lock is not held while the routine runs, so one that calls another once
- * waits for nobody but that one.
+ * waits for nobody but that one; one that throws leaves it to the next caller.
  *
  * @guestCode cdecl
  * @param {Guest} guest @param {ptr} once @param {ptr} routine @param {ptr} argument
@@ -251,12 +257,32 @@ export function _Call_onceEx({ u32, setU32, call, callStd }, once, routine, argu
     {
         setU32(once, RUNNING);
         callStd(RELEASE[0], ONCE[0]);
-        call(routine, argument);
+        call(GUARDED[0], routine, argument, once);
         callStd(ACQUIRE[0], ONCE[0]);
         setU32(once, DONE);
         callStd(WAKE_ALL[0], (ONCE[0] + 8) >>> 0);
     }
     callStd(RELEASE[0], ONCE[0]);
+}
+
+/**
+ * The handler of the frame `GUARDED` calls a routine under: as an exception goes
+ * past, the once is not begun again and who waits for it is woken.
+ *
+ * @guestCode cdecl
+ * @param {Guest} guest @param {ptr} record @param {ptr} frame
+ * @returns {i32}
+ */
+export function onceUnwound({ u32, setU32, ptr, callStd, pointerBytes }, record, frame){
+    if ((u32(record + 4) & UNWINDING) !== 0)
+    {
+        const once = ptr(frame + (pointerBytes === 8 ? 0x28 : 8));
+        callStd(ACQUIRE[0], ONCE[0]);
+        setU32(once, NOT_BEGUN);
+        callStd(RELEASE[0], ONCE[0]);
+        callStd(WAKE_ALL[0], (ONCE[0] + 8) >>> 0);
+    }
+    return CONTINUE_SEARCH;
 }
 
 /**

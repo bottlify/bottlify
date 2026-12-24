@@ -25,7 +25,7 @@ import { createApp } from './app.js';
  */
 const PROGRAMS = [
     ['vc2013', 18, [1], 'winxp'], ['vc2013_64', 19, [1], 'winxp'],
-    ['vcthreads', 19, [1, 3], 'winxp'], ['vcthreads64', 19, [1, 3], 'winxp'],
+    ['vcthreads', 23, [1, 3], 'winxp'], ['vcthreads64', 23, [1, 3], 'winxp'],
     ['vcfiles', 35, [1], 'win7'], ['vcfiles64', 35, [1], 'win7'],
 ];
 

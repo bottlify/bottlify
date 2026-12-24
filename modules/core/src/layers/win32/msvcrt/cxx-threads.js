@@ -26,8 +26,6 @@ const TIME_UTC = 1;
 const CURRENT_PROCESS = 0xffffffff;
 const CURRENT_THREAD = 0xfffffffe;
 const DUPLICATE_SAME_ACCESS = 2;
-/** 100 ns from 1601, where a FILETIME starts, to 1970. */
-const UNIX_EPOCH = 116444736000000000n;
 
 /** The export of kernel32's each table of the guest's holds the address of. */
 const KERNEL32 = {
@@ -44,6 +42,7 @@ const KERNEL32 = {
  * @property {() => Record<string, any>} kernel32  Its table.
  * @property {(name: string) => number} kernel32Address  Where an export of it is.
  * @property {(bytes: number) => number} allocateCode
+ * @property {() => number} wallNow  Milliseconds since 1970.
  * @property {(values: Record<string, number>) => void} [setRegisters]
  */
 
@@ -76,14 +75,8 @@ export function createCxxThreadFunctions(crt, host,
     /** @param {number} address */
     const free = address=>void crt.free.handler([address]);
 
-    /** Nanoseconds since 1970. */
-    const now = ()=>{
-        const at = zeroed(8);
-        kernel32().GetSystemTimeAsFileTime.handler([at]);
-        const time = guest.u64(at);
-        free(at);
-        return (time - UNIX_EPOCH) * 100n;
-    };
+    /** Nanoseconds since 1970, to the millisecond, as GetSystemTimeAsFileTime has it. */
+    const now = ()=>BigInt(Math.floor(host.wallNow())) * 1000000n;
     /** An xtime's nanoseconds: seconds in a quadword, then the rest in a long. @param {number} at */
     const timeAt = at=>BigInt.asIntN(64, guest.u64(at)) * 1000000000n + BigInt(guest.i32(at + 8));
     /** Milliseconds from one moment to another rounded up, cut to an int; none for one gone by. */
@@ -109,8 +102,9 @@ export function createCxxThreadFunctions(crt, host,
     };
 
     /**
-     * What each thread asked to have done as it ends: a mutex unlocked, a word set,
-     * a condition variable's sleepers woken.
+     * What each thread asked to have done as it ends: a word set while the mutex is
+     * still its own, so that who takes it next sees it, then that let go of and the
+     * condition variable's sleepers woken.
      *
      * @type {{ thread: number, condition: number, mutex: number, done: number }[]}
      */
@@ -121,11 +115,11 @@ export function createCxxThreadFunctions(crt, host,
         for (const entry of mine)
         {
             atExit.splice(atExit.indexOf(entry), 1);
-            unlock(guest.ptr(entry.mutex));
             if (entry.done !== 0)
             {
                 guest.set32(entry.done, 1);
             }
+            unlock(guest.ptr(entry.mutex));
             kernel32().WakeAllConditionVariable.handler([guest.ptr(entry.condition)]);
         }
         return 0;
@@ -192,7 +186,15 @@ export function createCxxThreadFunctions(crt, host,
             const threadStart = host.allocateCode(starts?.code.length ?? 0);
             const pad = padStartCode(addresses.AT_EXIT, long);
             const padStart = host.allocateCode(pad.length);
-            placed = { ...addresses, threadStart, padStart };
+            const handler = codeWith(COMPILED.onceUnwound, pointer, addresses);
+            const guarded = host.allocateCode(GUARD.HANDLER + handler.length);
+            guest.setBytes(guarded, guardCode(guarded + GUARD.HANDLER, long));
+            guest.setBytes(guarded + GUARD.HANDLER, handler);
+            if (long)
+            {
+                kernel32().RtlAddFunctionTable.handler([guarded + GUARD.ENTRY, 1, guarded, 0]);
+            }
+            placed = { ...addresses, threadStart, padStart, GUARDED: guarded };
             guest.setBytes(threadStart, codeWith(COMPILED.threadStart, pointer, placed));
             guest.setBytes(padStart, pad);
         }
@@ -443,4 +445,36 @@ const padStartCode = (atExit, long)=>{
             0xb8, a, b, c, d, 0xff, 0xd0, 0x31, 0xc0, 0x48, 0x83, 0xc4, 0x28, 0xc3)
         : Uint8Array.of(0x8b, 0x4c, 0x24, 0x04, 0x8b, 0x01, 0xff, 0x10,
             0xb8, a, b, c, d, 0xff, 0xd0, 0x31, 0xc0, 0xc2, 0x04, 0x00);
+};
+
+/** Where `guardCode`'s unwind information, its function's entry and the handler lie. */
+const GUARD = { UNWIND: 32, ENTRY: 48, HANDLER: 64 };
+/**
+ * routine(argument) under a frame whose handler is told of an exception going past, the
+ * once kept where `onceUnwound` reads it. At 32 bits a registration at FS:[0], the once
+ * after it; at 64 a frame of 56 bytes the function table describes, the once 40 in.
+ *
+ * @param {number} handler @param {boolean} long
+ */
+const guardCode = (handler, long)=>{
+    const code = new Uint8Array(GUARD.HANDLER).fill(0xcc);
+    const word = (/** @type {number} */ x)=>[x & 0xff, x >>> 8 & 0xff, x >>> 16 & 0xff, x >>> 24];
+    // sub rsp, 56; mov [rsp+40], r8; mov rax, rcx; mov rcx, rdx; call rax; nop; add rsp, 56;
+    // ret: a return address in the epilogue would be past the handler.
+    const own = long ? [0x48, 0x83, 0xec, 0x38, 0x4c, 0x89, 0x44, 0x24, 0x28, 0x48, 0x89, 0xc8,
+        0x48, 0x89, 0xd1, 0xff, 0xd0, 0x90, 0x48, 0x83, 0xc4, 0x38, 0xc3]
+        // push [esp+12]; push handler; push fs:[0]; mov fs:[0], esp
+        : [0xff, 0x74, 0x24, 0x0c, 0x68, ...word(handler), 0x64, 0xff, 0x35, 0, 0, 0, 0,
+            0x64, 0x89, 0x25, 0, 0, 0, 0,
+            // push [esp+20]; call [esp+20]; add esp, 4; pop fs:[0]; add esp, 8; ret
+            0xff, 0x74, 0x24, 0x14, 0xff, 0x54, 0x24, 0x14, 0x83, 0xc4, 0x04,
+            0x64, 0x8f, 0x05, 0, 0, 0, 0, 0x83, 0xc4, 0x08, 0xc3];
+    code.set(own);
+    if (long)
+    {
+        // Version 1 with a handler of both kinds, a prologue of four bytes, one code: 56 off RSP.
+        code.set([0x19, 4, 1, 0, 4, 0x62, 0, 0, ...word(GUARD.HANDLER)], GUARD.UNWIND);
+        code.set([...word(0), ...word(own.length), ...word(GUARD.UNWIND)], GUARD.ENTRY);
+    }
+    return code;
 };

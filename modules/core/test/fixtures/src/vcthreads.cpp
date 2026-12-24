@@ -164,6 +164,13 @@ static void __cdecl make(void *rounds)
     made++;
 }
 
+static int tries;
+static void __cdecl failOnce(void *)
+{
+    if (++tries == 1)
+        throw tries;
+}
+
 static int __cdecl onceEach(void *seen)
 {
     int rounds = 50;
@@ -178,6 +185,17 @@ static int __cdecl leaving(void *done)
     _Cnd_register_at_thread_exit(&condition, &mutex, (int *)done);
     _Cnd_do_broadcast_at_thread_exit();
     return _Mtx_current_owns(&mutex);
+}
+
+/* The looks of a thread that waits for a word another sets as it ends. */
+static int __cdecl waitsFor(void *word)
+{
+    _Mtx_lock(&mutex);
+    waiting++;
+    while (!*(volatile int *)word)
+        _Cnd_wait(&condition, &mutex);
+    _Mtx_unlock(&mutex);
+    return 0;
 }
 
 /* What std::thread's constructor does: the argument is copied, then its creator told. */
@@ -299,6 +317,17 @@ extern "C" void mainCRTStartup(void)
     check("a thread that ends lets go of what it registered", done == 1 && code == 0
         && _Mtx_trylock(&mutex) == 0);
     _Mtx_unlock(&mutex);
+    for (int round = 0; round < 300; round++)
+    {
+        int word = 0;
+        _Thrd_create(&threads[0], waitsFor, &word);
+        _Thrd_create(&threads[1], leaving, &word);
+        _Thrd_join(threads[1], 0);
+        _Thrd_join(threads[0], 0);
+    }
+    check("whoever waits for that is woken, however they meet", true);
+    _Mtx_lock(&mutex);
+    _Mtx_unlock(&mutex);
 
     int seen[THREADS];
     for (int each = 0; each < THREADS; each++)
@@ -311,6 +340,14 @@ extern "C" void mainCRTStartup(void)
     }
     check("a call is made once, and done for whoever asked", made == 1 && once == 1 && code);
 
+    int failing = 0, thrown = 0;
+    try { _Call_onceEx(&failing, failOnce, 0); }
+    catch (int which) { thrown = which; }
+    check("what a call throws reaches its caller", thrown == 1);
+    check("which leaves it not made", failing == 0);
+    _Call_onceEx(&failing, failOnce, 0);
+    check("and the next caller makes it", tries == 2 && failing == 1);
+
     {
         Launch pad;
         pad.argument = 41;
@@ -320,13 +357,14 @@ extern "C" void mainCRTStartup(void)
         _Thrd_join(threads[0], 0);
         check("and runs with them", Launch::result == 42);
     }
+    std::_Throw_C_error(0);
     int caught = 0;
     try { std::_Throw_C_error(3); }
     catch (const std::runtime_error &error)
     {
         const std::error_code &busy = ((const std::system_error &)error).code;
         std::error_condition is = busy.category->default_error_condition(busy.value);
-        caught = same(error.what(), "device or resource busy") && busy.value == 16
+        caught = same(error.what(), "device or resource busy: device or resource busy") && busy.value == 16
             && same(busy.category->name(), "generic") && is.value == 16
             && is.category == busy.category && busy.category->equivalent(16, is)
             && busy.category->equivalent(busy, 16) && !busy.category->equivalent(11, is)

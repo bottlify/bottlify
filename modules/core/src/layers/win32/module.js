@@ -7180,6 +7180,7 @@ export function createWin32Module(){
                     kernel32: ()=>libraries['KERNEL32.dll'],
                     kernel32Address: name=>modules.find('KERNEL32.dll')?.addressOf?.(name) ?? 0,
                     allocateCode: bytes=>heap.allocateCode(bytes),
+                    wallNow: ()=>kernel.wallNow(),
                     setRegisters, ...floatResults ? { fpu: floatResults } : {} }));
             lazyLibraries.define('MSVCR71.dll', ()=>({ ...libraries['msvcrt.dll'],
                 __CppXcptFilter: libraries['msvcrt.dll']._XcptFilter }));

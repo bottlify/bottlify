@@ -83,6 +83,13 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u32', 'setU32', 'call', 'callStd'],
         wide: true,
     },
+    onceUnwound: {
+        convention: 'cdecl',
+        params: ['ptr', 'ptr'],
+        returns: 'i32',
+        uses: ['u32', 'setU32', 'ptr', 'callStd', 'pointerBytes'],
+        wide: true,
+    },
     enterSection: {
         convention: 'cdecl',
         params: ['ptr'],
