@@ -14,13 +14,13 @@
 import { createSurface, surfaceForDibSection } from './surface.js';
 
 /**
- * What a surface needs of the guest's memory: `contiguous`, the memory itself or null where it
- * lies apart; `windowStands`, whether a view of it still lies there - the memory may have grown,
- * or its pages gone to the disk and come back elsewhere.
+ * What a surface needs of the guest's memory: `contiguous`, the memory or null where it lies
+ * apart; `windowStands`, whether a view of it lies there still; `layoutEpoch`, another number
+ * once any of it lies elsewhere.
  *
  * @typedef {{ contiguous: (address: number, length: number) => Uint8Array | null,
  *     readInto: (address: number, length: number, into: Uint8Array, at?: number) => any,
- *     writeFrom: import('../../../system/port.js').WriteFrom,
+ *     writeFrom: import('../../../system/port.js').WriteFrom, layoutEpoch?: () => number,
  *     windowStands?: (bytes: Uint8Array, address: number) => boolean }} PixelMemory
  */
 
@@ -64,6 +64,7 @@ export function surfaceByRows(memory, bits, attributes){
     const { width, height, pitch } = attributes;
     const topDown = attributes.topDown === true;
     const row = new Uint8Array(pitch);
+    let laid = memory.layoutEpoch?.();
     // The row at hand, as a surface of one: it knows the depth, the masks and the table.
     const line = /** @type {any} */ (surfaceForDibSection(
         { ...attributes, height: 1, topDown: true, bits }, row, bits));
@@ -92,8 +93,17 @@ export function surfaceByRows(memory, bits, attributes){
         height,
         topDown,
         words: null,
-        // It keeps no view that could be gone.
-        stands: ()=>true,
+        // It keeps no view that could be gone, but gives way to one once the memory lies in one
+        // piece again: looked at only when something moved since the last look.
+        stands(){
+            const now = memory.layoutEpoch?.();
+            if (now === laid)
+            {
+                return true;
+            }
+            laid = now;
+            return memory.contiguous(bits, pitch * height) === null;
+        },
         read(x, y){
             load(y, x, 1);
             return line.read(x, 0);

@@ -236,7 +236,10 @@ test('the screen\'s surfaces, and a window\'s context on one, are taken again on
     const held = /** @type {any} */ (screen.windowSurface(1,
         { left: 0, top: 0, right: 128, bottom: 128 }));
     assert.equal(view.stands(), true);
+    const laid = h.layoutEpoch();
+    assert.equal(h.layoutEpoch(), laid);
     putOut(held.buffer);
+    assert.notEqual(h.layoutEpoch(), laid, 'a frame that moves is told');
     assert.equal(view.stands(), false);
     /** @type {any} */ (screen.windowSurface(1, { left: 0, top: 0, right: 128, bottom: 128 }))
         .surface.write(0, 0, 0x112233);

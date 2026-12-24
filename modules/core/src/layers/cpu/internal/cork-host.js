@@ -4637,6 +4637,8 @@ export function createCorkHost(config){
             return !framesApart(start, length)
                 && ram.byteOffset + placed(start) === bytes.byteOffset;
         },
+        /** A number that is another once a frame lies elsewhere: Cellar's layout epoch. */
+        layoutEpoch: ()=>frames?.layoutEpoch() ?? 0,
         /** @param {number} at @param {number} length @param {boolean} [copy] */
         readPhysical: (at, length, copy = false)=>{
             const start = hostAt(at);

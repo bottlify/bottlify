@@ -48,6 +48,7 @@ const copyAt = (into, offset, part)=>{
  * @property {(address: number, length: number) => Uint8Array | null} [contiguousPhysical]
  * @property {(bytes: Uint8Array, address: number) => boolean} [viewStands]  whether a view
  *     `readPhysical` made still lies where the address does
+ * @property {() => number} [layoutEpoch]  another number once a frame lies elsewhere
  * @property {(address: number, length: number) =>
  *     { bytes: Uint8Array, close: () => void } | null} [writablePhysical]
  * @property {(address: number) => number} [readU32]
@@ -800,6 +801,8 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
          */
         windowStands: (bytes, address)=>(raw.viewStands
             ? raw.viewStands(bytes, wholeAddress(address)) : bytes.length > 0),
+        /** Another number once any of the memory lies elsewhere than it did. */
+        layoutEpoch: ()=>raw.layoutEpoch?.() ?? 0,
 
         /** @param {number} address */
         readU8: address=>readInteger(address, 1),

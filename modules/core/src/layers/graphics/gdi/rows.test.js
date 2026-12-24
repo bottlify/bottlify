@@ -139,3 +139,25 @@ test('a surface in frames apart draws as one in one piece, byte for byte', ()=>{
         assert.notDeepEqual(plain[0], plain[plain.length - 1], 'something was drawn');
     }
 });
+
+test('a surface by rows gives way to a view once its memory lies together', ()=>{
+    const memory = memoryOf(4096, true);
+    const bytes = new Uint8Array(4096);
+    let [epoch, looks, together] = [2, 0, false];
+    const asked = { ...memory, layoutEpoch: ()=>epoch, contiguous: ()=>{
+        looks++;
+        return together ? bytes : null;
+    } };
+    const surface = /** @type {any} */ (surfaceAt(asked, BASE,
+        { bitCount: 32, width: 8, height: 4, pitch: 32 }));
+    looks = 0;
+    assert.equal([1, 2, 3].every(()=>surface.stands()), true);
+    assert.equal(looks, 0, 'nothing moved');
+    epoch = 4;
+    assert.equal(surface.stands(), true, 'something moved, not this');
+    assert.equal(surface.stands(), true);
+    assert.equal(looks, 1);
+    epoch = 6;
+    together = true;
+    assert.equal(surface.stands(), false);
+});
