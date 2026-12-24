@@ -534,7 +534,26 @@ function describeFreeRoom(figures){
         : `${mib(value)} MiB`);
     return `free in its segments: whole pages between bodies ${size(figures.freeInsideBytes)},`
         + ` past the last ${size(figures.freeEndBytes)}, in pages a body lies in`
-        + ` ${size(figures.holeBytes)}; the run's memory is ${size(figures.memoryBytes)} long`;
+        + ` ${size(figures.holeBytes)}; the run's memory is ${size(figures.memoryBytes)} long,`
+        + ` ${describeTouched(figures.touched)}`;
+}
+
+/**
+ * What of the run's memory was ever touched, which the tab pays for to the end, and who held it
+ * as it last grew.
+ *
+ * @param {any} touched  the cache's `figures().touched`
+ */
+function describeTouched(touched){
+    if (!touched)
+    {
+        return 'touched not measured';
+    }
+    const { most } = touched;
+    return `touched ever ${mib(touched.bytes)} MiB (free of it now ${mib(touched.freeBytes)});`
+        + ` at ${mib(most.atBytes)} MiB: the program ${mib(most.frames)}, the cache`
+        + ` ${mib(most.cache)}, the engine's own places ${mib(most.placed + most.taken)}, free`
+        + ` ${mib(most.free)}`;
 }
 
 /**
