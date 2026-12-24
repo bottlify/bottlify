@@ -38,7 +38,8 @@
  */
 
 import { guestFields } from '../../../system/port.js';
-import { EXCEPTION_NONCONTINUABLE, STATUS } from './seh.js';
+import { EXCEPTION_NONCONTINUABLE, STATUS, eflagsOf } from './seh.js';
+import { createRoutineFaults } from './routine-faults.js';
 import { createStackGuard } from './stack-guard.js';
 import { UNW_FLAG, copyContext, stackOf } from './unwind.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
@@ -346,7 +347,7 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  *     stack at `stack`; answers RAX whole, as a catch block answers where its
  *     function goes on.
  * @property {(registers: { rip: number, rsp: number, below?: number,
- *     long: { gpr: bigint[], xmm: Uint8Array, mxcsr: number } }) => any} continueAt
+ *     eflags: number, long: { gpr: bigint[], xmm: Uint8Array, mxcsr: number } }) => any} continueAt
  *     Sends the thread on at a whole 64-bit context, abandoning the calls below it, or
  *     below `below`.
  * @property {(call: { entry: number, args: (number | bigint)[], thread: any,
@@ -386,6 +387,15 @@ export function createSeh64(host){
     const stackGuard = createStackGuard({ guest, teb: ()=>host.teb?.() ?? 0,
         guardPages: host.guardPages });
     const { unwinder } = host;
+    /** Where a fault in a routine of ours that answers for it goes on. */
+    const routineFault = createRoutineFaults({
+        routineOf: unwinder.routineOf, currentThread: ()=>host.currentThread(),
+        /** @param {UnwindContext} context */
+        enter: (context, _routine, { at, args })=>{
+            const entered = copyContext(context);
+            return unwinder.enterRoutine(entered, args)
+                ? Object.assign(entered, { rip: at }) : null;
+        } });
     /** A quadword's 64 bits. @param {number} at */
     const readQuad = at=>guest.u64(wholeAddress(at));
     /** A pointer-wide field, whole. @param {number} at */
@@ -509,6 +519,7 @@ export function createSeh64(host){
         rip: wholeAddress(context.rip),
         rsp: stackOf(context),
         long: { gpr: context.gpr, xmm: context.xmm, mxcsr: context.mxcsr },
+        eflags: eflagsOf(context.eflags),
         ...below === undefined ? {} : { below },
     });
 
@@ -1127,6 +1138,12 @@ export function createSeh64(host){
             return { handled: true,
                 continuation: await goOn(pass.pointers, pass.floor, thread) };
         }
+        const back = record.code === STATUS.ACCESS_VIOLATION
+            ? routineFault('handled', record.address, 0, faultContext) : null;
+        if (back !== null)
+        {
+            return { handled: true, continuation: resumeOwned(back) };
+        }
         /** @type {Map<string, any>} */
         const memo = new Map();
         // An error's frames, traced before any handler runs -- a filter may
@@ -1418,6 +1435,13 @@ export function createSeh64(host){
             if (touch === 'grown')
             {
                 return { handled: true, continuation: resumeOwned(faultContext) };
+            }
+            const back = fault.vector === 14 && touch === null && fault.inPage === undefined
+                ? routineFault('unheard', wholeAddress(faultContext.rip),
+                    wholeAddress(fault.address ?? 0), faultContext) : null;
+            if (back !== null)
+            {
+                return { handled: true, continuation: resumeOwned(back) };
             }
             const code = touch === 'overflow' ? STATUS.STACK_OVERFLOW
                 : touch === 'guard' ? STATUS.GUARD_PAGE_VIOLATION

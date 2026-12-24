@@ -2674,6 +2674,8 @@ export function createWin32Module(){
                 dispatcherHandler: ()=>(dispatcherFrameTrap ||= bridge.register(
                     '<exception dispatcher frame>', { argBytes: 0, handler: ()=>1 })),
                 currentThread: ()=>kernel.currentThread(),
+                routineOf: address=>modules.routineOf?.(address) ?? null,
+                instructionAt: cpuRegisters.instructionAt,
                 // A thread past the bottom of its stack has none to dispatch on.
                 stackOverflowed: (/** @type {number} */ esp)=>kernel.stackOverflowed(esp),
                 guardPages,
@@ -2748,8 +2750,8 @@ export function createWin32Module(){
                     stackPointer: thread=>restingStack(thread),
                     callbackFrame: thread=>thread.callbackFrames.at(-1).frameBase >>> 0,
                     /** @param {any} where */
-                    continueAt: where=>bridge.continueAt({ eip: where.rip, esp: where.rsp,
-                        long: where.long }, { below: where.below ?? where.rsp }),
+                    continueAt: ({ rip, rsp, eflags, long, below = rsp })=>
+                        bridge.continueAt({ eip: rip, esp: rsp, eflags, long }, { below }),
                     currentThread: ()=>kernel.currentThread(),
                     isMapped,
                     teb: ()=>kernel.currentThread()?.tebAddress ?? 0,

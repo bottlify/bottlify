@@ -1024,8 +1024,8 @@ export async function layerConfig(deps){
                     return null;
                 },
                 /**
-                 * The routine of ours an address in one of our modules lies in, its start and
-                 * its end, for the x64 unwinder; null elsewhere.
+                 * The routine of ours an address in one of our modules lies in, of those a
+                 * module keeps (`routinesOf`); null elsewhere.
                  *
                  * @param {number} address
                  */
@@ -1035,9 +1035,8 @@ export async function layerConfig(deps){
                     {
                         if (routines && at >= base && at < base + size)
                         {
-                            const [from, to] = routines.find((/** @type {[number, number]} */ one)=>
-                                at >= one[0] && at < one[1]) ?? [0, 0];
-                            return to === 0 ? null : { from, to };
+                            return routines.find((/** @type {{ from: number, to: number }} */ one)=>
+                                at >= one.from && at < one.to) ?? null;
                         }
                     }
                     return null;

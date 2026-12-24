@@ -110,7 +110,21 @@ export function createSListFunctions(host){
         for (;;)
         {
             const was = long ? 0n : guest.u64(header);
-            const { header: next, answer } = step(long ? readHeader(header) : fieldsOf(was));
+            /** @type {{ header?: [number, number, number], answer: T }} */
+            let made;
+            try
+            {
+                made = step(long ? readHeader(header) : fieldsOf(was));
+            }
+            catch (e){
+                // An entry taken off and its memory let go since the header was read.
+                if (long || guest.u64(header) === was)
+                {
+                    throw e;
+                }
+                continue;
+            }
+            const { header: next, answer } = made;
             if (next === undefined)
             {
                 return answer;

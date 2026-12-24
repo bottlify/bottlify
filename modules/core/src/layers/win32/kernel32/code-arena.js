@@ -88,9 +88,7 @@ export function createCodeArena(allocate, part = ()=>0){
     } });
 }
 
-/**
- * @typedef {(number[] | string | { jump: number[], to: string, short?: boolean })} Piece
- */
+/** @typedef {import('../msvcrt/guest-code.js').Piece} Piece */
 
 /**
  * Guest code assembled where it will be placed, ending at a label `slow`

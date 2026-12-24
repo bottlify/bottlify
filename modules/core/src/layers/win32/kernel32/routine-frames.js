@@ -5,8 +5,8 @@
  */
 
 /**
- * Where an x86-64 routine of ours has its caller's frame at each instruction:
- * read off its own bytes, as no unwind data comes with it. From the entry every
+ * Where a routine of ours has its caller's frame at each instruction: read off
+ * its own bytes, x86-64 or i386, as no unwind data comes with it. From the entry every
  * way through is followed, noting how far RSP is from where the call left it and
  * which register or stack slot holds what each kept register had. What is not
  * known for certain is not answered, and the walk ends there as it would at code
@@ -24,6 +24,10 @@ const [RAX, RCX, RDX, RBX, RSP, RSI, RDI] = [0, 1, 2, 3, 4, 6, 7];
 export const XMM = 16;
 export const KEPT = Object.freeze([3, 5, 6, 7, 12, 13, 14, 15,
     ...Array.from({ length: 10 }, (_, i)=>XMM + 6 + i)]);
+/** An i386 one, EBX, EBP, ESI and EDI. */
+const KEPT_32 = Object.freeze([3, 5, 6, 7]);
+/** Where an x64 call's first arguments are; an i386 one's are on the stack. */
+const ARGUMENTS = Object.freeze([1, 2, 8, 9]);
 const NONE = -1;
 /** RAX, RCX, RDX, R8 to R11, XMM0 to XMM5: a routine called may change them. */
 const VOLATILE = Object.freeze([0, 1, 2, 8, 9, 10, 11, ...[0, 1, 2, 3, 4, 5].map(i=>XMM + i)]);
@@ -61,14 +65,21 @@ const ENDS = new Set(['ret', 'int3', 'ud2', 'hlt', 'out']);
  * entry value each register holds, and whose each stack slot, by its offset from there.
  */
 class Frame {
+    /** A pointer's bytes: a push's, and a general register's. @type {4 | 8} */
+    word;
     sp = 0;
     /** @type {number[]} */
     held = Array.from({ length: 32 }, (_, i)=>i);
     /** @type {Map<number, number>} */
     slots = new Map();
 
+    /** @param {4 | 8} word */
+    constructor(word){
+        this.word = word;
+    }
+
     copy(){
-        const made = new Frame();
+        const made = new Frame(this.word);
         made.sp = this.sp;
         made.held = this.held.slice();
         made.slots = new Map(this.slots);
@@ -79,7 +90,7 @@ class Frame {
     store(at, size, whose = NONE){
         for (const slot of [...this.slots.keys()])
         {
-            const wide = /** @type {number} */ (this.slots.get(slot)) >= XMM ? 16 : 8;
+            const wide = /** @type {number} */ (this.slots.get(slot)) >= XMM ? 16 : this.word;
             if (slot < at + size && at < slot + wide)
             {
                 this.slots.delete(slot);
@@ -154,14 +165,14 @@ function run(frame, { op, operands = [] }){
     if (op === 'push')
     {
         const whose = to.kind === 'reg' ? frame.held[to.reg] : NONE;
-        frame.sp -= 8;
-        frame.store(frame.sp, 8, whose);
+        frame.sp -= frame.word;
+        frame.store(frame.sp, frame.word, whose);
         return;
     }
     if (op === 'pop' || op === 'popf')
     {
         const whose = frame.slots.get(frame.sp) ?? NONE;
-        frame.move(frame.sp + 8);
+        frame.move(frame.sp + frame.word);
         if (written === RSP || op === 'pop' && written === NONE)
         {
             throw new Unknown('a pop into memory or RSP');
@@ -174,12 +185,16 @@ function run(frame, { op, operands = [] }){
     }
     if (op === 'pushf')
     {
-        frame.sp -= 8;
-        frame.store(frame.sp, 8);
+        frame.sp -= frame.word;
+        frame.store(frame.sp, frame.word);
         return;
     }
     if (op === 'call')
     {
+        if (frame.word === 4)
+        {
+            throw new Unknown('a call, which may take its arguments off the stack');
+        }
         VOLATILE.forEach(reg=>{
             frame.held[reg] = NONE;
         });
@@ -208,7 +223,7 @@ function run(frame, { op, operands = [] }){
         }
         return;
     }
-    const wide = Math.max(written, registerOf(from)) >= XMM ? 16 : 8;
+    const wide = Math.max(written, registerOf(from)) >= XMM ? 16 : frame.word;
     const whole = COPIES.has(op) && to.size === wide;
     const whose = !whole ? NONE : onStack(from) ? frame.slots.get(frame.sp + from.disp) ?? NONE
         : registerOf(from) === NONE ? NONE : frame.held[registerOf(from)];
@@ -234,15 +249,15 @@ function run(frame, { op, operands = [] }){
  * the routines within it that it calls.
  *
  * @param {(at: number) => Instruction} instructionAt
- * @param {number} from @param {number} to  past its last byte
+ * @param {number} from @param {number} to  past its last byte @param {4 | 8} word
  * @returns {Map<number, { frame: Frame, op: string }>}
  * @throws {Unknown}
  */
-function framesOf(instructionAt, from, to){
+function framesOf(instructionAt, from, to, word){
     /** @type {Map<number, { frame: Frame, op: string }>} */
     const known = new Map();
     /** @type {{ at: number, frame: Frame }[]} */
-    const ways = [{ at: from, frame: new Frame() }];
+    const ways = [{ at: from, frame: new Frame(word) }];
     for (let way = ways.pop(); way !== undefined; way = ways.pop())
     {
         let { at, frame } = way;
@@ -270,7 +285,7 @@ function framesOf(instructionAt, from, to){
             const inside = target !== null && target >= from && target < to;
             if (op === 'call' && inside)
             {
-                ways.push({ at: target, frame: new Frame() });
+                ways.push({ at: target, frame: new Frame(word) });
             }
             if (ENDS.has(op) || op === 'jmp' && !inside)
             {
@@ -302,6 +317,30 @@ function framesOf(instructionAt, from, to){
     return known;
 }
 
+/** @typedef {{ up: number, kept: { reg: number, held?: number, at?: number }[] }} CallerFrame */
+
+/**
+ * The general registers as they were when the routine was entered, by their numbers.
+ *
+ * @template {number | bigint} T
+ * @param {CallerFrame} frame @param {T[]} gpr  as it was stopped
+ * @param {number} sp @param {(address: number) => T} read  a pointer's width of the stack
+ * @param {(sp: number) => T} valueOf
+ * @returns {T[]}
+ */
+export function registersAtEntry({ up, kept }, gpr, sp, read, valueOf){
+    const made = gpr.slice();
+    for (const { reg, held, at } of kept)
+    {
+        if (reg < XMM)
+        {
+            made[reg] = at === undefined ? gpr[/** @type {number} */ (held)] : read(sp + at);
+        }
+    }
+    made[RSP] = valueOf(sp + up);
+    return made;
+}
+
 /**
  * Where the caller's frame is with the routine stopped at `pc`: how far above RSP the return
  * address lies, and where each kept register's value is - in a register, by its number, or in
@@ -310,13 +349,15 @@ function framesOf(instructionAt, from, to){
  *
  * @param {(at: number) => Instruction} instructionAt
  * @param {{ from: number, to: number }} routine @param {number} pc
- * @returns {{ up: number, kept: { reg: number, held?: number, at?: number }[] } | null}
+ * @param {{ word?: 4 | 8, args?: number }} [what]  `args`: how many arguments it has, for
+ *     those that came in registers to be answered too, and the call to be made again
+ * @returns {CallerFrame | null}
  */
-export function callerFrameAt(instructionAt, { from, to }, pc){
+export function callerFrameAt(instructionAt, { from, to }, pc, { word = 8, args = 0 } = {}){
     let here;
     try
     {
-        here = framesOf(instructionAt, from, to).get(pc);
+        here = framesOf(instructionAt, from, to, word).get(pc);
     }
     catch (e){
         if (!(e instanceof Unknown))
@@ -336,7 +377,7 @@ export function callerFrameAt(instructionAt, { from, to }, pc){
     });
     /** @type {{ reg: number, held?: number, at?: number }[]} */
     const kept = [];
-    for (const reg of KEPT)
+    for (const reg of word === 4 ? KEPT_32 : [...KEPT, ...ARGUMENTS.slice(0, args)])
     {
         const slot = [...frame.slots].find(([, whose])=>whose === reg);
         // An XMM register's is where it was, or on the stack.

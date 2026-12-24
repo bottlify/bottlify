@@ -6,7 +6,7 @@
 
 import { guestFields } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
-import { XMM as XMM_FIRST, callerFrameAt } from './routine-frames.js';
+import { XMM as XMM_FIRST, callerFrameAt, registersAtEntry } from './routine-frames.js';
 
 /**
  * x64 unwinding: how a 64-bit frame is taken off the stack without running
@@ -116,7 +116,7 @@ export const stackOf = context=>Number(BigInt.asUintN(64, context.gpr[RSP]));
  *     table: { address: number, size: number } | null } | null} imageOf
  *     The image an address lies in and its exception directory, an RVA and a
  *     size; null outside every image.
- * @property {(address: number) => ({ from: number, to: number } | null)} [routineOf]
+ * @property {(address: number) => (import('./routine-faults.js').Routine | null)} [routineOf]
  *     The routine of ours an address lies in: guest code with no unwind data of its own.
  * @property {(read: (at: number) => number, address: number) => any} [instructionAt]
  *     The instruction there, decoded.
@@ -563,33 +563,29 @@ export function createUnwinder(host){
     const unwindLeaf = context=>returnFrom(context);
 
     /**
-     * One frame off a routine of ours, which has no entry and need not be a leaf: its caller's
-     * registers from where its bytes say it has them (`routine-frames.js`).
+     * The registers as a routine of ours was entered with them, RSP at its return address, from
+     * where its bytes say it has them (`routine-frames.js`).
      *
-     * @param {UnwindContext} context
+     * @param {UnwindContext} context @param {number} [args]  its arguments, for those that
+     *     came in registers to be back too
      * @returns {boolean}  false, the context as it was, where `rip` is in none, or what it did
      *     with a register is not known
      */
-    const unwindRoutine = context=>{
+    const enterRoutine = (context, args = 0)=>{
         const pc = wholeAddress(context.rip);
         const routine = host.routineOf?.(pc) ?? null;
         const { instructionAt } = host;
         const found = routine && instructionAt ? callerFrameAt(
-            at=>instructionAt(address=>guest.u8(address), at), routine, pc) : null;
+            at=>instructionAt(address=>guest.u8(address), at), routine, pc, { args }) : null;
         if (found === null)
         {
             return false;
         }
         const rsp = stackOf(context);
-        const before = copyContext(context);
-        for (const { reg, held, at } of found.kept)
+        context.gpr = registersAtEntry(found, context.gpr, rsp, at=>guest.u64(at), BigInt);
+        for (const { reg, at } of found.kept)
         {
-            if (reg < XMM_FIRST)
-            {
-                context.gpr[reg] = at === undefined ? before.gpr[/** @type {number} */ (held)]
-                    : guest.u64(rsp + at);
-            }
-            else if (at !== undefined)
+            if (reg >= XMM_FIRST && at !== undefined)
             {
                 const words = new DataView(context.xmm.buffer, context.xmm.byteOffset);
                 const place = (reg - XMM_FIRST) * 16;
@@ -597,11 +593,24 @@ export function createUnwinder(host){
                 words.setBigUint64(place + 8, guest.u64(rsp + at + 8), true);
             }
         }
-        context.gpr[RSP] = BigInt(rsp + found.up);
         // A copy downwards is stopped with the direction set, which its caller never has.
         context.eflags &= ~DIRECTION;
-        returnFrom(context);
         return true;
+    };
+
+    /**
+     * One frame off a routine of ours, which has no entry in a table and need not be a leaf.
+     *
+     * @param {UnwindContext} context
+     * @returns {boolean}  as `enterRoutine`
+     */
+    const unwindRoutine = context=>{
+        const entered = enterRoutine(context);
+        if (entered)
+        {
+            returnFrom(context);
+        }
+        return entered;
     };
 
     return {
@@ -622,6 +631,9 @@ export function createUnwinder(host){
         virtualUnwind,
         unwindLeaf,
         unwindRoutine,
+        enterRoutine,
+        /** @param {number} pc */
+        routineOf: pc=>host.routineOf?.(wholeAddress(pc)) ?? null,
         known,
 
         /**

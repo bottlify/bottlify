@@ -23,7 +23,8 @@ import { CODE_64, ENTRY_64, KEPT_64, QUADS, STACK_64, callLong, longMachine }
     from '../../../../scripts/guest-code/long.mjs';
 import * as heap from './guest-heap-long.js';
 import { sectionCode, srwCode } from './lock-code.js';
-import { callerFrameAt } from './routine-frames.js';
+import { assemble } from '../msvcrt/guest-code.js';
+import { callerFrameAt, registersAtEntry } from './routine-frames.js';
 import { SLIST_LONG } from './slist-long.js';
 import { MULDIV_LONG_CODE } from './system.js';
 import { createUnwinder } from './unwind.js';
@@ -170,3 +171,32 @@ test('a routine that does what is not followed is not answered, nor a place its 
     assert.equal(at([0xf3, 0xa4, 0xc3], 0), null, 'and with none kept, not answered');
     assert.equal(at([0x53, 0x8b, 0x01], 1), null, 'runs past its end');
 });
+
+test('an i386 routine\'s frame is read off its bytes too, and what its stretches say of a fault',
+    ()=>{
+        const { faults, length } = assemble([
+            { faults: 'handled', to: 'failed', args: 0 },
+            [0x56, 0x57],                           // push esi; push edi
+            [0x31, 0xf6],                           // xor esi, esi
+            [0x8b, 0x07],                           // mov eax, [edi]
+            [0x5f, 0x5e, 0xc3],                     // pop edi; pop esi; ret
+            { faults: 'unheard', to: 'start', args: 1 },
+            'start',
+            [0x8b, 0x01],                           // mov eax, [ecx]
+            { faults: null },
+            'failed',
+            [0xc3],
+        ]);
+        assert.deepEqual(faults, [{ from: 0, to: 9, at: 11, args: 0, heard: 'handled' },
+            { from: 9, to: 11, at: 9, args: 1, heard: 'unheard' }]);
+        assert.equal(length, 12);
+        const code = [0x56, 0x57, 0x31, 0xf6, 0x8b, 0x07, 0x5f, 0x5e, 0xc3];
+        const frame = callerFrameAt(from=>/** @type {any} */ (decode(
+            address=>code[address - 0x1000] ?? 0xcc, from)),
+        { from: 0x1000, to: 0x1000 + code.length }, 0x1004, { word: 4 });
+        assert.ok(frame);
+        assert.equal(frame.up, 8);
+        const stack = new Map([[0x500, 0x77], [0x504, 0x66]]);
+        assert.deepEqual(registersAtEntry(frame, [1, 2, 3, 4, 0x500, 5, 0, 0x77], 0x500,
+            address=>stack.get(address) ?? -1, sp=>sp), [1, 2, 3, 4, 0x508, 5, 0x66, 0x77]);
+    });

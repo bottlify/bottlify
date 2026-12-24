@@ -3210,9 +3210,7 @@ program's `__except` as on Windows: our unwinder follows the routine's instructi
 to where it stopped (`kernel32/routine-frames.js`), and ends the walk where it cannot, rather than
 enter a handler with wrong registers. No `RUNTIME_FUNCTION` describes the code, so a program that
 walks its own stack with `RtlLookupFunctionEntry` gets none for it and takes the routine for a
-leaf, which most are not; revisit when a program is found that does. One case differs for the
-SLists: a pop reads the `Next` of an entry another thread may have popped and unmapped meanwhile;
-Windows starts the pop again, here it is that thread's access violation. *2026-12-24.*
+leaf, which most are not; revisit when a program is found that does. *2026-12-24.*
 
 **A317. What GDI draws that no picture of Windows' shows is drawn like its nearest neighbour.**
 Lines, hatches, gradients and mirrored rectangles are drawn to the hash of Windows' own pictures
@@ -3223,4 +3221,14 @@ rectangle's. A gradient on a 5-6-5 surface is dithered in five bits of each chan
 included, as 5-5-5 and 4-4-4 are. Under `LAYOUT_RTL`, `FillRect`, `FrameRect`, `InvertRect`,
 `Ellipse` and an opaque text rectangle cover their mirrored pixels as `PatBlt` and `Rectangle` do,
 where a region is one column before them. A picture from Windows of any of these settles it.
+*2026-12-24.*
+
+**A320. A fault that a routine of ours answers itself is heard when Windows' own would be.**
+`lstrlen` and `lstrcpy` answer 0 for memory that cannot be read or written, as under the exception
+handler Windows runs them in: a vectored handler hears of the access violation first, the
+program's frames do not. A pop from an interlocked list whose entry went from memory starts again
+unheard, as the kernel has it, at most 1024 times in a row at one address; then it is the program's
+access violation (`kernel32/routine-faults.js`). A `PAGE_GUARD` page inside the string is the
+program's exception, not a 0: the handler in Wine's kernel32 takes access violations alone, and
+Microsoft's documentation does not say. A program found to rely on the other answer reopens it.
 *2026-12-24.*

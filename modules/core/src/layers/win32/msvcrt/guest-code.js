@@ -892,11 +892,27 @@ function toInt64(value){
 }
 
 /**
- * A few instructions and the labels between them, assembled with every jump's
- * displacement filled in: each piece is bytes, a label, or a jump to one.
+ * A stretch of a routine whose access violation is not the program's: it goes on at `at`,
+ * with the registers it was called with. `heard` is when: a `handled` one is caught as by an
+ * exception handler in the routine, after the vectored handlers have heard of it; an `unheard`
+ * one is put right before anyone does (`kernel32/routine-faults.js`). `args` is how many
+ * arguments the routine has: those of them an x64 call has in registers are given back.
  *
- * @param {(number[] | string | { jump: number[], to: string, short?: boolean })[]} pieces
- * @returns {Uint8Array}
+ * @typedef {{ from: number, to: number, at: number, args: number,
+ *     heard: 'handled' | 'unheard' }} FaultStretch
+ *
+ * @typedef {number[] | string | { jump: number[], to: string, short?: boolean }
+ *     | { faults: FaultStretch['heard'], to: string, args: number }
+ *     | { faults: null }} Piece  bytes, a label, a jump to one, or where such a stretch begins,
+ *     going on at a label, and where it ends
+ */
+
+/**
+ * A few instructions and the labels between them, assembled with every jump's
+ * displacement filled in. The stretches, if any, are the code's `faults`.
+ *
+ * @param {Piece[]} pieces
+ * @returns {Uint8Array & { faults?: FaultStretch[] }}
  */
 export function assemble(pieces){
     /** @type {Map<string, number>} */
@@ -912,13 +928,23 @@ export function assemble(pieces){
         {
             at += piece.length;
         }
-        else
+        else if ('jump' in piece)
         {
             at += piece.jump.length + (piece.short ? 1 : 4);
         }
     }
+    const labelled = (/** @type {string} */ to)=>{
+        const target = labels.get(to);
+        if (target === undefined)
+        {
+            throw new Error(`assemble: no label ${to}`);
+        }
+        return target;
+    };
     /** @type {number[]} */
     const out = [];
+    /** @type {FaultStretch[]} */
+    const faults = [];
     for (const piece of pieces)
     {
         if (typeof piece === 'string')
@@ -930,11 +956,21 @@ export function assemble(pieces){
             out.push(...piece);
             continue;
         }
-        const target = labels.get(piece.to);
-        if (target === undefined)
+        if ('faults' in piece)
         {
-            throw new Error(`assemble: no label ${piece.to}`);
+            const open = faults.at(-1);
+            if (open)
+            {
+                open.to = Math.min(open.to, out.length);
+            }
+            if (piece.faults !== null)
+            {
+                faults.push({ from: out.length, to: at, at: labelled(piece.to),
+                    args: piece.args, heard: piece.faults });
+            }
+            continue;
         }
+        const target = labelled(piece.to);
         out.push(...piece.jump);
         const rel = target - (out.length + (piece.short ? 1 : 4));
         if (piece.short)
@@ -950,5 +986,6 @@ export function assemble(pieces){
             out.push(rel & 0xff, rel >>> 8 & 0xff, rel >>> 16 & 0xff, rel >>> 24 & 0xff);
         }
     }
-    return Uint8Array.from(out);
+    const code = Uint8Array.from(out);
+    return faults.length === 0 ? code : Object.assign(code, { faults });
 }

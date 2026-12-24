@@ -138,3 +138,29 @@ test('a push that another thread\'s change overtakes looks again, and loses neit
     assert.equal(fns.QueryDepthSList.handler([HEADER]), 2);
     assert.equal(view.getUint16(HEADER + 6, true), 2, 'and a sequence each');
 });
+
+test('an i386 pop whose entry goes from memory looks at the head again, and faults where it still'
+    + ' names it', ()=>{
+    const { bytes, view, fns } = setup();
+    fns.InitializeSListHead.handler([HEADER]);
+    fns.InterlockedPushEntrySList.handler([HEADER, ITEM1]);
+    fns.InterlockedPushEntrySList.handler([HEADER, ITEM2]);
+    /** What another thread does as the entry is read. */
+    let meanwhile = ()=>{};
+    const guest = guestOver(bytes);
+    const gone = createSListFunctions({ allocate: ()=>CODE, guest: { ...guest, ptr: at=>{
+        if (at === ITEM2)
+        {
+            meanwhile();
+            throw new Error('not there');
+        }
+        return guest.ptr(at);
+    } } });
+    assert.throws(()=>gone.InterlockedPopEntrySList.handler([HEADER]), /not there/);
+    meanwhile = ()=>{
+        view.setUint32(HEADER, ITEM1, true);
+        view.setUint32(HEADER + 4, 0x30001, true);
+    };
+    assert.equal(gone.InterlockedPopEntrySList.handler([HEADER]), ITEM1);
+    assert.equal(fns.QueryDepthSList.handler([HEADER]), 0);
+});
