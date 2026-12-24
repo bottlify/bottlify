@@ -2170,6 +2170,8 @@ export class RegionEmitter extends Reused {
         this.stackNext = false;
         /** The next access's address where the code fixes it, else -1 (`armFixed`). */
         this.fixedNext = -1;
+        /** Whether the access goes off its registers' sum (`sharesBase` in integer.js). */
+        this.sharedNext = false;
         /** By frame, the delta local of a frame the code addresses fixed (`fixedFrameDelta`). @type {Map<number, number>} */
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
