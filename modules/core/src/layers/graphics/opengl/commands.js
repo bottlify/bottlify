@@ -41,6 +41,7 @@
  * each of its entries (`drawSources`).
  */
 
+import { loseToRoom } from '../internal/lost-rooms.js';
 import {
     commandSet, commandWord, placedRecords, recordWords, walkWords, wordBase,
 } from '../d3d8/commands.js';
@@ -950,7 +951,13 @@ export function playPieces(context, pieces, copies, refused){
         AT_ADDRESS.bytes = how === RING_HANDED ? to - from - (HEADER + entry.args) * 4 : 0;
         AT_ADDRESS.arguments = entry.args;
         AT_ADDRESS.handed = how === RING_HANDED;
-        /** @type {Function} */ (entry.make)(context, AT_ADDRESS);
+        try
+        {
+            /** @type {Function} */ (entry.make)(context, AT_ADDRESS);
+        }
+        catch (e){
+            loseToRoom(e);
+        }
         AT_ADDRESS.records = NO_RECORDS;
         AT_ADDRESS.all = NO_WORDS;
         AT_INDICES.copy = undefined;
