@@ -18,7 +18,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { Fault, blockState, forgetRuns, interpret } from './interp.js';
 import { createState } from './ir.js';
-import { Tables, mmuAt, nullFrameOf, ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
+import { Tables, mmuAt, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, tablesSize }
+    from './runtime/layout.js';
 import { PageFlag, createPageTable } from './runtime/pages.js';
 import { blockState64, interpret64 } from './interp64.js';
 
@@ -438,6 +439,44 @@ test('a push, a call, a leave and an SSE store that fault leave esp and memory a
     assert.equal(ram[0x3ffe], 0x55, 'nothing written');
 });
 
+test('an access to a page held for another reads goes on once the host opened it, or faults', ()=>{
+    const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });
+    const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+    createPageTable(memory, layout);
+    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), 0x100);
+    const state = blockState({ memory, layout });
+    const owner = /** @type {{ pageHeld: (address: number) => boolean }} */ (
+        /** @type {unknown} */ (state));
+    /** @type {number[]} */
+    let asked = [];
+    // Each access and the first byte of it that lies in page 5.
+    for (const [what, access, at] of /** @type {[string, () => unknown, number][]} */ ([
+        ['a store', ()=>state.memory.write(0x5010, 4, 7), 0x5010],
+        ['a store from the page before', ()=>state.memory.write(0x4ffe, 4, 7), 0x5000],
+        ['a read', ()=>state.memory.read(0x5010, 4), 0x5010],
+        ['a read from the page before', ()=>state.memory.read(0x4ffe, 4), 0x5000],
+        ['a store probed', ()=>state.memory.probeStore?.(0x5010, 8), 0x5010]]))
+    {
+        owner.pageHeld = address=>{
+            asked.push(address);
+            // Held again by another as it is let go of, once.
+            flags[5] = asked.length === 1 ? PageFlag.INACCESSIBLE : 0;
+            return true;
+        };
+        flags[5] = PageFlag.INACCESSIBLE;
+        asked = [];
+        access();
+        assert.deepEqual(asked, [at, at], what);
+
+        owner.pageHeld = ()=>false;
+        flags[5] = PageFlag.INACCESSIBLE;
+        assert.throws(access, { name: 'Fault', vector: 13, address: at,
+            write: what.startsWith('a store') }, what);
+    }
+    flags[5] = 0;
+    assert.equal(state.memory.read(0x5010, 4), 7);
+});
+
 test('blockState keeps its fields fast and sees code rewritten in place', ()=>{
     const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
@@ -446,9 +485,9 @@ test('blockState keeps its fields fast and sees code rewritten in place', ()=>{
     // The step's fields are the object's own and the accessors its
     // prototype's: one literal holding both fell into V8's dictionary mode.
     assert.deepEqual(Object.keys(state).sort(), ['eflags', 'eip', 'f80Halves', 'f80Values',
-        'f80Words', 'faultEip', 'frameAway', 'halted', 'layout', 'memory', 'ports', 'rdtsc',
-        'reg', 'retired', 'shadow', 'stepping', 'trapped', 'view', 'wasmMemory', 'x87Exact',
-        'x87In', 'x87Shadow', 'xmmIn', 'xmmWords']);
+        'f80Words', 'faultEip', 'frameAway', 'halted', 'layout', 'memory', 'pageHeld', 'ports',
+        'rdtsc', 'reg', 'retired', 'shadow', 'stepping', 'trapped', 'view', 'wasmMemory',
+        'x87Exact', 'x87In', 'x87Shadow', 'xmmIn', 'xmmWords']);
     for (const accessor of ['f80', 'f80bits', 'f80words', 'xmm', 'top', 'empty', 'status',
         'control', 'mxcsr', 'fsBase'])
     {

@@ -3227,17 +3227,18 @@ function emitForm(cx){
                 dirty(cx, 0);
             }
             b.else();
-            // A NaN or an empty register: the indefinite in ST0 (and a push of
-            // it); out of range: C2 and nothing else.
+            // A NaN: itself, quieted, in ST0 (and a push of it); an empty register: the
+            // indefinite so; out of range: C2 and nothing else.
             b.localGet(x.temp).localGet(x.temp).op(F64.ne);
             pushFault(cx).op(I32.or);
             e.openGuard('invalid', EMPTY);
-            indefinite(cx);
-            b.localSet(st(cx, 0));
+            b.localGet(x.temp).localGet(x.temp).op(F64.add);
+            orIndefinite(cx);
+            b.localTee(x.temp).localSet(st(cx, 0));
             dirty(cx, 0);
             if (op === 'fsincos' || op === 'fptan')
             {
-                indefinite(cx);
+                b.localGet(x.temp);
                 push(cx);
             }
             b.else();
@@ -3258,6 +3259,7 @@ function emitForm(cx){
             // ST1 = atan2(ST1, ST0), then a pop.
             guard(cx);
             b.localGet(st(cx, 1)).localGet(st(cx, 0)).call(e.context.math.atan2);
+            ownNaN(cx, st(cx, 1), st(cx, 0));
             orIndefinite(cx);
             b.localSet(st(cx, 1));
             dirty(cx, 1);
@@ -3267,6 +3269,7 @@ function emitForm(cx){
         case 'f2xm1':
             guard(cx);
             b.localGet(st(cx, 0)).call(e.context.math.exp2m1);
+            ownNaN(cx, st(cx, 0));
             orIndefinite(cx);
             b.localSet(st(cx, 0));
             dirty(cx, 0);
@@ -4454,6 +4457,24 @@ function orIndefinite(cx){
     indefinite(cx);
     b.localGet(Local.t1).op(I32.eqz);
     b.select();
+}
+
+/**
+ * A host function's result on the stack, or where an operand is a NaN what an operation of
+ * wasm's own makes of them: JavaScript does not carry a NaN's bits (`nan-bits.js`). The
+ * function is to give a NaN for a NaN alone.
+ *
+ * @param {X87Context} cx @param {number} a @param {number} [c]  the locals of its operands
+ */
+function ownNaN(cx, a, c = a){
+    const { x, b } = cx;
+    b.localSet(x.temp3);
+    b.localGet(x.temp3).localGet(a).localGet(c).op(F64.add);
+    b.localGet(x.temp3).localGet(x.temp3).op(F64.eq).select();
+    if (c !== a)
+    {
+        hostNaN(cx, [a, c]);
+    }
 }
 
 /**
