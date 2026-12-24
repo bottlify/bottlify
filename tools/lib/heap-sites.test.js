@@ -125,6 +125,9 @@ test('what only node has is left out when asked, not what it called or did for u
         node('processImmediate', 'node:internal/timers', 5, 64, [node('turn', FILE, 3, 100,
             [node('promiseInitHook', 'node:internal/async_hooks', 137, 16, [
                 node('set', '', 0, 400)]), node('push', '', 0, 24),
+            // A browser's streams make nothing on this heap but what they hand over.
+            node('pull', 'node:internal/webstreams/readablestream', 9, 300, [
+                node('withResolvers', '', 0, 50)]),
             // A browser's TextDecoder makes the string as well: the caller asked for it.
             node('decode', 'node:internal/encoding', 400, 30, [node('utf8', '', 0, 6)])])])])),
     { host: false });

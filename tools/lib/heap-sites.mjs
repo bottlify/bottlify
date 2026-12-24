@@ -23,10 +23,12 @@ export const NOT_MEASURED = 'not measured: no allocation was sampled';
 
 /**
  * The modules of node that do what a browser does outside the JS heap or not at all: its
- * hooks on promises, timers, clock, the inspector a measure reads by. Not all of node's: its
+ * hooks on promises, timers, clock, the inspector a measure reads by, its web streams with
+ * the zlib and the files under them, all of them JS here. Not all of node's: its
  * TextDecoder is JS too, and the string it answers is made in any browser.
  */
-const NODE_ONLY = /^node:(internal\/(async_hooks|timers|perf\/|process\/|errors|test_runner\/)|async_hooks|timers|inspector)/;
+const NODE_ONLY = new RegExp('^node:(internal/(async_hooks|timers|perf/|process/|errors|test_runner/'
+    + '|webstreams/|streams/|fs/)|async_hooks|timers|inspector|zlib|stream|fs)');
 
 /** Whether a frame is the VM's or node's rather than a script's. @param {any} frame */
 const builtIn = frame=>frame.url === '' || frame.url.startsWith('node:');
