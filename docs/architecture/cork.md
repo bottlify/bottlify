@@ -117,7 +117,10 @@ for the access keeps testing one window for several (`closedReached`).
   the functions a program entered lately before it hands such a module over
   ([`compiled-ahead.js`](../../modules/cork/src/runtime/compiled-ahead.js)): the engine would
   compile each at its first call, between two frames of a program already running the code.
-  The others stay so: half of what a game holds is not entered again. A stored
+  The others stay so: half of what a game holds is not entered again. A new region with a
+  function so large that its first call would be felt (`firstCallBytes`), its copies' too, is
+  published once a translator has compiled it, apart (`publishCompiled`); the rest of its batch
+  and the next do not wait. The report counts what is left to first calls (`firstCalls`). A stored
   batch is read, inflated, cut to the regions wanted and compiled by a worker the same way
   (`makeStored`), which reads the store itself; the engine's thread does so only where none can.
   Which regions were entered lately is a byte each marks as it is entered, moved a bit up every
