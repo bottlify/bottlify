@@ -20,7 +20,7 @@
  * real one loses the device, and the program measured stands still. `--shown-there` is the
  * player's way, the graphics worker with the page's canvas, by the flags SwiftShader shows it
  * with. What the worker's GPU device holds comes from the engine's own ledger, by holder;
- * `--snapshots` leaves each thread's heap for `read/heap-held.mjs`.
+ * `--snapshots` leaves each thread's heap for `read/heap-held.mjs` and `read/heap-by-module.mjs`.
  */
 
 import { createServer } from 'node:http';
@@ -122,8 +122,12 @@ async function measure(dist, program, { concurrency, settle, realCanvas, shownTh
         });
         /** @type {Map<string, number>} */
         const source = new Map();
-        cdp.on('Debugger.scriptParsed', (/** @type {any} */ script, /** @type {string} */ own)=>
-            source.set(own, (source.get(own) ?? 0) + script.length));
+        /** Each thread's scripts by their numbers. @type {Map<string, Record<string, string>>} */
+        const scripts = new Map();
+        cdp.on('Debugger.scriptParsed', (/** @type {any} */ script, /** @type {string} */ own)=>{
+            source.set(own, (source.get(own) ?? 0) + script.length);
+            scripts.set(own, { ...scripts.get(own), [script.scriptId]: script.url });
+        });
         /** @type {[string, Held][]} */
         const held = [];
         // Each thread's own workers are told of by it, and come to the list's end.
@@ -154,6 +158,8 @@ async function measure(dist, program, { concurrency, settle, realCanvas, shownTh
                 off();
                 mkdirSync(snapshots, { recursive: true });
                 writeFileSync(join(snapshots, `${name}.heapsnapshot`), chunks.join(''));
+                writeFileSync(join(snapshots, `${name}.scripts.json`),
+                    JSON.stringify(scripts.get(own) ?? {}));
             }
         }
         const [ended, lost] = await inPage('Promise.all([globalThis.ended, globalThis.lost()])');

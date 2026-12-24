@@ -246,6 +246,20 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/read/heap-by-module.mjs",
+   "category": "read",
+   "kind": "instrument",
+   "browser": false,
+   "question": "Whose is a thread's heap, by module of the source: compiled code, and the data its functions and variables hold?",
+   "command": "node tools/read/heap-by-module.mjs <DIR/thread.heapsnapshot> --dist DIST [--top 25] [--diff <earlier.heapsnapshot>] [--within MODULE]",
+   "tests": [
+    "tools/read/heap-by-module.test.js"
+   ],
+   "sample": "  code KB   data KB  module\n   9931.6    9666.0  all 1136\n   2342.8    2733.4  (none)\n    183.1     239.6  src/layers/audio/asi/mp3.js\n     62.8     343.9  src/layers/bridge/internal/dispatch.js\n    316.2      57.3  src/app.js\n     54.1     299.2  src/system/layout.js\n    294.8      32.7  src/layers/cpu/internal/cork-host.js\n    179.5     146.0  src/layers/win32/module.js\n      7.5     279.1  src/layers/graphics/opengl/glsl-library.js",
+   "source": "the engine's thread of a program that only sleeps: thread-heaps.mjs none.exe --dist DIST --runs 1 --shown-there --concurrency 1 --snapshots DIR on a build made with --readable, headless Chrome 159 on SwiftShader, a 4-core VM, 2026-12-24",
+   "read": "Code is what V8 compiled and what it needs to compile again; data is everything else in the heap. What two modules hold alike is given to the nearer, so a small module can stand for a shared table: read a surprise with `--within`. `(none)` is V8's own and hidden classes. A readable build's heap is a tenth to an eighth larger than the shipped one's: take shares from here and totals from thread-heaps on the shipped build."
+  },
+  {
    "path": "tools/read/heap-held.mjs",
    "category": "read",
    "browser": false,
