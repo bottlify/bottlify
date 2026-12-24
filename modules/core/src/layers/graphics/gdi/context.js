@@ -376,10 +376,10 @@ export function createGdiDrawing(options = {}){
     };
 
     /**
-     * The colour a pen or a brush draws a COLORREF in. On one bit, a section's or a monochrome
-     * bitmap's, a colour it does not have is the entry the background is not nearest to, unless
-     * it is the background, the same COLORREF with its flags (Wine's dib.c "h and v solid
-     * lines" and "Colors" on "1" and "1 ddb", and bitmap.c test_mono_bitmap).
+     * The colour a pen or a section's brush draws a COLORREF in. On one bit, a section's or a
+     * monochrome bitmap's, a colour it does not have is the entry the background is not nearest
+     * to, unless it is the background, the same COLORREF with its flags (Wine's dib.c "h and v
+     * solid lines" and "Colors" on "1" and "1 ddb", and bitmap.c test_mono_bitmap).
      *
      * @param {any} context @param {number} color
      */
@@ -441,11 +441,14 @@ export function createGdiDrawing(options = {}){
      */
     const patternBy = (context, attributes)=>createPattern({
         attributes: attributes.color === undefined ? attributes
-            : { ...attributes, color: inkColor(context, attributes.color) },
+            : { ...attributes, color: context.surface.mono === true
+                && (attributes.style ?? BS_SOLID) === BS_SOLID
+                ? exactColor(context, attributes.color) : inkColor(context, attributes.color) },
         bkMode: context.state.bkMode,
         bkColor: inkColor(context, context.state.bkColor),
         textColor: inkColor(context, context.state.textColor),
         mono: context.surface.mono === true,
+        dest: context.surface,
         oneBit: context.surface.bitCount !== 1 ? undefined : context.surface.mono === true
             ? MONOCHROME : [context.state.textColor, context.state.bkColor].map(color=>
                 colorToPixel(inkColor(context, color))),
