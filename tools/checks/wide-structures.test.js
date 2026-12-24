@@ -281,3 +281,36 @@ test('a registry key and a provider are answered as a whole handle', ()=>{
     assert.equal(call('ADVAPI32.dll', 'CryptAcquireContextA', out, 0, 0, 1, 0xf0000000), 1);
     assert.equal(call('ADVAPI32.dll', 'CryptReleaseContext', ptr(out), 0), 1);
 });
+
+test('an MMIOINFO is packed: its size at 28, its buffer at 32, its handle at 92', ()=>{
+    const [MMIO_CREATE, MMIO_READWRITE, FOURCC_MEM] = [0x1000, 2, 0x204d454d];
+    const [info, buffer] = [room(100), room(64)];
+    put32(info + 4, FOURCC_MEM);
+    put32(info + 28, 64);
+    putPtr(info + 32, buffer);
+    const file = call('WINMM.dll', 'mmioOpenA', 0, info, MMIO_CREATE | MMIO_READWRITE);
+    assert.notEqual(file, 0);
+    assert.equal(call('WINMM.dll', 'mmioWrite', file, text('wave'), 4), 4);
+    const told = room(104);
+    view.setUint8(at(told) + 100, 0x5a);
+    assert.equal(call('WINMM.dll', 'mmioGetInfo', file, told, 0), 0);
+    assert.deepEqual([ptr(told + 32), ptr(told + 40), ptr(told + 92)],
+        [buffer, buffer + 4, file]);
+    assert.equal(view.getUint8(at(told) + 100), 0x5a, 'nothing past it');
+    assert.equal(read(buffer), 'wave');
+});
+
+test('GetCharacterPlacement fills the arrays its GCP_RESULTS points at', ()=>{
+    const [results, order, glyphs] = [room(64), room(16), room(16)];
+    put32(results, 64);
+    putPtr(results + 16, order);
+    putPtr(results + 48, glyphs);
+    put32(results + 56, 3);
+    const dc = call('GDI32.dll', 'CreateCompatibleDC', 0);
+    assert.notEqual(call('GDI32.dll', 'GetCharacterPlacementA', dc, text('abc'), 3, 0, results, 0),
+        0);
+    assert.deepEqual([0, 1, 2].map(i=>u32(order + i * 4)), [0, 1, 2]);
+    assert.deepEqual([0, 1, 2].map(i=>view.getUint16(at(glyphs) + i * 2, true)),
+        [...'abc'].map(c=>c.charCodeAt(0)));
+    assert.deepEqual([u32(results + 56), u32(results + 60)], [3, 3]);
+});
