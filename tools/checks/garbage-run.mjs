@@ -108,7 +108,9 @@ const app = await createApp({ executable: scenario.program(), imagePath: 'C:\\st
     onRunMemory: paced,
     ...(scenario.windows ? { windows: /** @type {any} */ (scenario.windows) } : {}),
     ...(scenario.heard ? { audio: { drained: true, sampleRate: RATE } } : {}),
-    ...(scenario.cores ? { cpu: { cores: scenario.cores }, cork: { config: { workerUrl:
+    ...(scenario.cores ? { cpu: { cores: scenario.cores,
+        // One with no thread is closed after some 20 s, which the longest windows live to see.
+        executorIdleMs: 2 ** 31 - 1 }, cork: { config: { workerUrl:
         new URL('../../modules/cork/src/runtime/translator.worker.js', import.meta.url).href } } }
         : {}),
     device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
@@ -142,7 +144,10 @@ for (let window = 0; window < WINDOWS; window++)
     await sleep(WINDOW_MS * Number(longer));
     const ms = performance.now() - began;
     const madeHere = known.made - madeBefore;
-    const profiles = await heaps.end();
+    const profiles = await heaps.end().catch(error=>{
+        // The threads end with the program: why it did says more than that they have.
+        throw ended === '' ? error : new Error(`not measured: ${ended}`, { cause: error });
+    });
     if (what === 'objects')
     {
         const { profile } = /** @type {any} */ (profiles.find(({ name: at })=>at === MAIN));
