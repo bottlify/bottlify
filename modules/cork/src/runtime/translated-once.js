@@ -266,8 +266,9 @@ const ascending = (a, b)=>a - b;
 
 /** @param {Region} region @param {number} entryTop
  * @param {(address: number, top: number) => number} holderAt  its facts, or `NO_FACTS`
- * @param {(facts: number, address: number) => boolean} holds */
-export function stopsOf(region, entryTop, holderAt, holds){
+ * @param {(facts: number, address: number) => boolean} holds
+ * @param {boolean} [switchOnce]  a region too small for a loop's cases stops at its switch */
+export function stopsOf(region, entryTop, holderAt, holds, switchOnce = false){
     openTables();
     try
     {
@@ -282,6 +283,16 @@ export function stopsOf(region, entryTop, holderAt, holds){
             const block = blocks[at];
             const flags = walk.flags[at];
             const top = tracked === null ? entryTop : tracked.states[at]?.top;
+            // A loop's switch in a region too small for its cases: entered at each case and at
+            // each return from what a case calls, a bytecode interpreter's loop was formed again
+            // for every one of them. Whoever holds the switch goes on from there.
+            if (switchOnce && region.full && block.exit.table !== undefined && top !== undefined
+                && !(flags & INSIDE) && block.start !== entry
+                && holderAt(block.start, top) !== NO_FACTS)
+            {
+                stops.push(block.start);
+                continue;
+            }
             if (top === undefined || (flags & INSIDE) && !(flags & CALLEE)
                 || link[at] < 0 && !(flags & CALLEE))
             {

@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
+import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinkWave,
+    describeRelinked,
     describeShare,
     describeLinks,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
@@ -192,6 +193,16 @@ test('the line of a flat process\'s run says why it was left and how its frames 
     assert.match(line, /^its run left after 12 instructions: so \(then 328 frames off/);
     assert.match(line, /167 of them .* in 2 pieces: 118 at 0x400000, 49 at 0x10000;/);
     assert.match(line, /; now 3 frames off/);
+});
+
+test('the line of a relink says what was held at once and what kept the old', ()=>{
+    assert.equal(describeRelinkWave({ relinkWave: { from: 20 << 20, most: 37 << 20,
+        after: 21 << 20, regions: 4789, modules: 150, mixed: 120 } }),
+    'the relink that held the most: 20.0 MiB as it began, 37.0 at the most, 21.0 after;'
+        + ' 4789 regions of 150 modules, 120 of them with hot and cold both');
+    assert.equal(describeRelinkWave({ relinkWave: null }),
+        'the relink that held the most: none was made');
+    assert.match(describeRelinkWave({}), /not measured$/);
 });
 
 test('the relinked functions line says whence each came, and the batch rooms line where batches'

@@ -171,7 +171,7 @@ test('a frame of an image is told apart as it is made the program\'s, by any exe
             size: file.length } }, true), true);
     const changed = ()=>Array.from({ length: 6 }, (_, frame)=>{
         const at = base / 0x10000 + frame;
-        return Atomics.load(told.changed, at >>> 5) >>> (at & 31) & 1;
+        return Number(Atomics.load(told.changed, at >>> 5)) >>> (at & 31) & 1;
     });
     map();
     first.readPhysical(base, size);

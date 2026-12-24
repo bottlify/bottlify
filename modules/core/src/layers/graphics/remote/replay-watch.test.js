@@ -147,7 +147,7 @@ async function run(seed, watched, dynamic = true, checking = null){
             return at;
         },
         guest: shared.guest,
-        ...(watched ? { watchWrites: engine.watchWrites } : {}),
+        watchWrites: watched ? engine.watchWrites : null,
         ...(checking ? { checkDraws: ()=>turn } : {}),
     };
     /** @type {Uint8Array[][]} */
@@ -368,7 +368,7 @@ test('a buffer a draw read is drawn as it was at the draw, though the program wr
         const services = {
             allocate: ()=>0x1000,
             guest: shared.guest,
-            ...(watched ? { watchWrites: engine.watchWrites } : {}),
+            watchWrites: watched ? engine.watchWrites : null,
         };
         /** @type {Uint8Array[][]} */
         const seen = [[]];
@@ -802,7 +802,7 @@ test('a buffer locked again under a draw not sent is drawn as it was, the stash 
             later: ()=>{}, now: ()=>0,
             on: { divergence: (/** @type {string} */ _, /** @type {string} */ detail)=>
                 void lost.push(detail) } });
-        const d3d = recordedDirect3D(toy(seen), { ...deviceRooms(), ...memory,
+        const d3d = recordedDirect3D(toy(seen), { ...deviceRooms(), ...memory, watchWrites: null,
             holdPages: shared.holdPages }, sender);
         const stop = serveWhileWaiting(pump);
         t.after(stop);

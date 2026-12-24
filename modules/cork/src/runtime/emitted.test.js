@@ -303,8 +303,10 @@ const EMITTED = {
     261: '7c0b93d7eff5d06f',
     // A guest call and its return are one function a module.
     262: '5d26601d9c1d294b',
+    // The transfer leaves with the budget spent.
+    263: '6de59ac9ff3a262a',
     // A block of code has slots of its own in the entry hash, and a search leaves a full one.
-    264: 'dd5206b04e3484e4',
+    264: 'dcbcef466f614463',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

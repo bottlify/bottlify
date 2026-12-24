@@ -356,6 +356,8 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [leafCalls]  A small leaf callee formed into its caller. Default true.
  * @property {boolean} [translateOnce]  A region formed after others stops where they hold its
  *     code outside its own loops (`translated-once.js`). Default true.
+ * @property {boolean} [switchOnce]  A region too small for the cases of a loop's switch ends at
+ *     that switch where another region holds it. Default false.
  * @property {boolean} [formsApart]  A region no store holds is formed by the translator that
  *     emits it, not on the engine's thread. Default true.
  * @property {boolean} [helpers]  A call to a compiler's or C runtime's function the dictionary

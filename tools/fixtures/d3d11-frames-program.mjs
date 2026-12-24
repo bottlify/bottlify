@@ -90,11 +90,11 @@ const SAVES = [
 
 /**
  * @param {{ frames?: number, draws?: number, queries?: number, saves?: number,
- *     bits?: 32 | 64 }} [shape]
+ *     bits?: 32 | 64, clipsDepth?: boolean }} [shape]  `clipsDepth`, its DepthClipEnable
  * @returns {Uint8Array}
  */
 export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, saves = 1,
-    bits = 32 } = {})
+    bits = 32, clipsDepth = true } = {})
 {
     const width = bits / 8;
     const [vertexCode, pixelCode] = [colouredVertexShader(), colouredPixelShader()];
@@ -121,7 +121,7 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
             mappedDesc: dwords(64, DYNAMIC, CONSTANT, CPU_WRITE, 0, 0),
             constantsDesc: dwords(64, DEFAULT, CONSTANT, 0, 0, 0),
             samplerDesc: dwords(0x15, 1, 1, 1, 0, 1, 8, 0, 0, 0, 0, 0, floatBits(1000)),
-            rasterDesc: dwords(3, 1, 0, 0, 0, 0, 1, 0, 0, 0),
+            rasterDesc: dwords(3, 1, 0, 0, 0, 0, Number(clipsDepth), 0, 0, 0),
             depthStateDesc: dwords(0, 1, 2, 0, 0xffff, ...new Array(8).fill(1)),
             blendDesc: dwords(0, 0, ...Array.from({ length: 8 },
                 ()=>[0, 2, 1, 1, 2, 1, 1, 0x0f]).flat()),

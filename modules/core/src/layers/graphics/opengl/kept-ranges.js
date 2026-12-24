@@ -38,6 +38,12 @@ export const KEPT_BYTES = 32 << 20;
  */
 export const WATCHED_RANGES = 8192;
 
+/**
+ * The records let go that wait before the first is filled again: more than the ranges one draw
+ * keeps, as a draw reads its indices' bounds after its vertices have pushed others out.
+ */
+const RESTING_RECORDS = 64;
+
 /** @type {Map<number, string>} the kinds the three index types are kept under, named once */
 const INDEX_KINDS = new Map([GL.UNSIGNED_BYTE, GL.UNSIGNED_SHORT, GL.UNSIGNED_INT]
     .map(type=>[type, `i${type}`]));
@@ -81,6 +87,46 @@ export const keptLooks = ()=>looks;
  */
 
 /**
+ * A kept range's record, with all either side keeps of it from the start: filled again for
+ * another range once it is let go (`RESTING_RECORDS`), as a program whose lists move every
+ * frame keeps a new range at each draw.
+ */
+class KeptRecord extends GuestSpan {
+    /** @param {import('../../../system/port.js').Port} guest */
+    constructor(guest){
+        super(guest, 0, 0);
+        this.forget();
+        /** @type {KeptRecord | null} */
+        this.older = null;
+        /** @type {KeptRecord | null} */
+        this.newer = null;
+        /** @type {KeptRecord | null} */
+        this.sibling = null;
+    }
+
+    /** Nothing a range of before left is the next one's. */
+    forget(){
+        this.code = 0;
+        /** @type {((range: any) => void) | null} */
+        this.drop = null;
+        /** Undefined until the first look, null where the side has none. */
+        /** @type {RangeWatch | number | null | undefined} */
+        this.watch = undefined;
+        this.from = 0;
+        this.stale = false;
+        /** @type {ByteSource | null} */
+        this.bytes = null;
+        this.at = 0;
+        /** The device's copy, where the side draws. @type {any} */
+        this.buffer = null;
+        this.min = 0;
+        this.max = 0;
+        /** @type {'uint16' | 'uint32'} */
+        this.format = 'uint16';
+    }
+}
+
+/**
  * The list of kept ranges, the same on both sides.
  *
  * @param {import('../../../system/port.js').Port} guest
@@ -105,6 +151,21 @@ export function createKeptRanges(guest, take, watchWrites = null){
     /** The ranges kept, by address, least recently drawn first. */
     const kept = createRanges();
     let bytes = 0;
+    /** Records let go, the one resting longest first. */
+    const resting = createChain();
+    /**
+     * @param {number} code @param {number} address @param {number} length
+     * @returns {KeptRecord}
+     */
+    const recordFor = (code, address, length)=>{
+        const record = resting.count > RESTING_RECORDS
+            ? /** @type {KeptRecord} */ (resting.shift()) : new KeptRecord(guest);
+        record.forget();
+        record.code = code;
+        record.address = address;
+        record.length = length;
+        return record;
+    };
     /** Ranges `stillAt` watches that no draw keeps yet, least recently asked first. */
     const watched = createRanges();
     let watchedBytes = 0;
@@ -195,9 +256,7 @@ export function createKeptRanges(guest, take, watchWrites = null){
         {
             // The range names guest bytes even while a draw is using a
             // device copy. Its next upload can read the same address.
-            entry = new GuestSpan(guest, address, length);
-            entry.code = code;
-            entry.drop = null;
+            entry = recordFor(code, address, length);
             bytes += length;
             kept.add(entry);
         }
@@ -210,6 +269,9 @@ export function createKeptRanges(guest, take, watchWrites = null){
             const old = /** @type {KeptRange} */ (kept.dropOldest());
             bytes -= old.length;
             old.drop?.(old);
+            old.watch = undefined;
+            old.buffer = null;
+            resting.append(old);
         }
         if (!ring)
         {
@@ -241,89 +303,120 @@ export function createKeptRanges(guest, take, watchWrites = null){
     return Object.assign(keep, { stillAt });
 }
 
-/**
- * Ranges found by kind, address and length, in the order they were last drawn: each a
- * record of its own, chained to the others at its address's dword and to the ones drawn
- * before and after it, so that finding or moving one makes nothing (a key of all three was
- * a number past a small integer, made at every look).
- */
-function createRanges(){
-    /** @type {Map<number, any>} */
-    const byDword = new Map();
-    /** The least recently drawn, and the most. @type {any} */
+/** Records in the order they were appended, chained through themselves. */
+function createChain(){
+    /** The one appended longest ago, and the last. @type {any} */
     let first = null;
     /** @type {any} */
     let last = null;
-    /** @param {any} range */
-    const unlink = range=>{
-        if (range.older)
-        {
-            range.older.newer = range.newer;
-        }
-        else
-        {
-            first = range.newer;
-        }
-        if (range.newer)
-        {
-            range.newer.older = range.older;
-        }
-        else
-        {
-            last = range.older;
-        }
-        range.older = null;
-        range.newer = null;
-    };
-    /** @param {any} range */
-    const append = range=>{
-        range.older = last;
-        range.newer = null;
-        if (last)
-        {
-            last.newer = range;
-        }
-        else
-        {
-            first = range;
-        }
-        last = range;
-    };
-    /** @param {any} range */
-    const remove = range=>{
-        unlink(range);
-        const dword = range.address >>> 2;
-        const head = byDword.get(dword);
-        if (head === range)
-        {
-            if (range.sibling)
+    const chain = {
+        count: 0,
+        first: ()=>first,
+        last: ()=>last,
+        /** @param {any} record */
+        append(record){
+            record.older = last;
+            record.newer = null;
+            if (last)
             {
-                byDword.set(dword, range.sibling);
+                last.newer = record;
             }
             else
             {
-                byDword.delete(dword);
+                first = record;
             }
+            last = record;
+            chain.count++;
+        },
+        /** @param {any} record */
+        unlink(record){
+            if (record.older)
+            {
+                record.older.newer = record.newer;
+            }
+            else
+            {
+                first = record.newer;
+            }
+            if (record.newer)
+            {
+                record.newer.older = record.older;
+            }
+            else
+            {
+                last = record.older;
+            }
+            record.older = null;
+            record.newer = null;
+            chain.count--;
+        },
+        /** Takes the one appended longest ago off, and answers it. */
+        shift(){
+            const record = first;
+            chain.unlink(record);
+            return record;
+        },
+    };
+    return chain;
+}
+
+/** The heads of a list's chains at first: a power of two, doubled as the ranges pass it. */
+const FIRST_HEADS = 256;
+/** And at most: the bits `headOf` has. */
+const MOST_HEADS = 0x10000;
+
+/**
+ * Ranges found by kind, address and length, in the order they were last drawn: each a
+ * record of its own, chained to the others under its address's head and to the ones drawn
+ * before and after it, so that finding, moving, adding or removing one makes nothing (a key
+ * of all three was a number past a small integer, made at every look, and a map made its
+ * table anew as addresses came and went).
+ */
+function createRanges(){
+    /** @type {any[]} */
+    let heads = new Array(FIRST_HEADS).fill(null);
+    const drawn = createChain();
+    /** @param {number} address  lists lie at dwords, often a power of two apart */
+    const headOf = address=>
+        (Math.imul(address >>> 2, 0x9e3779b1) >>> 16) & (heads.length - 1);
+    /** @param {any} range */
+    const chainUp = range=>{
+        const head = headOf(range.address);
+        range.sibling = heads[head];
+        heads[head] = range;
+    };
+    const widen = ()=>{
+        heads = new Array(heads.length * 2).fill(null);
+        for (let range = drawn.first(); range; range = range.newer)
+        {
+            chainUp(range);
+        }
+    };
+    /** @param {any} range */
+    const remove = range=>{
+        drawn.unlink(range);
+        const head = headOf(range.address);
+        if (heads[head] === range)
+        {
+            heads[head] = range.sibling;
         }
         else
         {
-            for (let at = head; at; at = at.sibling)
+            let at = heads[head];
+            while (at.sibling !== range)
             {
-                if (at.sibling === range)
-                {
-                    at.sibling = range.sibling;
-                    break;
-                }
+                at = at.sibling;
             }
+            at.sibling = range.sibling;
         }
         range.sibling = null;
     };
     return {
         /** @param {number} code @param {number} address @param {number} length */
         find(code, address, length){
-            for (let at = byDword.get(address >>> 2); at; at = at.sibling)
+            for (let at = heads[headOf(address)]; at; at = at.sibling)
             {
-                if (at.code === code && at.address === address && at.length === length)
+                if (at.address === address && at.length === length && at.code === code)
                 {
                     return at;
                 }
@@ -332,24 +425,26 @@ function createRanges(){
         },
         /** A range new to the list, the most recently drawn. @param {any} range */
         add(range){
-            const dword = range.address >>> 2;
-            range.sibling = byDword.get(dword) ?? null;
-            byDword.set(dword, range);
-            append(range);
+            drawn.append(range);
+            chainUp(range);
+            if (drawn.count > heads.length && heads.length < MOST_HEADS)
+            {
+                widen();
+            }
         },
         /** @param {any} range */
         touch(range){
-            if (range !== last)
+            if (range !== drawn.last())
             {
-                unlink(range);
-                append(range);
+                drawn.unlink(range);
+                drawn.append(range);
             }
         },
-        oldest: ()=>first,
+        oldest: drawn.first,
         remove,
         /** Lets the least recently drawn go, and answers it. */
         dropOldest(){
-            const oldest = first;
+            const oldest = drawn.first();
             remove(oldest);
             return oldest;
         },

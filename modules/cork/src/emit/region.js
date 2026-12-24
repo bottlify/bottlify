@@ -933,6 +933,12 @@ export function finishModule(context, functions){
     // An empty slot's key is 0, so EIP 0 -- a call through a null pointer --
     // would take the first empty slot it met for an entry.
     b.localGet(eip).op(I32.eqz).brIf(1);
+    if (context.callReturn === true)
+    {
+        // A `ret` no call waited for comes here with its budget spent, too: the slice ends at
+        // the return address, not in what the caller calls next.
+        b.localGet(Local.budget).i32const(0).op(I32.leS).brIf(1);
+    }
     firstSlot(b, eip, layout).localSet(index).i32const(0).localSet(looks);
     // The first slot before the probe's loop, which only a collision enters:
     // V8 checks the stack at every loop's head.

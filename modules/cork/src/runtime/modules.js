@@ -112,6 +112,8 @@ export function createModules(state){
     /** @type {Map<WebAssembly.Instance, Held>} */
     const heldModules = new Map();
     let heldBytes = 0;
+    /** The most of them since it was last set (a relink's wave, `relinkStep`). */
+    let heldMost = 0;
     /** Of `heldBytes`, the modules read from the store or another runtime (`noteTaken`): what
      * a sum over executors counts again where another holds them too. */
     let takenBytes = 0;
@@ -355,6 +357,7 @@ export function createModules(state){
                     entered: /** @type {WebAssembly.Global} */ (instance.exports.entered) };
                 heldModules.set(instance, held);
                 heldBytes += bytes;
+                heldMost = Math.max(heldMost, heldBytes);
                 takenBytes += held.taken ? bytes : 0;
             }
             held.records.add(record);
@@ -672,6 +675,8 @@ export function createModules(state){
         recordAt,
         heldModules,
         get heldBytes(){ return heldBytes; },
+        get heldMost(){ return heldMost; },
+        set heldMost(value){ heldMost = value; },
         get takenBytes(){ return takenBytes; },
         /** An instance of a module read from the store or another runtime.
          * @param {WebAssembly.Instance} instance */
