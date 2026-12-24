@@ -8792,7 +8792,6 @@ export function createWindowFunctions(host){
         UnregisterClass: {
             text: true,
             sig: 'BOOL UnregisterClass(LPCTSTR lpClassName, HINSTANCE hInstance)',
-            addresses: [1],
             handler: ([className, instance], text)=>unregister(className, text,
                 wholeAddress(instance)),
         },
@@ -8801,7 +8800,6 @@ export function createWindowFunctions(host){
         GetClassInfo: {
             text: true,
             sig: 'BOOL GetClassInfo(HINSTANCE, LPCTSTR lpClassName, LPWNDCLASSA/W lpWndClass)',
-            addresses: [0, 1],
             handler: ([instance, className, out], text)=>classInfo(instance, className, out, text,
                 false),
         },
@@ -8814,7 +8812,6 @@ export function createWindowFunctions(host){
         GetClassInfoEx: {
             text: true,
             sig: 'BOOL GetClassInfoEx(HINSTANCE, LPCTSTR lpClassName, LPWNDCLASSEXA/W)',
-            addresses: [0, 1],
             handler: ([instance, className, out], text)=>classInfo(instance, className, out, text,
                 true),
         },
@@ -9478,7 +9475,6 @@ export function createWindowFunctions(host){
             text: true,
             sig: 'HHOOK SetWindowsHookEx(int idHook, HOOKPROC lpfn, HINSTANCE hmod, '
                 + 'DWORD dwThreadId)',
-            addresses: [1],
             handler: ([type, proc, module, thread])=>{
                 const kind = type | 0;
                 if (kind < WH_MIN || kind > WH_MAX)
