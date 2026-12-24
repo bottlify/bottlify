@@ -5,25 +5,40 @@
  */
 
 /**
- * A glyph laid where its strokes fill whole pixels, for one that is not smoothed: Windows' own
- * rasterizer puts stems there, the browser's lays them across two, and cut at half a coverage
- * such a stem is ragged or gone (`tools/run/text-look.mjs` shows both).
+ * A glyph laid where its strokes fill whole pixels. Windows' own rasterizer puts stems there; the
+ * browser's may lay one across two, a grey smear where it is smoothed and ragged or gone where
+ * it is cut (`tools/run/text-look.mjs` shows both).
  */
 
 /** The places tried, in fractions of a pixel, the glyph's own first: a tie leaves it there. */
 const STEPS = [0, -1, 1, -2, 2, -3, 3, -4, 4];
 
 /**
- * The coverage of a glyph drawn `fine` times as large, moved up to half a pixel each way to
- * where the fewest pixels are partly covered.
+ * How far a picture's pixels are from whole: 0 where each is ink or none, more the more of them
+ * are partly covered.
  *
- * @param {Uint8ClampedArray} picture  The large glyph, four bytes a pixel, the alpha its
- *        coverage. Overwritten: the sums the places are tried by are kept in it.
- * @param {number} fine  8, 4, 2, or 1, which has no other place to try.
- * @param {number} width @param {number} height  The coverage's, in whole pixels.
- * @param {Uint8Array} into @param {number} at  Where the coverage goes, row by row.
+ * @param {Uint8ClampedArray} picture  Four bytes a pixel, the alpha its coverage.
  */
-export function laidWhole(picture, fine, width, height, into, at){
+export function partlyCovered(picture){
+    let partly = 0;
+    for (let index = 3; index < picture.length; index += 4)
+    {
+        partly += picture[index] * (255 - picture[index]);
+    }
+    return partly;
+}
+
+/**
+ * Writes the coverage of a glyph drawn `fine` (8, 4 or 2) times as large, moved up to half a
+ * pixel each way to where the fewest pixels are partly covered, `width` by `height` into `into`
+ * from `at`. False, and nothing written, where that is no fewer than `own`: `partlyCovered` of
+ * the glyph at its own size, which the browser may have hinted.
+ *
+ * @param {Uint8ClampedArray} picture  Overwritten: the sums the places are tried by lie in it.
+ * @param {number} fine @param {number} width @param {number} height @param {number} own
+ * @param {Uint8Array} into @param {number} at
+ */
+export function laidWhole(picture, fine, width, height, own, into, at){
     const [across, down] = [width * fine, height * fine];
     const sums = new Uint32Array(picture.buffer, picture.byteOffset, across * down);
     for (let y = 0; y < down; y++)
@@ -43,7 +58,8 @@ export function laidWhole(picture, fine, width, height, into, at){
     const covered = (x, y)=>before(x + fine, y + fine) - before(x, y + fine)
         - before(x + fine, y) + before(x, y);
     const full = 255 * fine * fine;
-    let least = Infinity;
+    let least = own * fine ** 4;
+    let found = false;
     /** Whether fewer pixels are partly covered from here. @param {number} dx @param {number} dy */
     const better = (dx, dy)=>{
         let partly = 0;
@@ -57,11 +73,12 @@ export function laidWhole(picture, fine, width, height, into, at){
         }
         const fewer = partly < least;
         least = fewer ? partly : least;
+        found ||= fewer;
         return fewer;
     };
     // Across first, for the stems, and down from the place found.
     let [left, top] = [0, 0];
-    const steps = STEPS.filter(step=>step === 0 || Math.abs(step) * 2 <= fine && fine > 1);
+    const steps = STEPS.filter(step=>Math.abs(step) * 2 <= fine);
     for (const step of steps)
     {
         left = better(step, 0) ? step : left;
@@ -70,11 +87,16 @@ export function laidWhole(picture, fine, width, height, into, at){
     {
         top = better(left, step) ? step : top;
     }
+    if (!found)
+    {
+        return false;
+    }
     for (let index = 0; index < width * height; index++)
     {
         into[at + index] = Math.round(covered(left + index % width * fine,
             top + Math.floor(index / width) * fine) / (fine * fine));
     }
+    return true;
 }
 
 /**

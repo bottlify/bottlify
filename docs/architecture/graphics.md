@@ -219,10 +219,11 @@ flowchart TB
   again with it added. Named by what they hold (a family a program added a face to is named by
   that face's bytes), they are shared by the run's processes; one the cache lets go of is drawn
   again as it is asked for, and one it has no room for is read where it was built for that
-  read and drawn again at the next, counted (`pagesRefused`). A font asked for
-  unsmoothed, any font on a surface of eight bits a pixel and fewer, and GetGlyphOutline's one-bit
-  bitmap have glyphs of their own: laid where the strokes fill whole pixels (`gdi/whole-pixels.js`)
-  and then cut at half a coverage. A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
+  read and drawn again at the next, counted (`pagesRefused`). A glyph is
+  laid where its strokes fill whole pixels, up to half a pixel from its place, if fewer are partly
+  covered there than as the browser draws it (`gdi/whole-pixels.js`). A font asked for unsmoothed,
+  any font on a surface of eight bits a pixel and fewer, and GetGlyphOutline's one-bit bitmap have
+  glyphs of their own, cut at half a coverage after that. A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
   GetGlyphOutline, DirectWrite's system faces and D3DX's font read its coverage inside the
   read, and D3DX's font reads it again when it writes its page of the device. An OpenGL sized level's RGBA, which a read-back or a copy makes from its
   bytes on a device, is made again at each read and not kept; the processor's rasteriser keeps

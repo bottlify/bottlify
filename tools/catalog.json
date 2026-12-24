@@ -159,16 +159,16 @@
    "path": "tools/run/text-look.mjs",
    "category": "run",
    "browser": true,
-   "question": "How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside smoothed glyphs laid on whole pixels and a plain cut; and does any letter lose its ink unsmoothed?",
+   "question": "How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside its glyphs where the browser has them; and does any letter lose its ink unsmoothed?",
    "command": "node tools/run/text-look.mjs [--out DIR]",
    "tests": [],
    "parts": [
     "tools/run/text-look/"
    ],
    "kind": "instrument",
-   "sample": "Tahoma 8               today   0.60 (H) 0.98  -\nTahoma 8               cut     0.00 (i) 1.04  il\nMS Sans Serif 8        today   0.73 (x) 0.99  -\nMS Sans Serif 8        cut     0.00 (i) 1.03  ilj\n300 glyphs drawn the first time: unsmoothed 4.6 times what smoothed ones take (1.8 to 5.1)",
-   "source": "node tools/run/text-look.mjs, headless Chromium 1243 on Linux with the Liberation faces standing in, 2026-12-24",
-   "read": "A letter's ink unsmoothed over its ink smoothed: 1 is all of it, 0 a letter that is gone, and the last column the letters left with less than half. `today` is the engine's own, laid on whole pixels and cut; `cut` the browser's glyph cut where it lies. It ends with 1 where `today` leaves a letter less than half. The pictures lie in DIR, `-x4` four times as large: black on white, white on blue, grey on a button's face. The faces are the browser's own, so the answer is that machine's: run it on Windows for Tahoma itself. A glyph is drawn once and kept, so the ratio is of a first drawing."
+   "sample": "Tahoma 8               own     0.60 (H) 0.98  -\nTahoma 8               cut     0.00 (i) 1.04  il\nMS Sans Serif 8        own     0.73 (x) 0.99  -\nMS Sans Serif 8        cut     0.00 (i) 1.03  ilj\n300 glyphs, 274 laid elsewhere than the browser has them; drawn the first time they take 3.6 times what trying no other place does (2.9 to 4.4)",
+   "source": "node tools/run/text-look.mjs, headless Chromium 159 on Linux with the Liberation faces standing in, 2026-12-24",
+   "read": "A letter's ink unsmoothed over its ink smoothed: 1 is all of it, 0 a letter that is gone, and the last column the letters left with less than half. `own` is the engine's, laid on whole pixels and cut; `cut` the browser's glyph cut where it lies. It ends with 1 where `own` leaves a letter less than half. The pictures lie in DIR, `-x4` four times as large: black on white, white on blue, grey on a button's face; `32-both` has the browser's text and the engine's in alternate rows. The faces are that machine's, named at the top: run it on Windows for Tahoma itself. A glyph is drawn once and kept, so the ratio is of a first drawing."
   },
   {
    "path": "tools/run/wake-latency.mjs",
