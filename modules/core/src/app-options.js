@@ -315,6 +315,7 @@
  *           serve?: import('./layers/cache/module.js').Serve | null,
  *           own?: import('./layers/cache/module.js').Own | null,
  *           room?: ((bytes: number) => boolean) | null,
+ *           pageFile?: import('@bottlify/cellar').PageFile | null,
  *           home?: import('./layers/filesystem/internal/bundle/cache.js').BlocksHome,
  *           answerAsked?: (() => void) | null
  *           }} [cache]  The run's
@@ -326,7 +327,8 @@
  *           `serve`, a channel a worker that writes the cache (the graphics worker) calls
  *           the keeper through, `own`, names an owner on the process's thread holds
  *           alone, numbered by the keeper, `room`, room made in the run's account,
- *           cold bodies let go for it, `home`, the cache as the bundles' blocks are
+ *           cold bodies let go for it, `pageFile`, where a process's cold frames go and come
+ *           back from, `home`, the cache as the bundles' blocks are
  *           kept in it, and `answerAsked`, what those channels asked answered at once,
  *           where the keeper is on the process's thread -- all set by the run, not by
  *           its caller.

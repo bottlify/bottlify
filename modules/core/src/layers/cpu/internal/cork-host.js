@@ -1401,12 +1401,7 @@ export function createCorkHost(config){
         }
         for (let waited = false; ; waited = true)
         {
-            const answer = faultOf(opened, frame);
-            if (answer === 'ok')
-            {
-                fitRam();
-                return true;
-            }
+            let answer = faultOf(opened, frame);
             if (answer === 'later')
             {
                 const room = roomFor(1, ()=>faultOf(opened, frame));
@@ -1416,12 +1411,18 @@ export function createCorkHost(config){
                         + ` ${room.refused}`);
                     return false;
                 }
-                if (room === 'ok')
+                if (room !== 'ok' && room !== 'failed')
                 {
-                    fitRam();
-                    return true;
+                    continue;
                 }
-                continue;
+                // Refused outside the section, where what was begun inside it ends (the disk
+                // took none of the frames put out): asked anew it would begin the same again.
+                answer = room;
+            }
+            if (answer === 'ok')
+            {
+                fitRam();
+                return true;
             }
             if (answer !== 'filling')
             {
@@ -1494,21 +1495,30 @@ export function createCorkHost(config){
     };
     /**
      * `fault(frame)` of the space's frames, its `later` told apart: `filling` where the
-     * frame's source answered its fill `later` (`fillLater` counted), its bytes on their
-     * way; `later` where it is room.
+     * frame's source answered its fill `later` (`fillsLater`), its bytes on their way;
+     * `later` where it is room.
      *
      * @param {import('@bottlify/cellar').Frames} opened @param {number} frame
      * @returns {import('@bottlify/cellar').FrameAnswer | 'filling'}
      */
     const faultOf = (opened, frame)=>{
-        if (sourceAt(frame) === null)
-        {
-            return opened.fault(frame);
-        }
-        const fills = opened.figures().fillLater;
+        const fills = fillsLater;
         const answer = opened.fault(frame);
-        return answer === 'later' && opened.figures().fillLater !== fills ? 'filling' : answer;
+        return answer === 'later' && fillsLater !== fills ? 'filling' : answer;
     };
+    /** Fills of this executor's a source answered `later` (`counted`). */
+    let fillsLater = 0;
+    /**
+     * `source` as the frames are given it, its fills put off counted here: Cellar's own count
+     * of them is one of its figures, for which every page of the run is looked at.
+     *
+     * @param {RangeSource} source @returns {RangeSource}
+     */
+    const counted = source=>({ ...source, fill(frame, out){
+        const filled = source.fill(frame, out);
+        fillsLater += filled === 'later' ? 1 : 0;
+        return filled;
+    } });
     /**
      * The ranges of frames backed by a source (`sourceRange`), by their first frame:
      * the source supplies bytes on demand. Cellar owns the frame state; `clean` at
@@ -1718,7 +1728,7 @@ export function createCorkHost(config){
             return end <= first;
         }
         const bytes = (end - first) * 0x10000;
-        const ask = (/** @type {boolean} */ late)=>opened.source(first * 0x10000, bytes, source,
+        const ask = (/** @type {boolean} */ late)=>opened.source(first * 0x10000, bytes, counted(source),
             { late });
         /** @param {boolean} late */
         const back = late=>{
@@ -1866,7 +1876,7 @@ export function createCorkHost(config){
             const end = Math.ceil((base + size) / 0x10000);
             const source = fileSource(one.image);
             if (/** @type {NonNullable<typeof frames>} */ (frames).source(first * 0x10000,
-                (end - first) * 0x10000, source) === 'ok')
+                (end - first) * 0x10000, counted(source)) === 'ok')
             {
                 sourced.set(first, { end, source, clean: images,
                     cleanAt: slotWord(slot) + CLEAN_WORD });
