@@ -242,6 +242,11 @@ sequenceDiagram
   AVI and WAVE pins share seek limits in media time. Each pin converts at its own
   rate. A video pin can use frame numbers. A seek past the end keeps the requested
   positions and delivers no packets. Neither parser provides a preroll interval.
+  The graph and audio renderers expose IBasicAudio. Volume spans -10000 to 0 and
+  balance spans -10000 to 10000 in hundredths of a decibel. Positive balance
+  attenuates the left channel. The graph adjusts decoded PCM in place. The
+  DirectSound and waveOut renderers feed PCM and 32-bit float samples into the
+  mixer's ring and apply the levels on its track. A flush discards queued sound.
   The Color Space Converter can infer an omitted bit depth from an RGB subtype.
   It offers ARGB32, RGB32, RGB24, masked RGB565 and RGB555, then indexed RGB8.
   It reads the palette in place. Its own RGB8 table combines ten system colors

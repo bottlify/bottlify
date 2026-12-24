@@ -1926,6 +1926,7 @@ export function createWin32Module(){
                     // quartz's own filters: File Source reads the volume's files.
                     filters: {
                         guest,
+                        openOutput: config?.openOutput,
                         // A filter's streaming - samples pushed downstream, the end of
                         // a stream - is made from the graph's streaming thread.
                         notices: {

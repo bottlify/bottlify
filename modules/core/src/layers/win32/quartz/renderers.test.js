@@ -20,8 +20,8 @@ const renderersOver = host=>{
     const base = createFilterBase(host);
     return createRenderers(base, host, createPassThru(base, host));
 };
-import { CLSID_FILTER_GRAPH, IID_IFILTER_GRAPH } from './interfaces.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { CLSID_FILTER_GRAPH, IID_IBASIC_AUDIO, IID_IFILTER_GRAPH } from './interfaces.js';
+import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 
 const IID_IBASE_FILTER = '{56A86895-0AD4-11CE-B03A-0020AF0BA770}';
 const IID_IPIN = '{56A86891-0AD4-11CE-B03A-0020AF0BA770}';
@@ -203,4 +203,116 @@ test('the graph\'s ConnectDirect is the output pin\'s Connect, and Disconnect th
             0);
         assert.equal(await m.invoke(graph, IID_IFILTER_GRAPH, 'Disconnect', [pin]), 0);
         assert.deepEqual(calls, [[3, 0x1234, 0x40], [5]]);
+    });
+
+testAtWidths('audio volume and balance have different limits and belong to one renderer', width=>{
+    const guest = guestOver(new Uint8Array(1024), width);
+    const make = renderersOver({ guest }).get(CLSID_DSOUND_RENDER);
+    assert.ok(make);
+    const one = createComObject(CLSID_DSOUND_RENDER, make());
+    const two = createComObject(CLSID_DSOUND_RENDER, make());
+    const out = 128;
+    const audio = (/** @type {string} */ name, /** @type {number} */ value, target = one)=>{
+        const method = target.interfaceFor(IID_IBASIC_AUDIO)?.methods.find(m=>m.name === name);
+        assert.ok(method?.invoke, name);
+        return Number(method.invoke(target, [value])) >>> 0;
+    };
+    assert.equal(audio('get_Volume', 0), 0x80004003);
+    assert.equal(audio('put_Volume', -10000), 0);
+    assert.equal(audio('put_Volume', -10001), 0x80070057);
+    assert.equal(audio('put_Volume', 1), 0x80070057);
+    assert.equal(audio('get_Volume', out), 0);
+    assert.equal(guest.i32(out), -10000);
+    for (const limit of [-10000, 10000])
+    {
+        assert.equal(audio('put_Balance', limit), 0);
+        assert.equal(audio('put_Balance', limit + Math.sign(limit)), 0x80070057);
+        assert.equal(audio('get_Balance', out), 0);
+        assert.equal(guest.i32(out), limit);
+    }
+    assert.equal(audio('get_Balance', out, two), 0);
+    assert.equal(guest.i32(out), 0);
+    assert.equal(audio('get_Volume', out, two), 0);
+    assert.equal(guest.i32(out), 0);
+});
+
+testAtWidths('the renderer feeds complete PCM frames into the mixer at the selected levels',
+    async width=>{
+        const guest = guestOver(new Uint8Array(4096), width);
+        const pcm = new Uint8Array(8);
+        const table = 128;
+        const sample = 64;
+        guest.setPtr(sample, table);
+        guest.setPtr(table + 3 * width, 3);
+        guest.setPtr(table + 11 * width, 11);
+        const track = {
+            balance: [1, 1], closed: false, at: 0,
+            room: ()=>4,
+            /**
+             * @param {number} bytes @param {import('../common/guest.js').Guest['snapshot']} produce
+             * @param {number} from
+             */
+            writeMade(bytes, produce, from){
+                assert.equal(bytes, 4);
+                produce(from, bytes, pcm, this.at);
+                this.at += bytes;
+            },
+            close(){ this.closed = true; },
+        };
+        const mixer = { open: (/** @type {any} */ format)=>{
+            assert.deepEqual(format, { sampleRate: 44100, channels: 2, bitsPerSample: 16,
+                float: false });
+            return track;
+        } };
+        let held = false;
+        let failure = 0;
+        const make = renderersOver({
+            guest, currentThread: ()=>null, openOutput: ()=>mixer,
+            allocate: ()=>{
+                held = true;
+                return 256;
+            },
+            free: ()=>{
+                held = false;
+            },
+            callGuest: (/** @type {number} */ slot, /** @type {number[]} */ args)=>{
+                if (slot === 11)
+                {
+                    return 8;
+                }
+                assert.equal(slot, 3);
+                guest.setPtr(args[1], 1024);
+                return failure;
+            },
+        }).get(CLSID_DSOUND_RENDER);
+        assert.ok(make);
+        const object = createComObject(CLSID_DSOUND_RENDER, make());
+        const pin = object.state.pins[0];
+        const format = new Uint8Array(18);
+        const header = new DataView(format.buffer);
+        header.setUint16(0, 1, true);
+        header.setUint16(2, 2, true);
+        header.setUint32(4, 44100, true);
+        header.setUint16(12, 4, true);
+        header.setUint16(14, 16, true);
+        pin.type = { sub: PCM, format };
+        object.state.state = 2;
+        guest.set32(1024, 0x04030201);
+        guest.set32(1028, 0x08070605);
+        const face = object.interfaceFor(IID_IBASIC_AUDIO);
+        const put = face?.methods.find(m=>m.name === 'put_Balance');
+        assert.ok(put?.invoke);
+        assert.equal(put.invoke(object, [-10000]), 0);
+        assert.equal(await pin.spec.receive(pin, sample), 0);
+        assert.equal(held, false);
+        assert.deepEqual(track.balance, [1, 0]);
+        assert.deepEqual([...pcm], [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert.equal(put.invoke(object, [10000]), 0);
+        assert.deepEqual(track.balance, [0, 1]);
+        failure = 0x80004005;
+        assert.equal(await pin.spec.receive(pin, sample), failure);
+        assert.equal(held, false);
+        assert.equal(track.at, 8);
+        await pin.spec.disconnected(pin);
+        assert.equal(track.closed, true);
     });

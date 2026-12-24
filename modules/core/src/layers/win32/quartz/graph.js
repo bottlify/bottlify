@@ -39,8 +39,8 @@
 import {
     CLSID_FILTER_GRAPH, CLSID_FILTER_GRAPH_NO_THREAD, CLSID_FILTER_MAPPER, CLSID_FILTER_MAPPER2,
     IFILTER_MAPPER_SLOTS, IID_IFILTER_MAPPER,
-    IBASIC_AUDIO_SLOTS, IBASIC_VIDEO_SLOTS, IFILTER_GRAPH_SLOTS, IFILTER_MAPPER2_SLOTS,
-    IGRAPH_BUILDER_SLOTS, IID_IBASIC_AUDIO, IID_IBASIC_VIDEO, IID_IFILTER_GRAPH,
+    IBASIC_VIDEO_SLOTS, IFILTER_GRAPH_SLOTS, IFILTER_MAPPER2_SLOTS,
+    IGRAPH_BUILDER_SLOTS, IID_IBASIC_VIDEO, IID_IFILTER_GRAPH,
     IID_IFILTER_MAPPER2, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
     IID_IMEDIA_EVENT_EX, IID_IMEDIA_POSITION, IID_IMEDIA_SEEKING, IID_IVIDEO_WINDOW,
     IMEDIA_CONTROL_SLOTS, IMEDIA_EVENT_EX_SLOTS, IMEDIA_EVENT_SLOTS, IMEDIA_POSITION_SLOTS,
@@ -68,6 +68,7 @@ import {
 import { CLSID_ASYNC_READER, CLSID_MEMORY_ALLOCATOR, CLSID_SYSTEM_CLOCK } from './interfaces.js';
 import { createFilterBase } from './filter.js';
 import { createFileSource } from './filesource.js';
+import { audioControls, basicAudio, levelAudio } from './controls.js';
 import { createRenderers } from './renderers.js';
 import { createParsers } from './splitters.js';
 import { createTransforms } from './transforms.js';
@@ -104,10 +105,6 @@ const STATE_RUNNING = 2;
 
 /** SetNotifyFlags' one flag: notifications are registered but not posted. */
 const AM_MEDIAEVENT_NONOTIFY = 0x01;
-
-/** The volume range IBasicAudio is defined over: hundredths of a decibel. */
-const VOLUME_MIN = -10000;
-const VOLUME_MAX = 0;
 
 /**
  * What IBasicVideo reports for a stream nothing decoded.
@@ -178,9 +175,6 @@ const WINDOW_PROPERTIES = [
 /** Those of them that are an OAHWND: a window's handle in a LONG_PTR. */
 const WINDOW_HANDLES = new Set(['Owner', 'MessageDrain']);
 
-/** IBasicAudio's, the same shape. */
-const AUDIO_PROPERTIES = ['Volume', 'Balance'];
-
 /** @typedef {import('./clip.js').VideoClip} VideoClip */
 
 /**
@@ -206,7 +200,7 @@ const AUDIO_PROPERTIES = ['Volume', 'Balance'];
  * @property {NotifyTarget} notify
  * @property {GraphEvent[]} events
  * @property {Record<string, number>} window
- * @property {Record<string, number>} audio
+ * @property {import('./controls.js').AudioControls} audio
  * @property {{ width: number, height: number }} video
  * @property {{ source: [number, number, number, number] | null,
  *     destination: [number, number, number, number] | null }} placement
@@ -331,7 +325,7 @@ function newGraphState(){
             Width: DEFAULT_VIDEO_WIDTH,
             Height: DEFAULT_VIDEO_HEIGHT,
         },
-        audio: Object.fromEntries(AUDIO_PROPERTIES.map(name=>[name, 0])),
+        audio: audioControls(),
         video: { width: DEFAULT_VIDEO_WIDTH, height: DEFAULT_VIDEO_HEIGHT },
         placement: { source: null, destination: null },
         clip: null,
@@ -845,6 +839,7 @@ function createQuartz(host){
             // picture or sound is shown. Keep their old selection order.
             const send = play && playing.size === 1
                 ? (/** @type {Int16Array} */ samples)=>{
+                    levelAudio(graph.audio, samples, clip.channels);
                     play(samples, graph.film, clip.sampleRate, clip.channels);
                     graph.soundMs += samples.length / clip.channels * 1000 / clip.sampleRate;
                     sent = true;
@@ -856,6 +851,7 @@ function createQuartz(host){
                 const block = clip.readAudio(send);
                 if (block)
                 {
+                    levelAudio(graph.audio, block, clip.channels);
                     audio.push(block);
                     graph.soundMs += block.length / clip.channels * 1000 / clip.sampleRate;
                 }
@@ -937,36 +933,17 @@ function createQuartz(host){
         return shown;
     };
 
-    /**
-     * put_X and get_X over a record of longs, which is the whole of IBasicAudio
-     * and most of IVideoWindow.
-     *
-     * @param {string[]} names
-     * @param {(graph: FilterGraphState) => Record<string, number>} bag
-     * @param {(name: string, value: number) => number} [validate]
-     * @returns {Record<string,
-     *           (graph: FilterGraphState, args: number[]) => number | Promise<number>>}
-     */
-    const properties = (names, bag, validate)=>{
-        /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
-        const table = {};
-        for (const name of names)
-        {
-            table[`put_${name}`] = (graph, [value])=>{
-                const given = lowDword(value) | 0;
-                const refused = validate?.(name, given) ?? S_OK;
-                if (refused !== S_OK)
-                {
-                    return refused;
-                }
-                bag(graph)[name] = given;
-                return S_OK;
-            };
-            const answer = WINDOW_HANDLES.has(name) ? answerLongPtr : answerLong;
-            table[`get_${name}`] = (graph, [out])=>answer(out, bag(graph)[name]);
-        }
-        return table;
-    };
+    /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number>} */
+    const windowProperties = {};
+    for (const name of WINDOW_PROPERTIES)
+    {
+        windowProperties[`put_${name}`] = (graph, [value])=>{
+            graph.window[name] = lowDword(value) | 0;
+            return S_OK;
+        };
+        const answer = WINDOW_HANDLES.has(name) ? answerLongPtr : answerLong;
+        windowProperties[`get_${name}`] = (graph, [out])=>answer(out, graph.window[name]);
+    }
 
     /**
      * A seek on a graph whose source feeds the program's renderer. Back to the
@@ -1390,7 +1367,7 @@ function createQuartz(host){
 
     /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
     const videoWindow = {
-        ...properties(WINDOW_PROPERTIES, graph=>graph.window),
+        ...windowProperties,
 
         /**
          * HRESULT put_Caption(BSTR strCaption)
@@ -1559,12 +1536,6 @@ function createQuartz(host){
         /** HRESULT IsUsingDefaultDestination(void) */
         IsUsingDefaultDestination: graph=>isDefault(graph, 'destination'),
     };
-
-    /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
-    const basicAudio = properties(AUDIO_PROPERTIES, graph=>graph.audio,
-        // Both are defined over the same range, and a value outside it is the
-        // one documented failure either setter has.
-        (name, value)=>(value >= VOLUME_MIN && value <= VOLUME_MAX ? S_OK : E_INVALIDARG));
 
     /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
     const mediaPosition = {
@@ -1986,7 +1957,7 @@ function createQuartz(host){
                 describe(IID_IMEDIA_EVENT_EX, IMEDIA_EVENT_EX_SLOTS, mediaEvent),
                 describe(IID_IVIDEO_WINDOW, IVIDEO_WINDOW_SLOTS, videoWindow),
                 describe(IID_IBASIC_VIDEO, IBASIC_VIDEO_SLOTS, basicVideo),
-                describe(IID_IBASIC_AUDIO, IBASIC_AUDIO_SLOTS, basicAudio),
+                basicAudio(guest, (/** @type {FilterGraphState} */ graph)=>graph.audio),
                 describe(IID_IMEDIA_POSITION, IMEDIA_POSITION_SLOTS, mediaPosition),
                 describe(IID_IMEDIA_SEEKING, IMEDIA_SEEKING_SLOTS, mediaSeeking),
                 describe(IID_IMEDIA_EVENT_SINK, IMEDIA_EVENT_SINK_SLOTS, eventSink),

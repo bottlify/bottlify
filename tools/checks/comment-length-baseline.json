@@ -877,7 +877,6 @@
  "modules/core/src/layers/win32/quartz/mapper.js": 1,
  "modules/core/src/layers/win32/quartz/passthru.js": 1,
  "modules/core/src/layers/win32/quartz/registrations.js": 3,
- "modules/core/src/layers/win32/quartz/renderers.js": 2,
  "modules/core/src/layers/win32/quartz/splitters.js": 2,
  "modules/core/src/layers/win32/quartz/stream.js": 3,
  "modules/core/src/layers/win32/riched/libraries.js": 1,

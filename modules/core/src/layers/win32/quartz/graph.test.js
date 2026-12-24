@@ -1101,3 +1101,17 @@ test('a graph can play borrowed PCM before the next decode without retaining an 
     tick(1000, null, sink);
     assert.equal(played, heard, 'the graph credited what the sink already took');
 });
+
+test('the graph attenuates decoded stereo in place and leaves the louder side at volume', ()=>{
+    const source = fakeClip({ frameCount: 1 });
+    const samples = new Int16Array([20000, -20000]);
+    const clip = { ...source, readAudio: ()=>source.readAudio() && samples };
+    const { object, host, tick } = createObject(CLSID_FILTER_GRAPH, { clip });
+    host.putWide(PATH, MOVIE);
+    call(object, IID_IGRAPH_BUILDER, 'RenderFile', [PATH, 0]);
+    assert.equal(call(object, IID_IBASIC_AUDIO, 'put_Balance', [2000]), S_OK);
+    assert.equal(call(object, IID_IBASIC_AUDIO, 'put_Volume', [-2000]), S_OK);
+    call(object, IID_IMEDIA_CONTROL, 'Run');
+    assert.equal(tick(1000)?.audio[0], samples);
+    assert.deepEqual([...samples], [200, -2000]);
+});
