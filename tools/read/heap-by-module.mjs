@@ -231,8 +231,9 @@ function read(file, dist){
         if (!known.has(id))
         {
             const path = scripts[id] ? new URL(scripts[id]).pathname : '';
-            known.set(id, path.endsWith('.js') ? modulesOf(readFileSync(join(dist, path), 'utf8'))
-                : null);
+            // The build is served under `/dist/`; the page's other scripts are the instrument's.
+            const [, own] = /^\/dist\/(.+\.js)$/.exec(path) ?? [];
+            known.set(id, own ? modulesOf(readFileSync(join(dist, own), 'utf8')) : null);
         }
         return known.get(id) ?? null;
     });

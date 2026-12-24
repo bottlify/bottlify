@@ -2108,7 +2108,7 @@ locales among them are objects whose layout and virtual tables a program's own i
 reads, and a partial table in front of a program's copy left F.E.A.R.'s imports unbound. The
 engine's `std::string` (MSVCP80/71) answers only a program that brought no copy (PhysX in
 Mafia II) and grows by what the bundles import. MSVCR71 likewise, until its exports are
-checked against the real list. *2026-10-15.*
+checked against the real list. *2026-10-15.* The other years' runtimes: A330.
 
 **The machine has a page file, as large as its memory.** `GlobalMemoryStatus(Ex)` answers a
 commit limit of memory and a system-managed page file the size of memory, as Windows 7 is set up
@@ -3228,6 +3228,12 @@ Windows that is not a rule we could follow:
   test_depth_readback reads. Another look with a card of the time that has packed 24-bit depth.
 *2026-12-22.*
 
+**A307. A Direct3D 7 Execute refused memory half way leaves the instructions before it done.**
+Elsewhere a call takes its memory before it changes anything, so that a refusal leaves things as they
+were. An execute buffer is played as it is read, and what its next instruction needs is not known
+before: the program is answered E_OUTOFMEMORY with the draws before it on the target, as after any
+instruction that fails. *2026-12-22.*
+
 ## Graphics replies under pressure (2026-12-15)
 
 The graphics worker serves several roots. A full reply ring must leave it
@@ -3366,3 +3372,20 @@ hardware, browser or case was ever recorded. On an NVIDIA L4 (driver 620.73.04, 
 Duty 4's 879 against 605 and 621, Crysis 665 against 505; frames level or better, the tab the same,
 the picture the same by eye. Eleven minutes of Call of Duty 4, 23 908 frames, met no device error.
 Other hardware is not tried: `graphics.compressedTextures: false` is the way back. *2026-12-24.*
+
+**A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
+have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
+so each answers zero with ERROR_NOT_SUPPORTED, the documented answer of a machine without it and
+Windows 11's to every call, and says so. The names cannot be left out: Visual C++ 2013's
+Concurrency Runtime looks one up on Windows 7 and later and throws when it is missing, though it
+schedules on ordinary threads. A 32-bit kernel32 has none of them. *2026-12-24.*
+
+**A330. A bottle's own Visual C++ runtime goes before the engine's, for the whole process.** On
+Windows an installed runtime answers; ours is for a bottle that has none. It is one choice a
+pair, made by the C runtime's file as the process starts and the same for a library loaded later:
+a C++ library allocates and throws through the C runtime under it, and two of those are two heaps.
+The exceptions, each with its reason. `MSVCR80.dll` stays ours, its calls being guest code.
+`MSVCP120.dll` without `MSVCR120.dll` is passed over: it imports 63 names ours does not have,
+where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. D3DX stays as it is,
+the engine's before a copy in `system32`: two of it in a process share no format. A file put in
+place while a process runs counts from the next one. *2026-12-24.*
