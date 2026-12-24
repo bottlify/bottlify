@@ -863,10 +863,10 @@ export function createShlwapiFunctions(host){
          * work, where RegDeleteKey refuses a key with subkeys.
          */
         SHDeleteKeyA: signed(
-            'DWORD SHDeleteKeyA(HKEY hkey, LPCSTR pszSubKey)',
+            'LSTATUS SHDeleteKeyA(HKEY hkey, LPCSTR pszSubKey)',
             through('RegDeleteTreeA')),
         SHDeleteKeyW: signed(
-            'DWORD SHDeleteKeyW(HKEY hkey, LPCWSTR pszSubKey)',
+            'LSTATUS SHDeleteKeyW(HKEY hkey, LPCWSTR pszSubKey)',
             through('RegDeleteTreeW')),
 
         /**
@@ -874,18 +874,18 @@ export function createShlwapiFunctions(host){
          * ERROR_KEY_HAS_CHILDREN.
          */
         SHDeleteEmptyKeyA: signed(
-            'DWORD SHDeleteEmptyKeyA(HKEY hkey, LPCSTR pszSubKey)',
+            'LSTATUS SHDeleteEmptyKeyA(HKEY hkey, LPCSTR pszSubKey)',
             deleteEmptyKey('A')),
         SHDeleteEmptyKeyW: signed(
-            'DWORD SHDeleteEmptyKeyW(HKEY hkey, LPCWSTR pszSubKey)',
+            'LSTATUS SHDeleteEmptyKeyW(HKEY hkey, LPCWSTR pszSubKey)',
             deleteEmptyKey('W')),
 
         SHDeleteValueA: signed(
-            'DWORD SHDeleteValueA(HKEY hkey, LPCSTR pszSubKey, '
+            'LSTATUS SHDeleteValueA(HKEY hkey, LPCSTR pszSubKey, '
                 + 'LPCSTR pszValue)',
             through('RegDeleteKeyValueA')),
         SHDeleteValueW: signed(
-            'DWORD SHDeleteValueW(HKEY hkey, LPCWSTR pszSubKey, '
+            'LSTATUS SHDeleteValueW(HKEY hkey, LPCWSTR pszSubKey, '
                 + 'LPCWSTR pszValue)',
             through('RegDeleteKeyValueW')),
 

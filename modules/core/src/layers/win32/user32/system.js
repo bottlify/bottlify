@@ -4932,6 +4932,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          */
         WaitForInputIdle: {
             sig: 'DWORD WaitForInputIdle(HANDLE hProcess, DWORD dwMilliseconds)',
+            noRoom: -1,
             handler: ()=>0,
         },
 

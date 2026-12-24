@@ -1995,7 +1995,7 @@ export function createFileFunctions(host){
      * @param {number} [failed]  what the function returns when it fails
      */
     const oneName = (sig, body, failed = 0)=>({
-        ansi: { sig, handler: (/** @type {number[]} */ args)=>{
+        ansi: { sig, noRoom: failed, handler: (/** @type {number[]} */ args)=>{
             try
             {
                 return body(args, ANSI_ONE_NAME);
@@ -2008,7 +2008,8 @@ export function createFileFunctions(host){
                 return fail(ERROR_FILENAME_EXCED_RANGE, failed);
             }
         } },
-        wide: { sig, handler: (/** @type {number[]} */ args)=>body(args, WIDE) },
+        wide: { sig, noRoom: failed,
+            handler: (/** @type {number[]} */ args)=>body(args, WIDE) },
     });
 
     const deleteFile = oneName('BOOL DeleteFile(LPCSTR)', ([name], text)=>{
@@ -6469,6 +6470,7 @@ export function createFileFunctions(host){
         SetFilePointer: {
             sig: 'DWORD SetFilePointer(HANDLE, LONG lDistanceToMove, PLONG lpDistanceToMoveHigh, '
                 + 'DWORD dwMoveMethod)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, distance, highPointer, method])=>{
                 const file = object(handle, 'file');
@@ -6583,6 +6585,7 @@ export function createFileFunctions(host){
          */
         GetFileSize: {
             sig: 'DWORD GetFileSize(HANDLE, LPDWORD lpFileSizeHigh)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, highPointer])=>{
                 const file = object(handle, 'file');

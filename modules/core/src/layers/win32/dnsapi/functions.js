@@ -309,12 +309,12 @@ export function createDnsapiFunctions(host){
 
     return {
         ...paired(/** @type {any} */ ({ A: ansi, W: wide }), {
-            DnsQuery_: { text: true, sig: `LONG DnsQuery_${QUERY}`,
+            DnsQuery_: { text: true, sig: `DNS_STATUS DnsQuery_${QUERY}`,
                 handler: /** @type {any} */ (query) },
             DnsFlushResolverCacheEntry_: { text: true,
                 sig: 'BOOL DnsFlushResolverCacheEntry_(PCTSTR pszName)',
                 handler: /** @type {any} */ (flushOne) },
-            DnsValidateName_: { text: true, sig: `LONG DnsValidateName_${VALIDATE}`,
+            DnsValidateName_: { text: true, sig: `DNS_STATUS DnsValidateName_${VALIDATE}`,
                 handler: /** @type {any} */ (validate) },
             /** Whether two names are the same; two that are not there are. */
             DnsNameCompare_: { text: true,
@@ -325,12 +325,12 @@ export function createDnsapiFunctions(host){
                         : nameKey(first) === nameKey(second));
                 } },
         }),
-        DnsQuery_UTF8: { sig: `LONG DnsQuery_UTF8${utf8Types(QUERY)}`,
+        DnsQuery_UTF8: { sig: `DNS_STATUS DnsQuery_UTF8${utf8Types(QUERY)}`,
             handler: (/** @type {number[]} */ args)=>query(args, utf8Text) },
         DnsFlushResolverCacheEntry_UTF8: {
             sig: 'BOOL DnsFlushResolverCacheEntry_UTF8(PCSTR pszName)',
             handler: (/** @type {number[]} */ args)=>flushOne(args, utf8Text) },
-        DnsValidateName_UTF8: { sig: `LONG DnsValidateName_UTF8${utf8Types(VALIDATE)}`,
+        DnsValidateName_UTF8: { sig: `DNS_STATUS DnsValidateName_UTF8${utf8Types(VALIDATE)}`,
             handler: (/** @type {number[]} */ args)=>validate(args, utf8Text) },
 
         DnsFree: { sig: 'void DnsFree(PVOID pData, DWORD FreeType)', handler: free },
@@ -375,7 +375,7 @@ export function createDnsapiFunctions(host){
          * resolver has no address here, as the adapter's list says (GetAdaptersAddresses).
          */
         DnsQueryConfig: {
-            sig: 'LONG DnsQueryConfig(DWORD Config, DWORD Flag, PCWSTR pwsAdapterName, '
+            sig: 'DNS_STATUS DnsQueryConfig(DWORD Config, DWORD Flag, PCWSTR pwsAdapterName, '
                 + 'PVOID pReserved, PVOID pBuffer, PDWORD pBufLen)',
             /** @param {number[]} args */
             handler: ([config, flag, , , buffer, size])=>{

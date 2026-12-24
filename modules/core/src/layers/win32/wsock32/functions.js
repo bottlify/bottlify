@@ -1126,7 +1126,7 @@ export function createWinsockFunctions(host){
      * @param {(args: number[]) => any} handler
      */
     const overKernel = (sig, refusal, handler)=>(host.kernel32
-        ? { sig, handler }
+        ? { sig, noRoom: refusal.answer | 0, handler }
         : refuse(sig, { ...refusal, why: 'no kernel32 is reachable from winsock' }));
 
     /**

@@ -10006,6 +10006,7 @@ export function createWindowFunctions(host){
         MsgWaitForMultipleObjects: {
             sig: 'DWORD MsgWaitForMultipleObjects(DWORD nCount, const HANDLE *pHandles, '
                 + 'BOOL fWaitAll, DWORD dwMilliseconds, DWORD dwWakeMask)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([count, handles, waitAll, timeout, wakeMask, inputAvailable, alertable])=>{
                 const total = count >>> 0;

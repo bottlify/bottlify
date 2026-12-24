@@ -3294,8 +3294,44 @@ export function createMsiFunctions(host){
             return answer;
         };
     }
+    for (const [name, entry] of Object.entries(exports))
+    {
+        const refused = noRoomOf(name.replace(/[AW]$/, ''));
+        if (refused !== undefined)
+        {
+            /** @type {{ noRoom?: number }} */ (entry).noRoom = refused;
+        }
+    }
     return Object.assign(exports, { [SERVE_CUSTOM_ACTIONS]: serveAsServer });
 }
+
+/** What answers something else than a UINT error code, and its answer for a failure. */
+const OTHER_FAILURES = new Map(Object.entries({
+    // INSTALLSTATE_UNKNOWN, and -1 where the answer is a count or a button.
+    MsiQueryProductState: -1, MsiQueryFeatureState: -1, MsiQueryFeatureStateFromDescriptor: -1,
+    MsiGetComponentPath: -1, MsiGetComponentPathEx: -1, MsiLocateComponent: -1, MsiUseFeature: -1,
+    MsiUseFeatureEx: -1, MsiGetDatabaseState: -1, MsiProcessMessage: -1,
+    MsiRecordGetFieldCount: -1,
+    // MSICONDITION_ERROR
+    MsiEvaluateCondition: 3, MsiDatabaseIsTablePersistent: 3,
+    // No handle.
+    MsiCreateRecord: 0, MsiGetActiveDatabase: 0, MsiGetLastErrorRecord: 0,
+}));
+/** Functions with no failure to answer, whose answer for want of memory is not told. */
+const NEVER_FAILS = new Set(['Migrate10CachedPackages', 'QueryInstanceCount', 'MsiCloseAllHandles',
+    'MsiRecordIsNull', 'MsiRecordDataSize', 'MsiRecordGetInteger', 'MsiGetMode', 'MsiGetLanguage',
+    'MsiSetInternalUI', 'MsiSetExternalUI', 'MsiSetExternalUIRecord', 'MsiLoadString',
+    'MsiMessageBox', 'MsiMessageBoxEx', 'MsiViewGetError']);
+
+/**
+ * What an entry answers when there is no memory for the call: a UINT's ERROR_OUTOFMEMORY
+ * but for the types above. The bridge's 0 is ERROR_SUCCESS here: a product not installed
+ * was told as installed.
+ *
+ * @param {string} name  without its A or W @returns {number | undefined}
+ */
+const noRoomOf = name=>OTHER_FAILURES.get(name)
+    ?? (NEVER_FAILS.has(name) ? undefined : ERROR_OUTOFMEMORY);
 
 /**
  * VS_FIXEDFILEINFO's version and the first translation's language, out of
