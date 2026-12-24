@@ -281,11 +281,9 @@ async function drawDxtTexture({ blocks, compressedTextures, createOptions }){
 
 test('compressedTextures off decodes a DXT texture to bgra8unorm, whatever the adapter offers',
     async()=>{
-        // A change that is faster on paper and jams the GPU process on some
-        // hardware is not a fix until it is measured and asked for -- so the
-        // adapter's own feature bit alone must not turn BC blocks on; the
-        // configuration has to ask too (module.js, `compressedTextures`). But
-        // whether the format exists is a different question from how it
+        // The way out for a GPU that takes blocks badly: the adapter's own feature
+        // bit does not turn them on past the configuration (module.js,
+        // `compressedTextures`). But whether the format exists is a different question from how it
         // uploads: a DXT texture is legal on every device of the era, and a
         // device that keeps the flag off decodes it instead of refusing it.
         const { gpu, formatResult } = await drawDxtTexture(
@@ -320,6 +318,17 @@ test('the adapter\'s block-compression capability and the configuration together
     assert.equal(decoded.descriptor.format, 'bgra8unorm',
         'asked for, but the adapter cannot sample blocks: the surface decodes');
     await graphicsModule.dispose();
+});
+
+test('a DXT texture stays blocks where the adapter takes them, asked or not', async()=>{
+    for (const [blocks, format] of /** @type {const} */ ([[true, 'bc1-rgba-unorm'],
+        [false, 'bgra8unorm']]))
+    {
+        const { gpu } = await drawDxtTexture({ blocks });
+        assert.equal(gpu.of('createTexture').find((/** @type {any} */ c)=>
+            c.descriptor.label === 'texture').descriptor.format, format);
+        await graphicsModule.dispose();
+    }
 });
 
 test('a per-call compressedTextures override cannot turn BC on for a device without the feature',
