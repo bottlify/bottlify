@@ -20,9 +20,10 @@
  *     node tools/checks/check-view-lengths.mjs
  *
  * Read by the compiler's types: a view of bytes or of pairs made on the `buffer` of a
- * WebAssembly.Memory without a length, or bytes of one put again into the name that held them,
- * followed through names, parameters and what functions answer. A view handed through an object
- * of callbacks is not followed; `tools/lib/view-lengths.mjs` finds those in a run.
+ * WebAssembly.Memory, or on a shared one's handed in a record, without a length, or bytes of
+ * one put again into the name that held them, followed through names, parameters and what
+ * functions answer. A view handed through an object of callbacks is not followed;
+ * `tools/lib/view-lengths.mjs` finds those in a run.
  */
 
 import { dirname, join, relative, resolve } from 'node:path';
@@ -64,6 +65,16 @@ export function viewLengths(program, reads){
     const isMemory = node=>checker.getNonNullableType(checker.getTypeAtLocation(node))
         .getSymbol()?.name === 'Memory';
     /**
+     * A memory's buffer handed in a record, as a worker is told of it: one that may be shared,
+     * and not the buffer some view lies in.
+     *
+     * @param {ts.PropertyAccessExpression} node
+     */
+    const inRecord = node=>/SharedArrayBuffer|ArrayBufferLike/.test(checker.typeToString(
+        checker.getNonNullableType(checker.getTypeAtLocation(node))))
+        && !/(?:Array|DataView)$/.test(checker.getNonNullableType(
+            checker.getTypeAtLocation(node.expression)).getSymbol()?.name ?? '');
+    /**
      * @param {ts.Node | undefined} node @param {Set<any>} names @param {Set<any>} answers
      * @returns {boolean}
      */
@@ -101,7 +112,7 @@ export function viewLengths(program, reads){
                         checker.getNonNullableType(checker.getTypeAtLocation(node))));
         }
         if (names === buffers && ts.isPropertyAccessExpression(node) && node.name.text === 'buffer'
-            && isMemory(node.expression))
+            && (isMemory(node.expression) || inRecord(node)))
         {
             return true;
         }

@@ -36,6 +36,8 @@ test('a view of a memory asked for its length is named, however it is reached', 
         'const inAnswered = (at)=>at < whole().length;',
         'const inGiven = (/** @type {Uint8Array} */ view, at = 0)=>at < view.length;',
         'const inReached = (at)=>at < reached.length;',
+        // As a translation worker is told of it.
+        'const inTold = (at)=>at < told.length;',
     ];
     assert.deepEqual(named([...MEMORY,
         'let ram = new Uint8Array(memory.buffer, 64, held);',
@@ -45,7 +47,11 @@ test('a view of a memory asked for its length is named, however it is reached', 
         '/** @type {(memory: WebAssembly.Memory) => ArrayBufferLike} */',
         'const reaching = one=>one.buffer;',
         'const reached = new Uint8Array(reaching(memory));',
-        ...bad, 'inGiven(ram);', 'return [grow, inRam, inWords, inAnswered, inReached]; }']), bad);
+        '/** @type {{ buffer: ArrayBufferLike, at: number }} */',
+        'const place = { buffer: memory.buffer, at: 0 };',
+        'const told = new Uint8Array(place.buffer);',
+        ...bad, 'inGiven(ram);', 'return [grow, inRam, inWords, inAnswered, inReached,',
+        'inTold]; }']), bad);
 });
 
 test('byteLength, a number of its own, a table, a record and an array are not', ()=>{
@@ -54,7 +60,9 @@ test('byteLength, a number of its own, a table, a record and an array are not', 
         'const table = new Int32Array(memory.buffer, 0, held / 65536);',
         'const key = new Uint8Array(memory.buffer, 16, held % 16);',
         'const words = new Int32Array(memory.buffer);',
+        'const beside = new Uint8Array(key.buffer, 0, 16);',
         'const made = new Uint8Array(held);',
-        'return [words.length, ram.byteLength, held, table.length, key.length,',
+        'return [beside.length, words.length,',
+        'ram.byteLength, held, table.length, key.length,',
         'made.length, [1].length]; }']), []);
 });
