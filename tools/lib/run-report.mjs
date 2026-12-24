@@ -222,6 +222,23 @@ export function describeHeldTwice(corks){
 }
 
 /**
+ * What a run went on making (cork's `madeLog`): a line a minute, by why, and the addresses each
+ * reason met most often.
+ *
+ * @param {ReturnType<ReturnType<typeof
+ *     import('../../modules/cork/src/runtime/made-log.js').createMadeLog>['report']>} made
+ * @returns {string[]}
+ */
+export function describeMade({ minutes, again }){
+    return [...Object.entries(minutes).map(([minute, row])=>`minute ${minute}: ${
+        Object.entries(row).map(([why, { regions, guest, stored }])=>`${why} ${regions}${
+            guest > 0 ? ` (${(guest / 1024).toFixed(0)} KB of code)` : ''}${
+            stored > 0 ? `, ${stored} of them stored` : ''}`).join('; ')}`),
+    ...Object.entries(again).filter(([, met])=>met.length > 0).map(([why, met])=>
+        `most often ${why}: ${met.map(([at, times])=>`${at} x${times}`).join(', ')}`)];
+}
+
+/**
  * The regions let go and asked for again (cork's `returns`): how many, after how long, and
  * how many of them had been let go before.
  *

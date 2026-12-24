@@ -28,6 +28,9 @@
 const FORMS = /** @type {const} */ (['wide', 'narrow', 'floats', 'loose', 'wrapped', 'flat',
     'checked', 'copies', 'ownWindows']);
 
+/** What else than its top a region was compiled for. @param {RegionRecord} record */
+export const formOf = record=>FORMS.filter(name=>record[name] === true).join(' ');
+
 /** What an instance exports a function as.
  * @param {WebAssembly.Instance | undefined} instance @param {unknown} fn */
 const nameIn = (instance, fn)=>(fn === undefined ? null
@@ -65,7 +68,7 @@ export function heldRows(regions, spansOf, keyOf, told = undefined){
             entry: record.entry,
             hash: record.hash,
             top: record.anyTop ? -1 : record.entryTop,
-            form: FORMS.filter(name=>record[name] === true).join(' '),
+            form: formOf(record),
             wasm: held ? Math.round(bytes * guest(spans) / Math.max(1, live.get(held) ?? 1)) : 0,
             module: module ?? null,
             cutFrom: module === undefined ? record.moduleKey ?? null : null,

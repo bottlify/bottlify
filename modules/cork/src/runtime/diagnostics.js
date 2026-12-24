@@ -942,6 +942,7 @@ export function createDiagnostics(state){
                     + (rt.misses?.size ?? 0) + (rt.heatOf?.size ?? 0),
                 pageBytes: rt.pageBytes }),
             ...spanned ? { overlap: overlapOf(spanned) } : {},
+            ...rt.madeLog ? { madeLog: rt.madeLog.report() } : {},
             ...spanned && settings.regionRows ? { regionRows: heldRows(rt.regions,
                 ({ facts })=>rt.facts.spans(facts), rt.keyOfInstance, {
                     fnOf: ({ slots })=>(slots.length > 0 ? entries.fnOf(slots[0]) : undefined),

@@ -11,7 +11,8 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeRelinked,
     describeShare,
     describeLinks,
-    describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
+    describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice,
+    describeMade, describeMappings,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeTabMemory,
@@ -272,6 +273,14 @@ test('what two executors hold alike is told by module and by region', ()=>{
         + ' 2 regions again, 4.0 MB of 13.0');
     assert.match(describeHeldTwice([first]), /not measured/);
     assert.match(describeHeldTwice([first, {}]), /not measured/);
+});
+
+test('what a run went on making is a line a minute, and what each reason met more than once', ()=>{
+    assert.deepEqual(describeMade({ minutes: { 0: { new: { regions: 3, guest: 2048, stored: 1 },
+        relinked: { regions: 2, guest: 0, stored: 0 } }, 4: { calls: { regions: 1, guest: 1024,
+        stored: 0 } } }, again: { new: [], calls: [['401000', 5], ['402000', 2]] } }),
+    ['minute 0: new 3 (2 KB of code), 1 of them stored; relinked 2',
+        'minute 4: calls 1 (1 KB of code)', 'most often calls: 401000 x5, 402000 x2']);
 });
 
 test('the regions brought back are told by how long they were gone', ()=>{
