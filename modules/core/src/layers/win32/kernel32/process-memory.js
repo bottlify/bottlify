@@ -65,10 +65,12 @@ export const VIRTUAL_MEMORY = Symbol('virtual memory');
  */
 
 /** Where `PageState` writes: the pages' state, their protection, and where the run ends. */
-export const PageRun = Object.freeze({ STATE: 0, PROTECT: 1, END: 2, SIZE: 3 });
+export const PageRun = Object.freeze({ STATE: 0, PROTECT: 1, END: 2 });
+/** The array an asker keeps for it. */
+export const createPageRun = ()=>new Float64Array(Object.keys(PageRun).length);
 
 /** This file's own, for one question at a time. */
-const pageRun = new Float64Array(PageRun.SIZE);
+const pageRun = createPageRun();
 
 /**
  * How many bytes from `address`, up to `length`, a copy may read - or, with
