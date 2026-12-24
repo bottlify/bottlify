@@ -29,6 +29,7 @@ const VFW_E_SAMPLE_REJECTED = 0x8004022b | 0;
 const VFW_E_SAMPLE_REJECTED_EOS = 0x8004022c | 0;
 const VFW_S_STATE_INTERMEDIATE = 0x00040237;
 const E_POINTER = 0x80004003 | 0;
+const E_FAIL = 0x80004005 | 0;
 const E_UNEXPECTED = 0x8000ffff | 0;
 /** IQualProp: a video renderer's frame counts. */
 const IID_IQUAL_PROP = '{1BD0ECB0-F8E2-11CE-AAC6-0020AF0B99A3}';
@@ -123,7 +124,7 @@ export function createRenderers(base, host, passThru){
 
     /**
      * @typedef {import('./controls.js').Playback & {
-     *     primed: boolean, told: boolean, waiting: (() => void)[],
+     *     needsFrame: boolean, primed: boolean, told: boolean, waiting: (() => void)[],
      *     window: Record<string, number>,
      *     aborted: boolean, hwnd: number, destroyed: boolean, opening: Promise<void> | null,
      *     drawn: number, clock: number, video: ReturnType<typeof videoControls>
@@ -145,7 +146,9 @@ export function createRenderers(base, host, passThru){
     const connected = filter=>filter.pins[0]?.peer !== 0;
 
     /** @param {import('./filter.js').Filter} filter */
-    const ready = filter=>!connected(filter) || stateOf(filter).primed;
+    const ready = filter=>!connected(filter) || filter.state === base.STATE_STOPPED
+        || (filter.state === base.STATE_RUNNING && !stateOf(filter).needsFrame)
+        || stateOf(filter).primed;
 
     const windows = rendererWindows(host, async filter=>{
         const state = stateOf(filter);
@@ -211,7 +214,12 @@ export function createRenderers(base, host, passThru){
             state.primed = false;
             state.told = false;
         }
-        return ready(filter) ? S_OK : S_FALSE;
+        // A running video sample has already returned to the producer.
+        if (from === base.STATE_RUNNING && state.needsFrame)
+        {
+            state.primed = filter.pins[0].ended;
+        }
+        return !connected(filter) || state.primed ? S_OK : S_FALSE;
     };
 
     /**
@@ -221,7 +229,7 @@ export function createRenderers(base, host, passThru){
      * @param {import('./filter.js').Filter} filter @param {number} timeout
      */
     const stateAnswer = async(filter, timeout)=>{
-        if (filter.state !== base.STATE_PAUSED || ready(filter))
+        if (ready(filter))
         {
             return S_OK;
         }
@@ -230,8 +238,7 @@ export function createRenderers(base, host, passThru){
             const state = stateOf(filter);
             await waitForFilter(state.waiting, timeout);
         }
-        return ready(filter) || filter.state !== base.STATE_PAUSED ? S_OK
-            : VFW_S_STATE_INTERMEDIATE;
+        return ready(filter) ? S_OK : VFW_S_STATE_INTERMEDIATE;
     };
 
     /** @param {number} out @param {number} value */
@@ -287,7 +294,7 @@ export function createRenderers(base, host, passThru){
     return new Map(RENDERERS.map(spec=>[spec.clsid, base.defineFilter({
         clsid: spec.clsid,
         state: ()=>/** @type {RendererState} */ ({ primed: false, told: false,
-            window: windowControls(),
+            needsFrame: !!spec.video, window: windowControls(),
             aborted: false, hwnd: 0, destroyed: false, opening: null,
             held: [], waiting: [], drawn: 0, clock: 0, audio: audioControls(),
             address: 0, length: 0, video: videoControls(),
@@ -307,6 +314,8 @@ export function createRenderers(base, host, passThru){
         stateAnswer,
         pins: owner=>[{
             name: spec.pin,
+            managesAllocator: spec.video,
+            unavailable: spec.video ? E_FAIL : undefined,
             interfaces: spec.video ? [windows.overlay(owner)] : [],
             id: spec.id,
             direction: 'input',
@@ -347,7 +356,7 @@ export function createRenderers(base, host, passThru){
                 }
                 if (owner.pins[0].ended)
                 {
-                    return VFW_E_SAMPLE_REJECTED_EOS;
+                    return spec.video ? E_UNEXPECTED : VFW_E_SAMPLE_REJECTED_EOS;
                 }
                 const generation = state.generation;
                 try
