@@ -1414,12 +1414,12 @@ export function createCertificateFunctions(host){
             {
                 return fail(E_INVALIDARG);
             }
-            const text = nameOf(address, type >>> 0, flags >>> 0, para);
-            if (!out || (count >>> 0) === 0)
+            const text = nameOf(address, type, flags, para);
+            if (!out || count === 0)
             {
                 return text.length + 1;
             }
-            return guest.setText(out, text, wide, count >>> 0) + 1;
+            return guest.setText(out, text, wide, count) + 1;
         },
     });
 
@@ -1443,7 +1443,7 @@ export function createCertificateFunctions(host){
                 const which = provider < 0x10000 ? provider
                     : PROVIDER_NAMES.get(guest.cstr(provider,
                         64).toLowerCase()) ?? -1;
-                return openStore(which, flags >>> 0, parameter);
+                return openStore(which, flags, parameter);
             },
         },
 
@@ -1505,8 +1505,8 @@ export function createCertificateFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const certificate = readCertificate(encodingType >>> 0, pointer,
-                    length >>> 0);
+                const certificate = readCertificate(encodingType, pointer,
+                    length);
                 if (!certificate)
                 {
                     return fail(CRYPT_E_ASN1_BADTAG);
@@ -1543,7 +1543,7 @@ export function createCertificateFunctions(host){
                 {
                     return fail(E_INVALIDARG);
                 }
-                return addToStore(handle, context.certificate, disposition >>> 0,
+                return addToStore(handle, context.certificate, disposition,
                     out);
             },
         },
@@ -1555,12 +1555,12 @@ export function createCertificateFunctions(host){
             handler: (/** @type {number[]} */ [handle, encodingType, pointer, length,
                 disposition, out])=>{
                 const certificate = !pointer ? null
-                    : readCertificate(encodingType >>> 0, pointer, length >>> 0);
+                    : readCertificate(encodingType, pointer, length);
                 if (!certificate)
                 {
                     return fail(CRYPT_E_ASN1_BADTAG);
                 }
-                return addToStore(handle, certificate, disposition >>> 0, out);
+                return addToStore(handle, certificate, disposition, out);
             },
         },
 
@@ -1622,10 +1622,10 @@ export function createCertificateFunctions(host){
                     ...(engine?.additional ?? []).flatMap(one=>membersOf(one))];
                 const { elements, chainError } = buildChain(address,
                     pool.filter(one=>one !== address), time,
-                    { and: kind === 0, usages }, flags >>> 0, engine?.exclusiveRoot);
+                    { and: kind === 0, usages }, flags, engine?.exclusiveRoot);
                 // The leaf's element holds a reference of its own, as the others do.
                 duplicate(address);
-                const chain = makeChainContext(elements, chainError, flags >>> 0);
+                const chain = makeChainContext(elements, chainError, flags);
                 if (chain === 0)
                 {
                     elements.forEach(element=>release(element.address));
@@ -1765,11 +1765,11 @@ export function createCertificateFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                const matches = matcherFor(type >>> 0, para, flags >>> 0);
+                const matches = matcherFor(type, para, flags);
                 if (!matches)
                 {
                     host.divergence?.('CertFindCertificateInStore',
-                        `find type 0x${(type >>> 0).toString(16)} is not provided`);
+                        `find type 0x${type.toString(16)} is not provided`);
                     if (previous !== 0)
                     {
                         release(previous);
@@ -1814,13 +1814,13 @@ export function createCertificateFunctions(host){
                 {
                     return fail(E_INVALIDARG);
                 }
-                const bytes = propertyBytes(address, id >>> 0, out);
+                const bytes = propertyBytes(address, id, out);
                 if (!bytes)
                 {
                     return fail(CRYPT_E_NOT_FOUND);
                 }
                 return answer(at=>/** @type {Uint8Array} */ (
-                    propertyBytes(address, id >>> 0,
+                    propertyBytes(address, id,
                         at)), out, size);
             },
         },
@@ -1841,10 +1841,10 @@ export function createCertificateFunctions(host){
                 const properties = propertiesOf(address);
                 if (!data)
                 {
-                    properties.delete(id >>> 0);
+                    properties.delete(id);
                     return 1;
                 }
-                if ((id >>> 0) === PROP.KEY_PROV_INFO)
+                if (id === PROP.KEY_PROV_INFO)
                 {
                     const at = data;
                     const text = (/** @type {number} */ pointer)=>(pointer === 0 ? null
@@ -1854,7 +1854,7 @@ export function createCertificateFunctions(host){
                         flags: guest.u32(at + 12), keySpec: guest.u32(at + 24) });
                     return 1;
                 }
-                properties.set(id >>> 0, blobBytes(guest, data));
+                properties.set(id, blobBytes(guest, data));
                 return 1;
             },
         },
@@ -1897,7 +1897,7 @@ export function createCertificateFunctions(host){
                 {
                     return fail(E_INVALIDARG);
                 }
-                const fromExtension = ((flags >>> 0) & CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG) !== 0
+                const fromExtension = (flags & CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG) !== 0
                     ? null : certificate.extendedKeyUsage;
                 const usages = fromExtension ?? [];
                 const result = answer(at=>enhancedKeyUsage(usages, at), out,
@@ -1943,13 +1943,13 @@ export function createCertificateFunctions(host){
                     // The bits, and zeros to the buffer's length: made as they
                     // are written, so a length the buffer does not have faults
                     // where it ends.
-                    writeRecords(guest, out, length >>> 0, (chunk, offset)=>{
+                    writeRecords(guest, out, length, (chunk, offset)=>{
                         chunk.fill(0);
                         chunk.set(bits.subarray(offset, offset + chunk.length));
                     });
                     return 1;
                 }
-                guest.fill(out, 0, length >>> 0);
+                guest.fill(out, 0, length);
                 host.setLastError(0);
                 return 0;
             },
@@ -1964,7 +1964,7 @@ export function createCertificateFunctions(host){
                     return fail(E_INVALIDARG);
                 }
                 const wanted = guest.cstr(oid, 128);
-                for (let i = 0; i < Math.min(count >>> 0, 256); i++)
+                for (let i = 0; i < Math.min(count, 256); i++)
                 {
                     const at = list + i * shape.extension.size;
                     if (guest.cstr(guest.ptr(at), 128) === wanted)
@@ -1988,7 +1988,7 @@ export function createCertificateFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                return /** @type {number[]} */ (Object.values(STORE_CTRL)).includes(control >>> 0)
+                return /** @type {number[]} */ (Object.values(STORE_CTRL)).includes(control)
                     ? 1 : fail(ERROR_CALL_NOT_IMPLEMENTED);
             },
         },
@@ -2107,9 +2107,7 @@ export function createCertificateFunctions(host){
                 + 'const void **ppvContext)',
             handler: (/** @type {number[]} */ [objectType, object, contentTypes, formatTypes, ,
                 encodingOut, contentOut, formatOut, storeOut, messageOut, contextOut])=>{
-                const wanted = contentTypes >>> 0;
-                const formats = formatTypes >>> 0;
-                const embedded = (wanted & (1 << CONTENT.PKCS7_SIGNED_EMBED)) !== 0;
+                const embedded = (contentTypes & (1 << CONTENT.PKCS7_SIGNED_EMBED)) !== 0;
                 /** @param {ReturnType<typeof queryContent>} found */
                 const finish = found=>{
                     if (!found)
@@ -2164,11 +2162,11 @@ export function createCertificateFunctions(host){
                     }
                     return 1;
                 };
-                if ((objectType >>> 0) === QUERY_OBJECT.FILE)
+                if (objectType === QUERY_OBJECT.FILE)
                 {
-                    return queryFile(fileNameAt(guest, object), wanted, formats, finish);
+                    return queryFile(fileNameAt(guest, object), contentTypes, formatTypes, finish);
                 }
-                if ((objectType >>> 0) !== QUERY_OBJECT.BLOB)
+                if (objectType !== QUERY_OBJECT.BLOB)
                 {
                     return fail(E_INVALIDARG);
                 }
@@ -2178,9 +2176,9 @@ export function createCertificateFunctions(host){
                 if (embedded && !readSubject(bytes) && bytes[0] === 0xd0 && bytes[1] === 0xcf)
                 {
                     return Promise.resolve(msiSubject(bytesFile(bytes))).then(subject=>finish(
-                        queryContent(bytes, wanted, formats, subject)));
+                        queryContent(bytes, contentTypes, formatTypes, subject)));
                 }
-                return finish(queryContent(bytes, wanted, formats));
+                return finish(queryContent(bytes, contentTypes, formatTypes));
             },
         },
 
@@ -2199,7 +2197,7 @@ export function createCertificateFunctions(host){
                 }
                 /** A DWORD's bytes. @param {number} value */
                 const counted = value=>new Uint8Array(Uint32Array.of(value).buffer);
-                switch (type >>> 0)
+                switch (type)
                 {
                     case MSG_PARAM.TYPE:
                         return answer(counted(CMSG_SIGNED), out, size);
@@ -2213,18 +2211,18 @@ export function createCertificateFunctions(host){
                         return answer(counted(message.certificates.length), out,
                             size);
                     case MSG_PARAM.CERT: {
-                        const certificate = message.certificates[index >>> 0];
+                        const certificate = message.certificates[index];
                         return certificate ? answer(certificate.encoded, out,
                             size)
                             : fail(CRYPT_E_INVALID_INDEX);
                     }
                     case MSG_PARAM.SIGNER_INFO: {
-                        const signer = message.signers[index >>> 0];
+                        const signer = message.signers[index];
                         return signer ? answer(at=>signerInfoBlock(signer, at), out,
                             size) : fail(CRYPT_E_INVALID_INDEX);
                     }
                     case MSG_PARAM.SIGNER_CERT_INFO: {
-                        const signer = message.signers[index >>> 0];
+                        const signer = message.signers[index];
                         if (!signer)
                         {
                             return fail(CRYPT_E_INVALID_INDEX);
@@ -2246,7 +2244,7 @@ export function createCertificateFunctions(host){
                     }
                     default:
                         host.divergence?.('CryptMsgGetParam',
-                            `parameter ${type >>> 0} is not kept`);
+                            `parameter ${type} is not kept`);
                         return fail(CRYPT_E_INVALID_MSG_TYPE);
                 }
             },
@@ -2271,11 +2269,11 @@ export function createCertificateFunctions(host){
                 {
                     return fail(E_INVALIDARG);
                 }
-                if (((flags >>> 0) & CMSG_TRUSTED_SIGNER_FLAG) !== 0)
+                if ((flags & CMSG_TRUSTED_SIGNER_FLAG) !== 0)
                 {
                     return fail(CRYPT_E_NO_TRUSTED_SIGNER);
                 }
-                const only = ((flags >>> 0) & CMSG_USE_SIGNER_INDEX_FLAG) !== 0
+                const only = (flags & CMSG_USE_SIGNER_INDEX_FLAG) !== 0
                     ? guest.u32(indexAt) : -1;
                 const covered = message.content ? signedContent(message.content)
                     : new Uint8Array(0);
@@ -2287,7 +2285,7 @@ export function createCertificateFunctions(host){
                     }
                     const signer = message.signers[index];
                     const certificate = signerCertificate(message.certificates, signer);
-                    if (!certificate || (((flags >>> 0) & CMSG_SIGNER_ONLY_FLAG) === 0
+                    if (!certificate || ((flags & CMSG_SIGNER_ONLY_FLAG) === 0
                         && checkSigner(signer, certificate.publicKey, covered) !== 'ok'))
                     {
                         continue;
@@ -2328,11 +2326,11 @@ export function createCertificateFunctions(host){
             handler: (/** @type {number[]} */ [, , subjectType, subject, issuerType, issuer])=>{
                 /** @type {Uint8Array | null} */
                 let signed = null;
-                if ((subjectType >>> 0) === VERIFY_SUBJECT.BLOB)
+                if (subjectType === VERIFY_SUBJECT.BLOB)
                 {
                     signed = blobBytes(guest, subject);
                 }
-                else if ((subjectType >>> 0) === VERIFY_SUBJECT.CERT)
+                else if (subjectType === VERIFY_SUBJECT.CERT)
                 {
                     signed = certificateAt(subject)?.encoded ?? null;
                 }
@@ -2343,7 +2341,7 @@ export function createCertificateFunctions(host){
                 }
                 /** @type {import('../crypto/signature.js').RsaKey | null} */
                 let key;
-                switch (issuerType >>> 0)
+                switch (issuerType)
                 {
                     case VERIFY_ISSUER.PUBKEY: {
                         key = rsaKeyFromBits(blobBytes(guest, issuer + shape.publicKey.bits));
