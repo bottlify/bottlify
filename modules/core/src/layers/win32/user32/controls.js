@@ -626,9 +626,9 @@ export const imagePlace = (record, rect, shape)=>{
  * @typedef {Object} ControlHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {Drawing | null} draw
- * @property {(handle: number) => import('./cursors.js').CursorPicture | null} [picture]
  * @property {(instance: number, name: number, type: number, text: import('../common/text.js').Text)
  *     => number | Promise<number>} [loadImage]  LoadImage, by a number or a name in guest memory
+ * @property {(handle: number) => import('./cursors.js').CursorPicture | null} [picture]
  *           The picture an icon or cursor handle stands for, null for one this
  *           build cannot read: what a static showing an icon draws.
  * @property {(hwnd: number) => any | null} live
