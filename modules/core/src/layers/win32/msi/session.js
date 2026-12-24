@@ -99,26 +99,6 @@ const FEATURE_UI_DISALLOW_ABSENT = 0x10;
  */
 
 /**
- * The machine the installer describes in its properties.
- *
- * @typedef {Object} Machine
- * @property {import('../kernel32/versions.js').WindowsVersion} windows
- * @property {string} computerName
- * @property {string} userName
- * @property {string} userSid
- * @property {number} language
- * @property {number} screenWidth
- * @property {number} screenHeight
- * @property {number} colorBits
- * @property {number} memoryMegabytes
- * @property {string} tempFolder   With a trailing backslash.
- * @property {(name: string) => string | null} environment
- * @property {() => Date} now
- * @property {boolean} [amd64]  A 64-bit Windows: its system folder is the 64-bit one, the
- *     32-bit one SysWOW64.
- */
-
-/**
  * Splits `target:source` and each half's `short|long`, `.` meaning the
  * parent itself.
  *
@@ -191,7 +171,7 @@ export function parseCommandLine(text){
  * @typedef {Object} SessionOptions
  * @property {import('./database.js').Database} db
  * @property {string} packagePath   The package's full path.
- * @property {Machine} machine
+ * @property {import('./machine.js').Machine} machine
  * @property {string} [commandLine]
  * @property {(productCode: string) => boolean} [isInstalled]
  * @property {InstalledParts} [installed]
