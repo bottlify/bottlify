@@ -271,7 +271,7 @@ for the access keeps testing one window for several (`closedReached`).
   read tested. A host tells the runtime what it wrote (`framesWritten`), as it tells page flags;
   at the first entry flat addressing does not reproduce, the flat regions go as code written
   over does, every executor follows at its next slice, and regions read the table from then on,
-  the addressing a part of each translation's store key. A 32-bit process may ask for its memory
+  the addressing a part of each translation's store key. A process may ask for its memory
   as one run of the run's memory (`flatSpace`): each frame then lies as far past
   its address as the run begins, code adds that constant and reads no entry (`inRun`), and a
   frame with no memory under it, or one outside the run, has a page flag of its own (`AWAY`) that

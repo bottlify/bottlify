@@ -809,7 +809,7 @@ export function closeFramesPastRam(memory, layout){
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 export function inRun(layout, { at, bytes }){
-    if (layout.place === undefined || layout.bits !== 32 || layout.address === 'i64'
+    if (layout.place === undefined || layout.address === 'i64'
         || !(at > 0 && at % PAGE === 0 && bytes > PAGE && bytes % PAGE === 0
             && at + bytes <= LOW_SPACE))
     {
@@ -857,7 +857,7 @@ function shutWhole(flags, frame){
  * @returns {{ flat: boolean, closed: boolean, at?: number }}  at: the first frame not found
  */
 export function flatAddressing(memory, layout, from = 0, to = Infinity){
-    if (layout.space !== undefined || layout.address === 'i64')
+    if (layout.space !== undefined && layout.runBase === undefined || layout.address === 'i64')
     {
         return { flat: false, closed: false };
     }
@@ -869,7 +869,9 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
     {
         const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
         const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), table.length * 16);
-        for (let frame = Math.max(0, from); frame < last; frame++)
+        // Past 4 GiB flat code leaves by the address, whatever lies there.
+        const flagged = Math.min(last, LOW_SPACE / 0x10000);
+        for (let frame = Math.max(0, from); frame < flagged; frame++)
         {
             const found = frame < runFrames && entryDelta(table, frame) === layout.runBase;
             if (!found && !shutWhole(flags, frame))
