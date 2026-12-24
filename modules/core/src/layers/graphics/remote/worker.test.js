@@ -8,7 +8,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
-import { deviceRooms, roomy, testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms, freshSpace, roomy, testScratch } from '../../cache/testing.fixture.js';
 import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import { reportedBufferTotals } from '../buffer-totals.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -26,10 +26,10 @@ import { CALLS_BYTES, REPLIES_BYTES, createRingMemory, placeRings } from './ring
 import { recordedDirect3D } from './direct3d.js';
 import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { COUNT_STATE, QUERY } from '../seam/block.js';
-import { D3DCLEAR, D3DFMT, D3DPT, D3DSWAPEFFECT, D3D_OK } from '../d3d8/constants.js';
+import { D3DCLEAR, D3DFMT, D3DPOOL, D3DPT, D3DSWAPEFFECT, D3D_OK } from '../d3d8/constants.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { lendingOver } from './lending.fixture.js';
-import { placeLending } from './lending.js';
+import { createBorrower, placeLending } from './lending.js';
 import { SHOWN_BYTES } from './shown.js';
 import { createLendingMemory, lendingBytes } from '@bottlify/cellar';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -982,6 +982,77 @@ test('a worker that leaves a run lets all of it go and keeps the canvas for the 
         await linking.close();
     }
 });
+
+// Direct3D's renderer draws every frame into one surface, and the screen copies it as the task
+// ends. OpenGL's swaps copy into two of their own by turns, so there is nothing to draw over.
+for (const driven of [false, true])
+{
+    test(`the frame shown is the one presented, its surface drawn over at once, ${
+        driven ? 'both in one task' : 'as the ring is read'}`, async()=>{
+        const { canvas, screen } = createFakeDevice();
+        const gpu = createFakeDevice();
+        Object.assign(gpu.device, { queue: gpu.queue });
+        const linking = linked();
+        linking.bridge.handlers.screen = { shown(){}, failed: assert.fail };
+        const scope = /** @type {any} */ ({ postMessage(){} });
+        const served = serveGraphics(scope, { hold: freshSpace('drawn-over').hold,
+            run: linking.run, keptCanvas: canvas, handlers: linking.handlers,
+            ...driven ? { driven: { drain(){}, borrow: ()=>createBorrower(rootLending(),
+                address=>address, lent.borrowing, assert.fail) } } : {},
+            gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
+                requestDevice: async()=>gpu.device }) } });
+        await linking.handlers.graphics.open({ frames: 'bitmap' });
+        await linking.handlers.graphics.canvas(null);
+        const sender = rootOn(data=>scope.onmessage({ data }),
+            { api: 'd3d9', options: {}, source: 1 });
+        const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
+        /** @type {{ device?: any }} */
+        const out = {};
+        assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+            backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
+        D3D_OK);
+        const { device } = out;
+        const back = { surface: /** @type {any} */ (null) };
+        const read = { surface: /** @type {any} */ (null) };
+        device.GetBackBuffer(0, 0, 0, back);
+        device.CreateOffscreenPlainSurface(8, 8, D3DFMT.X8R8G8B8, D3DPOOL.SYSTEMMEM, read);
+        /** @param {number} colour */
+        const clear = colour=>device.Clear(0, null, D3DCLEAR.TARGET, colour, 1, 0);
+        try
+        {
+            for (let frame = 0; frame < 3; frame++)
+            {
+                clear(0xffff0000);
+                const presented = device.Present();
+                clear(0xff00ff00);
+                // Sent to the GPU with no Present: it is read back.
+                const copied = device.GetRenderTargetData(back.surface, read.surface);
+                if (driven)
+                {
+                    await settle();
+                    served.take();
+                }
+                await presented;
+                assert.equal(await copied, D3D_OK);
+                await settle();
+                assert.deepEqual([...screen.getCurrentTexture().bytes.subarray(0, 4)],
+                    [0, 0, 0xff, 0xff], `frame ${frame}: red`);
+                const [target] = gpu.of('createTexture').filter(call=>
+                    call.descriptor.label === 'target');
+                assert.deepEqual([...target.texture.bytes.subarray(0, 4)], [0, 0xff, 0, 0xff],
+                    'and green is in the very surface it was drawn on');
+            }
+        }
+        finally
+        {
+            sender.close();
+            // Driven, the root's end is read by hand as well.
+            served.take();
+            served.close();
+            await linking.close();
+        }
+    });
+}
 
 /** A device that can be lost, made apart: it holds nothing of who asked for it. */
 const losable = ()=>{
