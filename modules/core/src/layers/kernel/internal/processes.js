@@ -188,9 +188,12 @@ export function createProcessTable(ids = { process: FIRST_ID }, run, directory){
     };
 }
 
+/** @param {{ completed: boolean, exitCode: number } | null} row  its exit code, null before */
+const codeOf = row=>(row?.completed ? row.exitCode : null);
+
 /**
- * A process observed across the link. Getters are shared by all records
- * and keep only the link's status reader until the exit code is known.
+ * A process of another worker's machine. Getters are shared by all records
+ * and keep only the reader of its row until the exit code is known.
  */
 class ObservedProcess {
     /** @param {number} id @param {any} found @param {any} exited
@@ -204,7 +207,7 @@ class ObservedProcess {
         this.suspended = false;
         this.started = true;
         this.exited = exited;
-        this.#code = found.exitCode;
+        this.#code = codeOf(found);
         this.#read = this.#code === null ? read : null;
     }
 
@@ -234,10 +237,10 @@ class ObservedProcess {
  * Handles and callers own the records. The index supplies identity across
  * repeated opens, including a lookup before the first handle is created.
  *
- * @param {any} remote
+ * @param {Pick<import('../../../system/process-directory.js').ListedProcesses, 'process'>} listed
  * @param {any} sync
  */
-export function observedProcesses(remote, sync){
+export function observedProcesses(listed, sync){
     /** @type {Map<number, WeakRef<ObservedProcess>>} */
     const known = new Map();
     const collected = new FinalizationRegistry((/** @type {number} */ id)=>{
@@ -254,15 +257,17 @@ export function observedProcesses(remote, sync){
         {
             return current;
         }
-        const found = remote.process(id);
+        const found = listed.process(id);
         if (!found)
         {
             return null;
         }
         const exited = sync.createEvent({ runOwned: true, manualReset: true,
-            signalled: found.exitCode !== null, name: `process ${id}` });
-        exited.remote = found.id;
-        const record = new ObservedProcess(id, found, exited, remote.exitCode);
+            signalled: found.completed, name: `process ${id}` });
+        // The run's own event of its exit, by the number its link answers waits under.
+        exited.remote = -1 - id;
+        const record = new ObservedProcess(id, found, exited,
+            wanted=>codeOf(listed.process(wanted)));
         known.set(id, new WeakRef(record));
         collected.register(record, id);
         return record;
