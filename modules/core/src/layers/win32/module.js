@@ -6691,6 +6691,12 @@ export function createWin32Module(){
                     // writes, and sends interface pointers as ole32's OBJREFs.
                     runtime: {
                         call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                        guardedCall: (entry, args, thread)=>callGuarded({
+                            entry, args, thread, failed: 0x80010105,
+                            report: (code, at)=>config?.divergence?.('COM',
+                                `exception 0x${code} at 0x${at} in a method called by another`
+                                + ' process, answered RPC_E_SERVERFAULT'),
+                        }),
                         callerThread: ()=>bridge.callerThread(),
                         register: (name, fn)=>bridge.register(name, { ...fn, lastError: false }),
                         raise: code=>raiseRpc(code),

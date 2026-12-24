@@ -110,7 +110,8 @@ const IMPORTS = {
             'CoInitializeEx@8', 'CoGetObjectContext@8', 'CoGetContextToken@4',
             'CoGetDefaultContext@12', 'CoGetCurrentLogicalThreadId@4',
             'GetRunningObjectTable@8', 'CreateFileMoniker@8', 'CreateBindCtx@8',
-            'MkParseDisplayName@16', 'CoGetObject@16',
+            'MkParseDisplayName@16', 'CoGetObject@16', 'CoTaskMemAlloc@4', 'CoTaskMemFree@4',
+            'CoRegisterPSClsid@8',
         ],
     },
     'OLEAUT32.dll': {
@@ -118,7 +119,22 @@ const IMPORTS = {
             'SysFreeString@4', 'RegisterActiveObject@16', 'RevokeActiveObject@8',
             'GetActiveObject@12', 'SysAllocStringLen@8', 'SysStringLen@4',
             'SafeArrayCreateVector@12', 'SafeArrayDestroy@4', 'SafeArrayGetElement@12',
-            'SafeArrayPutElement@12', 'SafeArrayGetUBound@12',
+            'SafeArrayPutElement@12', 'SafeArrayGetUBound@12', 'BSTR_UserSize@12',
+            'BSTR_UserMarshal@12', 'BSTR_UserUnmarshal@12', 'BSTR_UserFree@8',
+        ],
+    },
+    'RPCRT4.dll': {
+        undecorated: [
+            'NdrOleAllocate@4', 'NdrOleFree@4', 'NdrDllGetClassObject@24',
+            'NdrCStdStubBuffer_Release@8', 'IUnknown_QueryInterface_Proxy@12',
+            'IUnknown_AddRef_Proxy@4', 'IUnknown_Release_Proxy@4',
+            'CStdStubBuffer_QueryInterface@12', 'CStdStubBuffer_AddRef@4',
+            'CStdStubBuffer_Connect@8', 'CStdStubBuffer_Disconnect@4',
+            'CStdStubBuffer_Invoke@12', 'CStdStubBuffer_IsIIDSupported@8',
+            'CStdStubBuffer_CountRefs@4', 'CStdStubBuffer_DebugServerQueryInterface@8',
+            'CStdStubBuffer_DebugServerRelease@8', 'RpcBindingFromStringBindingA@8',
+            'NdrClientInitializeNew@16', 'NdrGetBuffer@12', 'NdrSendReceive@8',
+            'NdrFreeBuffer@4',
         ],
     },
     'USER32.dll': {
@@ -266,6 +282,9 @@ const PROGRAMS = [
     // An interface its type library describes, at both widths (`LIBRARIES`).
     { name: 'typed', source: 'typed.c', cxx: false },
     { name: 'typed64', source: 'typed.c', cxx: false, x64: true },
+    // One a MIDL proxy and stub carry, its format strings written by hand (proxied_ps.h).
+    { name: 'proxied', source: 'proxied.c', cxx: false },
+    { name: 'proxied64', source: 'proxied.c', cxx: false, x64: true },
     { name: 'unwound', source: 'unwound.cpp', cxx: true },
     { name: 'unwound64', source: 'unwound.cpp', cxx: true, x64: true },
     { name: 'excost', source: 'excost.cpp', cxx: true },

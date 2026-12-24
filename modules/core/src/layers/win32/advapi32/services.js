@@ -35,7 +35,7 @@ import { createPerfFunctions } from './perf.js';
 import {
     WELL_KNOWN_SIDS, aceBytes, aclBytes, selfRelativeDescriptor, sidBytes,
 } from './tokens.js';
-import { pointerArg, pointerWidth, wholeAddress } from '../common/pointers.js';
+import { callArgument, pointerArg, pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
 
@@ -247,8 +247,6 @@ export function createServiceFunctions(host){
     const { guest } = host;
     const { hive } = host;
     const pointer = pointerWidth(host.guest.pointerSize);
-    /** A pointer handed to the program's own code: a quadword past 4 GiB goes whole. @param {number} value */
-    const guestArgument = value=>(value >= 2 ** 32 ? BigInt(value) : value);
     /** Rounded up to the pointer's alignment, as a structure ending in dwords is padded. @param {number} size */
     const padded = size=>Math.ceil(size / pointer.size) * pointer.size;
     /**
@@ -897,7 +895,7 @@ export function createServiceFunctions(host){
             const argv = wholeAddress(host.allocate(list + text.length));
             guest.setBytes(argv, pointer.array([argv + list]));
             guest.setBytes(argv + list, text);
-            return Promise.resolve(host.call(entry.main, [1, guestArgument(argv)])).then(()=>1);
+            return Promise.resolve(host.call(entry.main, [1, callArgument(argv)])).then(()=>1);
         },
     });
 

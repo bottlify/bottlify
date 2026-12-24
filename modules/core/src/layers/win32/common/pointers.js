@@ -298,6 +298,15 @@ export const addressed = (wParam, lParam, said)=>(wParam < 2 ** 32 && lParam < 2
 export const messageAddress = message=>Number(carried(message.lParam, message.wide?.l)
     ?? (message.lParam >>> 0));
 
+/**
+ * An argument to a routine of the guest's, as the bridge takes one: an
+ * address past 4 GiB a bigint, which goes into its slot whole.
+ *
+ * @param {number | bigint} value
+ */
+export const callArgument = value=>(typeof value === 'number' && value >= 2 ** 32
+    ? BigInt(value) : value);
+
 /** The same of a WPARAM that is an address. @param {{ wParam: number, wide?: WideParams }} message */
 export const messageWord = message=>Number(carried(message.wParam, message.wide?.w)
     ?? (message.wParam >>> 0));

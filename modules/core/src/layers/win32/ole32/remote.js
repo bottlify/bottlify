@@ -52,7 +52,8 @@ import {
     createInterfaceCatalog, layoutOf, marshalReply, marshalRequest, unmarshalReply,
     unmarshalRequest,
 } from '../oleaut32/marshal.js';
-import { wholeAddress } from '../common/pointers.js';
+import { NDR_LOCAL_DATA_REPRESENTATION, RPC_MESSAGE } from '../rpcrt4/layouts.js';
+import { callArgument, wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const E_NOTIMPL = 0x80004001 | 0;
@@ -99,21 +100,6 @@ const SLOT_ERROR_SET_GUID = 3;
 const SLOT_ERROR_SET_SOURCE = 4;
 const SLOT_ERROR_SET_HELP_CONTEXT = 7;
 const GUID_BYTES = 16;
-
-/**
- * RPCOLEMESSAGE, as a channel reads and writes it, by the width of a pointer:
- * the reserved pointer first, then the representation, the buffer's pointer,
- * its length and the method, five reserved pointers and the flags.
- */
-const MESSAGES = Object.freeze({
-    4: Object.freeze({ DATA_REPRESENTATION: 4, BUFFER: 8, BUFFER_LENGTH: 12, METHOD: 16,
-        SIZE: 44 }),
-    8: Object.freeze({ DATA_REPRESENTATION: 8, BUFFER: 16, BUFFER_LENGTH: 24, METHOD: 28,
-        SIZE: 80 }),
-});
-
-/** Little-endian, ASCII, IEEE: what every buffer here is in. */
-const NDR_LOCAL_DATA_REPRESENTATION = 0x10;
 
 /** A channel's destination: another process on this machine. */
 const MSHCTX_LOCAL = 0;
@@ -588,11 +574,8 @@ export function createRemoting(host){
      */
     const width = layoutOf(host.pointerSize);
     const POINTER = width.pointer;
-    const MESSAGE = MESSAGES[POINTER];
+    const MESSAGE = RPC_MESSAGE.at(POINTER);
     const catalog = createInterfaceCatalog({ ...host.catalog, pointerSize: POINTER });
-    /** An argument to a guest call: a pointer past 4 GiB goes whole. @param {number | bigint} value */
-    const guestValue = value=>(typeof value === 'number' && value >= 2 ** 32 ? BigInt(value)
-        : value);
 
     /**
      * A method of a guest object, called on the thread whose host call is
@@ -602,13 +585,13 @@ export function createRemoting(host){
      * @param {unknown} thread
      */
     const callSlot = (pointer, slot, args, thread)=>host.call(guest.method(pointer, slot),
-        [pointer, ...args].map(guestValue), thread);
+        [pointer, ...args].map(callArgument), thread);
     /**
      * @param {number} pointer @param {number} slot @param {(number | bigint)[]} args
      * @param {unknown} thread
      */
     const callGuarded = (pointer, slot, args, thread)=>(host.guardedCall ?? host.call)(
-        guest.method(pointer, slot), [pointer, ...args].map(guestValue), thread);
+        guest.method(pointer, slot), [pointer, ...args].map(callArgument), thread);
 
     /**
      * QueryInterface on a guest object, the IID and the answer in task memory
@@ -1575,7 +1558,7 @@ export function createRemoting(host){
         // A copy: the request crosses to another apartment and waits there.
         const bytes = guest.snapshot(request, guest.u32(message + MESSAGE.BUFFER_LENGTH));
         const reply = await outgoing(thread, proxy.endpoint, { kind: 'ndr', object: proxy.object,
-            iid, method: guest.u32(message + MESSAGE.METHOD), bytes });
+            iid, method: guest.u32(message + MESSAGE.PROC_NUM), bytes });
         if (reply.disconnected)
         {
             return RPC_E_DISCONNECTED;
@@ -1666,7 +1649,7 @@ export function createRemoting(host){
         guest.set32(rpc + MESSAGE.DATA_REPRESENTATION, NDR_LOCAL_DATA_REPRESENTATION);
         guest.setPtr(rpc + MESSAGE.BUFFER, request);
         guest.set32(rpc + MESSAGE.BUFFER_LENGTH, bytes.length);
-        guest.set32(rpc + MESSAGE.METHOD, message.method);
+        guest.set32(rpc + MESSAGE.PROC_NUM, message.method);
         const hr = (await callGuarded(stub, SLOT_INVOKE, [rpc, stubChannel.pointer], thread)) | 0;
         // The request stays until the stub is done: what it unmarshaled in
         // place is read from there while the method runs.
