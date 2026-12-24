@@ -29,10 +29,10 @@
  */
 
 import { MARK_STACK, MARK_X87, anyMarked, emptyCode, helpersOf, instructionCount,
-    keptRecords, recordsOf, slotsOf } from '../region.js';
+    keptRecords, mixBytes, mixSpan, recordsOf, slotsOf } from '../region.js';
 import { trackRegion } from '../emit/x87.js';
 import { BLOCKS, FORMABLE, HELPERS, NAMED, OWN, PAGES, PAGE_BITS, READ, SHARED, TABLES, WIDTHS,
-    hashOfWords, pagesBy, partAt, tableAt } from './region-words.js';
+    hashBySpans, pagesBy, partAt, tableAt } from './region-words.js';
 
 /** The header past the shared parts' places, how many of each: SOURCES, the bytes
  * forming read, as a table is named; CALLS, each direct call out of the region, the callee and
@@ -523,24 +523,30 @@ export function regionOfSummary(entry, hash, summary, { read, bytesOf, formable,
         sources.push({ start, bytes: now.slice() });
     }
     // The hash is taken over the copies: what is kept as read is what was hashed.
-    // The span read last, tried first: the hash reads a span's bytes in a run.
-    let last = sources[0];
-    const copied = (/** @type {number} */ address)=>{
-        if (last !== undefined && address >= last.start && address < last.start + last.bytes.length)
+    let last = 0;
+    const mix = (/** @type {number} */ start, /** @type {number} */ end)=>{
+        for (let at = start; at < end;)
         {
-            return last.bytes[address - last.start];
-        }
-        for (const source of sources)
-        {
-            if (address >= source.start && address < source.start + source.bytes.length)
+            // The span read last, tried first: they are asked for in a run.
+            for (let tried = 0; tried < sources.length && (at < sources[last].start
+                || at >= sources[last].start + sources[last].bytes.length); tried++)
             {
-                last = source;
-                return source.bytes[address - source.start];
+                last = last + 1 === sources.length ? 0 : last + 1;
             }
+            const source = sources[last];
+            if (source === undefined || at < source.start
+                || at >= source.start + source.bytes.length)
+            {
+                mixBytes(read, at, at + 1);
+                at++;
+                continue;
+            }
+            const to = Math.min(source.bytes.length, end - source.start);
+            mixSpan(source.bytes, at - source.start, to);
+            at = source.start + to;
         }
-        return read(address);
     };
-    if (hashOfWords(copied, summary, 0, HEADER) !== hash)
+    if (hashBySpans(mix, summary, 0, HEADER) !== hash)
     {
         return null;
     }
