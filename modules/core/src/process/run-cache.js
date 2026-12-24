@@ -52,6 +52,7 @@ import { STORE_FOLDER, forgotten, isOtherStore } from '../layers/cache/store.js'
 import { BLOCK_DIRECTORY } from '../layers/filesystem/internal/bundle/saved.js';
 import { opfsDisk } from '../layers/filesystem/internal/opfs-disk.js';
 import { heldBuffers, markGuest } from '../system/buffers.js';
+import { touchedPages } from './touched-pages.js';
 
 const MIB = 1024 * 1024;
 /** A page of the run's memory, what a space's commit is counted in. */
@@ -538,6 +539,7 @@ export async function openRunCache(opened = {}){
     const weighSpaces = ()=>Object.fromEntries([...spaces].sort()
         .map(space=>[space, keeper.under(`${space}/`)]));
     const peak = placedPeak(keeper, weighSpaces);
+    const everTouched = pages ? touchedPages(pages) : null;
     const look = ()=>{
         // Asked for: at the peak now, the spaces are weighed at it exactly.
         const most = peak.look();
@@ -614,6 +616,7 @@ export async function openRunCache(opened = {}){
     const sweeping = sweepMs === Infinity ? undefined : setInterval(()=>{
         // Read before the sweep lets idle bodies and empty segments go.
         peak.sweep();
+        everTouched?.sweep();
         sweep.begin();
     }, sweepMs);
     // A run's timer is not what keeps a host's process alive.
@@ -771,6 +774,7 @@ export async function openRunCache(opened = {}){
             // never shrinks, so its length and not theirs is what the tab pays for.
             freeInsideBytes: keeper.freeInsideBytes(), freeEndBytes: keeper.freeEndBytes(),
             holeBytes: keeper.holeBytes(), memoryBytes: keeper.shared.memory.buffer.byteLength,
+            touched: everTouched?.look() ?? null,
             // What each owner whose names are out but not a channel's holds:
             // a process's in a worker of its own, by its prefix.
             ownersOut: Object.fromEntries([...ownersOut].sort()
