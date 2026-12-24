@@ -4116,7 +4116,8 @@ test('a call its prediction takes is not sampled: the calls that still leave are
         t.skip(NO_TAIL_CALLS);
         return;
     }
-    const m = machine({ countTransfers: true, callTargets: true, callReturn: false });
+    const m = machine({ countTransfers: true, callTargets: true, reformWait: 0,
+        callReturn: false });
     const { code, table, slots, f, g, h } = dispatchLoop(1600, 128);
     m.write(CODE, code);
     m.write(table, slots.flatMap(slot=>[slot & 0xff, slot >>> 8 & 0xff, 0, 0]));
@@ -4343,20 +4344,22 @@ test('an indirect call whose callees cannot be formed in is quiet once it comes 
         assert.equal(await counted(), 0);
     });
 
-test('a call site keeps its own budget of forming again: other sites of its region spending'
-    + ' theirs leave it free to take a callee seen late', async()=>{
-    if (!probeFeatures().tailCalls)
-    {
-        return;
-    }
+/**
+ * Three calls of one region, past `blocks` more, each site's callees noted by hand.
+ * @param {number} reformWait @param {number} [blocks]
+ */
+async function threeSites(reformWait, blocks = 0){
     // CODE: call ebx; call esi; call edi; hlt: three sites of one region, and
     // callees `inc edx; ret` four bytes apart past it. The samples are written
     // into the profile by hand, a reading at a time, so the order sites come due
     // in is the test's and no clock decides it: A first with only its first
     // callee (a phase of the program), then B and C, then A's second callee.
-    const m = machine({ callTargets: true, predictAfter: 16, callReturn: false });
+    const m = machine({ callTargets: true, predictAfter: 16, callReturn: false, reformWait });
     const callee = (/** @type {number} */ k)=>CODE + 0x100 + 4 * k;
-    m.write(CODE, [0xff, 0xd3, 0xff, 0xd6, 0xff, 0xd7, 0xf4]);
+    // test eax, eax; jz past it: a block each.
+    const from = CODE + 4 * blocks;
+    m.write(CODE, [...new Array(blocks).fill([0x85, 0xc0, 0x74, 0]).flat(),
+        0xff, 0xd3, 0xff, 0xd6, 0xff, 0xd7, 0xf4]);
     for (let k = 0; k < 6; k++)
     {
         m.write(callee(k), [0x42, 0xc3]);
@@ -4387,7 +4390,17 @@ test('a call site keeps its own budget of forming again: other sites of its regi
             await m.runtime.translatePending();
         }
     };
-    const [a, b, c] = [CODE, CODE + 2, CODE + 4];
+    return { m, reading, callee, sites: [from, from + 2, from + 4],
+        prediction: ()=>/** @type {any} */ (m.runtime.diagnostics()) };
+}
+
+test('a call site keeps its own budget of forming again: other sites of its region spending'
+    + ' theirs leave it free to take a callee seen late', async()=>{
+    if (!probeFeatures().tailCalls)
+    {
+        return;
+    }
+    const { m, reading, callee, sites: [a, b, c] } = await threeSites(0);
     await reading(a, callee(0));
     await reading(b, callee(2));
     await reading(c, callee(4));
@@ -4399,6 +4412,82 @@ test('a call site keeps its own budget of forming again: other sites of its regi
         ?.sites)?.find(one=>one.site === a);
     assert.equal(siteA?.last, 'fresh', 'A took its second callee');
 });
+
+test('a large region is formed again for a callee, never only for a call to be quiet', async()=>{
+    if (!probeFeatures().tailCalls)
+    {
+        return;
+    }
+    for (const [blocks, reforms] of [[2, 1], [24, 0]])
+    {
+        const { m, reading, callee, sites: [a, b], prediction } = await threeSites(1, blocks);
+        // Too large to be formed in: tried once, then its call has nothing to gain.
+        const large = CODE + 0x4000;
+        m.write(large, [...new Array(3000).fill(0x42), 0xc3]);
+        await reading(b, large);
+        assert.equal(prediction().prediction.notFormed, 1);
+        await reading(b, large);
+        assert.equal(prediction().reforms, reforms, `${blocks} blocks`);
+        await reading(a, callee(0));
+        await reading(a, callee(0));
+        const { quiet } = prediction().prediction;
+        assert.deepEqual([prediction().reforms > reforms || reforms === 1, quiet], [true, 1],
+            'and quiet with the next');
+        await m.runtime.flush();
+    }
+});
+
+test('a region formed again for its calls waits longer each time, and takes all due by then',
+    async()=>{
+        if (!probeFeatures().tailCalls)
+        {
+            return;
+        }
+        const WAIT = 100_000;
+        const { m, reading, callee, sites: [a, b, c], prediction } = await threeSites(WAIT);
+        // mov ecx, n; L: dec ecx; jnz L; hlt: what a program retires meanwhile.
+        const LOOP = CODE + 0x3000;
+        const retire = async(/** @type {number} */ count)=>{
+            m.write(LOOP, [0xb9, ...le32(count / 2), 0x49, 0x75, 0xfd, 0xf4]);
+            m.runtime.codeWritten(LOOP, 9);
+            m.runtime.noteHot(LOOP);
+            for (let i = 0; i < 8 && m.runtime.entryOf(LOOP) < 0; i++)
+            {
+                await m.runtime.translatePending();
+            }
+            m.runtime.run(m.runtime.entryOf(LOOP), 1e9);
+            for (let i = 0; i < 6; i++)
+            {
+                await m.runtime.translatePending();
+            }
+        };
+        await reading(a, callee(0));
+        assert.equal(prediction().reforms, 1, 'the first at once');
+        await reading(b, callee(2));
+        await reading(c, callee(4));
+        await reading(a, callee(1));
+        assert.equal(prediction().reforms, 1, 'the others wait');
+        await retire(WAIT + 1000);
+        assert.equal(prediction().reforms, 2, 'then once for all three');
+        const formed = ()=>prediction().prediction.formed.flatMap(
+            (/** @type {{ callees: number[] }} */ one)=>one.callees).length;
+        assert.equal(formed(), 4);
+        await reading(b, callee(3));
+        await retire(WAIT + 1000);
+        assert.equal(prediction().reforms, 2, 'four times as long now');
+        await retire(3 * WAIT);
+        assert.equal(prediction().reforms, 3);
+        assert.equal(formed(), 5);
+        // It runs as it did.
+        for (const [reg, k] of [[3, 0], [6, 2], [7, 4]])
+        {
+            m.setReg(reg, callee(k));
+        }
+        m.setReg(2, 0);
+        m.setReg(4, 0x80000);
+        assert.equal(m.runtime.run(m.runtime.entryOf(CODE), 1000).kind, 'halt');
+        assert.equal(m.reg(2), 3);
+    });
 
 test('a callee\'s far branch left as cold, then sampled taken at every call, is followed: the'
     + ' callee formed in with it, or made a wasm call when too large for that', async t=>{
