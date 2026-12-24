@@ -1449,11 +1449,15 @@ export function createFileFunctions(host){
     };
 
     /**
-     * Whether the volume refused the last open, directory or rename for a
-     * name no volume holds (a component past 255 units): ERROR_INVALID_NAME,
-     * whatever is or is not there to guess another answer from.
+     * The code of a name no volume holds, where the volume refused the last
+     * open, directory or rename for `path`, whatever is or is not there to
+     * guess another answer from: ERROR_INVALID_NAME (a component past 255
+     * units), and no name at all is no path. 0 where that was not the reason.
+     *
+     * @param {string} path
      */
-    const refusedName = ()=>files.refusal?.() === 'INVALID_PATH';
+    const refusedName = path=>(path === '' ? ERROR_PATH_NOT_FOUND
+        : files.refusal?.() === 'INVALID_PATH' ? ERROR_INVALID_NAME : 0);
 
     /**
      * Which of the two "it isn't there" codes applies. Windows distinguishes
@@ -2014,8 +2018,8 @@ export function createFileFunctions(host){
         const answer = done=>{
             if (!done)
             {
-                return refusedName() ? ERROR_INVALID_NAME
-                    : denied(onReadOnlyMedia(source) ? source : destination);
+                return refusedName(destination)
+                    || denied(onReadOnlyMedia(source) ? source : destination);
             }
             follow(source, destination);
             return 0;
@@ -2777,8 +2781,8 @@ export function createFileFunctions(host){
         // failure, not something to create on the way past.
         if (!files.mkdir(path))
         {
-            return fail(refusedName() ? ERROR_INVALID_NAME
-                : onReadOnlyMedia(path) ? ERROR_WRITE_PROTECT : ERROR_PATH_NOT_FOUND);
+            return fail(refusedName(path)
+                || (onReadOnlyMedia(path) ? ERROR_WRITE_PROTECT : ERROR_PATH_NOT_FOUND));
         }
         host.recordFileSecurity?.(path, securityDescriptorOf(attributes));
         return 1;
@@ -3316,9 +3320,10 @@ export function createFileFunctions(host){
             {
                 return { error: ERROR_SHARING_VIOLATION };
             }
-            if (refusedName())
+            const refused = refusedName(path);
+            if (refused !== 0)
             {
-                return { error: ERROR_INVALID_NAME };
+                return { error: refused };
             }
             return { error: onReadOnlyMedia(path) ? ERROR_WRITE_PROTECT
                 : exists ? ERROR_ACCESS_DENIED : missing(path) };
@@ -3757,7 +3762,7 @@ export function createFileFunctions(host){
             }
             if (!files.mkdir(landed.path))
             {
-                return refusedName() ? STATUS_OBJECT_NAME_INVALID : onReadOnlyMedia(path)
+                return refusedName(path) !== 0 ? STATUS_OBJECT_NAME_INVALID : onReadOnlyMedia(path)
                     ? STATUS_MEDIA_WRITE_PROTECTED : STATUS_OBJECT_PATH_NOT_FOUND;
             }
             const hold = holdFolder(landed.path, access >>> 0, share >>> 0);
