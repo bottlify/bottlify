@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import { createUserMarshalFunctions } from './usrmarshal.js';
 import { guestWindow } from '../msvcrt/guest-window.fixture.js';
 import { shapeOf } from '../../../system/signature.js';
-import { wholeAddresses } from '../../bridge/internal/arguments.js';
+import { callArguments } from '../common/long-call.fixture.js';
 
 const BASE = 0x140000000;
 const WDT_INPROC_CALL = 0x48746457;
@@ -74,10 +74,7 @@ function setup(){
      */
     const call = (name, words)=>{
         const spec = /** @type {any} */ (table)[name];
-        const args = words.map(word=>word % 2 ** 32);
-        const high = words.map(word=>Math.floor(word / 2 ** 32));
-        wholeAddresses(shapeOf(spec).addresses ?? null, args, high);
-        return spec.handler(Object.assign(args, { high }));
+        return spec.handler(callArguments(spec, words));
     };
     /** @param {number} at */
     const quad = at=>Number(view.getBigUint64(at - BASE, true));

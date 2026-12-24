@@ -666,8 +666,8 @@ function parse(argv){
         fog: !argv.includes('--no-fog'),
         mips: !argv.includes('--no-mips'),
         // Fields of the graphics layer's configuration, as `createApp` takes
-        // them: `--graphics-config {"compressedTextures":true}`. Generic, so a
-        // run can turn on any switch the layer has without a flag of its own.
+        // them: `--graphics-config {"compressedTextures":false}`. Generic, so a
+        // run can turn any switch the layer has without a flag of its own.
         graphics: argv.includes('--graphics-config')
             ? JSON.parse(argv[argv.indexOf('--graphics-config') + 1])
             : null,
@@ -1008,6 +1008,14 @@ function describeCork(cork, say){
             + ` 0x${slowest.address.toString(16)}; ${waiting} asked for and not translated:`
             + ` ${Object.entries(by).sort((a, b)=>b[1] - a[1]).map(([why, n])=>
                 `${n} ${why}`).join(', ')}`);
+    }
+    if (cork.firstCalls)
+    {
+        const { functions, bytes, largest, left } = cork.firstCalls;
+        say(`    left to a first call on the engine's thread, whether it comes or not: ${functions}`
+            + ` functions of ${(bytes / 1024).toFixed(0)} KB, the largest ${
+                (largest / 1024).toFixed(1)} KB, and ${left} no translator was there for; ahead`
+            + ` on a translator: ${cork.compiledAhead}, ${cork.waitedCompiled} regions waiting`);
     }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
     say(`    ${describeRelinked(cork)}`);

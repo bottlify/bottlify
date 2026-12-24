@@ -236,13 +236,13 @@ export function createFiberFunctions(host){
         ConvertThreadToFiber: {
             sig: 'LPVOID ConvertThreadToFiber(LPVOID lpParameter)',
             /** @param {number[]} args */
-            handler: ([parameter])=>convert(wholeAddress(parameter)),
+            handler: ([parameter])=>convert(parameter),
         },
 
         ConvertThreadToFiberEx: {
             sig: 'LPVOID ConvertThreadToFiberEx(LPVOID lpParameter, DWORD dwFlags)',
             /** @param {number[]} args */
-            handler: ([parameter])=>convert(wholeAddress(parameter)),
+            handler: ([parameter])=>convert(parameter),
         },
 
         ConvertFiberToThread: {
@@ -270,7 +270,7 @@ export function createFiberFunctions(host){
                 + 'LPVOID lpParameter)',
             /** @param {number[]} args */
             handler: ([size, start, parameter])=>create(size >>> 0, 0, wholeAddress(start),
-                wholeAddress(parameter)),
+                parameter),
         },
 
         /**
@@ -283,7 +283,7 @@ export function createFiberFunctions(host){
                 + 'DWORD dwFlags, LPFIBER_START_ROUTINE lpStartAddress, LPVOID lpParameter)',
             /** @param {number[]} args */
             handler: ([commit, reserve, , start, parameter])=>
-                create(commit >>> 0, reserve >>> 0, wholeAddress(start), wholeAddress(parameter)),
+                create(commit >>> 0, reserve >>> 0, wholeAddress(start), parameter),
         },
 
         /**

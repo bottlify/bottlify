@@ -85,11 +85,11 @@ export function createMsvcr80Functions(crt, host){
      * go on from kept in `*context` rather than in the runtime. No
      * delimiters, no context, or nowhere to start is EINVAL and null.
      *
-     * @param {1 | 2} unit  The bytes of a character.
+     * @param {string} sig @param {1 | 2} unit  The bytes of a character.
      */
-    const tokenize = unit=>({
+    const tokenize = (sig, unit)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 12,
         /** @param {number[]} args */
         handler: ([text, delimiters, context])=>{
             const start = wholeAddress(context) === 0 ? 0
@@ -135,11 +135,11 @@ export function createMsvcr80Functions(crt, host){
      * `_sopen_s` and `_wsopen_s`: the open `_sopen` makes, the descriptor
      * into `*fd` (-1 there when it fails) and errno's code the answer.
      *
-     * @param {string} open  The function that opens: `_sopen` or `_wsopen`.
+     * @param {string} sig @param {string} open  The function that opens: `_sopen` or `_wsopen`.
      */
-    const openSecure = open=>({
+    const openSecure = (sig, open)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 20,
         /** @param {number[]} args */
         handler: ([out, path, flags, share, mode])=>{
             if (wholeAddress(out) === 0)
@@ -176,9 +176,10 @@ export function createMsvcr80Functions(crt, host){
                 IOINFO_LAYOUTS.msvcr80.at(guest.pointerSize)) }
             : {}),
 
-        _encode_pointer: signed('void * _encode_pointer(void *pointer)', encode),
-        _decode_pointer: encode,
-        _encoded_null: guestEntry(inGuest.encodedNull, COMPILED.encodedNull, host),
+        _encode_pointer: signed('void *_encode_pointer(void *pointer)', encode),
+        _decode_pointer: signed('void *_decode_pointer(void *pointer)', encode),
+        _encoded_null: signed('void *_encoded_null(void)',
+            guestEntry(inGuest.encodedNull, COMPILED.encodedNull, host)),
 
         /**
          * The previous setting: _ENABLE_PER_THREAD_LOCALE (1) or
@@ -240,7 +241,6 @@ export function createMsvcr80Functions(crt, host){
             'int _vsnprintf_s(char *buffer, size_t size, size_t count, '
                 + 'const char *format, va_list args)',
             guestEntry(inGuestPrint._vsnprintf_s, PRINT_CODE._vsnprintf_s, host, {
-                argBytes: 20,
                 /** @param {number[]} args */
                 handler: ([buffer, size, count, format, list])=>{
                     if (wholeAddress(buffer) === 0 || (size >>> 0) === 0
@@ -304,8 +304,8 @@ export function createMsvcr80Functions(crt, host){
          * documented failure (decisions.md A255).
          */
         _set_invalid_parameter_handler: {
-            sig: '_invalid_parameter_handler _set_invalid_parameter_handler('
-                + ' _invalid_parameter_handler handler)',
+            sig: '_invalid_parameter_handler '
+                + '_set_invalid_parameter_handler(_invalid_parameter_handler handler)',
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([handler])=>invalid.set(handler),
@@ -361,7 +361,8 @@ export function createMsvcr80Functions(crt, host){
             handler: ()=>0,
         },
         /** The same under the name Visual C++ 2005's own objects import. */
-        __crt_debugger_hook: { convention: 'cdecl', argBytes: 4, handler: ()=>0 },
+        __crt_debugger_hook: { sig: 'void __crt_debugger_hook(int reserved)', convention: 'cdecl',
+            handler: ()=>0 },
 
         /** The runtime's own blocks, from its own heap. */
         _malloc_crt: crt.malloc,
@@ -392,24 +393,17 @@ export function createMsvcr80Functions(crt, host){
         /** The filter a DLL's start-up wraps its initialisers in: msvcrt's. */
         __CppXcptFilter: crt._XcptFilter,
 
-        strtok_s: {
-            sig: 'char * strtok_s(char *text, const char *delimiters, char **context)',
-            ...tokenize(1),
-        },
-        wcstok_s: {
-            sig: 'wchar_t * wcstok_s(wchar_t *text, const wchar_t *delimiters, '
-                + 'wchar_t **context)',
-            ...tokenize(2),
-        },
+        strtok_s: tokenize('char *strtok_s(char *text, const char *delimiters, char **context)', 1),
+        wcstok_s: tokenize(
+            'wchar_t *wcstok_s(wchar_t *text, const wchar_t *delimiters, wchar_t **context)',
+            2),
 
-        _sopen_s: signed(
-            'errno_t _sopen_s(int *fd, const char *path, int flags, int share, '
-                + 'int mode)',
-            openSecure('_sopen')),
-        _wsopen_s: signed(
-            'errno_t _wsopen_s(int *fd, const wchar_t *path, int flags, '
-                + 'int share, int mode)',
-            openSecure('_wsopen')),
+        _sopen_s: openSecure(
+            'errno_t _sopen_s(int *fd, const char *path, int flags, int share, int mode)',
+            '_sopen'),
+        _wsopen_s: openSecure(
+            'errno_t _wsopen_s(int *fd, const wchar_t *path, int flags, int share, int mode)',
+            '_wsopen'),
 
         /** No format is EINVAL. */
         vfprintf_s: {
@@ -431,10 +425,8 @@ export function createMsvcr80Functions(crt, host){
          * emptied, -1 and ERANGE. No buffer, size or format is EINVAL.
          */
         vswprintf_s: signed(
-            'int vswprintf_s(wchar_t *buffer, size_t size, '
-                + 'const wchar_t *format, va_list args)',
+            'int vswprintf_s(wchar_t *buffer, size_t size, const wchar_t *format, va_list args)',
             guestEntry(inGuestPrint.vswprintf_s, PRINT_CODE.vswprintf_s, host, {
-                argBytes: 16,
                 /** @param {number[]} args */
                 handler: ([buffer, size, format, list])=>{
                     if (wholeAddress(buffer) === 0 || (size >>> 0) === 0

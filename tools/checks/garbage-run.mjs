@@ -36,7 +36,7 @@ const SETTLE_MS = 3500;
 const WINDOW_MS = 600;
 
 /** A layer's figures. @param {any} app @param {string} name */
-const metricsOf = (app, name)=>app.diagnostics().find(
+const metricsOf = (app, name)=>app.debug.tables().find(
     (/** @type {any} */ layer)=>layer.name === name)?.metrics;
 const hostCalls = (/** @type {any} */ app)=>metricsOf(app, 'bridge').calls;
 const turns = (/** @type {any} */ app)=>metricsOf(app, 'kernel').turns;

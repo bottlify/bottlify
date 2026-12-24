@@ -452,7 +452,8 @@ export function guestMemory(host){
  * instead of `code`: its hand-over jumps to the trap with the arguments where
  * the x64 convention passes them, which the bridge's 64-bit trap reads.
  *
- * Either is read as it is bound, when the process's width is loaded.
+ * Either is read as it is bound, when the process's width is loaded. The
+ * export is of its handler's signature, where that has one.
  *
  * @param {GuestFunction} compiled
  * @param {HostFallback} [fallback]
@@ -505,9 +506,14 @@ export function guestExport(compiled, fallback){
     // signed one (no `returns`) by its sign. One source, the function's own.
     const returns = compiled.returns === 'ptr' ? 'pointer'
         : compiled.returns === 'u32' ? 'u32' : undefined;
-    const declared = { ...Object.keys(floats).length > 0 ? { floats } : {},
-        ...quadwords.length > 0 ? { quadwords } : {},
-        ...addresses.length > 0 ? { addresses } : {}, ...returns ? { returns } : {} };
+    // A C prototype says all of it, the handler's before the code's own (_ltow runs _itow's);
+    // what has none - a method, a routine of the engine's - is declared by the types it was
+    // compiled for.
+    const sig = fallback?.sig ?? compiled.sig;
+    const declared = { ...sig !== undefined ? { sig }
+        : { argBytes, ...Object.keys(floats).length > 0 ? { floats } : {},
+            ...quadwords.length > 0 ? { quadwords } : {},
+            ...addresses.length > 0 ? { addresses } : {} }, ...returns ? { returns } : {} };
     /**
      * A width's code with its jump to the trap filled in, where it has one.
      *
@@ -530,7 +536,7 @@ export function guestExport(compiled, fallback){
         // convention is one, and `this` is in RCX either way.)
         const trap = builder.register({
             convention: convention === 'thiscall' ? 'stdcall' : convention,
-            argBytes, ...declared, handler: fallback.handler });
+            ...declared, handler: fallback.handler });
         if (record.code[host - 1] !== MOV_EAX)
         {
             builder.jump(host, trap);
@@ -542,7 +548,7 @@ export function guestExport(compiled, fallback){
         return bytes;
     };
     return {
-        convention, argBytes, ...declared,
+        convention, ...declared,
         code: (/** @type {CodeBuilder | undefined} */ builder)=>bound(32, builder),
         ...compiled.wide ? { long: (/** @type {CodeBuilder | undefined} */ builder)=>
             bound(64, builder) } : {},
@@ -700,7 +706,7 @@ export function guestEntry(source, compiled, host, fallback){
  *
  * A call the form hands to the host reaches the form's handler with a frame
  * of its own, whose return is to the `add` above. `own` is the function's
- * handler as it was, the reference the code is held to.
+ * spec as it was: its signature and its handler, the reference the code is held to.
  *
  * Where the form has x86-64 code (`long`), so has the function: the four
  * argument registers put in the home space the caller left above the return
@@ -767,7 +773,8 @@ export function variadicEntry(fixed, form, own){
         0x48, 0x83, 0xc4, 0x28,                             // add rsp, 40
         0xc3,                                               // ret
     ];
-    return { convention: 'cdecl', argBytes: argBytesOf(own), handler: own.handler,
+    return { ...own.sig === undefined ? {} : { sig: own.sig }, convention: 'cdecl',
+        argBytes: argBytesOf(own), handler: own.handler,
         code: (/** @type {CodeBuilder | undefined} */ builder)=>joined(head, form.code, builder),
         ...long ? { long: (/** @type {CodeBuilder | undefined} */ builder)=>
             joined(longHead, long, builder) } : {} };

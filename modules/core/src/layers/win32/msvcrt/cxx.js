@@ -101,8 +101,8 @@ export function createCxxFunctions(host){
         _EH_prolog: { code: ()=>EH_PROLOG_CODE },
 
         /**
-         * void _chkesp(void): code in the guest (`CHKESP_CODE`), since a
-         * host handler's answer would land in EAX over the checked call's.
+         * Code in the guest (`CHKESP_CODE`), since a host handler's answer would land
+         * in EAX over the checked call's.
          */
         _chkesp: { sig: 'void _chkesp(void)', code: ()=>CHKESP_CODE },
 

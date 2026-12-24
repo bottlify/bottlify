@@ -12,7 +12,7 @@
  */
 
 import { passedOn, wholeAddress } from '../common/pointers.js';
-import { signedAll } from '../../../system/signature.js';
+import { bothOf } from './text.js';
 
 const MF_BYPOSITION = 0x400;
 const MF_ENABLED = 0x0;
@@ -68,6 +68,7 @@ const OS_YES = new Map([[1, [0x400, Infinity]], [3, [0x400, 0x600]], [7, [0x500,
  */
 export function createUiFunctions(host, { A, W }){
     const { guest } = host;
+    const both = bothOf('A', 'W');
     /** Another library for a call that may wait for it. */
     const arrived = host.arrived ?? ((/** @type {string} */ name,
         /** @type {(exports: any) => any} */ use)=>use(host.library?.(name)));
@@ -317,58 +318,40 @@ export function createUiFunctions(host, { A, W }){
         },
 
         /** The message to every top-level window, one that hangs passed over. */
-        ...signedAll(
-            'DWORD SHSendMessageBroadcastA(UINT uMsg, WPARAM wParam, LPARAM lParam)',
-            ['A', 'W'].reduce((all, suffix)=>({ ...all, [`SHSendMessageBroadcast${suffix}`]: {
-                argBytes: 12,
-                /** @param {number[]} args */
-                handler: (/** @type {number[]} */ args)=>scratch(8, at=>{
+        ...both('LRESULT SHSendMessageBroadcast(UINT uMsg, WPARAM wParam, LPARAM lParam)',
+            (suffix, args)=>scratch(8, at=>{
                 // A DWORD_PTR the call writes: eight bytes in a 64-bit process.
-                    guest.fill(at, 0, 8);
-                    user32(`SendMessageTimeout${suffix}`, passedOn([HWND_BROADCAST, 0, 0, 0,
-                        SMTO_ABORTIFHUNG, 15000, at], args, { 1: 0, 2: 1, 3: 2 }));
-                    return guest.u32(at);
-                }, 0),
-            } }), {})),
+                guest.fill(at, 0, 8);
+                user32(`SendMessageTimeout${suffix}`, passedOn([HWND_BROADCAST, 0, 0, 0,
+                    SMTO_ABORTIFHUNG, 15000, at], args, { 1: 0, 2: 1, 3: 2 }));
+                return guest.u32(at);
+            }, 0)),
 
         /** The class registered unless the instance has it already. */
-        ...signedAll(
-            'ATOM SHRegisterClassA(WNDCLASSA *wndclass)',
-            ['A', 'W'].reduce((all, suffix)=>({ ...all,
-                [`SHRegisterClass${suffix}`]: {
-                    argBytes: 4,
-                    /** @param {number[]} args */
-                    handler: (/** @type {number[]} */ [wndclass])=>{
-                        if ((wndclass >>> 0) === 0)
-                        {
-                            return 0;
-                        }
-                        // WNDCLASS: hInstance at 16, lpszClassName at 36.
-                        const known = scratch(48, at=>user32(`GetClassInfo${suffix}`,
-                            [guest.u32(wndclass + 16), guest.u32(wndclass + 36), at]), 0);
-                        return known !== 0 ? 1 : user32(`RegisterClass${suffix}`, [wndclass]);
-                    },
-                } }), {})),
+        ...both('ATOM SHRegisterClass(WNDCLASSA *wndclass)', (suffix, [wndclass])=>{
+            if ((wndclass >>> 0) === 0)
+            {
+                return 0;
+            }
+            // WNDCLASS: hInstance at 16, lpszClassName at 36.
+            const known = scratch(48, at=>user32(`GetClassInfo${suffix}`,
+                [guest.u32(wndclass + 16), guest.u32(wndclass + 36), at]), 0);
+            return known !== 0 ? 1 : user32(`RegisterClass${suffix}`, [wndclass]);
+        }),
 
-        ...signedAll(
-            'void SHUnregisterClassesA(HINSTANCE hInst, LPCSTR *lppClasses, '
-                + 'INT iCount)',
-            ['A', 'W'].reduce((all, suffix)=>({ ...all, [`SHUnregisterClasses${suffix}`]: {
-                argBytes: 12,
-                /** @param {number[]} args */
-                handler: (/** @type {number[]} */ [instance, list, count])=>{
-                    if ((list >>> 0) === 0)
-                    {
-                        return 0;
-                    }
-                    for (let at = 0; at < (count | 0); at++)
-                    {
-                        user32(`UnregisterClass${suffix}`, [guest.ptr(wholeAddress(list)
-                        + at * guest.pointerSize), instance]);
-                    }
+        ...both('void SHUnregisterClasses(HINSTANCE hInst, LPCSTR *lppClasses, INT iCount)',
+            (suffix, [instance, list, count])=>{
+                if ((list >>> 0) === 0)
+                {
                     return 0;
-                },
-            } }), {})),
+                }
+                for (let at = 0; at < (count | 0); at++)
+                {
+                    user32(`UnregisterClass${suffix}`, [guest.ptr(wholeAddress(list)
+                + at * guest.pointerSize), instance]);
+                }
+                return 0;
+            }),
 
         /** A shell integrated with the browser. */
         WhichPlatform: { sig: 'DWORD WhichPlatform(void)', handler: ()=>PLATFORM_INTEGRATED },
@@ -513,39 +496,33 @@ export function createUiFunctions(host, { A, W }){
         MLIsMLHInstance: { sig: 'BOOL MLIsMLHInstance(HINSTANCE hInst)', handler: ()=>0 },
 
         /** "res://", the library's path and "/", then the resource's name. */
-        ...signedAll(
-            'HRESULT MLBuildResURLA(LPCSTR lpszLibName, HMODULE hMod, '
-                + 'DWORD dwFlags, LPCSTR lpszRes, LPSTR lpszDest, DWORD dwDestLen)',
-            [['A', A], ['W', W]].reduce((all, [suffix, width])=>({ ...all,
-                [`MLBuildResURL${suffix}`]: {
-                    argBytes: 24,
-                    /** @param {number[]} args */
-                    handler: (/** @type {number[]} */ [library, module, , resource, out, room])=>{
-                        const w = /** @type {import('./text.js').Width} */ (width);
-                        const name = w.read(resource);
-                        if (name === null || (out >>> 0) === 0 || (room >>> 0) === 0)
-                        {
-                            return E_INVALIDARG;
-                        }
-                        const handle = (module >>> 0) !== 0 ? wholeAddress(module)
-                            : kernel32(`GetModuleHandle${suffix}`, [library]);
-                        const path = handle === 0 ? null : scratch(520, at=>{
-                            const length = kernel32('GetModuleFileNameW', [handle, at, 260]);
-                            return length > 0 ? W.read(at) : null;
-                        }, null);
-                        if (path === null)
-                        {
-                            return E_INVALIDARG;
-                        }
-                        const url = `res://${path}/${name}`;
-                        if (url.length >= (room >>> 0))
-                        {
-                            return E_INVALIDARG;
-                        }
-                        guest.setBytes(out, w.sz(url));
-                        return S_OK;
-                    },
-                } }), {})),
+        ...both('HRESULT MLBuildResURL(LPCSTR lpszLibName, HMODULE hMod, DWORD dwFlags, '
+            + 'LPCSTR lpszRes, LPSTR lpszDest, DWORD dwDestLen)',
+        (suffix, [library, module, , resource, out, room])=>{
+            const w = suffix === 'A' ? A : W;
+            const name = w.read(resource);
+            if (name === null || (out >>> 0) === 0 || (room >>> 0) === 0)
+            {
+                return E_INVALIDARG;
+            }
+            const handle = (module >>> 0) !== 0 ? wholeAddress(module)
+                : kernel32(`GetModuleHandle${suffix}`, [library]);
+            const path = handle === 0 ? null : scratch(520, at=>{
+                const length = kernel32('GetModuleFileNameW', [handle, at, 260]);
+                return length > 0 ? W.read(at) : null;
+            }, null);
+            if (path === null)
+            {
+                return E_INVALIDARG;
+            }
+            const url = `res://${path}/${name}`;
+            if (url.length >= (room >>> 0))
+            {
+                return E_INVALIDARG;
+            }
+            guest.setBytes(out, w.sz(url));
+            return S_OK;
+        }),
     };
 }
 

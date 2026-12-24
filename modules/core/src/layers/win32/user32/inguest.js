@@ -91,7 +91,7 @@ export function GetForegroundWindow({ u32, host }){
  * calling thread's word says its queue is empty. A look that filters is the host's.
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {ptr} message @param {ptr} window @param {u32} first
+ * @param {Guest} guest @param {ptr} message @param {u32} window @param {u32} first
  * @param {u32} last @param {u32} remove
  * @returns {i32}
  */

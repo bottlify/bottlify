@@ -185,9 +185,27 @@ const LICENSE = ['/*', ' * Copyright © 2026 Bottlify Project',
     ' * Licensed under the Mozilla Public License, version 2.0', ' * See LICENSE for details',
     ' */', ''];
 
+/** A C prototype, broken after a comma where it is wider than a line. @param {string} sig */
+const prototype = sig=>{
+    /** @type {string[]} */
+    const lines = [];
+    let line = '        sig: \'';
+    for (const word of sig.split(/(?<=, )/))
+    {
+        if (line.length + word.length > 98)
+        {
+            lines.push(`${line}'`);
+            line = '            + \'';
+        }
+        line += word;
+    }
+    return [...lines, `${line}',`];
+};
+
 /** What a function takes and answers, the same at both widths. @param {CompiledFunction} fn */
 const signature = fn=>[
     `        convention: '${fn.convention}',`,
+    ...fn.sig === undefined ? [] : prototype(fn.sig),
     ...field('params', fn.params),
     `        returns: '${fn.returns}',`,
     ...field('uses', fn.uses),

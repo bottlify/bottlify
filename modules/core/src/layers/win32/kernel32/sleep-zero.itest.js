@@ -111,7 +111,7 @@ async function run(executable, cores, name){
     try
     {
         const code = await app.run({ timeoutMs: 300_000 });
-        const tables = await app.diagnostics();
+        const tables = await app.debug.tables();
         const bridge = (Array.isArray(tables) ? tables : []).find(table=>table.name === 'bridge');
         const line = (bridge?.metrics?.byFunction ?? [])
             .find((/** @type {string} */ one)=>one.startsWith(`KERNEL32.dll!${name} `));

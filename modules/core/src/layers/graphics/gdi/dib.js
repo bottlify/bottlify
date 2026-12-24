@@ -454,6 +454,9 @@ export function encodeDib(surface, image){
     const startScan = image.startScan ?? 0;
     const scanLines = Math.min(image.scanLines ?? height, height - startScan);
     const channels = header.bitCount === 16 || header.bitCount === 32 ? channelsFor(image) : [];
+    // The fourth byte of a BI_RGB pixel is no channel, yet the pixel's (Wine's static.c).
+    const whole = header.bitCount === 32 && header.compression !== BI_BITFIELDS
+        && surface.bitCount === 32 && surface.alpha !== false;
     // Cache one RGB and its palette index per slot. A prime limit spreads
     // colours that differ only in the upper bytes across the table.
     const indices = header.bitCount <= 8
@@ -509,7 +512,7 @@ export function encodeDib(surface, image){
             else if (header.bitCount === 32)
             {
                 const at = row + (x * 4);
-                const value = packPixel(pixel, channels);
+                const value = whole ? pixel : packPixel(pixel, channels);
                 bits[at] = value & 0xff;
                 bits[at + 1] = (value >>> 8) & 0xff;
                 bits[at + 2] = (value >>> 16) & 0xff;

@@ -227,7 +227,10 @@ flowchart TB
   again with it added. Named by what they hold (a family a program added a face to is named by
   that face's bytes), they are shared by the run's processes; one the cache lets go of is drawn
   again as it is asked for, and one it has no room for is read where it was built for that
-  read and drawn again at the next, counted (`pagesRefused`). A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
+  read and drawn again at the next, counted (`pagesRefused`). A font asked for
+  unsmoothed, any font on a surface of eight bits a pixel and fewer, and GetGlyphOutline's one-bit
+  bitmap have glyphs of their own: laid where the strokes fill whole pixels (`gdi/whole-pixels.js`)
+  and then cut at half a coverage. A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
   GetGlyphOutline, DirectWrite's system faces and D3DX's font read its coverage inside the
   read, and D3DX's font reads it again when it writes its page of the device. An OpenGL sized level's RGBA, which a read-back or a copy makes from its
   bytes on a device, is made again at each read and not kept; the processor's rasteriser keeps
@@ -472,10 +475,11 @@ flowchart TB
   assembly programs go through `arb-wgsl.js`.
 - **Textures** of up to eight bits a channel go to the GPU as `bgra8unorm`, those of sixteen and
   thirty-two bits a channel as half floats (`rgba16float`, `rg16float`, `r16float`), the formats
-  every WebGPU device filters and blends; DXT-compressed ones are decoded on the CPU by
-  default (`graphics.compressedTextures` in [`core/configuration.md`](../core/configuration.md#graphics)),
-  through the one S3TC codec D3DX reads and writes them with too (media's `internal/s3tc.js`).
-  Asked to keep them, the device that draws grants it (`webgpu/features.js` `blockTexturesOn`):
+  every WebGPU device filters and blends; DXT-compressed ones stay compressed
+  (`graphics.compressedTextures` in [`core/configuration.md`](../core/configuration.md#graphics)),
+  or are decoded on the CPU where the GPU takes no such blocks, through the one S3TC codec D3DX
+  reads and writes them with too (media's `internal/s3tc.js`). The device that draws grants it
+  (`webgpu/features.js` `blockTexturesOn`):
   a root played in the graphics worker carries the ask there and that worker's device decides,
   as the program's own thread has no device or not the one that draws. In Direct3D 10 and 11 a DXT volume stays compressed only where the GPU has
   `texture-compression-bc-sliced-3d`, and a 16-bit normalised texture is kept in 32-bit floats

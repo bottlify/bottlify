@@ -13,6 +13,7 @@ import { declareGuestCode } from '../../../system/guest-code.js';
 const FUNCTIONS = /** @type {const} */ ({
     _strtoi64: {
         convention: 'cdecl',
+        sig: '__int64 _strtoi64(const char *text, char **end, int base)',
         params: ['ptr', 'ptr', 'i32'],
         returns: 'i64',
         uses: ['u8', 'host', 'int64', 'setPtr'],
@@ -20,6 +21,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _strtoui64: {
         convention: 'cdecl',
+        sig: 'unsigned __int64 _strtoui64(const char *text, char **end, int base)',
         params: ['ptr', 'ptr', 'i32'],
         returns: 'i64',
         uses: ['u8', 'host', 'int64', 'setPtr'],
@@ -27,6 +29,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _atoi64: {
         convention: 'cdecl',
+        sig: '__int64 _atoi64(const char *text)',
         params: ['ptr'],
         returns: 'i64',
         uses: ['u8', 'host', 'int64'],
@@ -41,6 +44,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _i64toa: {
         convention: 'cdecl',
+        sig: 'char *_i64toa(__int64 value, char *buffer, int radix)',
         params: ['i64', 'ptr', 'i32'],
         returns: 'ptr',
         uses: ['setU8', 'setU16', 'host', 'low64', 'high64'],
@@ -48,6 +52,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _ui64toa: {
         convention: 'cdecl',
+        sig: 'char *_ui64toa(unsigned __int64 value, char *buffer, int radix)',
         params: ['i64', 'ptr', 'i32'],
         returns: 'ptr',
         uses: ['setU8', 'setU16', 'host', 'low64', 'high64'],
@@ -55,6 +60,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _i64tow: {
         convention: 'cdecl',
+        sig: 'wchar_t *_i64tow(__int64 value, wchar_t *buffer, int radix)',
         params: ['i64', 'ptr', 'i32'],
         returns: 'ptr',
         uses: ['setU8', 'setU16', 'host', 'low64', 'high64'],
@@ -62,6 +68,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _ui64tow: {
         convention: 'cdecl',
+        sig: 'wchar_t *_ui64tow(unsigned __int64 value, wchar_t *buffer, int radix)',
         params: ['i64', 'ptr', 'i32'],
         returns: 'ptr',
         uses: ['setU8', 'setU16', 'host', 'low64', 'high64'],

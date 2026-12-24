@@ -25,7 +25,6 @@ import { DAYS, GENITIVE, HEX_TYPES, LCTYPE, MONTHS, isNumberType, localeValues }
     from './locale-data.js';
 import { bytesOfUnits } from '../common/utf16.js';
 import { downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
-import { signed } from '../../../system/signature.js';
 
 /**
  * Code pages and the string conversions built on them.
@@ -1714,10 +1713,11 @@ export function createLocaleFunctions(host){
      * the one calendar the locale has, so asking for another enumerates none
      * -- and the Ex form's callback the calendar's number after it.
      *
+     * @param {string} sig
      * @param {boolean} wide @param {boolean} ex
      */
-    const calendarInfo = (wide, ex)=>({
-        argBytes: 16,
+    const calendarInfo = (sig, wide, ex)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [proc, locale, calendar, type])=>{
             const text = CALENDAR_INFO[(type >>> 0) & ~CAL_FLAGS];
@@ -1733,7 +1733,8 @@ export function createLocaleFunctions(host){
 
     /** @param {boolean} wide */
     const enumUILanguages = wide=>({
-        argBytes: 12,
+        sig: 'BOOL EnumUILanguages(UILANGUAGE_ENUMPROC lpUILanguageEnumProc, DWORD dwFlags, '
+            + 'LONG_PTR lParam)',
         /** @param {number[]} args */
         handler: args=>{
             const [proc, flags] = args;
@@ -1759,7 +1760,8 @@ export function createLocaleFunctions(host){
 
     /** @param {boolean} wide */
     const calendarValue = wide=>({
-        argBytes: 24,
+        sig: 'int GetCalendarInfo(LCID Locale, CALID Calendar, CALTYPE CalType, LPSTR lpCalData, '
+            + 'int cchData, LPDWORD lpValue)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [locale, calendar, type, buffer, count, value])=>{
             const kind = (type >>> 0) & ~CAL_FLAGS;
@@ -1796,13 +1798,14 @@ export function createLocaleFunctions(host){
     });
 
     const noCoordinates = createRefusals(host)('GetGeoInfo', {
-        argBytes: 20, lastError: ERROR_INVALID_PARAMETER,
+        lastError: ERROR_INVALID_PARAMETER,
         why: 'the location table holds no coordinates',
     });
 
     /** @param {boolean} wide */
     const geoInfo = wide=>({
-        argBytes: 20,
+        sig: 'int GetGeoInfo(GEOID Location, GEOTYPE GeoType, LPSTR lpGeoData, int cchData, '
+            + 'LANGID LangId)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [location, type, buffer, count, language])=>{
             const place = GEO_LOCATIONS.get(location | 0);
@@ -1871,7 +1874,8 @@ export function createLocaleFunctions(host){
      * @param {boolean} wide
      */
     const foldString = wide=>({
-        argBytes: 20,
+        sig: 'int FoldString(DWORD dwMapFlags, LPCWSTR lpSrcStr, int cchSrc, LPWSTR lpDestStr, '
+            + 'int cchDest)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [flags, source, sourceChars, destination, room])=>{
             const asked = flags >>> 0;
@@ -1978,10 +1982,11 @@ export function createLocaleFunctions(host){
      * chosen by the flags; a picture of the caller's comes with no flags for
      * a date, and without LOCALE_NOUSEROVERRIDE for a time.
      *
+     * @param {string} sig
      * @param {boolean} wide @param {boolean} date
      */
-    const whenFormat = (wide, date)=>({
-        argBytes: 24,
+    const whenFormat = (sig, wide, date)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [locale, flags, time, format, buffer, count])=>{
             const record = localeOf(locale >>> 0);
@@ -2081,10 +2086,11 @@ export function createLocaleFunctions(host){
      * picture of the caller's; there is no user to override anything, so
      * otherwise they change nothing.
      *
+     * @param {string} sig
      * @param {boolean} wide @param {boolean} currency
      */
-    const amountFormat = (wide, currency)=>({
-        argBytes: 24,
+    const amountFormat = (sig, wide, currency)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [locale, flags, value, format, buffer, count])=>{
             const record = localeOf(locale >>> 0);
@@ -2126,8 +2132,8 @@ export function createLocaleFunctions(host){
             handler: ([geoClass])=>
                 ((geoClass >>> 0) === GEOCLASS_NATION ? GEOID_UNITED_STATES : -1),
         },
-        GetSystemDefaultLCID: { argBytes: 0, handler: ()=>LCID_EN_US },
-        GetThreadLocale: { argBytes: 0, handler: threadLocale },
+        GetSystemDefaultLCID: { sig: 'LCID GetSystemDefaultLCID(void)', handler: ()=>LCID_EN_US },
+        GetThreadLocale: { sig: 'LCID GetThreadLocale(void)', handler: threadLocale },
 
         /**
          * The calling thread's locale, as GetThreadLocale answers it from then
@@ -2514,7 +2520,7 @@ export function createLocaleFunctions(host){
                     handler: ([unit])=>upcaseUnit(unit & 0xffff),
                 },
                 RtlDowncaseUnicodeChar: {
-                    argBytes: 4,
+                    sig: 'WCHAR RtlDowncaseUnicodeChar(WCHAR SourceCharacter)',
                     /** @param {number[]} args */
                     handler: ([unit])=>downcaseUnit(unit & 0xffff),
                 },
@@ -2636,28 +2642,30 @@ export function createLocaleFunctions(host){
         },
 
         /** GetDateFormatA/W and GetTimeFormatA/W: see whenFormat. */
-        GetDateFormatA: signed(
-            'int GetDateFormatA(LCID, DWORD dwFlags, const SYSTEMTIME *, '
-                + 'LPCTSTR lpFormat, LPTSTR lpDateStr, int cchDate)',
-            whenFormat(false, true)),
-        GetDateFormatW: signed(
-            'int GetDateFormatW(LCID, DWORD dwFlags, const SYSTEMTIME *, '
-                + 'LPCTSTR lpFormat, LPTSTR lpDateStr, int cchDate)',
-            whenFormat(true, true)),
-        GetTimeFormatA: whenFormat(false, false),
-        GetTimeFormatW: whenFormat(true, false),
+        GetDateFormatA: whenFormat('int GetDateFormatA(LCID, DWORD dwFlags, const SYSTEMTIME *, '
+            + 'LPCTSTR lpFormat, LPTSTR lpDateStr, int cchDate)', false, true),
+        GetDateFormatW: whenFormat('int GetDateFormatW(LCID, DWORD dwFlags, const SYSTEMTIME *, '
+            + 'LPCTSTR lpFormat, LPTSTR lpDateStr, int cchDate)', true, true),
+        GetTimeFormatA: whenFormat('int GetTimeFormatA(LCID Locale, DWORD dwFlags, '
+            + 'const SYSTEMTIME *lpTime, LPCSTR lpFormat, LPSTR lpTimeStr, '
+            + 'int cchTime)', false, false),
+        GetTimeFormatW: whenFormat('int GetTimeFormatW(LCID Locale, DWORD dwFlags, '
+            + 'const SYSTEMTIME *lpTime, LPCWSTR lpFormat, LPWSTR lpTimeStr, '
+            + 'int cchTime)', true, false),
 
         /** GetNumberFormatA/W and GetCurrencyFormatA/W: see amountFormat. */
-        GetNumberFormatA: signed(
-            'int GetNumberFormatA(LCID, DWORD dwFlags, '
-                + 'LPCTSTR lpValue, const NUMBERFMT *lpFormat, LPTSTR lpNumberStr, int cchNumber)',
-            amountFormat(false, false)),
-        GetNumberFormatW: signed(
-            'int GetNumberFormatW(LCID, DWORD dwFlags, '
-                + 'LPCTSTR lpValue, const NUMBERFMT *lpFormat, LPTSTR lpNumberStr, int cchNumber)',
-            amountFormat(true, false)),
-        GetCurrencyFormatA: amountFormat(false, true),
-        GetCurrencyFormatW: amountFormat(true, true),
+        GetNumberFormatA: amountFormat('int GetNumberFormatA(LCID, DWORD dwFlags, '
+            + 'LPCTSTR lpValue, const NUMBERFMT *lpFormat, LPTSTR lpNumberStr, '
+            + 'int cchNumber)', false, false),
+        GetNumberFormatW: amountFormat('int GetNumberFormatW(LCID, DWORD dwFlags, '
+            + 'LPCTSTR lpValue, const NUMBERFMT *lpFormat, LPTSTR lpNumberStr, '
+            + 'int cchNumber)', true, false),
+        GetCurrencyFormatA: amountFormat('int GetCurrencyFormatA(LCID Locale, DWORD dwFlags, '
+            + 'LPCSTR lpValue, const CURRENCYFMTA *lpFormat, LPSTR lpCurrencyStr, '
+            + 'int cchCurrency)', false, true),
+        GetCurrencyFormatW: amountFormat('int GetCurrencyFormatW(LCID Locale, DWORD dwFlags, '
+            + 'LPCWSTR lpValue, const CURRENCYFMTW *lpFormat, LPWSTR lpCurrencyStr, '
+            + 'int cchCurrency)', true, true),
 
         GetOEMCP: { sig: 'UINT GetOEMCP(VOID)', handler: ()=>OEM_CODE_PAGE },
 
@@ -2911,28 +2919,13 @@ export function createLocaleFunctions(host){
         },
 
         /** FoldStringA/W: see foldString. */
-        FoldStringA: signed(
-            'int FoldStringA(DWORD dwMapFlags, LPCWSTR lpSrcStr, '
-                + 'int cchSrc, LPWSTR lpDestStr, int cchDest)',
-            foldString(false)),
-        FoldStringW: signed(
-            'int FoldStringW(DWORD dwMapFlags, LPCWSTR lpSrcStr, '
-                + 'int cchSrc, LPWSTR lpDestStr, int cchDest)',
-            foldString(true)),
+        FoldStringA: foldString(false),
+        FoldStringW: foldString(true),
 
         /** EnumCalendarInfoA/W and EnumCalendarInfoExA/W: see calendarInfo. */
-        /**
-         * DWORD VerLanguageNameA/W(DWORD wLang, LPSTR szLang, DWORD cchLang):
-         * the language's name (`languages.js`), version.dll's call as well.
-         */
-        VerLanguageNameA: signed(
-            'DWORD VerLanguageNameA(DWORD wLang, LPSTR szLang, '
-                + 'DWORD cchLang)',
-            verLanguageName(guest.setText, false)),
-        VerLanguageNameW: signed(
-            'DWORD VerLanguageNameW(DWORD wLang, LPSTR szLang, '
-                + 'DWORD cchLang)',
-            verLanguageName(guest.setText, true)),
+        /** The language's name (`languages.js`), version.dll's call as well. */
+        VerLanguageNameA: verLanguageName(guest.setText, false),
+        VerLanguageNameW: verLanguageName(guest.setText, true),
 
         /**
          * The one UI language, to the callback with lParam after it: as its
@@ -2940,14 +2933,8 @@ export function createLocaleFunctions(host){
          * The call succeeds whatever the callback answers, as Windows' does;
          * a missing callback is a bad parameter before a bad flag is looked at.
          */
-        EnumUILanguagesA: signed(
-            'BOOL EnumUILanguagesA(UILANGUAGE_ENUMPROC lpUILanguageEnumProc, '
-                + 'DWORD dwFlags, LONG_PTR lParam)',
-            enumUILanguages(false)),
-        EnumUILanguagesW: signed(
-            'BOOL EnumUILanguagesW(UILANGUAGE_ENUMPROC lpUILanguageEnumProc, '
-                + 'DWORD dwFlags, LONG_PTR lParam)',
-            enumUILanguages(true)),
+        EnumUILanguagesA: enumUILanguages(false),
+        EnumUILanguagesW: enumUILanguages(true),
 
         /**
          * The Gregorian calendar's answers (CALENDAR_INFO), with the two-call
@@ -2955,14 +2942,8 @@ export function createLocaleFunctions(host){
          * in lpValue instead and answers a DWORD's size in characters of the
          * form asked. Another calendar is not this locale's.
          */
-        GetCalendarInfoA: signed(
-            'int GetCalendarInfoA(LCID Locale, CALID Calendar, '
-                + 'CALTYPE CalType, LPSTR lpCalData, int cchData, LPDWORD lpValue)',
-            calendarValue(false)),
-        GetCalendarInfoW: signed(
-            'int GetCalendarInfoW(LCID Locale, CALID Calendar, '
-                + 'CALTYPE CalType, LPSTR lpCalData, int cchData, LPDWORD lpValue)',
-            calendarValue(true)),
+        GetCalendarInfoA: calendarValue(false),
+        GetCalendarInfoW: calendarValue(true),
 
         /**
          * The machine's own location (GetUserGeoID) by the nine types
@@ -2971,25 +2952,19 @@ export function createLocaleFunctions(host){
          * and official languages are answered with nothing, as Windows
          * answers them, and a type past those is a bad flag.
          */
-        GetGeoInfoA: signed(
-            'int GetGeoInfoA(GEOID Location, GEOTYPE GeoType, '
-                + 'LPSTR lpGeoData, int cchData, LANGID LangId)',
-            geoInfo(false)),
-        GetGeoInfoW: signed(
-            'int GetGeoInfoW(GEOID Location, GEOTYPE GeoType, '
-                + 'LPSTR lpGeoData, int cchData, LANGID LangId)',
-            geoInfo(true)),
+        GetGeoInfoA: geoInfo(false),
+        GetGeoInfoW: geoInfo(true),
 
-        EnumCalendarInfoA: signed(
-            'BOOL EnumCalendarInfoA(CALINFO_ENUMPROC, LCID, '
-                + 'CALID Calendar, CALTYPE)',
-            calendarInfo(false, false)),
-        EnumCalendarInfoW: signed(
-            'BOOL EnumCalendarInfoW(CALINFO_ENUMPROC, LCID, '
-                + 'CALID Calendar, CALTYPE)',
-            calendarInfo(true, false)),
-        EnumCalendarInfoExA: calendarInfo(false, true),
-        EnumCalendarInfoExW: calendarInfo(true, true),
+        EnumCalendarInfoA: calendarInfo('BOOL EnumCalendarInfoA(CALINFO_ENUMPROC, LCID, '
+            + 'CALID Calendar, CALTYPE)', false, false),
+        EnumCalendarInfoW: calendarInfo('BOOL EnumCalendarInfoW(CALINFO_ENUMPROC, LCID, '
+            + 'CALID Calendar, CALTYPE)', true, false),
+        EnumCalendarInfoExA: calendarInfo('BOOL EnumCalendarInfoExA('
+            + 'CALINFO_ENUMPROCEXA lpCalInfoEnumProcEx, LCID Locale, CALID Calendar, '
+            + 'CALTYPE CalType)', false, true),
+        EnumCalendarInfoExW: calendarInfo('BOOL EnumCalendarInfoExW('
+            + 'CALINFO_ENUMPROCEXW lpCalInfoEnumProcEx, LCID Locale, CALID Calendar, '
+            + 'CALTYPE CalType)', true, true),
 
         /**
          * EnumDateFormatsW by the locale's name, the callback given the
@@ -3085,10 +3060,7 @@ export function createLocaleFunctions(host){
     return {
         ...table,
 
-        /**
-         * int GetUserDefaultLocaleName(LPWSTR lpLocaleName, int cchLocaleName):
-         * LCIDToLocaleName's answer for the user's locale.
-         */
+        /** LCIDToLocaleName's answer for the user's locale. */
         GetUserDefaultLocaleName: {
             sig: 'int GetUserDefaultLocaleName(LPWSTR lpLocaleName, int cchLocaleName)',
             /** @param {number[]} args */
@@ -3120,10 +3092,7 @@ export function createLocaleFunctions(host){
             },
         },
 
-        /**
-         * and int GetTimeFormatEx(LPCWSTR, DWORD, const SYSTEMTIME *, LPCWSTR, LPWSTR, int):
-         * the W forms for the locale the name names.
-         */
+        /** The W forms for the locale the name names. */
         GetDateFormatEx: {
             sig: 'int GetDateFormatEx(LPCWSTR lpLocaleName, DWORD dwFlags, const SYSTEMTIME *, '
                 + 'LPCWSTR lpFormat, LPWSTR lpDateStr, int cchDate, LPCWSTR lpCalendar)',
@@ -3140,8 +3109,7 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * int GetNumberFormatEx(LPCWSTR lpLocaleName, DWORD, LPCWSTR lpValue,
-         *     const NUMBERFMTW *, LPWSTR, int) and GetCurrencyFormatEx, the same
+         * GetNumberFormatEx and GetCurrencyFormatEx, the same
          * with a CURRENCYFMTW.
          */
         GetNumberFormatEx: {
@@ -3152,7 +3120,8 @@ export function createLocaleFunctions(host){
                 table.GetNumberFormatW.handler([lcid, ...rest])),
         },
         GetCurrencyFormatEx: {
-            argBytes: 24,
+            sig: 'int GetCurrencyFormatEx(LPCWSTR lpLocaleName, DWORD dwFlags, LPCWSTR lpValue, '
+                + 'const CURRENCYFMTW *lpFormat, LPWSTR lpCurrencyStr, int cchCurrency)',
             /** @param {number[]} args */
             handler: ([name, ...rest])=>byName(name, lcid=>
                 table.GetCurrencyFormatW.handler([lcid, ...rest])),
