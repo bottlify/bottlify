@@ -22,6 +22,7 @@ export const MCI_ALL_DEVICE_ID = 0xffffffff;
 
 const MM_MCINOTIFY = 0x03b9;
 const MCI_NOTIFY_SUCCESSFUL = 1;
+const MCI_NOTIFY_SUPERSEDED = 2;
 const MCI_NOTIFY_ABORTED = 4;
 
 /** The device types by MCI_DEVTYPE_* id, MCI_DEVTYPE_FIRST up. */
@@ -57,9 +58,17 @@ const DEVICE_VERBS = new Set(['capture', 'configure', 'copy', 'cue', 'cut', 'del
  * What `play` tells once for each play it accepted, inside the call where it is
  * over at once: whether it reached its end or was cut short.
  *
- * @typedef {(completed: boolean) => void} Ended
+ * @typedef {(completed: boolean) => void} Ended  called once, when a play is at its end or
+ *     can no longer get there: a pause ends nothing
  *
  * @typedef {{ error: number, device?: any }} Opened
+ */
+
+/**
+ * A play's answer. `goesOn`: it took the place of one that was to end where it ends,
+ * whose own `ended` is then never called.
+ *
+ * @typedef {Answer & { goesOn?: boolean }} Played
  */
 
 /**
@@ -68,7 +77,7 @@ const DEVICE_VERBS = new Set(['capture', 'configure', 'copy', 'cue', 'cut', 'del
  *
  * @typedef {Object} Driver
  * @property {(file: string, words: string[]) => Opened | Promise<Opened>} open
- * @property {(device: any, words: string[], wait: boolean, ended: Ended) => Answer} play
+ * @property {(device: any, words: string[], wait: boolean, ended: Ended) => Played} play
  * @property {(verb: string, device: any, words: string[]) => Answer} command
  * @property {(device: any) => void} close
  */
@@ -80,6 +89,14 @@ const DEVICE_VERBS = new Set(['capture', 'configure', 'copy', 'cue', 'cut', 'del
  * @property {string} type
  * @property {Driver} driver
  * @property {any} state
+ * @property {Play | null} play  the one going on or paused
+ * @property {boolean} auto  opened for one play, and closed after it
+ */
+
+/**
+ * @typedef {Object} Play
+ * @property {number} hwnd  told when it ends, 0 for none
+ * @property {(() => void)[]} waits  the calls that last until it ends
  */
 
 /**
@@ -194,7 +211,7 @@ export function createMci(host){
             {
                 id++;
             }
-            devices.set(id, { id, alias, type, driver, state: device });
+            devices.set(id, { id, alias, type, driver, state: device, play: null, auto: false });
             return { error: 0, text: String(id) };
         });
     };
@@ -237,38 +254,91 @@ export function createMci(host){
         return text === undefined ? { error: MCIERR.OUTOFRANGE } : { error: 0, text };
     };
 
-    /**
-     * A command on an open device. A play's notification goes out when it ends,
-     * and with `wait` the answer with it; any other's as it is answered.
-     *
-     * @param {Device} device @param {string} verb @param {string[]} words
-     * @param {{ hwnd: number, wait: boolean, auto?: boolean }} how  `hwnd` 0 for no notice;
-     *     `auto`, a device opened for this command and closed after it
-     * @returns {Answer | Promise<Answer>}
-     */
-    const onDevice = (device, verb, words, { hwnd, wait, auto = false })=>{
-        const { driver, state, id } = device;
-        if (verb === 'play')
+    /** @param {Device} device @param {Play} play @param {boolean} completed */
+    const ended = (device, play, completed)=>{
+        notify(play.hwnd, completed ? MCI_NOTIFY_SUCCESSFUL : MCI_NOTIFY_ABORTED, device.id);
+        play.hwnd = 0;
+        // Another play in its place keeps the device open.
+        if (device.play === play)
         {
-            /** @type {() => void} */
-            let over = ()=>{};
-            /** @type {Promise<Answer>} */
-            const waited = new Promise(done=>{
-                over = ()=>done({ error: 0 });
-            });
-            const answer = driver.play(state, words, wait, completed=>{
-                notify(hwnd, completed ? MCI_NOTIFY_SUCCESSFUL : MCI_NOTIFY_ABORTED, id);
-                if (auto)
-                {
-                    close(device);
-                }
-                over();
-            });
-            if (answer.error !== 0 && auto)
+            device.play = null;
+            if (device.auto)
             {
                 close(device);
             }
-            return answer.error === 0 && wait ? waited : answer;
+        }
+        for (const done of play.waits.splice(0))
+        {
+            done();
+        }
+    };
+
+    /**
+     * A command that asked for a notice of its own takes the place of a play's still
+     * to come (MM_MCINOTIFY); one that ended the play has it told as aborted alone.
+     *
+     * @param {Device} device @param {Play | null} play
+     */
+    const supersede = (device, play)=>{
+        if (play)
+        {
+            notify(play.hwnd, MCI_NOTIFY_SUPERSEDED, device.id);
+            play.hwnd = 0;
+        }
+    };
+
+    /**
+     * `play`: its notice goes out when it ends, and with `wait` the answer too. One to
+     * the end another was going to has that one's waits, and its notice unless it asks
+     * for its own.
+     *
+     * @param {Device} device @param {string[]} words
+     * @param {{ hwnd: number, asks: boolean, wait: boolean }} how
+     * @returns {Answer | Promise<Answer>}
+     */
+    const playOn = (device, words, { hwnd, asks, wait })=>{
+        const before = device.play;
+        /** @type {Play} */
+        const play = { hwnd, waits: [] };
+        device.play = play;
+        // Listed first: a film already at its end ends as it is played.
+        const waited = wait
+            ? new Promise(done=>void play.waits.push(()=>done({ error: 0 }))) : null;
+        const { goesOn, ...answer } = device.driver.play(device.state, words, wait,
+            completed=>ended(device, play, completed));
+        if (answer.error !== 0)
+        {
+            device.play = before;
+            return answer;
+        }
+        if (goesOn && before)
+        {
+            if (asks)
+            {
+                supersede(device, before);
+            }
+            else
+            {
+                play.hwnd = before.hwnd;
+            }
+            play.waits.push(...before.waits);
+        }
+        return waited ?? answer;
+    };
+
+    /**
+     * A command on an open device; any but a play is told of as it is answered.
+     *
+     * @param {Device} device @param {string} verb @param {string[]} words
+     * @param {{ hwnd: number, asks: boolean, wait: boolean }} how  `asks` for a notice,
+     *     `hwnd` 0 where there is no window to tell
+     * @returns {Answer | Promise<Answer>}
+     */
+    const onDevice = (device, verb, words, how)=>{
+        const { driver, state, id } = device;
+        if (verb === 'play')
+        {
+            return playOn(device, words, how);
         }
         /** @type {Answer} */
         let answer = { error: 0 };
@@ -280,13 +350,10 @@ export function createMci(host){
         {
             answer = driver.command(verb, state, words);
         }
-        if (auto)
+        if (answer.error === 0 && how.asks)
         {
-            close(device);
-        }
-        if (answer.error === 0)
-        {
-            notify(hwnd, MCI_NOTIFY_SUCCESSFUL, id);
+            supersede(device, device.play);
+            notify(how.hwnd, MCI_NOTIFY_SUCCESSFUL, id);
         }
         return answer;
     };
@@ -310,7 +377,8 @@ export function createMci(host){
         }
         const flags = given.map(word=>word.toLowerCase());
         const wantsNotify = flags.includes('notify');
-        const how = { hwnd: wantsNotify ? callback >>> 0 : 0, wait: flags.includes('wait') };
+        const how = { hwnd: wantsNotify ? callback >>> 0 : 0, asks: wantsNotify,
+            wait: flags.includes('wait') };
         const words = given.filter((_, at)=>flags[at] !== 'notify' && flags[at] !== 'wait');
         if (verb === 'open')
         {
@@ -368,7 +436,17 @@ export function createMci(host){
         // the command and closed once that is done, a play once it ends.
         return then(open(name, []), ({ error, text })=>{
             const opened = error === 0 ? devices.get(Number(text)) : undefined;
-            return opened ? onDevice(opened, verb, words, { ...how, auto: true }) : { error };
+            if (!opened)
+            {
+                return { error };
+            }
+            opened.auto = true;
+            const answer = onDevice(opened, verb, words, how);
+            if (!opened.play)
+            {
+                close(opened);
+            }
+            return answer;
         });
     };
 

@@ -41,6 +41,13 @@ const CAPABILITIES = Object.freeze({
 });
 
 /**
+ * @typedef {Object} WavePlay
+ * @property {number} from @property {number} to
+ * @property {import('./player.js').Clip | null} clip  while it sounds
+ * @property {import('./mci.js').Ended | null} ended  until it is told of, through a pause
+ */
+
+/**
  * @typedef {Object} WaveDevice  its positions bytes into the samples
  * @property {{ block: number, at: number, length: number }} sound  block 0 for a new file
  * @property {import('./wave.js').WaveFormat} format
@@ -48,7 +55,7 @@ const CAPABILITIES = Object.freeze({
  * @property {number} timeFormat  MCI_FORMAT_*
  * @property {number} position  where it stands while nothing plays
  * @property {boolean} paused
- * @property {{ from: number, to: number, clip: import('./player.js').Clip | null }} play
+ * @property {WavePlay} play  the last one
  */
 
 /**
@@ -85,32 +92,52 @@ export function createMciWave({ guest, player, allocate, free, readFile, openOut
     const where = device=>(device.play.clip
         ? device.play.from + Math.floor(player.position(device.play.clip)) : device.position);
 
-    /** Ends the play going on where it stands. @param {WaveDevice} device */
-    const halt = device=>{
-        if (device.play.clip)
+    /** Silences the play where it stands; it may go on. @param {WaveDevice} device */
+    const hold = device=>{
+        const { play } = device;
+        const { clip } = play;
+        if (clip)
         {
             device.position = where(device);
-            player.stop(device.play.clip);
+            play.clip = null;
+            player.stop(clip);
         }
+    };
+
+    /** @param {WaveDevice} device @param {boolean} completed */
+    const tell = ({ play }, completed)=>{
+        const { ended } = play;
+        play.ended = null;
+        ended?.(completed);
+    };
+
+    /** Ends the play going on, or paused, where it stands. @param {WaveDevice} device */
+    const halt = device=>{
+        hold(device);
         device.paused = false;
+        tell(device, false);
     };
 
     /**
      * @param {WaveDevice} device @param {number} from @param {number} to
-     * @param {(completed: boolean) => void} ended
+     * @param {WaveDevice['play']['ended']} ended
      */
     const start = (device, from, to, ended)=>{
-        halt(device);
-        const going = device.play = { from, to, clip: /** @type {WaveDevice['play']['clip']} */ (null) };
+        hold(device);
+        device.paused = false;
+        /** @type {WaveDevice['play']} */
+        const going = { from, to, clip: null, ended };
         going.clip = player.start({ at: device.sound.at, format: device.format }, from, to,
             { over: completed=>{
-                going.clip = null;
+                // Stopped by `hold`, the play is not over.
                 if (completed)
                 {
+                    going.clip = null;
                     device.position = to;
+                    tell(device, true);
                 }
-                ended(completed);
             } });
+        device.play = going;
     };
 
     /** @param {WaveDevice} device @param {string[]} words */
@@ -221,7 +248,7 @@ export function createMciWave({ guest, player, allocate, free, readFile, openOut
             /** @param {WaveDevice['sound']} sound @param {WaveDevice['format']} format */
             const made = (sound, format)=>({ error: 0, device: /** @type {WaveDevice} */ ({
                 sound, format, file, timeFormat: MILLISECONDS, position: 0, paused: false,
-                play: { from: 0, to: 0, clip: null } }) });
+                play: { from: 0, to: 0, clip: null, ended: null } }) });
             if (file === '')
             {
                 // The format a new file records in unless it is set.
@@ -270,8 +297,14 @@ export function createMciWave({ guest, player, allocate, free, readFile, openOut
             {
                 return { error: MCIERR.WAVE_OUTPUTSUNSUITABLE };
             }
+            // A new start to the same end keeps what the play was to be told of.
+            const goesOn = device.play.ended !== null && device.play.to === to;
+            if (!goesOn)
+            {
+                halt(device);
+            }
             start(device, from, to, ended);
-            return { error: 0 };
+            return { error: 0, goesOn };
         },
 
         /** @param {string} verb @param {WaveDevice} device @param {string[]} given */
@@ -303,13 +336,13 @@ export function createMciWave({ guest, player, allocate, free, readFile, openOut
                     {
                         return { error: device.paused ? 0 : MCIERR.NONAPPLICABLE_FUNCTION };
                     }
-                    halt(device);
+                    hold(device);
                     device.paused = true;
                     return { error: 0 };
                 case 'resume':
                     if (device.paused)
                     {
-                        start(device, device.position, device.play.to, ()=>{});
+                        start(device, device.position, device.play.to, device.play.ended);
                     }
                     return { error: 0 };
                 case 'seek':

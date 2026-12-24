@@ -13,7 +13,7 @@ import { MCIERR, mciInteger } from './mci-words.js';
 
 const MCI_ALL_DEVICE_ID = 0xffffffff;
 const MM_MCINOTIFY = 0x3b9;
-const [SUCCESSFUL, ABORTED] = [1, 4];
+const [SUCCESSFUL, SUPERSEDED, ABORTED] = [1, 2, 4];
 const HWND = 0x55;
 
 /** Two seconds of 8 kHz mono 8-bit sound as a WAVE file: 16000 bytes. */
@@ -130,7 +130,7 @@ test('a wait lasts the play, or until another call cuts it short', async()=>{
     m.advance(1);
     await waited;
     assert.deepEqual([over, m.posted.splice(0)], [[''], [[HWND, MM_MCINOTIFY, SUCCESSFUL, 1]]]);
-    for (const cut of ['stop s', 'seek s to 100', 'play s from 0', 'close s'])
+    for (const cut of ['stop s', 'seek s to 100', 'play s from 0 to 1500', 'close s'])
     {
         const waiting = m.send('play s from 0 wait notify');
         m.advance(500);
@@ -150,8 +150,90 @@ test('a wait lasts the play, or until another call cuts it short', async()=>{
     assert.equal(await m.send('status s mode'), 'playing');
     m.advance(1);
     assert.equal(await m.send('status s mode'), 'stopped');
-    assert.deepEqual(m.posted, [[HWND, MM_MCINOTIFY, ABORTED, 1]], 'the pause\'s alone');
+    assert.deepEqual(m.posted, [[HWND, MM_MCINOTIFY, SUCCESSFUL, 1]], 'the play\'s, at its end');
 });
+
+test('a play\'s notice waits for its end through a pause and through a play to the same end',
+    async()=>{
+        // MM_MCINOTIFY's page, and Wine's mci.c test_asyncWAVE (:1028, :1082, :1118, :1148).
+        const m = machine();
+        const told = ()=>m.posted.splice(0).map(([, , flag])=>flag);
+        await m.send('open C:\\sound.wav alias s');
+        const play = async()=>{
+            assert.equal(await m.send('play s from 0 to 1000 notify'), '');
+            m.advance(200);
+        };
+        await play();
+        for (const command of ['pause s', 'status s mode', 'resume s', 'pause s'])
+        {
+            await m.send(command);
+            assert.deepEqual(told(), [], command);
+        }
+        await m.send('close s');
+        assert.deepEqual(told(), [ABORTED], 'closed while paused');
+
+        await m.send('open C:\\sound.wav alias s');
+        await play();
+        await m.send('pause s');
+        await m.send('status s mode notify');
+        assert.deepEqual(told(), [SUPERSEDED, SUCCESSFUL], 'another command asked for a notice');
+        await m.send('resume s');
+        m.advance(1000);
+        assert.deepEqual(told(), [], 'superseded, it is not told again');
+
+        await play();
+        assert.equal(await m.send('info s nothing notify'), MCIERR.UNRECOGNIZED_KEYWORD);
+        assert.deepEqual(told(), [], 'a command that failed asked for none');
+        await play();
+        assert.deepEqual(told(), [SUPERSEDED], 'played to the same end, with a notice');
+        await m.send('play s from 100 to 1000');
+        assert.deepEqual(told(), [], 'and without one: the notice stays');
+        m.advance(900);
+        assert.deepEqual(told(), [SUCCESSFUL]);
+
+        for (const command of ['play s from 0 to 500 notify', 'stop s notify',
+            'seek s to 0 notify'])
+        {
+            await play();
+            await m.send(command);
+            assert.deepEqual(told().slice(0, 1), [ABORTED], `${command}: not also superseded`);
+            m.advance(1000);
+            assert.deepEqual(told().filter(flag=>flag !== SUCCESSFUL), [], command);
+        }
+        m.guest.writeAnsi(0x400, 'pause s notify');
+        await play();
+        assert.equal(await m.table.mciSendStringA.handler([0x400, 0, 0, 0]), 0);
+        assert.deepEqual(told(), [SUPERSEDED], 'by a command with no window to tell');
+    });
+
+test('a wait lasts through a pause, and an own file played again stays open to its end',
+    async()=>{
+        const m = machine();
+        await m.send('open C:\\sound.wav alias s');
+        let over = false;
+        const waiting = m.send('play s wait').then(()=>{
+            over = true;
+        });
+        m.advance(500);
+        await m.send('pause s');
+        await m.send('play s');
+        m.advance(1499);
+        await m.send('status s mode');
+        assert.equal(over, false);
+        m.advance(1);
+        await waiting;
+        await m.send('close s');
+
+        await m.send('play C:\\sound.wav to 1000');
+        m.advance(500);
+        await m.send('play C:\\sound.wav from 0');
+        m.advance(1999);
+        assert.equal(await m.send('sysinfo all quantity open'), '1');
+        assert.equal(m.live.size, 1, 'its samples are held while they play');
+        m.advance(1);
+        assert.equal(await m.send('sysinfo all quantity open'), '0');
+        assert.equal(m.live.size, 0);
+    });
 
 test('a device is named by type, by type!element, by its file, and new needs an alias', async()=>{
     // Wine's mci.c test_openCloseWAVE.

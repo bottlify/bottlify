@@ -57,6 +57,8 @@ const SHOWN_STATES = new Map([
  * @property {number} parent  The window `open` named, where the picture goes by default.
  * @property {number} breakKey  The virtual key that ends a wait, zero for none.
  * @property {boolean} cut  The play going on is being stopped short of its end.
+ * @property {boolean} paused
+ * @property {import('./mci.js').Ended | null} ended  Told when the play going on or paused ends.
  */
 
 /**
@@ -64,9 +66,10 @@ const SHOWN_STATES = new Map([
  * @returns {import('./mci.js').Driver}
  */
 export function createMciVideo(host){
-    /** Stops a play short of its end. @param {FilmDevice} device */
+    /** Stops a play, or a paused one, short of its end. @param {FilmDevice} device */
     const halt = device=>{
         device.cut = true;
+        device.paused = false;
         device.film?.stop();
     };
 
@@ -74,7 +77,7 @@ export function createMciVideo(host){
         open(file, words){
             /** @param {import('../quartz/graph.js').Film | null} film @param {number} parent */
             const made = (film, parent)=>({ error: 0, device: /** @type {FilmDevice} */ (
-                { film, parent, breakKey: 0, cut: false }) });
+                { film, parent, breakKey: 0, cut: false, paused: false, ended: null }) });
             const parentWord = wordAfter(words, 'parent');
             const parent = parentWord === undefined ? 0 : mciInteger(parentWord);
             if (parent === null)
@@ -116,21 +119,27 @@ export function createMciVideo(host){
             {
                 return { error: MCIERR.UNSUPPORTED_FUNCTION };
             }
-            if (film.mode() === 'playing')
-            {
-                halt(device);
-            }
             film.place({ visible: true,
                 ...keywordAt(words, 'fullscreen') >= 0 ? { fullScreen: true } : {} });
             if (['from', 'to', 'repeat'].some(word=>keywordAt(words, word) >= 0))
             {
                 host.divergence?.('MCI', 'play from/to/repeat plays the film once from where it is');
             }
+            // Every play is to the film's end, so one over another goes on with it.
+            const goesOn = device.ended !== null;
             device.cut = false;
+            device.paused = false;
+            device.ended = ended;
             film.whenEnded(()=>{
+                if (device.paused)
+                {
+                    return;
+                }
                 film.whenEnded(null);
                 film.stopWhen(null);
-                ended(!device.cut);
+                const told = device.ended;
+                device.ended = null;
+                told?.(!device.cut);
             });
             const key = device.breakKey;
             film.stopWhen(!wait || key === 0 ? null : ()=>{
@@ -138,7 +147,7 @@ export function createMciVideo(host){
                 return device.cut;
             });
             film.play();
-            return { error: 0 };
+            return { error: 0, goesOn };
         },
 
         /** @param {string} verb @param {FilmDevice} device @param {string[]} rest */
@@ -152,10 +161,14 @@ export function createMciVideo(host){
             switch (verb)
             {
                 case 'stop':
-                case 'pause':
                     halt(device);
                     return { error: 0 };
+                case 'pause':
+                    device.paused = device.ended !== null;
+                    film.stop();
+                    return { error: 0 };
                 case 'resume':
+                    device.paused = false;
                     film.place({ visible: true });
                     film.play();
                     return { error: 0 };
@@ -251,6 +264,7 @@ export function createMciVideo(host){
         /** @param {FilmDevice} device */
         close(device){
             device.cut = true;
+            device.paused = false;
             device.film?.close();
         },
     };

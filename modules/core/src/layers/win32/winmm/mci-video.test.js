@@ -171,15 +171,26 @@ test('closing a film ends a wait for it', async()=>{
     assert.deepEqual(await playing, { error: 0 });
 });
 
-test('a play stopped short of its end is told as aborted, and may go on from there', async()=>{
+test('a paused play goes on to its end, and one stopped short of it is told as aborted', async()=>{
     const { send, tick, posted } = driver();
     await send('open media\\intro.avi alias intro parent 1');
     await send('play intro notify');
     tick();
     assert.deepEqual(await send('pause intro'), { error: 0 });
-    assert.deepEqual(posted, [[0x55, 0x3b9, 4, 1]], 'MCI_NOTIFY_ABORTED');
+    assert.deepEqual(posted, [], 'a pause aborts nothing');
     await send('resume intro');
     assert.deepEqual(await send('status intro mode'), { error: 0, text: 'playing' });
+    await send('play intro notify');
+    assert.deepEqual(posted.splice(0), [[0x55, 0x3b9, 2, 1]], 'MCI_NOTIFY_SUPERSEDED');
+    await send('pause intro');
+    await send('stop intro');
+    assert.deepEqual(posted.splice(0), [[0x55, 0x3b9, 4, 1]], 'MCI_NOTIFY_ABORTED');
+    await send('play intro notify');
+    for (let at = 0; at < 10; at++)
+    {
+        tick();
+    }
+    assert.deepEqual(posted, [[0x55, 0x3b9, 1, 1]], 'and at its end, once');
 });
 
 test('films are the video driver\'s, and nothing else', async()=>{

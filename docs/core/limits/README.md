@@ -119,7 +119,8 @@ event, an error. Neither stops the program.
   and the default sound never stands in for one not found. Each is said once.
 - MCI has two drivers: `waveaudio`, which plays a WAVE file (or a device named by the file, as
   `play sound.wav` opens and closes one) from and to a position in milliseconds, bytes or samples,
-  with `notify` and `wait`; and the digital-video devices, for films. Every other type Windows
+  with `notify` and `wait`; and the digital-video devices, for films. A play's notice waits through
+  a pause, on both. Every other type Windows
   registers (`cdaudio`, `sequencer`, `mpegvideo`) fails to load its driver, as on a machine without
   that hardware. With no capture device `record` answers `MCIERR_WAVE_INPUTSUNSUITABLE`; `save` and
   `delete` are refused and said, and `sound` answers `MCIERR_HARDWARE`, as with no default sound.
