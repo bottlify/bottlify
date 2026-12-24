@@ -157,6 +157,9 @@ const IN_PAGE_STATUS = 0xc0000185;
 /** A Cellar frame no access may read through its entry: paged out or trimmed. */
 const FRAME_AWAY = FRAME_OUT | FRAME_TRIMMED;
 const GENERAL_PROTECTION = 13;
+/** A host's counts, by place (`totals`): fields of an object changed its shape as each grew past a
+ * small integer, and the slice's loop left its optimised code for it a hundred times in a run. */
+const RETIRED = 0, LAST_WORD = 1, HOT = 2, DECAYED_AT = 3, WRITES = 4, WRITTEN_BYTES = 5;
 /** How many of those the diagnostics name. */
 const UNTIERED_KEPT = 16;
 /**
@@ -2911,17 +2914,17 @@ export function createCorkHost(config){
     let unbackedHandler = null;
     // V8 updates large counts in numeric fields without boxing each sum.
     // The block's instruction word is exact if folds are less than 2^32 instructions apart.
-    const totals = { retired: 0, lastWord: 0, hot: 0, decayedAt: 0, writes: 0, writtenBytes: 0 };
+    const totals = new Float64Array(6);
     /** @param {number} bytes */
     const countWrite = bytes=>{
-        totals.writes++;
-        totals.writtenBytes += bytes;
+        totals[WRITES]++;
+        totals[WRITTEN_BYTES] += bytes;
     };
     /** Fold the block's 32-bit counter word into the exact count. */
     const fold = ()=>{
         const word = blockView.getUint32(inBlock.counter, true) >>> 0;
-        totals.retired += (word - totals.lastWord) >>> 0;
-        totals.lastWord = word;
+        totals[RETIRED] += (word - totals[LAST_WORD]) >>> 0;
+        totals[LAST_WORD] = word;
     };
     /**
      * The clock the host and its translator decide by, in milliseconds: the
@@ -2930,7 +2933,7 @@ export function createCorkHost(config){
      */
     const now = virtualClock ? ()=>{
         fold();
-        return totals.retired / VIRTUAL_INSTRUCTIONS_PER_MS;
+        return totals[RETIRED] / VIRTUAL_INSTRUCTIONS_PER_MS;
     } : ()=>performance.now();
 
     // RIP in long mode, whole: a space's code may lie past 4 GiB. There it is read as
@@ -3342,7 +3345,7 @@ export function createCorkHost(config){
                 return;
             }
             fold();
-            runLeft = { why: leftFor, after: totals.retired, ...homesNow() };
+            runLeft = { why: leftFor, after: totals[RETIRED], ...homesNow() };
             // Said by the process's own executor, which follows the others; not of a space's
             // end, when nothing of it runs.
             if (executor === 0 && leftFor !== SPACE_LEFT)
@@ -3549,13 +3552,13 @@ export function createCorkHost(config){
     const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset, HOT_SLOTS >>> 2);
     let halvingsSinceForgot = 0;
     const decayHot = ()=>{
-        const since = totals.hot - totals.decayedAt;
+        const since = totals[HOT] - totals[DECAYED_AT];
         const halvings = Math.min(8, Math.floor(since / hotDecay));
         if (halvings <= 0)
         {
             return;
         }
-        totals.decayedAt += halvings * hotDecay;
+        totals[DECAYED_AT] += halvings * hotDecay;
         halveCounts(hotWords, halvings);
         halvingsSinceForgot += halvings;
         if (halvingsSinceForgot >= RUNS_KEPT_HALVINGS && interpreter)
@@ -4553,7 +4556,7 @@ export function createCorkHost(config){
                 + ` f${Math.round(formMs)}ms t${ran - interpreted} h${trapCrossings - trapsBefore}`,
             sliceAt, STALL_MS);
         }
-        totals.hot += ran;
+        totals[HOT] += ran;
         return ran;
     };
 
@@ -5958,7 +5961,7 @@ export function createCorkHost(config){
         /** @returns {number} instructions retired since boot */
         instructionCount(){
             fold();
-            return totals.retired;
+            return totals[RETIRED];
         },
         eip,
         trapCrossings: ()=>trapCrossings,
@@ -5997,8 +6000,8 @@ export function createCorkHost(config){
             }
             return out;
         },
-        hostWrites: ()=>totals.writes,
-        hostWrittenBytes: ()=>totals.writtenBytes,
+        hostWrites: ()=>totals[WRITES],
+        hostWrittenBytes: ()=>totals[WRITTEN_BYTES],
         compiledModules: ()=>runtime.counters().modules,
         // Both interpreters' instructions, the wasm tier's among them: a frame's
         // share of them is what tells a drop on new code from one in translated code.
