@@ -2005,6 +2005,22 @@ test('a 10.1 blend state blends each target by its own description', async()=>{
     assert.deepEqual(one.blend.color, { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha',
         operation: 'add' });
     assert.equal(one.writeMask, 0x7);
+
+    // MIN and MAX take no factors, whichever the program set: WebGPU refuses any but one.
+    assert.equal(device.CreateBlendState1({
+        AlphaToCoverageEnable: false, IndependentBlendEnable: false,
+        RenderTarget: [{ ...plain, BlendEnable: true, SrcBlend: D3D10_BLEND.INV_DEST_COLOR,
+            BlendOp: D3D10_BLEND_OP.MAX, SrcBlendAlpha: D3D10_BLEND.SRC1_ALPHA,
+            BlendOpAlpha: D3D10_BLEND_OP.MIN }, plain, plain, plain, plain, plain, plain, plain],
+    }, blend), S_OK);
+    device.OMSetBlendState(blend.state, null, 0xffffffff);
+    device.Draw(3, 0);
+    await h.present();
+    assert.equal(h.gpu.count('draw'), 2, h.divergences.join('; '));
+    const [extreme] = h.gpu.of('createRenderPipeline').at(-1).descriptor.fragment.targets;
+    assert.deepEqual(extreme.blend, {
+        color: { srcFactor: 'one', dstFactor: 'one', operation: 'max' },
+        alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'min' } });
 });
 
 test('a blend by the shader\'s second output takes both outputs to the first target where the'
