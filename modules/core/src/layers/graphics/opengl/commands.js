@@ -663,13 +663,14 @@ export function markRing(records, since, keep){
     const words = Math.floor(records.length / 4);
     for (let at = 0; at < words;)
     {
+        // In their order: the words are copied from the one asked for on (`SpanWords`).
+        const slot = near ? near.at(at) : placed[base + at];
         const length = (near ? near.at(at + 1) : placed[base + at + 1]) >>> 2;
         if (length === 0 || at + length > words)
         {
             break;
         }
-        const entry = length < KEPT_RECORD_WORDS ? undefined
-            : ELEMENTS[commandWord(all, base + at)];
+        const entry = length < KEPT_RECORD_WORDS ? undefined : ELEMENTS[slot];
         const elements = entry?.elements;
         if (entry && elements)
         {
