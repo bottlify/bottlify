@@ -21,7 +21,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
+import { cdecl } from './cdecl.js';
 
 /**
  * @typedef {Object} ThreadSeam
@@ -155,74 +155,66 @@ export function createThreadFunctions(seam){
         runtime.free(entry.block);
     };
 
-    /**
-     * @param {number} argBytes
-     * @param {(args: number[]) => number} handler
-     */
-    const cdecl = (argBytes, handler)=>({ convention: 'cdecl', argBytes, handler });
-
     return {
         /** -1 when no thread could be made, which is what a caller tests for. */
-        _beginthread: { sig: 'uintptr_t _beginthread(void(__cdecl *start)(void *), '
-                            + 'unsigned stackSize, void *argList)',
-        ...cdecl(12, ([routine, stackSize, argument])=>{
-            const entry = startAddress();
-            const block = entry === 0 || !runtime ? 0 : runtime.allocate(BLOCK.BYTES);
-            if (block === 0 || !runtime)
-            {
+        _beginthread: { ...cdecl(
+            'uintptr_t _beginthread(void(__cdecl *start)(void *), unsigned stackSize, '
+                + 'void *argList)',
+            ([routine, stackSize, argument])=>{
+                const entry = startAddress();
+                const block = entry === 0 || !runtime ? 0 : runtime.allocate(BLOCK.BYTES);
+                if (block === 0 || !runtime)
+                {
+                    const handle = seam.start({
+                        entry: wholeAddress(routine), stackSize: stackSize >>> 0,
+                        parameter: wholeAddress(argument), threadIdOut: 0, flags: 0,
+                    });
+                    return handle === 0 ? -1 : handle;
+                }
+                runtime.guest.setPtr(block + BLOCK.ROUTINE, routine);
+                runtime.guest.setPtr(block + BLOCK.ARGUMENT, argument);
                 const handle = seam.start({
-                    entry: wholeAddress(routine), stackSize: stackSize >>> 0,
-                    parameter: wholeAddress(argument), threadIdOut: 0, flags: 0,
+                    entry, stackSize: stackSize >>> 0, parameter: block,
+                    threadIdOut: block + BLOCK.ID, flags: 0,
                 });
-                return handle === 0 ? -1 : handle;
-            }
-            runtime.guest.setPtr(block + BLOCK.ROUTINE, routine);
-            runtime.guest.setPtr(block + BLOCK.ARGUMENT, argument);
-            const handle = seam.start({
-                entry, stackSize: stackSize >>> 0, parameter: block,
-                threadIdOut: block + BLOCK.ID, flags: 0,
-            });
-            if (handle === 0)
-            {
-                runtime.free(block);
-                return -1;
-            }
-            // Before the thread runs: CreateThread does not switch to it.
-            runtime.guest.set32(block + BLOCK.HANDLE, handle);
-            const id = runtime.guest.u32(block + BLOCK.ID);
-            owned.set(id, { handle, block });
-            return handle;
-        }), returns: 'pointer' },
+                if (handle === 0)
+                {
+                    runtime.free(block);
+                    return -1;
+                }
+                // Before the thread runs: CreateThread does not switch to it.
+                runtime.guest.set32(block + BLOCK.HANDLE, handle);
+                const id = runtime.guest.u32(block + BLOCK.ID);
+                owned.set(id, { handle, block });
+                return handle;
+            }), returns: 'pointer' },
 
         /**
          * Zero when no thread could be made. CREATE_SUSPENDED is CreateThread's:
          * the thread waits for ResumeThread.
          */
-        _beginthreadex: { sig: 'uintptr_t _beginthreadex(void *security, unsigned stackSize, '
-                              + 'unsigned(__stdcall *start)(void *), void *argList, '
-                              + 'unsigned initFlag, unsigned *threadId)',
-        ...cdecl(24, ([, stackSize, routine, argument, flags, threadIdOut])=>
-            seam.start({
-                entry: wholeAddress(routine), stackSize: stackSize >>> 0,
-                parameter: wholeAddress(argument), threadIdOut: wholeAddress(threadIdOut),
-                flags: flags >>> 0,
-            })), returns: 'pointer' },
+        _beginthreadex: { ...cdecl(
+            'uintptr_t _beginthreadex(void *security, unsigned stackSize, '
+                + 'unsigned(__stdcall *start)(void *), void *argList, unsigned initFlag, '
+                + 'unsigned *threadId)',
+            ([, stackSize, routine, argument, flags, threadIdOut])=>
+                seam.start({
+                    entry: wholeAddress(routine), stackSize: stackSize >>> 0,
+                    parameter: wholeAddress(argument), threadIdOut: wholeAddress(threadIdOut),
+                    flags: flags >>> 0,
+                })), returns: 'pointer' },
 
         /** Ends the thread, closing its handle when `_beginthread` made it. */
-        _endthread: signed(
-            'void _endthread(void)',
-            cdecl(0, ()=>{
-                release(true);
-                return seam.exit(0);
-            })),
+        _endthread: cdecl('void _endthread(void)', ()=>{
+            release(true);
+            return seam.exit(0);
+        }),
 
         /** Ends the thread with the code; the handle stays open, whoever made it. */
-        _endthreadex: signed(
-            'void _endthreadex(unsigned code)',
-            cdecl(4, ([code])=>{
-                release(false);
-                return seam.exit(code >>> 0);
-            })),
+        _endthreadex: cdecl('void _endthreadex(unsigned code)', ([code])=>{
+            release(false);
+            return seam.exit(code >>> 0);
+        }),
 
         /**
          * void _sleep(unsigned long milliseconds)
@@ -233,7 +225,7 @@ export function createThreadFunctions(seam){
          */
         ...(seam.sleep
             ? {
-                _sleep: cdecl(4, ([milliseconds])=>
+                _sleep: cdecl('void _sleep(unsigned long milliseconds)', ([milliseconds])=>
                     /** @type {(ms: number) => any} */ (seam.sleep)((milliseconds >>> 0) || 1)),
             }
             : {}),

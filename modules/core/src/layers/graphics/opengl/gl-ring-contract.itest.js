@@ -33,7 +33,7 @@ import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { GL_BLOCK, GL_DOUBT } from '../seam/block.js';
+import { GL_BLOCK, GL_DOUBT, GL_NAMES } from '../seam/block.js';
 import { commandCode } from '../seam/routines/command.js';
 import { GL_COMMANDS } from './commands.js';
 import { PROOFS } from './proofs.js';
@@ -205,6 +205,7 @@ const pair = processor=>{
         const divergences = [];
         const opengl = createOpengl({
             run: glRun,
+            verifyBlock: true,
             guest: portThrough((at, length)=>host.readPhysical(at >>> 0, length),
                 (at, bytes)=>host.writePhysical(at >>> 0, bytes)),
             holds: roomy.api.hold,
@@ -1624,10 +1625,11 @@ test('a getter after calls the ring took sees them, and the first error is the o
         { host: 'glGetError' },
         { host: 'glGetError' },
         { host: 'glIsEnabled', args: [GL.BLEND] },
-        // Inside glBegin/glEnd: a vertex is taken there, a matrix mode is an error.
+        // Inside glBegin/glEnd: a vertex is taken there, a matrix mode is an error and
+        // the host's, as the block keeps the mode.
         { ring: 'glBegin', args: [GL.TRIANGLES], expect: 'taken' },
         { ring: 'glVertex2f', args: floats([0, 0]), expect: 'taken' },
-        { ring: 'glMatrixMode', args: [GL.PROJECTION], expect: 'taken' },
+        { ring: 'glMatrixMode', args: [GL.PROJECTION], expect: 'trap' },
         { ring: 'glColor3ub', args: [0xff, 0, 0x80], expect: 'taken' },
         { ring: 'glEnd', args: [], expect: 'taken' },
         { host: 'glGetError' },
@@ -2121,6 +2123,35 @@ const HANGS = {
         then: [step('glBindTexture', GL.TEXTURE_CUBE_MAP, 1)],
         error: GL.INVALID_OPERATION,
     },
+    'the level a copy goes into': {
+        made: [{ make: COPIED }, atHost('glBindTexture', GL.TEXTURE_2D, 6)],
+        seen: [step('glBindTexture', GL.TEXTURE_2D, 6), step('glBindTexture', GL.TEXTURE_2D, 5),
+            step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        then: [step('glBindTexture', GL.TEXTURE_2D, 6),
+            step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        error: GL.INVALID_OPERATION,
+    },
+    'the unit a copy is made on': {
+        made: [{ make: COPIED }],
+        seen: [step('glActiveTextureARB', GL.TEXTURE0 + 1), step('glActiveTextureARB', GL.TEXTURE0),
+            step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        then: [step('glActiveTextureARB', GL.TEXTURE0 + 1),
+            step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        error: GL.INVALID_OPERATION,
+    },
+    'the size of a copy': {
+        made: [{ make: COPIED }],
+        seen: [step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        then: [step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 5)],
+        error: GL.INVALID_VALUE,
+    },
+    'the size of the level': {
+        made: [{ make: COPIED }],
+        seen: [step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 2, 2, 0, 0, 2, 2)],
+        then: [atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 2, 2, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, 0), step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 2, 2, 0, 0, 2, 2)],
+        error: GL.INVALID_VALUE,
+    },
     'a list it was compiled into': {
         seen: [atHost('glNewList', 1, GL.COMPILE), step('glEnable', BAD), atHost('glEndList')],
         then: [step('glEnable', BAD)],
@@ -2210,6 +2241,57 @@ test('a frame made again raises no doubt, however many calls of a kind it makes'
     assert.equal(doubts.runs.doubtful, 1);
 });
 
+test('names a routine bound are handed out by no glGen, and are again once deleted', ()=>{
+    /** What glGen* answered into 'out', then the names given back. @type {Step[]} */
+    const steps = [];
+    for (const [gen, remove, bind, target] of /** @type {[string, string, string, number][]} */ ([
+        ['glGenTextures', 'glDeleteTextures', 'glBindTexture', GL.TEXTURE_2D],
+        ['glGenBuffersARB', 'glDeleteBuffersARB', 'glBindBufferARB', GL.ARRAY_BUFFER],
+        ['glGenProgramsARB', 'glDeleteProgramsARB', 'glBindProgramARB', GL.VERTEX_PROGRAM_ARB]]))
+    {
+        steps.push(step(bind, target, 1), step(bind, target, 3), step(bind, target, 0),
+            { host: gen, args: [4, 'out'], out: 16 },
+            { host: remove, args: [2, 'data'], data: [1, 3] },
+            { host: gen, args: [3, 'out'], out: 12 },
+            step(bind, target, 20000), { host: gen, args: [1, 'out'], out: 4 });
+    }
+    const { wrong, answers } = sequence(steps);
+    assert.deepEqual(wrong, []);
+    const words = (/** @type {any} */ answer)=>[...new Uint32Array(Uint8Array.from(answer[1])
+        .buffer)];
+    for (const from of [0, 4, 8])
+    {
+        assert.deepEqual(words(answers[from]), [2, 4, 5, 6]);
+        assert.deepEqual(words(answers[from + 2]), [1, 3, 7]);
+        assert.deepEqual(words(answers[from + 3]), [8]);
+    }
+});
+
+test('a matrix stack is in no doubt until it is full or empty, each its own', ()=>{
+    const saves = (/** @type {number} */ count)=>Array.from({ length: count }, ()=>
+        step('glPushMatrix'));
+    const takes = (/** @type {number} */ count)=>Array.from({ length: count }, ()=>
+        step('glPopMatrix'));
+    for (const [mode, limit, before] of /** @type {[number, number, Step[]][]} */ ([
+        [GL.MODELVIEW, 32, []], [GL.PROJECTION, 2, []],
+        [GL.TEXTURE, 2, [step('glActiveTextureARB', GL.TEXTURE0 + 3)]]]))
+    {
+        const steps = [...before, step('glMatrixMode', mode), atHost('glGetError'),
+            ...saves(limit - 1), ...takes(limit - 1), atHost('glGetError')];
+        const within = sequence([...steps, ...steps]);
+        assert.deepEqual(within.wrong, []);
+        assert.equal(within.answers.every(answer=>answer === GL.NO_ERROR), true);
+        assert.equal(within.doubts.by.glPushMatrix, undefined);
+        assert.equal(within.doubts.by.glPopMatrix, undefined);
+        const over = sequence([...steps, ...saves(limit), atHost('glGetError')]);
+        assert.deepEqual(over.wrong, []);
+        assert.equal(over.answers.at(-1), GL.STACK_OVERFLOW);
+        const under = sequence([...steps, ...saves(1), ...takes(2), atHost('glGetError')]);
+        assert.deepEqual(under.wrong, []);
+        assert.equal(under.answers.at(-1), GL.STACK_UNDERFLOW);
+    }
+});
+
 test('a ring played while its thread stands inside a routine settles no doubt', ()=>{
     const processor = machine();
     const { ring } = pair(processor);
@@ -2225,4 +2307,26 @@ test('a ring played while its thread stands inside a routine settles no doubt', 
     assert.equal(settled(), before);
     ring.gl('glGetError');
     assert.equal(settled(), before + 1);
+});
+
+test('a name is marked in the block as its routine binds it, before the ring is played', ()=>{
+    const processor = machine();
+    pair(processor);
+    const byte = (/** @type {number} */ at)=>processor.host.readPhysical(at, 1)[0];
+    const [block] = new Uint32Array(processor.host.readPhysical(TEBS[0] + TEB_GL_CONTEXT, 4)
+        .slice().buffer);
+    for (const [bind, target, { at, most }] of /** @type {const} */ ([
+        ['glBindTexture', GL.TEXTURE_2D, GL_NAMES.TEXTURES],
+        ['glBindBufferARB', GL.ARRAY_BUFFER, GL_NAMES.BUFFERS],
+        ['glBindProgramARB', GL.FRAGMENT_PROGRAM_ARB, GL_NAMES.PROGRAMS]]))
+    {
+        for (const name of [7, most - 1, most, 0xffffffff])
+        {
+            const past = byte(block + at + most);
+            assert.equal(processor.run(bind, [target, name], 0), null, 'the routine takes it');
+            assert.equal(name < most ? byte(block + at + name) : 1, 1);
+            assert.equal(byte(block + at + most), past, 'nothing is marked past the names');
+        }
+        assert.equal(byte(block + at + 8), 0);
+    }
 });

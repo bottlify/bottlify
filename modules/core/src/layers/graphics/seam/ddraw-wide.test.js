@@ -49,6 +49,9 @@ import {
     IDIRECT3D_SLOTS, IDIRECTDRAWGAMMACONTROL_SLOTS,
 } from './vtables-ddraw.js';
 import { videoCard } from '../../win32/devices.js';
+import { bringDrawingApis } from '../api-code.fixture.js';
+
+await bringDrawingApis();
 
 /** @typedef {import('./wide.fixture.js').WideProcess} WideProcess */
 /** @typedef {import('./wide.fixture.js').WideInterface} WideInterface */

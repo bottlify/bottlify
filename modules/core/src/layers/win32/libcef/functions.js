@@ -30,6 +30,7 @@ import { commandLineMethods, emptyCommandLine, parseCommandLine, splitCommandLin
     from './command-line.js';
 import { struct } from '../../../system/layout.js';
 import { utf8 } from '../../../system/text.js';
+import { partsOf } from '../../../system/signature.js';
 
 /** cef_app_t, cef_browser_process_handler_t and cef_task_t, as far as they are called. */
 const CEF_APP = struct([['base', CEF_BASE], ['on_before_command_line_processing', 'ptr'],
@@ -59,33 +60,63 @@ const EXPORTS = Object.freeze([
     'cef_set_force_device_scale_factor', 'cef_get_device_scale_factor_for_screen_rect',
     'cef_is_hardware_acceleration_enabled', 'cef_is_gpu_compositing_disabled',
     'cef_generate_gpu_report', 'cef_set_reduced_motion_enabled', 'cef_set_preferred_contrast',
-    'cef_set_minimum_font_size', 'cef_crash_reporting_enabled', 'cef_set_crash_key_value',
-    'cef_v8value_create_string', 'cef_v8value_create_object', 'cef_v8value_create_array',
-    'cef_v8value_create_array_buffer', 'cef_v8value_create_function',
-    'cef_v8value_create_promise', 'cef_v8value_create_double', 'cef_v8value_create_uint',
-    'cef_v8value_create_int', 'cef_v8value_create_bool', 'cef_v8value_create_null',
-    'cef_v8value_create_undefined', 'cef_v8context_get_current_context',
-    'cef_dictionary_value_create', 'cef_list_value_create', 'cef_binary_value_create',
-    'cef_value_create', 'cef_stream_reader_create_for_file', 'cef_stream_reader_create_for_data',
-    'cef_request_create', 'cef_urlrequest_create', 'cef_post_data_create',
-    'cef_post_data_element_create', 'cef_parse_url', 'cef_cookie_manager_get_global_manager',
-    'cef_preference_manager_get_global', 'cef_request_context_get_global_context',
-    'cef_browser_host_create_browser', 'cef_command_line_create', 'cef_command_line_get_global',
-    'cef_process_message_create', 'cef_log',
-    'cef_string_list_alloc', 'cef_string_list_free', 'cef_string_list_size',
-    'cef_string_list_value', 'cef_string_list_append',
-    'cef_string_map_alloc', 'cef_string_map_free', 'cef_string_map_size', 'cef_string_map_key',
-    'cef_string_map_value', 'cef_string_map_append',
-    'cef_string_multimap_alloc', 'cef_string_multimap_free', 'cef_string_multimap_size',
-    'cef_string_multimap_key', 'cef_string_multimap_value', 'cef_string_multimap_append',
-    'cef_string_userfree_utf8_free', 'cef_string_utf8_set', 'cef_string_utf8_clear',
-    'cef_string_utf8_cmp', 'cef_string_wide_to_utf8', 'cef_string_utf16_clear',
-    'cef_string_utf8_to_utf16', 'cef_string_userfree_utf16_free',
+    'cef_set_minimum_font_size', 'cef_command_line_create', 'cef_command_line_get_global',
+    'cef_log', 'cef_string_list_alloc', 'cef_string_list_free', 'cef_string_list_size',
+    'cef_string_list_value', 'cef_string_list_append', 'cef_string_map_alloc',
+    'cef_string_map_free', 'cef_string_map_size', 'cef_string_map_key', 'cef_string_map_value',
+    'cef_string_map_append', 'cef_string_multimap_alloc', 'cef_string_multimap_free',
+    'cef_string_multimap_size', 'cef_string_multimap_key', 'cef_string_multimap_value',
+    'cef_string_multimap_append', 'cef_string_userfree_utf8_free', 'cef_string_utf8_set',
+    'cef_string_utf8_clear', 'cef_string_utf8_cmp', 'cef_string_wide_to_utf8',
+    'cef_string_utf16_clear', 'cef_string_utf8_to_utf16', 'cef_string_userfree_utf16_free',
     // An older framework's, which a program built against it imports (Half-Life's
     // chromehtml.dll): its wide strings and list copy answered, the rest zero -- no
     // browser, no cookie -- with a divergence, as any export not answered yet.
     'cef_string_wide_clear', 'cef_string_utf8_to_wide', 'cef_string_list_copy',
-    'cef_build_revision', 'cef_browser_create_sync', 'cef_set_cookie', 'cef_visit_url_cookies',
+    'cef_browser_create_sync', 'cef_set_cookie', 'cef_visit_url_cookies',
+]);
+
+/** Those not answered yet, as CEF's C headers declare them. */
+const DECLARED = Object.freeze([
+    'int cef_crash_reporting_enabled(void)',
+    'void cef_set_crash_key_value(const cef_string_t* key, const cef_string_t* value)',
+    'cef_v8value_t* cef_v8value_create_undefined(void)',
+    'cef_v8value_t* cef_v8value_create_null(void)',
+    'cef_v8value_t* cef_v8value_create_bool(int value)',
+    'cef_v8value_t* cef_v8value_create_int(int32_t value)',
+    'cef_v8value_t* cef_v8value_create_uint(uint32_t value)',
+    'cef_v8value_t* cef_v8value_create_double(double value)',
+    'cef_v8value_t* cef_v8value_create_string(const cef_string_t* value)',
+    'cef_v8value_t* cef_v8value_create_object(cef_v8accessor_t* accessor, '
+        + 'cef_v8interceptor_t* interceptor)',
+    'cef_v8value_t* cef_v8value_create_array(int length)',
+    'cef_v8value_t* cef_v8value_create_array_buffer(void* buffer, size_t length, '
+        + 'cef_v8array_buffer_release_callback_t* release_callback)',
+    'cef_v8value_t* cef_v8value_create_function(const cef_string_t* name, '
+        + 'cef_v8handler_t* handler)',
+    'cef_v8value_t* cef_v8value_create_promise(void)',
+    'cef_v8context_t* cef_v8context_get_current_context(void)',
+    'cef_dictionary_value_t* cef_dictionary_value_create(void)',
+    'cef_list_value_t* cef_list_value_create(void)',
+    'cef_binary_value_t* cef_binary_value_create(const void* data, size_t data_size)',
+    'cef_value_t* cef_value_create(void)',
+    'cef_stream_reader_t* cef_stream_reader_create_for_file(const cef_string_t* fileName)',
+    'cef_stream_reader_t* cef_stream_reader_create_for_data(void* data, size_t size)',
+    'cef_request_t* cef_request_create(void)',
+    'cef_urlrequest_t* cef_urlrequest_create(cef_request_t* request, '
+        + 'cef_urlrequest_client_t* client, cef_request_context_t* request_context)',
+    'cef_post_data_t* cef_post_data_create(void)',
+    'cef_post_data_element_t* cef_post_data_element_create(void)',
+    'int cef_parse_url(const cef_string_t* url, cef_urlparts_t* parts)',
+    'cef_cookie_manager_t* cef_cookie_manager_get_global_manager('
+        + 'cef_completion_callback_t* callback)',
+    'cef_preference_manager_t* cef_preference_manager_get_global(void)',
+    'cef_request_context_t* cef_request_context_get_global_context(void)',
+    'int cef_browser_host_create_browser(const cef_window_info_t* windowInfo, '
+        + 'cef_client_t* client, const cef_string_t* url, const cef_browser_settings_t* settings, '
+        + 'cef_dictionary_value_t* extra_info, cef_request_context_t* request_context)',
+    'cef_process_message_t* cef_process_message_create(const cef_string_t* name)',
+    'int cef_build_revision(void)',
 ]);
 
 /**
@@ -203,10 +234,10 @@ export function createLibcefFunctions(host){
 
     /** @type {Set<string>} */
     const said = new Set();
-    /** @param {string} name */
-    const notYet = name=>({
+    /** @param {string} name @param {{ sig: string } | { argBytes: number }} [call] */
+    const notYet = (name, call = { argBytes: 0 })=>({
         convention: 'cdecl',
-        argBytes: 0,
+        ...call,
         handler: ()=>{
             if (!said.has(name))
             {
@@ -319,13 +350,15 @@ export function createLibcefFunctions(host){
             } },
 
         cef_post_delayed_task: { sig: 'int cef_post_delayed_task(cef_thread_id_t, cef_task_t*, '
-                                     + 'int64 delay_ms)',
-        convention: 'cdecl', argBytes: 16,
-        handler: (/** @type {number[]} */ [, task, delay])=>{
+            + 'int64 delay_ms)',
+        convention: 'cdecl', handler: (/** @type {number[]} */ [, task, delay])=>{
             setTimeout(()=>post(task), Math.max(0, delay | 0));
             return 1;
         } },
     };
 
-    return Object.fromEntries(EXPORTS.map(name=>[name, answered[name] ?? notYet(name)]));
+    return Object.fromEntries([
+        ...EXPORTS.map(name=>[name, answered[name] ?? notYet(name)]),
+        ...DECLARED.map(sig=>[partsOf(sig).name, notYet(partsOf(sig).name, { sig })]),
+    ]);
 }

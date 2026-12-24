@@ -84,9 +84,8 @@ export const PROOFS = {
     // The buffer's size decides.
     glBufferSubDataARB: UNKNOWN,
     glLoadIdentity: FREE,
-    // The stack's depth decides.
-    glPushMatrix: UNKNOWN,
-    glPopMatrix: UNKNOWN,
+    glPushMatrix: by(null, 0, { stack: 1 }),
+    glPopMatrix: by(null, 0, { stack: -1 }),
     glLoadMatrixf: FREE,
     glMultMatrixf: FREE,
     glTranslatef: FREE,
@@ -125,8 +124,9 @@ export const PROOFS = {
     glBlendColor: FREE,
     glBindFramebuffer: by([0, 1], 64),
     glBindFramebufferEXT: by([0, 1], 64),
-    // The bound texture's level decides, and the framebuffer it copies.
-    glCopyTexSubImage2D: UNKNOWN,
+    // The level's size is changed by the host's calls alone.
+    glCopyTexSubImage2D: by([1, 2, 3, 6, 7, 'TEXTURE_2D', 'READ_FRAMEBUFFER', 'BUFFERS'], 32,
+        { only: { arg: 0, values: [GL.TEXTURE_2D] } }),
 };
 /** The calls of a family, each like the others of it. */
 function addFamilies(){

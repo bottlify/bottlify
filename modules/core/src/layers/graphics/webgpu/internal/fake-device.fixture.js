@@ -752,7 +752,8 @@ export function createFakeDevice(options = {}){
         };
         pass.setStencilReference = (/** @type {number} */ reference)=>
             record('setStencilReference', { reference });
-        pass.setBlendConstant = (/** @type {any} */ color)=>record('setBlendConstant', { color });
+        pass.setBlendConstant = (/** @type {any} */ color)=>
+            record('setBlendConstant', { color: { ...color } });
         pass.beginOcclusionQuery = (/** @type {number} */ index)=>
             record('beginOcclusionQuery', { index });
         pass.endOcclusionQuery = ()=>record('endOcclusionQuery', {});
@@ -951,8 +952,8 @@ export function createFakeDevice(options = {}){
     };
 
     /**
-     * A pass descriptor as WebGPU converts it at the call: a copy, its attachments copied,
-     * a member given as `undefined` not given.
+     * A pass descriptor as WebGPU converts it at the call: a copy, its attachments
+     * and their clear values copied, a member given as `undefined` not given.
      * @param {any} given
      */
     const passDictionary = given=>{
@@ -976,7 +977,15 @@ export function createFakeDevice(options = {}){
         const descriptor = members(given);
         if (Array.isArray(given.colorAttachments))
         {
-            descriptor.colorAttachments = given.colorAttachments.map(members);
+            descriptor.colorAttachments = given.colorAttachments.map((/** @type {any} */ from)=>{
+                const attachment = members(from);
+                if (attachment?.clearValue)
+                {
+                    attachment.clearValue = Array.isArray(from.clearValue)
+                        ? [...from.clearValue] : { ...from.clearValue };
+                }
+                return attachment;
+            });
         }
         if (given.depthStencilAttachment)
         {

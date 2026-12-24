@@ -348,21 +348,21 @@ export function createAutomation(host){
         const methods = [
             { name: 'GetTypeInfoCount', sig: 'HRESULT GetTypeInfoCount(UINT *pctinfo)',
                 invoke: (_object, [out])=>{
-                    if (wholeAddress(out) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
-                    guest.set32(wholeAddress(out), 0);
+                    guest.set32(out, 0);
                     return S_OK;
                 } },
             { name: 'GetTypeInfo',
                 sig: 'HRESULT GetTypeInfo(UINT iTInfo, LCID lcid, ITypeInfo **ppTInfo)',
                 invoke: (_object, [, , out])=>{
-                    if (wholeAddress(out) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
-                    guest.setPtr(wholeAddress(out), 0);
+                    guest.setPtr(out, 0);
                     host.divergence?.(`${label}::GetTypeInfo`, 'no type information is kept');
                     return E_NOTIMPL;
                 } },
@@ -371,11 +371,11 @@ export function createAutomation(host){
                     + 'LCID lcid, DISPID *rgDispId)',
                 invoke: (_object, [, names, count, , ids])=>{
                     // The names after the first are of arguments, which have none here.
-                    const id = byName.get(foldName(guest.wstr(guest.ptr(wholeAddress(names)),
+                    const id = byName.get(foldName(guest.wstr(guest.ptr(names),
                         MAX_NAME)))?.id;
                     for (let k = 0; k < count >>> 0; k++)
                     {
-                        guest.set32(wholeAddress(ids) + k * 4,
+                        guest.set32(ids + k * 4,
                             k === 0 ? id ?? DISPID_UNKNOWN : DISPID_UNKNOWN);
                     }
                     return id === undefined || count >>> 0 > 1 ? DISP_E_UNKNOWNNAME : S_OK;
@@ -465,8 +465,8 @@ export function createAutomation(host){
         { name: 'Next', sig: 'HRESULT Next(ULONG celt, VARIANT *rgVar, ULONG *pCeltFetched)',
             invoke: async({ state }, [count, out, fetched])=>{
                 const wanted = count >>> 0;
-                const at = wholeAddress(out);
-                if (at === 0 || wholeAddress(fetched) === 0 && wanted > 1)
+                const at = out;
+                if (at === 0 || fetched === 0 && wanted > 1)
                 {
                     return E_POINTER;
                 }
@@ -478,9 +478,9 @@ export function createAutomation(host){
                     guest.set16(at + k * VARIANT_SIZE, VT_DISPATCH);
                 }
                 state.at += taken.length;
-                if (wholeAddress(fetched) !== 0)
+                if (fetched !== 0)
                 {
-                    guest.set32(wholeAddress(fetched), taken.length);
+                    guest.set32(fetched, taken.length);
                 }
                 return taken.length === wanted ? S_OK : S_FALSE;
             } },
@@ -494,11 +494,11 @@ export function createAutomation(host){
             return S_OK;
         } },
         { name: 'Clone', sig: 'HRESULT Clone(IEnumVARIANT **ppEnum)', invoke: ({ state }, [out])=>{
-            if (wholeAddress(out) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            guest.setPtr(wholeAddress(out), hand(IID_IENUMVARIANT, enumerator, { ...state }));
+            guest.setPtr(out, hand(IID_IENUMVARIANT, enumerator, { ...state }));
             return S_OK;
         } },
     ] };

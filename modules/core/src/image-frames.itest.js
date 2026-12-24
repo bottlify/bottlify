@@ -337,6 +337,43 @@ for (const seed of [2, 3])
     });
 }
 
+// An image's bodies are needed as long as a frame may be filled from one: from its mapping to its
+// unmapping, or to the end of its space.
+for (const ends of ['unmapped', 'its space ended'])
+{
+    test(`an image's blocks are needed until it is ${ends}`, async()=>{
+        const { file } = syntheticImage(2);
+        const base = 0x40000000;
+        const layout = imageLayout(parsePe(file, { wide: true }), base, file.length);
+        const { cacheSpace } = blocksOf(file, new Set());
+        /** @type {Map<string, number>} */
+        const needed = new Map();
+        const first = host({ run: await createMemory({ memory: { hot: RAM } }), cacheSpace,
+            needBodies: (/** @type {string} */ space, /** @type {string[]} */ names)=>{
+                names.forEach(name=>needed.set(`${space}/${name}`, 1));
+                return ()=>names.forEach(name=>needed.delete(`${space}/${name}`));
+            } });
+        const place = { space: 'blocks', prefix: 'f/', firstBlock: 3, blockSize: BLOCK,
+            size: file.length };
+        const end = base + Math.ceil(layout.size / 0x10000) * 0x10000;
+        assert.equal(first.mapFile(base, end, { layout, place }, true), true);
+        const blocks = new Set(layout.runs.flatMap(([, offset, length])=>
+            Array.from({ length: Math.ceil((offset + length) / BLOCK) }, (_, block)=>block)
+                .filter(block=>(block + 1) * BLOCK > offset)));
+        assert.deepEqual([...needed.keys()].sort(),
+            [...blocks].map(block=>`blocks/f/${3 + block}`).sort());
+        if (ends === 'unmapped')
+        {
+            first.unback(base, end);
+        }
+        else
+        {
+            first.endSpace();
+        }
+        assert.equal(needed.size, 0, 'none held after');
+    });
+}
+
 // A host call reads a view's clean frame where it lies while memory is short: the frame is let
 // go of under it, and its page is not given to another before the call has ended.
 for (const bits of [32, 64])

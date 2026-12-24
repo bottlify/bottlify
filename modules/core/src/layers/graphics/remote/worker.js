@@ -102,7 +102,7 @@ import { createBorrower, placeOf } from './lending.js';
 import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
 import { blockTexturesOn, gpuFacts, gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
 import { channelSpace } from '../../cache/module.js';
-import { createScratches } from '../../cache/scratch.js';
+import { createScratches, heldLine } from '../../cache/scratch.js';
 import { listedFrom, watchBuffers } from '../../../system/buffers.js';
 import { copyFigures } from '../../../system/byte-source.js';
 import { FNV_OFFSET } from '../../../system/hash.js';
@@ -296,6 +296,8 @@ export function serveGraphics(scope, deps){
      */
     const backendRooms = createScratches((key, length, options)=>(backendCache
         ? backendCache.space.hold(key, length, options) : hold?.(key, length, options) ?? null));
+    /** What each root open now keeps between calls. @type {Set<typeof backendRooms>} */
+    const roomsOpen = new Set();
     /**
      * Asked of the page on a running program (`app.debug.dumpFrames`): every
      * Direct3D 8, 9, 10 and 11 device and OpenGL context here writes its next
@@ -896,6 +898,7 @@ export function serveGraphics(scope, deps){
         // for a lend being read, and a lend is read into the played memory
         // alone (`replay.js` `createPlayer`), asking the keeper nothing.
         const rooms = createScratches(texelCache ? texelCache.space.hold : hold);
+        roomsOpen.add(rooms);
         const roomServices = {
             scratches: (/** @type {string} */ name)=>rooms.scratch(name),
             holds: (/** @type {string} */ name, /** @type {number} */ length,
@@ -1082,7 +1085,9 @@ export function serveGraphics(scope, deps){
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
                 uploads: uploadsBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures(),
+                roomsHeld: heldLine([backendRooms, ...roomsOpen].map(one=>one.figures().byName)),
                 screen: screenOn.figures() } : null),
+            holding: ()=>ledger?.held ?? null,
             times: latency.times,
             // A batch sent after the guest's memory grew may use what it gained:
             // it waits for the longer view, which comes by message.
@@ -1136,6 +1141,7 @@ export function serveGraphics(scope, deps){
             // for its pipelines reads its uniforms and texels from there as it is submitted.
             track(group, new Promise(resolve=>backend.frames.whenSubmitted(()=>{
                 rooms.releaseAll();
+                roomsOpen.delete(rooms);
                 texelCache?.close();
                 resolve();
             })));

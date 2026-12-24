@@ -277,6 +277,28 @@ export const UNDER = 0xffffffff;
  * @typedef {{ layout: LaidLayout, place: BodiesPlace }} MappedFile
  */
 
+/**
+ * The bodies the frames of a mapped image are filled from, by name: the blocks its runs lie in.
+ * None of a file the program wrote (`list`), whose bodies are only copies already.
+ *
+ * @param {MappedFile} image
+ * @returns {string[]}
+ */
+export function bodiesOf({ layout, place }){
+    const { prefix, firstBlock, blockSize } = place;
+    /** @type {Set<string>} */
+    const names = new Set();
+    for (const [, offset, length] of place.list === undefined ? layout.runs : [])
+    {
+        const end = offset + length;
+        for (let block = Math.floor(offset / blockSize); block * blockSize < end; block++)
+        {
+            names.add(`${prefix}${firstBlock + block}`);
+        }
+    }
+    return [...names];
+}
+
 /** @param {number} value  a whole number below 2^53, written as two words */
 const low = value=>value % 2 ** 32 | 0;
 /** @param {number} value */

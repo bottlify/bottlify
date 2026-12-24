@@ -10,8 +10,9 @@ import assert from 'node:assert/strict';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
-import { HOST_MIRRORS, commandPlacement, createCommandReader, createDeviceRings,
-    createShadow, syncedMethods } from './shadow.js';
+import { commandPlacement } from './placement.js';
+import { HOST_MIRRORS, createCommandReader, createDeviceRings, createShadow, syncedMethods } from
+    './shadow.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import {
     BUFFER, COMMAND, COMMAND_RING_BYTES, FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, HELD_HOST, LEVEL,
@@ -120,12 +121,16 @@ function fakeDevice(){
 /**
  * @param {{ readU32?: boolean, commands?: boolean,
  *     phases?: import('./shadow.js').ShadowPhases,
- *     pumpMemory?: () => number,
+ *     pumpMemory?: () => number, taking?: () => void,
  *     exchange?: (address: number) => void, base?: number }} [options]  exchange: a
  *     compare-and-swap of the memory's, as with threads on other executors,
  *     told of each swap first; base: where its memory starts
  */
 function machine(options = {}){
+    /** What the shadow took and gave back. @type {number[]} */
+    const spans = [];
+    /** @type {number[]} */
+    const freed = [];
     const memory = new Uint8Array(0x240000);
     const view = new DataView(memory.buffer);
     // Where the machine's memory starts in the guest's space: above 2 GB, an
@@ -164,8 +169,10 @@ function machine(options = {}){
         allocate: bytes=>{
             const made = free;
             free += bytes;
+            spans.push(made + base);
             return made + base;
         },
+        free: at=>freed.push(at),
         guest: portOver(memory, {
             readU32: address=>{
                 reads.words.push(address - shadow.address());
@@ -191,6 +198,7 @@ function machine(options = {}){
                     const words = [...new Uint32Array(captureRecords(records).buffer)];
                     taken.push(words);
                     order.push(`take ${words.length}`);
+                    options.taking?.();
                     let made = 0;
                     for (let at = 0; at < words.length; at += words[at + 1] >>> 2)
                     {
@@ -204,7 +212,7 @@ function machine(options = {}){
         pumpMemory: options.pumpMemory,
     });
     return {
-        reads, taken, order,
+        reads, taken, order, spans, freed,
         memory, device, shadow, divergences,
         /** @param {number} address */
         u32: address=>view.getUint32(offset(address), true),
@@ -1110,6 +1118,38 @@ test('a Direct3D 9 device\'s render states, stage states and transforms are mirr
         + (SHADOW.STAGE_STATE_STRIDE + D3DTSS9.COLOROP) * 4, true), 2);
     assert.equal(view.getFloat32(at + SHADOW.TRANSFORMS + transformSlot(256) * 64 + 12 * 4,
         true), 12);
+});
+
+test('a device let go of plays its ring to the end, then gives its memory back, once', ()=>{
+    for (const inside of [false, true])
+    {
+        /** @type {ReturnType<typeof machine>} */
+        const m = machine({ commands: true, taking: ()=>{
+            if (inside)
+            {
+                m.shadow.close();
+                assert.deepEqual(m.freed, [], 'not while the records are read');
+            }
+        } });
+        const at = m.shadow.address();
+        const ring = m.u32(at + SHADOW.COMMANDS);
+        [1, 16, 7, 0].forEach((word, i)=>m.put32(ring + i * 4, word));
+        m.put32(at + SHADOW.COMMAND_HEAD, 16);
+        if (inside)
+        {
+            m.shadow.sync();
+        }
+        else
+        {
+            m.shadow.close();
+        }
+        assert.equal(m.taken.length, 1, 'the waiting record is made, once');
+        assert.deepEqual(m.freed, m.spans);
+        m.shadow.close();
+        m.shadow.sync();
+        assert.deepEqual([m.freed.length, m.shadow.address()], [m.spans.length, 0],
+            'nothing is placed or freed again');
+    }
 });
 
 test('a late answer refreshes the guest before reporting the refused call', async()=>{

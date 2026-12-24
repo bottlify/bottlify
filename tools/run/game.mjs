@@ -18,7 +18,7 @@
  *
  *     node tools/run/game.mjs <bundle-id> [--turns N] [--wait SECONDS] [--run-seconds N]
  *                                  [--dump-draws] [--skip-texture tN] [--no-video] [--no-hooks]
- *                                  [--digest-texels]
+ *                                  [--digest-texels] [--verify-block]
  *                                  [--keep-images N,M] [--watch-import LIB.dll[#ord+ord]]
  *                                  [--click x,y[,after]] [--key Code[,after]] [--coi]
  *                                  [--mode NAME] [--executors N] [--quantum N]
@@ -514,6 +514,8 @@ function parse(argv){
         // Every OpenGL upload digested, on both sides: a millisecond a megabyte of the thread
         // the upload holds, so only where the report is to compare them.
         digestTexels: argv.includes('--digest-texels'),
+        // What guest code keeps of an OpenGL context held against it at each call into the host.
+        verifyBlock: argv.includes('--verify-block'),
         keepImages: argv.includes('--keep-images')
             ? argv[argv.indexOf('--keep-images') + 1].split(',').map(Number) : [],
         skipTexture: argv.includes('--skip-texture')
@@ -2674,6 +2676,7 @@ export async function game(options){
             skipTexture: options.skipTexture,
             keepImages: options.keepImages,
             digestTexels: options.digestTexels,
+            verifyBlock: options.verifyBlock,
             probeTexture: options.probeTexture,
             fog: options.fog,
             graphics: options.graphics,
@@ -3499,6 +3502,21 @@ the run as it stands: ${path}`;
                     regions: result.cork.regionBytes }));
             delete result.cork.blockCounts;
             delete result.cork.regionBytes;
+        }
+        // Every executor's live regions (`regionRows` in --cork-config), for
+        // tools/translator/two-writers.mjs.
+        if (result.cork?.regionRows)
+        {
+            const path = join(REPORTS_DIR, `game-${stamp}-regions.json`);
+            const rows = [{ index: 0, cork: result.cork }, ...result.executors?.remotes ?? []]
+                .filter(({ cork })=>cork?.regionRows)
+                .map(({ index, cork, answeredMsAgo, closed })=>{
+                    const { regionRows, heldDigests } = cork;
+                    delete cork.regionRows;
+                    return { index, answeredMsAgo, closed, cork: { regionRows, heldDigests } };
+                });
+            writeFileSync(path, JSON.stringify(rows));
+            console.log(`regions of executors ${rows.map(({ index })=>index).join(', ')}: ${path}`);
         }
 
         // The graphics layer's whole account as JSON beside the report: the

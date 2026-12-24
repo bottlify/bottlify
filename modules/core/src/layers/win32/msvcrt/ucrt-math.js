@@ -25,9 +25,11 @@ import * as inGuestMath from './inguest-math.js';
 import { COMPILED as MATH_CODE } from './inguest-math.calls.js';
 import { COMPILED as FLOAT_CODE } from './inguest-float.calls.js';
 import { doubleArg, readSingle, returningDouble, returningSingle } from './float.js';
+import { scanStandardDecimal } from './convert.js';
 import { EDOM, ERANGE } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
+import { cdecl } from './cdecl.js';
+import { partsOf, signed } from '../../../system/signature.js';
 
 /**
  * @typedef {Object} UcrtMathHost
@@ -38,17 +40,6 @@ import { signed } from '../../../system/signature.js';
  * @property {(index: number) => Uint32Array} [readXmm]
  * @property {(index: number, words: Uint32Array) => void} [writeXmm]
  */
-
-const ONE_DOUBLE = Object.freeze({ 0: /** @type {'f64'} */ ('f64') });
-const THREE_DOUBLES = Object.freeze({ 0: /** @type {'f64'} */ ('f64'),
-    2: /** @type {'f64'} */ ('f64'), 4: /** @type {'f64'} */ ('f64') });
-const THREE_FLOATS = Object.freeze({ 0: /** @type {'f32'} */ ('f32'),
-    1: /** @type {'f32'} */ ('f32'), 2: /** @type {'f32'} */ ('f32') });
-const TWO_DOUBLES = Object.freeze({ 0: /** @type {'f64'} */ ('f64'),
-    2: /** @type {'f64'} */ ('f64') });
-const ONE_FLOAT = Object.freeze({ 0: /** @type {'f32'} */ ('f32') });
-const TWO_FLOATS = Object.freeze({ 0: /** @type {'f32'} */ ('f32'),
-    1: /** @type {'f32'} */ ('f32') });
 
 /** C's round: halves away from zero, which Math.round is not for negatives. */
 const roundAway = (/** @type {number} */ x)=>(Number.isFinite(x) ? Math.sign(x)
@@ -215,36 +206,34 @@ export function createUcrtMathFunctions(host){
 
     for (const [name, compute] of Object.entries(UNARY))
     {
-        table[name] = returningDouble(fpu, 8, args=>{
+        table[name] = returningDouble(fpu, `double ${name}(double x)`, args=>{
             const x = doubleArg(args, 0);
             return answer([x], compute(x));
-        }, ONE_DOUBLE);
-        table[`${name}f`] = returningSingle(fpu, 4, args=>{
+        });
+        table[`${name}f`] = returningSingle(fpu, `float ${name}f(float x)`, args=>{
             const x = readSingle(args, 0);
             return answer([x], compute(x));
-        }, ONE_FLOAT);
+        });
     }
     for (const [name, compute] of Object.entries(BINARY))
     {
-        table[name] = returningDouble(fpu, 16, args=>
-            compute(doubleArg(args, 0), doubleArg(args, 2)), TWO_DOUBLES);
-        table[`${name}f`] = returningSingle(fpu, 8, args=>
-            compute(readSingle(args, 0), readSingle(args, 1)), TWO_FLOATS);
+        table[name] = returningDouble(fpu, `double ${name}(double x, double y)`, args=>
+            compute(doubleArg(args, 0), doubleArg(args, 2)));
+        table[`${name}f`] = returningSingle(fpu, `float ${name}f(float x, float y)`, args=>
+            compute(readSingle(args, 0), readSingle(args, 1)));
     }
 
-    /** float modff(float x, float *integral): the fraction, the whole part stored. */
-    table.modff = signed(
-        'float modff(float x, float *whole)',
-        returningSingle(fpu, 8, ([bits, out])=>{
-            const x = readSingle([bits], 0);
-            const whole = Number.isFinite(x) ? Math.trunc(x) : x;
-            host.guest.setF32(wholeAddress(out), whole);
-            return Number.isNaN(x) ? x : Number.isFinite(x) ? x - whole : copySign(0, x);
-        }, ONE_FLOAT));
+    /** The fraction, the whole part stored. */
+    table.modff = returningSingle(fpu, 'float modff(float x, float *whole)', ([bits, out])=>{
+        const x = readSingle([bits], 0);
+        const whole = Number.isFinite(x) ? Math.trunc(x) : x;
+        host.guest.setF32(wholeAddress(out), whole);
+        return Number.isNaN(x) ? x : Number.isFinite(x) ? x - whole : copySign(0, x);
+    });
 
     /**
-     * long lround(double x), long lroundf(float x): rounded half away from
-     * zero into a long; a NaN or a value no long holds answers 0 with EDOM.
+     * lround's and lroundf's: rounded half away from zero into a long; a NaN
+     * or a value no long holds answers 0 with EDOM.
      *
      * @param {number} x
      */
@@ -257,82 +246,100 @@ export function createUcrtMathFunctions(host){
         }
         return rounded | 0;
     };
-    table.lround = { convention: 'cdecl', argBytes: 8, floats: ONE_DOUBLE,
-        handler: (/** @type {number[]} */ args)=>roundToLong(doubleArg(args, 0)) };
-    table.lroundf = { convention: 'cdecl', argBytes: 4, floats: ONE_FLOAT,
-        handler: (/** @type {number[]} */ args)=>roundToLong(readSingle(args, 0)) };
+    table.lround = cdecl('long lround(double x)', args=>roundToLong(doubleArg(args, 0)));
+    table.lroundf = cdecl('long lroundf(float x)', args=>roundToLong(readSingle(args, 0)));
 
     /**
-     * double fma(double x, double y, double z), float fmaf(float, float, float):
-     * one rounding, of the float's precision for the float form.
+     * rint and nearbyint: to an integer as the control word rounds - SSE's in a
+     * 64-bit process - and to the even one of two as near when it says nothing.
+     *
+     * @param {number} x
      */
-    table.fma = returningDouble(fpu, 24, args=>fusedMultiplyAdd(doubleArg(args, 0),
-        doubleArg(args, 2), doubleArg(args, 4), 53, -1074), THREE_DOUBLES);
-    table.fmaf = returningSingle(fpu, 12, args=>fusedMultiplyAdd(readSingle(args, 0),
-        readSingle(args, 1), readSingle(args, 2), 24, -149), THREE_FLOATS);
+    const roundAsSet = x=>{
+        const mode = host.guest.pointerSize === 8 ? (fpu.mxcsr?.() ?? 0) >>> 13 & 3
+            : (fpu.controlWord?.() ?? 0) >>> 10 & 3;
+        const down = Math.floor(x);
+        const near = x - down === 0.5 ? 2 * Math.round(x / 2) : Math.round(x);
+        const whole = [near, down, Math.ceil(x), Math.trunc(x)][mode];
+        return Number.isFinite(x) ? copySign(whole, x) : x;
+    };
+    for (const name of ['rint', 'nearbyint'])
+    {
+        table[name] = returningDouble(fpu, `double ${name}(double x)`,
+            args=>roundAsSet(doubleArg(args, 0)));
+        table[`${name}f`] = returningSingle(fpu, `float ${name}f(float x)`,
+            args=>roundAsSet(readSingle(args, 0)));
+    }
 
-    /** int ilogb(double x), int ilogbf(float x) */
-    table.ilogb = { convention: 'cdecl', argBytes: 8, floats: ONE_DOUBLE,
-        handler: (/** @type {number[]} */ args)=>exponentOf(doubleArg(args, 0)) >>> 0 };
-    table.ilogbf = { convention: 'cdecl', argBytes: 4, floats: ONE_FLOAT,
-        handler: (/** @type {number[]} */ args)=>exponentOf(readSingle(args, 0)) >>> 0 };
+    /** strtod's reading, rounded to a float, ERANGE for one past a float's range. */
+    table.strtof = returningSingle(fpu, 'float strtof(const char *str, char **end)',
+        ([text, end])=>{
+            const scanned = wholeAddress(text) === 0 ? null
+                : scanStandardDecimal(host.guest.cstr(text, 1024));
+            if (wholeAddress(end) !== 0)
+            {
+                host.guest.setPtr(end, scanned ? text + scanned.end : text);
+            }
+            const value = Math.fround(scanned?.value ?? 0);
+            // Past a float's range from a finite double; an infinity or a NaN
+            // read as such is none.
+            if (scanned && (scanned.range
+                || Number.isFinite(scanned.value) && !Number.isFinite(value)
+                || value === 0 && scanned.value !== 0))
+            {
+                host.errno(ERANGE);
+            }
+            return value;
+        });
+
+    /** One rounding, of the float's precision for the float form. */
+    table.fma = returningDouble(fpu, 'double fma(double x, double y, double z)', args=>
+        fusedMultiplyAdd(doubleArg(args, 0), doubleArg(args, 2), doubleArg(args, 4), 53, -1074));
+    table.fmaf = returningSingle(fpu, 'float fmaf(float x, float y, float z)', args=>
+        fusedMultiplyAdd(readSingle(args, 0), readSingle(args, 1), readSingle(args, 2), 24, -149));
+
+    table.ilogb = cdecl('int ilogb(double x)', args=>exponentOf(doubleArg(args, 0)) >>> 0);
+    table.ilogbf = cdecl('int ilogbf(float x)', args=>exponentOf(readSingle(args, 0)) >>> 0);
 
     /**
-     * C99's rounding and comparing (`inguest-math.js`): code in the guest, made
-     * of operations exact at any x87 precision; lround hands a value no long
-     * holds to the handler above (0 and EDOM).
+     * In the guest (`inguest-math.js`): C99's rounding and comparing, made of
+     * operations exact at any x87 precision; its base-two and near-one
+     * logarithms and exponentials, the inverse hyperbolics and the exponent.
+     * What one hands over - a domain or range error, an infinity, a NaN, a
+     * value no long holds - is the handler's above, errno and all.
      */
     for (const name of /** @type {const} */ (['round', 'roundf', 'trunc', 'truncf', 'copysign',
-        'copysignf', 'fmax', 'fmin', 'fmaxf', 'fminf']))
-    {
-        table[name] = guestEntry(inGuestMath[name], MATH_CODE[name], { fpu });
-    }
-    table.lround = guestEntry(inGuestMath.lround, MATH_CODE.lround, { fpu }, table.lround);
-    table.lroundf = guestEntry(inGuestMath.lroundf, MATH_CODE.lroundf, { fpu }, table.lroundf);
-
-    /**
-     * C99's base-two and near-one logarithms and exponentials, the inverse
-     * hyperbolics and the exponent, in the guest (`inguest-math.js`); what one
-     * hands over -- a domain or range error, an infinity, a NaN -- is the
-     * handler's above, errno and all.
-     */
-    for (const name of /** @type {const} */ (['log2', 'log2f', 'exp2', 'exp2f', 'log1p', 'log1pf',
+        'copysignf', 'fmax', 'fmin', 'fmaxf', 'fminf', 'lround', 'lroundf', 'log2', 'log2f',
+        'exp2', 'exp2f', 'log1p', 'log1pf',
         'expm1', 'expm1f', 'asinh', 'asinhf', 'acosh', 'acoshf', 'atanh', 'atanhf', 'ilogb',
         'ilogbf']))
     {
         table[name] = guestEntry(inGuestMath[name], MATH_CODE[name], { fpu }, table[name]);
     }
 
-    /**
-     * short _dclass(double x), short _fdclass(float x), short _dtest(double *x),
-     * short _fdtest(float *x), int _dsign(double x), int _fdsign(float x): the
-     * class and the sign from the bits, in the guest (`inguest-float.js`).
-     */
     const memory = { guest: host.guest };
-    table.modff = signed(
-        'float modff(float x, float *whole)',
-        guestEntry(inGuestMath.modff, MATH_CODE.modff, { fpu, ...memory },
-            table.modff));
-    for (const name of /** @type {const} */ (['_dclass', '_fdclass', '_dtest', '_fdtest',
-        '_dsign', '_fdsign']))
+    table.modff = guestEntry(inGuestMath.modff, MATH_CODE.modff, { fpu, ...memory }, table.modff);
+    // The class and the sign from the bits, in the guest (`inguest-float.js`).
+    for (const sig of ['short _dclass(double x)', 'short _fdclass(float x)',
+        'short _dtest(double *px)', 'short _fdtest(float *px)', 'int _dsign(double x)',
+        'int _fdsign(float x)'])
     {
-        table[name] = guestEntry(inGuestFloat[name], FLOAT_CODE[name], memory);
+        const name = /** @type {'_dclass'} */ (partsOf(sig).name);
+        table[name] = signed(sig, guestEntry(inGuestFloat[name], FLOAT_CODE[name], memory));
     }
 
     /**
-     * double _except1(DWORD fpe, _FP_OPERATION_CODE op, double arg,
-     *     double result, DWORD cw, void *unknown)
-     *
      * What an x87 operation the program's own code ran raised: the first
      * exception of `fpe` the control word masks is answered -- errno set,
      * an overflow's result an infinity of its sign -- and the control word
      * the caller had restored; one it leaves unmasked is raised. At 64 bits
      * the word is MXCSR's, its masks at bits 7 to 12.
      */
-    table._except1 = signed(
+    table._except1 = returningDouble(
+        fpu,
         'double _except1(DWORD fpe, _FP_OPERATION_CODE op, double arg, '
             + 'double result, DWORD cw, void *unknown)',
-        returningDouble(fpu, 32, args=>{
+        args=>{
             const fpe = args[0] >>> 0;
             let result = doubleArg(args, 4);
             const word = args[6] >>> 0;
@@ -355,7 +362,7 @@ export function createUcrtMathFunctions(host){
                 fpu.setControlWord?.(word & 0xffff);
             }
             return result;
-        }, { 2: 'f64', 4: 'f64' }));
+        });
 
     if (host.guest.pointerSize === 4 && host.readXmm && host.writeXmm)
     {
@@ -421,11 +428,11 @@ export function createUcrtMathFunctions(host){
         for (const name of /** @type {const} */ (['sin', 'cos']))
         {
             const compute = SSE2_UNARY[name];
-            const cdecl = returningDouble(fpu, 8, args=>{
+            const x87 = returningDouble(fpu, `double ${name}(double x)`, args=>{
                 const x = doubleArg(args, 0);
                 return answer([x], compute(x));
-            }, ONE_DOUBLE);
-            table[`__libm_sse2_${name}`] = xmmEntry(guestExport(MATH_CODE[name], cdecl),
+            });
+            table[`__libm_sse2_${name}`] = xmmEntry(guestExport(MATH_CODE[name], x87),
                 table[`__libm_sse2_${name}`]);
         }
         for (const name of SSE2_PRECISE)

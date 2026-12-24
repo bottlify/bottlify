@@ -135,7 +135,7 @@ const INVALID_REASONS = new Set(['no such segment register', 'register form only
  * The instructions a lock prefix may take, and only with a memory destination
  * (the SDM's LOCK): any other is #UD.
  */
-const LOCKABLE = new Set(['add', 'adc', 'and', 'btc', 'btr', 'bts', 'cmpxchg', 'cmpxchg8b',
+export const LOCKABLE = new Set(['add', 'adc', 'and', 'btc', 'btr', 'bts', 'cmpxchg', 'cmpxchg8b',
     'cmpxchg16b', 'dec', 'inc', 'neg', 'not', 'or', 'sbb', 'sub', 'xor', 'xadd', 'xchg']);
 
 /**

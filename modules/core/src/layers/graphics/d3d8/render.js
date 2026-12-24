@@ -38,6 +38,7 @@
 import { ByteWindow, GuestSpan, putBytes, sourceFields, viewOf } from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { wordsOf } from '../internal/buffer-words.js';
+import { SETTLE_FRAMES, Use } from '../../cache/scratch.js';
 import { bufferKind, createHeldBy, inGuestAlone } from '../internal/held-by.js';
 import { writeRange } from '../../../system/port.js';
 import { floatBits } from '../../../system/floats.js';
@@ -47,7 +48,7 @@ import { vertexCountOf } from './primitives.js';
 import { HashedStates } from './statehash.js';
 import {
     LastSampled, NO_ADDRESS_VARIANT, addressVariantOf, createSamplings, lodBiasOf, onesKey,
-    textureDimensionOf, variantsKey,
+    putLodBias, textureDimensionOf, variantsKey,
 } from './sampling.js';
 import { createDynamicVerify } from './verify-dynamic.js';
 import {
@@ -1573,6 +1574,9 @@ export function createUniformArena(floats, hold){
     /** The floats of the generation laid in blocks, and those this frame has taken. */
     let laid = 0;
     let taken = 0;
+    /** What its frames take of late, and what the next generation starts with for it. */
+    const use = new Use();
+    let wanted = floats;
     /** @param {{ used: number }} one */
     const unuse = one=>{
         one.used = 0;
@@ -1583,8 +1587,24 @@ export function createUniformArena(floats, hold){
          * another arena's, so a block kept by it is one this frame took.
          */
         serial: ++arenaSerials,
-        /** Its frame replayed: the generations it outgrew let go of. */
+        /** The frames shown since a recording last took it. */
+        idle: 0,
+        /**
+         * Its frame replayed: the generations it outgrew let go of, and the one it has where
+         * its frames take far less of late.
+         */
         reset(){
+            use.took(taken);
+            const most = current ? use.settled(current.floats.length) : -1;
+            if (current && most >= 0 && current.floats.length > floats)
+            {
+                current.held.release();
+                current = null;
+                blocks.clear();
+                laid = 0;
+                wanted = Math.max(floats, most);
+            }
+            this.idle = 0;
             taken = 0;
             blocks.forEach(unuse);
             this.serial = ++arenaSerials;
@@ -1612,7 +1632,7 @@ export function createUniformArena(floats, hold){
             let same = blocks.get(count);
             if (!current)
             {
-                current = generation(Math.max(floats, room));
+                current = generation(Math.max(wanted, room));
             }
             if ((same === undefined || same.used === same.blocks.length)
                 && laid + room > current.floats.length)
@@ -3523,7 +3543,8 @@ export function createRenderer(options){
      * @type {WeakMap<object, { page: number, offset: number, gpu: any,
      *     watch: { take: (address: number, length: number) => number[] },
      *     dirty: import('../webgpu/internal/changed.js').PageMarks,
-     *     stale: import('../webgpu/internal/changed.js').PageMarks }>}
+     *     stale: import('../webgpu/internal/changed.js').PageMarks,
+     *     parts: Map<number, number[]> | undefined, storages: any[] }>}
      */
     const writtenPages = new WeakMap();
     /** @type {number[]} */
@@ -3555,6 +3576,21 @@ export function createRenderer(options){
         return data;
     };
 
+    /** Storages of one buffer whose watch is kept: past them a new one is made. */
+    const STORAGES_WATCHED = 8;
+    /** @param {any[]} storages @param {number} page @param {number} offset @param {any} gpu */
+    const storageOf = (storages, page, offset, gpu)=>{
+        for (let index = storages.length - 1; index >= 0; index--)
+        {
+            const one = storages[index];
+            if (one.page === page && one.offset === offset && one.gpu === gpu)
+            {
+                return one;
+            }
+        }
+        return undefined;
+    };
+
     /** @param {any} buffer @param {any} gpu  the copy the bytes go into */
     const writtenOf = (buffer, gpu)=>{
         const base = buffer?.base;
@@ -3571,13 +3607,15 @@ export function createRenderer(options){
         {
             return known;
         }
-        const watch = options.watchWrites(base, buffer.length);
+        // A dynamic buffer moved: only the draws take what they reach of its new storage.
+        const moved = known !== undefined && ((buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0;
+        // It goes round a few storages: the watch over one it was on before serves again.
+        const before = moved ? storageOf(known.storages, page, offset, gpu) : undefined;
+        const watch = before?.watch ?? options.watchWrites(base, buffer.length);
         if (!watch)
         {
             return null;
         }
-        // A dynamic buffer moved: only the draws take what they reach of its new storage.
-        const moved = known !== undefined && ((buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0;
         if (moved)
         {
             // Looked at from now: only the look, not the pages, is wanted.
@@ -3590,10 +3628,27 @@ export function createRenderer(options){
                 watch.take(base, buffer.length);
             }
         }
+        if (before)
+        {
+            before.dirty.reset(false);
+            before.stale.reset(!watch.brought);
+            before.parts?.clear();
+            writtenPages.set(buffer, before);
+            return before;
+        }
         const tracked = { page, offset, gpu, watch,
             dirty: pageMarksOf(base, buffer.length, !moved),
             // A device told what its calls bring is brought these too (`replay.js` `sentTo`).
-            stale: pageMarksOf(base, buffer.length, moved && !watch.brought) };
+            stale: pageMarksOf(base, buffer.length, moved && !watch.brought),
+            /** @type {Map<number, number[]> | undefined} */
+            parts: undefined,
+            /** What was made of each storage of the buffer, the newest last. @type {any[]} */
+            storages: moved ? known.storages : [] };
+        tracked.storages.push(tracked);
+        if (tracked.storages.length > STORAGES_WATCHED)
+        {
+            tracked.storages.shift();
+        }
         writtenPages.set(buffer, tracked);
         return tracked;
     };
@@ -3645,6 +3700,7 @@ export function createRenderer(options){
     }
     const rooms = { rows: scratchOf('d3d/rows'), widened: scratchOf('d3d/widened'),
         decoded: scratchOf('d3d/decoded'), managed: scratchOf('d3d/managed') };
+    const passing = Object.values(rooms);
     /** The key of the next upload kept in the store: each upload its own. */
     let keptUploads = 0;
     // One id or several, comma-separated: a picture painted by a family of
@@ -5476,6 +5532,19 @@ export function createRenderer(options){
         gpu.rewrite(drawBase + offset, part);
         return gpu;
     };
+    /**
+     * A part of a buffer out of the guest's memory into its copy: a view of each piece is made
+     * only where a draw not submitted yet may read other bytes there.
+     *
+     * @param {any} source @param {any} gpu @param {number} from @param {number} to
+     */
+    const takeGuest = (source, gpu, from, to)=>{
+        if (!gpu.takeIn(from, to - from, guest, source.base + from))
+        {
+            drawBase = from;
+            guest.foldBytes(source.base + from, to - from, rewriteDraw, gpu);
+        }
+    };
     /** @param {any} gpu @param {number} offset @param {Uint8Array} part */
     const compareDraw = (gpu, offset, part)=>{
         const at = drawBase + offset;
@@ -5518,8 +5587,7 @@ export function createRenderer(options){
                 sendSystem(source, gpu, drawBase, UNSENT_SPANS[index + 1]);
                 continue;
             }
-            guest.foldBytes(source.base + drawBase, UNSENT_SPANS[index + 1] - drawBase,
-                rewriteDraw, gpu);
+            takeGuest(source, gpu, drawBase, UNSENT_SPANS[index + 1]);
         }
         // One in guest memory alone has no copy here: a later draw of the run may read it again.
         if (count > 0 && !system)
@@ -5623,8 +5691,7 @@ export function createRenderer(options){
         else
         {
             // Uploaded at the frame's end with the rest, as above.
-            drawBase = start;
-            guest.foldBytes(source.base + start, end - start, rewriteDraw, gpu);
+            takeGuest(source, gpu, start, end);
         }
         if (end < to)
         {
@@ -6883,6 +6950,25 @@ export function createRenderer(options){
     const arenas = [];
     /** Every arena made, for their memory to go with the device. @type {any[]} */
     const madeArenas = [];
+    /**
+     * A frame shown: the rooms and arenas a level's load or a burst of frames left are let go
+     * of. What the frames being recorded and replayed hold is in none of them.
+     */
+    const settleRooms = ()=>{
+        for (const room of passing)
+        {
+            room.shown();
+        }
+        for (let at = arenas.length - 1; at >= 0; at--)
+        {
+            if (++arenas[at].idle > SETTLE_FRAMES)
+            {
+                const [arena] = arenas.splice(at, 1);
+                arena.release();
+                madeArenas.splice(madeArenas.indexOf(arena), 1);
+            }
+        }
+    };
     const madeArena = ()=>{
         const arena = Object.assign(createUniformArena(1 << 16, holds),
             { draws: /** @type {any[]} */ ([]), commands: new CommandList() });
@@ -7773,7 +7859,7 @@ export function createRenderer(options){
                 : placeholderView(planned.dimension);
             const sampler = lod === planned.lod || planned.compared
                 ? planned.sampler
-                : programSamplerFor(model.stageStates(planned.stage), lod);
+                : planned.byLod[lod] ??= programSamplerFor(model.stageStates(planned.stage), lod);
             boundTextures[index] = texture;
             boundViews[index] = view;
             boundSamplers[index] = sampler;
@@ -8044,8 +8130,8 @@ export function createRenderer(options){
     const levelBiases = (model, floats, register, first)=>{
         for (let index = 0; index < 16; index++)
         {
-            floats[register * 4 + index] = lodBiasOf(model.stageStates(first + index)
-                .get(D3DTSS.MIPMAPLODBIAS) ?? 0);
+            putLodBias(floats, register * 4 + index,
+                model.stageStates(first + index).get(D3DTSS.MIPMAPLODBIAS) ?? 0);
         }
     };
 
@@ -8279,6 +8365,8 @@ export function createRenderer(options){
                 binding,
                 dimension: samplerDimension(entry.type),
                 lod,
+                /** Its samplers under a texture of another level of detail, by that. */
+                byLod: /** @type {any[]} */ ([]),
                 compared: entry.compared === true || entry.depthValue === true,
                 sampler: entry.compared === true ? comparisonSamplerFor(model.stageStates(stage))
                     : entry.depthValue === true ? depthSamplerFor(model.stageStates(stage))
@@ -12210,6 +12298,7 @@ export function createRenderer(options){
             // Before the replay chain, so a rename in the next frame's
             // recording retires this frame's backings against this present.
             recorded.cut = backend.markPresent();
+            settleRooms();
             // The dump travels with its frame: the GPU-side check is appended
             // at replay, which happens after another frame may have begun.
             recorded.dump = dump;
@@ -12473,6 +12562,7 @@ export function createRenderer(options){
                 ...verify ? { verifyDynamic: verify.figures() } : {},
                 // What the uploads waiting for their frames keep, and where.
                 keptTexels: texelStore.figures(),
+                texelsHeld: texelStore.line(),
                 // The copies kept beside the program's own memory, by the buffers' kind.
                 shadows: shadowsHeld(),
                 statesNamed: counters.statesNamed,
@@ -12918,9 +13008,7 @@ export function createRenderer(options){
         const constant = command.state?.blendConstant;
         if (constant !== undefined)
         {
-            // D3DCOLOR is ARGB in a DWORD.
-            pass.setBlendConstant({ r: (constant >>> 16 & 0xff) / 255, g: (constant >>> 8 & 0xff) / 255,
-                b: (constant & 0xff) / 255, a: (constant >>> 24) / 255 });
+            pass.setBlendColour(constant);
         }
     }
 

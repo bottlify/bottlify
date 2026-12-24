@@ -109,21 +109,18 @@ const languageName = language=>LANGUAGE_NAMES.get(language & 0xffff)
     ?? /** @type {string} */ (LANGUAGE_NAMES.get(0));
 
 /**
- * VerLanguageNameA and VerLanguageNameW, over whatever writes a string:
- *
- *     DWORD VerLanguageName(DWORD wLang, LPSTR szLang, DWORD cchLang)
- *
- * The name is copied as far as the buffer holds, always terminated, and the
- * answer is the whole name's length in characters without the terminator --
- * longer than the buffer when it was cut, which is how a caller learns to ask
- * again with more room.
+ * VerLanguageNameA and VerLanguageNameW, over whatever writes a string. The
+ * name is copied as far as the buffer holds, always terminated, and the answer
+ * is the whole name's length in characters without the terminator - longer than
+ * the buffer when it was cut, which is how a caller learns to ask again with
+ * more room.
  *
  * @param {(at: number, text: string, wide: boolean, room: number) => number} setText
  * @param {boolean} wide
  */
 export function verLanguageName(setText, wide){
     return {
-        argBytes: 12,
+        sig: 'DWORD VerLanguageName(DWORD wLang, LPSTR szLang, DWORD cchLang)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [language, buffer, size])=>{
             const name = languageName(language >>> 0);
