@@ -48,10 +48,10 @@ for (const concurrency of /** @type {const} */ ([1, 2, 4]))
         assert.equal(await app.run({ timeoutMs: 60000 }), 0, output.join(''));
         const lines = output.join('');
         assert.doesNotMatch(lines, /FAIL/);
-        // Every line the program checks, client and server.
-        // Two processes at once interleave their writes, a verdict and its name
-        // apart, and two checks can share a line: the verdicts are counted.
-        assert.equal(lines.match(/ok {3}/g)?.length, 18, lines);
+        // Every line the program checks, client and server, each written whole: two
+        // processes at once write between each other's lines and never within one.
+        output.forEach(line=>assert.match(line, /^ok {3}[^\r\n]+\r\n$/));
+        assert.equal(output.length, 18, lines);
     });
 }
 
@@ -114,10 +114,9 @@ for (const concurrency of /** @type {const} */ ([1, 2, 4]))
         assert.equal(await app.run({ timeoutMs: 60000 }), 0, output.join(''));
         const lines = output.join('');
         assert.doesNotMatch(lines, /FAIL/);
-        // Every line the program checks, client and server.
-        // Two processes at once interleave their writes, a verdict and its name
-        // apart, and two checks can share a line: the verdicts are counted.
-        assert.equal(lines.match(/ok {3}/g)?.length, 13, lines);
+        // Every line the program checks, each written whole.
+        output.forEach(line=>assert.match(line, /^ok {3}[^\r\n]+\r\n$/));
+        assert.equal(output.length, 13, lines);
     });
 }
 
@@ -154,6 +153,7 @@ for (const [concurrency, apartment, fixture] of /** @type {const} */ ([[1, 'sta'
         // client did, not because the service did.
         assert.equal(await app.run({ timeoutMs: 60000 }), 0, output.join(''));
         const lines = output.join('');
+        output.forEach(line=>assert.match(line, /^ok {3}[^\r\n]+\r\n$/));
         assert.match(lines, /ok {3}service: class object registered/);
         assert.match(lines, /ok {3}client: a call made in the service, its answer written back/);
         assert.doesNotMatch(lines, /FAIL/);
