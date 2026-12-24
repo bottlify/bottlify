@@ -205,6 +205,14 @@ const CASES = [
         sees: [wordAt(0x90000), NEW], leaves: [[0x90000, NEW]] },
 ];
 
+/** `steps` over a file the program makes itself first, a copy of the bundle's.
+ * @param {Step[]} steps @returns {Step[]} */
+export const overMade = steps=>[{ call: 'CopyFileA',
+    with: [{ text: 'C:\\data.bin' }, { text: 'C:\\made.bin' }, 0] },
+...steps.map(step=>(!('call' in step) ? step : { ...step, with: step.with.map(one=>(
+    typeof one === 'object' && 'text' in one && one.text === 'C:\\data.bin'
+        ? { text: 'C:\\made.bin' } : one)) }))];
+
 /** How a run is set up. @type {[string, Record<string, any>, { local?: boolean, blockSize?: number, store?: boolean }][]} */
 const RUNS = [
     ['one executor', {}, {}],
@@ -271,18 +279,22 @@ export function testViews(ways, widths = [32, 64]){
         {
             test(`random programs over a file and its views see what Windows shows: ${how},`
                 + ` ${bits}-bit`, { timeout: 120000 }, async t=>{
-                for (let seed = 1; seed <= 6; seed++)
+                // The last six over a file the program made.
+                for (let seed = 1; seed <= 12; seed++)
                 {
-                    const { original, steps, sees, left } = randomViews(seed);
+                    const made = seed > 6;
+                    const { original, steps, sees, left } = randomViews(made ? seed - 6 : seed);
                     assert.ok(sees.length > 20, 'the program looks at what it did');
                     const source = await countedBundle({ 'data.bin': original }, packing);
                     t.after(()=>source.cleanup());
-                    const app = await createApp({ executable: programOf(bits, steps),
-                        ...machine(bits), ...options, bundle: source.bundle });
+                    const app = await createApp({ ...machine(bits), ...options,
+                        bundle: source.bundle,
+                        executable: programOf(bits, made ? overMade(steps) : steps) });
                     t.after(()=>app.dispose());
                     assert.equal(await app.run({ timeoutMs: 50000 }), 0, `seed ${seed}`);
                     assert.deepEqual(wordsOf(await app.files.read(JOURNAL)), sees, `seed ${seed}`);
-                    const now = Buffer.from(await app.files.read('C:\\data.bin'));
+                    const now = Buffer.from(await app.files.read(
+                        made ? 'C:\\made.bin' : 'C:\\data.bin'));
                     assert.ok(now.equals(left), `seed ${seed}: the file as the program left it`);
                 }
             });

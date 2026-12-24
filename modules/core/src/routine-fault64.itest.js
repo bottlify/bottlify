@@ -8,9 +8,7 @@
  * A fault inside one of our routines, guest code or host call, taken by the
  * `__except` of the 64-bit program that called it (`test/fixtures/src/routine-fault64.c`):
  * the handler is entered with the exception's code, and finds the stack and
- * every register a callee keeps as its frame had them. Of the guest code, the
- * exports that say they are leaves; no other can be unwound yet
- * (`roadmap/decisions.md`).
+ * every register a callee keeps as its frame had them (`routine-frames.js`).
  */
 
 import { test } from 'node:test';
@@ -19,7 +17,7 @@ import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
 
 const FIXTURE = new URL('../test/fixtures/routine-fault64.exe', import.meta.url);
-const ROUTINES = 14;
+const ROUTINES = 25;
 
 for (const cores of [1, 2])
 {

@@ -10,7 +10,7 @@ import {
     UniformSlot, createBindingCache, createUniformPool, dynamicOffsetsOf, resourceId,
 } from './bindings.js';
 import { UniformBlock } from './kept-block.js';
-import { createFakeDevice } from './checked-device.js';
+import { createFakeDevice } from './checked-device.fixture.js';
 import { freshSpace, testScratch } from '../../../cache/testing.fixture.js';
 import { createScratches } from '../../../cache/scratch.js';
 
@@ -64,7 +64,7 @@ const FINDS_PROGRAM = `
 import { Session } from 'node:inspector/promises';
 const at = path=>import(new URL(path, ${JSON.stringify(import.meta.url)}).href);
 const { createBindingCache } = await at('./bindings.js');
-const { createFakeDevice } = await at('./fake-device.js');
+const { createFakeDevice } = await at('./fake-device.fixture.js');
 const gpu = createFakeDevice({ quiet: true });
 const cache = createBindingCache({ device: gpu.device });
 const layout = gpu.device.createBindGroupLayout({});
@@ -504,7 +504,7 @@ const LAYS_PROGRAM = `
 import { Session } from 'node:inspector/promises';
 const at = path=>import(new URL(path, ${JSON.stringify(import.meta.url)}).href);
 const { createUniformPool } = await at('./bindings.js');
-const { createFakeDevice } = await at('./fake-device.js');
+const { createFakeDevice } = await at('./fake-device.fixture.js');
 const { testScratch } = await at('../../../cache/testing.fixture.js');
 const gpu = createFakeDevice({ quiet: true });
 const pool = createUniformPool({ device: gpu.device, queue: gpu.queue,

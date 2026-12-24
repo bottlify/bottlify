@@ -38,7 +38,8 @@
  */
 
 import { guestFields } from '../../../system/port.js';
-import { EXCEPTION_NONCONTINUABLE, STATUS } from './seh.js';
+import { EXCEPTION_NONCONTINUABLE, STATUS, eflagsOf } from './seh.js';
+import { createRoutineFaults } from './routine-faults.js';
 import { createStackGuard } from './stack-guard.js';
 import { UNW_FLAG, copyContext, stackOf } from './unwind.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
@@ -346,7 +347,7 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  *     stack at `stack`; answers RAX whole, as a catch block answers where its
  *     function goes on.
  * @property {(registers: { rip: number, rsp: number, below?: number,
- *     long: { gpr: bigint[], xmm: Uint8Array, mxcsr: number } }) => any} continueAt
+ *     eflags: number, long: { gpr: bigint[], xmm: Uint8Array, mxcsr: number } }) => any} continueAt
  *     Sends the thread on at a whole 64-bit context, abandoning the calls below it, or
  *     below `below`.
  * @property {(call: { entry: number, args: (number | bigint)[], thread: any,
@@ -357,7 +358,8 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  * @property {() => any} currentThread
  * @property {{ exception: { entry: number }[], continue: { entry: number }[] }} [vectored]
  *     The process's vectored handlers, first in line first (`createSeh`'s).
- * @property {(address: number) => boolean} [isMapped]  Whether an address is the process's.
+ * @property {(address: number, length: number) => boolean} writable  Whether the process may
+ *     write each page there: what a dispatch lays lies there.
  * @property {(rsp: number) => void} [stackOverflowed]  The running thread's stack overflowed
  *     at `rsp`: an exception has no stack left to be dispatched on (the kernel's).
  * @property {() => number} [teb]  The running thread's block, which says where its stack is.
@@ -386,6 +388,16 @@ export function createSeh64(host){
     const stackGuard = createStackGuard({ guest, teb: ()=>host.teb?.() ?? 0,
         guardPages: host.guardPages });
     const { unwinder } = host;
+    /** Where a fault in a routine of ours that answers for it goes on. */
+    const routineFault = createRoutineFaults({
+        routineOf: unwinder.routineOf, currentThread: ()=>host.currentThread(),
+        general: context=>context.gpr,
+        /** @param {UnwindContext} context */
+        enter: (context, _routine, { at, args })=>{
+            const entered = copyContext(context);
+            return unwinder.enterRoutine(entered, args)
+                ? Object.assign(entered, { rip: at }) : null;
+        } });
     /** A quadword's 64 bits. @param {number} at */
     const readQuad = at=>guest.u64(wholeAddress(at));
     /** A pointer-wide field, whole. @param {number} at */
@@ -509,6 +521,7 @@ export function createSeh64(host){
         rip: wholeAddress(context.rip),
         rsp: stackOf(context),
         long: { gpr: context.gpr, xmm: context.xmm, mxcsr: context.mxcsr },
+        eflags: eflagsOf(context.eflags),
         ...below === undefined ? {} : { below },
     });
 
@@ -641,6 +654,10 @@ export function createSeh64(host){
             const unwound = unwinder.virtualUnwind(type, fn, context.rip, context);
             return { visit: { fn, handler: unwound.handler, handlerData: unwound.handlerData,
                 establisher: unwound.establisher, context: frameContext, memo } };
+        }
+        if (unwinder.unwindRoutine(context))
+        {
+            return {};
         }
         if (unwinder.known(context.rip))
         {
@@ -1094,12 +1111,11 @@ export function createSeh64(host){
                     faultContext.gpr[index].toString(16)}`).join(' ')} stack=${
                 stackWords(stackOf(faultContext))}` : ''}`);
         // No memory under the stack pointer for the record and the context: the thread
-        // ran off its stack, and nothing can be dispatched - the overflow, as Windows
-        // ends a process whose exception has no stack left.
+        // ran off its stack, and nothing can be dispatched - as Windows ends a process
+        // whose exception has no stack left. The stack grows for them first.
         const scratch = scratchBelow(floorBelow(stackOf(faultContext)));
-        if (host.isMapped !== undefined && (!host.isMapped(scratch.record)
-            || !host.isMapped(scratch.pointers + 0xf))
-            || !stackGuard.roomFor(scratch.record, stackOf(faultContext)))
+        if (!stackGuard.roomFor(scratch.record, stackOf(faultContext))
+            || !host.writable(scratch.record, scratch.pointers + 0x10 - scratch.record))
         {
             host.stackOverflowed?.(stackOf(faultContext));
             return { handled: false };
@@ -1122,6 +1138,12 @@ export function createSeh64(host){
         {
             return { handled: true,
                 continuation: await goOn(pass.pointers, pass.floor, thread) };
+        }
+        const back = record.code === STATUS.ACCESS_VIOLATION
+            ? routineFault('handled', record.address, faultContext) : null;
+        if (back !== null)
+        {
+            return { handled: true, continuation: resumeOwned(back) };
         }
         /** @type {Map<string, any>} */
         const memo = new Map();
@@ -1415,6 +1437,12 @@ export function createSeh64(host){
             {
                 return { handled: true, continuation: resumeOwned(faultContext) };
             }
+            const back = fault.vector === 14 && touch === null && fault.inPage === undefined
+                ? routineFault('unheard', wholeAddress(faultContext.rip), faultContext) : null;
+            if (back !== null)
+            {
+                return { handled: true, continuation: resumeOwned(back) };
+            }
             const code = touch === 'overflow' ? STATUS.STACK_OVERFLOW
                 : touch === 'guard' ? STATUS.GUARD_PAGE_VIOLATION
                     : fault.inPage !== undefined ? STATUS.IN_PAGE_ERROR
@@ -1538,7 +1566,7 @@ export function createSeh64(host){
                         {
                             unwinder.unwindLeaf(context);
                         }
-                        else
+                        else if (!unwinder.unwindRoutine(context))
                         {
                             break;
                         }

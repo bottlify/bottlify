@@ -12,7 +12,7 @@ import { createSyncObjects } from '../layers/kernel/internal/sync.js';
 import { STILL_ACTIVE } from '../layers/kernel/internal/processes.js';
 import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/client.js';
 import { CACHE_CALLS } from './run-cache.js';
-import { figuresOf } from './figures.js';
+import { countersAt, figuresOf } from './figures.js';
 import { toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
 import { linkSide } from '../system/run-link.js';
@@ -153,55 +153,13 @@ export function processesBeside(deps){
                         : Promise.reject(new Error(`no process ${id} stands`));
                 },
                 /**
-                 * The last `count` frames a process by its id presented, the
-                 * first's, one running beside it or one in a worker of its own
-                 * (asked across its link): where a launcher started the game,
-                 * the frames are the game's.
+                 * The counters of a process in a worker of its own, read where they
+                 * lie: it is not asked. Null for any other, and before it has them.
                  *
-                 * @param {number} id @param {number} count
+                 * @param {number} id
                  */
-                framesOf: (id, count)=>{
-                    const child = [...standingAcross, ...standingBeside].find(each=>each.id === id);
-                    if (child)
-                    {
-                        return child.frames(count);
-                    }
-                    if (id === (options.processId ?? FIRST_PROCESS_ID))
-                    {
-                        return firstProcess().log.frames(count);
-                    }
-                    throw new Error(`no process ${id} stands`);
-                },
-                /**
-                 * The frames (`read` 'frames', `arg` how many) or the profile
-                 * ('profile', `arg` how many worst) of the process that presents:
-                 * of the run's processes standing, the one with the most frames
-                 * among its last 240, the later one where two have as many. Where a
-                 * launcher started the game, the game's. Null where none has a
-                 * frame to read.
-                 *
-                 * @param {'frames' | 'profile'} read @param {number} [arg]
-                 */
-                presentingLog: async(read, arg)=>{
-                    const first = { frames: (/** @type {number} */ count)=>
-                        firstProcess().log.frames(count),
-                    profile: (/** @type {number} */ worst)=>firstProcess().log.profile(worst) };
-                    /** @type {{ frames: (count: number) => any, profile: (worst: number) => any }
-                     *     | null} */
-                    let presenting = null;
-                    let most = 0;
-                    for (const one of [first, ...standingAcross, ...standingBeside])
-                    {
-                        const frames = await Promise.resolve()
-                            .then(()=>one.frames(PRESENTING_FRAMES)).catch(()=>null);
-                        if (Array.isArray(frames) && frames.length > 0 && frames.length >= most)
-                        {
-                            most = frames.length;
-                            presenting = one;
-                        }
-                    }
-                    return presenting ? presenting[read](/** @type {number} */ (arg)) : null;
-                },
+                countersOf: async id=>[...standingAcross].find(each=>each.id === id)
+                    ?.counters() ?? null,
                 /**
                  * Bytes of a process's memory by its id, the first's, one
                  * running beside it or one in a worker of its own (asked across
@@ -325,10 +283,10 @@ export function processesBeside(deps){
         {
             directory.set(request.id, listed);
         }
-        const { dispose: forgetObjects, shareNames, ...objects } = objectHandlers({
-            table: system.namedObjects,
+        const { dispose: forgetObjects, join: joinNames, ...objects } = objectHandlers({
+            table: system.namedObjects, run: options.run,
             processes: system.processDirectory,
-            wake: (token, result)=>link.call('kernel', 'wake', [token, result]) });
+            wake: (threadId, token)=>void tellOpen(link, 'kernel', 'wake', [threadId, token]) });
         /**
          * Its worker, once open: what the pool lends a process there through.
          *
@@ -373,6 +331,11 @@ export function processesBeside(deps){
                 built: ()=>{
                     image.built();
                     built.settle();
+                },
+                /** Where its figures lie, null once they do not. @param {unknown} places */
+                tables: places=>{
+                    held.tables = places;
+                    events.emit('process-tables', { id: request.id, places });
                 },
             },
             // Everything else that happens to it, for the page subscribed here.
@@ -447,7 +410,7 @@ export function processesBeside(deps){
          * @type {{ worker: import('../host/process-worker.js').ProcessWorker | null,
          *     shown: ReturnType<typeof processDisplay> | null,
          *     client?: Awaited<ReturnType<typeof placeGraphicsClient>>,
-         *     asked: any, holder?: number, attached: boolean }}
+         *     asked: any, holder?: number, attached: boolean, tables?: unknown }}
          */
         const held = { worker: null, shown: null, asked: null, attached: false };
         /** The code it exited with, once it has. @type {number | null} */
@@ -514,8 +477,7 @@ export function processesBeside(deps){
                 },
                 ready: built.promise,
                 diagnostics: ()=>report('diagnostics', []),
-                frames: (/** @type {number} */ count)=>report('frames', [count]),
-                profile: (/** @type {number} */ worst)=>report('profile', [worst]),
+                counters: ()=>(held.tables ? countersAt(held.tables, options.run.memory) : null),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
                     report('read', [address, length]),
                 standing: (/** @type {number} */ journal)=>report('standing', [journal]) };
@@ -598,7 +560,7 @@ export function processesBeside(deps){
                     // The run's foreground window, focus and captured window,
                     // read where the run keeps them.
                     windowCells: system.windows?.cells ?? null,
-                    objectNames: shareNames(options.run),
+                    objectNames: joinNames(),
                     cache: { shared: joined.shared, pageFile: joined.pageFile },
                     // Where the run's store keeps its records in that cache, if it does.
                     records: sharedRecords(translationStore, joined) ?? null,
@@ -691,6 +653,8 @@ export function processesBeside(deps){
                 // Listed no longer before it stops answering: a report asked of
                 // the first process standing never meets a worker going down.
                 ()=>standingAcross.delete(held.asked),
+                // Gone without a word, its tables lie in nobody's memory now.
+                ()=>events.emit('process-tables', { id: request.id, places: null }),
                 ()=>built.settle(),
                 // No word of its memory is written from here on: its frames go with it.
                 ()=>windowsAcross.forEach(id=>system.windows?.unmirror(id)),
@@ -1216,8 +1180,6 @@ export function processesBeside(deps){
             }
             const listed = { id: request.id, image: request.imagePath, beside: /** @type {true} */ (true),
                 diagnostics: ()=>line.current.diagnostics(),
-                frames: (/** @type {number} */ count)=>line.current.log.frames(count),
-                profile: (/** @type {number} */ worst)=>line.current.log.profile(worst),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
                     line.current.debug.read(address, length),
                 hook: (/** @type {number} */ address, /** @type {any} */ how)=>
@@ -1331,31 +1293,64 @@ export function processesBeside(deps){
      * @returns {Promise<number>} the last program's exit code
      */
     const runProcesses = async(runOptions, line = mainLine, nested = false)=>{
-        const code = await line.current.run(runOptions);
-        // Run out: nothing it holds wakes another process now.
-        standing.delete(line.current);
+        /**
+         * The process over: its references go back, and its servers end with it; what they
+         * write before they stop is its to keep. A launcher that started its game and went
+         * is not the end of the run: the game is.
+         *
+         * @returns {Promise<boolean>}  whether a process it started went on after it
+         */
+        const over = async()=>{
+            // Run out: nothing it holds wakes another process now.
+            standing.delete(line.current);
+            if (!line.main || nested)
+            {
+                return false;
+            }
+            let left = false;
+            // A step that fails keeps neither the next from its turn nor the program's own
+            // fault from whoever ran it.
+            await teardown([
+                ()=>classTable.ended(names.get(line.current)),
+                endServices,
+                async()=>{
+                    while (servers.size > 0)
+                    {
+                        await Promise.allSettled([...servers]);
+                    }
+                },
+                async()=>{
+                    left = besides.size > 0;
+                    while (besides.size > 0)
+                    {
+                        await Promise.allSettled([...besides]);
+                    }
+                },
+            ], e=>events.emit('error', { reason: 'teardown', error: e }));
+            return left;
+        };
+        /** @type {number} */
+        let code;
+        try
+        {
+            code = await line.current.run(runOptions);
+        }
+        catch (e){
+            // A program that ended by its own fault is as gone as one that exited; one the
+            // run stopped, or that ran out its time, goes with the run.
+            if (/** @type {any} */ (e)?.reason === 'guest-fault')
+            {
+                await over();
+            }
+            throw e;
+        }
+        if (await over())
+        {
+            // Its code is the run's.
+            code = lastBesideCode;
+        }
         if (line.main && !nested)
         {
-            // Its servers end with it: its references go back, and what they
-            // write before they stop is its to keep.
-            const ending = line.current;
-            await classTable.ended(names.get(ending));
-            endServices();
-            while (servers.size > 0)
-            {
-                await Promise.allSettled([...servers]);
-            }
-            // A launcher that started its game and went is not the end of the
-            // run: the game is, and its code is the run's.
-            if (besides.size > 0)
-            {
-                while (besides.size > 0)
-                {
-                    await Promise.allSettled([...besides]);
-                }
-                noticeExit(lastBesideCode);
-                return lastBesideCode;
-            }
             noticeExit(code);
         }
         return code;
@@ -1430,9 +1425,6 @@ function settled(){
     });
     return { promise, settle };
 }
-
-/** The last frames a process is weighed by for which presents (`presentingLog`): the profiler's ring. */
-const PRESENTING_FRAMES = 240;
 
 /**
  * A process's calls in place alone (`Link.pump`), which are its asks of the run's keeper: a page

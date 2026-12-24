@@ -18,9 +18,8 @@ import {
     REG_DWORD,
     REG_MULTI_SZ,
     REG_SZ,
-    shellFolderDirectories,
-    shellFolders,
 } from './registry.js';
+import { shellFolderDirectories, shellFolders } from '../common/known-folders.js';
 import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { WINDOWS_VERSIONS } from '../kernel32/versions.js';
 import { USER_SID_TEXT } from './tokens.js';
@@ -278,7 +277,12 @@ test('the shell folders are Documents and Settings to XP and Users from 7 on', (
         'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs');
     assert.equal(seven['Common Documents'], 'C:\\Users\\Public\\Documents');
     assert.equal(seven['Common Desktop'], 'C:\\Users\\Public\\Desktop');
-    assert.deepEqual(shellFolders(WINDOWS_VERSIONS.win10), seven);
+    const ten = shellFolders(WINDOWS_VERSIONS.win10);
+    for (const [name, path] of Object.entries(seven))
+    {
+        // Internet Explorer's two went, and no other folder with them.
+        assert.equal(ten[name] === path, name !== 'Cache' && name !== 'Cookies', name);
+    }
 
     for (const folders of [xp, seven])
     {
@@ -573,7 +577,7 @@ test('every shell folder is a directory, each parent before its children', ()=>{
         const folders = shellFolders(windows);
         for (const name of ['Profile', 'Desktop', 'Startup', 'Personal', 'AppData',
             'Local AppData', 'Common Desktop', 'Common Startup', 'Common Documents',
-            'Common AppData', 'Fonts', 'System', 'ProgramFiles', 'CommonFiles'])
+            'Common AppData', 'Fonts', 'System', 'ProgramFiles', 'ProgramFilesCommon', 'My Music'])
         {
             assert.ok(directories.includes(folders[name]), `${windows.name}: ${name}`);
         }

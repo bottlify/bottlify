@@ -13,6 +13,7 @@ import { createMemoryStore } from './memory-store.fixture.js';
 import { createPageFile, createPageFileStore } from './page-file.js';
 import { assembled } from './read-into.fixture.js';
 import { pieceSpace } from './page-space.fixture.js';
+import { bodiesFile, readMapped, writeMapped } from '../../../system/laid-image.js';
 import { cacheSpace } from '../../cache/module.js';
 
 /** A seeded generator (mulberry32): the same programs every run. @param {number} seed */
@@ -380,6 +381,8 @@ test('what is held in memory stays within the bound being written; the rest are 
     assert.equal(kept.bytes, 60 * PIECE_SIZE);
     assert.equal(kept.heldBytes, pageFile.workingBytes(), 'the pieces being written held there');
     assert.equal(pageFile.diagnostics().put, 60, 'each put once, not once a write');
+    assert.equal(pageFile.diagnostics().workingPeak, bound + PIECE_SIZE,
+        'the most held at once: one past the bound, before the oldest is put');
     assert.ok(keeper.figures().cooled > 40, 'past the budget the cache sent them to its disk');
     assert.deepEqual([...store.read('setup.cab', 5 * PIECE_SIZE + 32 * 1024 - 1, 2)],
         [(5 * 32 + 0) & 0xff, (5 * 32 + 1) & 0xff]);
@@ -566,6 +569,10 @@ test('a put the cache has no room for is said once; every write lands whole or i
     assert.ok(unread < landed.length, 'what is in memory reads back');
     assert.equal(said.filter(error=>/no room to bring back/.test(error.message)).length,
         unread > 0 ? 1 : 0, 'a piece not brought back said once');
+    const figures = pageFile.diagnostics();
+    assert.equal(figures.unreadPieces, unread);
+    assert.match(figures.unread ?? '', unread > 0 ? /no room to bring back/ : /^$/,
+        'why, not hidden by how many');
 });
 
 test('a file laid over a source\'s holds the pieces written and no more; one a miss or a full disk'
@@ -608,6 +615,76 @@ test('a file laid over a source\'s holds the pieces written and no more; one a m
     store.remove('big.pak');
     store.remove('other');
     assert.equal(pageFile.workingBytes(), 0);
+});
+
+test('a snapshot is read by its place alone, on any thread, as the file was: its own pieces, holes'
+    + ' and what is a source\'s still', async()=>{
+    const { space, keeper } = await pieceSpace(cacheSpace);
+    const pageFile = createPageFile(space);
+    const store = createPageFileStore(pageFile);
+    const { source, shipped, fetchedAgain } = missingSource(()=>1);
+    const { path, bytes } = shipped[2];
+    // The source's blocks as a bundle's lie: bodies by number, a quarter of a piece each.
+    const under = { space: 'blocks', prefix: 'b/', firstBlock: 3, blockSize: BLOCK,
+        size: bytes.length, atOnce: true, missing: [] };
+    source.placeOf = ()=>under;
+    store.over('big.pak', source, path, bytes.length);
+    fetchedAgain(()=>store.write('big.pak', PIECE_SIZE + 5, Uint8Array.of(1, 2, 3)));
+    store.truncate('big.pak', 3 * PIECE_SIZE);
+    store.write('big.pak', 5 * PIECE_SIZE + 9, Uint8Array.of(4));
+    const size = /** @type {{ size: number }} */ (store.stat('big.pak')).size;
+    const was = fetchedAgain(()=>store.read('big.pak', 0, size));
+
+    const contents = store.contents?.('big.pak');
+    const place = contents?.paged?.place?.();
+    assert.ok(place);
+    // Told in words, as another thread hears of it.
+    const words = new Int32Array(512);
+    const layout = { base: 0x10000, size: 0x10000, runs: [], delta: 0, relocations: null,
+        imageBaseAt: -1, width: /** @type {4} */ (4), writable: [] };
+    assert.ok(writeMapped(words, 7, 500, { layout, place }) > 0);
+    const told = readMapped(words, 7).place;
+    const below = bodiesFile({ with: (name, read)=>{
+        const at = (Number(name.slice(2)) - 3) * BLOCK;
+        return read(bytes.subarray(at, at + BLOCK));
+    } }, /** @type {any} */ (told.under));
+    const file = bodiesFile(space, told, undefined, false, undefined, below);
+    const read = ()=>{
+        const out = new Uint8Array(size);
+        assert.equal(file.read(0, out), true);
+        return digest(out);
+    };
+    assert.equal(read(), digest(was));
+    // Written over, cut and gone, the file is another; the snapshot is not.
+    store.write('big.pak', PIECE_SIZE, new Uint8Array(PIECE_SIZE).fill(9));
+    store.write('big.pak', 5 * PIECE_SIZE, Uint8Array.of(8));
+    assert.equal(read(), digest(was));
+    store.remove('big.pak');
+    assert.equal(read(), digest(was));
+    contents?.paged?.release();
+    assert.equal(keeper.under('pages/').bodies, 0, 'its pieces and its list are let go of');
+});
+
+test('a snapshot with a piece no thread can read at once has no place', async()=>{
+    const { space } = await pieceSpace(cacheSpace);
+    const store = createPageFileStore(createPageFile(space));
+    const { source, shipped } = missingSource(()=>1);
+    const { path, bytes } = shipped[0];
+    store.over('a', source, path, bytes.length);
+    const size = bytes.length;
+    for (const [place, cut] of /** @type {[any, number][]} */ ([[null, size],
+        [{ atOnce: false, blockSize: BLOCK, size }, size],
+        [{ atOnce: true, blockSize: 300_000, size }, size],
+        // Zeroes past the cut, where the source has bytes.
+        [{ atOnce: true, blockSize: BLOCK, size }, size - 1]]))
+    {
+        source.placeOf = ()=>place;
+        store.truncate('a', cut);
+        store.truncate('a', size);
+        const contents = store.contents?.('a');
+        assert.equal(contents?.paged?.place?.(), null, JSON.stringify(place));
+        contents?.paged?.release();
+    }
 });
 
 test('growing a shared piece allocates only its final size and preserves the snapshot', async()=>{

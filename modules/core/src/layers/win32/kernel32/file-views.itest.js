@@ -19,7 +19,7 @@ import {
 } from '../../../../../../tools/fixtures/file-programs.mjs';
 import {
     MAP_READ, MAP_WRITE, MIB, NEW, PAGE_READONLY, PAGE_READWRITE, READ, WRITE, error, machine, map,
-    open, peek, poke, section, unmap, writeWord,
+    open, overMade, peek, poke, section, unmap, writeWord,
 } from '../../../../../../tools/fixtures/file-views.mjs';
 
 /** @typedef {import('../../../../../../tools/fixtures/file-programs.mjs').Step} Step */
@@ -158,8 +158,8 @@ test('a run counts the views read whole, by why', { timeout: 60000 }, async t=>{
         assert.deepEqual(wordsOf(await app.files.read(JOURNAL)), [wordAt(0x40000)]);
         return copiedOf(app);
     };
-    assert.deepEqual(await counts(true), { small: 1, own: 1 });
-    assert.deepEqual(await counts(false), { awaited: 2, small: 1, own: 1 });
+    assert.deepEqual(await counts(true), { small: 1 });
+    assert.deepEqual(await counts(false), { awaited: 2, small: 1 });
 });
 
 for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
@@ -325,4 +325,31 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             assert.ok(out && Buffer.compare(out, data) === 0, 'the file is the view');
         });
     }
+}
+
+for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
+{
+    test(`a large file the program made is mapped without reading it whole (${bits}-bit)`,
+        { timeout: 60000 }, async t=>{
+            const size = 32 * MIB;
+            const touched = [0, 5 * MIB + 4096, 17 * MIB + 8, size - 4];
+            const source = await countedBundle({ 'data.bin': patterned(size) });
+            t.after(()=>source.cleanup());
+            const app = await createApp({ ...machine(bits), bundle: source.bundle,
+                executable: programOf(bits, overMade([open('f', 'data.bin', READ | WRITE),
+                    section('s', 'f', PAGE_READWRITE), map('v', 's'),
+                    ...touched.map(at=>peek('v', at)), ...writeWord('f', 5 * MIB + 4096),
+                    peek('v', 5 * MIB + 4096), peek('v', 5 * MIB + 4100), unmap('v')])) });
+            t.after(()=>app.dispose());
+            assert.equal(await app.run({ timeoutMs: 50000 }), 0);
+            assert.deepEqual(wordsOf(await app.files.read(JOURNAL)),
+                [...touched.map(wordAt), NEW, wordAt(5 * MIB + 4100)]);
+            const metrics = (/** @type {string} */ name)=>app.diagnostics().find(
+                (/** @type {any} */ layer)=>layer.name === name).metrics;
+            assert.equal(copiedOf(app), undefined, 'nothing read whole');
+            const { frames } = metrics('cpu');
+            assert.ok(frames.held <= 128, `${frames.held} frames held for four touched`);
+            assert.equal(metrics('filesystem').pageFile.outstanding, 0, 'its pieces let go of');
+            t.diagnostic(`${frames.held} frames held`);
+        });
 }

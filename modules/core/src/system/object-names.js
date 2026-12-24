@@ -5,24 +5,35 @@
  */
 
 /**
- * One writer (the run) publishes existing synchronization objects to its
- * workers. The object and its reference count stay with the owner. A miss,
- * a long name or a full directory uses the regular link lookup.
+ * The run's names: one table of what each stands for, a number for each that
+ * is never another's, and who holds how many references (`NameHolds`). The
+ * object stays with the thread the table is on; to the processes in workers
+ * of their own it publishes a directory of names, kinds and numbers in the
+ * run's memory. A name the directory has no place for - a miss, a long name,
+ * a full directory - is looked up across the link.
  */
 
-import { createTableMemory, openTable, RoomRefused, tableBytes } from '@bottlify/cellar';
+import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
+import { KeyedRows } from './keyed-rows.js';
 
-// One run page including the slot table, bucket handles and exact UTF-16 keys.
-const SHAPE = { rows: 128, slots: true, columns: ['length'] };
+// One run page: the slot table, bucket handles and exact UTF-16 keys.
+const SHAPE = { rows: 128, slots: true, columns: ['length', 'number'] };
 const TABLE = tableBytes(SHAPE);
 const BUCKETS = 512;
 const PROBES = 8;
 const UNITS = 224;
 const BYTES = TABLE + BUCKETS * 4 + SHAPE.rows * UNITS * 2;
 const LENGTH = 2;
+const NUMBER = 3;
 
 /** @typedef {ReturnType<typeof createTableMemory>} NameMemory */
-/** @typedef {Pick<import('@bottlify/cellar').MemoryHandle, 'place' | 'give' | 'memory'>} Run */
+/** @typedef {import('./slot-rows.js').Run} Run */
+
+/**
+ * What a name stands for. `id` and `name` are the table's to set.
+ *
+ * @typedef {{ kind: string, object: any, refs: number, id?: number, name?: string }} Named
+ */
 
 /** @param {string} kind */
 const typeOf = kind=>kind === 'event' ? 1 : kind === 'semaphore' ? 2 : kind === 'mutex' ? 3 : 0;
@@ -63,58 +74,52 @@ export class ObjectNames {
         return true;
     }
 
-    // Only the owner writes buckets. The generation must cover both the
-    // spelling and the kind read by a worker. No name is accepted by hash.
-    /** @param {string} name @param {number} [type] */
-    find(name, type = 0){
-        if (name.length > UNITS)
-        {
-            return 0;
-        }
+    /**
+     * The bucket of a name, or -1. Only the run's thread writes buckets, and
+     * no name is accepted by its hash.
+     *
+     * @param {string} name
+     */
+    #bucket(name){
         const start = bucketOf(name);
-        for (let i = 0; i < PROBES; i++)
+        for (let i = 0; i < PROBES && name.length <= UNITS; i++)
         {
-            const handle = Atomics.load(this.buckets, (start + i) & (BUCKETS - 1));
-            if (!handle)
-            {
-                continue;
-            }
-            const row = this.slots.slot(handle);
+            const bucket = (start + i) & (BUCKETS - 1);
+            const row = this.slots.slot(Atomics.load(this.buckets, bucket));
             if (row >= 0 && this.matches(row, name))
             {
-                const taken = type && this.slots.get(row, 0) !== type;
-                if (this.slots.slot(handle) === row)
-                {
-                    return taken ? -1 : handle;
-                }
+                return bucket;
             }
         }
-        return 0;
+        return -1;
     }
 
-    /** @param {string} kind @param {string} name @param {boolean} probe */
+    /**
+     * What the run's `peek` answers, or undefined where it has to be asked.
+     *
+     * @param {string} kind @param {string} name @param {boolean} probe
+     */
     peek(kind, name, probe){
-        const type = typeOf(kind);
-        const handle = type && this.find(name, type);
-        return !handle ? undefined : handle < 0 ? { taken: true }
-            : probe ? true : { id: handle * 2 };
-    }
-
-    /** Resolve once on the run when the worker takes its first reference.
-     * @param {number} id */
-    nameOf(id){
-        const row = this.slots.slot(id / 2);
-        if (row < 0)
+        const bucket = typeOf(kind) ? this.#bucket(name) : -1;
+        if (bucket < 0)
         {
-            return null;
+            return undefined;
         }
-        const start = row * UNITS;
-        const end = start + this.slots.get(row, LENGTH);
-        return String.fromCharCode(...this.keys.subarray(start, end));
+        const handle = Atomics.load(this.buckets, bucket);
+        const row = this.slots.slot(handle);
+        if (row < 0 || !this.matches(row, name))
+        {
+            return undefined;
+        }
+        const taken = this.slots.get(row, 0) !== typeOf(kind);
+        const id = this.slots.get(row, NUMBER);
+        // The generation covers the spelling, the kind and the number read.
+        return this.slots.slot(handle) !== row ? undefined
+            : taken ? { taken: true } : probe ? true : { id };
     }
 
-    /** @param {string} name @param {string} kind */
-    publish(name, kind){
+    /** @param {string} name @param {string} kind @param {number} id */
+    publish(name, kind, id){
         const type = typeOf(kind);
         if (!type || name.length > UNITS)
         {
@@ -134,7 +139,7 @@ export class ObjectNames {
             {
                 return;
             }
-            if (handle > 0x3fffffff)
+            if (handle > 0x7fffffff)
             {
                 this.slots.release(handle);
                 return;
@@ -145,6 +150,7 @@ export class ObjectNames {
                 Atomics.store(this.keys, row * UNITS + j, name.charCodeAt(j));
             }
             this.slots.set(row, LENGTH, name.length);
+            this.slots.set(row, NUMBER, id);
             Atomics.store(this.buckets, bucket, handle);
             return;
         }
@@ -152,104 +158,190 @@ export class ObjectNames {
 
     /** @param {string} name */
     remove(name){
-        const handle = this.find(name);
-        if (handle)
+        const bucket = this.#bucket(name);
+        if (bucket >= 0)
         {
-            const start = bucketOf(name);
-            for (let i = 0; i < PROBES; i++)
-            {
-                const bucket = (start + i) & (BUCKETS - 1);
-                if (Atomics.load(this.buckets, bucket) === handle)
-                {
-                    Atomics.store(this.buckets, bucket, 0);
-                    this.slots.release(handle);
-                    return;
-                }
-            }
+            this.slots.release(Atomics.exchange(this.buckets, bucket, 0));
         }
     }
 }
 
-/** @extends {Map<string, { kind: string, object: any, refs: number }>} */
+/** @extends {Map<string, Named>} */
 export class RunNames extends Map {
     /** @type {ObjectNames | null} */
     #directory = null;
+    /** Each name by its number, while a link asks by it. @type {KeyedRows | null} */
+    #numbered = null;
     #readers = 0;
+    #next = 1;
 
-    /** @param {Run} run */
-    join(run){
+    /** @param {Run} [run] */
+    constructor(run){
+        super();
+        this.run = run;
+    }
+
+    /** A link that asks by number and reads the directory, until it leaves. */
+    join(){
+        const { run } = this;
+        if (!run)
+        {
+            throw new Error('The names of no run cannot be shared');
+        }
         if (!this.#directory)
         {
-            let at;
+            const at = run.place(BYTES);
+            const directory = new ObjectNames(
+                createTableMemory({ ...SHAPE, memory: run.memory, at }));
+            directory.buckets.fill(0);
+            this.#directory = directory;
             try
             {
-                at = run.place(BYTES);
-                const memory = createTableMemory({ ...SHAPE, memory: run.memory, at });
-                const directory = new ObjectNames(memory);
-                directory.buckets.fill(0);
-                for (const [name, entry] of this)
+                this.#numbered = new KeyedRows(run, []);
+                for (const entry of this.values())
                 {
-                    directory.publish(name, entry.kind);
+                    this.#show(entry);
                 }
-                this.#directory = directory;
             }
             catch (e){
-                if (at !== undefined)
-                {
-                    run.give(at);
-                }
-                if (e instanceof RoomRefused)
-                {
-                    return null;
-                }
+                this.#hide();
                 throw e;
             }
         }
         this.#readers++;
-        return this.#directory;
+        return this.#directory.memory;
     }
 
-    /** @param {Run} run */
-    leave(run){
-        if (this.#directory && --this.#readers === 0)
+    leave(){
+        if (--this.#readers === 0)
         {
-            const at = this.#directory.memory.at ?? 0;
-            this.#directory = null;
-            run.give(at);
+            this.#hide();
         }
     }
 
-    /** @param {string} name @param {{ kind: string, object: any, refs: number }} entry */
+    /** @param {Named} entry */
+    #show(entry){
+        const { id, name, kind } = /** @type {Required<Named>} */ (entry);
+        this.#numbered?.add(id, entry);
+        this.#directory?.publish(name, kind, id);
+    }
+
+    #hide(){
+        this.#numbered?.dispose();
+        this.run?.give(this.#directory?.memory.at ?? 0);
+        this.#numbered = null;
+        this.#directory = null;
+    }
+
+    /** @param {number} id @returns {Named | undefined} */
+    numbered(id){
+        const row = this.#numbered?.find(id) ?? -1;
+        return row < 0 ? undefined : this.#numbered?.objects[row];
+    }
+
+    /** @param {string} name @param {Named} entry */
     set(name, entry){
-        if (this.#directory)
-        {
-            const old = this.get(name);
-            if (old?.object !== entry.object || old?.kind !== entry.kind)
-            {
-                if (old)
-                {
-                    this.#directory.remove(name);
-                }
-                this.#directory.publish(name, entry.kind);
-            }
-        }
+        this.delete(name);
+        entry.id = this.#next++;
+        entry.name = name;
+        this.#show(entry);
         return super.set(name, entry);
     }
 
     /** @param {string} name */
     delete(name){
-        this.#directory?.remove(name);
+        const entry = this.get(name);
+        if (entry)
+        {
+            this.#numbered?.remove(/** @type {number} */ (entry.id));
+            this.#directory?.remove(name);
+        }
         return super.delete(name);
     }
 
     clear(){
-        if (this.#directory)
+        for (const name of this.keys())
         {
-            for (const name of this.keys())
+            this.delete(name);
+        }
+    }
+}
+
+/** The column of how many references a holder has. */
+const REFS = 1;
+
+/**
+ * What one holder - a process, or a link to some - holds of the run's names:
+ * its end takes back all of it, as a process's exit closes every handle.
+ * A name goes with its last reference, whoever holds it.
+ */
+export class NameHolds {
+    /** @param {RunNames} names */
+    constructor(names){
+        this.names = names;
+        this.rows = new KeyedRows(names.run, ['refs']);
+    }
+
+    /** The name a number stands for among those held. @param {number} id @returns {Named | undefined} */
+    held(id){
+        return this.rows.objects[this.rows.find(id)];
+    }
+
+    /**
+     * One more reference. Refused for want of room, a name this was to be the
+     * first holder of goes: nobody would ever drop it.
+     *
+     * @param {Named} entry
+     */
+    take(entry){
+        const id = /** @type {number} */ (entry.id);
+        const { rows } = this;
+        let row = rows.find(id);
+        const refs = row < 0 ? 0 : rows.get(row, REFS);
+        if (row < 0)
+        {
+            try
             {
-                this.#directory.remove(name);
+                row = rows.add(id, entry);
+            }
+            catch (e){
+                this.#less(entry, 0);
+                throw e;
             }
         }
-        super.clear();
+        rows.set(row, REFS, refs + 1);
+        entry.refs++;
+    }
+
+    /** @param {Named} entry */
+    drop(entry){
+        const id = /** @type {number} */ (entry.id);
+        const { rows } = this;
+        const row = rows.find(id);
+        if (row >= 0)
+        {
+            const left = rows.get(row, REFS) - 1;
+            rows.set(row, REFS, left);
+            if (left === 0)
+            {
+                rows.remove(id);
+            }
+        }
+        this.#less(entry, 1);
+    }
+
+    /** @param {Named} entry @param {number} by */
+    #less(entry, by){
+        entry.refs -= by;
+        const name = /** @type {string} */ (entry.name);
+        if (entry.refs <= 0 && this.names.get(name) === entry)
+        {
+            this.names.delete(name);
+        }
+    }
+
+    end(){
+        this.rows.forEach(row=>this.#less(this.rows.objects[row], this.rows.get(row, REFS)));
+        this.rows.dispose();
     }
 }

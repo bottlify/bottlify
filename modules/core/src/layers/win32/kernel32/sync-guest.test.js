@@ -20,7 +20,8 @@ import { compiledAt } from '../../../system/guest-code.js';
 import { COMPILED } from './sync-guest.calls.js';
 import * as sources from './sync-guest.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
-import { EVENT_TAG, MIRROR, MUTEX_TAG, SEMAPHORE_TAG } from '../../kernel/internal/event-mirror.js';
+import { EVENT_TAG, HANDLE_WORD, MUTEX_TAG, SEMAPHORE_TAG }
+    from '../../kernel/internal/handle-words.js';
 import { EVENT_WORD, MUTEX_WORD, SEMAPHORE_WORD } from '../../kernel/internal/sync-words.js';
 
 /** @typedef {import('../../../../scripts/guest-code/equivalence.mjs').Case} Case */
@@ -31,6 +32,8 @@ const TABLE = DATA;
 const WORDS = DATA + 0x100;
 const PREVIOUS = DATA + 0x200;
 const READY = DATA + 0x208;
+/** Few enough for a word no other thread changes here. */
+const LOOKS = 3;
 const THREADS = [DATA + 0x400, DATA + 0x800];
 const HANDLES = 32;
 /** Where a 32-bit thread's last error is. */
@@ -42,10 +45,12 @@ const placedOf = (/** @type {32 | 64} */ bits)=>Object.fromEntries(
     Object.entries(COMPILED).map(([name, fn])=>{
         const record = /** @type {any} */ (fn.at(bits));
         return [name, { ...record, code: compiledAt(record, 0, 0,
-            name.startsWith('Sleep') ? { READY_WORD: READY } : { HANDLE_WORDS: TABLE }) }];
+            name.startsWith('Sleep') ? { READY_WORD: READY } : { HANDLE_WORDS: TABLE,
+                ...name === 'WaitForSingleObject' ? { MUTEX_LOOKS: LOOKS } : {} }) }];
     }));
 sources.HANDLE_WORDS[0] = TABLE;
 sources.READY_WORD[0] = READY;
+sources.MUTEX_LOOKS[0] = LOOKS;
 const { same } = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined,
     /** @type {any} */ (placedOf(64)));
 /** The host's stand-in: here only that it was reached. */
@@ -57,9 +62,10 @@ test('the constants the guest code reads are the kernel\'s', async()=>{
     const literal = name=>Number(new RegExp(`^const ${name} = (0x[0-9a-f]+|\\d+);`, 'm')
         .exec(text)?.[1]);
     for (const [name, value] of Object.entries({ EVENT_TAG, MUTEX_TAG, SEMAPHORE_TAG,
-        CLEAR: MIRROR.CLEAR, SET: MIRROR.SET, INVALID: MIRROR.INVALID,
+        INVALID: HANDLE_WORD.INVALID,
         SIGNALLED: EVENT_WORD.SIGNALLED, MANUAL: EVENT_WORD.MANUAL,
-        RECURSION: MUTEX_WORD.RECURSION, OWNER_SHIFT: MUTEX_WORD.OWNER_SHIFT,
+        RECURSION: MUTEX_WORD.RECURSION, MUTEX_HOST: MUTEX_WORD.HOST,
+        OWNER_SHIFT: MUTEX_WORD.OWNER_SHIFT,
         HOST: SEMAPHORE_WORD.HOST, COUNT: SEMAPHORE_WORD.COUNT }))
     {
         assert.equal(literal(name), value, name);
@@ -90,13 +96,13 @@ test('every call in the guest answers and writes as its JavaScript, whichever th
         const bytes = new Uint8Array(0x204);
         const view = new DataView(bytes.buffer);
         const who = next() % 2;
-        // Each handle's word: an object's own, a mirrored state, or nothing.
+        // Each handle's word: an object's own, NULL's, or nothing.
         for (let slot = 0; slot < HANDLES; slot++)
         {
             const own = WORDS + (slot % 8) * SEMAPHORE_WORD.SIZE;
             const kinds = [own | SEMAPHORE_TAG, own | SEMAPHORE_TAG, own | EVENT_TAG,
-                own | EVENT_TAG, own | MUTEX_TAG, own | MUTEX_TAG, MIRROR.NONE, MIRROR.CLEAR,
-                MIRROR.SET, MIRROR.INVALID];
+                own | EVENT_TAG, own | MUTEX_TAG, own | MUTEX_TAG, HANDLE_WORD.NONE,
+                HANDLE_WORD.INVALID];
             view.setUint32(slot * 4, kinds[next() % kinds.length] >>> 0, true);
         }
         for (let one = 0; one < 8; one++)
@@ -210,31 +216,64 @@ test('a mutex is taken free or by its owner again, and given back by its owner a
     }
 });
 
+test('a wait looks at a mutex another holds as often as it is told, and takes it once it is free',
+    ()=>{
+        // The JavaScript alone, over a word another thread lets go of at the
+        // nth look: the bytes are held to it above.
+        /** @param {number} timeout @param {number} freeAt @param {number} [kept] */
+        const wait = (timeout, freeAt, kept = 0)=>{
+            let looks = 0;
+            let word = mine(OTHER, 1) | kept;
+            const answer = sources.WaitForSingleObject(/** @type {any} */ ({
+                pointerBytes: 4, teb: ()=>THREADS[0], host: ()=>'host',
+                u32: (/** @type {number} */ at)=>{
+                    if (at === TABLE + 4)
+                    {
+                        return (WORDS | MUTEX_TAG) >>> 0;
+                    }
+                    if (at !== WORDS)
+                    {
+                        return ME;
+                    }
+                    word = looks++ >= freeAt ? 0 : word;
+                    return word >>> 0;
+                },
+                /** @param {number} _at @param {number} expected @param {number} value */
+                compareExchange: (_at, expected, value)=>{
+                    const held = word >>> 0;
+                    word = held === expected ? value : word;
+                    return held;
+                },
+            }), 4, timeout);
+            return [answer, looks, word >>> 0];
+        };
+        assert.deepEqual(wait(FOREVER, 2), [0, 3, mine(ME, 1)], 'free at the second look again');
+        assert.deepEqual(wait(FOREVER, LOOKS), [0, LOOKS + 1, mine(ME, 1)], 'at the last');
+        assert.deepEqual(wait(FOREVER, 99), ['host', LOOKS + 1, mine(OTHER, 1)], 'never');
+        assert.deepEqual(wait(0, 2), ['host', 1, mine(OTHER, 1)], 'a poll looks once');
+        assert.deepEqual(wait(FOREVER, 99, MUTEX_WORD.HOST).slice(0, 2), ['host', 1],
+            'one a thread is queued on is the host\'s at once');
+    });
+
 test('a handle with no word of its own, NULL and what is no handle of the table\'s', ()=>{
     const of = (/** @type {string} */ name, /** @type {number} */ handle,
         /** @type {number} */ table, /** @type {number[]} */ ...rest)=>
         calls(name, 0, 0, rest, { handle, table });
-    // A mirrored event: what its state alone answers.
-    assert.equal(of('WaitForSingleObject', HANDLE | 3, MIRROR.CLEAR, 0)[0], TIMEOUT);
-    assert.equal(of('WaitForSingleObject', HANDLE, MIRROR.CLEAR, 1)[0], 'host');
-    assert.equal(of('WaitForSingleObject', HANDLE, MIRROR.SET, 0)[0], 'host');
-    assert.deepEqual([of('SetEvent', HANDLE | 3, MIRROR.SET)[0], of('SetEvent', HANDLE,
-        MIRROR.CLEAR)[0], of('ResetEvent', HANDLE, MIRROR.CLEAR)[0],
-    of('ResetEvent', HANDLE, MIRROR.SET)[0]], [1, 'host', 1, 'host']);
     // NULL fails with ERROR_INVALID_HANDLE whatever the timeout; 1 to 3 are the console's.
     for (const timeout of [0, 5, FOREVER])
     {
-        assert.deepEqual(of('WaitForSingleObject', 0, MIRROR.INVALID, timeout).slice(0, 1)
-            .concat(of('WaitForSingleObject', 0, MIRROR.INVALID, timeout)[2]), [FAILED, 6]);
-        assert.deepEqual(of('WaitForSingleObject', 3, MIRROR.INVALID, timeout)[2], 0);
+        assert.deepEqual(of('WaitForSingleObject', 0, HANDLE_WORD.INVALID, timeout).slice(0, 1)
+            .concat(of('WaitForSingleObject', 0, HANDLE_WORD.INVALID, timeout)[2]), [FAILED, 6]);
+        assert.deepEqual(of('WaitForSingleObject', 3, HANDLE_WORD.INVALID, timeout)[2], 0);
     }
     for (const name of ['WaitForSingleObject', 'SetEvent', 'ResetEvent', 'ReleaseMutex'])
     {
         const rest = name === 'WaitForSingleObject' ? [0] : [];
-        assert.equal(of(name, HANDLE, MIRROR.NONE, ...rest)[0], 'host', name);
+        assert.equal(of(name, HANDLE, HANDLE_WORD.NONE, ...rest)[0], 'host', name);
         for (const handle of [EVENT_SLOTS * 4, 0xffffffff, 0xfffffff6])
         {
-            assert.equal(of(name, handle, MIRROR.CLEAR, ...rest)[0], 'host', name);
+            // The word there would be an event's: it is not read.
+            assert.equal(of(name, handle, WORDS | EVENT_TAG, ...rest)[0], 'host', name);
         }
     }
 });

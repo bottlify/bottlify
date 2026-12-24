@@ -25,7 +25,9 @@
 
 import { createTexts } from './text.js';
 import { readGuid, parseGuid } from '../../../system/guid.js';
-import { createPort, verifyGuestRange } from '../../../system/port.js';
+import { createPort, observed, verifyGuestRange } from '../../../system/port.js';
+import { guestException } from './raise.js';
+import { STATUS } from '../ntdll/status.js';
 import { ByteRange } from '../../../system/byte-range.js';
 
 /**
@@ -140,6 +142,83 @@ export function createGuest(memory, pointerSize = 4, canWriteDirectly){
         },
     };
     return guest;
+}
+
+/** A page, the least a program's access is told apart by. */
+const PAGE = 4096;
+
+/**
+ * The guest's memory as the program may touch it: a page that is not there, or closed to it, is
+ * its access violation, where the engine's own reads go through. For a handler that answers a
+ * bad pointer rather than fault on it, which calls `begin` first: pages may have changed since.
+ *
+ * @param {Guest} guest
+ * @param {(address: number, length: number, write: boolean) => number} span  how many of the
+ *     bytes from an address the program may read or write
+ * @returns {Guest & { begin: () => void }}
+ */
+export function createProgramGuest(guest, span){
+    // The last pages found open, for reading and for writing: a string is scanned and then read.
+    const open = [{ from: 0, to: 0 }, { from: 0, to: 0 }];
+    /** `span`, by whole pages, of those not known. @type {typeof span} */
+    const touched = (address, length, write)=>{
+        const known = open[write ? 1 : 0];
+        if (address < known.from || address + length > known.to)
+        {
+            const from = address - address % PAGE;
+            const end = Math.ceil((address + length) / PAGE) * PAGE;
+            known.from = from;
+            known.to = from + span(from, end - from, write);
+        }
+        return Math.min(Math.max(known.to - address, 0), length);
+    };
+    /** @param {boolean} write */
+    const refused = write=>guestException(STATUS.ACCESS_VIOLATION, 0, [write ? 1 : 0]);
+    const asked = (/** @type {boolean} */ write)=>
+        (/** @type {number} */ address, /** @type {number} */ length)=>{
+            if (length > 0 && touched(address, length, write) < length)
+            {
+                throw refused(write);
+            }
+        };
+    /**
+     * A string's units, up to a limit in bytes: asked for a page at a time as the scan comes to
+     * it, each stretch twice the last, since most strings end in their first.
+     *
+     * @param {import('./text.js').Text} text
+     */
+    const scan = text=>(/** @type {number} */ address, limit = 8192)=>{
+        for (let done = 0, size = PAGE - address % PAGE; done < limit; size *= 2)
+        {
+            const wanted = Math.min(size + size % text.unit, limit - done);
+            const room = touched(address + done, wanted, false);
+            const units = Math.floor(room / text.unit);
+            const length = units === 0 ? 0 : text.span(address + done, units);
+            if (length < units)
+            {
+                return done / text.unit + length;
+            }
+            if (room < wanted)
+            {
+                throw refused(false);
+            }
+            done += units * text.unit;
+            if (units === 0)
+            {
+                break;
+            }
+        }
+        return Math.floor(limit / text.unit);
+    };
+    const index = scan(guest.A);
+    const program = createGuest({ ...observed(guest, { read: asked(false), writing: asked(true) }),
+        scanCString: (address, limit)=>({ index: index(address, limit) }),
+        scanWideString: scan(guest.W) }, guest.pointerSize);
+    return Object.assign(program, { begin(){
+        open.forEach(known=>{
+            known.to = known.from;
+        });
+    } });
 }
 
 /**

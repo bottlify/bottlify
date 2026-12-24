@@ -30,12 +30,13 @@ export const spareCount = pages=>(pages.demand() > 0 ? 0
 
 /**
  * `length` spare pages in a row, or null. A take as long as the run another asked for would
- * be given that run, so it is none.
+ * be given that run, so it is none. Below a program's homes only where they are free:
+ * `'stays'`, a take's own kind, has the cache's bodies leave there and waits for it.
  *
  * @param {WorkspaceRun} run @param {number} length @returns {number | null}  where they lie
  */
 export function takeSpare({ pages }, length){
-    const taken = length === pages.run()?.length ? null : pages.takeRun(length);
+    const taken = length === pages.run()?.length ? null : pages.takeRun(length, 1, 'stays-here');
     return taken === null ? null : taken.page * PAGE_BYTES;
 }
 
