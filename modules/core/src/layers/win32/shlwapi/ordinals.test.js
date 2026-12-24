@@ -26,11 +26,13 @@ const VT_DISPATCH = 9;
  * into the guest are JavaScript functions at made-up entry points.
  *
  * @param {Record<string, Record<string, (args: number[]) => any>>} [libraries]
+ * @param {4 | 8} [pointerSize]
  */
-function machine(libraries = {}){
+function machine(libraries = {}, pointerSize = /** @type {4 | 8} */ (4)){
     /** @type {Map<number, (args: any[]) => number>} */
     const guest = new Map();
     const m = shlwapiMachine({
+        pointerSize,
         library: name=>(libraries[name] ? Object.fromEntries(Object.entries(libraries[name])
             .map(([key, handler])=>[key, { handler }])) : undefined),
         drive: steps=>{
@@ -186,6 +188,32 @@ test('SHPackDispParams puts the pairs in the variants last first', ()=>{
         'an empty type packed as a 4-byte integer');
     assert.equal(call.handler([params, 0, 0]), S_OK);
     assert.deepEqual([m.dwordAt(params), m.dwordAt(params + 8)], [0, 0], 'no arguments, no array');
+});
+
+test('SHPackDispParams at 64 bits: variants of 24 bytes, an address in one whole', ()=>{
+    const m = machine({}, 8);
+    const params = m.put('', false, 64);
+    const vars = m.put('', false, 160);
+    m.memory.fill(0xc0, params, params + 32);
+    m.memory.fill(0xc0, vars, vars + 160);
+    const VT_R8 = 5;
+    const VT_BYREF = 0x4000;
+    const half = new Uint32Array(Float64Array.of(-2.25).buffer);
+    // Each slot's low dword and its high one, an int's whatever the caller left there.
+    const passed = [[VT_BSTR, 0], [0x90001000 | 0, 1], [0, 7], [10, 7], [VT_R8, 0],
+        [half[0], half[1]], [VT_I4 | VT_BYREF, 0], [0x1000, 2]];
+    const args = Object.assign([params, vars, 4, ...passed.map(([low])=>low)],
+        { high: [0, 0, 0, ...passed.map(([, high])=>high)] });
+    assert.equal(m.fns.SHPackDispParams.handler(args), S_OK);
+    const at = (/** @type {number} */ address)=>m.view.getBigUint64(address, true);
+    assert.deepEqual([at(params), at(params + 8), m.dwordAt(params + 16), m.dwordAt(params + 20)],
+        [BigInt(vars), 0n, 4, 0]);
+    assert.equal(m.memory[params + 24], 0xc0, 'and nothing past the structure');
+    assert.deepEqual([3, 1].map(i=>[m.view.getUint16(vars + i * 24, true), at(vars + i * 24 + 8)]),
+        [[VT_BSTR, 0x190001000n], [VT_R8, new BigUint64Array(half.buffer)[0]]]);
+    assert.deepEqual([m.view.getUint16(vars, true), at(vars + 8)],
+        [VT_I4 | VT_BYREF, 0x200001000n]);
+    assert.deepEqual([m.view.getUint16(vars + 48, true), m.dwordAt(vars + 56)], [VT_I4, 10]);
 });
 
 test('GUIDFromStringA reads a braced GUID and nothing else', ()=>{
