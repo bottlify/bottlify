@@ -920,13 +920,14 @@ export function engineContractProblem(engineModule, url){
  *     => [string, Uint8Array][]} [seedRecords]  Of a store's records (name, bytes), the ones
  *     a seed for this translator needs: its region records and the modules they name.
  * @property {(image: { from: number, end: number, words: Int32Array, at: number,
- *     live: () => boolean, shared?: import('@bottlify/cellar').SharedIndex,
+ *     changed: Int32Array, live: () => boolean, shared?: import('@bottlify/cellar').SharedIndex,
  *     place?: import('../../system/laid-image.js').BodiesPlace,
  *     maps?: { look: (key: string) => 'hot' | 'cold' | null,
  *         put: (key: string, map: Uint8Array) => boolean },
  *     bring?: (key: string) => Promise<boolean> }) => void} [imageMapped]  An image the
  *     process mapped from its file: its addresses, its word all executors share (`words` at
- *     `at`, 0 as it is mapped) and whether it is mapped still. The executor told the rest too -
+ *     `at`, 0 as it is mapped), a bit by 64 KiB of the space that are no longer the file's
+ *     (`changed`) and whether it is mapped still. The executor told the rest too -
  *     where the file lies in the run's cache (`shared`), a space of it to keep what a
  *     translator finds there, and what brings a block of the file back - may have it scanned.
  * @property {(adapter: TranslatorPort) => void} [attachTranslator]  A translation worker lent

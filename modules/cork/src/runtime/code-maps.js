@@ -75,6 +75,18 @@ export const withCodeMap = (reader, place, read)=>
     reader.with(`${CODE_MAPS}/${codeMapKey(place)}`, map=>(isCodeMap(map) ? read(map) : undefined));
 
 /**
+ * Whether the code at an address of an image is the file's still, which is all a map knows of:
+ * a bit of `changed` for each 64 KiB of the space says it may be the program's by now, unpacked
+ * or patched.
+ *
+ * @param {Int32Array} changed @param {number} address
+ */
+export function isFiles(changed, address){
+    const frame = Math.floor(address / 0x10000);
+    return (Atomics.load(changed, frame >>> 5) & 1 << (frame & 31)) === 0;
+}
+
+/**
  * Has an image's map made and kept, unless the run has one or another thread of the process
  * makes it: whether this call kept it. Two processes at one image at once may both scan it, to
  * the same bytes. `words` at `at` is the image's word, shared by the process's threads and 0 as

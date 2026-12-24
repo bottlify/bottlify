@@ -147,6 +147,45 @@ test('each executor tells its runtime of an image by one word, gone with the ima
     assert.equal(here.length, 2, 'a view of a file is no image that runs');
 });
 
+test('a frame of an image is told apart as it is made the program\'s, by any executor', async()=>{
+    const { file } = syntheticImage(2);
+    const image = parsePe(file, { wide: true });
+    const base = 0x40000000;
+    const run = await createMemory({ memory: { hot: RAM } });
+    const { cacheSpace } = blocksOf(file);
+    const first = host({ run, cacheSpace });
+    const other = host({ run, cacheSpace, executor: 1, slotAt: first.slotAt() });
+    /** @type {any} */
+    let told;
+    first.cork().imageMapped = (/** @type {any} */ one)=>{
+        told = one;
+    };
+    // Six frames of the file, the last of them writable from the start.
+    const size = 0x60000;
+    const layout = { ...imageLayout(image, base, file.length), size, delta: 0,
+        relocations: null, imageBaseAt: -1, runs: /** @type {[number, number, number][]} */ (
+            [[0, 0, Math.min(size, file.length)]]),
+        writable: /** @type {[number, number][]} */ ([[0x50000, 0x60000]]) };
+    const map = ()=>assert.equal(first.mapFile(base, base + size, { layout,
+        place: { space: 'blocks', prefix: 'f/', firstBlock: 0, blockSize: BLOCK,
+            size: file.length } }, true), true);
+    const changed = ()=>Array.from({ length: 6 }, (_, frame)=>{
+        const at = base / 0x10000 + frame;
+        return Atomics.load(told.changed, at >>> 5) >>> (at & 31) & 1;
+    });
+    map();
+    first.readPhysical(base, size);
+    other.readPhysical(base, size);
+    assert.deepEqual(changed(), [0, 0, 0, 0, 0, 1], 'read, it is the file\'s still');
+    first.own(base + 0x11000, base + 0x12000);
+    assert.deepEqual(changed(), [0, 1, 0, 0, 0, 1], 'made writable, before any write');
+    other.writePhysical(base + 0x30010, Uint8Array.of(1));
+    assert.deepEqual(changed(), [0, 1, 0, 1, 0, 1], 'written by the other executor\'s host');
+    first.unback(base, base + size);
+    map();
+    assert.deepEqual(changed(), [0, 0, 0, 0, 0, 1], 'another image there begins anew');
+});
+
 // The image's relocations gone cold in the run's cache when another executor first
 // faults a frame of it: brought back through the process (`warmBody`), as any cold
 // block of the image is. The executor threw "the relocations of the image are not here
