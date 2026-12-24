@@ -470,7 +470,8 @@ export function processesBeside(deps){
                 held.shown = options.device.shows
                     ? await surfacesThere(options.run, options.device.link, request.id)
                     : processDisplay(options.run, options.device.device,
-                        frame=>presenter.show(frame), request.id, presenter.uploadLayer);
+                        frame=>presenter.show(frame), request.id, presenter.uploadLayer,
+                        presenter);
                 side.handlers.surfaces = held.shown.handlers;
             }
             // Its sound goes onto the run's table and its arena, where the table
