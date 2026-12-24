@@ -65,14 +65,12 @@ for (const [bits, base] of BASES)
         for (const at of starts)
         {
             assert.equal(functionAt(map, at), at);
-            assert.equal(functionAt(map, at + 1), at);
         }
         assert.deepEqual(starts.map(at=>isWeakIn(map, at)), [false, false, true, true]);
         assert.deepEqual([0, 5, 9, 0xb, 0xd].map(at=>isLoopedIn(map, CODE + at)),
             [false, true, true, true, false]);
         assert.ok(isBlockIn(map, CODE + 0xd) && !isBlockIn(map, CODE + 1));
-        // The page of the last function, whose blocks before its start are another's.
-        assert.equal(functionAt(map, 0x1fff), CODE + 0x80);
+        assert.equal(functionAt(map, CODE + 0xb), CODE);
         for (const outside of [0, 0xfff, 0x3000, 0xfffff000])
         {
             assert.equal(functionAt(map, outside), -1);
@@ -172,6 +170,41 @@ test('what an instruction reads is no function, though relocations point at it',
     assert.ok(isWeakIn(map, CODE + 0x80), 'what follows them is found all the same');
 });
 
+for (const [bits, base] of BASES)
+{
+    test(`${bits}-bit: of a packed image the map knows the unpacker alone`, ()=>{
+        // The program's own code has room in memory and no byte in the file; the unpacker
+        // calls into it, jumps to its entry, and data points at it.
+        const [room, stub] = [0x10000, 0x11000];
+        const at = (/** @type {number} */ from, /** @type {number} */ to)=>little(
+            to - from - 5 + (to < from ? 2 ** 32 : 0));
+        const map = mapOf(imageFile({ bits, base, entry: stub, sections: [
+            { at: CODE, bytes: [], size: room, code: true },
+            { at: stub, code: true, bytes: laid(0x100, {
+                0x00: [0xe8, ...at(stub, stub + 0x40), 0xe8, ...at(stub + 5, CODE + 0x500),
+                    0xe9, ...at(stub + 10, CODE + 0x1234)],
+                0x40: [RET] }) },
+            { at: 0x12000, bytes: little(base + CODE + 0x800, bits / 8) }] }));
+        assert.equal(functionAt(map, stub + 0x40), stub + 0x40);
+        for (let offset = CODE; offset < CODE + room; offset++)
+        {
+            if (isBlockIn(map, offset) || functionAt(map, offset) !== -1)
+            {
+                assert.fail(`the map tells of ${offset.toString(16)}, unpacked as it runs`);
+            }
+        }
+    });
+}
+
+test('of an address that is no block the map knows, it tells no function', ()=>{
+    // Code unpacked over the file's, or one the scan missed: formed as with no map.
+    const map = mapOf(imageFile({ bits: 32, base: 0x400000, entry: CODE, sections: [
+        { at: CODE, bytes: laid(0x2000, { 0: [NOP, NOP, RET] }), code: true }] }));
+    assert.equal(functionAt(map, CODE), CODE);
+    assert.deepEqual([1, 2, 3, 0x800, 0x1800].map(one=>functionAt(map, CODE + one)),
+        [-1, -1, -1, -1, -1]);
+});
+
 for (const name of ['bench-x87.exe', 'bench-x64.exe'])
 {
     test(`the map of ${name} answers as a search over what the scan found, at any offset`, ()=>{
@@ -188,7 +221,8 @@ for (const name of ['bench-x87.exe', 'bench-x64.exe'])
         {
             const here = k < blocks.length && blocks[k] === at ? marks[k++] : 0;
             owner = isStart(here) ? at : owner;
-            if (functionAt(map, at) !== owner || isBlockIn(map, at) !== (here !== 0)
+            if (functionAt(map, at) !== (here === 0 ? -1 : owner)
+                || isBlockIn(map, at) !== (here !== 0)
                 || isLoopedIn(map, at) !== isLooped(here) || isWeakIn(map, at) !== isWeak(here))
             {
                 assert.fail(`the map differs at ${at.toString(16)}`);
