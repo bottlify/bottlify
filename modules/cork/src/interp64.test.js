@@ -241,6 +241,8 @@ test('an access over a 4 GiB boundary faults at its first missing byte, and stor
         flags[boundary / 4096] = above ? 1 : 0;
         view.setBigUint64(layout.regs, 0x1122334455667788n, true);
         view.setBigUint64(layout.regs + 8, BigInt(boundary + from), true);
+        view.setBigUint64(layout.regs + 7 * 8, BigInt(boundary + from), true);
+        bytes.fill(0xff, layout.xmm + 16, layout.xmm + 32);
         view.setBigUint64(layout.eip, BigInt(code), true);
         view.setUint32(layout.eflags, 0x202, true);
         view.setUint32(layout.mxcsr, 0x1f80, true);
@@ -262,7 +264,9 @@ test('an access over a 4 GiB boundary faults at its first missing byte, and stor
     for (const [name, access] of /** @type {[string, number[]][]} */ ([
         ['mov rax, [rcx]', [0x48, 0x8b, 0x01]], ['mov [rcx], rax', [0x48, 0x89, 0x01]],
         ['add [rcx], rax', [0x48, 0x01, 0x01]], ['lock add [rcx], rax', [0xf0, 0x48, 0x01, 0x01]],
-        ['movups xmm0, [rcx]', [0x0f, 0x10, 0x01]], ['movups [rcx], xmm0', [0x0f, 0x11, 0x01]]]))
+        ['movups xmm0, [rcx]', [0x0f, 0x10, 0x01]], ['movups [rcx], xmm0', [0x0f, 0x11, 0x01]],
+        // [rdi], in no operand of the instruction's.
+        ['maskmovdqu xmm0, xmm1', [0x66, 0x0f, 0xf7, 0xc1]]]))
     {
         for (const from of [-7, -4, -1])
         {
@@ -282,6 +286,31 @@ test('an access over a 4 GiB boundary faults at its first missing byte, and stor
     run([0x0f, 0x10, 0x01], -8, [false, false]);
     assert.deepEqual([...new Uint8Array(memory.buffer, layout.xmm, 16)], [...held],
         'a vector over both');
+    bytes.fill(0xee, layout.xmm, layout.xmm + 16);
+    assert.deepEqual(run([0x66, 0x0f, 0xf7, 0xc1], -8, [false, false]).held,
+        Array.from({ length: 16 }, ()=>0xee), 'a masked store over both');
+});
+
+test('a masked store goes where rdi says, whatever the instruction before it reached', ()=>{
+    // movdqu xmm0, [rsi]; pcmpeqd xmm1, xmm1 (mm1); maskmovdqu xmm0, xmm1 (maskmovq mm1, mm1)
+    const [HIGHER, LOWER] = [0x500000, 0x300000];
+    for (const [name, size, code] of /** @type {[string, number, number[]][]} */ ([
+        ['maskmovdqu', 16,
+            [0xf3, 0x0f, 0x6f, 0x06, 0x66, 0x0f, 0x76, 0xc9, 0x66, 0x0f, 0xf7, 0xc1]],
+        ['maskmovq', 8, [0xf3, 0x0f, 0x6f, 0x06, 0x0f, 0x76, 0xc9, 0x0f, 0xf7, 0xc9]]]))
+    {
+        const { layout, memory, view, state } = machine();
+        const bytes = new Uint8Array(memory.buffer);
+        bytes.fill(0xff, HIGHER, HIGHER + 16);
+        bytes.set(code, CODE);
+        view.setBigUint64(layout.regs + 6 * 8, BigInt(HIGHER), true);
+        view.setBigUint64(layout.regs + 7 * 8, BigInt(LOWER), true);
+        view.setBigUint64(layout.eip, BigInt(CODE), true);
+        state.syncIn();
+        interpret64(state, 3);
+        assert.deepEqual([...bytes.subarray(LOWER, LOWER + 17)],
+            Array.from({ length: 17 }, (_, i)=>(i < size ? 0xff : 0)), name);
+    }
 });
 
 test('pcmpistri leaves its index in rcx, zero-extended, as a dword written in long mode', ()=>{
