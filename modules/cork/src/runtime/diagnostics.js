@@ -271,7 +271,8 @@ export function createDiagnostics(state){
         // `translateMs` is their sum, so a frame's own figure and the split
         // always agree.
         relinks: 0, relinked: 0, adopted: 0, adoptions: 0, relinkNotQuiet: 0, relinkElsewhere: 0,
-        relinkBytes: 0, merges: 0, merged: 0, reforms: 0, copied: 0,
+        relinkBytes: 0, unrunLetGo: 0, lightened: { steps: 0, regions: 0, dead: 0 },
+        merges: 0, merged: 0, reforms: 0, copied: 0,
         // Whence a relink's or merge's functions came: taken from the store's modules, or why
         // emitted again (`BuiltBatch.how`).
         /** @type {Record<string, number>} */ relinkHow: {},
@@ -653,6 +654,10 @@ export function createDiagnostics(state){
             relinkWave: counts.relinks > 0 ? { ...counts.relinkWave } : null,
             // Where batches' bytes were made (`batch-rooms.js`).
             batchRooms: rt.batchRooms.figures(),
+            // Regions no entry ever reached, let go as a relink began.
+            unrunLetGo: counts.unrunLetGo,
+            // Gathered modules built again without their dead functions (`lightenStep`).
+            lightened: { ...counts.lightened },
             merges: counts.merges,
             // The regions those merges built again, of `relinked`.
             merged: counts.merged,

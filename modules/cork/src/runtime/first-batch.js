@@ -20,6 +20,7 @@ import { knownBy, noteStops } from './by-function.js';
 import { createClaims } from './claims.js';
 import { withCodeMap } from './code-maps.js';
 import { NO_FACTS } from './region-facts.js';
+import { KeySet } from './key-set.js';
 import { keyOf, ANY_TOP } from './entries.js';
 import { formAgain, formFirst } from './first-form.js';
 import { createHeldReader } from './held-reader.js';
@@ -124,12 +125,21 @@ export function formBatch(request, progress = undefined){
     }
 }
 
+/**
+ * What the regions of a batch will have entries at, what it was asked for and the pages it read,
+ * and the runs of bytes it observed: a thread forms one batch at a time, and each takes the last
+ * one's room.
+ */
+const COVERED = new KeySet(), ASKED = new KeySet(), PAGES = new KeySet();
+/** @type {Int16Array[]} */
+const RUNS = [];
+
 /** @param {Parameters<typeof formBatch>[0]} request
  * @param {ReturnType<typeof createClaims> | null} claims
  * @param {((index: number) => void) | undefined} progress
  * @returns {ReturnType<typeof formBatch>} */
 function formAll({ jobs, ram, form, around, maps = null }, claims, progress){
-    const live = createLiveBytes(ram, null);
+    const live = createLiveBytes(ram, null, RUNS);
     const { stable } = live;
     /** @type {Set<number>} */
     const alone = new Set();
@@ -155,17 +165,24 @@ function formAll({ jobs, ram, form, around, maps = null }, claims, progress){
     const { claimed } = around;
     const ticket = claimed?.ticket ?? 0;
     const shared = formShared();
-    /** @type {Set<number>} what the regions so far will have entries at */
-    const covered = new Set();
-    const asked = new Set(jobs.map(job=>keyOf(job.entry, job.entryTop)));
+    /** What the regions so far will have entries at. */
+    const covered = COVERED;
+    covered.clear();
+    const asked = ASKED;
+    asked.clear();
+    for (const { entry, entryTop } of jobs)
+    {
+        asked.add(keyOf(entry, entryTop));
+    }
     /** @type {First[]} */
     const firsts = [];
     /** @type {import('./emit-built.js').RelinkJob[]} */
     const made = [];
     /** @type {number[]} */
     const from = [];
-    /** @type {Set<number>} */
-    const pages = new Set();
+    /** @type {number[]} */
+    const pages = [];
+    PAGES.clear();
     const stops = { unrun: 0, held: 0, byMap: { stops: 0, stopped: 0 } };
     /**
      * What `use` answers of the map of the image at an address, null where there is none.
@@ -197,7 +214,7 @@ function formAll({ jobs, ram, form, around, maps = null }, claims, progress){
         const { hash, stops: given, bases, refused } = region;
         for (const page of region.reads ?? region.pages)
         {
-            pages.add(page);
+            PAGES.add(page) && pages.push(page);
         }
         const formedBy = { ...given === undefined ? {} : { stops: given },
             ...bases === undefined ? {} : { bases } };
@@ -302,5 +319,5 @@ function formAll({ jobs, ram, form, around, maps = null }, claims, progress){
             from.splice(i, 1);
         }
     }
-    return { firsts, jobs: made, from, pages: [...pages], stops, over: { live, shared, alone } };
+    return { firsts, jobs: made, from, pages, stops, over: { live, shared, alone } };
 }

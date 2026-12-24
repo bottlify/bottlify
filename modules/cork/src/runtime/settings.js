@@ -467,11 +467,21 @@ export const SETTINGS = {
     relinkQuiet: { kind: 'test', value: 2 ** 30, shown: '2^30',
         doc: 'Instructions of translated code since the last batch module before the running'
             + ' regions are gathered.' },
+    // A region formed again, or that gave way to a larger one, leaves its function in the module,
+    // and its machine code with it: some 15 % of what a run held.
+    deadShare: { kind: 'test', value: 0.25,
+        doc: 'The share of a gathered module\'s functions no region has any more from which on its'
+            + ' other regions are gathered anew without them, the program quiet (0: never).' },
     relinkRegions: { kind: 'test', value: 512, doc: 'Regions in each gathered module.' },
     // A module is held or let go whole (`cacheBytes`), and one hot region in a
     // module of cold ones held them all.
     relinkCold: { kind: 'test', value: 128,
         doc: 'Regions in each module a relink builds of those no entry reached lately.' },
+    // A quarter of the wasm Doom 3 held in a level was of regions made ahead of a call that
+    // never came, moved from module to module by each relink.
+    relinkUnrun: { kind: 'test', value: false,
+        doc: '`true` has a relink take along regions no entry ever reached; else they are let go'
+            + ' to the store, which gives them back if one is asked for.' },
     summaries: { kind: 'test', value: true,
         doc: 'A stored region is taken by its record\'s summary, without forming it'
             + ' (`summary.js`); false: formed as its record says, then compared.' },

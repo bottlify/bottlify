@@ -270,6 +270,7 @@ export function createCorkRuntime(env){
             return;
         }
         const key = keyOf(eip, top & 7);
+        rt.noteComing(eip);
         const since = inFlight.get(key);
         if (since !== undefined)
         {
