@@ -209,6 +209,9 @@ const WINDOW_HANDLES = new Set(['Owner', 'MessageDrain']);
  *           a pause or a decode that could not keep up cost. Null until the
  *           first tick after Run, so that Run needs no clock of its own.
  * @property {boolean} finished        Whether EC_COMPLETE has been raised.
+ * @property {number} renderers       Renderers expected to report each end of stream.
+ * @property {number} completed       End notifications received for this segment.
+ * @property {boolean} individual     The program wants each renderer's own EC_COMPLETE.
  * @property {number} eventHandle  The kernel event GetEventHandle hands out, made with the
  *           graph's first ask; zero until then.
  * @property {number} version   IGraphVersion's: one more each time a filter joins or leaves.
@@ -300,6 +303,7 @@ function newGraphState(){
         soundMovedAt: null,
         startedAt: null,
         finished: false,
+        renderers: 0, completed: 0, individual: false,
         filters: [],
         sourceAt: 0,
         source: null,
@@ -439,7 +443,7 @@ function createQuartz(host, base){
             }
             return;
         }
-        graph.events.push({ code, param1: param1 >>> 0, param2: param2 >>> 0 });
+        graph.events.push({ code, param1, param2 });
         if (graph.eventHandle !== 0)
         {
             host.events?.set(graph.eventHandle);
@@ -607,6 +611,17 @@ function createQuartz(host, base){
     {
         playing.delete(graph);
         const filters = /** @type {NonNullable<typeof streaming>} */ (streaming);
+        if (graph.state === STATE_STOPPED && state === STATE_PAUSED && !graph.loaded)
+        {
+            // A short stream can end before the last renderer has entered Run.
+            const count = await filters.rendererCount(thread, graph.filters);
+            if ((count | 0) < 0)
+            {
+                return count;
+            }
+            graph.renderers = count;
+            graph.completed = 0;
+        }
         if (slot === VTABLE.FilterPause && graph.autoClock && !graph.syncSource && host.filters)
         {
             const selected = await selectClock(graph, thread);
@@ -1498,10 +1513,23 @@ function createQuartz(host, base){
         FreeEventParams: ()=>S_OK,
 
         /** HRESULT CancelDefaultHandling(long lEvCode) */
-        CancelDefaultHandling: ()=>S_OK,
+        CancelDefaultHandling: (graph, [code])=>{
+            if (code === EC_COMPLETE)
+            {
+                graph.individual = true;
+            }
+            return S_OK;
+        },
 
         /** HRESULT RestoreDefaultHandling(long lEvCode) */
-        RestoreDefaultHandling: ()=>S_OK,
+        RestoreDefaultHandling: (graph, [code])=>{
+            if (code === EC_COMPLETE)
+            {
+                graph.individual = false;
+                graph.completed = 0;
+            }
+            return S_OK;
+        },
 
         /** HRESULT SetNotifyWindow(OAHWND hwnd, long lMsg, LONG_PTR lInstanceData) */
         SetNotifyWindow: (graph, [hwnd, message, instance])=>{
@@ -1986,9 +2014,19 @@ function createQuartz(host, base){
      * @type {Record<string, (graph: FilterGraphState, args: number[]) => number>}
      */
     const eventSink = {
-        Notify: (graph, [code])=>{
+        Notify: (graph, [code, result, sender])=>{
+            if (code === EC_COMPLETE && graph.individual)
+            {
+                raise(graph, code, result, sender);
+                return S_OK;
+            }
             if (code === EC_COMPLETE && graph.filters.length && !graph.loaded)
             {
+                if (++graph.completed < graph.renderers)
+                {
+                    return S_OK;
+                }
+                graph.completed = 0;
                 graph.finished = true;
             }
             if (code === EC_COMPLETE || code === EC_USERABORT || code === EC_ERRORABORT)

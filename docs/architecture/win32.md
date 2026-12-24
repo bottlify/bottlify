@@ -275,6 +275,11 @@ sequenceDiagram
   The current position follows the graph clock from the start passed to Run.
   It stays at zero during the startup lead and freezes on Pause. After
   completion it reports the stream's stop position until Stop resets it.
+  The graph waits for all renderers before reporting EC_COMPLETE, even
+  when the first renderer finishes before Run returns.
+  IAMFilterMiscFlags takes precedence over a filter's pin layout. A program
+  that cancels default handling receives each completion with its original
+  result and renderer pointer until it restores default handling.
   An audio renderer calls the sample on the thread that entered Receive
   or ReceiveMultiple, even after waiting for Run or an earlier sample.
   The AVI Splitter uses the stream header's sample size. Its buffer hint affects

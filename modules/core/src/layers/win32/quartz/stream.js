@@ -44,7 +44,8 @@ import {
     CLSID_ASYNC_READER, IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER,
     IID_IMEDIA_SAMPLE, IID_IMEM_ALLOCATOR, IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN,
     IMEDIA_FILTER_SLOTS, IMEDIA_SAMPLE_SLOTS, IMEM_ALLOCATOR_SLOTS, IPIN_SLOTS,
-    FILTER_INFO, IID_IMEDIA_SEEKING, IID_IREFERENCE_CLOCK, MAX_NAME, PIN_INFO, VTABLE,
+    FILTER_INFO, IID_IMEDIA_SEEKING, IID_IREFERENCE_CLOCK, IID_IAM_FILTER_MISC_FLAGS,
+    MAX_NAME, PIN_INFO, VTABLE,
 } from './interfaces.js';
 
 const S_OK = 0x00000000;
@@ -71,6 +72,7 @@ const VFW_E_SAMPLE_TIME_NOT_SET = 0x80040249;
 const VFW_E_MEDIA_TIME_NOT_SET = 0x80040251;
 
 const PINDIR_OUTPUT = 1;
+const AM_FILTER_MISC_FLAGS_IS_RENDERER = 1;
 const PIN_NAME = 'Output';
 
 const STATE_STOPPED = 0;
@@ -1081,6 +1083,80 @@ export function createStreaming(host){
     };
 
     /**
+     * A renderer has inputs but no output. A filter without exposed pins
+     * can still be a destination for the graph's seeking calls.
+     * @param {any} thread @param {number[]} filters
+     */
+    const rendererCount = async(thread, filters)=>{
+        if (filters.length < 2)
+        {
+            return filters.length;
+        }
+        const out = host.allocate(16 + guest.pointerSize);
+        if (!out)
+        {
+            return E_OUTOFMEMORY;
+        }
+        let count = 0;
+        /** @type {boolean} */
+        let input;
+        /** @param {number} pin */
+        const isOutput = async pin=>{
+            if (failed(await call(thread, pin, VTABLE.PinQueryDirection, [out])))
+            {
+                return false;
+            }
+            if (guest.u32(out) === PINDIR_OUTPUT)
+            {
+                return true;
+            }
+            input = true;
+            return false;
+        };
+        try
+        {
+            for (const filter of filters)
+            {
+                guest.setGuid(out, IID_IAM_FILTER_MISC_FLAGS);
+                if (!failed(await queryInto(thread, filter, out)) && guest.ptr(out + 16))
+                {
+                    const misc = guest.ptr(out + 16);
+                    try
+                    {
+                        count += (await call(thread, misc, VTABLE.GetMiscFlags))
+                            & AM_FILTER_MISC_FLAGS_IS_RENDERER;
+                    }
+                    finally
+                    {
+                        await call(thread, misc, VTABLE.Release);
+                    }
+                    continue;
+                }
+                input = false;
+                if (await pinsOf(thread, filter, out, isOutput))
+                {
+                    continue;
+                }
+                if (!input)
+                {
+                    guest.setGuid(out, IID_IMEDIA_SEEKING);
+                    if (failed(await queryInto(thread, filter, out)) || !guest.ptr(out + 16))
+                    {
+                        continue;
+                    }
+                    await call(thread, guest.ptr(out + 16), VTABLE.Release);
+                }
+                count++;
+            }
+            return count;
+        }
+        finally
+        {
+            host.free(out);
+        }
+    };
+
+    /**
      * IEnumPins and IEnumMoniker both return one owned interface per Next.
      * @param {any} thread @param {number} list @param {number} out
      * @param {(entry: number, owner: number, output: number) => Promise<boolean>} visit
@@ -1492,5 +1568,5 @@ export function createStreaming(host){
 
     return { createSource, connect, feed, restart, close, each, states, join, findByName,
         leave, remove, teardown, connectedClock, referenceTime, setClock, call, later,
-        connectGraph, seekLimit };
+        connectGraph, seekLimit, rendererCount };
 }

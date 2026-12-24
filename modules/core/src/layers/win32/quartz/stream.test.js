@@ -14,7 +14,7 @@ import { AM_MEDIA_TYPE } from '../common/media-type.js';
 import { createStreaming, packBottomUpRgb24 } from './stream.js';
 import {
     CLSID_ASYNC_READER, CLSID_FILTER_GRAPH, CLSID_FILTER_GRAPH_NO_THREAD, IID_IBASE_FILTER,
-    CLSID_SYSTEM_CLOCK, IID_IMEDIA_FILTER, IID_IREFERENCE_CLOCK,
+    CLSID_SYSTEM_CLOCK, IID_IMEDIA_FILTER, IID_IREFERENCE_CLOCK, IID_IAM_FILTER_MISC_FLAGS,
     CLSID_MEMORY_ALLOCATOR, IID_IMEM_ALLOCATOR, IID_IOBJECT_WITH_SITE,
     FILTER_INFO, IID_IFILTER_GRAPH2, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
     IID_IMEDIA_EVENT_SINK, IID_IMEDIA_POSITION, IID_IMEDIA_SEEKING, IID_IMEM_INPUT_PIN,
@@ -850,8 +850,8 @@ testAtWidths('the graph finds the name it assigned and releases each FILTER_INFO
         await releaseAll(object);
     });
 
-/** @param {4 | 8} width @param {bigint} [stop] */
-async function timedGraph(width, stop){
+/** @param {4 | 8} width @param {bigint} [stop] @param {boolean} [both] */
+async function timedGraph(width, stop, both = false){
     const m = machine(width);
     const { guest, stream } = m.host;
     const registry = createComRegistry();
@@ -885,7 +885,7 @@ async function timedGraph(width, stop){
     {
         /** @param {number[]} args */
         const query = ([, iid, at])=>{
-            if (i || !seeking || guest.guid(iid) !== IID_IMEDIA_SEEKING)
+            if ((i && !both) || !seeking || guest.guid(iid) !== IID_IMEDIA_SEEKING)
             {
                 return E_NOINTERFACE;
             }
@@ -1503,3 +1503,103 @@ testAtWidths('a completed stream stays at its stop position until stopped', asyn
     assert.equal(guest.i64(out), 0n);
     await releaseAll(graph);
 });
+
+testAtWidths('completion waits for both renderers even when one finishes during Run',
+    async width=>{
+        const { m, graph, control, members } = await timedGraph(width, 7654321n, true);
+        const { guest, stream } = m.host;
+        const seeking = stream.publish(graph, IID_IMEDIA_SEEKING);
+        const events = stream.publish(graph, IID_IMEDIA_EVENT);
+        const sink = stream.publish(graph, IID_IMEDIA_EVENT_SINK);
+        const out = m.allocate(24);
+        const get = ()=>m.invoke(events, 'GetEvent', [out, out + 8, out + 16, 0]);
+        const end = (/** @type {number} */ filter)=>
+            m.invoke(sink, 'Notify', [EC_COMPLETE, 0, filter]);
+        const call = stream.callGuest;
+        stream.callGuest = async(entry, args)=>{
+            if (entry === guest.method(members[0], 6))
+            {
+                assert.equal(await end(members[0]), S_OK);
+            }
+            return call(entry, args);
+        };
+        for (let i = 0; i < 2; i++)
+        {
+            assert.equal(await m.invoke(control, 'Run'), S_OK);
+            assert.equal(await get() >>> 0, E_ABORT);
+            assert.equal(await m.invoke(seeking, 'GetCurrentPosition', [out]), S_OK);
+            assert.equal(guest.i64(out), 0n);
+            assert.equal(await end(members[1]), S_OK);
+            assert.equal(await get(), S_OK);
+            assert.equal(guest.u32(out), EC_COMPLETE);
+            assert.equal(await get() >>> 0, E_ABORT);
+            assert.equal(await m.invoke(seeking, 'GetCurrentPosition', [out]), S_OK);
+            assert.equal(guest.i64(out), 7654321n);
+            assert.equal(await m.invoke(control, 'Stop'), S_OK);
+        }
+        await releaseAll(graph);
+    });
+
+testAtWidths('renderer flags override pin inference and a new segment can finish again',
+    async width=>{
+        const { m, guest, stream, graph, object } = graphAt(width, IID_IGRAPH_BUILDER);
+        const control = stream.publish(object, IID_IMEDIA_CONTROL);
+        const events = stream.publish(object, IID_IMEDIA_EVENT);
+        const sink = stream.publish(object, IID_IMEDIA_EVENT_SINK);
+        const out = m.allocate(24);
+        const get = ()=>m.invoke(events, 'GetEvent', [out, out + 8, out + 16, 0]);
+        let refs = 0;
+        const add = ()=>++refs;
+        const drop = ()=>--refs;
+        const ok = ()=>S_OK;
+        const ignored = ()=>E_NOTIMPL;
+        let destination = 0;
+        for (const flags of [1, 0])
+        {
+            const misc = m.guestObject([ignored, add, drop, ()=>flags]);
+            const filter = m.guestObject([([, iid, at])=>{
+                const id = guest.guid(iid);
+                if (id !== IID_IAM_FILTER_MISC_FLAGS && id !== IID_IMEDIA_SEEKING)
+                {
+                    return E_NOINTERFACE;
+                }
+                add();
+                guest.setPtr(at, misc);
+                return S_OK;
+            }, add, drop, ignored, ok, ok, ok, ignored, ok, ignored, ignored, ignored,
+            ignored, ok]);
+            assert.equal(await m.invoke(graph, 'AddFilter', [filter, 0]), S_OK);
+            if (flags)
+            {
+                destination = filter;
+            }
+        }
+        assert.equal(await m.invoke(control, 'Run'), S_OK);
+        for (let i = 0; i < 2; i++)
+        {
+            assert.equal(await m.invoke(sink, 'Notify', [EC_COMPLETE, 0, destination]), S_OK);
+            assert.equal(await get(), S_OK);
+            assert.equal(guest.u32(out), EC_COMPLETE);
+        }
+        await releaseAll(object);
+        assert.equal(refs, 0);
+    });
+
+testAtWidths('cancelling default completion passes the original renderer and result',
+    async width=>{
+        const { m, guest, stream, graph, object } = graphAt(width, IID_IMEDIA_EVENT);
+        const sink = stream.publish(object, IID_IMEDIA_EVENT_SINK);
+        const out = m.allocate(24);
+        const sender = width === 8 ? 0x123456789 : 0x81234567;
+        for (const method of ['CancelDefaultHandling', 'RestoreDefaultHandling'])
+        {
+            assert.equal(await m.invoke(graph, method, [EC_COMPLETE]), S_OK);
+            assert.equal(await m.invoke(sink, 'Notify', [EC_COMPLETE, S_FALSE, sender]), S_OK);
+            assert.equal(await m.invoke(graph, 'GetEvent', [out, out + 8, out + 16, 0]), S_OK);
+            const raw = method === 'CancelDefaultHandling';
+            assert.equal(guest.u32(out), EC_COMPLETE);
+            assert.equal(guest.ptr(out + 8), raw ? S_FALSE : S_OK);
+            assert.equal(guest.ptr(out + 16), raw ? sender : 0);
+        }
+        await releaseAll(object);
+    });
