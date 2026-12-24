@@ -589,6 +589,8 @@ export function createCorkRuntime(env){
         detachTranslator,
         /** Executor `index`'s worker ended: it runs none of its modules. @param {number} index */
         executorGone: index=>codeShared?.forgetModules(index),
+        /** Between slices only. */
+        letGoModules: rt.letGoModules,
         /** The runtime's end: nothing of it runs after, and what it shared is given back. */
         releaseModules(){
             endStore();

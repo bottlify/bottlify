@@ -6086,6 +6086,7 @@ function twoBlockRuntime(image, low){
             image.executorGone?.(index);
             low.executorGone?.(index);
         },
+        letGoModules: ()=>(image.letGoModules?.() ?? 0) + (low.letGoModules?.() ?? 0),
         releaseModules(){
             image.releaseModules?.();
             low.releaseModules?.();
