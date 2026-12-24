@@ -80,6 +80,7 @@ export const WM_CTLCOLORDLG = 0x0136;
 export const WM_CTLCOLORSCROLLBAR = 0x0137;
 export const WM_CTLCOLORSTATIC = 0x0138;
 export const WM_MOUSEMOVE = 0x0200;
+const WM_TIMER = 0x0113;
 export const WM_LBUTTONDOWN = 0x0201;
 export const WM_LBUTTONUP = 0x0202;
 export const WM_LBUTTONDBLCLK = 0x0203;
@@ -354,6 +355,11 @@ const LB_GETITEMHEIGHT = 0x01a1;
 const LB_GETLISTBOXINFO = 0x01b2;
 const LB_FINDSTRINGEXACT = 0x01a2;
 const LB_ERR = -1;
+/** The timer that scrolls a list box dragged past its edge, and its time. */
+const LIST_TIMER = 0x4c42;
+const LIST_SCROLL_TIME = 50;
+/** The keys held in a mouse message's wParam. */
+const [MK_SHIFT, MK_CONTROL] = [0x0004, 0x0008];
 /** The list box messages run from LB_ADDSTRING to this one. */
 const LB_LAST = 0x01b5;
 const LBN_SELCHANGE = 1;
@@ -688,6 +694,9 @@ export const imagePlace = (record, rect, shape)=>{
  *           The window that had the mouse is sent WM_CAPTURECHANGED before this answers.
  * @property {() => number} capture
  * @property {(thread?: unknown) => unknown} releaseCapture
+ * @property {(hwnd: number, id: number, time: number) => void} [setTimer]
+ *           A WM_TIMER for a window each so many milliseconds, until `killTimer`.
+ * @property {(hwnd: number, id: number) => void} [killTimer]
  * @property {(index: number) => number} sysColor
  * @property {(key: number, thread?: unknown) => boolean} keyDown  for the message handled
  * @property {(bytes: number) => number} [allocate]
@@ -3077,11 +3086,25 @@ export function createControlProcedures(host){
      */
 
     /**
+     * What a press began in a list box: how a reach from the anchor selects, and where past an
+     * edge the pointer is held, a row above (-1) or below (1) at a time.
+     *
+     * @typedef {{ reach: ListReach | null, past: -1 | 0 | 1 }} ListDrag
+     */
+    /**
+     * A reach in an extended list box: from the anchor to an item all is `on` or off, and the
+     * rest as in `kept`, what Ctrl leaves selected.
+     *
+     * @typedef {{ on: boolean, kept: Set<ListItem> | null }} ListReach
+     */
+
+    /**
      * @param {any} record
      * @returns {{ items: ListItem[], current: number, caret: number, anchor: number,
      *     multi: boolean, top: number, itemHeight?: number,
      *     droppedHeight?: number, droppedWidth?: number, dropped?: number, hot?: number,
-     *     fieldHeight?: number, fieldItem?: number, grab?: number, bars?: number }}
+     *     fieldHeight?: number, fieldItem?: number, grab?: number, bars?: number,
+     *     drag?: ListDrag | null }}
      */
     const listState = record=>{
         // A combo box's items are its list window's, as on Windows, where
@@ -3406,7 +3429,8 @@ export function createControlProcedures(host){
             }
             const item = state.items[index];
             const row = { left: rect.left, top: y, right: rect.right, bottom: y + height };
-            const selected = (item.selected || index === state.current)
+            // The caret of a list of many is not a selection.
+            const selected = (item.selected || !state.multi && index === state.current)
                 && (record.style & LBS_NOSEL) === 0;
             if (selected)
             {
@@ -3418,45 +3442,83 @@ export function createControlProcedures(host){
     };
 
     /**
-     * Selects an item because the person did, and says so.
+     * Moves a list's caret to an item, and with it what it is to have selected: a single one the
+     * item alone, an extended one all of `reach`, a multiple one what it had.
      *
-     * @param {any} record @param {number} index @param {number} code  LBN_ or CBN_SELCHANGE.
-     * @param {boolean} always  Whether to notify without LBS_NOTIFY.
-     * @param {unknown} [thread]
-     * @param {'click' | 'key'} [by]  A key moves a multiple-selection list's caret only.
+     * @param {any} record @param {number} index @param {ListReach | null} [reach]
      */
-    const chooseItem = (record, index, code, always, thread, by = 'click')=>{
+    const reachItem = (record, index, reach = null)=>{
         const state = listState(record);
-        if (index < 0 || index >= state.items.length)
+        if (reach)
         {
-            return 0;
-        }
-        const multiple = multiSelect(record) && code === LBN_SELCHANGE;
-        const extended = multiple && (record.style & LBS_EXTENDEDSEL) !== 0;
-        if (multiple && !extended)
-        {
-            // LBS_MULTIPLESEL: a click toggles the item and anchors there; a
-            // key only moves the caret.
-            if (by === 'click')
-            {
-                state.items[index].selected = !state.items[index].selected;
-                state.anchor = index;
-            }
-        }
-        else
-        {
-            // One item selected: a single-selection list's, or an extended
-            // one's without a modifier - the anchor moves with it.
-            state.items.forEach(item=>{
-                item.selected = false;
+            const [first, last] = [Math.min(index, state.anchor), Math.max(index, state.anchor)];
+            state.items.forEach((item, at)=>{
+                item.selected = at >= first && at <= last ? reach.on
+                    : reach.kept?.has(item) ?? false;
             });
-            state.items[index].selected = true;
+        }
+        else if (!state.multi)
+        {
+            state.items.forEach((item, at)=>{
+                item.selected = at === index;
+            });
             state.anchor = index;
         }
         state.caret = index;
         state.current = index;
         host.invalidate(record);
-        return always || (record.style & LBS_NOTIFY) !== 0 ? notify(record, code, thread) : 0;
+    };
+
+    /**
+     * What a press or a key on an item begins in an extended list box. Shift reaches from the
+     * anchor, or from the caret where there is none, and Ctrl leaves the others as they are: the
+     * item turned, or with Shift all as the anchor is. Null for the other kinds.
+     *
+     * @param {any} record @param {number} index @param {boolean} shift @param {boolean} [control]
+     * @returns {ListReach | null}
+     */
+    const reachFrom = (record, index, shift, control = false)=>{
+        const state = listState(record);
+        if (!state.multi || (record.style & LBS_EXTENDEDSEL) === 0)
+        {
+            return null;
+        }
+        state.anchor = !shift ? index : state.anchor < 0 ? state.caret : state.anchor;
+        const { selected } = state.items[state.anchor];
+        return { on: !control || (shift ? selected : !selected),
+            kept: control ? new Set(state.items.filter(item=>item.selected)) : null };
+    };
+
+    /** Turns an item of an LBS_MULTIPLESEL list box. @param {any} record @param {number} index */
+    const turnItem = (record, index)=>{
+        const { items } = listState(record);
+        items[index].selected = !items[index].selected;
+        host.invalidate(record);
+    };
+
+    /** Whether each item of a list box is turned by itself. @param {any} record */
+    const turnsItems = record=>multiSelect(record) && (record.style & LBS_EXTENDEDSEL) === 0;
+
+    /**
+     * Tells a list box's parent the person changed its selection, where it asked to know.
+     *
+     * @param {any} record @param {unknown} [thread]
+     */
+    const saySelected = (record, thread)=>((record.style & LBS_NOTIFY) !== 0
+        ? notify(record, LBN_SELCHANGE, thread) : 0);
+
+    /**
+     * Selects a combo box's item because the person did, and says so.
+     *
+     * @param {any} combo @param {number} index @param {unknown} [thread]
+     */
+    const chooseItem = (combo, index, thread)=>{
+        if (index < 0 || index >= listState(combo).items.length)
+        {
+            return 0;
+        }
+        reachItem(combo, index);
+        return notify(combo, CBN_SELCHANGE, thread);
     };
 
     /** The rows a list box shows whole. @param {any} record */
@@ -3476,6 +3538,123 @@ export function createControlProcedures(host){
             state.top = wanted;
             host.invalidate(record);
         }
+    };
+
+    /** Scrolls a list box so an item shows. @param {any} record @param {number} index */
+    const showRow = (record, index)=>{
+        const { top } = listState(record);
+        const rows = listRows(record);
+        scrollList(record, index < top ? index : index >= top + rows ? index - rows + 1 : top);
+    };
+
+    /** The height of a list box's rows, measured in its font. @param {any} record */
+    const rowHeight = record=>{
+        const { hdc } = host.contextOn(record);
+        const height = hdc !== 0 ? itemHeight(record, hdc) : 16;
+        host.endPaint(record, hdc);
+        return height;
+    };
+
+    /**
+     * A press on an item: what it selects is selected at once and said when the button is let
+     * go, the mouse the list's until then (msg.c wm_lb_click_0).
+     *
+     * @param {any} record @param {number} index @param {number} keys  The message's MK_ bits.
+     * @param {unknown} [thread]
+     */
+    const pressItem = (record, index, keys, thread)=>{
+        const state = listState(record);
+        if (index < 0 || index >= state.items.length)
+        {
+            return 0;
+        }
+        return after(host.setCapture(record.hwnd, thread), ()=>{
+            // The window that lost the mouse was told: its code may have emptied the list.
+            if (record.destroyed || index >= state.items.length)
+            {
+                return 0;
+            }
+            const reach = reachFrom(record, index, (keys & MK_SHIFT) !== 0,
+                (keys & MK_CONTROL) !== 0);
+            state.drag = { reach, past: 0 };
+            if (turnsItems(record))
+            {
+                turnItem(record, index);
+                state.anchor = index;
+            }
+            reachItem(record, index, reach);
+            return 0;
+        });
+    };
+
+    /** One row on, the way the pointer is held past the edge. @param {any} record */
+    const dragOn = record=>{
+        const state = listState(record);
+        const past = state.drag?.past ?? 0;
+        const index = past < 0 ? state.top - 1 : state.top + listRows(record);
+        if (past !== 0 && index >= 0 && index < state.items.length)
+        {
+            reachItem(record, index, state.drag?.reach);
+            showRow(record, index);
+        }
+    };
+
+    /**
+     * The pointer moved with the button held: the reach goes to the item under it, and past an
+     * edge on a row at a time, by a timer while it stays there.
+     *
+     * @param {any} record @param {number} y
+     */
+    const dragTo = (record, y)=>{
+        const state = listState(record);
+        const drag = /** @type {ListDrag} */ (state.drag);
+        const was = drag.past;
+        drag.past = y < 0 ? -1 : y >= host.clientSize(record).height ? 1 : 0;
+        if (drag.past !== 0)
+        {
+            dragOn(record);
+        }
+        else
+        {
+            const index = state.top + Math.floor(y / rowHeight(record));
+            if (index < state.items.length && index !== state.caret)
+            {
+                reachItem(record, index, drag.reach);
+            }
+        }
+        if (drag.past !== was)
+        {
+            if (drag.past === 0)
+            {
+                host.killTimer?.(record.hwnd, LIST_TIMER);
+            }
+            else
+            {
+                host.setTimer?.(record.hwnd, LIST_TIMER, LIST_SCROLL_TIME);
+            }
+        }
+        return 0;
+    };
+
+    /**
+     * The button let go, or the mouse taken from the list: what was selected stays, and is said.
+     *
+     * @param {any} record @param {unknown} [thread]
+     */
+    const endDrag = (record, thread)=>{
+        const state = listState(record);
+        const { drag } = state;
+        if (!drag)
+        {
+            return 0;
+        }
+        state.drag = null;
+        if (drag.past !== 0)
+        {
+            host.killTimer?.(record.hwnd, LIST_TIMER);
+        }
+        return after(host.capture() === record.hwnd ? host.releaseCapture(thread) : 0,
+            ()=>saySelected(record, thread));
     };
 
     /**
@@ -3550,24 +3729,33 @@ export function createControlProcedures(host){
                 return (record.style & LBS_NOTIFY) !== 0 ? notify(record, LBN_SETFOCUS, thread) : 0;
             case WM_KILLFOCUS:
                 host.invalidate(record);
-                return (record.style & LBS_NOTIFY) !== 0
-                    ? notify(record, LBN_KILLFOCUS, thread) : 0;
+                return after(endDrag(record, thread), ()=>((record.style & LBS_NOTIFY) !== 0
+                    ? notify(record, LBN_KILLFOCUS, thread) : 0));
             case WM_LBUTTONDOWN:
             case WM_LBUTTONDBLCLK: {
-                const point = pointOf(message.lParam);
-                const { hdc } = host.contextOn(record);
-                const height = hdc !== 0 ? itemHeight(record, hdc) : 16;
-                host.endPaint(record, hdc);
-                const index = state.top + Math.floor(point.y / height);
+                const index = state.top
+                    + Math.floor(pointOf(message.lParam).y / rowHeight(record));
                 return after(host.setFocus(record.hwnd, thread), ()=>{
                     if (message.message === WM_LBUTTONDBLCLK)
                     {
                         return (record.style & LBS_NOTIFY) !== 0
                             ? notify(record, LBN_DBLCLK, thread) : 0;
                     }
-                    return chooseItem(record, index, LBN_SELCHANGE, false, thread);
+                    return pressItem(record, index, message.wParam, thread);
                 });
             }
+            case WM_MOUSEMOVE:
+                return state.drag ? dragTo(record, pointOf(message.lParam).y) : 0;
+            case WM_LBUTTONUP:
+            case WM_CAPTURECHANGED:
+                return endDrag(record, thread);
+            case WM_TIMER:
+                if (message.wParam !== LIST_TIMER || !state.drag)
+                {
+                    return common(record, message, thread);
+                }
+                dragOn(record);
+                return 0;
             case WM_KEYDOWN: {
                 const key = message.wParam & 0xff;
                 const rows = listRows(record);
@@ -3575,17 +3763,23 @@ export function createControlProcedures(host){
                     : key === VK_PRIOR ? -rows : key === VK_NEXT ? rows
                         : key === VK_HOME ? -state.items.length
                             : key === VK_END ? state.items.length : 0;
-                if (step === 0)
+                if (key === VK_SPACE && turnsItems(record) && state.items[state.caret])
+                {
+                    turnItem(record, state.caret);
+                    return saySelected(record, thread);
+                }
+                // Space takes the item the caret is on, where a single list has not already.
+                if (state.items.length === 0 || step === 0 && (key !== VK_SPACE
+                    || !state.multi && state.current === state.caret))
                 {
                     return 0;
                 }
-                const from = multiSelect(record) ? state.caret : state.current;
+                const from = state.multi || key === VK_SPACE ? state.caret : state.current;
                 const index = Math.max(0, Math.min(state.items.length - 1,
                     from < 0 ? 0 : from + step));
-                // The item chosen is scrolled into the rows that show.
-                scrollList(record, index < state.top ? index
-                    : index >= state.top + rows ? index - rows + 1 : state.top);
-                return chooseItem(record, index, LBN_SELCHANGE, false, thread, 'key');
+                showRow(record, index);
+                reachItem(record, index, reachFrom(record, index, host.keyDown(VK_SHIFT)));
+                return saySelected(record, thread);
             }
             case WM_VSCROLL:
                 scrollList(record, state.top + scrolledBy(message.wParam, listRows(record),
@@ -4146,7 +4340,7 @@ export function createControlProcedures(host){
             host.invalidate(combo);
             const changed = accept && hot >= 0 && hot < state.items.length && hot !== state.current;
             const chosen = changed ? after(showItem(combo, hot, thread),
-                ()=>chooseItem(combo, hot, CBN_SELCHANGE, true, thread)) : 0;
+                ()=>chooseItem(combo, hot, thread)) : 0;
             return after(chosen, ()=>after(notify(combo, accept ? CBN_SELENDOK : CBN_SELENDCANCEL,
                 thread), ()=>notify(combo, CBN_CLOSEUP, thread)));
         });
@@ -4306,7 +4500,7 @@ export function createControlProcedures(host){
             return 0;
         }
         return after(showItem(combo, index, thread),
-            ()=>chooseItem(combo, index, CBN_SELCHANGE, true, thread));
+            ()=>chooseItem(combo, index, thread));
     };
 
     /**
@@ -4663,7 +4857,7 @@ export function createControlProcedures(host){
                         : index >= state.top + visible ? index - visible + 1 : state.top, visible);
                 }
                 return after(showItem(record, index, thread),
-                    ()=>chooseItem(record, index, CBN_SELCHANGE, true, thread));
+                    ()=>chooseItem(record, index, thread));
             }
             case CB_SHOWDROPDOWN:
                 return after((message.wParam >>> 0) !== 0 ? dropList(record, thread)

@@ -7251,6 +7251,12 @@ export function createWindowFunctions(host){
         send,
         callProcedure,
         post: message=>host.queue.post(message),
+        setTimer: (hwnd, id, time)=>{
+            host.queue.setTimer(hwnd, id, time, 0);
+        },
+        killTimer: (hwnd, id)=>{
+            host.queue.killTimer(hwnd, id);
+        },
         defWindowProc,
         winEvent: (event, hwnd, object, child, thread)=>winEvents.notify(event, hwnd, object, child,
             thread),
