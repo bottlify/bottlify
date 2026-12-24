@@ -21,7 +21,7 @@ import { rendererWindows } from './overlay.js';
 import { basicVideo, connectVideo, currentImage, videoControls } from './video.js';
 import { describe, passedOn } from '../common/com-interface.js';
 import { partsOf } from '../../../system/signature.js';
-import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS } from './interfaces.js';
+import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS, VTABLE } from './interfaces.js';
 
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
@@ -46,6 +46,10 @@ const IID_IMEDIA_EVENT_SINK = '{56A868A2-0AD4-11CE-B03A-0020AF0BA770}';
 const EC_COMPLETE = 0x01;
 const EC_USERABORT = 0x02;
 const IS_PREROLL = 9;
+const GET_TIME = 5;
+const CLOCK_TIME = 3;
+const TICKS_PER_MS = 10_000;
+const E_OUTOFMEMORY = 0x8007000e | 0;
 /** IMediaEventSink::Notify's slot. */
 const NOTIFY = 3;
 
@@ -92,20 +96,22 @@ const RENDERERS = [
  * @param {ReturnType<typeof import('./filter.js').createFilterBase>} base
  * @param {import('./filter.js').FilterHost} host
  * @param {ReturnType<typeof import('./passthru.js').createPassThru>} passThru
+ * @param {import('./clock.js').ClockHost} [clock]
  * @returns {Map<string, () => import('../ole32/objects.js').ComClassDefinition>}
  */
-export function createRenderers(base, host, passThru){
+export function createRenderers(base, host, passThru, clock){
     const { guest } = host;
     /**
      * @param {import('./filter.js').Filter} filter
-     * @param {number} code
+     * @param {number} code @param {boolean} [streaming]
      */
-    const notify = async(filter, code)=>{
+    const notify = async(filter, code, streaming = false)=>{
         if (filter.graph === 0)
         {
             return;
         }
-        const sink = await base.queryInterface(filter.graph, IID_IMEDIA_EVENT_SINK);
+        const invoke = streaming ? base.callStreaming : base.call;
+        const sink = await base.queryInterface(filter.graph, IID_IMEDIA_EVENT_SINK, streaming);
         if (sink === 0)
         {
             return;
@@ -114,18 +120,19 @@ export function createRenderers(base, host, passThru){
         {
             const self = code === EC_COMPLETE ? host.publish(/** @type {any} */ (filter.object),
                 '{56A86895-0AD4-11CE-B03A-0020AF0BA770}') : 0;
-            await base.call(sink, NOTIFY, [code, S_OK, self]);
+            await invoke(sink, NOTIFY, [code, S_OK, self]);
         }
         finally
         {
-            await base.release(sink);
+            await invoke(sink, VTABLE.Release);
         }
     };
 
     /**
      * @typedef {import('./controls.js').Playback & {
      *     needsFrame: boolean, primed: boolean, told: boolean, waiting: (() => void)[],
-     *     window: Record<string, number>,
+     *     window: Record<string, number>, stamp: number[], end: number,
+     *     completion: { cancel: () => void } | null,
      *     aborted: boolean, hwnd: number, destroyed: boolean, opening: Promise<void> | null,
      *     drawn: number, clock: number, video: ReturnType<typeof videoControls>
      * }} RendererState
@@ -152,20 +159,100 @@ export function createRenderers(base, host, passThru){
 
     const windows = rendererWindows(host, async filter=>{
         const state = stateOf(filter);
+        cancelEnd(state);
         state.aborted = true;
         state.generation++;
         releaseHeld(state);
         await notify(filter, EC_USERABORT);
     });
 
-    /** EC_COMPLETE once a run. @param {import('./filter.js').Filter} filter */
+    /**
+     * A sample's stop time belongs to its segment, including while paused.
+     * @param {RendererState} state @param {number} sample @param {any} thread
+     */
+    const timestamp = async(state, sample, thread)=>{
+        const scratch = host.allocate(16);
+        if (!scratch)
+        {
+            return E_OUTOFMEMORY;
+        }
+        const { stamp, generation } = state;
+        try
+        {
+            stamp[0] = sample;
+            stamp[1] = scratch;
+            stamp[2] = scratch + 8;
+            const hr = await host.callGuest(guest.method(sample, GET_TIME), stamp, thread);
+            if (generation === state.generation)
+            {
+                state.end = hr === S_OK ? Number(guest.i64(scratch + 8)) : 0;
+            }
+            return S_OK;
+        }
+        finally
+        {
+            stamp[0] = stamp[1] = stamp[2] = 0;
+            host.free(scratch);
+        }
+    };
+
+    /** @param {RendererState} state */
+    const cancelEnd = state=>{
+        state.completion?.cancel();
+        state.completion = null;
+    };
+
+    /** EC_COMPLETE once the final sample has played. @param {import('./filter.js').Filter} filter */
     const tellEnd = async filter=>{
         const state = stateOf(filter);
-        if (filter.pins[0].ended && !state.told)
+        if (!filter.pins[0].ended || state.told || state.completion || state.aborted)
         {
-            state.told = true;
-            await notify(filter, EC_COMPLETE);
+            return S_OK;
         }
+        if (clock && filter.clock && state.end > 0)
+        {
+            const scratch = host.allocate(8);
+            if (!scratch)
+            {
+                return E_OUTOFMEMORY;
+            }
+            const generation = state.generation;
+            try
+            {
+                const hr = await base.call(filter.clock, CLOCK_TIME, [scratch]);
+                if (state.generation !== generation || filter.state !== base.STATE_RUNNING
+                    || state.told || state.completion)
+                {
+                    return S_OK;
+                }
+                if ((hr | 0) < 0)
+                {
+                    return hr;
+                }
+                const delay = filter.start + state.end - Number(guest.i64(scratch));
+                if (delay > 0)
+                {
+                    const timer = clock.at(clock.now() + Math.ceil(delay / TICKS_PER_MS),
+                        0, ()=>{
+                            if (state.completion === timer)
+                            {
+                                state.completion = null;
+                                state.told = true;
+                                void notify(filter, EC_COMPLETE, true);
+                            }
+                        });
+                    state.completion = timer;
+                    return S_OK;
+                }
+            }
+            finally
+            {
+                host.free(scratch);
+            }
+        }
+        state.told = true;
+        await notify(filter, EC_COMPLETE);
+        return S_OK;
     };
 
     /**
@@ -177,12 +264,14 @@ export function createRenderers(base, host, passThru){
         {
             await windows.show(filter);
         }
+        cancelEnd(state);
         if (state.audio.track)
         {
             state.audio.track.paused = to === base.STATE_PAUSED;
         }
         if (to === base.STATE_STOPPED)
         {
+            state.end = 0;
             state.aborted = false;
             state.generation++;
             state.audio.track?.reset();
@@ -205,7 +294,7 @@ export function createRenderers(base, host, passThru){
             }
             else
             {
-                await tellEnd(filter);
+                return tellEnd(filter);
             }
             return S_OK;
         }
@@ -296,12 +385,14 @@ export function createRenderers(base, host, passThru){
         state: ()=>/** @type {RendererState} */ ({ primed: false, told: false,
             needsFrame: !!spec.video, window: windowControls(),
             aborted: false, hwnd: 0, destroyed: false, opening: null,
+            end: 0, completion: null, stamp: [0, 0, 0],
             held: [], waiting: [], drawn: 0, clock: 0, audio: audioControls(),
             address: 0, length: 0, video: videoControls(),
             generation: 0, pointer: [0, 0], self: [0] }),
         interfaces: filter=>faces(spec, filter),
         destroy: filter=>{
             const state = stateOf(filter);
+            cancelEnd(state);
             windows.destroy(filter);
             releaseHeld(state);
             wake(state);
@@ -339,6 +430,8 @@ export function createRenderers(base, host, passThru){
             disconnected: pin=>{
                 const state = stateOf(pin.filter);
                 state.generation++;
+                cancelEnd(state);
+                state.end = 0;
                 state.video.header = null;
                 state.video.rgb = null;
                 state.video.clientWidth = state.video.clientHeight = 0;
@@ -374,6 +467,14 @@ export function createRenderers(base, host, passThru){
                         }
                         state.video.frame = state.address;
                     }
+                    if (clock && owner.clock && (spec.video || spec.audio))
+                    {
+                        const hr = await timestamp(state, sample, thread);
+                        if (hr !== S_OK || generation !== state.generation)
+                        {
+                            return hr;
+                        }
+                    }
                     state.primed = true;
                     wake(state);
                     if (spec.audio)
@@ -408,7 +509,7 @@ export function createRenderers(base, host, passThru){
                 wake(state);
                 if (filter.state === base.STATE_RUNNING)
                 {
-                    await tellEnd(filter);
+                    return tellEnd(filter);
                 }
                 return S_OK;
             },
@@ -416,6 +517,8 @@ export function createRenderers(base, host, passThru){
                 const state = stateOf(pin.filter);
                 if (begin)
                 {
+                    cancelEnd(state);
+                    state.end = 0;
                     // A held frame goes away. A preroll sample has already returned.
                     if (state.held.length)
                     {

@@ -324,6 +324,11 @@ sequenceDiagram
   Receive with E_FAIL, and video after EndOfStream with E_UNEXPECTED.
   EndOfStream closes the renderer to new samples until a stop or flush. An
   unconnected renderer reports completion each time the graph enters Run.
+  With a reference clock, a renderer waits for the final sample's stop
+  time before raising EC_COMPLETE. Pause suspends that deadline. Stop
+  and flush discard it. GetEvent and WaitForCompletion take the next
+  queued event or wait up to the caller's timeout, with zero for a poll
+  and INFINITE for no deadline.
   IMediaEvent and IMediaEventEx share one pointer and the IMediaEvent dispatch
   type. Event handles and parameters follow the process width. The event code
   stays 32 bits. IBasicAudio and IBasicVideo also publish dispatch

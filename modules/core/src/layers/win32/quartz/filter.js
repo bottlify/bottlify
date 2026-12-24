@@ -404,15 +404,28 @@ export function createFilterBase(host){
     /** @param {number} result */
     const failed = result=>(result | 0) < 0;
 
-    /** @param {number} self @param {string} iid @returns {Promise<number>} */
-    const queryInterface = async(self, iid)=>{
+    /**
+     * @param {number} self @param {string} iid @param {boolean} [streaming]
+     * @returns {Promise<number>}
+     */
+    const queryInterface = async(self, iid, streaming = false)=>{
         const scratch = host.allocate(16 + guest.pointerSize);
-        guest.setGuid(scratch, iid);
-        guest.setPtr(scratch + 16, 0);
-        const result = await call(self, VTABLE.QueryInterface, [scratch, scratch + 16]);
-        const pointer = guest.ptr(scratch + 16);
-        host.free(scratch);
-        return failed(result) ? 0 : pointer;
+        if (!scratch)
+        {
+            return 0;
+        }
+        try
+        {
+            guest.setGuid(scratch, iid);
+            guest.setPtr(scratch + 16, 0);
+            const invoke = streaming ? callStreaming : call;
+            const result = await invoke(self, VTABLE.QueryInterface, [scratch, scratch + 16]);
+            return failed(result) ? 0 : guest.ptr(scratch + 16);
+        }
+        finally
+        {
+            host.free(scratch);
+        }
     };
 
     /** @param {number} pointer */

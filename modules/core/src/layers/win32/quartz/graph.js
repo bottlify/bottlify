@@ -42,7 +42,7 @@ import {
 import {
     CLSID_ASYNC_READER, CLSID_MEMORY_ALLOCATOR, CLSID_SYSTEM_CLOCK, IID_IREFERENCE_CLOCK,
 } from './interfaces.js';
-import { createFilterBase, IID_IENUM_FILTERS } from './filter.js';
+import { createFilterBase, IID_IENUM_FILTERS, waitForFilter, wakeFilter } from './filter.js';
 import { createFileSource, IID_IFILE_SOURCE_FILTER } from './filesource.js';
 import { dispatch } from './automation.js';
 import { audioControls, basicAudio, levelAudio } from './controls.js';
@@ -176,6 +176,7 @@ const TICKS_PER_SECOND = 10_000_000;
  * @property {number} failure       Why not, for the event Run raises.
  * @property {NotifyTarget} notify
  * @property {GraphEvent[]} events
+ * @property {(() => void)[]} readers
  * @property {Record<string, number>} window
  * @property {import('./controls.js').AudioControls} audio
  * @property {ReturnType<typeof videoControls>} video
@@ -272,7 +273,7 @@ function newGraphState(){
         loaded: false,
         failure: VFW_E_CANNOT_RENDER,
         notify: { hwnd: 0, message: 0, instance: 0, flags: 0 },
-        events: [],
+        events: [], readers: [],
         window: windowControls(DEFAULT_VIDEO_WIDTH, DEFAULT_VIDEO_HEIGHT),
         audio: audioControls(),
         video: videoControls(DEFAULT_VIDEO_WIDTH, DEFAULT_VIDEO_HEIGHT),
@@ -414,6 +415,7 @@ function createQuartz(host, base){
             return;
         }
         graph.events.push({ code, param1, param2 });
+        graph.readers.shift()?.();
         if (graph.eventHandle !== 0)
         {
             host.events?.set(graph.eventHandle);
@@ -1395,6 +1397,37 @@ function createQuartz(host, base){
         get_RegFilterCollection: (graph, [out])=>refuse(out, E_NOTIMPL),
     };
 
+    /**
+     * GetEvent can poll, wait up to the caller's deadline, or wait indefinitely.
+     * Each queued event wakes one reader.
+     * @param {FilterGraphState} graph @param {number} timeout
+     * @param {number} code @param {number} first @param {number} second
+     * @returns {number | Promise<number>}
+     */
+    const readEvent = (graph, timeout, code, first, second)=>{
+        if (!code)
+        {
+            return E_POINTER;
+        }
+        const event = takeEvent(graph);
+        if (!event)
+        {
+            if (!timeout)
+            {
+                return E_ABORT;
+            }
+            return waitForFilter(graph.readers, timeout)
+                .then(()=>readEvent(graph, 0, code, first, second));
+        }
+        answerLong(code, event.code);
+        if (first)
+        {
+            answerLongPtr(first, event.param1);
+            answerLongPtr(second, event.param2);
+        }
+        return S_OK;
+    };
+
     /** @type {Record<string, import('../common/com-interface.js').Method<FilterGraphState>>} */
     const mediaEvent = {
         ...dispatch(host.filters, IID_IMEDIA_EVENT),
@@ -1427,51 +1460,10 @@ function createQuartz(host, base){
             return answerLongPtr(out, graph.eventHandle);
         },
 
-        /**
-         * HRESULT GetEvent(long *lEventCode, LONG_PTR *lParam1, LONG_PTR *lParam2,
-         *                  long msTimeout)
-         *
-         * E_ABORT for an empty queue is what quartz answers once the timeout has
-         * expired, and an event pump written against it treats that as "nothing
-         * more for now" rather than as an error. Nothing here waits, so the
-         * timeout is not consulted: every event this graph produces is already
-         * queued by the time the program is told to come and look.
-         */
-        GetEvent: (graph, [codeOut, firstOut, secondOut])=>{
-            if (codeOut === 0 || firstOut === 0 || secondOut === 0)
-            {
-                return E_POINTER;
-            }
-            const event = takeEvent(graph);
-            if (!event)
-            {
-                return E_ABORT;
-            }
-            answerLong(codeOut, event.code);
-            answerLongPtr(firstOut, event.param1);
-            answerLongPtr(secondOut, event.param2);
-            return S_OK;
-        },
-
-        /**
-         * HRESULT WaitForCompletion(long msTimeout, long *pEvCode)
-         *
-         * The alternative to a pump: a program blocks here instead of watching
-         * its message queue. Nothing waits, so this answers only from what is
-         * already queued.
-         */
-        WaitForCompletion: (graph, [, out])=>{
-            if (graph.state !== STATE_RUNNING)
-            {
-                return VFW_E_WRONG_STATE;
-            }
-            const event = takeEvent(graph);
-            if (!event)
-            {
-                return E_ABORT;
-            }
-            return answerLong(out, event.code);
-        },
+        GetEvent: (graph, [code, first, second, timeout])=>!first || !second ? E_POINTER
+            : readEvent(graph, timeout, code, first, second),
+        WaitForCompletion: (graph, [timeout, out])=>graph.state !== STATE_RUNNING
+            ? VFW_E_WRONG_STATE : readEvent(graph, timeout, out, 0, 0),
 
         /** HRESULT FreeEventParams(long lEvCode, LONG_PTR lParam1, LONG_PTR lParam2) */
         FreeEventParams: ()=>S_OK,
@@ -2057,6 +2049,7 @@ function createQuartz(host, base){
             // the graph without first calling Stop.
             destroy: ()=>{
                 playing.delete(state);
+                wakeFilter(state.readers);
                 if (state.eventHandle !== 0)
                 {
                     host.events?.close(state.eventHandle);
@@ -2342,7 +2335,7 @@ export function registerQuartzClasses(registry, host){
         registry.registerClass(CLSID_ASYNC_READER, createFileSource(base, host.filters,
             host.filters.files));
         registry.registerClass(CLSID_SEEKING_PASS_THRU, passThru.seekingPassThru);
-        for (const [clsid, define] of [...createRenderers(base, host.filters, passThru),
+        for (const [clsid, define] of [...createRenderers(base, host.filters, passThru, host.clock),
             ...createParsers(base, host.filters),
             ...createColorSpaceConverter(base, host.filters, passThru, host.stream?.objectAt),
             ...host.filters.acm

@@ -859,3 +859,67 @@ testAtWidths('a video renderer waits for a new frame at each pause and decommits
         assert.equal(commits, 0);
         video.release();
     });
+
+testAtWidths('a renderer completes at the end of its last timed sample and cancels on flush',
+    async width=>{
+        const m = machine(width);
+        const { guest } = m.host;
+        const base = createFilterBase(m.host);
+        let due = 0;
+        /** @type {() => void} */
+        let fire = ()=>assert.fail('expected a timer');
+        /** @type {import('./clock.js').ClockHost} */
+        const clock = {
+            guest, now: ()=>100, setEvent: ()=>{}, releaseSemaphore: ()=>{},
+            at: (when, period, fired)=>{
+                due = when;
+                assert.equal(period, 0);
+                fire = fired;
+                return { cancel: ()=>{ due = 0; } };
+            },
+        };
+        const make = createRenderers(base, m.host, createPassThru(base, m.host), clock)
+            .get(CLSID_DSOUND_RENDER);
+        assert.ok(make);
+        const renderer = createComObject(CLSID_DSOUND_RENDER, make());
+        const input = renderer.state.pins[0];
+        input.peer = m.guestObject({});
+        const pin = input.object;
+        const time = m.guestObject({ 3: ([, at])=>{ guest.set64(at, 1000000); return 0; } });
+        const sample = m.guestObject({
+            5: ([, start, end])=>{
+                guest.set64(start, 0);
+                guest.set64(end, 5000000);
+                return 0;
+            },
+            9: ()=>1,
+        });
+        let complete = 0;
+        const sink = m.guestObject({ 3: ([, code])=>{ complete += code; return 0; } });
+        const graph = m.guestObject({ 0: ([, , at])=>{ guest.setPtr(at, sink); return 0; } });
+        const call = (/** @type {string} */ name, /** @type {number[]} */ ...args)=>
+            m.invoke(renderer, IID_IBASE_FILTER, name, args);
+        await call('JoinFilterGraph', graph, 0);
+        await call('SetSyncSource', time);
+        assert.equal(await call('Run', 1500000, 0), 0);
+        const finish = async()=>{
+            assert.equal(await m.invoke(pin, IID_IMEM_INPUT_PIN, 'Receive', [sample]), 0);
+            assert.equal(await m.invoke(pin, IID_IPIN, 'EndOfStream'), 0);
+            assert.equal(complete, 0);
+            assert.equal(due, 650);
+        };
+        await finish();
+        const obsolete = fire;
+        assert.equal(await m.invoke(pin, IID_IPIN, 'BeginFlush'), 0);
+        assert.equal(due, 0);
+        assert.equal(await m.invoke(pin, IID_IPIN, 'EndFlush'), 0);
+        await finish();
+        obsolete();
+        await new Promise(done=>setImmediate(done));
+        assert.equal(complete, 0);
+        fire();
+        await new Promise(done=>setImmediate(done));
+        assert.equal(complete, 1);
+        await call('Stop');
+        renderer.release();
+    });
