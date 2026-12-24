@@ -97,7 +97,12 @@ export function createByFunction(state){
         }
         return start;
     };
+    const byRules = settings.functionStarts === true || settings.functionStops === true;
     return {
+        byRules,
+        /** Whether a region at `entry` is formed by its image's functions now: by a rule, and
+         * with the image's map there. @param {number} entry */
+        formsByMap: entry=>byRules && imageScans.known(entry, known=>known !== null),
         /**
          * A batch's candidates, each inside a function no region begins, once, behind the
          * function's start: the region from there answers for it, or it is formed after.

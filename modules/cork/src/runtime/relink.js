@@ -880,7 +880,8 @@ export function createRelink(state){
         noteFormedAnew(as);
         return { region, entryTop, stamp: stamp(region.pages), cached: null,
             ...precisionFlags(region, entryTop), loose: rt.loose, wrapped: !rt.readsChecked,
-            flat: !rt.mapped, checked: record.checked === true, ...as };
+            flat: !rt.mapped, byMap: record.byMap === true, checked: record.checked === true,
+            ...as };
     };
     /** One formed again is counted, for its calls or with copies.
      * @param {{ copying?: boolean, quiet?: number }} of */
