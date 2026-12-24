@@ -3461,6 +3461,18 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
+        // The device copies between textures it holds in one form, and DXT1 has two there where
+        // it packs those with no fourth colour (`gpu.js` bcFormatOf): both go by the one's.
+        for (let k = 0; k < depth; k++)
+        {
+            const read = sliceOf(source, srcZ + k)?.level;
+            const written = sliceOf(destination, dstZ + k)?.level;
+            if (read && written && (read.fourthColour || written.fourthColour))
+            {
+                noteFourthColour(read);
+                noteFourthColour(written);
+            }
+        }
         const device = kernel.gpuBacked() && kernel.copyImage?.(
             { texture: source.texture, renderbuffer: source.renderbuffer, level: srcLevel,
                 x: srcX, y: srcY, z: srcZ },
@@ -3472,10 +3484,6 @@ export function installTextureCalls(context, kernel){
         {
             const read = sliceOf(source, srcZ + k);
             const written = sliceOf(destination, dstZ + k);
-            if (written && read?.level.fourthColour)
-            {
-                noteFourthColour(written.level);
-            }
             const raw = read ? readRaw(read.level, { ...from, z: read.z, depth: 1 }) : null;
             if (!written || !raw)
             {
