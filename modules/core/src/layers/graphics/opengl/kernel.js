@@ -43,8 +43,10 @@
  *     asks this before it hands `enter` its fractions, each a number made
  * @property {() => boolean} taken  the same of a call taken between glBegin and glEnd
  * @property {(value: number) => number[]} scalar  the value in a list the next call fills again
- * @property {(query: number, length: number, a: number, b?: number, c?: number, d?: number)
- *     => void} setNumbers  `setState` of up to four floats, written in place
+ * @property {(query: number, length: number, a: number, b: number, c?: number, d?: number)
+ *     => void} setNumbers  `setState` of two to four floats, written in place
+ * @property {import('./state-values.js').StateValues} states  what writes the values of the
+ *     state's records, and counts the changes of those a reader keeps (`counted`)
  * @property {(detail: string) => void} diverge
  * @property {(detail: string) => void} lose  what a program made that did not happen -- a draw,
  *     data -- said as a loss each time

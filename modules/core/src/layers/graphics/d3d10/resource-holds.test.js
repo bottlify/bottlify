@@ -18,8 +18,6 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { setFlagsFromString } from 'node:v8';
-import { runInNewContext } from 'node:vm';
 
 import {
     D3D10_BIND, D3D10_CPU_ACCESS, D3D10_DRIVER_TYPE, D3D10_MAP, D3D10_SDK_VERSION, D3D10_USAGE,
@@ -404,35 +402,56 @@ test('the gate fails a hold that hands over what the block held before, or one r
     }
 });
 
-test('a resource\'s held bytes go back to the cache once nothing can reach it, and with the '
-    + 'holder', { timeout: 60_000 }, async()=>{
-    setFlagsFromString('--expose-gc');
-    const collect = /** @type {() => void} */ (runInNewContext('gc'));
+test('a resource\'s held bytes go back to the cache with its last holder, without a collection, '
+    + 'and with the cache\'s own', { timeout: 60_000 }, async()=>{
     const cache = await testCache();
     const scratches = createScratches(cache.space('scratch').hold);
     const holds = (/** @type {string} */ name, /** @type {number} */ length)=>
         scratches.hold(name, length);
-    await (async()=>{
-        const { device, context } = deviceOf('d3d11', holds);
-        for (let n = 0; n < 8; n++)
+    const now = ()=>scratches.figures().held;
+    for (const api of /** @type {const} */ (['d3d10', 'd3d11']))
+    {
+        const { device, context } = deviceOf(api, holds);
+        const read = { Usage: D3D10_USAGE.STAGING, BindFlags: 0,
+            CPUAccessFlags: D3D10_CPU_ACCESS.READ, MiscFlags: 0 };
+        // Made and dropped in one turn of the program's: no promise runs between them.
+        for (let n = 0; n < 200; n++)
         {
-            /** @type {{ resource?: any }} */
-            const out = {};
-            assert.equal(device.CreateBuffer({ ByteWidth: 4096, Usage: D3D10_USAGE.STAGING,
-                BindFlags: 0, CPUAccessFlags: D3D10_CPU_ACCESS.READ, MiscFlags: 0 }, null, out),
-            S_OK);
+            const out = /** @type {any} */ ({});
+            assert.equal(device.CreateBuffer({ ...read, ByteWidth: 1 << 20 }, null, out), S_OK);
+            assert.equal(now(), 1, `${api}: the one that lives, at ${n}`);
             out.resource.release();
         }
+        assert.equal(now(), 0);
+        // A view outlives the program's last reference to what it is of.
+        const made = /** @type {any} */ ({});
+        assert.equal(device.CreateBuffer({ ByteWidth: 4096, Usage: D3D10_USAGE.DEFAULT,
+            BindFlags: D3D10_BIND.SHADER_RESOURCE, CPUAccessFlags: 0, MiscFlags: 0 },
+        { pSysMem: new Uint8Array(4096) }, made), S_OK);
+        const seen = /** @type {any} */ ({});
+        assert.equal(device.CreateShaderResourceView(made.resource, { Format: DXGI_FORMAT.R32_FLOAT,
+            ViewDimension: 1, FirstElement: 0, NumElements: 4 }, seen), S_OK);
+        made.resource.release();
+        assert.equal(now(), 1, `${api}: a view holds it`);
+        seen.view.release();
+        assert.equal(now(), 0);
+        // A read-back under way into a resource dropped meanwhile: held till it is in.
+        const drawn = /** @type {any} */ ({});
+        const texture = { Width: 64, Height: 64, MipLevels: 1, ArraySize: 1,
+            Format: DXGI_FORMAT.R8G8B8A8_UNORM, SampleDesc: { Count: 1, Quality: 0 } };
+        assert.equal(device.CreateTexture2D({ ...texture, Usage: D3D10_USAGE.DEFAULT,
+            BindFlags: D3D10_BIND.RENDER_TARGET, CPUAccessFlags: 0, MiscFlags: 0 }, null, drawn),
+        S_OK);
+        const staging = /** @type {any} */ ({});
+        assert.equal(device.CreateTexture2D({ ...texture, ...read }, null, staging), S_OK);
+        context.CopyResource(staging.resource, drawn.resource);
         context.Flush();
+        staging.resource.release();
+        drawn.resource.release();
+        assert.equal(now(), 1, `${api}: the frame is under way`);
         await device.idle();
-        assert.equal(scratches.figures().held, 8, 'each resource\'s bytes held');
-    })();
-    for (let tries = 0; tries < 50 && scratches.figures().held > 0; tries++)
-    {
-        collect();
-        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(now(), 0, `${api}: and is done`);
     }
-    assert.equal(scratches.figures().held, 0, 'let go of once nothing reaches them');
     // Kept for the next holds, and given back with the holder.
     assert.equal(cache.keeper.under('scratch/').bodies, scratches.figures().spare.rooms);
     scratches.releaseAll();
@@ -443,7 +462,8 @@ test('a resource\'s held bytes go back to the cache once nothing can reach it, a
     /** @type {{ resource?: any }} */
     const out = {};
     device.CreateBuffer({ ByteWidth: 4096, Usage: D3D10_USAGE.DEFAULT,
-        BindFlags: D3D10_BIND.VERTEX_BUFFER, CPUAccessFlags: 0, MiscFlags: 0 }, null, out);
+        BindFlags: D3D10_BIND.VERTEX_BUFFER, CPUAccessFlags: 0, MiscFlags: 0 },
+    { pSysMem: new Uint8Array(4096) }, out);
     assert.equal(cache.keeper.under('scratch/').bodies, 1);
     scratches.releaseAll();
     cache.idle(1);
@@ -522,32 +542,136 @@ test('refused resource holds lose buffers and textures without returning a parti
     }
 });
 
-test('a refused back buffer loses the present and a later GetBuffer can retry', async()=>{
-    const full = createScratches(null);
-    const rooms = deviceRooms();
-    const losses = /** @type {string[]} */ ([]);
-    let refuse = true;
-    const { device } = deviceOf('d3d10', (name, length)=>refuse
-        ? full.hold(name, length) : rooms.holds(name, length), undefined, (api, detail, severity)=>{
-        if (severity === 'loss')
-        {
-            losses.push(detail);
-        }
+test('a back buffer is the GPU\'s alone: a full bottle neither refuses it nor loses a present',
+    async()=>{
+        const full = createScratches(null);
+        /** @type {string[]} */
+        const losses = [];
+        const { device } = deviceOf('d3d10', full.hold, undefined, (api, detail, severity)=>{
+            if (severity === 'loss')
+            {
+                losses.push(detail);
+            }
+        });
+        const desc = defaultSwapChainDesc();
+        desc.outputWindow = 1;
+        desc.bufferDesc.width = 8;
+        desc.bufferDesc.height = 8;
+        const out = /** @type {any} */ ({});
+        assert.equal(device.factory().CreateSwapChain(device, desc, out), S_OK);
+        const { swapChain } = out;
+        assert.equal(await swapChain.Present(0, 0), S_OK);
+        assert.equal(swapChain.GetBuffer(0, IID.ID3D10Texture2D, out), S_OK);
+        out.buffer.release();
+        swapChain.release();
+        assert.equal(device.release(), 0);
+        assert.deepEqual(losses, []);
     });
-    const desc = defaultSwapChainDesc();
-    desc.outputWindow = 1;
-    desc.bufferDesc.width = 8;
-    desc.bufferDesc.height = 8;
-    const out = /** @type {any} */ ({});
-    assert.equal(device.factory().CreateSwapChain(device, desc, out), S_OK);
-    const { swapChain } = out;
-    assert.equal(await swapChain.Present(0, 0), E_OUTOFMEMORY);
-    assert.equal(swapChain.GetBuffer(0, IID.ID3D10Texture2D, out), E_OUTOFMEMORY);
-    assert.equal(out.buffer, null);
-    assert.equal(losses.length, 2);
-    refuse = false;
-    assert.equal(swapChain.GetBuffer(0, IID.ID3D10Texture2D, out), S_OK);
-    out.buffer.release();
-    swapChain.release();
-    assert.equal(device.release(), 0);
+
+test('a resource nobody maps holds its bytes from the first call that looks at them', ()=>{
+    for (const api of /** @type {const} */ (['d3d10', 'd3d11']))
+    {
+        const rooms = deviceRooms();
+        const full = createScratches(null);
+        /** @type {number[]} */
+        const held = [];
+        let refuse = false;
+        /** @type {string[]} */
+        const losses = [];
+        const { device, context } = deviceOf(api, (name, length)=>{
+            if (refuse)
+            {
+                return full.hold(name, length);
+            }
+            held.push(length);
+            return rooms.holds(name, length);
+        }, undefined, (_, detail, severity)=>{
+            if (severity === 'loss')
+            {
+                losses.push(detail);
+            }
+        });
+        /** @param {number} BindFlags */
+        const texture = BindFlags=>{
+            const out = /** @type {any} */ ({});
+            assert.equal(device.CreateTexture2D({ Width: 64, Height: 64, MipLevels: 1,
+                ArraySize: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM, Usage: D3D10_USAGE.DEFAULT,
+                SampleDesc: { Count: 1, Quality: 0 }, BindFlags, CPUAccessFlags: 0,
+                MiscFlags: 0 }, null, out), S_OK);
+            return out.resource;
+        };
+        const target = texture(D3D10_BIND.RENDER_TARGET);
+        const sampled = texture(D3D10_BIND.SHADER_RESOURCE);
+        const view = /** @type {any} */ ({});
+        assert.equal(device.CreateRenderTargetView(target, null, view), S_OK);
+        context.ClearRenderTargetView(view.view, [1, 0, 0, 1]);
+        assert.deepEqual(held, [], `${api}: drawn into and never held`);
+        const texels = new Uint8Array(64 * 64 * 4).fill(7);
+        context.UpdateSubresource(sampled, 0, null, texels, 256, 0);
+        context.UpdateSubresource(sampled, 0, null, texels, 256, 0);
+        assert.deepEqual(held, [64 * 64 * 4], `${api}: held once, when written`);
+        assert.equal(device.diagnostics().held, 'texture-later 1: 0.02 MiB (most 0.02)');
+        // With no room left it is that call's loss, and the program goes on.
+        refuse = true;
+        const late = texture(D3D10_BIND.SHADER_RESOURCE);
+        context.UpdateSubresource(late, 0, null, texels, 256, 0);
+        context.CopyResource(late, sampled);
+        assert.equal(losses.length, 2, `${api}: ${losses}`);
+        assert.ok(losses[0].includes('UpdateSubresource') && losses[1].includes('a copy'));
+        refuse = false;
+        context.UpdateSubresource(late, 0, null, texels, 256, 0);
+        assert.equal(losses.length, 2, 'and room found later is used');
+    }
+});
+
+test('a texture the GPU refuses to destroy is a loss: bytes let go of after it still go back at '
+    + 'once, and the frames after it are drawn', async()=>{
+    for (const underWay of [false, true])
+    {
+        const scratches = createScratches((await testCache()).space('scratch').hold);
+        /** @type {string[]} */
+        const losses = [];
+        const { gpu, device, context } = deviceOf('d3d11', (name, length)=>
+            scratches.hold(name, length), undefined, (_, detail, severity)=>{
+            if (severity === 'loss')
+            {
+                losses.push(detail);
+            }
+        });
+        const texture = ()=>{
+            const out = /** @type {any} */ ({});
+            assert.equal(device.CreateTexture2D({ Width: 64, Height: 64, MipLevels: 1,
+                ArraySize: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM, Usage: D3D10_USAGE.DEFAULT,
+                SampleDesc: { Count: 1, Quality: 0 }, BindFlags: D3D10_BIND.RENDER_TARGET,
+                CPUAccessFlags: 0, MiscFlags: 0 }, null, out), S_OK);
+            return out.resource;
+        };
+        const kept = texture();
+        const bad = texture();
+        gpu.of('createTexture').at(-1).texture.destroy = ()=>{
+            throw new Error('refused');
+        };
+        if (underWay)
+        {
+            context.CopyResource(kept, bad);
+        }
+        bad.release();
+        context.Flush();
+        await device.idle();
+        assert.equal(losses.length, 1, `${losses}`);
+        assert.match(losses[0], /not destroyed: refused/);
+        const staging = /** @type {any} */ ({});
+        assert.equal(device.CreateBuffer({ ByteWidth: 1 << 20, Usage: D3D10_USAGE.STAGING,
+            BindFlags: 0, CPUAccessFlags: D3D10_CPU_ACCESS.READ, MiscFlags: 0 }, null, staging),
+        S_OK);
+        assert.equal(scratches.figures().held, 1);
+        staging.resource.release();
+        assert.equal(scratches.figures().held, 0, 'at once: no frame is taken for under way');
+        const copies = gpu.count('copyTextureToTexture');
+        context.CopyResource(kept, texture());
+        context.Flush();
+        await device.idle();
+        assert.equal(gpu.count('copyTextureToTexture'), copies + 1);
+        assert.equal(losses.length, 1);
+    }
 });
