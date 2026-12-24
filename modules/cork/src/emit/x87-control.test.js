@@ -39,6 +39,8 @@ function run(bytes, { data = [], control = 0x37f } = {}){
         control: ()=>view.getUint16(m.layout.x87Control, true),
         /** @param {number} address */
         f64: address=>view.getFloat64(m.layout.ramBase + address, true),
+        /** A double's bits, which a NaN read as a number may not keep. @param {number} address */
+        u64: address=>view.getBigUint64(m.layout.ramBase + address, true),
         /** @param {number} address */
         u32: address=>view.getUint32(m.layout.ramBase + address, true),
         /** @param {number} address */
@@ -173,11 +175,6 @@ test('fxtract of an infinity, a NaN, a zero and a denormal, translated and inter
         [0x8000000000000003n, 0xbff8000000000000n, 0xc090c40000000000n, 0], // -1.5 * 2^-1073
         [0xc028000000000000n, 0xbff8000000000000n, 0x4008000000000000n, 0], // -12
     ];
-    const bits = (/** @type {number} */ value)=>{
-        const view = new DataView(new ArrayBuffer(8));
-        view.setFloat64(0, value, true);
-        return view.getBigUint64(0, true);
-    };
     for (const [value, significand, exponent, ze] of cases)
     {
         const data = new Uint8Array(8);
@@ -188,8 +185,8 @@ test('fxtract of an infinity, a NaN, a zero and a denormal, translated and inter
         const name = `fxtract of 0x${value.toString(16)}`;
         const r = run(code, { data: [...data] });
         assert.equal(r.exit.kind, 3, name);
-        assert.equal(bits(r.f64(DATA + 8)), significand, `${name}: the significand`);
-        assert.equal(bits(r.f64(DATA + 16)), exponent, `${name}: the exponent`);
+        assert.equal(r.u64(DATA + 8), significand, `${name}: the significand`);
+        assert.equal(r.u64(DATA + 16), exponent, `${name}: the exponent`);
         assert.equal(r.status() & 4, ze, `${name}: ZE`);
         const ram = new Uint8Array(0x3000);
         const words = new DataView(ram.buffer);

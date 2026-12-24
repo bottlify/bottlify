@@ -3461,3 +3461,18 @@ IDirectDraw7 hands out no IDirect3D7 and refuses a texture with E_NOINTERFACE (W
 `is_ddraw64`); here both work as at 32 bits, one form for both widths. A program that asks and is
 answered draws, where on Windows it would have taken another way or stopped. Of Wine's checks at
 64 bits these stay failed: ddraw7.c 6354, 7792, 8456, 9614, 10530, 11134 and 13424. *2026-12-24.*
+
+**A340. In JavaScriptCore a bottle under 640 MiB reads memory by the frame table.** One run, faster
+in V8, is slower there where memory is short. Doom 3 in 512 MiB (Safari 26.6.2, M1, one executor, two
+runs each by turns): 28.8 and 30.9 frames a second in one run, 50.4 and 40.6 by the table; the tab
+2,799 and 2,787 MB against 2,415 and 2,462, its peaks 3,248 and 3,954 against 2,939 and 2,762; the
+level 14 to 23 s later. In 1 GiB one run gave 54 frames, so it is not the way of reading: a memory in
+one run is longer (200 MiB with the same given out), and the engine counts its length, which puts
+off its collections. Why its malloc is 350 MB larger is not known. To be measured again once the
+memory grows there in steps. *2026-12-24.*
+
+**A341. In JavaScriptCore a bottle is 512 MiB unless the page asks for more; elsewhere 1 GiB.** Safari
+pays for a memory's length and not for what of it is written: with 1 GiB Doom 3's tab held 2,791 MB in
+the second minute and 3,019 at most, with 512 MiB 2,253 and 2,525, at 54 and 51 frames a second (Safari
+26.6.2, M1, one run each); 410 MB of the larger were pages we never gave out. A program that commits
+more than 512 MiB has the page file there, or a page that sets `memorySize`. *2026-12-24.*
