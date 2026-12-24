@@ -48,9 +48,10 @@ const toy = (seen, dynamic = true)=>(/** @type {any} */ services)=>{
             out.buffer = {
                 base,
                 length,
-                /** @param {{ pBits?: number }} locked */
-                Lock(locked){
-                    locked.pBits = base;
+                /** @param {any[]} args  the bytes locked and where, or where alone */
+                Lock(...args){
+                    const [offset, , locked] = args.length > 1 ? args : [0, 0, args[0]];
+                    locked.pBits = base + offset;
                     return D3D_OK;
                 },
                 Unlock: ()=>D3D_OK,
@@ -459,6 +460,36 @@ test('a dynamic buffer another thread writes between two draws of one call, or o
         assert.equal(check.draws, 2, `${how}: both draws checked`);
         assert.equal(check.stale, 0, `${how}: ${JSON.stringify(check.samples[0])}`);
     }
+});
+
+test('a lock that begins inside the word the last one ended in has its first bytes sent', async()=>{
+    // 16-bit indices appended batch after batch, both batches written before the first unlock
+    // is recorded, as locks answered in the guest are. The first unlock is handed over in whole
+    // words, and its last word is not noted as sent: the played side left the next batch's
+    // first index in it out.
+    const shared = await sharedGuest({ ramBytes: 1 << 16 });
+    const services = { allocate: ()=>0x1000, guest: shared.guest,
+        watchWrites: shared.watchWrites };
+    const played = playedDirect3D(toy([[]]), { ...deviceRooms(), ...services,
+        writeBack: nothingWrittenBack, backend: {}, borrower: shared.borrower });
+    const { sender } = carriedTo(played, { lending: shared.lent });
+    const root = recordedDirect3D(toy([[]]), { ...deviceRooms(), ...services,
+        holdPages: shared.holdPages }, sender);
+    /** @type {{ buffer?: any }} */
+    const out = {};
+    assert.equal(root.CreateBuffer(0x3000, out), D3D_OK);
+    const buffer = out.buffer;
+    /** @param {number} from @param {number} length */
+    const unlocked = (from, length)=>{
+        const before = sender.lentBy().unlocked ?? 0;
+        assert.equal(buffer.Lock(from, length, {}, 0), D3D_OK);
+        assert.equal(buffer.Unlock(), D3D_OK);
+        return (sender.lentBy().unlocked ?? 0) - before;
+    };
+    assert.equal(unlocked(0, 0x3000), 0x3000, 'all of it, known from here on');
+    shared.writing(0x1000, 18);
+    shared.ram.fill(5, 0x1000, 0x1000 + 18);
+    assert.deepEqual([unlocked(0, 10), unlocked(10, 8)], [12, 12]);
 });
 
 test('a draw of a range the draw before it sent lends nothing more, and what another thread wrote'
