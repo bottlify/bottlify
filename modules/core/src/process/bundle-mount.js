@@ -1161,7 +1161,7 @@ async function mountOneBundle(deps){
             return { block, codec, length, crc, wanted: waitedOn.has(block.index),
                 /** @type {Uint8Array | null} */ room: null, held: false, done: false,
                 /** @type {Uint8Array | null} */ into: null,
-                /** @type {Promise<void> | null} */ landing: null };
+                /** @type {Promise<void> | null} */ landing: null, pinned: false };
         });
         const request = { over: arrival(), stuck: false };
         requests.add(request);
@@ -1176,6 +1176,13 @@ async function mountOneBundle(deps){
                     continue;
                 }
                 const { block } = one;
+                if (has(block.index))
+                {
+                    // Brought at once meanwhile (`bringNow`).
+                    one.done = true;
+                    continue;
+                }
+                coming.set(block.index, one);
                 const room = one.wanted ? roomWanted(one, false, request) : roomOf(one, false);
                 one.room = room instanceof Promise ? await room : room;
                 if (one.room === null || one.codec === Codec.STORED)
@@ -1283,6 +1290,14 @@ async function mountOneBundle(deps){
                 {
                     cache.abandon(one.block.index);
                 }
+                if (one.pinned)
+                {
+                    cache.unpin(one.block.index);
+                }
+                if (coming.get(one.block.index) === one)
+                {
+                    coming.delete(one.block.index);
+                }
                 unpacked(one);
             }
             requests.delete(request);
@@ -1299,6 +1314,10 @@ async function mountOneBundle(deps){
      */
     const keep = one=>{
         const { index } = one.block;
+        if (one.done)
+        {
+            return;
+        }
         one.done = true;
         cache.commit(index);
         const waited = inFlight.get(index);
@@ -1401,21 +1420,25 @@ async function mountOneBundle(deps){
 
     /**
      * Block `name` read from this device and committed before this returns, or false: not
-     * this bundle's, on its way by a request, or refused, said as a loss.
+     * this bundle's, or refused, said as a loss.
      *
      * @type {((space: string, name: string) => boolean) | undefined}
      */
     const bringNow = now && ((space, name)=>{
         const index = blockNamed(space, name);
-        if (index < 0 || cache.has(index) || inFlight.has(index))
+        if (index < 0 || cache.has(index))
         {
-            return index >= 0 && cache.has(index);
+            return index >= 0;
         }
         const { codec, length, offset, packed } = bundle.block(index);
-        const one = { block: { index, offset, packed }, length, wanted: true, done: false };
+        const late = coming.get(index);
+        // On its way: into the room it has there, which stays till its request is over, as
+        // that writes the same bytes in it yet.
+        const one = late?.room ? late
+            : { block: { index, offset, packed }, length, room: null, done: false, pinned: false };
         try
         {
-            const room = roomOf(one, false, URGENT);
+            const room = one.room ?? roomOf(one, false, URGENT);
             if (room === null)
             {
                 throw notKept(null, 'the block');
@@ -1436,6 +1459,11 @@ async function mountOneBundle(deps){
             ranges.requests++;
             ranges.bytes += packed;
             keep(one);
+            if (one === late)
+            {
+                one.pinned = cache.pin(index);
+            }
+            readers?.read(index, { missed: true });
             return true;
         }
         catch (e){
@@ -1445,7 +1473,7 @@ async function mountOneBundle(deps){
         }
         finally
         {
-            if (!one.done)
+            if (!one.done && one !== late)
             {
                 cache.abandon(index);
             }
@@ -1475,6 +1503,8 @@ async function mountOneBundle(deps){
      * @type {Map<number, Arrival>}
      */
     const inFlight = new Map();
+    /** Those of them a request has begun with (`fetchGroup`). @type {Map<number, any>} */
+    const coming = new Map();
 
     /** Blocks brought in ahead of a read, ever. */
     let ahead = 0;
