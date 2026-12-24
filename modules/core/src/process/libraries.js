@@ -119,7 +119,8 @@ export function missingImportCall(name, { own, cdeclLibrary }){
  * once per label, on the first call, which is all a person needs to see that
  * the import exists and is missing; every later call is counted for
  * `diagnostics` and written to the journal, which is a ring in shared memory
- * that never waits and can afford a record a call.
+ * that never waits and can afford a record a call. One of the engine's own libraries
+ * is a hole of this build, and that first call is a loss too.
  *
  * @param {Object} deps
  * @param {(name: string, spec: Object) => number} deps.register
@@ -129,6 +130,7 @@ export function missingImportCall(name, { own, cdeclLibrary }){
  * @param {{ write: (level: number, category: string, template: string,
  *     ...args: any[]) => void } | Record<string, any>} deps.journal
  *        The log's api; its `write` is what keeps a record of a call.
+ * @param {(api: string, detail: string) => void} deps.loss
  * @param {(dll: string, name: string | null) => { own: boolean,
  *     returns: boolean, argBytes?: number, sig?: string }} deps.classify
  *        What the library and the decoration say about the call.
@@ -138,7 +140,7 @@ export function missingImportCall(name, { own, cdeclLibrary }){
  * @returns {{ bind: (dll: string, name: string | null, ordinal: number | null)
  *     => number, calls: Map<string, number> }}
  */
-export function createMissingImports({ register, events, journal, classify, fault }){
+export function createMissingImports({ register, events, journal, loss, classify, fault }){
     /** @type {Map<string, number>} */
     const addresses = new Map();
     // How often a program actually called an import nothing claims. Binding one
@@ -166,6 +168,11 @@ export function createMissingImports({ register, events, journal, classify, faul
             if (count === 1)
             {
                 events.emit('unimplemented', payload);
+                if (origin === 'system')
+                {
+                    loss(label, `not implemented; ${returns ? 'the call answered 0'
+                        : 'the run ends'}`);
+                }
             }
             if (returns)
             {

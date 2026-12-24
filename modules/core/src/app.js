@@ -2723,7 +2723,7 @@ async function buildApp(options){
         modules, options, bridge, cpu, memory, kernel, freeLocalIndex, giveBackBlocks,
         threadLocalImages, dllNotifications, processBits, debuggerNow, attachOrder, librarySpace,
         isKnownDll, answersPath, activation, filesystem, faceFor, loader, dataFiles, standsAt,
-        threadBlocks: ()=>threadBlocks,
+        reportDivergence, threadBlocks: ()=>threadBlocks,
         blocks: ()=>blocks,
         bringImports: (/** @type {any} */ mapped)=>Promise.all(loader.importedBy(mapped)
             .map((/** @type {string} */ name)=>modules.bring(moduleUnderContext(name)))),

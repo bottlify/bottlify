@@ -307,7 +307,8 @@ sequenceDiagram
 - **When a function is missing.** Each name has a stub of its own. If it is known how many bytes of
   arguments to take off (an `@N` decoration, a C++ name, a cdecl library, or a library the program
   brought), it simply returns 0. Otherwise the program stops with `unimplemented import`, and the
-  error names the function needed and its caller.
+  error names the function needed and its caller. Of the engine's own libraries, the first call is
+  a loss: an error in the journal with the library and the name, kept in the run's report.
 
 ## Which DLL the program gets
 
