@@ -17,6 +17,7 @@
 
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, I64 } from './flags.js';
+import { firstSlot } from './hash-slot.js';
 import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, mechanismAt } from '../runtime/layout.js';
 import { ANY_TOP, TransferPath } from '../runtime/entries.js';
 import { atState, atTables, helperMemory, intoState, intoTables } from './bases.js';
@@ -143,8 +144,7 @@ export function addGuestCall(context, sampled){
         .storeAt('i32', layout.regs + CallStack.DEPTH);
     if (context.placed === undefined)
     {
-        b.localGet(target).i32const(0x9e3779b1 | 0).op(I32.mul)
-            .i32const(layout.hashShift ?? 16).op(I32.shrU).i32const(Tables.HASH_SLOT).op(I32.mul)
+        firstSlot(b, target, layout).i32const(Tables.HASH_SLOT).op(I32.mul)
             .i32const(layout.tables + Tables.HASH).op(I32.add);
         intoTables(context, b).localSet(slot);
         b.block(EMPTY); // through the transfer
