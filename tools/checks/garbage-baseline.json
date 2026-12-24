@@ -8,288 +8,344 @@
   "threads": {
    "engine": {
     "sites": {
-     "(no JS caller)": 0.746,
-     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 1.23,
-     "batchesOut modules/cork/src/runtime/translators.js": 0.12,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 1.99,
-     "enterRegion modules/cork/src/emit/region.js": 0.142,
-     "freeTranslator modules/cork/src/runtime/translators.js": 0.117,
-     "handler modules/core/src/layers/win32/kernel32/threading.js": 0.999,
-     "look modules/core/src/process/run-waits.js": 0.492,
-     "lookAsync cellar/src/bell.js": 0.611,
-     "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.0316,
-     "missAt modules/cork/src/runtime/runtime.js": 0.0395,
-     "relinkStep modules/cork/src/runtime/relink.js": 0.164,
-     "run modules/core/src/process/controller.js": 0.901,
-     "sleepOver cellar/src/bell.js": 0.156,
-     "sleptAsync cellar/src/bell.js": 0.386,
-     "turn cellar/src/bell.js": 1.11
+     "(no JS caller)": 0.669,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 1.1,
+     "batchesOut modules/cork/src/runtime/translators.js": 0.107,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 1.62,
+     "enterRegion modules/cork/src/emit/region.js": 0.225,
+     "freeTranslator modules/cork/src/runtime/translators.js": 0.16,
+     "handler modules/core/src/layers/win32/kernel32/threading.js": 0.954,
+     "look modules/core/src/process/run-waits.js": 0.385,
+     "lookAsync cellar/src/bell.js": 0.586,
+     "relinkStep modules/cork/src/runtime/relink.js": 0.155,
+     "run modules/core/src/process/controller.js": 0.771,
+     "sleepOver cellar/src/bell.js": 0.174,
+     "sleptAsync cellar/src/bell.js": 0.405,
+     "turn cellar/src/bell.js": 0.915
     },
-    "numbers": 8.52
+    "numbers": 10.6
    },
    "translator": {
     "sites": {},
     "numbers": 0
    },
    "executor": {
-    "sites": {},
+    "sites": {
+     "(no JS caller)": 0.0348
+    },
     "numbers": 0
    }
   },
   "input": {
    "engine": {
     "sites": {
-     "(no JS caller)": 0.05,
-     "account modules/core/src/layers/kernel/internal/threads.js": 0.0437,
-     "drain modules/core/src/layers/win32/kernel32/shared-views.js": 0.0511,
-     "ready modules/core/src/layers/kernel/internal/threads.js": 0.0378,
-     "run modules/core/src/process/controller.js": 0.0373,
-     "tick modules/core/src/layers/win32/winmm/functions.js": 0.0335,
-     "turn cellar/src/bell.js": 0.0493
+     "(no JS caller)": 0.0666,
+     "account modules/core/src/layers/kernel/internal/threads.js": 0.0847,
+     "drain modules/core/src/layers/win32/kernel32/shared-views.js": 0.0344,
+     "enter modules/core/src/layers/win32/kernel32/shared-views.js": 0.0328,
+     "hereNow modules/core/src/layers/kernel/internal/threads.js": 0.037,
+     "leave modules/core/src/layers/win32/kernel32/shared-views.js": 0.033,
+     "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.0369,
+     "ready modules/core/src/layers/kernel/internal/threads.js": 0.037,
+     "run modules/core/src/process/controller.js": 0.0626,
+     "sweepRecords cellar/src/keeper.js": 0.0335,
+     "tick modules/core/src/layers/win32/winmm/functions.js": 0.0352,
+     "turn cellar/src/bell.js": 0.0714
     },
-    "numbers": 47.8
+    "numbers": 11.5
    }
   },
   "sound": {
    "engine": {
     "sites": {
-     "(no JS caller)": 777,
-     "js-to-wasm:iiiiii:i wasm": 23,
-     "lookAsync cellar/src/bell.js": 322,
-     "run modules/core/src/process/controller.js": 527,
-     "sleepOver cellar/src/bell.js": 383,
-     "sleptAsync cellar/src/bell.js": 132,
-     "turn cellar/src/bell.js": 300
+     "(no JS caller)": 721,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 55.8,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 106,
+     "handler modules/core/src/layers/win32/kernel32/process.js": 67.6,
+     "idleAsync modules/core/src/system/run-link.js": 586,
+     "js-to-wasm:iiiiii:i wasm": 32.8,
+     "lookAsync cellar/src/bell.js": 333,
+     "run modules/core/src/process/controller.js": 611,
+     "sleep modules/core/src/layers/kernel/module.js": 67.6,
+     "sleepOver cellar/src/bell.js": 348,
+     "sleptAsync cellar/src/bell.js": 131,
+     "sweepNext cellar/src/keeper.js": 11.5,
+     "turn cellar/src/bell.js": 284,
+     "wait modules/core/src/app.js": 78.8,
+     "woken cellar/src/bell.js": 24.6
     },
-    "numbers": 1150
+    "numbers": 1190
    }
   },
   "sound-heard": {
    "engine": {
     "sites": {
-     "(no JS caller)": 690,
-     "foldPhysical modules/core/src/layers/cpu/internal/cork-host.js": 58.5,
-     "js-to-wasm:iiiiii:i wasm": 22.8,
-     "lookAsync cellar/src/bell.js": 362,
-     "run modules/core/src/process/controller.js": 536,
-     "sleepOver cellar/src/bell.js": 372,
-     "sleptAsync cellar/src/bell.js": 116,
-     "turn cellar/src/bell.js": 274,
-     "woken cellar/src/bell.js": 75.6
+     "(no JS caller)": 752,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 66.8,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 89.4,
+     "handler modules/core/src/layers/win32/kernel32/process.js": 67.6,
+     "idleAsync modules/core/src/system/run-link.js": 611,
+     "js-to-wasm:iiiiii:i wasm": 22.4,
+     "lookAsync cellar/src/bell.js": 357,
+     "run modules/core/src/process/controller.js": 612,
+     "sleep modules/core/src/layers/kernel/module.js": 65.2,
+     "sleepOver cellar/src/bell.js": 371,
+     "sleptAsync cellar/src/bell.js": 147,
+     "turn cellar/src/bell.js": 275,
+     "wait modules/core/src/app.js": 86.6
     },
-    "numbers": 1060
+    "numbers": 1200
    },
    "audio": {
     "sites": {
-     "(no JS caller)": 11.8,
-     "play [worker eval]": 24.2
+     "(no JS caller)": 33.3,
+     "play [worker eval]": 28
     },
-    "numbers": 9880
+    "numbers": 197
    }
   },
   "sound-voices": {
    "engine": {
     "sites": {
-     "(no JS caller)": 775,
-     "foldPhysical modules/core/src/layers/cpu/internal/cork-host.js": 38.4,
-     "js-to-wasm:iiiiii:i wasm": 83.6,
-     "lookAsync cellar/src/bell.js": 363,
-     "run modules/core/src/process/controller.js": 528,
-     "sleepOver cellar/src/bell.js": 448,
-     "sleptAsync cellar/src/bell.js": 108,
-     "turn cellar/src/bell.js": 315,
-     "woken cellar/src/bell.js": 37
+     "(no JS caller)": 773,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 66,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 116,
+     "handler modules/core/src/layers/win32/kernel32/process.js": 78.5,
+     "idleAsync modules/core/src/system/run-link.js": 564,
+     "js-to-wasm:iiiiii:i wasm": 107,
+     "lookAsync cellar/src/bell.js": 279,
+     "run modules/core/src/process/controller.js": 722,
+     "sleep modules/core/src/layers/kernel/module.js": 68,
+     "sleepOver cellar/src/bell.js": 329,
+     "sleptAsync cellar/src/bell.js": 109,
+     "turn cellar/src/bell.js": 336,
+     "wait modules/core/src/app.js": 89.8
     },
-    "numbers": 1660
+    "numbers": 1840
    },
    "audio": {
     "sites": {
-     "(no JS caller)": 25.2,
-     "play [worker eval]": 195
+     "(no JS caller)": 22.2,
+     "play [worker eval]": 21.4
     },
-    "numbers": 307000
+    "numbers": 252
    }
   },
   "sound-waves": {
    "engine": {
     "sites": {
-     "(anonymous) modules/core/src/layers/win32/winmm/functions.js": 188,
-     "(no JS caller)": 2550,
-     "<computed> modules/core/src/layers/kernel/internal/sync.js": 152,
-     "account modules/core/src/layers/kernel/internal/threads.js": 40.7,
-     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 76.9,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 120,
-     "everyKept modules/core/src/layers/kernel/internal/sync-words.js": 347,
+     "(anonymous) modules/core/src/layers/win32/winmm/functions.js": 258,
+     "(no JS caller)": 2410,
+     "<computed> modules/core/src/layers/kernel/internal/sync.js": 115,
+     "account modules/core/src/layers/kernel/internal/threads.js": 39.6,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 38.3,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 76.2,
+     "everyKept modules/core/src/layers/kernel/internal/sync-words.js": 304,
+     "give modules/core/src/layers/win32/winmm/player.js": 112,
      "giveBack modules/core/src/layers/kernel/internal/sync-words.js": 161,
-     "handler modules/core/src/layers/win32/kernel32/threading.js": 188,
-     "js-to-wasm:iiiiii:i wasm": 78.5,
-     "lookAsync cellar/src/bell.js": 1070,
-     "notice modules/core/src/layers/win32/winmm/functions.js": 203,
-     "playBytes modules/core/src/layers/win32/winmm/functions.js": 117,
-     "run modules/core/src/process/controller.js": 1530,
-     "set modules/core/src/layers/win32/event-signals.js": 76.8,
-     "sleepOver cellar/src/bell.js": 1230,
-     "sleptAsync cellar/src/bell.js": 409,
-     "take modules/core/src/layers/kernel/internal/sync-words.js": 162,
-     "turn cellar/src/bell.js": 813,
-     "wait modules/core/src/layers/kernel/internal/sync.js": 207
+     "handler modules/core/src/layers/win32/kernel32/threading.js": 154,
+     "idleAsync modules/core/src/system/run-link.js": 1740,
+     "js-to-wasm:iiiiii:i wasm": 76.6,
+     "lookAsync cellar/src/bell.js": 1190,
+     "notice modules/core/src/layers/win32/winmm/functions.js": 277,
+     "run modules/core/src/process/controller.js": 1780,
+     "set modules/core/src/layers/win32/event-signals.js": 76.2,
+     "sleepOver cellar/src/bell.js": 1270,
+     "sleptAsync cellar/src/bell.js": 418,
+     "sweepNext cellar/src/keeper.js": 38.2,
+     "take modules/core/src/layers/kernel/internal/sync-words.js": 80.3,
+     "turn cellar/src/bell.js": 992,
+     "wait modules/core/src/app.js": 228,
+     "wait modules/core/src/layers/kernel/internal/sync.js": 160
     },
-    "numbers": 3490
+    "numbers": 2710
    },
    "audio": {
     "sites": {
-     "(no JS caller)": 39.9,
-     "play [worker eval]": 39.3
+     "(no JS caller)": 39.4,
+     "play [worker eval]": 38.5
     },
-    "numbers": 18300
+    "numbers": 710
    }
   },
   "sound-stream": {
    "engine": {
     "sites": {
-     "(no JS caller)": 1120,
-     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 55.5,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 125,
-     "fill modules/core/src/layers/memory/internal/accessors.js": 35.8,
-     "foldPhysical modules/core/src/layers/cpu/internal/cork-host.js": 117,
-     "giveBack modules/core/src/layers/kernel/internal/sync-words.js": 97.3,
-     "handler modules/core/src/layers/win32/kernel32/threading.js": 180,
-     "invoke modules/core/src/layers/win32/ole32/audio-client.js": 354,
-     "js-to-wasm:iiiiii:i wasm": 51.2,
-     "lookAsync cellar/src/bell.js": 491,
-     "run modules/core/src/process/controller.js": 813,
-     "set modules/core/src/layers/win32/event-signals.js": 54.9,
-     "sleepOver cellar/src/bell.js": 481,
-     "sleptAsync cellar/src/bell.js": 144,
-     "take modules/core/src/layers/kernel/internal/sync-words.js": 127,
-     "turn cellar/src/bell.js": 392,
-     "wait modules/core/src/layers/kernel/internal/sync.js": 117,
-     "woken cellar/src/bell.js": 44.2
+     "(no JS caller)": 1070,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 70.3,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 107,
+     "fill modules/core/src/layers/memory/internal/accessors.js": 52.2,
+     "giveBack modules/core/src/layers/kernel/internal/sync-words.js": 134,
+     "handler modules/core/src/layers/win32/kernel32/threading.js": 177,
+     "idleAsync modules/core/src/system/run-link.js": 898,
+     "js-to-wasm:iiiiii:i wasm": 52.4,
+     "lookAsync cellar/src/bell.js": 468,
+     "run modules/core/src/process/controller.js": 799,
+     "set modules/core/src/layers/win32/event-signals.js": 55.3,
+     "sleepOver cellar/src/bell.js": 510,
+     "sleptAsync cellar/src/bell.js": 140,
+     "sweepNext cellar/src/keeper.js": 19.5,
+     "take modules/core/src/layers/kernel/internal/sync-words.js": 130,
+     "turn cellar/src/bell.js": 434,
+     "wait modules/core/src/app.js": 89.3,
+     "wait modules/core/src/layers/kernel/internal/sync.js": 147
     },
-    "numbers": 1820
+    "numbers": 2010
    },
    "audio": {
     "sites": {
-     "(no JS caller)": 19.1,
-     "play [worker eval]": 45.8
+     "(no JS caller)": 18.4,
+     "play [worker eval]": 40.2
     },
-    "numbers": 8140
+    "numbers": 415
    }
   },
   "gl": {
    "engine": {
     "sites": {
-     "(no JS caller)": 301,
-     "commandWord modules/core/src/layers/graphics/d3d8/commands.js": 24.2,
-     "enterRegion modules/cork/src/emit/region.js": 12,
-     "lookAsync cellar/src/bell.js": 236,
-     "run modules/core/src/process/controller.js": 276,
-     "serve modules/core/src/layers/graphics/remote/ring.js": 221,
-     "sleepOver cellar/src/bell.js": 65.1,
-     "sleptAsync cellar/src/bell.js": 168,
-     "turn cellar/src/bell.js": 196,
-     "woken cellar/src/bell.js": 10.7
+     "(anonymous) modules/core/src/layers/graphics/remote/channel.js": 211,
+     "(no JS caller)": 460,
+     "answered modules/core/src/layers/bridge/internal/callback.js": 68.7,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 60.2,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 228,
+     "finish modules/core/src/layers/bridge/internal/callback.js": 51.8,
+     "idleAsync modules/core/src/system/run-link.js": 154,
+     "listenedOf cellar/src/wake.js": 27.3,
+     "lookAsync cellar/src/bell.js": 250,
+     "lookAt modules/core/src/layers/memory/internal/page-holds.js": 14.6,
+     "promised modules/core/src/layers/graphics/remote/channel.js": 378,
+     "run modules/core/src/process/controller.js": 2130,
+     "serve modules/core/src/layers/graphics/remote/ring.js": 238,
+     "serveLoop cellar/src/link.js": 79.3,
+     "sleepOver cellar/src/bell.js": 68,
+     "sleptAsync cellar/src/bell.js": 171,
+     "suspend modules/core/src/layers/bridge/module.js": 312,
+     "tell cellar/src/wake.js": 41.8,
+     "turn cellar/src/bell.js": 629
     },
-    "numbers": 969
+    "numbers": 982
    },
    "graphics": {
     "sites": {
-     "(no JS caller)": 502,
-     "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 8.35,
-     "end modules/core/src/layers/graphics/webgpu/backend.js": 119,
-     "follow modules/core/src/layers/graphics/webgpu/ledger.js": 14.3,
-     "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 23.9,
-     "lookAsync cellar/src/bell.js": 20.1,
-     "note modules/core/src/layers/graphics/webgpu/ledger.js": 5.98,
-     "recordingOf modules/core/src/layers/graphics/opengl/gpu.js": 249,
-     "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 8.52,
-     "serve modules/core/src/layers/graphics/remote/ring.js": 886,
-     "sleepOver cellar/src/bell.js": 4.17,
-     "sleptAsync cellar/src/bell.js": 12,
-     "turn cellar/src/bell.js": 915,
-     "weigh modules/core/src/layers/graphics/webgpu/ledger.js": 5.17,
-     "woken cellar/src/bell.js": 11.6
+     "(no JS caller)": 481,
+     "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 8.37,
+     "end modules/core/src/layers/graphics/webgpu/backend.js": 109,
+     "follow modules/core/src/layers/graphics/webgpu/ledger.js": 12.7,
+     "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 31.6,
+     "lookAsync cellar/src/bell.js": 12.4,
+     "note modules/core/src/layers/graphics/webgpu/ledger.js": 5.46,
+     "recordingOf modules/core/src/layers/graphics/opengl/gpu.js": 252,
+     "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 5.72,
+     "serve modules/core/src/layers/graphics/remote/ring.js": 791,
+     "sleepOver cellar/src/bell.js": 2.89,
+     "sleptAsync cellar/src/bell.js": 5.88,
+     "turn cellar/src/bell.js": 865,
+     "weigh modules/core/src/layers/graphics/webgpu/ledger.js": 6.55
     },
-    "numbers": 222
+    "numbers": 291
    }
   },
   "d3d8": {
    "engine": {
     "sites": {
-     "(no JS caller)": 442,
-     "lookAsync cellar/src/bell.js": 366,
-     "missAt modules/cork/src/runtime/runtime.js": 3.27,
-     "run modules/core/src/process/controller.js": 327,
+     "(anonymous) modules/core/src/layers/graphics/remote/channel.js": 209,
+     "(no JS caller)": 932,
+     "answered modules/core/src/layers/bridge/internal/callback.js": 248,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 219,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 251,
+     "finish modules/core/src/layers/bridge/internal/callback.js": 55.2,
+     "idleAsync modules/core/src/system/run-link.js": 525,
+     "listenedOf cellar/src/wake.js": 111,
+     "lookAsync cellar/src/bell.js": 516,
+     "missAt modules/cork/src/runtime/runtime.js": 3.06,
+     "promised modules/core/src/layers/graphics/remote/channel.js": 415,
+     "run modules/core/src/process/controller.js": 3650,
      "serve modules/core/src/layers/graphics/remote/ring.js": 249,
-     "sleepOver cellar/src/bell.js": 109,
-     "sleptAsync cellar/src/bell.js": 240,
-     "timedSync modules/core/src/layers/graphics/seam/shadow.js": 5.61,
-     "turn cellar/src/bell.js": 70.2,
-     "woken cellar/src/bell.js": 15.5
+     "serveLoop cellar/src/link.js": 227,
+     "settledAfter modules/core/src/layers/graphics/seam/shadow.js": 269,
+     "sleepOver cellar/src/bell.js": 141,
+     "sleptAsync cellar/src/bell.js": 331,
+     "suspend modules/core/src/layers/bridge/module.js": 334,
+     "sweepRecords cellar/src/keeper.js": 2.51,
+     "timedSync modules/core/src/layers/graphics/seam/shadow.js": 5.18,
+     "turn cellar/src/bell.js": 1130,
+     "woken cellar/src/bell.js": 11.9
     },
-    "numbers": 853
+    "numbers": 900
    },
    "graphics": {
     "sites": {
-     "(no JS caller)": 329,
-     "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2.82,
-     "beginPass modules/core/src/layers/graphics/d3d8/render.js": 146,
-     "colorToFloats modules/core/src/layers/graphics/d3d8/render.js": 118,
-     "end modules/core/src/layers/graphics/webgpu/backend.js": 125,
-     "ensureFrame modules/core/src/layers/graphics/d3d8/render.js": 154,
-     "ensureViewport modules/core/src/layers/graphics/d3d8/render.js": 48.9,
-     "follow modules/core/src/layers/graphics/webgpu/ledger.js": 2.97,
-     "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 5.54,
-     "lookAsync cellar/src/bell.js": 5.29,
-     "note modules/core/src/layers/graphics/webgpu/ledger.js": 2.6,
-     "playRun modules/core/src/layers/graphics/d3d8/commands.js": 2.79,
-     "present modules/core/src/layers/graphics/d3d8/render.js": 347,
-     "serve modules/core/src/layers/graphics/remote/ring.js": 512,
-     "turn cellar/src/bell.js": 547
+     "(no JS caller)": 352,
+     "beginPass modules/core/src/layers/graphics/d3d8/render.js": 138,
+     "colorToFloats modules/core/src/layers/graphics/d3d8/render.js": 135,
+     "end modules/core/src/layers/graphics/webgpu/backend.js": 124,
+     "endSleep cellar/src/bell.js": 3.01,
+     "ensureFrame modules/core/src/layers/graphics/d3d8/render.js": 165,
+     "ensureViewport modules/core/src/layers/graphics/d3d8/render.js": 51.3,
+     "follow modules/core/src/layers/graphics/webgpu/ledger.js": 2.75,
+     "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 5.28,
+     "lookAsync cellar/src/bell.js": 5.11,
+     "over cellar/src/ring.js": 3.02,
+     "present modules/core/src/layers/graphics/d3d8/render.js": 339,
+     "serve modules/core/src/layers/graphics/remote/ring.js": 499,
+     "sleptAsync cellar/src/bell.js": 2.67,
+     "turn cellar/src/bell.js": 573
     },
-    "numbers": 422
+    "numbers": 365
    }
   },
   "d3d9": {
    "engine": {
     "sites": {
-     "(no JS caller)": 426,
-     "lookAsync cellar/src/bell.js": 366,
-     "missAt modules/cork/src/runtime/runtime.js": 2.16,
-     "run modules/core/src/process/controller.js": 289,
-     "serve modules/core/src/layers/graphics/remote/ring.js": 260,
-     "sleepOver cellar/src/bell.js": 101,
-     "sleptAsync cellar/src/bell.js": 244,
-     "timedSync modules/core/src/layers/graphics/seam/shadow.js": 5.11,
-     "turn cellar/src/bell.js": 48,
-     "woken cellar/src/bell.js": 6.4
+     "(anonymous) modules/core/src/layers/graphics/remote/channel.js": 206,
+     "(no JS caller)": 844,
+     "answered modules/core/src/layers/bridge/internal/callback.js": 231,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 213,
+     "commandWord modules/core/src/layers/graphics/d3d8/commands.js": 1.71,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 248,
+     "finish modules/core/src/layers/bridge/internal/callback.js": 61,
+     "idleAsync modules/core/src/system/run-link.js": 475,
+     "listenedOf cellar/src/wake.js": 113,
+     "lookAsync cellar/src/bell.js": 499,
+     "missAt modules/cork/src/runtime/runtime.js": 1.75,
+     "promised modules/core/src/layers/graphics/remote/channel.js": 399,
+     "run modules/core/src/process/controller.js": 3450,
+     "serve modules/core/src/layers/graphics/remote/ring.js": 251,
+     "serveLoop cellar/src/link.js": 215,
+     "settledAfter modules/core/src/layers/graphics/seam/shadow.js": 273,
+     "sleepOver cellar/src/bell.js": 141,
+     "sleptAsync cellar/src/bell.js": 340,
+     "suspend modules/core/src/layers/bridge/module.js": 326,
+     "timedSync modules/core/src/layers/graphics/seam/shadow.js": 4.26,
+     "turn cellar/src/bell.js": 1020,
+     "woken cellar/src/bell.js": 6.88
     },
-    "numbers": 760
+    "numbers": 733
    },
    "graphics": {
     "sites": {
-     "(no JS caller)": 145,
-     "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 1.77,
-     "beginPass modules/core/src/layers/graphics/d3d8/render.js": 142,
-     "colorToFloats modules/core/src/layers/graphics/d3d8/render.js": 126,
-     "device.createBuffer modules/core/src/layers/graphics/webgpu/ledger.js": 1.54,
-     "end modules/core/src/layers/graphics/webgpu/backend.js": 127,
-     "endSleep cellar/src/bell.js": 1.88,
-     "ensureFrame modules/core/src/layers/graphics/d3d8/render.js": 138,
-     "ensureViewport modules/core/src/layers/graphics/d3d8/render.js": 50.2,
-     "follow modules/core/src/layers/graphics/webgpu/ledger.js": 2.11,
-     "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 5.19,
-     "lookAsync cellar/src/bell.js": 3.44,
-     "note modules/core/src/layers/graphics/webgpu/ledger.js": 1.91,
-     "over cellar/src/ring.js": 1.88,
-     "present modules/core/src/layers/graphics/d3d8/render.js": 344,
-     "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 1.93,
-     "serve modules/core/src/layers/graphics/remote/ring.js": 265,
-     "sleptAsync cellar/src/bell.js": 1.81,
-     "turn cellar/src/bell.js": 271,
-     "weigh modules/core/src/layers/graphics/webgpu/ledger.js": 1.74
+     "(no JS caller)": 255,
+     "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2.71,
+     "beginPass modules/core/src/layers/graphics/d3d8/render.js": 144,
+     "colorToFloats modules/core/src/layers/graphics/d3d8/render.js": 129,
+     "end modules/core/src/layers/graphics/webgpu/backend.js": 125,
+     "endSleep cellar/src/bell.js": 1.6,
+     "ensureFrame modules/core/src/layers/graphics/d3d8/render.js": 177,
+     "ensureViewport modules/core/src/layers/graphics/d3d8/render.js": 49.9,
+     "follow modules/core/src/layers/graphics/webgpu/ledger.js": 2.92,
+     "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 5.65,
+     "lookAsync cellar/src/bell.js": 1.47,
+     "note modules/core/src/layers/graphics/webgpu/ledger.js": 1.43,
+     "over cellar/src/ring.js": 1.62,
+     "playRun modules/core/src/layers/graphics/d3d8/commands.js": 1.43,
+     "present modules/core/src/layers/graphics/d3d8/render.js": 320,
+     "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 3.09,
+     "serve modules/core/src/layers/graphics/remote/ring.js": 242,
+     "sleptAsync cellar/src/bell.js": 2.83,
+     "turn cellar/src/bell.js": 266,
+     "woken cellar/src/bell.js": 1.58
     },
-    "numbers": 451
+    "numbers": 332
    }
   }
  }
