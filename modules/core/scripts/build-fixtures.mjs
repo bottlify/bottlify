@@ -87,7 +87,8 @@ const IMPORTS = {
     // Visual C++ 2013's two, each C++ name as either width decorates it.
     'MSVCR120.dll': {
         decorated: ['_CxxThrowException', '__CxxFrameHandler3', '_snprintf_s', 'swprintf_s',
-            '_calloc_crt', 'free', 'rint', '__crtCapturePreviousContext'],
+            '_calloc_crt', 'free', 'rint', '__crtCapturePreviousContext', '_dpcomp',
+            '_fdpcomp', '_ldpcomp', '_ldclass', '_ldsign', '_ldtest'],
     },
     'MSVCP120.dll': {
         decorated: ['?_Xbad_alloc@std@@YAXXZ', '?_Xlength_error@std@@YAXPBD@Z',
