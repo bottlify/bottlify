@@ -145,7 +145,14 @@ const INTERFACES = [
         { before: { RenderFile: film, AddSourceFilter: film } }),
     interfaceOf('IMediaEventEx', graph(IID_IMEDIA_EVENT_EX),
         { before: { GetEvent: ended, WaitForCompletion: ranOut } }),
-    interfaceOf('IVideoWindow', graph(IID_IVIDEO_WINDOW)),
+    interfaceOf('IVideoWindow', graph(IID_IVIDEO_WINDOW), { before: {
+        put_Caption: (process, self, part)=>{
+            const object = process.vtables.objectAt(self);
+            assert.ok(object);
+            object.state.loaded = true;
+            film(process, self, part);
+        },
+    } }),
     interfaceOf('IBasicVideo2', graph(IID_IBASIC_VIDEO2), { before: {
         GetVideoPaletteEntries: (process, self)=>{
             // Entry one is present, so the sweep must see both output addresses.
@@ -200,7 +207,6 @@ const UNREAD = Object.fromEntries(/** @type {[string, string[]][]} */ ([
     ['accepted and not kept', ['IFilterMapper.RegisterFilterInstance Name',
         'IFilterMapper.RegisterPin ConnectsToPin',
         ...of('IFilterMapper3', 'CreateCategory clsidCategory', 'CreateCategory Description')]],
-    ['a clip without a USER32 window has no caption', ['IVideoWindow.put_Caption strCaption']],
     ['no filter here is of a medium or a pin category', of('IFilterMapper3',
         'EnumMatchingFilters pMedIn', 'EnumMatchingFilters pMedOut',
         'EnumMatchingFilters pPinCategoryIn', 'EnumMatchingFilters pPinCategoryOut')],

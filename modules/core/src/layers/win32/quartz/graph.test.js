@@ -17,7 +17,7 @@ import {
     IID_IGRAPH_VERSION, IID_IMEDIA_FILTER, IID_IOBJECT_WITH_SITE, IID_IVIDEO_FRAME_STEP,
     IID_IBASE_FILTER,
 } from './interfaces.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const S_OK = 0;
@@ -95,8 +95,8 @@ function soundMs(blocks){
         (total, block)=>total + block.length / CLIP_CHANNELS * 1000 / CLIP_RATE, 0);
 }
 
-/** @param {{ clip?: ReturnType<typeof fakeClip> | null }} [options] */
-function createHost({ clip } = {}){
+/** @param {{ clip?: ReturnType<typeof fakeClip> | null, width?: 4 | 8 }} [options] */
+function createHost({ clip, width } = {}){
     const bytes = new Uint8Array(0x4000);
     const view = new DataView(bytes.buffer);
     /** @type {{ hwnd: number, message: number, wParam: number, lParam: number }[]} */
@@ -109,7 +109,7 @@ function createHost({ clip } = {}){
         posted,
         reported,
         opened,
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, width),
         /** @param {number} address @param {string} text */
         putWide(address, text){
             for (let at = 0; at < text.length; at++)
@@ -1127,4 +1127,73 @@ test('GetEvent waits for a new notification and leaves no waiting consumer behin
         [OUT, OUT + 4, OUT + 8, 1]) >>> 0, 0x80004004);
     assert.equal(call(object, sink, 'Notify', [2, 0, 0]), 0);
     assert.equal(call(object, IID_IMEDIA_EVENT_EX, 'GetEvent', [OUT, OUT + 4, OUT + 8, 0]), 0);
+});
+
+testAtWidths('RenderFile keeps window controls for the built-in player', async width=>{
+    const host = createHost({ clip: fakeClip(), width });
+    const { guest } = host;
+    const registry = createComRegistry();
+    let next = 0x3000;
+    const live = new Set();
+    let refuse = false;
+    /** @param {number} bytes */
+    const allocate = bytes=>{
+        if (refuse)
+        {
+            return 0;
+        }
+        const at = next;
+        next += bytes;
+        live.add(at);
+        return at;
+    };
+    const free = (/** @type {number} */ at)=>assert.ok(live.delete(at));
+    /** @type {import('./filter.js').Strings} */
+    const strings = {
+        SysAllocStringLen: { handler: ([from, length])=>{
+            const at = allocate(length * 2 + 6);
+            guest.set32(at, length * 2);
+            guest.copy(at + 4, from, length * 2);
+            return at + 4;
+        } },
+        SysFreeString: { handler: ([at])=>free(at - 4) },
+    };
+    registerQuartzClasses(registry, { ...host, filters: /** @type {any} */ ({
+        guest, allocate, free, strings: ()=>strings, divergence: host.divergence,
+    }) });
+    const graph = registry.create(CLSID_FILTER_GRAPH);
+    assert.ok(graph);
+    host.putWide(PATH, MOVIE);
+    assert.equal(await call(graph, IID_IGRAPH_BUILDER, 'RenderFile', [PATH, 0]), S_OK);
+    const window = (/** @type {string} */ name, /** @type {number[]} */ ...args)=>
+        call(graph, IID_IVIDEO_WINDOW, name, args);
+    host.putWide(PATH, 'First');
+    assert.equal(await window('put_Caption', PATH), S_OK);
+    host.putWide(PATH, 'Movie');
+    assert.equal(await window('put_Caption', PATH), S_OK);
+    host.putWide(PATH, 'Reused');
+    refuse = true;
+    assert.equal(await window('put_Caption', PATH) >>> 0, 0x8007000e);
+    refuse = false;
+    assert.equal(await window('get_Caption', OUT), S_OK);
+    const text = guest.ptr(OUT);
+    assert.equal(guest.wstr(text, 32), 'Movie');
+    strings.SysFreeString.handler([text]);
+    assert.equal(await window('SetWindowForeground', -1), S_OK);
+    assert.equal(await window('NotifyOwnerMessage', 42, 3, 0, 0), S_OK);
+    assert.equal(await window('HideCursor', -1), S_OK);
+    assert.equal(await window('IsCursorHidden', OUT), S_OK);
+    assert.equal(host.i32(OUT), -1);
+    assert.equal(await window('put_BorderColor', 0x123456), S_OK);
+    assert.equal(await window('get_BorderColor', OUT), S_OK);
+    assert.equal(host.i32(OUT), 0x123456);
+    assert.equal(await window('put_BackgroundPalette', -1), S_OK);
+    assert.equal(await window('get_BackgroundPalette', OUT), S_OK);
+    assert.equal(host.i32(OUT), -1);
+    assert.ok(host.reported.some(item=>item.includes('SetWindowForeground')));
+    assert.ok(host.reported.some(item=>item.includes('NotifyOwnerMessage')));
+    assert.ok(host.reported.some(item=>item.includes('BorderColor')));
+    assert.ok(host.reported.some(item=>item.includes('BackgroundPalette')));
+    graph.release();
+    assert.equal(live.size, 0);
 });
