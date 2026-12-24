@@ -1356,7 +1356,7 @@ export function createProcessFunctions(host){
     // ones under different names and call them rather than repeating them.
     /**
      * @type {Record<string, { argBytes?: number, sig?: string, handler: Function,
-     *     guest?: (builder: import('./sync.js').GuestBuilder) => number,
+     *     noRoom?: number, guest?: (builder: import('./sync.js').GuestBuilder) => number,
      *     code?: () => Uint8Array, long?: () => Uint8Array, quadwords?: number[],
      *     sizes?: number[], returns?: string }>}
      */
@@ -1989,6 +1989,7 @@ export function createProcessFunctions(host){
 
         TlsAlloc: {
             sig: 'DWORD TlsAlloc(VOID)',
+            noRoom: -1,
             handler: ()=>{
                 const index = slots.indexOf(null);
                 if (index < 0)

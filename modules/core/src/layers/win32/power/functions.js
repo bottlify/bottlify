@@ -93,6 +93,7 @@ export function createPowrprofFunctions(host){
         /** Balanced, the one scheme, in a block the caller LocalFrees. */
         PowerGetActiveScheme: {
             sig: 'DWORD PowerGetActiveScheme(HKEY UserRootPowerKey, GUID **ActivePolicyGuid)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([, out])=>{
                 if (!out)
@@ -120,6 +121,7 @@ export function createPowrprofFunctions(host){
             sig: 'DWORD PowerReadACValue(HKEY, const GUID *Scheme, '
                 + 'const GUID *SubGroup, const GUID *Setting, PULONG Type, '
                 + 'LPBYTE Buffer, LPDWORD BufferSize)',
+            noRoom: 8,
             handler: ()=>ERROR_FILE_NOT_FOUND,
         },
         PowerReadDCValue: {
@@ -138,6 +140,7 @@ export function createPowrprofFunctions(host){
             sig: 'DWORD PowerEnumerate(HKEY RootPowerKey, const GUID *SchemeGuid, '
                 + 'const GUID *SubGroupOfPowerSettingsGuid, POWER_DATA_ACCESSOR AccessFlags, '
                 + 'ULONG Index, UCHAR *Buffer, DWORD *BufferSize)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([, , , access, index, buffer, size])=>{
                 if (!size || ![ACCESS_SCHEME, ACCESS_SUBGROUP,
@@ -161,6 +164,7 @@ export function createPowrprofFunctions(host){
             sig: 'DWORD PowerReadFriendlyName(HKEY RootPowerKey, const GUID *SchemeGuid, '
                 + 'const GUID *SubGroupOfPowerSettingsGuid, const GUID *PowerSettingGuid, '
                 + 'PUCHAR Buffer, LPDWORD BufferSize)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([, scheme, subgroup, setting, buffer, size])=>{
                 if (!size || !scheme)
@@ -219,6 +223,7 @@ export function createPowrprofFunctions(host){
         /** Balanced is active already; any other is not a scheme this machine has. */
         PowerSetActiveScheme: {
             sig: 'DWORD PowerSetActiveScheme(HKEY UserRootPowerKey, const GUID *SchemeGuid)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([, scheme])=>{
                 if (!scheme)

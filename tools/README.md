@@ -223,6 +223,13 @@ ring: medians of runs: send 25.0 25.0 25.0 30.0; arrival 154.8 149.9 150.1 145.0
 
 From `node tools/run/wake-latency.mjs --n 400 --rounds 4, headless Chromium 1243, a 4-core Xeon VM at 2.10 GHz under load ~2, 2026-11-26`. Microseconds, each run's median over 400 batches, the runs in the order they ran: send is the sender's cost of handing one batch over, arrival the time until the reader had it on the clock both read. A transferred buffer costs the same at 2 and 64 KiB; the ring's notify costs half the post and arrives some 50 us sooner. The clock's resolution in a cross-origin-isolated page is 5 us, so the send figures are steps of it.
 
+### What does a tab of Safari hold: an empty page, the engine's page, a small program, a game's menu and its level?
+
+[`run/safari-memory.mjs`](run/safari-memory.mjs): `node tools/run/safari-memory.mjs [<bundle-id>] [--memory 512]`
+
+Needs the shared browser, a GPU or a phone: no sample yet from this
+machine's data. Run `node tools/run/safari-memory.mjs [<bundle-id>] [--memory 512]` and put what it prints here.
+
 ### Play a bottle from this checkout, with nothing else set up
 
 [`run/play.mjs`](run/play.mjs): `node tools/run/play.mjs <bundle-id> (then open the page it prints)`
@@ -1319,7 +1326,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 
 - [`checks/check-budget-writes.mjs`](checks/check-budget-writes.mjs) - The emitter writes a region's budget only as a count (`npm run check:boundaries`)
 - [`checks/check-cache-fallbacks.mjs`](checks/check-cache-fallbacks.mjs) - No site keeps a store of its own beside the run's cache for no cache or no room, and no layer stands in for a missing one (`node tools/checks/check-cache-fallbacks.mjs`)
-- [`checks/check-engine-thread.mjs`](checks/check-engine-thread.mjs) - The engine's own thread loads no module of a layer it did not (`node tools/checks/check-engine-thread.mjs`)
+- [`checks/check-thread-loads.mjs`](checks/check-thread-loads.mjs) - No thread of a run loads a module it did not: the engine's, a process's, an executor's, a translator's, the graphics worker's (`node tools/checks/check-thread-loads.mjs`)
 - [`checks/check-top-loops.mjs`](checks/check-top-loops.mjs) - No loop runs at the top level of a module we ship, where V8 would compile the whole file for it (`node tools/checks/check-top-loops.mjs`)
 - [`checks/check-library-needs.mjs`](checks/check-library-needs.mjs) - Every library of the engine's another one calls at once is brought with it (`node tools/checks/check-library-needs.mjs`)
 - [`checks/check-required-calls.mjs`](checks/check-required-calls.mjs) - No layer calls a method of a layer it requires as if it might be missing (`node tools/checks/check-required-calls.mjs`)
@@ -1334,6 +1341,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-view-lengths.mjs`](checks/check-view-lengths.mjs) - Does core or cork ask a view over a wasm memory for its `length`, which V8 13.6 can take for a negative number once the memory has grown past 2 GiB, where `byteLength` is right? (`node tools/checks/check-view-lengths.mjs`)
 - [`checks/copy-inventory.mjs`](checks/copy-inventory.mjs) - Where in core's source are bytes made again instead of read where they lie - a guest read into a new array, host bytes written into the guest, a typed array sliced, copied, spread, cloned or posted - by the compiler's types, so the board's copy inventory can be matched to the tree as it is now? (`node tools/checks/copy-inventory.mjs [--write] [--summary] [--json FILE] [--under layers/win32]`)
 - [`checks/check-crossings.mjs`](checks/check-crossings.mjs) - Does the modules' code cross the JS runtime where the baseline has no one-off reason for it: a JSON.stringify or JSON.parse, a postMessage, a structuredClone, a new TextEncoder or TextDecoder? (`node tools/checks/check-crossings.mjs [--write] [--list]`)
+- [`checks/check-no-room.mjs`](checks/check-no-room.mjs) - Does every exported function tell what it answers when there is no memory for the call, by its result's type or `noRoom`? (`node tools/checks/check-no-room.mjs [--write] [--list [LIBRARY]]`)
 - [`checks/check-pointer-outs.mjs`](checks/check-pointer-outs.mjs) - Does a handler or COM method write a pointer out (void **, IUnknown **, LPOLESTR *) as a dword, cutting it in a 64-bit process? (`node tools/checks/check-pointer-outs.mjs [--write] [--list]`)
 - [`checks/check-wide-addresses.mjs`](checks/check-wide-addresses.mjs) - A 64-bit process's handler answers the same call the same wherever its memory lies: RAX whole, what it writes, what it faults on; and none cuts an address it is handed whole back to a dword (`node tools/checks/check-wide-addresses.mjs [--list] [--high 0x90100000] [--known FILE] [--write-known] [--trace]`)
 - [`checks/check-out-before-park.mjs`](checks/check-out-before-park.mjs) - A handler writes guest memory or its last error only as its wait ends, never before it parks (`npm run check:boundaries`)

@@ -43,7 +43,8 @@ export async function runParent(how, images){
     // Cellar takes a page file into account only with a measured disk quota.
     // The worker has no browser storage manager. Let it see the same space
     // the test volume will actually enforce.
-    const quota = 2 * memorySize;
+    // The frames are promised half of it (`createMemory`), so twice the RAM.
+    const quota = 4 * memorySize;
     const disk = pageFile ? fakeOpfs({ quota }) : null;
     const storage = Object.getOwnPropertyDescriptor(navigator, 'storage');
     if (disk)

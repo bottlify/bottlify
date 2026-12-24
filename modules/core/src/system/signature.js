@@ -229,45 +229,46 @@ function parameterLayout(params){
 /** The enumerations passed by value, a C int each: a name with a P or an H first is none. */
 const ENUMS = [
     'ACL_INFORMATION_CLASS', 'APTTYPE', 'ASIRESULT', 'ASSOCKEY', 'ASSOCSTR',
-    'ATOM_INFORMATION_CLASS', 'AVRT_PRIORITY', 'AsyncContentLoadedState', 'CALLCONV',
-    'COMPUTER_NAME_FORMAT', 'CRED_MARSHAL_TYPE', 'ColorAdjustType', 'ColorChannelFlags',
-    'ColorMatrixFlags', 'CombineMode', 'CompositingMode', 'CompositingQuality',
-    'D3D10_DEVICE_STATE_TYPES', 'D3D10_DRIVER_TYPE', 'D3D10_FEATURE_LEVEL1', 'D3DFORMAT',
-    'D3DPOOL', 'D3DX10_IMAGE_FILE_FORMAT', 'D3DX11_IMAGE_FILE_FORMAT', 'D3DXCLEANTYPE',
-    'D3DXIMAGE_FILEFORMAT', 'D3D_BLOB_PART', 'D3D_DRIVER_TYPE', 'DEBUGOBJECTINFOCLASS',
-    'DEP_SYSTEM_POLICY_TYPE', 'DI_FUNCTION', 'DPI_AWARENESS', 'DWRITE_FACTORY_TYPE',
-    'DWRITE_FONT_SIMULATIONS', 'DWRITE_FONT_STRETCH', 'DWRITE_FONT_STYLE',
-    'DWRITE_FONT_WEIGHT', 'DWRITE_PIXEL_GEOMETRY', 'DWRITE_RENDERING_MODE', 'DitherType',
-    'EAllocationType', 'EFaultRepRetVal', 'EVENT_INFORMATION_CLASS', 'EVENT_INFO_CLASS',
-    'EVENT_TYPE', 'EXCEPTION_DISPOSITION', 'EXTENDED_NAME_FORMAT', 'EmfPlusRecordType',
-    'EmfType', 'FILE_INFORMATION_CLASS', 'FILE_INFO_BY_HANDLE_CLASS', 'FINDEX_INFO_LEVELS',
-    'FINDEX_SEARCH_OPS', 'FS_INFORMATION_CLASS', 'FlushIntention', 'GET_FILEEX_INFO_LEVELS',
-    'GpCoordinateSpace', 'GpDashCap', 'GpDashStyle', 'GpFillMode', 'GpHatchStyle',
-    'GpLineCap', 'GpLineJoin', 'GpMatrixOrder', 'GpPenAlignment', 'GpTestControlEnum',
-    'GpUnit', 'GpWrapMode', 'HEAP_INFORMATION_CLASS', 'HTTP_SERVICE_CONFIG_ID',
-    'HistogramFormat', 'INSTALLMESSAGE', 'INSTALLSTATE', 'INSTALLTYPE', 'INSTALLUILEVEL',
-    'INTERNETFEATURELIST', 'IO_COMPLETION_INFORMATION_CLASS', 'InterpolationMode',
-    'JOBOBJECTINFOCLASS', 'KEY_INFORMATION_CLASS', 'KEY_VALUE_INFORMATION_CLASS',
-    'LOGICAL_PROCESSOR_RELATIONSHIP', 'LinearGradientMode', 'LogSeverity',
-    'MC_COLOR_TEMPERATURE', 'MC_DRIVE_TYPE', 'MC_GAIN_TYPE', 'MC_POSITION_TYPE',
+    'ATOM_INFORMATION_CLASS', 'AVRT_PRIORITY', 'AsyncContentLoadedState', 'BP_BUFFERFORMAT',
+    'CALLCONV', 'COMPUTER_NAME_FORMAT', 'CRED_MARSHAL_TYPE', 'ColorAdjustType',
+    'ColorChannelFlags', 'ColorMatrixFlags', 'CombineMode', 'CompositingMode',
+    'CompositingQuality', 'D3D10_DEVICE_STATE_TYPES', 'D3D10_DRIVER_TYPE',
+    'D3D10_FEATURE_LEVEL1', 'D3DFORMAT', 'D3DPOOL', 'D3DX10_IMAGE_FILE_FORMAT',
+    'D3DX11_IMAGE_FILE_FORMAT', 'D3DXCLEANTYPE', 'D3DXIMAGE_FILEFORMAT', 'D3D_BLOB_PART',
+    'D3D_DRIVER_TYPE', 'DEBUGOBJECTINFOCLASS', 'DEP_SYSTEM_POLICY_TYPE', 'DI_FUNCTION',
+    'DPI_AWARENESS', 'DWRITE_FACTORY_TYPE', 'DWRITE_FONT_SIMULATIONS', 'DWRITE_FONT_STRETCH',
+    'DWRITE_FONT_STYLE', 'DWRITE_FONT_WEIGHT', 'DWRITE_PIXEL_GEOMETRY', 'DWRITE_RENDERING_MODE',
+    'DitherType', 'EAllocationType', 'EFaultRepRetVal', 'EVENT_INFORMATION_CLASS',
+    'EVENT_INFO_CLASS', 'EVENT_TYPE', 'EXCEPTION_DISPOSITION', 'EXTENDED_NAME_FORMAT',
+    'EmfPlusRecordType', 'EmfType', 'FILE_INFORMATION_CLASS', 'FILE_INFO_BY_HANDLE_CLASS',
+    'FINDEX_INFO_LEVELS', 'FINDEX_SEARCH_OPS', 'FS_INFORMATION_CLASS', 'FlushIntention',
+    'GET_FILEEX_INFO_LEVELS', 'GpCoordinateSpace', 'GpDashCap', 'GpDashStyle', 'GpFillMode',
+    'GpHatchStyle', 'GpLineCap', 'GpLineJoin', 'GpMatrixOrder', 'GpPenAlignment',
+    'GpTestControlEnum', 'GpUnit', 'GpWrapMode', 'HEAP_INFORMATION_CLASS',
+    'HTTP_SERVICE_CONFIG_ID', 'HistogramFormat', 'INSTALLMESSAGE', 'INSTALLSTATE',
+    'INSTALLTYPE', 'INSTALLUILEVEL', 'INTERNETFEATURELIST', 'IO_COMPLETION_INFORMATION_CLASS',
+    'InterpolationMode', 'JOBOBJECTINFOCLASS', 'KEY_INFORMATION_CLASS',
+    'KEY_VALUE_INFORMATION_CLASS', 'LOGICAL_PROCESSOR_RELATIONSHIP', 'LinearGradientMode',
+    'LogSeverity', 'MC_COLOR_TEMPERATURE', 'MC_DRIVE_TYPE', 'MC_GAIN_TYPE', 'MC_POSITION_TYPE',
     'MC_SIZE_TYPE', 'MEMORY_INFORMATION_CLASS', 'MEMORY_RESERVE_TYPE',
     'MEMORY_RESOURCE_NOTIFICATION_TYPE', 'MF_FILE_ACCESSMODE', 'MF_FILE_FLAGS',
-    'MF_FILE_OPENMODE', 'MIB_IF_TABLE_LEVEL', 'MINIDUMP_TYPE', 'MSICOLINFO', 'MSICONDITION',
-    'MSICOSTTREE', 'MSIDBERROR', 'MSIDBSTATE', 'MSIINSTALLCONTEXT', 'MSIMODIFY', 'MSIRUNMODE',
-    'MUTANT_INFORMATION_CLASS', 'MatrixOrder', 'MediaEventType', 'MetafileFrameUnit',
-    'NotificationKind', 'NotificationProcessing', 'NvAPI_Status', 'OBJECT_INFORMATION_CLASS',
-    'POLICY_INFORMATION_CLASS', 'POWER_DATA_ACCESSOR', 'POWER_INFORMATION_LEVEL',
-    'POWER_PLATFORM_ROLE', 'POWER_REQUEST_TYPE', 'PROCESSINFOCLASS',
-    'PROCESS_INFORMATION_CLASS', 'PROCESS_MITIGATION_POLICY', 'PROPERTYID',
-    'PROPVAR_COMPARE_FLAGS', 'PROPVAR_COMPARE_UNIT', 'PaletteType', 'PixelOffsetMode',
-    'QUEUE_USER_APC_FLAGS', 'REGKIND', 'RotateFlipType', 'SC_ENUM_TYPE', 'SC_STATUS_TYPE',
-    'SECTION_INFORMATION_CLASS', 'SECTION_INHERIT', 'SECURITY_IMPERSONATION_LEVEL',
-    'SECURITY_LOGON_TYPE', 'SEMAPHORE_INFORMATION_CLASS', 'SE_OBJECT_TYPE', 'SFBS_FLAGS',
-    'SHREGDEL_FLAGS', 'SHREGENUM_FLAGS', 'SHSTOCKICONID', 'SHUTDOWN_ACTION',
-    'STREAM_INFO_LEVELS', 'SYSDBG_COMMAND', 'SYSKIND', 'SYSTEM_INFORMATION_CLASS',
-    'SmoothingMode', 'Status', 'StringAlignment', 'StringDigitSubstitute', 'StringTrimming',
-    'StructureChangeType', 'TCPIP_OWNER_MODULE_INFO_CLASS', 'TCP_TABLE_CLASS', 'THEMESIZE',
-    'THREADINFOCLASS', 'THREAD_INFORMATION_CLASS', 'TIMER_INFORMATION_CLASS', 'TIMER_TYPE',
+    'MF_FILE_OPENMODE', 'MIB_IF_TABLE_LEVEL', 'MINIDUMP_TYPE', 'MONITOR_DPI_TYPE', 'MSICOLINFO',
+    'MSICONDITION', 'MSICOSTTREE', 'MSIDBERROR', 'MSIDBSTATE', 'MSIINSTALLCONTEXT', 'MSIMODIFY',
+    'MSIRUNMODE', 'MUTANT_INFORMATION_CLASS', 'MatrixOrder', 'MediaEventType',
+    'MetafileFrameUnit', 'NotificationKind', 'NotificationProcessing', 'NvAPI_Status',
+    'OBJECT_INFORMATION_CLASS', 'POLICY_INFORMATION_CLASS', 'POWER_DATA_ACCESSOR',
+    'POWER_INFORMATION_LEVEL', 'POWER_PLATFORM_ROLE', 'POWER_REQUEST_TYPE', 'PROCESSINFOCLASS',
+    'PROCESS_DPI_AWARENESS', 'PROCESS_INFORMATION_CLASS', 'PROCESS_MITIGATION_POLICY',
+    'PROPERTYID', 'PROPVAR_COMPARE_FLAGS', 'PROPVAR_COMPARE_UNIT', 'PaletteType',
+    'PixelOffsetMode', 'QUEUE_USER_APC_FLAGS', 'REGKIND', 'RO_INIT_TYPE', 'RotateFlipType',
+    'SC_ENUM_TYPE', 'SC_STATUS_TYPE', 'SECTION_INFORMATION_CLASS', 'SECTION_INHERIT',
+    'SECURITY_IMPERSONATION_LEVEL', 'SECURITY_LOGON_TYPE', 'SEMAPHORE_INFORMATION_CLASS',
+    'SE_OBJECT_TYPE', 'SFBS_FLAGS', 'SHREGDEL_FLAGS', 'SHREGENUM_FLAGS', 'SHSTOCKICONID',
+    'SHUTDOWN_ACTION', 'STREAM_INFO_LEVELS', 'SYSDBG_COMMAND', 'SYSKIND',
+    'SYSTEM_INFORMATION_CLASS', 'SmoothingMode', 'Status', 'StringAlignment',
+    'StringDigitSubstitute', 'StringTrimming', 'StructureChangeType',
+    'TCPIP_OWNER_MODULE_INFO_CLASS', 'TCP_TABLE_CLASS', 'THEMESIZE', 'THREADINFOCLASS',
+    'THREAD_INFORMATION_CLASS', 'TIMER_INFORMATION_CLASS', 'TIMER_TYPE',
     'TOKEN_INFORMATION_CLASS', 'TOKEN_TYPE', 'TRUSTEE_FORM', 'TRUSTEE_TYPE',
     'TextEditChangeType', 'TextRenderingHint', 'UDP_TABLE_CLASS', 'UMS_THREAD_INFO_CLASS',
     'URLIS', 'USERINFOSTATE',
@@ -277,8 +278,8 @@ const ENUMS = [
     'WER_REGISTER_FILE_TYPE', 'WICBitmapAlphaChannelOption', 'WICBitmapCreateCacheOption',
     'WICBitmapDitherType', 'WICBitmapEncoderCacheOption', 'WICBitmapInterpolationMode',
     'WICBitmapPaletteType', 'WICBitmapTransformOptions', 'WICDecodeOptions',
-    'WICSectionAccessLevel', 'WSAESETSERVICEOP', 'WTS_INFO_CLASS', 'WarpMode', 'WrapMode',
-    '_FP_OPERATION_CODE', '_crt_app_type', '_crt_argv_mode',
+    'WICSectionAccessLevel', 'WINDOWTHEMEATTRIBUTETYPE', 'WSAESETSERVICEOP', 'WTS_INFO_CLASS',
+    'WarpMode', 'WrapMode', '_FP_OPERATION_CODE', '_crt_app_type', '_crt_argv_mode',
 ];
 
 /**
@@ -511,10 +512,10 @@ const KIND_TYPES = [
         'VkImageUsageFlags', 'VkMemoryMapFlags', 'VkPipelineStageFlags', 'VkQueryControlFlags',
         'VkQueryResultFlags', 'VkShaderStageFlags', 'VkStencilFaceFlags']],
     ['i32', ['INT', 'LONG', 'BOOL', 'int', 'long', 'HRESULT', 'NTSTATUS', 'LSTATUS', 'INT32',
-        'LONG32', 'int32_t', 'GLint', 'GLsizei', 'errno_t', 'SCODE', 'HFILE', 'DISPID', 'MEMBERID',
-        'S32',
-        '__time32_t', 'clock_t', 'socklen_t', 'PixelFormat', 'EVENTID', 'GEOID', 'PDH_STATUS',
-        'RPC_STATUS', 'SECURITY_STATUS', 'SQLINTEGER', 'cef_thread_id_t', ...ENUMS]],
+        'DNS_STATUS', 'LONG32', 'int32_t', 'GLint', 'GLsizei', 'errno_t', 'SCODE', 'HFILE',
+        'DISPID', 'MEMBERID', 'S32', '__time32_t', 'clock_t', 'socklen_t', 'PixelFormat',
+        'EVENTID', 'GEOID', 'PDH_STATUS', 'RPC_STATUS', 'SECURITY_STATUS', 'SQLINTEGER',
+        'cef_thread_id_t', ...ENUMS]],
     ['u64', U64],
     ['i64', I64],
     ['f32', [...SINGLE]],
@@ -530,7 +531,8 @@ const KIND_TYPES = [
     ['handle', ['HANDLE', 'AUTHZ_AUDIT_EVENT_HANDLE', 'AUTHZ_CLIENT_CONTEXT_HANDLE',
         'AUTHZ_RESOURCE_MANAGER_HANDLE', 'BCRYPT_ALG_HANDLE', 'BCRYPT_HANDLE', 'BCRYPT_HASH_HANDLE',
         'BCRYPT_KEY_HANDLE', 'BCRYPT_SECRET_HANDLE', 'CO_MTA_USAGE_COOKIE', 'DLL_DIRECTORY_COOKIE',
-        'DPI_AWARENESS_CONTEXT', 'LSA_HANDLE', 'SAFER_LEVEL_HANDLE', 'SC_HANDLE', 'SC_LOCK',
+        'DPI_AWARENESS_CONTEXT', 'LSA_HANDLE', 'NvDisplayHandle', 'NvPhysicalGpuHandle',
+        'SAFER_LEVEL_HANDLE', 'SC_HANDLE', 'SC_LOCK',
         'SERVICE_STATUS_HANDLE', 'SOCKET', 'SQLHANDLE', 'SQLHDBC', 'SQLHENV', 'SQLHSTMT',
         'SQLHWND', 'WSAEVENT']],
     // Eight bytes or less by value: the whole structure in one slot, as a quadword is.
@@ -644,6 +646,57 @@ export function parametersOf(list){
 export function resultKindOf(written){
     const bare = written.replace(NOT_TYPE, ' ').trim();
     return bare === 'void' || bare === 'VOID' ? 'void' : kindOf(bare);
+}
+
+/** The error codes a result's type carries itself, for want of memory. */
+const NO_MEMORY = new Map(Object.entries({
+    HRESULT: 0x8007000e, // E_OUTOFMEMORY
+    NTSTATUS: 0xc0000017, // STATUS_NO_MEMORY
+    MMRESULT: 7, // MMSYSERR_NOMEM
+    Status: 3, // GDI+'s OutOfMemory
+    RPC_STATUS: 14, // RPC_S_OUT_OF_MEMORY
+    DNS_STATUS: 14, // DNS_ERROR_NO_MEMORY
+    CONFIGRET: 2, // CR_OUT_OF_MEMORY
+    LSTATUS: 8, // ERROR_NOT_ENOUGH_MEMORY
+    NETIOAPI_API: 8,
+    NETIO_STATUS: 8,
+    NET_API_STATUS: 8,
+    PDH_STATUS: 0xc0000bbb, // PDH_MEMORY_ALLOCATION_FAILURE
+    errno_t: 12, // ENOMEM
+}));
+/** A handle, whose failure is NULL but for `INVALID_HANDLES` and an HFILE's, HFILE_ERROR. */
+const HANDLES = /^(?:H(?!FILE$|RESULT$)[A-Z0-9_]+|SC_HANDLE)$/;
+/** The functions whose failure is INVALID_HANDLE_VALUE, as their pages say, A/W and Ex off. */
+const INVALID_HANDLES = new Set(['CreateFile', 'CreateFile2', 'CreateFileTransacted', 'ReOpenFile',
+    'CreateNamedPipe', 'CreateMailslot', 'CreateToolhelp32Snapshot', 'CreateConsoleScreenBuffer',
+    'FindFirstFile', 'FindFirstFileName', 'FindFirstStream', 'FindFirstVolume',
+    'FindFirstVolumeMountPoint', 'FindFirstChangeNotification', 'GetStdHandle', 'IcmpCreateFile',
+    'Icmp6CreateFile', 'CryptCATOpen', 'SetupDiGetClassDevs', 'SetupDiCreateDeviceInfoList',
+    'SetupOpenInfFile']);
+
+/**
+ * What a function answers when there is no memory for what it was asked, by its result's
+ * type: a code that says so, or 0 where failure is FALSE or NULL and the last error says
+ * why. Null where the type does not tell (a DWORD, a LONG, an int): the function's
+ * declaration says it, by `noRoom`.
+ *
+ * @param {string} written  the result as the signature writes it
+ * @param {string} [name]  the function's
+ * @returns {number | null}
+ */
+export function noRoomOf(written, name = ''){
+    const type = lastWord(written.replace(NOT_TYPE, ' ').trim());
+    if (written.includes('*') || returnsPointer(written))
+    {
+        return 0;
+    }
+    if (HANDLES.test(type))
+    {
+        return INVALID_HANDLES.has(name.replace(/(?:Ex)?[AW]?$/, '')) ? -1 : 0;
+    }
+    return NO_MEMORY.get(type)
+        ?? (type === 'BOOL' || type === 'BOOLEAN' || type === 'ATOM' || type === 'D3DXHANDLE'
+            ? 0 : null);
 }
 
 /**
@@ -807,6 +860,21 @@ export function stackBytesOf(sig){
     }
     // Not a signature: said as it is there.
     return declarationOf(sig).argBytes;
+}
+
+/**
+ * What a declared function answers for want of memory: its own `noRoom`, or what its
+ * signature's type tells (`noRoomOf`); null where neither does.
+ *
+ * @param {{ sig?: string, noRoom?: number }} fn @returns {number | null}
+ */
+export function noRoomFor({ sig, noRoom }){
+    if (noRoom !== undefined || sig === undefined)
+    {
+        return noRoom ?? null;
+    }
+    const { result, name } = partsOf(sig);
+    return noRoomOf(result, name);
 }
 
 /** @type {Map<string, Shape>} */
@@ -1002,15 +1070,17 @@ export const argBytesOf = (spec, form)=>{
  * @template {object} T
  * @param {string} sig  `RET Name(params)`
  * @param {T} spec
+ * @param {number} [noRoom]  its answer for want of memory, where its type does not tell
  * @returns {T & { sig: string }}
  */
-export const signed = (sig, spec)=>{
+export const signed = (sig, spec, noRoom)=>{
     if (spec !== undefined && (typeof spec !== 'object' || spec === null))
     {
         throw new TypeError(`signed: ${sig} is given ${typeof spec}, not a spec`);
     }
     // An absent spec stays absent (a library that has not the function).
-    return /** @type {T & { sig: string }} */ (spec === undefined ? undefined : { ...spec, sig });
+    return /** @type {T & { sig: string }} */ (spec === undefined ? undefined
+        : { ...spec, sig, ...noRoom === undefined ? {} : { noRoom } });
 };
 
 /**

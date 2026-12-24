@@ -45,7 +45,7 @@ import { createPorts } from './ports.js';
 import { openTsc } from './tsc.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
-import { bodiesFile, laidSource, readMapped, writeMapped } from '../../../system/laid-image.js';
+import { bodiesFile, bodiesOf, laidSource, readMapped, writeMapped } from '../../../system/laid-image.js';
 
 /**
  * How a guest's memory is counted in the run's account: by its length where
@@ -497,6 +497,9 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     its bundle fetched on the run's thread), so a host call that touches it waits as a
  *     guest access does: whether it is here now; null where only this thread's event
  *     loop fetches it
+ * @property {(space: string, names: string[]) => (() => void) | null} [needBodies]  Bodies
+ *     an image is mapped from, that stay until what it answers is called where only this
+ *     thread's event loop brings one back: a host call that touches the image holds it
  * @property {(at: number, page: number, pages: number) => void} [onSpace]  Told the space the
  *     process made: where its head lies, and its own range, `pages` pages from `page`
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
@@ -1669,7 +1672,7 @@ export function createCorkHost(config){
      * `cleanAt` counts the frames still the source's, for every executor.
      *
      * @typedef {{ end: number, source: RangeSource, slot?: number, clean: Int32Array,
-     *     cleanAt: number }} SourcedRange
+     *     cleanAt: number, letGo?: () => void }} SourcedRange
      * @type {Map<number, SourcedRange>}
      */
     const sourced = new Map();
@@ -2024,6 +2027,10 @@ export function createCorkHost(config){
         }
         const range = /** @type {SourcedRange} */ (sourced.get(frameOf(from)));
         range.slot = slot;
+        if (whole)
+        {
+            range.letGo = config.needBodies?.(image.place.space, bodiesOf(image)) ?? undefined;
+        }
         // Another executor may have made a frame of it its own before it was published. One
         // counted twice here is given back twice as the range is unmapped, never too few.
         owns(range, uncharged + Atomics.load(range.clean, range.cleanAt)
@@ -2174,6 +2181,7 @@ export function createCorkHost(config){
             {
                 clean += Atomics.exchange(range.clean, range.cleanAt, UNMAPPED);
                 sourced.delete(first);
+                range.letGo?.();
                 if (range.slot !== undefined && images !== null)
                 {
                     Atomics.store(images, slotWord(range.slot), 0);
@@ -2220,6 +2228,11 @@ export function createCorkHost(config){
         // pages' and a lend's, whoever took them - the process holds them all now.
         rangePins.clear();
         frames?.releaseAll();
+        for (const range of sourced.values())
+        {
+            range.letGo?.();
+            range.letGo = undefined;
+        }
         if (frames !== null)
         {
             spacesHere.get(framesMemory)?.delete(frames);

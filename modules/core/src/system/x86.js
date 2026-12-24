@@ -15,6 +15,14 @@
 export const imm32 = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff,
     value >>> 24 & 0xff];
 
+/** `imm32` written into a routine's bytes. @param {Uint8Array} code @param {number} at @param {number} value */
+export function setImm32(code, at, value){
+    code[at] = value;
+    code[at + 1] = value >>> 8;
+    code[at + 2] = value >>> 16;
+    code[at + 3] = value >>> 24;
+}
+
 /**
  * A routine's parts: bytes, a label, a branch `{ jcc, to }` to one, or a `call`
  * or `jmp` of what is outside it, by a name its caller knows it by.
@@ -43,21 +51,23 @@ export function layOut(parts){
         : !('jcc' in part) ? 5 : !part.near && !far.has(part) ? 2 : part.jcc === 0xeb ? 5 : 6);
     /** @type {Map<string, number>} */
     const labels = new Map();
+    let size = 0;
     for (let settled = false; !settled;)
     {
         settled = true;
-        let at = 0;
-        for (const part of parts)
+        size = 0;
+        for (let i = 0; i < parts.length; i++)
         {
+            const part = parts[i];
             if ('label' in part)
             {
-                labels.set(part.label, at);
+                labels.set(part.label, size);
             }
-            at += sizeOf(part);
+            size += sizeOf(part);
         }
-        at = 0;
-        for (const part of parts)
+        for (let i = 0, at = 0; i < parts.length; i++)
         {
+            const part = parts[i];
             at += sizeOf(part);
             if (!('jcc' in part) || sizeOf(part) !== 2)
             {
@@ -75,15 +85,18 @@ export function layOut(parts){
             }
         }
     }
-    /** @type {number[]} */
-    const out = [];
+    // Written where it stays: a library places hundreds of routines at a start.
+    const code = new Uint8Array(size);
     /** @type {Routine['jumps']} */
     const jumps = [];
-    for (const part of parts)
+    let at = 0;
+    for (let i = 0; i < parts.length; i++)
     {
+        const part = parts[i];
         if (Array.isArray(part))
         {
-            out.push(...part);
+            code.set(part, at);
+            at += part.length;
         }
         else if ('jcc' in part)
         {
@@ -92,23 +105,37 @@ export function layOut(parts){
             {
                 throw new Error(`no label ${part.to}`);
             }
-            const rel = target - (out.length + sizeOf(part));
-            if (sizeOf(part) === 2)
+            const length = sizeOf(part);
+            const rel = target - (at + length);
+            if (length === 2)
             {
-                out.push(part.jcc, rel & 0xff);
-                continue;
+                code[at] = part.jcc;
+                code[at + 1] = rel;
             }
-            const opcode = part.jcc === 0xeb ? [0xe9] : [0x0f, part.jcc + 0x10];
-            out.push(...opcode, ...imm32(rel | 0));
+            else
+            {
+                if (length === 5)
+                {
+                    code[at] = 0xe9;
+                }
+                else
+                {
+                    code[at] = 0x0f;
+                    code[at + 1] = part.jcc + 0x10;
+                }
+                setImm32(code, at + length - 4, rel);
+            }
+            at += length;
         }
         else if (!('label' in part))
         {
             const calls = 'call' in part;
-            jumps.push({ at: out.length + 1, trap: calls ? part.call : part.jmp });
-            out.push(calls ? 0xe8 : 0xe9, 0, 0, 0, 0);
+            jumps.push({ at: at + 1, trap: calls ? part.call : part.jmp });
+            code[at] = calls ? 0xe8 : 0xe9;
+            at += 5;
         }
     }
-    return { code: new Uint8Array(out), jumps };
+    return { code, jumps };
 }
 
 /** A routine that calls nothing outside itself. @param {Part[]} parts */

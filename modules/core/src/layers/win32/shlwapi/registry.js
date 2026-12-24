@@ -646,22 +646,22 @@ export function createRegistryHelpers(host){
 
     return {
         SHQueryValueExA: {
-            sig: 'DWORD SHQueryValueExA(HKEY hkey, LPCSTR pszValue, DWORD *pdwReserved, '
+            sig: 'LSTATUS SHQueryValueExA(HKEY hkey, LPCSTR pszValue, DWORD *pdwReserved, '
                 + 'DWORD *pdwType, void *pvData, DWORD *pcbData)',
             handler: (/** @type {number[]} */ args)=>queryValue('A', args),
         },
         SHQueryValueExW: {
-            sig: 'DWORD SHQueryValueExW(HKEY hkey, LPCSTR pszValue, DWORD *pdwReserved, '
+            sig: 'LSTATUS SHQueryValueExW(HKEY hkey, LPCSTR pszValue, DWORD *pdwReserved, '
                 + 'DWORD *pdwType, void *pvData, DWORD *pcbData)',
             handler: (/** @type {number[]} */ args)=>queryValue('W', args),
         },
 
         SHGetValueA: signed(
-            'DWORD SHGetValueA(HKEY hkey, LPCSTR pszSubKey, '
+            'LSTATUS SHGetValueA(HKEY hkey, LPCSTR pszSubKey, '
                 + 'LPCSTR pszValue, DWORD *pdwType, void *pvData, DWORD *pcbData)',
             getValue('A')),
         SHGetValueW: signed(
-            'DWORD SHGetValueW(HKEY hkey, LPCSTR pszSubKey, '
+            'LSTATUS SHGetValueW(HKEY hkey, LPCSTR pszSubKey, '
                 + 'LPCSTR pszValue, DWORD *pdwType, void *pvData, DWORD *pcbData)',
             getValue('W')),
 
@@ -796,56 +796,56 @@ export function createRegistryHelpers(host){
          * RegSetKeyValue's work.
          */
         SHSetValueA: signed(
-            'DWORD SHSetValueA(HKEY hkey, LPCSTR pszSubKey, '
+            'LSTATUS SHSetValueA(HKEY hkey, LPCSTR pszSubKey, '
                 + 'LPCSTR pszValue, DWORD dwType, LPCVOID pvData, DWORD cbData)',
             passed('RegSetKeyValueA', args=>args)),
         SHSetValueW: signed(
-            'DWORD SHSetValueW(HKEY hkey, LPCSTR pszSubKey, '
+            'LSTATUS SHSetValueW(HKEY hkey, LPCSTR pszSubKey, '
                 + 'LPCSTR pszValue, DWORD dwType, LPCVOID pvData, DWORD cbData)',
             passed('RegSetKeyValueW', args=>args)),
 
         SHEnumKeyExA: signed(
-            'LONG SHEnumKeyExA(HKEY hkey, DWORD dwIndex, LPSTR pszName, '
+            'LSTATUS SHEnumKeyExA(HKEY hkey, DWORD dwIndex, LPSTR pszName, '
                 + 'LPDWORD pcchName)',
             passed('RegEnumKeyExA', ([key, index, name, size])=>
                 [key, index, name, size, 0, 0, 0, 0])),
         SHEnumKeyExW: signed(
-            'LONG SHEnumKeyExW(HKEY hkey, DWORD dwIndex, LPSTR pszName, '
+            'LSTATUS SHEnumKeyExW(HKEY hkey, DWORD dwIndex, LPSTR pszName, '
                 + 'LPDWORD pcchName)',
             passed('RegEnumKeyExW', ([key, index, name, size])=>
                 [key, index, name, size, 0, 0, 0, 0])),
 
         SHEnumValueA: signed(
-            'LONG SHEnumValueA(HKEY hkey, DWORD dwIndex, '
+            'LSTATUS SHEnumValueA(HKEY hkey, DWORD dwIndex, '
                 + 'LPSTR pszValueName, LPDWORD pcchValueName, LPDWORD pdwType, LPVOID pvData, '
                 + 'LPDWORD pcbData)',
             passed('RegEnumValueA', ([key, index, name, size, type, data, length])=>
                 [key, index, name, size, 0, type, data, length])),
         SHEnumValueW: signed(
-            'LONG SHEnumValueW(HKEY hkey, DWORD dwIndex, '
+            'LSTATUS SHEnumValueW(HKEY hkey, DWORD dwIndex, '
                 + 'LPSTR pszValueName, LPDWORD pcchValueName, LPDWORD pdwType, LPVOID pvData, '
                 + 'LPDWORD pcbData)',
             passed('RegEnumValueW', ([key, index, name, size, type, data, length])=>
                 [key, index, name, size, 0, type, data, length])),
 
         SHQueryInfoKeyA: signed(
-            'LONG SHQueryInfoKeyA(HKEY hkey, LPDWORD pcSubKeys, '
+            'LSTATUS SHQueryInfoKeyA(HKEY hkey, LPDWORD pcSubKeys, '
                 + 'LPDWORD pcchMaxSubKeyLen, LPDWORD pcValues, LPDWORD pcchMaxValueNameLen)',
             passed('RegQueryInfoKeyA', ([key, subKeys, subKeyLength, values,
                 valueLength])=>[key, 0, 0, 0, subKeys, subKeyLength, 0, values, valueLength, 0, 0,
                 0])),
         SHQueryInfoKeyW: signed(
-            'LONG SHQueryInfoKeyW(HKEY hkey, LPDWORD pcSubKeys, '
+            'LSTATUS SHQueryInfoKeyW(HKEY hkey, LPDWORD pcSubKeys, '
                 + 'LPDWORD pcchMaxSubKeyLen, LPDWORD pcValues, LPDWORD pcchMaxValueNameLen)',
             passed('RegQueryInfoKeyW', ([key, subKeys, subKeyLength, values,
                 valueLength])=>[key, 0, 0, 0, subKeys, subKeyLength, 0, values, valueLength, 0, 0,
                 0])),
 
         SHDeleteOrphanKeyA: signed(
-            'DWORD SHDeleteOrphanKeyA(HKEY hkey, LPCSTR pszSubKey)',
+            'LSTATUS SHDeleteOrphanKeyA(HKEY hkey, LPCSTR pszSubKey)',
             deleteOrphan('A')),
         SHDeleteOrphanKeyW: signed(
-            'DWORD SHDeleteOrphanKeyW(HKEY hkey, LPCSTR pszSubKey)',
+            'LSTATUS SHDeleteOrphanKeyW(HKEY hkey, LPCSTR pszSubKey)',
             deleteOrphan('W')),
 
         /** SHGetValue, refused only in a safe-mode boot, which this machine never is. */
