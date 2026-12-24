@@ -247,6 +247,8 @@ sequenceDiagram
   attenuates the left channel. The graph adjusts decoded PCM in place. The
   DirectSound and waveOut renderers feed PCM and 32-bit float samples into the
   mixer's ring and apply the levels on its track. A flush discards queued sound.
+  An audio sample marked as preroll satisfies a pending pause. It returns
+  without waiting for Run and never reaches the output.
   IBasicAudio publishes its dispatch type through oleaut32. Property names and
   Invoke use the same description as the returned ITypeInfo, which holds a
   reference to its containing library until Release.

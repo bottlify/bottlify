@@ -136,7 +136,7 @@ function startTrack(host, audio, type){
  * @property {AudioControls} audio
  * @property {number} generation
  * @property {(() => void)[]} held
- * @property {number[]} length
+ * @property {number[]} self
  * @property {number[]} pointer
  */
 
@@ -149,10 +149,10 @@ function startTrack(host, audio, type){
  */
 export async function playSample(host, pin, sample, state){
     const { guest } = host;
-    const { audio, generation, pointer, length } = state;
+    const { audio, generation, pointer, self } = state;
     const thread = host.currentThread();
-    length[0] = sample;
-    const bytes = await host.callGuest(guest.method(sample, GET_ACTUAL_DATA_LENGTH), length,
+    self[0] = sample;
+    const bytes = await host.callGuest(guest.method(sample, GET_ACTUAL_DATA_LENGTH), self,
         thread) | 0;
     if (bytes <= 0 || state.generation !== generation)
     {
