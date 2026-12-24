@@ -381,6 +381,8 @@ test('what is held in memory stays within the bound being written; the rest are 
     assert.equal(kept.bytes, 60 * PIECE_SIZE);
     assert.equal(kept.heldBytes, pageFile.workingBytes(), 'the pieces being written held there');
     assert.equal(pageFile.diagnostics().put, 60, 'each put once, not once a write');
+    assert.equal(pageFile.diagnostics().workingPeak, bound + PIECE_SIZE,
+        'the most held at once: one past the bound, before the oldest is put');
     assert.ok(keeper.figures().cooled > 40, 'past the budget the cache sent them to its disk');
     assert.deepEqual([...store.read('setup.cab', 5 * PIECE_SIZE + 32 * 1024 - 1, 2)],
         [(5 * 32 + 0) & 0xff, (5 * 32 + 1) & 0xff]);
@@ -567,6 +569,10 @@ test('a put the cache has no room for is said once; every write lands whole or i
     assert.ok(unread < landed.length, 'what is in memory reads back');
     assert.equal(said.filter(error=>/no room to bring back/.test(error.message)).length,
         unread > 0 ? 1 : 0, 'a piece not brought back said once');
+    const figures = pageFile.diagnostics();
+    assert.equal(figures.unreadPieces, unread);
+    assert.match(figures.unread ?? '', unread > 0 ? /no room to bring back/ : /^$/,
+        'why, not hidden by how many');
 });
 
 test('a file laid over a source\'s holds the pieces written and no more; one a miss or a full disk'

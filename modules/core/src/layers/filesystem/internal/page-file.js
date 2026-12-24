@@ -127,6 +127,8 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     /** The pieces being written, held, least recently written first. @type {Set<Piece>} */
     const working = new Set();
     let workingTotal = 0;
+    /** The most held at once: held memory cannot go to the disk, whatever the cache lacks. */
+    let workingPeak = 0;
     /** The number the next piece's body is named by. */
     let next = 1;
     /** The number the next hold is named by: a piece grown holds two at once. */
@@ -153,7 +155,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     /** Contents handed out and not yet released, which keep the page file past `close`. */
     let outstanding = 0;
     const counts = { put: 0, putBytes: 0, readBytes: 0, loaded: 0, copied: 0, holds: 0,
-        diskFull: 0, unread: 0 };
+        diskFull: 0, unreadPieces: 0 };
 
     /** The cache's body of `piece` let go of, where it has one. @param {Piece} piece */
     const forget = piece=>{
@@ -360,7 +362,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             if (space.look(piece.key) !== 'cold' || !putOldest())
             {
                 // Its memory all held or only copies a full disk will not take.
-                counts.unread++;
+                counts.unreadPieces++;
                 const error = new Error(`page file: the run's cache has no room to bring back a`
                     + ` piece of ${piece.length} bytes the program wrote`);
                 if (!unread)
@@ -470,6 +472,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
                 kept: false, refs: 1, from: null };
             working.add(piece);
             workingTotal += length;
+            workingPeak = Math.max(workingPeak, workingTotal);
             return piece;
         },
 
@@ -575,6 +578,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             piece.length = length;
             working.add(piece);
             workingTotal += length;
+            workingPeak = Math.max(workingPeak, workingTotal);
             return piece.bytes;
         },
 
@@ -744,6 +748,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
                 ...full ? { full: full.message } : {},
                 ...unread ? { unread: unread.message } : {},
                 workingBytes: workingTotal,
+                workingPeak,
                 workingPieces: working.size,
                 workingLimit: workingBytes,
                 keptPieces: kept.size,
