@@ -349,8 +349,8 @@ async function measured(body, empty, calls, awaited, withBuffers = true){
         // nothing; more where they do, as V8 may have yet to compile the body again.
         let around = Infinity;
         let made = Infinity;
-        for (let round = 0; round < ROUNDS || (!awaited && round < MOST_ROUNDS
-            && made - around > calls); round++)
+        const most = awaited ? ROUNDS : MOST_ROUNDS;
+        for (let round = 0; round < ROUNDS || (round < most && made - around > calls); round++)
         {
             around = Math.min(around, await heapOf(empty));
             made = Math.min(made, await heapOf(body));
