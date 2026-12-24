@@ -376,9 +376,6 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [emptyCalls]  A call to a function that does nothing -- a `ret` or
  *     `ret imm16`, after at most three direct jumps -- returns without entering a region.
  *     Default true.
- * @property {boolean} [linkedCalls]  A direct call out of a region reads its target's first slot
- *     and, where the entry there is the one the transfer would take at its first look, calls
- *     its function itself, without the transfer's hashing and probe. Default true.
  * @property {boolean} [exactNaN]  A NaN a float operation makes carries x86's sign on every
  *     host: on an arm64 one each x87 and SSE operation is followed by a compare and a branch
  *     that set it. Default false: the host's own NaN, which programs do not read.

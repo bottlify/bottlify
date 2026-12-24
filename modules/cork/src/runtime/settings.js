@@ -19,7 +19,7 @@
  */
 
 import { FIRST_CALL_BYTES } from './compiled-ahead.js';
-import { CallStack } from '../emit/region.js';
+import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
 
@@ -269,10 +269,7 @@ export const SETTINGS = {
             + ' the transfer.' },
     // Where the entry in the target's first slot is the one the transfer would
     // take at its first look, the transfer's hashing, probe and checks are not
-    // run (`linkedCall` in emit/integer.js).
-    linkedCalls: { kind: 'debug', value: true,
-        doc: '`false` sends every direct call through the transfer rather than calling the'
-            + ' function its first hash slot holds.' },
+    // run (`addGuestCall` in emit/calls.js).
     // Far Cry in Chromium ran 4-6% more instructions a second with it, cold
     // and warm, once the regions it forms again were formed under the credit
     // (`holdMs`); formed in one call they had frozen frames, and with
