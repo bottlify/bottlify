@@ -7,7 +7,7 @@
 import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMsvcrtFunctions } from './functions.js';
+import { createMsvcrtFunctions, LATER_PRINTERS } from './functions.js';
 import { INVALID_PARAMETERS, createInvalidParameterRuntime, watchedExports }
     from './invalid-parameter.js';
 import { doubleSlots, fakeMemory, fakeVolume } from './harness.test.js';
@@ -1280,4 +1280,38 @@ test('at 64 bits past 4 GiB: what a helper makes or an alias names takes its poi
     assert.equal(await longCall(fns.$I10_OUTPUT, [0, 0x80000000, 0x3fff, 4, 0, base + 0x80]),
         1n);
     assert.equal(guest.cstr(base + 0x84, 16), '1', 'its digits, where the record is');
+});
+
+test('the 2005 runtime\'s printers: each `...` form writes and answers as its va_list form', ()=>{
+    const { fns, host } = setup();
+    const later = /** @type {any} */ (fns)[LATER_PRINTERS];
+    const view = new DataView(host.bytes.buffer);
+    const [FORMAT, WIDE, LIST, OUT] = [0x100, 0x120, 0x180, 0x200];
+    [...'<%d>\0'].forEach((c, at)=>{
+        view.setUint8(FORMAT + at, c.charCodeAt(0));
+        view.setUint16(WIDE + at * 2, c.charCodeAt(0), true);
+    });
+    view.setUint32(LIST, 12345, true);
+    /** @param {string} name @param {number[]} args */
+    const run = (name, args)=>{
+        host.bytes.fill(0x7f, OUT, OUT + 32);
+        const answer = (name in later ? later : fns)[name].handler(args) | 0;
+        return [answer, ...host.bytes.subarray(OUT, OUT + 32)];
+    };
+    const seen = new Set();
+    for (const size of [0, 1, 4, 7, 8, 9])
+    {
+        for (const count of [0, 3, 6, 7, 8, 20, 0xffffffff])
+        {
+            const narrow = run('_snprintf_s', [OUT, size, count, FORMAT, 12345]);
+            assert.deepEqual(narrow, run('_vsnprintf_s', [OUT, size, count, FORMAT, LIST]));
+            assert.deepEqual(run('_snwprintf_s', [OUT, size, count, WIDE, 12345]),
+                run('_vsnwprintf_s', [OUT, size, count, WIDE, LIST]));
+            seen.add(narrow.join());
+        }
+        assert.deepEqual(run('swprintf_s', [OUT, size, WIDE, 12345]),
+            run('vswprintf_s', [OUT, size, WIDE, LIST]));
+    }
+    // Whole, cut to a count, cut to the buffer, emptied, refused: all met.
+    assert.ok(seen.size >= 5, `${seen.size} different endings`);
 });

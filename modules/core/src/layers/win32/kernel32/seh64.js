@@ -647,7 +647,7 @@ export function createSeh64(host){
      * @returns {Promise<Step | null>}
      */
     const step = async(context, thread, type, memo)=>{
-        const fn = await unwinder.resolve(context.rip);
+        const fn = await unwinder.resolve(context.rip, thread);
         if (fn)
         {
             const frameContext = copyContext(context);
@@ -1549,6 +1549,7 @@ export function createSeh64(host){
                         return 0;
                     }
                     const context = callerContext();
+                    const thread = host.currentThread();
                     const count = Math.min(wanted >>> 0, 0xffff);
                     /** @type {number[]} */
                     const frames = [];
@@ -1559,7 +1560,7 @@ export function createSeh64(host){
                         {
                             frames.push(context.rip);
                         }
-                        const fn = await unwinder.resolve(context.rip);
+                        const fn = await unwinder.resolve(context.rip, thread);
                         if (fn)
                         {
                             unwinder.virtualUnwind(0, fn, context.rip, context);
@@ -1626,7 +1627,7 @@ export function createSeh64(host){
                     const fn = unwinder.lookup(at);
                     return fn || !unwinder.asksCallback(at)
                         ? answer(fn)
-                        : unwinder.resolve(at).then(answer);
+                        : unwinder.resolve(at, host.currentThread()).then(answer);
                 },
             },
 

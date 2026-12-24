@@ -120,8 +120,8 @@ export const stackOf = context=>Number(BigInt.asUintN(64, context.gpr[RSP]));
  *     The routine of ours an address lies in: guest code with no unwind data of its own.
  * @property {(read: (at: number) => number, address: number) => any} [instructionAt]
  *     The instruction there, decoded.
- * @property {(entry: number, args: number[]) => Promise<number | bigint>} [callGuest]
- *     Calls a routine of the program's and answers RAX: how a range a program
+ * @property {(entry: number, args: number[], thread: any) => Promise<number | bigint>} [callGuest]
+ *     Calls a routine of the program's on a thread and answers RAX: how a range a program
  *     described with RtlInstallFunctionTableCallback is asked for its entry.
  *     Absent, such a range has none.
  */
@@ -282,10 +282,11 @@ export function createUnwinder(host){
      * callback range holding `pc`, which answers a RUNTIME_FUNCTION relative
      * to the range's base or NULL.
      *
-     * @param {number} pc
+     * @param {number} pc @param {any} thread  Whose walk asks: a walk asks again after it
+     *     waited, when the thread running is another's.
      * @returns {Promise<FunctionEntry | null>}
      */
-    const resolve = async pc=>{
+    const resolve = async(pc, thread)=>{
         const found = lookup(pc);
         const range = found ? undefined : callbackFor(pc);
         if (!range || !host.callGuest)
@@ -293,7 +294,8 @@ export function createUnwinder(host){
             return found;
         }
         // RAX whole: the RUNTIME_FUNCTION may lie past 4 GiB with the code.
-        const answered = await host.callGuest(range.callback, [wholeAddress(pc), range.context]);
+        const answered = await host.callGuest(range.callback, [wholeAddress(pc), range.context],
+            thread);
         const entry = Number(BigInt.asUintN(64, BigInt(answered)));
         return entry === 0 ? null : entryAt(range.base, entry);
     };
