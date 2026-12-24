@@ -22,7 +22,7 @@ import {
 } from './presenter.js';
 import { GAMMA_ENTRIES, GAMMA_WGSL, gammaTable, isIdentityRamp } from './run-screen.js';
 import { createScratches } from '../../../cache/scratch.js';
-import { testCache, testScratch } from '../../../cache/testing.fixture.js';
+import { dirtyHold, testCache, testScratch } from '../../../cache/testing.fixture.js';
 
 /**
  * Where a sending presenter writes its frames, as a process in a worker of
@@ -1176,8 +1176,7 @@ test('gate: a surface converted in a room of the run\'s cache, in a dirty one an
     // A small cache, whose blocks a larger picture's room outgrows and is held anew in.
     const cache = await testCache({ budget: 1 << 16, segmentBytes: 1 << 15 });
     const held = createScratches(cache.space('scratch').hold);
-    const dirty = createScratches((_key, length)=>({
-        bytes: new Uint8Array(length + 4096).fill(0xcd).subarray(4096), release: ()=>{} }));
+    const dirty = createScratches(dirtyHold);
     let seed = 0xfeed;
     const next = ()=>{
         seed = (seed * 1103515245 + 12345) >>> 0;
