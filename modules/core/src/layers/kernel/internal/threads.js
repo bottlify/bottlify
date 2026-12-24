@@ -108,6 +108,8 @@ const sumOf = (sum, one)=>sum + one;
 
 /** Over how many seconds together the time two threads could run at once is at its most. */
 const TOGETHER_SECONDS = 5;
+/** Of how many seconds from the run's start a report has each one's share. */
+const SHARES_KEPT = 900;
 
 /** How many seconds back the busy time by thread is kept. */
 const BUSY_SECONDS = 10;
@@ -861,6 +863,8 @@ export function createScheduler(options){
     const standing = [];
     /** The ms of each of the last seconds in which two or more could run, by its number's rest. */
     const togetherMs = new Float64Array(TOGETHER_SECONDS);
+    /** And the per cent of each second of the run: where an executor more was wanted, how long. */
+    const togetherShares = new Uint8Array(SHARES_KEPT);
     /**
      * Of those seconds: the last, their sum, the most it came to and the second that was at; and
      * the second of the run's first slice.
@@ -881,6 +885,11 @@ export function createScheduler(options){
         }
         togetherMs[second % TOGETHER_SECONDS] += ms;
         together.sum += ms;
+        const from = second - together.first;
+        if (from >= 0 && from < SHARES_KEPT)
+        {
+            togetherShares[from] = Math.min(100, togetherMs[second % TOGETHER_SECONDS] / 10);
+        }
         if (together.sum > together.most)
         {
             together.most = together.sum;
@@ -4149,7 +4158,9 @@ export function createScheduler(options){
                     instructions: [...parallel.instructions],
                     most: together.most / (TOGETHER_SECONDS * 1000),
                     mostOver: TOGETHER_SECONDS,
-                    mostAt: Math.max(0, together.mostAt - together.first) },
+                    mostAt: Math.max(0, together.mostAt - together.first),
+                    shares: togetherShares.subarray(0, Math.max(0,
+                        together.last - together.first + 1)).join(' ') },
                 slowSlices: slowSlices.map(s=>`${Math.round(s.ms)}ms ${s.instructions} ${
                     s.thread ?? '?'} 0x${s.from.toString(16)}->0x${s.at.toString(16)}`).join('; '),
                 // Timed waits that ran out rather than being satisfied.

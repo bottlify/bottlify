@@ -494,11 +494,13 @@ test('the time two threads could compute at once is counted, over the run and at
     assert.deepEqual(said().ms, [1000, 2000, 0, 0]);
     assert.equal(said().most, 2 / 5, 'two of five seconds');
     assert.equal(said().mostAt, 2, 'from the first slice');
+    assert.equal(said().shares, '0 100 100', 'second by second');
     assert.ok(Math.abs(ready('a') - 1000) <= 1 && Math.abs(ready('b') - 1000) <= 1,
         `each stood half of it: ${ready('a')}, ${ready('b')}`);
     sched.suspend(b);
     turns(40_000);
     assert.equal(said().most, 2 / 5, 'the most stays');
+    assert.equal(said().shares, '0 100 100', 'up to the last such second');
     // One that gives its turn away stands ready and asks for nothing.
     sched.wake(c);
     const before = said().ms[1];

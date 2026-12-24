@@ -54,12 +54,13 @@ test('what opening an executor cost a frame is read beside the frames before it'
 
 test('the share of time two threads could compute at once, by thread, or not measured', ()=>{
     const lines = describeTogether({ ms: [9000, 800, 200, 0], most: 0.301, mostOver: 5,
-        mostAt: 12, threads: {
+        mostAt: 12, shares: '0 30 7', threads: {
             main: [32e9, 9000, 700, 0, 0, 0, 8, 0], sound: [5e9, 1000, 300, 0, 0, 0, 8, 0],
             idle: [0, 0, 0, 0, 0, 0, 8, 0] } });
     assert.deepEqual(lines, [
         'two threads ready to compute at once: 1.0 s of 10.0 s of slices (10.0 %), at most 30.1 %'
             + ' of 5 seconds together, 12 s into the run',
+        '  each second\'s share, per cent, from the first slice to the last such second: 0 30 7',
         '  main: stood ready 0.7 s, ran 9.0 s, retired 32000 M',
         '  sound: stood ready 0.3 s, ran 1.0 s, retired 5000 M']);
     for (const nothing of [null, undefined,

@@ -386,7 +386,7 @@ export function describeTakenOff(when, taken){
  * and retired. One that spins without a call stands ready and retires as if it computed: the
  * scheduler cannot tell it, and its instructions a ms are for the reader to compare.
  *
- * @param {{ ms: number[], most: number, mostOver: number, mostAt: number,
+ * @param {{ ms: number[], most: number, mostOver: number, mostAt: number, shares?: string,
  *     threads: Record<string, number[]> } | null | undefined} together
  *     The scheduler's `parallel`, with its `threadTimes`.
  * @returns {string[]}
@@ -404,6 +404,8 @@ export function describeTogether(together){
         (all / 1000).toFixed(1)} s of slices (${(100 * two / all).toFixed(1)} %), at most ${
         (100 * together.most).toFixed(1)} % of ${together.mostOver} seconds together, ${
         together.mostAt} s into the run`,
+    ...together.shares ? [`  each second's share, per cent, from the first slice to the last such`
+        + ` second: ${together.shares}`] : [],
     ...threads.map(([name, [instructions, ran, ready]])=>`  ${name}: stood ready ${
         (ready / 1000).toFixed(1)} s, ran ${(ran / 1000).toFixed(1)} s, retired ${
         (instructions / 1e6).toFixed(0)} M`)];
