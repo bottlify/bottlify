@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-    agreed, anew, judge, medianOf, nodesOwn, refuseOutside, seesWhatItMade, settled, shrink,
+    agreed, anew, judge, medianOf, refuseOutside, seesWhatItMade, settled, shrink,
 } from './check-garbage.mjs';
 
 const RUN = 'runHere modules/core/src/threads.js';
@@ -116,16 +116,6 @@ test('a step\'s garbage is in every window, a lump in one', ()=>{
     assert.deepEqual(found.get('step'), { bytes: 10, line: 7, steady: true });
     assert.equal(found.get('lump')?.steady, false);
     assert.equal(found.get('late')?.steady, false);
-});
-
-test('only a death in node\'s own timers is run again', ()=>{
-    const head = "TypeError: Cannot read properties of undefined (reading 'expiry')\n";
-    const own = '    at compareTimersLists (node:internal/timers:508:35)\n';
-    assert.equal(nodesOwn({ stderr: head + own }), true);
-    assert.equal(nodesOwn({ stderr: `${head + own}    at tick (file:///core/src/a.js:1:2)\n` }),
-        false);
-    assert.equal(nodesOwn({ stderr: `TypeError: x is not a function\n${own}` }), false);
-    assert.equal(nodesOwn({}), false);
 });
 
 test('a window that does not find what was made in it on purpose measured nothing', ()=>{

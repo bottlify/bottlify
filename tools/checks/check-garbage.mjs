@@ -357,14 +357,6 @@ export function refuseOutside(scenarios){
 }
 
 /**
- * Whether a run died in Node's own timer queue, no frame of ours on the stack: a list in it
- * is undefined, once in some thirty runs. That run measured nothing; any other death fails.
- * @param {{ stderr?: string }} error
- */
-export const nodesOwn = ({ stderr = '' })=>/reading 'expiry'/.test(stderr)
-    && !stderr.split('\n').some(line=>/^\s+at /.test(line) && !line.includes('(node:'));
-
-/**
  * V8's flags of the pass that names an object's function: nothing inlined into another, and
  * a function optimised after a few hundred calls, not thousands, so that one called once a
  * frame settles in seconds, and in the same tier every run.
@@ -378,18 +370,9 @@ const NAMED = ['--no-turbo-inlining', '--no-maglev-inlining', '--invocation-coun
  * @param {string} scenario @returns {Promise<Record<string, Measured>>}
  */
 export async function measure(scenario){
-    const once = async(/** @type {string[]} */ flags, /** @type {string} */ what)=>
+    const pass = async(/** @type {string[]} */ flags, /** @type {string} */ what)=>
         JSON.parse((await promisify(execFile)(process.execPath,
             [...flags, RUN, scenario, what], { cwd: REPO_ROOT, maxBuffer: 1 << 28 })).stdout);
-    const pass = (/** @type {string[]} */ flags, /** @type {string} */ what)=>
-        once(flags, what).catch(error=>{
-            if (!nodesOwn(error))
-            {
-                throw error;
-            }
-            console.warn(`${scenario} ${what}: node lost its own timer queue; run again`);
-            return once(flags, what);
-        });
     const objects = await pass(NAMED, 'objects');
     const numbers = await pass([], 'numbers');
     const waits = (/** @type {Window[] | undefined} */ windows)=>windows?.[0]?.waits === undefined
