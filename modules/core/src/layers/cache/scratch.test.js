@@ -12,7 +12,8 @@ import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { cacheSpace, createCacheModule } from './module.js';
 import { grainsOf } from '@bottlify/cellar';
 
-import { NoRoom, SETTLE_FRAMES, createScratches, heldLine } from './scratch.js';
+import { NoRoom, SETTLE_FRAMES, createReserve, createScratches, heldLine }
+    from './scratch.js';
 import { testCache } from './testing.fixture.js';
 import { fullOfFrames } from '../../process/full-of-frames.fixture.js';
 
@@ -453,3 +454,46 @@ test('a scratch far larger than its use of late is let go of as frames are shown
         assert.equal(play(2 * SETTLE_FRAMES, ()=>4096), 4096, 'then of the small ones\' size');
         assert.equal(rooms.figures().grows, grows + 1);
     });
+
+test('a room refused has the reserve\'s place before anyone is waited for, and the reserve is held'
+    + ' again once there is room', ()=>{
+    /** What is held, and what each ask was: `!` one that waits. */
+    let free = 3 << 20;
+    /** @type {string[]} */
+    const asks = [];
+    /** @type {import('./scratch.js').Hold} */
+    const hold = (key, length, options)=>{
+        asks.push(`${key}${options?.urgent ? '!' : ''}`);
+        if (length > free)
+        {
+            return null;
+        }
+        free -= length;
+        return { bytes: new Uint8Array(length), release: ()=>{
+            free += length;
+        } };
+    };
+    const reserve = createReserve(hold);
+    const [one, other] = [createScratches(hold, reserve), createScratches(hold, reserve)];
+    const large = one.scratch('large');
+    large.bytes(2 << 20);
+    assert.equal(free, 0, 'the reserve is held beside the first room');
+    asks.length = 0;
+    // Another holder of the thread's is refused: it is the reserve of both.
+    const small = other.hold('small', 1 << 20);
+    assert.deepEqual(asks, ['small/1', 'small/1'], 'asked again at once, and nobody waited for');
+    assert.deepEqual(reserve.figures(), { given: 1, held: false });
+    asks.length = 0;
+    assert.throws(()=>other.scratch('none').bytes(1024), { name: 'NoRoom' });
+    assert.deepEqual(asks, ['none/1/1', 'none/1/1!'], 'with none to give, others are waited for');
+    large.release();
+    asks.length = 0;
+    assert.throws(()=>one.scratch('huge').bytes(4 << 20), { name: 'NoRoom' });
+    reserve.keep();
+    assert.equal(reserve.figures().held, true);
+    assert.throws(()=>one.scratch('huge').bytes(4 << 20), { name: 'NoRoom' });
+    assert.equal(reserve.figures().held, true, 'not given for what it has no place for');
+    small.release();
+    reserve.release();
+    assert.equal(free, 3 << 20);
+});

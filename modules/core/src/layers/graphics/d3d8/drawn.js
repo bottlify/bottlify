@@ -114,7 +114,8 @@ export function reportProcessorReads(reads, states, type, stream, first, count, 
         const size = indexBytes(indices);
         reportRange(reads, indices, startIndex * size, (startIndex + indexCount) * size);
     }
-    if (points && stream.buffer && inGuestAlone(stream.buffer))
+    // A dynamic one's too: with no room for its copy it is read there (`madeBuffer`).
+    if (points && stream.buffer)
     {
         const from = (stream.offset ?? 0) + first * stream.stride;
         reportRange(reads, stream.buffer, from, from + count * stream.stride);

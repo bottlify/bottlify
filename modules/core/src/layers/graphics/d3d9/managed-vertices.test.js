@@ -14,6 +14,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { NoRoom } from '../../cache/scratch.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
 import { D3DCLEAR, D3DFILL, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS } from '../d3d8/constants.js';
 import { createDirect3D8 } from '../d3d8/device.js';
@@ -42,7 +43,8 @@ const WRITE_FLAGS = [0, 0, D3DLOCK.NOOVERWRITE, D3DLOCK.DISCARD, D3DLOCK.NOSYSLO
     D3DLOCK_NO_DIRTY_UPDATE];
 
 /** The rooms of a device whose dynamic buffers' copies on the processor are counted. */
-function countedRooms(){
+/** @param {boolean} refused  the cache has no room for those of the program's buffers */
+function countedRooms(refused){
     const rooms = deviceRooms();
     /** @type {Map<object, number>} */
     const copies = new Map();
@@ -54,6 +56,10 @@ function countedRooms(){
         }, bytes: (/** @type {number} */ length)=>{
             if (name === 'webgpu/dynamic-buffer')
             {
+                if (refused && SIZES.includes(length / STRIDE))
+                {
+                    throw new NoRoom(name, length);
+                }
                 copies.set(room, length);
             }
             return room.bytes(length);
@@ -172,13 +178,13 @@ function storeWatch(){
  * @param {boolean} lagging  recorded, and played only at `take`
  * @param {8 | 9} [version]  Direct3D's
  * @param {{ usage?: number, ofIndices?: boolean, atDraw?: (() => void) | null,
- *     verifyDynamic?: boolean }} [made]
+ *     verifyDynamic?: boolean, refused?: boolean }} [made]  `refused`: as `countedRooms` has it
  *     `ofIndices`: index buffers of the same sizes, whose draws are told by their indices;
  *     `atDraw`: told each draw the played device is about to make, for a program that
  *     stores meanwhile
  */
 async function program(next, pool, lagging, version = 9, { usage = 0, ofIndices = false,
-    atDraw = null, verifyDynamic = false } = {})
+    atDraw = null, verifyDynamic = false, refused = false } = {})
 {
     const factory = version === 8 ? createDirect3D8 : createDirect3D9;
     /** The played device. @type {any} */
@@ -203,7 +209,7 @@ async function program(next, pool, lagging, version = 9, { usage = 0, ofIndices 
     const shared = await sharedGuest({ ramBytes: 4 << 20 });
     const { ram } = shared;
     const gpu = createFakeDevice();
-    const { copies, services: rooms } = countedRooms();
+    const { copies, services: rooms } = countedRooms(refused);
     const drawn = drawnBytes(gpu, gpu.queue, ofIndices);
     let heap = 0x10000;
     const services = { ...rooms, guest: shared.guest, watchWrites: shared.watchWrites,
@@ -404,13 +410,14 @@ async function program(next, pool, lagging, version = 9, { usage = 0, ofIndices 
  * One seeded program over buffers of `pool`.
  *
  * @param {number} seed @param {number} pool
- * @param {{ lagging: boolean, points: boolean, version: 8 | 9, usage?: number }} how
+ * @param {{ lagging: boolean, points: boolean, version: 8 | 9, usage?: number,
+ *     refused?: boolean }} how
  *     `points`: some draws are indexed point lists, whose vertices the processor gathers
  */
-async function run(seed, pool, { lagging, points, version, usage = 0 }){
+async function run(seed, pool, { lagging, points, version, usage = 0, refused = false }){
     const next = random(seed);
     const { device, buffers, ok, lock, store, draw, take, finish } =
-        await program(next, pool, lagging, version, { usage });
+        await program(next, pool, lagging, version, { usage, refused });
     /** @param {any} buffer @param {number} count */
     const drawSome = (buffer, count)=>{
         ok(device.SetRenderState(D3DRS.FILLMODE, next.pick([D3DFILL.SOLID, D3DFILL.POINT])));
@@ -1030,6 +1037,10 @@ for (const version of /** @type {const} */ ([8, 9]))
                 assert.deepEqual(kept.drawn, kept.wanted, `seed ${seed}: dynamic`);
                 assert.ok(SIZES.every(count=>kept.kept.includes(count * STRIDE)),
                     'a dynamic buffer keeps a copy');
+                const refused = await run(seed, D3DPOOL.DEFAULT, { ...how, usage: DYNAMIC,
+                    refused: true });
+                assert.deepEqual(refused.drawn, refused.wanted,
+                    `seed ${seed}: dynamic, with no room for its copy`);
                 for (const pool of ALONE)
                 {
                     const { drawn, wanted, kept: copies } = await run(seed, pool, how);
