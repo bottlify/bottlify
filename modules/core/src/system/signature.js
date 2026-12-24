@@ -35,6 +35,7 @@ const QUAD = new Set([...U64, ...I64, 'FILETIME', 'LUID', 'POINT', 'POINTL', 'SI
 const DOUBLE = new Set(['double', 'DOUBLE', 'DATE', 'GLdouble', 'GLclampd', 'REFTIME']);
 /** Floating types of four bytes. */
 const SINGLE = new Set(['float', 'FLOAT', 'D3DVALUE', 'REAL', 'GLfloat', 'GLclampf']);
+const [SPACE, OPEN, CLOSE, COMMA] = [0x20, 0x28, 0x29, 0x2c];
 /** Structures wider than eight bytes, by their size in dwords: a pointer to a copy on x86-64. */
 const STRUCT = new Map([['VARIANT', 4], ['VARIANTARG', 4], ['DECIMAL', 4], ['GUID', 4],
     ['CLSID', 4], ['IID', 4], ['RECT', 4], ['D3DVECTOR', 3], ['D3DXVECTOR3', 3],
@@ -751,6 +752,62 @@ function dwordsOf(params, shift){
     return dwords;
 }
 
+/**
+ * A type of more than a dword named by value somewhere in a list. A pointer to one is a dword,
+ * but for the floating types: a bare name after `GLdouble *x` is a double.
+ */
+const WIDE = new RegExp(`\\b(?:(?:${[...QUAD, ...STRUCT.keys()].join('|')})\\b(?!\\s*\\*)|(?:${
+    [...DOUBLE].join('|')})\\b)`);
+
+/**
+ * The bytes a signature's arguments take of a 32-bit stack, `this` apart: `declarationOf`'s,
+ * counted by the commas where no type is wider than a dword. All that placing an export needs,
+ * and a process places thousands to call a few.
+ *
+ * @param {string} sig  `RET Name(params)`
+ */
+export function stackBytesOf(sig){
+    if (WIDE.test(sig))
+    {
+        return declarationOf(sig).argBytes;
+    }
+    let depth = 0;
+    let words = 0;
+    /** Where the parameter being read began to say something, and where it last did. */
+    let from = -1;
+    let to = -1;
+    for (let at = sig.indexOf('('); at >= 0 && at < sig.length; at++)
+    {
+        const code = sig.charCodeAt(at);
+        const ends = code === CLOSE && depth === 1;
+        if (depth === 1 && (code === COMMA || ends))
+        {
+            const length = to - from + 1;
+            if (from >= 0 && length === 3 && sig.startsWith('...', from))
+            {
+                return words * 4;
+            }
+            words += from < 0 || (ends && words === 0 && length === 4
+                && sig.slice(from, to + 1).toLowerCase() === 'void') ? 0 : 1;
+            from = -1;
+            if (ends)
+            {
+                return words * 4;
+            }
+            continue;
+        }
+        depth += code === OPEN ? 1 : code === CLOSE ? -1 : 0;
+        // Past white space, and the star that begins a comment's next line.
+        if (code > SPACE && (depth > 1 || code !== OPEN))
+        {
+            from = from < 0 ? at : from;
+            to = at;
+        }
+    }
+    // Not a signature: said as it is there.
+    return declarationOf(sig).argBytes;
+}
+
 /** @type {Map<string, Shape>} */
 const shapes = new Map();
 
@@ -763,7 +820,7 @@ const shapes = new Map();
  * @returns {[name: string, words: number, sig: string][]}
  */
 export const slotsOf = signatures=>signatures.map(sig=>[partsOf(sig).name,
-    declarationOf(sig, { method: true }).argBytes / 4 - 1, sig]);
+    stackBytesOf(sig) / 4, sig]);
 
 /**
  * A signature's call, as the 32-bit stack lays it out: what a spec declared
@@ -828,6 +885,11 @@ export function declarationOf(sig, { method = false, thiscall = false } = {}){
     shapes.set(key, Object.freeze(shape));
     return shape;
 }
+
+/** Whether a spec names a place among its arguments itself, beside its signature or for one.
+ * @param {Record<string, unknown>} spec */
+export const placesByHand = spec=>SHAPE_FIELDS.some(field=>field !== 'argBytes'
+    && field !== 'returns' && spec[field] !== undefined);
 
 /** @param {Record<string, unknown>} derived @param {Record<string, unknown>} spec */
 function applyFields(derived, spec){
@@ -927,7 +989,8 @@ export function shapeOf(spec, form){
  */
 export const argBytesOf = (spec, form)=>{
     const sig = spec && signatureIn(spec, form);
-    const declared = sig === undefined ? undefined : declarationOf(sig, form).argBytes;
+    const declared = sig === undefined ? undefined
+        : stackBytesOf(sig) + (form?.method || form?.thiscall ? 4 : 0);
     return /** @type {number} */ (spec?.argBytes ?? declared);
 };
 

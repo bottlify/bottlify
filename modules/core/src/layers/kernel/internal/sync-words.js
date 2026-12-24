@@ -135,8 +135,10 @@ const kinds = (memory, threadById)=>({
             {
                 return 0;
             }
-            return owner.id >= MAX_OWNER || owner.id <= 0 || recursion < 1
-                || recursion > MUTEX_WORD.RECURSION
+            // One in its holder's chain (`acquire`) is the host's: the word names this process's
+            // threads alone, and a release in the guest would leave it in the chain.
+            return mutex.heldBefore !== undefined || owner.id >= MAX_OWNER || owner.id <= 0
+                || recursion < 1 || recursion > MUTEX_WORD.RECURSION
                 ? null : ((owner.id << MUTEX_WORD.OWNER_SHIFT) | recursion) >>> 0;
         },
     },
