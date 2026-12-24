@@ -195,6 +195,11 @@ export function createDnsapiFunctions(host){
                 return { status: DNS_ERROR_RCODE_NAME_ERROR };
             }
             const addresses = found.map(addressBytes);
+            // What has run out goes as another comes: a name asked once is asked for no more.
+            for (const one of cache.values())
+            {
+                cached(one.name);
+            }
             cache.set(nameKey(name), { name, addresses, until: host.now() + RESOLVED_TTL * 1000 });
             return { status: 0, addresses, ttl: RESOLVED_TTL };
         });
