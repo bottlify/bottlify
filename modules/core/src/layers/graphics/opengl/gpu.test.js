@@ -15,6 +15,7 @@ import { createGpuRenderer, describeSnapshot } from './gpu.js';
 import { CANONICAL_STRIDE } from './gpu-layout.js';
 import { COPY_UNIFORM_FLOATS, UNIFORM } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
+import { holdReads } from '../webgpu/internal/held-reads.fixture.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { dxt1ToAstc } from '../webgpu/internal/astc.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
@@ -57,9 +58,10 @@ function lastFixedBlock(r){
  * on record.
  *
  * @param {object} [services]  extra renderer services (the dump options)
+ * @param {boolean} [kept] @param {object} [fake]  the fake device's options
  */
-function rig(services = {}, kept = false){
-    const gpu = createFakeDevice();
+function rig(services = {}, kept = false, fake = {}){
+    const gpu = createFakeDevice(fake);
     /** @type {any[]} */
     const presented = [];
     const backend = createBackend({
@@ -2620,6 +2622,46 @@ test('a swap submits ready pipelines in order without a pending replay', async()
     assert.equal(r.presented.length, 3);
     assert.equal(renderer.settled(), null);
     assert.equal(renderer.diagnostics().unflushed, 0);
+});
+
+test('a read-back that fails leaves another context\'s recording and query whole', async()=>{
+    const r = rig({}, false, { occlusionSamples: ()=>7 });
+    const second = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold,
+        memory: { guest: portOver(r.bytes) }, gpu: r.renderer,
+        divergence: detail=>r.divergences.push(detail) }));
+    second.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
+    programRig(r);
+    programRig({ ...r, context: second });
+    const draw = (/** @type {any} */ context, /** @type {number} */ k)=>{
+        context.glProgramLocalParameter4fARB(GL.FRAGMENT_PROGRAM_ARB, 1, [k, 0, 0, 1]);
+        context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    };
+    // The pipelines are there, so that a read is submitted as it is asked for.
+    draw(r.context, 0);
+    await r.swap();
+    const reads = holdReads(r.gpu);
+    draw(r.context, 1);
+    const read = r.context.glReadPixels(0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE);
+    await new Promise(setImmediate);
+    assert.equal(reads.held.length, 1, 'the read-back is asked for and not come');
+    // The other context records meanwhile, under a query.
+    const [query] = second.glGenQueries(1);
+    second.glBeginQuery(GL.SAMPLES_PASSED, query);
+    draw(second, 2);
+    second.glEndQuery(GL.SAMPLES_PASSED);
+    const { unflushed } = r.renderer.diagnostics();
+    reads.held[0].fail();
+    await read;
+    await new Promise(setImmediate);
+    assert.equal(r.renderer.diagnostics().unflushed, unflushed, 'its recording is not let go');
+    reads.all();
+    const drawn = r.gpu.stats.draws;
+    r.renderer.present(second);
+    await r.renderer.settled();
+    assert.equal(r.gpu.stats.draws, drawn + 2, 'its draw, and the one that shows the frame');
+    assert.deepEqual([r.renderer.diagnostics().unflushed, r.renderer.diagnostics().waiting
+        .recordings, r.renderer.diagnostics().waiting.bytes], [0, 0, 0]);
+    assert.deepEqual(await second.glGetQueryObject(query, GL.QUERY_RESULT), [7]);
 });
 
 test('what waits behind a pipeline being compiled is counted, in recordings and in bytes',

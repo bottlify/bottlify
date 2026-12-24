@@ -8005,8 +8005,25 @@ export function createGpuRenderer(services){
         {
             return readResults(recording, probes, checks, tessellatedDraws, roomRead, copied);
         }
-        freeRecording(recording);
-        return copied?.();
+        return freedAfter(recording, copied);
+    };
+
+    /**
+     * The surface read at a recording's end, and the recording freed once that has come: a
+     * read that fails is its recording's failure (`failed`), which must be nobody else's then.
+     *
+     * @param {Recording} recording @param {(() => Promise<any>) | null} copied
+     */
+    const freedAfter = (recording, copied)=>{
+        if (!copied)
+        {
+            freeRecording(recording);
+            return undefined;
+        }
+        return copied().then(shot=>{
+            freeRecording(recording);
+            return shot;
+        });
     };
 
     /**
@@ -8044,8 +8061,7 @@ export function createGpuRenderer(services){
                 asked: asked[k], words: new Uint32Array(bytes.buffer, bytes.byteOffset, 2) }))))
                 .catch(()=>{});
         }
-        freeRecording(recording);
-        return copied ? copied() : null;
+        return freedAfter(recording, copied);
     };
 
     /**
