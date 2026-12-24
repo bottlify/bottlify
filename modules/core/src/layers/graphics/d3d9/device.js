@@ -85,7 +85,7 @@ import {
     volumeLevelCount,
 } from './validity.js';
 import { createAdditionalChain } from './swapchain.js';
-import { leftOut, runCommands } from './commands.js';
+import { LEFT_OUT, runCommands } from './commands.js';
 import { commandRefusals } from '../d3d8/commands.js';
 import { validateStages } from '../d3d8/validity.js';
 import { processStreams } from '../d3d8/process.js';
@@ -3020,7 +3020,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             try
             {
                 return runCommands(/** @type {any} */ (device), records, objects,
-                    refusedCommand, from, to, leaving ? leftOut : null);
+                    refusedCommand, from, to, leaving ? LEFT_OUT : null);
             }
             finally
             {

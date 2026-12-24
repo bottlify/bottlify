@@ -118,4 +118,7 @@ const set = commandSet([...IDIRECT3DDEVICE9_SLOTS, ...STATE_BLOCK_SLOTS, ...TEXT
         make: (d, c)=>c.object()?.Apply() ?? D3DERR_INVALIDCALL },
 });
 
-export const { COMMANDS, commandSlot, commandObjects, runCommands, leftOut } = set;
+export const { COMMANDS, commandSlot, commandObjects, runCommands } = set;
+
+/** What a recording device leaves out of a run: the device that draws has it, or the block. */
+export const LEFT_OUT = set.leftOut(['twin', 'block']);

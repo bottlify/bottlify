@@ -162,11 +162,8 @@ export function commandRefusals(report){
  * @property {boolean} [stale]  it may change state the device's block mirrors
  * @property {'empty' | 'any'} [nullable]  its pointer may be null: with a count of zero
  *     alone, or whatever the count
- * @property {'twin' | 'block' | 'next'} [knownFrom]  a device that records leaves the call out:
- *     what it sets is read by the device that draws, or kept in the guest's block. One that
- *     says nothing is played
- * @property {{ arg: number, values: readonly number[] }} [playedWhen]  played all the same where
- *     an argument is one of these
+ * @property {{ arg: number, values: readonly number[] }} [playedWhen]  one with
+ *     `knownFrom` is made all the same where an argument is one of these
  * @property {boolean} [draws]
  * @property {boolean} [arrays]  an OpenGL draw by the arrays (`commandCode`)
  * @property {{ count: number, type: number, indices: number, most: number }} [elements]
@@ -174,6 +171,10 @@ export function commandRefusals(report){
  * @property {readonly import('../seam/routines/assemble.js').Part[]} [mirror]  what the
  *     routine keeps of the state in the block (`commandCode`)
  * @property {import('../seam/routines/proof.js').Proof} [proof]  what an OpenGL call's error hangs on
+ * @property {'twin' | 'block' | 'next'} [knownFrom]  where the side that records knows the
+ *     call's effect from when it does not make it (`leftOut`); none: it makes the call
+ * @property {string} [binds]  the kind of object it binds @property {string} [writes]  or the
+ *     kind bound that it writes into: a run with one makes the binds of that kind
  * @property {(arg: (index: number) => number) => number} [copiedObjects]
  *     how many of the copy's first words name objects of the device's, given its
  *     arguments: an array of interfaces a call binds, resolved after `objects`
@@ -322,18 +323,12 @@ export function commandSet(slots, table){
     const commandSlot = name=>slotOf.get(name) ?? 2;
     /** @type {(CommandEntry | undefined)[]} */
     const bySlot = [];
-    /** Of each slot, whether a recording device leaves it out: 2 where an argument says. */
-    const leftOut = new Uint8Array(3 + slots.length);
     for (const [name, entry] of Object.entries(table))
     {
         bySlot[commandSlot(name)] = entry;
-        if (entry.knownFrom)
+        if (entry.knownFrom && (entry.objects || entry.copiedObjects))
         {
-            if (entry.objects || entry.copiedObjects)
-            {
-                throw new Error(`commands: ${name} names objects, which every ring counts`);
-            }
-            leftOut[commandSlot(name)] = entry.playedWhen ? 2 : 1;
+            throw new Error(`commands: ${name} names objects, which every ring counts`);
         }
     }
     /** @type {Map<CommandEntry, string>} */
@@ -424,6 +419,24 @@ export function commandSet(slots, table){
         return tokens ?? NO_TOKENS;
     };
     /**
+     * What a run leaves out where a twin makes every call (`runCommands`), by slot: 1 for a call
+     * whose effect is known from one of `from` - `twin`: only getters read it here, and the twin
+     * answers them; `block`: the guest's routines keep it, up to where the ring's thread stands -
+     * 3 where an argument may have it made (`playedWhen`), 2 for `next`, which the next of its
+     * kind undoes: only the last before a call made is made.
+     *
+     * @param {readonly NonNullable<CommandEntry['knownFrom']>[]} from
+     * @param {(kind: string) => boolean} [written]  whether the run writes into what is bound
+     */
+    const leftOut = (from, written = ()=>false)=>Uint8Array.from(bySlot, entry=>{
+        if (!entry?.knownFrom || !from.includes(entry.knownFrom)
+            || (entry.binds !== undefined && written(entry.binds)))
+        {
+            return 0;
+        }
+        return entry.knownFrom === 'next' ? 2 : entry.playedWhen ? 3 : 1;
+    });
+    /**
      * Whether a run applies a state block by its token: what it binds the run
      * does not name, so a recording sends every texture's waiting bytes ahead
      * of it.
@@ -444,7 +457,7 @@ export function commandSet(slots, table){
      * @param {(name: string, hr: number) => void} refused  told each call the device refused
      * @param {number} [from]  where in `records` the run begins, in bytes
      * @param {number} [to]  and where it ends
-     * @param {Uint8Array | null} [passed]  the slots left out (`leftOut`); null, every one is made
+     * @param {Uint8Array | null} [passed]  the calls not made here (`leftOut`); null makes all
      * @returns {number} how many calls the run holds
      */
     const runCommands = (device, records, objects, refused, from = 0, to = records.byteLength,
@@ -550,6 +563,9 @@ export function commandSet(slots, table){
         // A batch can end at or beyond byte 2^32 in the run's memory.
         const last = Math.floor(end / 4);
         let made = 0;
+        /** The last call marked 2 and not made, and where the walk goes on once it is. */
+        let waiting = -1;
+        let resume = -1;
         for (let at = Math.floor(from / 4); at < last;)
         {
             const slot = near === null ? placed[base + at] : near.at(at);
@@ -560,14 +576,25 @@ export function commandSet(slots, table){
                 refused('commands', 0);
                 break;
             }
-            if (passed !== null && passed[slot] !== 0)
+            if (passed !== null && resume < 0)
             {
-                const when = passed[slot] === 2 ? entry.playedWhen : undefined;
-                if (when === undefined || !when.values.includes(near === null
-                    ? placed[base + at + ARGS + when.arg] : near.at(at + ARGS + when.arg)))
+                const how = passed[slot];
+                const when = how === 3 ? entry.playedWhen : undefined;
+                if (how !== 0 && (when === undefined || !when.values.includes(near === null
+                    ? placed[base + at + ARGS + when.arg] : near.at(at + ARGS + when.arg))))
                 {
+                    waiting = how === 2 ? at : waiting;
                     made++;
                     at += length;
+                    continue;
+                }
+                if (waiting >= 0)
+                {
+                    // Counted as it was passed.
+                    made--;
+                    resume = at;
+                    at = waiting;
+                    waiting = -1;
                     continue;
                 }
             }
@@ -626,13 +653,14 @@ export function commandSet(slots, table){
             {
                 refused(/** @type {string} */ (names.get(entry)), /** @type {number} */ (hr) >>> 0);
             }
-            at += length;
+            at = resume < 0 ? at + length : resume;
+            resume = -1;
         }
         return made;
     };
 
-    return { COMMANDS: table, commandSlot, commandObjects, runCommands, appliesBlocks,
-        tokensApplied, leftOut };
+    return { COMMANDS: table, commandSlot, commandObjects, runCommands, leftOut, appliesBlocks,
+        tokensApplied };
 }
 
 /**
