@@ -459,7 +459,8 @@ export function textureLayoutOf(type){
 /**
  * @typedef {Object} FixedVaryings
  * @property {number[]} texcoords  the coordinate sets the fixed fragment stage samples
- * @property {string | null} fog  the fog factor of the coordinate `c`, when fog is on
+ * @property {(fogCoordinate: string) => string[]} end  the lines every vertex stage ends with
+ *     (`wgsl.js` vertexEnd)
  */
 
 /**
@@ -4268,15 +4269,14 @@ function fixedOutputs(linked, p, fixed){
     const lines = [
         `    out.color = ${from('gl_FrontColor', 'vec4f(1.0f)')};`,
         `    out.secondary = ${from('gl_FrontSecondaryColor', 'vec4f(0.0f)')};`,
-        fixed.fog === null ? '    out.fog = 1.0f;'
-            : `    let c = ${from('gl_FogFragCoord', '0.0f')};\n    out.fog = clamp(${fixed.fog},`
-                + ' 0.0f, 1.0f);',
+        '    out.fog = 1.0f;',
     ];
     for (const set of fixed.texcoords)
     {
         lines.push(`    out.tc${set} = ${linked.uses.has('gl_TexCoord') ? `${p}gl_TexCoord[${set}]`
             : 'vec4f(0.0f, 0.0f, 0.0f, 1.0f)'};`);
     }
+    lines.push(...fixed.end(from('gl_FogFragCoord', '0.0f')));
     return lines;
 }
 

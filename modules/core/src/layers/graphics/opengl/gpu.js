@@ -3665,7 +3665,7 @@ export function createGpuRenderer(services){
         }
         state.glsl = glsl ? DRAW_GLSL : null;
         state.samplerSwizzles = glsl ? samplerSwizzlesOf(scene, glsl) : '';
-        state.twoSide = glsl ? scene.twoSide : false;
+        state.twoSide = glsl || scene.programs.vertex ? scene.twoSide : false;
         state.units = units;
         state.colourSum = scene.colourSum;
         if (scene.fog)
@@ -3674,6 +3674,9 @@ export function createGpuRenderer(services){
             DRAW_FOG.fromCoordinate = scene.fog.fromCoordinate;
         }
         state.fog = scene.fog ? DRAW_FOG : null;
+        // What a fragment program after the fixed vertex stage is given with fog off.
+        state.fogCoordinate = !scene.fog && scene.programs.fragment !== null
+            && scene.programs.vertex === null && scene.fogState.fromCoordinate;
         state.alphaFunc = scene.alphaTest ? scene.alphaTest.func : null;
         // The stipple cuts filled primitives only (OpenGL 2.1 section 3.5.2).
         state.stipple = topology === 'triangle-list' ? scene.polygonStipple?.key ?? '' : '';
@@ -3871,16 +3874,17 @@ export function createGpuRenderer(services){
      * The user clip planes a draw is clipped by: the fixed vertex stage
      * writes a distance to each enabled one, which the device clips by where
      * it can, and which the fragment stage discards by otherwise. A vertex
-     * program clips by nothing here (the specification has it write its own
-     * clip coordinates only under ARB_position_invariant), and a fragment
-     * program leaves no place to discard in: there the planes need the device.
+     * program is clipped only where it is position-invariant (ARB_vertex_program,
+     * section 2.11), and a fragment program leaves no place to discard in: there
+     * the planes need the device.
      *
      * @param {import('./pipeline.js').Scene} scene
      * @returns {{ count: number, distances: boolean } | null}
      */
     const clipStateOf = scene=>{
         const count = Math.min(scene.clipPlanes.length, CLIP_PLANES);
-        if (count === 0 || scene.programs.vertex)
+        if (count === 0
+            || (scene.programs.vertex && !scene.programs.vertex.ir.positionInvariant))
         {
             return null;
         }
@@ -4137,7 +4141,7 @@ export function createGpuRenderer(services){
             && ((fields & READS.units) === 0
                 || sameUnits(cached, scene.units, (fields & READS.colours) !== 0))
             && ((fields & READS.current) === 0 || sameCurrent(cached.current, scene.current))
-            && ((fields & READS.fog) === 0 || sameFog(cached.fog, scene.fog))
+            && ((fields & READS.fog) === 0 || sameFog(cached.fog, scene.fogState))
             && ((fields & READS.alpha) === 0 || sameAlphaTest(cached.alphaTest, scene.alphaTest))
             && ((fields & READS.clipPlanes) === 0 || sameClipPlanes(cached, scene.clipPlanes))
             && ((fields & READS.lighting) === 0 || (!scene.lighting && !cached.lit))
@@ -4211,15 +4215,15 @@ export function createGpuRenderer(services){
             block[tcAt + 2] = coords[2] ?? 0;
             block[tcAt + 3] = coords[3] ?? 1;
         }
-        if (scene.fog)
-        {
-            block.set(scene.fog.colour, o + UNIFORM.fogColor);
-            const fogAt = o + UNIFORM.fogParams;
-            block[fogAt] = scene.fog.density;
-            block[fogAt + 1] = scene.fog.start;
-            block[fogAt + 2] = scene.fog.end;
-            block[fogAt + 3] = current.fogCoord;
-        }
+        // With fog off too: a fragment program's fog option and a vertex program's fog
+        // coordinate read them all the same.
+        const fog = scene.fogState;
+        block.set(fog.colour, o + UNIFORM.fogColor);
+        const fogAt = o + UNIFORM.fogParams;
+        block[fogAt] = fog.density;
+        block[fogAt + 1] = fog.start;
+        block[fogAt + 2] = fog.end;
+        block[fogAt + 3] = current.fogCoord;
         block[o + UNIFORM.misc] = scene.alphaTest ? scene.alphaTest.reference : 0;
         const depthDirection = depthDirectionOf(scene);
         block[o + UNIFORM.misc + 2] = ySign;
@@ -4272,13 +4276,10 @@ export function createGpuRenderer(services){
         }
         parts.fogCoord = current.fogCoord;
         parts.version = current.version;
-        kept.fog = scene.fog === null ? null : kept.fogValues;
-        if (scene.fog !== null)
-        {
-            const { colour } = kept.fogValues;
-            Object.assign(kept.fogValues, scene.fog).colour = colour;
-            keepNumbers(kept.fogValues, 'colour', scene.fog.colour);
-        }
+        kept.fog = kept.fogValues;
+        const { colour } = kept.fogValues;
+        Object.assign(kept.fogValues, scene.fogState).colour = colour;
+        keepNumbers(kept.fogValues, 'colour', scene.fogState.colour);
         kept.alphaTest = scene.alphaTest;
         kept.depthDirection = depthDirection;
         kept.block = slot;

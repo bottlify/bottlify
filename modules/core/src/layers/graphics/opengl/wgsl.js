@@ -34,6 +34,7 @@
 import { GL } from './constants.js';
 import {
     CLIP_REMAP, FRAGMENT_PROGRAM_GROUP, VARYING_TEXCOORDS, emitFragment, emitVertex, needsOf,
+    vertexOutStruct,
     samplerBinding,
 } from './arb-wgsl.js';
 import {
@@ -74,6 +75,8 @@ import {
  * @property {UnitState[]} units
  * @property {boolean} colourSum
  * @property {{ mode: number, fromCoordinate: boolean } | null} fog
+ * @property {boolean} [fogCoordinate]  with fog off, whether a fragment program is given the
+ *           fog coordinate rather than the distance from the eye
  * @property {number | null} alphaFunc  null when the alpha test is off
  * @property {string} [stipple]  the polygon stipple's words in hex, its bottom row
  *           first, for filled primitives drawn under one (`context-legacy.js`);
@@ -118,7 +121,8 @@ import {
  *     subroutines?: { key: string, chosen: Map<string, Map<string, string>> } | null }
  *     | null} [glsl]  a GLSL program, with the functions its subroutine uniforms name
  *           the GLSL program in use: its link, by a number unique to it
- * @property {boolean} [twoSide]  GL_VERTEX_PROGRAM_TWO_SIDE, for a GLSL program
+ * @property {boolean} [twoSide]  GL_VERTEX_PROGRAM_TWO_SIDE, for a vertex program or a
+ *           GLSL one
  * @property {string} [samplerSwizzles]  the swizzles (3.3) of the textures a GLSL
  *           program's samplers read, `index:code` apart by commas; empty for none
  */
@@ -602,7 +606,8 @@ export function drawKey(state){
         state.depthFormat,
         `[${units}]`,
         state.colourSum ? 1 : 0,
-        state.fog ? `${state.fog.mode}${state.fog.fromCoordinate ? 'c' : ''}` : '-',
+        state.fog ? `${state.fog.mode}${state.fog.fromCoordinate ? 'c' : ''}`
+            : state.fogCoordinate ? 'c' : '-',
         state.alphaFunc === null ? '-' : state.alphaFunc,
         state.flat ? 1 : 0,
         state.blend ? blendKey(state.blend) : '-',
@@ -618,7 +623,8 @@ export function drawKey(state){
                 .join(',')
             : '-',
         state.vertexProgram
-            ? `vp${state.vertexProgram.name}.${state.vertexProgram.version}`
+            ? `vp${state.vertexProgram.name}.${state.vertexProgram.version}${
+                state.twoSide ? 't' : ''}`
             : '-',
         lightingKey(state.lighting),
         state.clip ? `C${state.clip.count}${state.clip.distances ? 'd' : ''}` : '-',
@@ -770,7 +776,7 @@ export function sameKeyInputs(a, b){
     }
     if (targetsKey(a.targets) !== targetsKey(b.targets) || (a.glsl?.id ?? 0) !== (b.glsl?.id ?? 0)
         || (a.glsl?.subroutines?.key ?? '') !== (b.glsl?.subroutines?.key ?? '')
-        || !a.twoSide !== !b.twoSide)
+        || !a.twoSide !== !b.twoSide || !a.fogCoordinate !== !b.fogCoordinate)
     {
         return false;
     }
@@ -1091,50 +1097,6 @@ function environment(unit){
     }
 }
 
-/**
- * The varying struct both stages share: the vertex side declares it, the
- * fragment side reads it, and a program stage and a fixed stage agree on it
- * because both are generated against the same set.
- *
- * @param {import('./arb-wgsl.js').StageVaryings} varyings
- * @param {boolean} flat
- * @param {{ count: number, distances: boolean } | null} [clip]  the user clip planes'
- *     distances: a builtin the device clips by, or two vectors the fragment discards by
- */
-function vertexOutStruct(varyings, flat, clip = null){
-    const interpolation = flat ? '@interpolate(flat) ' : '';
-    const next = 3 + varyings.texcoords.length + (varyings.fogCoord ? 1 : 0);
-    // The device's clip distances are a vertex output only, never a fragment
-    // input: a stage that writes them returns a struct of its own with them,
-    // and the fragment stage reads the rest by location as ever.
-    const clipFields = !clip || clip.distances ? []
-        : [`    @location(${next}) clipLow: vec4f,`, `    @location(${next + 1}) clipHigh: vec4f,`];
-    // Invariant, so that two modules computing one position from the same
-    // data agree to the bit: a depth-equal pass drawn through a different
-    // module than the pass before it would otherwise be free to fight it.
-    const fields = [
-        '    @builtin(position) @invariant position: vec4f,',
-        `    @location(0) ${interpolation}color: vec4f,`,
-        `    @location(1) ${interpolation}secondary: vec4f,`,
-        '    @location(2) fog: f32,',
-        ...varyings.texcoords.map((set, i)=>`    @location(${3 + i}) tc${set}: vec4f,`),
-        ...(varyings.fogCoord
-            ? [`    @location(${3 + varyings.texcoords.length}) fogCoord: f32,`]
-            : []),
-        ...clipFields,
-    ];
-    const clipped = clip?.distances
-        ? `
-struct VertexOutClipped {
-${fields.join('\n')}
-    @builtin(clip_distances) clipDistances: array<f32, ${clip.count}>,
-};`
-        : '';
-    return `struct VertexOut {
-${fields.join('\n')}
-};${clipped}`;
-}
-
 /** @param {DrawState} state */
 function fixedVertexIn(state){
     const inputs = state.attributes
@@ -1144,6 +1106,52 @@ function fixedVertexIn(state){
     return `struct VertexIn {
 ${inputs}
 };`;
+}
+
+/**
+ * How every vertex stage ends, the fixed one or a program (2.1 section 2.15.4): its colours
+ * clamped (2.14.6), the fog factor of its fog coordinate (3.10) and its distances to the user
+ * clip planes (2.12).
+ *
+ * @param {DrawState} state @param {import('./arb-wgsl.js').StageVaryings} varyings
+ * @param {string | null} fogCoordinate  null where a program wrote none
+ * @param {string} [clipVertex]  the vertex the planes are measured from
+ * @returns {string[]}
+ */
+function vertexEnd(state, varyings, fogCoordinate, clipVertex = 'eyePosition'){
+    const lines = ['color', 'secondary', ...(varyings.back ? ['backColor', 'backSecondary'] : [])]
+        .map(name=>`    out.${name} = clamp(out.${name}, vec4f(0.0), vec4f(1.0));`);
+    if (fogCoordinate !== null && (state.fog || varyings.fogCoord))
+    {
+        lines.push(`    let c = ${fogCoordinate};`);
+        if (state.fog)
+        {
+            lines.push(`    out.fog = clamp(${fogFactorOf(state.fog)}, 0.0, 1.0);`);
+        }
+        if (varyings.fogCoord)
+        {
+            lines.push('    out.fogCoord = c;');
+        }
+    }
+    const clip = state.clip;
+    if (clip)
+    {
+        const distance = (/** @type {number} */ plane)=>(plane < clip.count
+            ? `dot(${clipVertex}, uniforms.clipPlanes[${plane}])` : '1.0');
+        if (clip.distances)
+        {
+            for (let plane = 0; plane < clip.count; plane++)
+            {
+                lines.push(`    out.clipDistances[${plane}] = ${distance(plane)};`);
+            }
+        }
+        else
+        {
+            lines.push(`    out.clipLow = vec4f(${[0, 1, 2, 3].map(distance).join(', ')});`,
+                `    out.clipHigh = vec4f(${[4, 5, 6, 7].map(distance).join(', ')});`);
+        }
+    }
+    return lines;
 }
 
 /**
@@ -1176,24 +1184,6 @@ function fixedVertexMain(state, varyings){
         `    out.color = ${colour ? widen(colour, [0, 0, 0, 1]) : 'uniforms.color'};`,
         `    out.secondary = ${secondary ? widen(secondary, [0, 0, 0, 1]) : 'uniforms.secondary'};`,
     ];
-    const clip = state.clip;
-    if (clip)
-    {
-        const distance = (/** @type {number} */ plane)=>(plane < clip.count
-            ? `dot(eyePosition, uniforms.clipPlanes[${plane}])` : '1.0');
-        if (clip.distances)
-        {
-            for (let plane = 0; plane < clip.count; plane++)
-            {
-                vertexBody.push(`    out.clipDistances[${plane}] = ${distance(plane)};`);
-            }
-        }
-        else
-        {
-            vertexBody.push(`    out.clipLow = vec4f(${[0, 1, 2, 3].map(distance).join(', ')});`,
-                `    out.clipHigh = vec4f(${[4, 5, 6, 7].map(distance).join(', ')});`);
-        }
-    }
     if (state.lighting)
     {
         vertexBody.push(`    out.color = glLit(eyePosition, ${normal
@@ -1211,22 +1201,7 @@ function fixedVertexMain(state, varyings){
             '    let eyeDirection = normalize('
                 + 'eyePosition.xyz / select(eyePosition.w, 1.0, eyePosition.w == 0.0));');
     }
-    if (state.fog || varyings.fogCoord)
-    {
-        const fromCoordinate = state.fog ? state.fog.fromCoordinate : false;
-        const c = fromCoordinate
-            ? (fogCoordAttribute ? 'vertex.fogCoord' : 'uniforms.fogParams.w')
-            : 'abs(eyePosition.z / select(eyePosition.w, 1.0, eyePosition.w == 0.0))';
-        vertexBody.push(`    let c = ${c};`);
-        vertexBody.push(state.fog
-            ? `    out.fog = clamp(${fogFactorOf(state.fog)}, 0.0, 1.0);`
-            : '    out.fog = 1.0;');
-        if (varyings.fogCoord)
-        {
-            vertexBody.push('    out.fogCoord = c;');
-        }
-    }
-    else
+    if (!state.fog)
     {
         vertexBody.push('    out.fog = 1.0;');
     }
@@ -1248,6 +1223,9 @@ function fixedVertexMain(state, varyings){
             vertexBody.push(`    out.tc${set} = ${given};`);
         }
     }
+    vertexBody.push(...vertexEnd(state, varyings, state.fog?.fromCoordinate || state.fogCoordinate
+        ? (fogCoordAttribute ? 'vertex.fogCoord' : 'uniforms.fogParams.w')
+        : 'abs(eyePosition.z / select(eyePosition.w, 1.0, eyePosition.w == 0.0))'));
     const output = state.clip?.distances ? 'VertexOutClipped' : 'VertexOut';
     return `@vertex
 fn vertexMain(vertex: VertexIn) -> ${output} {
@@ -1290,7 +1268,7 @@ function fixedFragment(state){
             ? ['    if (any(input.clipLow < vec4f(0.0)) || any(input.clipHigh < vec4f(0.0)))',
                 '    {', '        discard;', '    }']
             : []),
-        '    let primary = clamp(input.color, vec4f(0.0), vec4f(1.0));',
+        '    let primary = input.color;',
         '    var current = primary;',
     ];
     for (const unit of state.units)
@@ -1315,7 +1293,7 @@ function fixedFragment(state){
     if (state.colourSum)
     {
         fragmentBody.push('    current = vec4f(current.rgb'
-            + ' + clamp(input.secondary, vec4f(0.0), vec4f(1.0)).rgb, current.a);');
+            + ' + input.secondary.rgb, current.a);');
     }
     if (state.fog)
     {
@@ -1355,9 +1333,26 @@ export function generateDraw(state){
     const passes = glsl?.geometry || glsl?.tessellation || glsl?.capture;
     const uniforms = passes ? READS_ALL : uniformReads(made.code);
     const code = made.code.replace(UNIFORM_STRUCT, uniformStruct(uniforms.floats));
-    return { ...made, uniforms,
-        code: targets > 1 && !state.glsl && code !== '' ? broadcast(code, targets) : code };
+    return { ...made, uniforms, code: sided(targets > 1 && !state.glsl && code !== ''
+        ? broadcast(code, targets) : code) };
 }
+
+/**
+ * A fragment stage given the colours of a polygon's back where it sees one (2.1 section
+ * 2.14.1), for a vertex stage that passes them on beside the front's.
+ *
+ * @param {string} code
+ */
+const sided = code=>(!/ backColor: vec4f/.test(code) ? code
+    : code.replace(/fn fragmentMain\(input: VertexOut\)([^{]*)\{\n/,
+        `fn fragmentMain(given: VertexOut, @builtin(front_facing) facing: bool)$1{
+    var input = given;
+    if (!facing)
+    {
+        input.color = given.backColor;
+        input.secondary = given.backSecondary;
+    }
+`));
 
 /** Where every draw's fragment stage starts: the fixed one's, a program's, a GLSL one's. */
 const FRAGMENT_ENTRY = /fn fragmentMain\(input: VertexOut[^{]*\{\n/;
@@ -1454,7 +1449,8 @@ function generateGlslDraw(state){
             .map(format=>(/sint$/.test(format) ? 'i32' : /uint$/.test(format) ? 'u32' : 'f32')),
         fixed: {
             texcoords: state.units.map(unit=>unit.index),
-            fog: state.fog ? fogFactorOf(state.fog) : null,
+            end: coordinate=>vertexEnd({ ...state, clip: null },
+                { texcoords: [], fogCoord: false }, coordinate),
         },
     };
     /** @type {GlslStages} */
@@ -1841,11 +1837,13 @@ function generateProgramDraw(state){
     // a fixed fragment reads only what its enabled units use. A vertex
     // program that writes result.fogcoord needs the raw coordinate's varying
     // even when the fragment stage is the fixed one.
-    const vertexOnly = state.vertexProgram && !state.fragmentProgram
-        ? needsOf(state.vertexProgram.ir)
-        : null;
+    const vertexNeeds = state.vertexProgram ? needsOf(state.vertexProgram.ir) : null;
+    const vertexOnly = state.fragmentProgram ? null : vertexNeeds;
+    const back = !!state.twoSide && vertexNeeds !== null && 'needs' in vertexNeeds
+        && vertexNeeds.needs.writesBackColour;
     const varyings = state.fragmentProgram || state.vertexProgram
         ? {
+            back,
             texcoords: Array.from({ length: VARYING_TEXCOORDS }, (unused, set)=>set),
             fogCoord: state.fragmentProgram !== null
                 || (vertexOnly !== null && 'needs' in vertexOnly
@@ -1856,7 +1854,8 @@ function generateProgramDraw(state){
         name: attribute.name, components: attribute.components, scalar: attribute.scalar,
     }));
     const vertexStage = state.vertexProgram
-        ? emitVertex(state.vertexProgram.ir, inputs, varyings)
+        ? emitVertex(state.vertexProgram.ir, inputs, varyings, undefined, { flat: state.flat,
+            clip: state.clip, end: coordinate=>vertexEnd(state, varyings, coordinate) })
         : null;
     if (vertexStage && 'error' in vertexStage)
     {

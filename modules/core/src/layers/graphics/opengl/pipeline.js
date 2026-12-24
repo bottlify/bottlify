@@ -153,7 +153,8 @@ import { stippleKeeps } from './legacy-state.js';
  *     (4.1), the first being the three above; read while the draw is recorded
  * @property {readonly (readonly number[])[]} clipPlanes  eye space, enabled only
  * @property {SceneLighting | null} lighting
- * @property {SceneFog | null} fog
+ * @property {SceneFog | null} fog  what the fixed stages fog by, null with fog off
+ * @property {SceneFog} fogState  the same values, off or on: what a program may read
  * @property {readonly SceneUnit[]} units  the enabled, complete texture units
  * @property {PipelineVertex} current   the current attributes, for an array that is off
  * @property {SceneBlend | null} blend   the factors and equations, when blending is on

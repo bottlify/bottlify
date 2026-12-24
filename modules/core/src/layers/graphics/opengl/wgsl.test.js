@@ -591,7 +591,7 @@ test('a program stage replaces the fixed stage it is bound for', ()=>{
     // shared varyings, and the fixed fragment is the one the key already ran.
     const mixed = generateDraw(state({ vertexProgram: vertex }));
     assert.equal(mixed.programs?.fragment, null);
-    assert.match(mixed.code, /let primary = clamp\(input\.color/,
+    assert.match(mixed.code, /let primary = input\.color/,
         'the fixed fragment still runs');
     assert.match(mixed.code, /fn vertexMain\(vertex: VertexIn\) -> VertexOut/);
 

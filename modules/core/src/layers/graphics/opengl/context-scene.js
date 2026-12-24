@@ -454,6 +454,12 @@ export function createSceneBuilder(kernel){
     const lineStipple = record(GL.LINE_STIPPLE);
     const lineSmooth = record(GL.LINE_SMOOTH);
     const polygonSmooth = record(GL.POLYGON_SMOOTH);
+    const fogMode = record(GL.FOG_MODE);
+    const fogDensity = record(GL.FOG_DENSITY);
+    const fogStart = record(GL.FOG_START);
+    const fogEnd = record(GL.FOG_END);
+    const fogColour = record(GL.FOG_COLOR);
+    const fogSource = record(GL.FOG_COORDINATE_SOURCE);
     /**
      * Tells `say` what the state asks of a primitive's rasterization that a device's points,
      * lines and triangles are not: a size or a width past a pixel, a broken or a smooth one.
@@ -510,7 +516,8 @@ export function createSceneBuilder(kernel){
     const built = /** @type {any} */ ({
         modelview: null, projection: null, matrices: null, viewport: null, depthRange: null,
         clipControl: { upperLeft: false, zeroToOne: false }, framebuffer: null, scissor: null,
-        viewportAt: null, clipPlanes: NO_PLANES, lighting: null, fog: null, units: NO_UNITS,
+        viewportAt: null, clipPlanes: NO_PLANES, lighting: null, fog: null, fogState: null,
+        units: NO_UNITS,
         current: null, blend: null, blendColor: null, perBuffer: null, samplers: null,
         target: null, readFramebuffer: null, twoSide: false, glslState, stencil: null,
         stencilBack: null, polygonStipple: null, polygonOffset: null, colourSum: false,
@@ -564,16 +571,13 @@ export function createSceneBuilder(kernel){
                 + ' front colour on both');
         }
 
-        const fog = on(GL.FOG) ? fogBox : null;
-        if (fog)
-        {
-            fog.mode = record(GL.FOG_MODE).values[0];
-            fog.density = record(GL.FOG_DENSITY).values[0];
-            fog.start = record(GL.FOG_START).values[0];
-            fog.end = record(GL.FOG_END).values[0];
-            fog.colour = record(GL.FOG_COLOR).values;
-            fog.fromCoordinate = record(GL.FOG_COORDINATE_SOURCE).values[0] === GL.FOG_COORDINATE;
-        }
+        // Read with fog off too, by a program (`fogState`).
+        fogBox.mode = fogMode.values[0];
+        fogBox.density = fogDensity.values[0];
+        fogBox.start = fogStart.values[0];
+        fogBox.end = fogEnd.values[0];
+        fogBox.colour = fogColour.values;
+        fogBox.fromCoordinate = fogSource.values[0] === GL.FOG_COORDINATE;
 
         const active = side.activeTextures();
         for (let k = 0; k < active.length; k++)
@@ -647,7 +651,8 @@ export function createSceneBuilder(kernel){
         built.viewportAt = kernel.side.viewportAt;
         built.clipPlanes = clipPlanes;
         built.lighting = lighting;
-        built.fog = fog;
+        built.fog = on(GL.FOG) ? fogBox : null;
+        built.fogState = fogBox;
         built.units = units;
         built.current = kernel.currentAttributes();
         built.blend = blending ? recent(blends, sameBlend, makeBlend, src, dst, srcAlpha,
@@ -671,8 +676,9 @@ export function createSceneBuilder(kernel){
         built.polygonOffset = offsetOn ? recent(offsets, sameOffset, makeOffset,
             record(GL.POLYGON_OFFSET_FACTOR).values[0], record(GL.POLYGON_OFFSET_UNITS).values[0],
             record(GL.POLYGON_OFFSET_CLAMP).values[0]) : null;
-        built.colourSum = on(GL.COLOR_SUM)
-            || (lighting !== null && lighting.model.separateSpecular);
+        // A vertex program or shader lights for itself: its sum is GL_COLOR_SUM's alone (3.9).
+        built.colourSum = on(GL.COLOR_SUM) || (lighting !== null
+            && lighting.model.separateSpecular && programs.vertex === null && !glsl?.linked.vertex);
         built.cull = cullOn ? recent(culls, sameCull, makeCull,
             record(GL.CULL_FACE_MODE).values[0]) : null;
         built.frontIsCcw = record(GL.FRONT_FACE).values[0] === GL.CCW;

@@ -46,9 +46,8 @@ const isFixed = ({ binding, size })=>binding === 0 && size >= UNIFORM.modelView 
 
 /** @param {{ gpu: any }} r */
 function lastFixedBlock(r){
-    const blocks = uniformBlocks(r);
-    const block = blocks[blocks.length - 1];
-    assert.ok(isFixed(block));
+    const block = uniformBlocks(r).filter(isFixed).at(-1);
+    assert.ok(block);
     return new Float32Array(block.bytes.buffer, block.bytes.byteOffset, block.size / 4);
 }
 
@@ -2234,6 +2233,137 @@ test('a size, a width, a broken or a smooth line the device does not draw is sai
     assert.match(draw(GL.POINTS), /^points sized by a vertex program/);
 });
 
+/**
+ * The shader and the fixed block of a draw made after `set`, a vertex and a fragment program's
+ * text in place of the rig's where one is given, null for the fixed stage.
+ *
+ * @param {ReturnType<typeof rig>} r @param {string | null | undefined} vertex
+ * @param {string | null | undefined} fragment @param {(context: any) => void} [set]
+ */
+async function drawnBy(r, vertex, fragment, set = ()=>{}){
+    const { context } = r;
+    for (const [target, kind, text, at] of /** @type {const} */ ([
+        [GL.VERTEX_PROGRAM_ARB, 'vp', vertex, 0x3000],
+        [GL.FRAGMENT_PROGRAM_ARB, 'fp', fragment, 0x4000]]))
+    {
+        context[text === null ? 'glDisable' : 'glEnable'](target);
+        if (text)
+        {
+            context.glProgramStringARB(target, GL.PROGRAM_FORMAT_ASCII_ARB,
+                putProgram(r, at, `!!ARB${kind}1.0\n${text}END\n`), at);
+        }
+    }
+    set(context);
+    assert.equal(context.glGetError(), GL.NO_ERROR);
+    const before = r.gpu.calls.length;
+    context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    await r.swap();
+    const calls = r.gpu.calls.slice(before);
+    const pipeline = calls.find((/** @type {any} */ call)=>call.op === 'setPipeline').pipeline;
+    return { code: /** @type {string} */ (pipeline.descriptor.vertex.module.descriptor.code),
+        block: lastFixedBlock({ gpu: { of: ()=>calls.filter((/** @type {any} */ call)=>
+            call.op === 'setBindGroup' && call.resolved.some(isFixed)) } }) };
+}
+const MOVED = 'MOV result.position, vertex.position;\n';
+const COLOURED = `${MOVED}MOV result.color, vertex.color;\n`;
+const PASSED = 'MOV result.color, fragment.color;\n';
+
+test('fog under a vertex program goes by the coordinate it writes (ARB_vertex_program 3.10)',
+    async()=>{
+        const r = rig();
+        programRig(r);
+        const foggy = `${COLOURED}MOV result.fogcoord.x, vertex.position.z;\n`;
+        const fogOn = (/** @type {any} */ c)=>c.glEnable(GL.FOG);
+        const fixed = await drawnBy(r, foggy, null, fogOn);
+        assert.match(fixed.code, /var resultFogCoord = vec4f\(/, 'a vector, as it is written');
+        assert.match(fixed.code, /resultFogCoord\.x = /);
+        assert.match(fixed.code, /let c = resultFogCoord\.x;\n {4}out\.fog = clamp\(exp\(/);
+        const { code } = await drawnBy(r, foggy, 'MOV result.color, fragment.fogcoord;\n');
+        assert.match(code, /out\.fogCoord = c;/);
+        assert.match(code, /vec4f\(input\.fogCoord, 0\.0, 0\.0, 1\.0\)/, '(f, 0, 0, 1)');
+    });
+
+test('a fragment program\'s fog reads the fog state with GL_FOG off'
+    + ' (ARB_fragment_program 3.11.4.5.1)', async()=>{
+    const r = rig();
+    programRig(r);
+    const { code, block } = await drawnBy(r, null, `OPTION ARB_fog_linear;\n${PASSED}`, c=>{
+        c.glFogf(GL.FOG_START, 2);
+        c.glFogf(GL.FOG_END, 9);
+        c.glFogfv(GL.FOG_COLOR, [0.25, 0.5, 0.75, 1]);
+        c.glFogCoordfEXT(3);
+    });
+    assert.deepEqual([...block.subarray(UNIFORM.fogParams, UNIFORM.fogParams + 4)],
+        [1, 2, 9, 3]);
+    assert.deepEqual([...block.subarray(UNIFORM.fogColor, UNIFORM.fogColor + 3)],
+        [0.25, 0.5, 0.75]);
+    assert.match(code, /let c = abs\(eyePosition\.z/, 'the distance, as the source says');
+    // The source alone changes: another pipeline of the same program.
+    const given = await drawnBy(r, null, undefined, c=>
+        c.glFogf(GL.FOG_COORDINATE_SOURCE, GL.FOG_COORDINATE));
+    assert.match(given.code, /let c = uniforms\.fogParams\.w;/);
+});
+
+test('the colours of a vertex program are flat, clamped and two-sided as the fixed stage\'s are'
+    + ' (2.1 sections 2.14.6 and 2.14.7, ARB_vertex_program 2.14.3.7)', async()=>{
+    const r = rig();
+    programRig(r);
+    const sided = `${MOVED}MOV result.color.front, vertex.color;\n`
+        + 'MOV result.color.back, program.env[2];\n';
+    const smooth = await drawnBy(r, sided, PASSED);
+    assert.doesNotMatch(smooth.code, /interpolate\(flat\)|backColor|facing/,
+        'the back colour is dropped, not written over the front one');
+    assert.match(smooth.code, /out\.color = clamp\(out\.color, vec4f\(0\.0\), vec4f\(1\.0\)\);/);
+    const flat = await drawnBy(r, undefined, undefined, c=>c.glShadeModel(GL.FLAT));
+    assert.match(flat.code, /@interpolate\(flat\) color: vec4f/);
+    for (const fragment of [undefined, null])
+    {
+        const { code } = await drawnBy(r, undefined, fragment, c=>
+            c.glEnable(GL.VERTEX_PROGRAM_TWO_SIDE_ARB));
+        assert.match(code, /@interpolate\(flat\) backColor: vec4f/);
+        assert.match(code, /if \(!facing\)\n {4}\{\n {8}input\.color = given\.backColor;/);
+        assert.match(code, /out\.backColor = clamp\(out\.backColor/);
+    }
+    const lit = await drawnBy(r, `${COLOURED}MOV result.color.secondary, vertex.color;\n`, null,
+        c=>{
+            c.glEnable(GL.LIGHTING);
+            c.glLightModelf(GL.LIGHT_MODEL_COLOR_CONTROL, GL.SEPARATE_SPECULAR_COLOR);
+        });
+    assert.doesNotMatch(lit.code, /input\.secondary\.rgb/, 'no colour sum but GL_COLOR_SUM\'s');
+    const summed = await drawnBy(r, undefined, null, c=>c.glEnable(GL.COLOR_SUM));
+    assert.match(summed.code, /input\.secondary\.rgb/);
+});
+
+test('a position-invariant vertex program is clipped by the user\'s planes, another is not'
+    + ' (ARB_vertex_program 2.11)', async()=>{
+    const r = rig();
+    programRig(r);
+    const planes = (/** @type {any} */ c)=>{
+        c.glEnable(GL.CLIP_PLANE0);
+        c.glClipPlane(GL.CLIP_PLANE0, [0, 1, 0, 0.5]);
+    };
+    const { code, block } = await drawnBy(r, 'OPTION ARB_position_invariant;\n'
+        + 'MOV result.color, vertex.color;\n', null, planes);
+    assert.match(code, /out\.clipLow = vec4f\(dot\(eyePosition, uniforms\.clipPlanes\[0\]\)/);
+    assert.match(code, /input\.clipLow < vec4f\(0\.0\)/);
+    assert.deepEqual([...block.subarray(UNIFORM.clipPlanes, UNIFORM.clipPlanes + 4)],
+        [0, 1, 0, 0.5]);
+    assert.doesNotMatch((await drawnBy(r, COLOURED, null)).code, /clipLow/);
+});
+
+test('programs that use none of the fixed stages\' state pay only the clamp of their colours',
+    async()=>{
+        const r = rig();
+        programRig(r);
+        const { code } = await drawnBy(r, undefined, undefined);
+        const body = code.slice(code.indexOf('fn vertexMain'));
+        const end = body.slice(body.lastIndexOf('out.position ='), body.indexOf('return out;'));
+        assert.equal(end.split('\n').slice(1).map(line=>line.trim()).join('\n'),
+            'out.color = clamp(out.color, vec4f(0.0), vec4f(1.0));\n'
+            + 'out.secondary = clamp(out.secondary, vec4f(0.0), vec4f(1.0));\n');
+        assert.doesNotMatch(code, /clipLow|backColor|facing|resultFogCoord/);
+    });
+
 test('changing matrices and ARB parameters need no temporary blocks or staging copies',
     async t=>{
         const r = rig();
@@ -2564,8 +2694,9 @@ test('seeded draws preserve every bound byte across queued swaps', async()=>{
         const blocks = uniformBlocks(r);
         for (const block of blocks.slice(count))
         {
-            // The product is not read there, and may be an earlier draw's.
-            hash.update(isFixed(block) ? block.bytes.subarray(16 * 4) : block.bytes);
+            // Neither the product, which may be an earlier draw's, nor the fog is read there.
+            hash.update(isFixed(block)
+                ? block.bytes.subarray(16 * 4, UNIFORM.fogColor * 4) : block.bytes);
         }
         count = blocks.length;
     };
@@ -2579,7 +2710,7 @@ test('seeded draws preserve every bound byte across queued swaps', async()=>{
     // Three blocks per draw. Showing the completed frame has none. The fixed one is its
     // head alone, as no program reads the rest (`uniformReads`).
     assert.equal(hash.digest('hex'),
-        'd858cd2d4d70c626a5880a2d2b6cd09c7d8f5bc020c3b31d6aaeeb381c3e8f0a');
+        'c4f2e5a75b3b69fae68f74fecd6318e559ccfcbf3cb73b91dbb13ba7e4e0e520');
 });
 
 test('a draw under both programs runs the emitted stages and fills their blocks', async()=>{
