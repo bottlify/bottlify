@@ -1033,7 +1033,7 @@
  "modules/core/src/steam/install.js": 2,
  "modules/core/src/steam/redist.js": 6,
  "modules/core/src/storage-budget.js": 5,
- "modules/core/src/storage.js": 9,
+ "modules/core/src/storage.js": 7,
  "modules/core/src/system-link.js": 3,
  "modules/core/src/system-objects.js": 1,
  "modules/core/src/system-pipes.js": 1,

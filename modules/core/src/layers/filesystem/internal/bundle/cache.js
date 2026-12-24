@@ -45,7 +45,8 @@ import { BLOCK_DIRECTORY, blockPrefixOf } from './saved.js';
  * @typedef {{ reader: import('@bottlify/cellar').Reader, persistent: boolean, disk?: boolean,
  *     persist: () => void, under: (prefix: string) => { bodies: number, bytes: number,
  *     hotBytes: number, placedBytes: number }, full: () => string | null,
- *     need: (name: string) => void, needNoMore: (name: string) => void }} BlocksHome
+ *     need: (name: string) => void, needNoMore: (name: string) => void,
+ *     join: () => { shared: { memory: any } } }} BlocksHome
  */
 
 /**
@@ -115,6 +116,7 @@ export function createBlockCache(options){
     // is the blocks a read finds.
     /** @param {number} index */
     const packedName = index=>`${prefix.slice(0, -1)}.packed/${index}`;
+    const deskName = `unpacker/${prefix.slice(BLOCK_DIRECTORY.length + 1, -1)}`;
     // One at a time: a read on this thread holds it only inside its call.
     const passingName = `${prefix.slice(0, -1)}.passing`;
 
@@ -215,6 +217,21 @@ export function createBlockCache(options){
         /** The block written into its `room` made readable; false where it came too late. @param {number} index */
         commit: index=>blocks.commit(nameOf(index)),
 
+        /**
+         * `length` zeroed bytes of the run's memory for what a thread of the bundle's shares
+         * with this one, till `deskOver`: where they lie.
+         *
+         * @param {number} length
+         */
+        desk(length){
+            const room = /** @type {Uint8Array} */ (blocks.hold(deskName, length,
+                { urgent: true }));
+            return room.fill(0).byteOffset;
+        },
+        deskOver(){
+            blocks.abandon(deskName);
+        },
+
         /** Its `room` let go, nothing kept. @param {number} index */
         abandon(index){
             blocks.abandon(nameOf(index));
@@ -311,6 +328,8 @@ export function createBlockCache(options){
  * @property {(index: number, length: number, options?: { urgent?: boolean })
  *     => Uint8Array | null} room
  * @property {(index: number) => boolean} commit
+ * @property {(length: number) => number} desk
+ * @property {() => void} deskOver
  * @property {(index: number) => void} abandon
  * @property {(index: number, packed: number, options?: { urgent?: boolean })
  *     => Uint8Array | null} packed
