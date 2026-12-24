@@ -377,7 +377,7 @@ export function createOrdinalFunctions(host){
     const shFormatDateTime = wide=>({
         /** @param {number[]} args */
         handler: async([fileTime, flags, buffer, room])=>{
-            if (buffer === 0 || room <= 0 || fileTime === 0)
+            if (buffer === 0 || (room | 0) <= 0 || fileTime === 0)
             {
                 return 0;
             }

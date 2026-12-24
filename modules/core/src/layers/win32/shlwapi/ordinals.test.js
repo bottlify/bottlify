@@ -325,6 +325,7 @@ test('SHFormatDateTime prints the local date, a space, then the time the flags a
     asked.length = 0;
     assert.equal(await call([time, 0, buffer, 0]), 0, 'no room');
     assert.equal(await call([time, 0, 0, 0]), 0);
+    assert.equal(await call([time, 0, buffer, 0x80000000]), 0, 'a size negative as an int');
     assert.equal(asked.length, 0);
     const wide = m.put('', true, 200);
     assert.equal(await m.fns.SHFormatDateTimeW.handler([time, m.count(0x1), wide, 100]), 8);
