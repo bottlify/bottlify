@@ -290,6 +290,8 @@ const PROGRAMS = [
     { name: 'crowded64', source: 'crowded.c', cxx: false, x64: true },
     { name: 'crowded_guard', source: 'crowded_guard.c', cxx: false, library: true },
     { name: 'crowded_guard64', source: 'crowded_guard.c', cxx: false, x64: true, library: true },
+    { name: 'lastchance', source: 'lastchance.c', cxx: false },
+    { name: 'lastchance64', source: 'lastchance.c', cxx: false, x64: true },
     { name: 'locks64', source: 'locks64.c', cxx: false, x64: true },
     { name: 'pool64', source: 'pool64.c', cxx: false, x64: true },
     { name: 'low64', source: 'low64.c', cxx: false, x64: true },
