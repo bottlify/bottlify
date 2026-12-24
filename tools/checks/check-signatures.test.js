@@ -12,6 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compare, exportsOf, untypedOf } from './check-signatures.mjs';
+import { bareTrapsOf, sourceOf } from './handler-parameters.mjs';
 
 const handler = ()=>0;
 
@@ -39,4 +40,22 @@ test('a count that rose fails, and one that fell until it is written down', ()=>
     assert.equal(told({ a: 3, b: 1 }, 3), 1);
     assert.equal(told({ a: 2, b: 1, c: 1 }, 3), 1);
     assert.equal(told({ a: 2 }, 2), 2);
+});
+
+test('a trap that hands on to an export\'s handler says its declaration', ()=>{
+    /** @param {string} spec */
+    const bare = spec=>bareTrapsOf(sourceOf('one.js',
+        `const trap = builder.register(\`KERNEL32.dll!\${name}\`, ${spec});`)).length;
+    const behind = 'handler: args=>table[name].handler(args)';
+    assert.equal(bare(`{ argBytes: argBytesOf(table[name]), ${behind} }`), 1);
+    assert.equal(bare(`{ argBytes: 4, ...sizesOf(name), ${behind} }`), 1);
+    assert.equal(bare('{ argBytes: 4, handler: entry.handler }'), 1);
+    assert.equal(bare(`{ ...table[name], ${behind} }`), 0);
+    assert.equal(bare('{ sig: this.sig, handler: this.handler }'), 0);
+    assert.equal(bare('{ argBytes: 4, handler: ([job])=>run(job) }'), 0, 'a trap of its own');
+    assert.equal(bare('entry'), 0, 'the export itself');
+    assert.equal(bare(`{ ...shapeOf(table[name]), ${behind} }`), 0);
+    assert.equal(bare('{ argBytes: 0, handler: refusal.handler }'), 0, 'nothing to declare');
+    // What it allows is nothing: a file with one is red whatever the baseline has not.
+    assert.deepEqual(compare({ traps: { 'a.js': 1 } }, {}), ['traps a.js: 1, 0 allowed']);
 });

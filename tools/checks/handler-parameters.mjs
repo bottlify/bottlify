@@ -7,7 +7,7 @@
 /**
  * A handler's parameters in the source, and what its body does to each: read from the syntax
  * alone, for the check that counts the patches of width (check-signatures.mjs) and for the
- * rewrite that takes them out.
+ * rewrite that takes them out. And the traps that hand on to a handler without its declaration.
  *
  * A handler is the function a spec holds under `handler`, `invoke` or `long`; its parameters
  * are the names its list of dwords is taken apart into (`([hwnd, message])=>`), or the places
@@ -198,3 +198,46 @@ export function handlersOf(source){
 /** @param {string} path @param {string} text */
 export const sourceOf = (path, text)=>ts.createSourceFile(path, text, ts.ScriptTarget.Latest,
     true, ts.ScriptKind.JS);
+
+/** Whether a function under `handler` is another spec's: named as one, or called as one.
+ * @param {ts.Node} node @returns {boolean} */
+const handsOn = node=>(ts.isPropertyAccessExpression(node) && node.name.text === 'handler')
+    || (ts.forEachChild(node, child=>handsOn(child) || undefined) ?? false);
+
+/**
+ * The traps registered for another spec's handler with nothing said of its arguments but their
+ * bytes: `register(label, { argBytes: ..., handler: args=>table[name].handler(args) })`. The
+ * bridge makes each argument by its declared type, so a DWORD of all ones comes to such a
+ * handler as -1 where the export itself hands it unsigned. The spec is handed over whole
+ * (`{ ...table[name], handler }`), or its `sig` with it.
+ *
+ * @param {ts.SourceFile} source @returns {ts.CallExpression[]}
+ */
+export function bareTrapsOf(source){
+    /** @type {ts.CallExpression[]} */
+    const found = [];
+    /** @param {ts.Node} node */
+    const walk = node=>{
+        if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+            && node.expression.name.text === 'register')
+        {
+            for (const { properties } of node.arguments.filter(ts.isObjectLiteralExpression))
+            {
+                const named = new Map(properties.map(one=>[one.name?.getText(source), one]));
+                const handler = named.get('handler');
+                if (handler && handsOn(handler) && !named.has('sig')
+                    && !/^argBytes: 0$/.test(named.get('argBytes')?.getText(source) ?? '')
+                    // A field or two made by a call are no declaration, but `shapeOf`'s are.
+                    && !properties.some(one=>ts.isSpreadAssignment(one)
+                        && (!ts.isCallExpression(one.expression)
+                            || one.expression.expression.getText(source) === 'shapeOf')))
+                {
+                    found.push(node);
+                }
+            }
+        }
+        ts.forEachChild(node, walk);
+    };
+    walk(source);
+    return found;
+}

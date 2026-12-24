@@ -2952,7 +2952,7 @@ export function createWin32Module(){
                 if (apartmentClass === 0)
                 {
                     const procedure = bridge.register('<OleMainThreadWndProc>', {
-                        argBytes: 16,
+                        sig: 'LRESULT OleMainThreadWndProc(HWND, UINT, WPARAM, LPARAM)',
                         /** @param {number[]} args */
                         handler: ([hwnd, message, wParam, lParam])=>{
                             const own = apartmentProcedures.get(hwnd >>> 0);
