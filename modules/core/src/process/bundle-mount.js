@@ -39,8 +39,10 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
 /**
  * @typedef {{ bring: (space: string, name: string) => Promise<void>,
  *     bringNow?: (space: string, name: string) => boolean,
+ *     need?: (space: string, names: string[]) => () => void,
  *     refusal: (space: string, name: string) => string | null }} BlockBringer
  *     `bringNow`: `bring` done before it returns, where every bundle is on this device.
+ *     `need`: where one is not, a mapped image's blocks stay until what it answers is called.
  *     `refusal`: why a block's last `bring` failed, told once: the access that asks fails
  *     with it, and the next one has the block asked for again.
  */
@@ -638,6 +640,10 @@ export async function mountBundle({ options, events, translationStore, home, fra
             const own = needed.filter(block=>(block.layer ?? 0) === at);
             return own.length === 0 ? null : one.fetch(own);
         })).then(()=>{}),
+        need(space, names){
+            const letGo = mounted.map(one=>one.need?.(space, names));
+            return ()=>letGo.forEach(one=>one?.());
+        },
         bring: (space, name)=>Promise.all(mounted.map(one=>one.bring(space, name)))
             .then(()=>{}),
         refusal: (space, name)=>mounted.reduce((/** @type {string | null} */ why, one)=>
@@ -1665,7 +1671,15 @@ async function mountOneBundle(deps){
                     + ` for an image read where it lies: ${e?.message ?? e}` });
             });
         },
-        ...bringNow ? { bringNow } : {},
+        ...bringNow ? { bringNow } : {
+            /** @param {string} space @param {string[]} names */
+            need(space, names){
+                const own = names.filter(name=>blockNamed(space, name) >= 0)
+                    .map(name=>`${space}/${name}`);
+                own.forEach(home.need);
+                return ()=>own.forEach(home.needNoMore);
+            },
+        },
         /** @param {string} space @param {string} name */
         refusal(space, name){
             const index = blockNamed(space, name);

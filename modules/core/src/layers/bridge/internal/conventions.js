@@ -61,9 +61,11 @@ export const Convention = {
     FASTCALL: 'fastcall',
 };
 
+const KNOWN = new Set(Object.values(Convention));
+
 /** @param {string} convention */
 function assertKnown(convention){
-    if (!Object.values(Convention).includes(convention))
+    if (!KNOWN.has(convention))
     {
         throw new Error(`Unknown calling convention "${convention}"`);
     }

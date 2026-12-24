@@ -597,6 +597,67 @@ test('one executor of a process relinks at a time', ()=>{
     assert.equal(b.claimRelink(), true);
 });
 
+test('a stored module run whole is known to the others, one of whom pays for its code', ()=>{
+    const shared = memory();
+    const [first, second, third] = [0, 1, 2].map(index=>createSharedCode(shared, 0, index));
+    assert.equal(first.moduleElsewhere('m'), false);
+    assert.equal(first.holdModule('m'), 'pays');
+    assert.deepEqual([first, second].map(one=>one.moduleElsewhere('m')), [false, true]);
+    assert.equal(second.holdModule('m'), 'paid');
+    assert.equal(third.holdModule('m'), 'paid');
+    assert.equal(second.payForModule('m'), false, 'the first pays still');
+    first.dropModule('m');
+    assert.equal(second.payForModule('m'), true, 'one takes it up');
+    assert.equal(third.payForModule('m'), false, 'and one alone');
+    second.dropModule('m');
+    third.dropModule('m');
+    assert.equal(first.moduleElsewhere('m'), false);
+    assert.equal(third.payForModule('m'), false, 'nobody runs it');
+    // One that ended without a word runs nothing once its place is opened again.
+    third.holdModule('n');
+    createSharedCode(shared, 0, 2);
+    assert.equal(first.moduleElsewhere('n'), false);
+    assert.equal(first.holdModule('n'), 'pays');
+    second.holdModule('n');
+    second.forgetModules(0);
+    assert.deepEqual([second.moduleElsewhere('n'), second.payForModule('n')], [false, true]);
+});
+
+test('modules held and dropped in any order are known as a map of them would', ()=>{
+    const shared = memory();
+    const executors = [0, 1, 2].map(index=>createSharedCode(shared, 0, index));
+    const next = random(0x51ab);
+    const keys = Array.from({ length: 600 }, (_, i)=>`cork/x/module/${(i * 2654435761 >>> 0)
+        .toString(16)}-${i}`);
+    /** @type {Map<string, Set<number>>} */
+    const known = new Map(keys.map(key=>[key, new Set()]));
+    let refused = 0;
+    for (let step = 0; step < 30_000; step++)
+    {
+        const key = keys[(next() >>> 0) % keys.length];
+        const who = (next() >>> 0) % 3;
+        const holders = /** @type {Set<number>} */ (known.get(key));
+        if (holders.has(who))
+        {
+            executors[who].dropModule(key);
+            holders.delete(who);
+        }
+        else if (executors[who].holdModule(key) !== null)
+        {
+            holders.add(who);
+        }
+        else
+        {
+            refused++;
+        }
+        const asked = keys[(next() >>> 0) % keys.length];
+        const by = /** @type {Set<number>} */ (known.get(asked));
+        executors.forEach((one, i)=>assert.equal(one.moduleElsewhere(asked),
+            [...by].some(other=>other !== i), `${asked} by ${i} after ${step}`));
+    }
+    assert.ok(refused < 300, `${refused} without a place`);
+});
+
 test('a window of the entered bytes is one executor\'s to end, once it is over', context=>{
     context.mock.timers.enable({ apis: ['Date'], now: 2 ** 31 - 10 });
     const m = memory();

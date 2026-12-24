@@ -75,7 +75,7 @@ import {
     addressParams, addressed, forwarded, halvesOf, messageAddress, messageOf, paramsOf, passedOn,
     pointerWidth, wholeAddress, wideOf,
 } from '../common/pointers.js';
-import { afterWait } from './after-wait.js';
+import { afterWait } from '../after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
 import { foldName } from '../../../system/text.js';
 import { paired } from '../common/text.js';
@@ -10007,6 +10007,7 @@ export function createWindowFunctions(host){
         MsgWaitForMultipleObjects: {
             sig: 'DWORD MsgWaitForMultipleObjects(DWORD nCount, const HANDLE *pHandles, '
                 + 'BOOL fWaitAll, DWORD dwMilliseconds, DWORD dwWakeMask)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([count, handles, waitAll, timeout, wakeMask, inputAvailable, alertable])=>{
                 const total = count >>> 0;

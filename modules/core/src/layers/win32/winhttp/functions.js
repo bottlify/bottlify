@@ -476,6 +476,7 @@ export function createWinhttpFunctions(host){
 
         WinHttpCreateProxyResolver: {
             sig: 'DWORD WinHttpCreateProxyResolver(HINTERNET hSession, HINTERNET *phResolver)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([session, out])=>{
                 const { error } = handleOf(session, ['session']);
@@ -499,6 +500,7 @@ export function createWinhttpFunctions(host){
         WinHttpGetProxyForUrlEx: {
             sig: 'DWORD WinHttpGetProxyForUrlEx(HINTERNET hResolver, PCWSTR pcwszUrl, '
                 + 'WINHTTP_AUTOPROXY_OPTIONS *pAutoProxyOptions, DWORD_PTR pContext)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([resolver, url, options])=>{
                 const { error } = handleOf(resolver, ['resolver']);
@@ -518,6 +520,7 @@ export function createWinhttpFunctions(host){
         WinHttpGetProxyResult: {
             sig: 'DWORD WinHttpGetProxyResult(HINTERNET hResolver, '
                 + 'WINHTTP_PROXY_RESULT *pProxyResult)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([resolver])=>handleOf(resolver, ['resolver']).error
                 ?? ERROR_WINHTTP_INCORRECT_HANDLE_STATE,

@@ -1299,6 +1299,7 @@ export function createThreadingFunctions(host){
          */
         WaitForSingleObject: {
             sig: 'DWORD WaitForSingleObject(HANDLE, DWORD dwMilliseconds)',
+            noRoom: -1,
             ...syncInGuest('WaitForSingleObject'),
             /** @param {number[]} args */
             handler: ([handle, timeout])=>{
