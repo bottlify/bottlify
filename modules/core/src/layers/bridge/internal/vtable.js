@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { HostWait } from '../../../system/host-wait.js';
 import { signedAnswer, unsignedAddress } from './arguments.js';
 import { argumentArray } from './dispatch.js';
 import { isDriven } from './drive.js';
@@ -754,7 +753,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
      * @param {any} answer @param {boolean} [address]
      */
     const thenableOrAnswer = (answer, address)=>(
-        waiting(answer) || answer instanceof HostWait ? answer
+        waiting(answer) ? answer
             : typeof answer === 'bigint' ? answer
                 : address ? unsignedAddress(answer) : signedAnswer(answer));
 

@@ -18,8 +18,10 @@ import assert from 'node:assert/strict';
 import {
     listen, scheduleKeyTimes, schedulePresses, presentFrame, recordSample, resetSamples, profile,
     byModule, guestSamples, seedFiles, bundleStoreOptions, presentingProcess, scalars,
-    executorsAnswered,
+    executorsAnswered, asPlayed,
 } from './harness.js';
+import { createDoorbell, createMemory, openDoorbell } from '@bottlify/cellar';
+import { napOn } from '../../../src/app.js';
 import { drainTable } from './sound-drain.js';
 import { createMixer } from '../../../src/layers/audio/output/mixer.js';
 import { soundMemory } from '../../../src/layers/audio/output/sound.fixture.js';
@@ -454,3 +456,49 @@ test('the final report waits for an executor that has not answered yet, and no l
         assert.ok(performance.now() - from >= 40);
         assert.equal(await executorsAnswered(async()=>[], { forMs: 5000, everyMs: 1 }), 0);
     });
+
+for (const concurrency of [1, 2])
+{
+    test(`an idle machine sleeps as a player's and an input ends it, concurrency ${concurrency}`,
+        { timeout: 5_000 }, async t=>{
+            const run = await createMemory({ memory: { hot: 16 << 20 } });
+            const nap = napOn(openDoorbell(createDoorbell()));
+            let turns = 0;
+            const player = asPlayed({ run, nap, concurrency, turn: async()=>{
+                turns++;
+                await new Promise(resolve=>setImmediate(resolve));
+            } });
+            t.after(async()=>{
+                player.close();
+                await run.close();
+            });
+            /** @type {any[]} */
+            const heard = [];
+            const input = { send: (/** @type {any} */ event)=>{
+                heard.push(event);
+            } };
+            player.inputTo(input);
+            const { pacing, cork } = player.options;
+            assert.ok(pacing);
+            assert.equal(Boolean(cork), concurrency > 1, 'the translation worker rings the link');
+            const event = { kind: 'key', code: 'KeyA', down: true };
+            // The ring's sleep blocks the thread: what comes in it comes from another.
+            if (concurrency > 1)
+            {
+                input.send(event);
+            }
+            else
+            {
+                setTimeout(()=>input.send(event), 5);
+            }
+            let sleeps = 0;
+            while (heard.length === 0)
+            {
+                sleeps++;
+                await pacing.wait({ timer: true, sleep: true, deadlineMs: null, wakes: [] });
+            }
+            assert.deepEqual(heard, [event]);
+            assert.ok(sleeps < 100, `${sleeps} waits until it was heard`);
+            assert.ok(turns < 8, `${turns} trips to the event loop while it slept`);
+        });
+}

@@ -6,9 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { testPageFile } from '../process/page-file.fixture.js';
-import { roomy } from './cache/testing.fixture.js';
-import { testRun } from './log/testing.fixture.js';
+import { runConfig } from '../run-config.fixture.js';
 import { assembleModules } from '../core.js';
 
 const ALL_LAYERS = [
@@ -28,15 +26,13 @@ const ALL_LAYERS = [
 ];
 
 test('a default build contains every layer, in dependency order', async()=>{
-    const core = await assembleModules({ filesystem: { pageFile: await testPageFile() },
-        cache: { reader: roomy.reader }, log: { run: testRun } });
+    const core = await assembleModules(await runConfig());
     const diag = core.diagnostics();
     assert.deepEqual(diag.map(d=>d.name), ALL_LAYERS);
 });
 
 test('building the graph costs nothing: the engine is not started', async()=>{
-    const core = await assembleModules({ filesystem: { pageFile: await testPageFile() },
-        cache: { reader: roomy.reader }, log: { run: testRun } });
+    const core = await assembleModules(await runConfig());
     const cpu = core.api('cpu');
 
     assert.equal(cpu.booted(), false);
@@ -48,16 +44,13 @@ test('building the graph costs nothing: the engine is not started', async()=>{
 test('switching off a layer another requires fails the build, naming it', async()=>{
     // A layer something needs is never stood in for: a build without it would
     // answer its callers with refusals nobody learns of until they are met.
-    const pageFile = await testPageFile();
-    await assert.rejects(()=>assembleModules({ win32: false, filesystem: { pageFile },
-        cache: { reader: roomy.reader }, log: { run: testRun } }),
-    /Module "win32" is required by "(graphics|audio|input)" and is switched off/);
+    const config = await runConfig();
+    await assert.rejects(()=>assembleModules({ win32: false, ...config }),
+        /Module "win32" is required by "(graphics|audio|input)" and is switched off/);
 });
 
 test('disabling a leaf nobody requires removes it from the build', async()=>{
-    const core = await assembleModules({ graphics: false,
-        filesystem: { pageFile: await testPageFile() },
-        cache: { reader: roomy.reader }, log: { run: testRun } });
+    const core = await assembleModules({ graphics: false, ...await runConfig() });
     const names = core.diagnostics().map(d=>d.name);
     assert.ok(!names.includes('graphics'));
     assert.throws(()=>core.api('graphics'), /not part of this build/);
@@ -69,8 +62,7 @@ test('configuration errors propagate', async()=>{
 });
 
 test('dispose resolves and keeps the instance queryable', async()=>{
-    const core = await assembleModules({ filesystem: { pageFile: await testPageFile() },
-        cache: { reader: roomy.reader }, log: { run: testRun } });
+    const core = await assembleModules(await runConfig());
     await core.dispose();
     assert.equal(core.diagnostics().length, ALL_LAYERS.length);
 });
@@ -86,11 +78,9 @@ test('two graphs in one realm each answer for their own layers, and one going le
     /** @param {any} core */
     const shape = core=>core.diagnostics().map((/** @type {any} */ layer)=>
         [layer.name, layer.status, Object.keys(layer.metrics ?? {}).sort()]);
-    const parent = await assembleModules({ filesystem: { pageFile: await testPageFile() },
-        cache: { reader: roomy.reader }, log: { run: testRun } });
+    const parent = await assembleModules(await runConfig());
     const before = shape(parent);
-    const child = await assembleModules({ filesystem: { pageFile: await testPageFile() },
-        cache: { reader: roomy.reader }, log: { run: testRun } });
+    const child = await assembleModules(await runConfig());
     child.api('graphics');
 
     await child.dispose();
@@ -106,8 +96,7 @@ test('two graphs in one realm each answer for their own layers, and one going le
 });
 
 test('a build is taken down once however many times it is disposed', async()=>{
-    const core = await assembleModules({ filesystem: { pageFile: await testPageFile() },
-        cache: { reader: roomy.reader }, log: { run: testRun } });
+    const core = await assembleModules(await runConfig());
     /** @type {Map<string, number>} */
     const calls = new Map();
     for (const module of core.modules)

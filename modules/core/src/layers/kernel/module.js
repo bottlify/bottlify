@@ -377,12 +377,14 @@ export function createKernelModule(){
                 // The answer a parked call woke with, which the trace has no other
                 // record of: a program that quits a loop on a wait's answer cannot
                 // be read back without it.
-                /** @param {any} thread @param {string | number | null} reason
-                 * @param {number} value */
+                /** @param {any} thread @param {string | null} reason @param {number} value */
                 onResume: (thread, reason, value)=>log.debug('kernel',
-                    typeof reason === 'number' ? '{0} resumed from {1} ms with {2:x}'
-                        : '{0} resumed from {1} with {2:x}',
-                    thread.name, reason ?? 'a park', value),
+                    '{0} resumed from {1} with {2:x}', thread.name, reason ?? 'a park', value),
+                // Each slice too long for a frame, for `tools/read/long-frames.mjs`: its end is
+                // the record's time.
+                heldLong: (/** @type {any} */ thread, ms, instructions, from)=>log.debug(
+                    'kernel.slice', '{0} held {1} us, {2} instructions from {3:x}',
+                    thread.name ?? '?', Math.round(ms * 1000), instructions, from),
                 // A turn's length in instructions where the run names none.
                 quantum: config?.quantum ?? 100_000,
                 // A quantum asked for is kept to the instruction: a test's, a profile's.
@@ -493,6 +495,9 @@ export function createKernelModule(){
                  * @param {number} [options.stackLimit]
                  *   The low end of that stack. Only meaningful beside `stackTop`;
                  *   a stack from the pool knows its own.
+                 * @param {number} [options.stackBase]
+                 *   Its high end, where the thread begins below it; `stackTop` by
+                 *   default.
                  * @param {number} [options.stackSize]
                  *   The commit a caller asked for, which moves the reserve only
                  *   when it is as large as the default reserve.
@@ -524,8 +529,8 @@ export function createKernelModule(){
                  *     rather than a machine that has to stop.
                  */
                 createThread({
-                    entry, parameter = 0, stackTop, stackLimit, stackSize, stackReserve,
-                    tebAddress, name, returnTo, id, start, first,
+                    entry, parameter = 0, stackTop, stackBase, stackLimit, stackSize,
+                    stackReserve, tebAddress, name, returnTo, id, start, first,
                 })
                 {
                     if (!live())
@@ -569,10 +574,11 @@ export function createKernelModule(){
                     // lies on a stack; a caller that names no low end has the
                     // reserve a thread gets by default.
                     const base = low ?? Math.max(0, top - 0x100000);
-                    cpu.noteStack(base, top - base);
                     // The stack's own top, which the thread block names as its
-                    // base: the frame below starts a little under it.
-                    const region = top;
+                    // base: the frame below starts a little under it, or where
+                    // the caller has it begin.
+                    const region = stackBase ?? top;
+                    cpu.noteStack(base, region - base);
                     // Sixteen rather than the eight the frame needs: a thread that
                     // returns pops its return address and then the stub it returns
                     // into pops again, and a stack pointer that lands exactly on
@@ -603,6 +609,7 @@ export function createKernelModule(){
                     const thread = state.scheduler.create({
                         entry,
                         stackTop: top,
+                        stackBase: region,
                         stackLimit: low,
                         tebAddress: tebAddress ?? 0,
                         name,
@@ -635,7 +642,6 @@ export function createKernelModule(){
                         thread.context.reg32[0] = (first?.entry ?? start ?? entry) | 0;
                         thread.context.reg32[3] = (first?.block ?? parameter) | 0;
                     }
-                    thread.stackBase = region;
                     thread.handle = state.handles.open('thread', thread);
                     if (start !== undefined)
                     {
@@ -737,14 +743,15 @@ export function createKernelModule(){
                  * that is still on the CPU.
                  *
                  * @param {any} thread
-                 * @param {number} eip
-                 * @param {number} [esp]  For a thread being sent somewhere new.
-                 * @param {number | bigint} [returnValue]
-                 * @param {Record<string, number>} [registers]
+                 * @param {Object} where
+                 * @param {number} where.eip
+                 * @param {number} [where.esp]           For a thread being sent somewhere new.
+                 * @param {number} [where.returnValue]
+                 * @param {Record<string, number>} [where.registers]
                  *        The others it continues with, for code that reads them
                  *        before it sets them. EAX here wins over `returnValue`.
                  */
-                scheduleResume(thread, eip, esp, returnValue = 0, registers){
+                scheduleResume(thread, { eip, esp, returnValue = 0, registers }){
                     state.resumeLog.note('schedule', thread.name, eip);
                     thread.parkedReturn = eip;
                     thread.parkedInStub = false;
@@ -1294,7 +1301,10 @@ export function createKernelModule(){
                     // From now: from the clock as last credited, a sleep ended early by
                     // what ran since, on the clock the program reads.
                     state.refreshClock?.();
-                    state.scheduler.sleep(thread, milliseconds);
+                    state.scheduler.block(thread, `${milliseconds} ms`, {
+                        deadline: state.clock.virtualTime() + milliseconds,
+                        result: 0,
+                    });
                 },
                 /**
                  * @param {any[]} objects @param {any} thread

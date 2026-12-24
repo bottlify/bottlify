@@ -20,11 +20,10 @@
  * worker at all; `engine.worker.js` is the two lines that bind it to a real one.
  */
 
-import { PAGE_YIELD_MS, pagePacing } from '../app.js';
+import { enginePacing } from './engine-pacing.js';
 import { bundleReaders, rangeFetcher } from '../bundle-fetch.js';
 import { linkable, openEngineEnd, placePageLink } from './page-link.js';
 import { journalPlaces } from './keeper.js';
-import { ringPacing } from './ring-pacing.js';
 import { createFrameClock } from './frame-clock.js';
 import { openGraphicsWorker } from './graphics-worker.js';
 import { exitVolume } from './exit-volume.js';
@@ -35,25 +34,6 @@ const PRESENT_HISTORY = 600;
 
 /** How long a run waits for the relay before it starts without a network. */
 const RELAY_JOIN_MS = 5000;
-
-/**
- * How long a worker runs turns back to back before giving its event loop a
- * turn regardless.
- *
- * The thread is nobody else's, so the bound is only about what queues behind
- * the guest: input from the page and its requests -- the signal word yields
- * for those at once wherever the origin has shared memory, and this is the
- * bound where it has not -- a decoder's output, a fetch's answer, and the
- * frame the guest just presented, which the browser composes only at a task
- * boundary. Four milliseconds is a quarter of a frame at sixty and well
- * under what a person notices as lag between the mouse and the screen; the
- * sound ring holds two hundred milliseconds and is topped up every turn, so
- * it needs no yield at all. A yield every turn, measured on a real title,
- * was fourteen hundred trips a second at over a hundred microseconds each,
- * the largest host phase of the run; a bound this wide keeps the trips to a
- * few hundred and the latency where nobody feels it.
- */
-export const WORKER_YIELD_MS = 4;
 
 /**
  * @typedef {Object} ServeDeps
@@ -289,12 +269,6 @@ export function plain(value, within = new Set()){
 export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, now, deliver }){
     const adapters = gpu ?? /** @type {any} */ (globalThis.navigator)?.gpu;
     const clock = now ?? (()=>performance.now());
-    /**
-     * Whether the page sent something since the last look, taken now: its link
-     * pumped between two turns (input, visibility and the start of a request
-     * handled here), and the loop yields after it for what they began.
-     */
-    const signalled = ()=>(pageLink?.link.pump() ?? 0) > 0;
     const contextOf = screenOf ?? ((/** @type {any} */ canvas)=>canvas.getContext('webgpu'));
     /** @type {any} */
     let app = null;
@@ -590,10 +564,6 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             }
             const soundOptions = rest.audio ?? {};
             /**
-             * With concurrency the translation worker rings the page link's bell
-             * after each batch. Otherwise the link serves the page while the
-             * machine sleeps on its own bell.
-             *
              * @param {import('../system/run-link.js').PlacingRun} run
              * @param {() => Promise<void>} turn
              * @param {import('../app-options.js').Nap} nap
@@ -601,26 +571,11 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             const onRunMemory = (run, turn, nap)=>{
                 const { link } = linkPage(run);
                 frameClock = createFrameClock(run);
-                const clocked = deviceOptions ? { device: { ...deviceOptions, frameClock } } : {};
-                if ((concurrency ?? 1) <= 1)
-                {
-                    wake = nap.wake;
-                    return { ...clocked, pacing: pagePacing({ macrotask: turn, nap,
-                        hidden: ()=>hidden,
-                        now: clock, signalled, yieldMs: threaded ? WORKER_YIELD_MS : undefined,
-                        inbound: link }) };
-                }
-                const posted = { buffer: /** @type {SharedArrayBuffer} */ (
-                    /** @type {unknown} */ (run.memory.buffer)), index: run.place(4) / 4 };
-                return {
-                    ...clocked,
-                    pacing: ringPacing({ inbound: link,
-                        macrotask: turn, now: clock,
-                        intervalMs: threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS, posted }),
-                    cork: { ...cork,
-                        config: { ...cork?.config,
-                            doorbell: { posted, bell: link.bell.memory } } },
-                };
+                const paced = enginePacing({ run, link, turn, nap, concurrency, threaded,
+                    hidden: ()=>hidden, now: clock, cork });
+                wake = paced.wake;
+                return { ...deviceOptions ? { device: { ...deviceOptions, frameClock } } : {},
+                    ...paced.options };
             };
             /**
              * A layer read as the bundle is, its preload told as its own: the

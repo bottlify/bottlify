@@ -121,11 +121,17 @@ test('code past 4 GiB: seeded programs and loops as interpreted', ()=>{
     const straight = Array.from({ length: 200 },
         (_, i)=>program(instructions, 0x7eed + i, 20 + i % 60));
     const loops = Array.from({ length: 150 }, (_, i)=>nested(instructions, 0x2005 + i));
-    for (const [cases, budget] of /** @type {const} */ ([[straight, 7], [loops, 1000]]))
+    // Over whole frames, and over frames with a page closed as the host keeps them: a miss
+    // of such a frame leaves the region with a vector of its own, never a far exit's RIP.
+    for (const framesClosed of [false, true])
     {
-        const { failures, stats } = compare(cases, { budget, ...PAST });
-        assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
-        assert.ok(stats.translated > stats.interpreted, JSON.stringify(stats));
+        for (const [cases, budget] of /** @type {const} */ ([[straight, 7], [loops, 1000]]))
+        {
+            const { failures, stats } = compare(cases, { budget, framesClosed, ...PAST });
+            assert.deepEqual(failures.slice(0, 20), [],
+                `frames closed ${framesClosed}: ${failures.length} differences`);
+            assert.ok(stats.translated > stats.interpreted, JSON.stringify(stats));
+        }
     }
 });
 

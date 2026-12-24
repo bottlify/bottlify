@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { idleOn } from './system/run-link.js';
 import { ByteRange, roomDenied } from './system/byte-range.js';
 import { visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
@@ -267,17 +266,15 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
  * @returns {import('./app-options.js').Nap}
  */
 export function napOn(bell){
-    /** A timer beside another answer needs a way to cancel it.
-     * @param {number} ms @param {{ clear?: () => void }} watch */
-    const watched = (ms, watch)=>{
+    return (ms, watch)=>{
+        if (!watch)
+        {
+            return bell.waitAsync(bell.seen(), ms);
+        }
         const quit = { asleep: false, ended: false };
         watch.clear = ()=>bell.quit(quit);
         return bell.waitAsync(bell.seen(), ms, quit);
     };
-    /** @type {import('./app-options.js').Nap} */
-    const nap = (ms, watch)=>watch ? watched(ms, watch) : bell.waitAsync(bell.seen(), ms);
-    nap.wake = bell.ring;
-    return nap;
 }
 
 /**
@@ -292,9 +289,7 @@ export function napOn(bell){
  * @param {number} [deps.yieldMs]
  * @param {() => number} [deps.now]
  * @param {() => boolean} [deps.signalled]
- * @param {Pick<import('@bottlify/cellar').Link, 'idleAsync'> &
- *     Partial<Pick<import('@bottlify/cellar').Link, 'pump' | 'closed'>>} [deps.inbound]
- *     A link served beside a nap wakes it on each page request, input or visibility change.
+ * @param {Pick<import('@bottlify/cellar').Link, 'idleAsync'>} [deps.inbound]
  * @param {import('./app-options.js').Nap | null} [deps.nap]  A sleep to a deadline, the
  *     run's (`AppOptions.nap`); null or left out spins macrotasks to it.
  * @returns {RunPacing}
@@ -304,61 +299,33 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
 {
     /** Turns kept on the thread and trips to the event loop, by why. @type {Record<string, number>} */
     const counts = {};
-    /**
-     * Only a timer needs a cancellation callback. Keep its closure out of
-     * the link wait, which wakes on host answers itself.
-     * @param {number} limit @param {Promise<unknown>[]} wakes
-     */
-    const waitForDevice = (limit, wakes)=>{
-        // Bound the gap between guest device updates even without input.
-        /** @type {{ clear?: () => void } | undefined} */
-        const watch = wakes.length ? {} : undefined;
-        const look = timedWait({
-            hidden,
-            macrotask,
-            timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
-                const deadline = timerAt(deadlineOf(limit), resolve);
-                if (watch)
-                {
-                    watch.clear = deadline.clear;
-                }
-            })),
-        });
-        return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
-            : look;
-    };
-    // The link already serves the page. A host answer belongs to
-    // the machine alone. Ringing the link wakes its reader too.
-    const wake = inbound && nap?.wake;
+    // A nap to a deadline is an async wait's timeout, not a timer, so it is
+    // neither clamped to milliseconds as nested timers are nor a message.
+    // Spinning macrotasks to a deadline instead posted one message per lap -- a
+    // program sleeping a millisecond a frame had its engine post 80 000 a
+    // second, whose garbage held 356 MB of a worker's heap in Chromium and more
+    // where JavaScriptCore lets it grow.
     const paced = pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts });
     return {
         counts: ()=>({ ...counts }),
         now,
         yield: paced.yield,
         resumed: paced.resumed,
-        yieldsOnWait: true,
-        wake,
-        wait(until){
+        wait({ timer, sleep, deadlineMs, wakes }){
             paced.waited();
-            const { timer, sleep, deadlineMs, wakes } = until;
             const limit = deadlineMs === null ? lookMs : Math.min(deadlineMs, lookMs);
-            if (timer && !wakes.length && wake && nap)
-            {
-                // Take a post already here. A later one runs on the event loop
-                // after this thread has begun waiting.
-                return inbound?.closed?.() || inbound?.pump?.()
-                    ? macrotask() : nap(limit);
-            }
             // The link samples the bell before pumping. Input either reaches
             // this turn or wakes it, including a post while the pump is busy.
             if (inbound && sleep && (timer || (deadlineMs !== null && limit > 0)))
             {
-                return idleOn(until, inbound, Math.max(0, limit));
+                return inbound.idleAsync(Math.max(0, limit), undefined, wakes);
             }
             if (!timer)
             {
-                // A nap's own timeout avoids both nested timer clamping and a posted
-                // message per lap. A hidden page keeps its unthrottled macrotasks.
+                // Nothing can run until the guest's own deadline: sleep to it,
+                // a look at most, so a message from the page that wakes a
+                // thread waits no longer than an idle machine's look. A hidden
+                // page keeps its macrotasks, which nothing throttles.
                 if (nap && sleep && deadlineMs !== null && deadlineMs > 0 && !hidden())
                 {
                     counts.napped = (counts.napped ?? 0) + 1;
@@ -366,7 +333,22 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
                 }
                 return macrotask();
             }
-            return waitForDevice(limit, wakes);
+            // Bound the gap between guest device updates even without input.
+            /** @type {{ clear?: () => void } | undefined} */
+            const watch = wakes.length ? {} : undefined;
+            const look = timedWait({
+                hidden,
+                macrotask,
+                timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
+                    const deadline = timerAt(deadlineOf(limit), resolve);
+                    if (watch)
+                    {
+                        watch.clear = deadline.clear;
+                    }
+                })),
+            });
+            return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
+                : look;
         },
     };
 }
@@ -512,6 +494,15 @@ export function spaceAbove(imageEnd, imageBase = 0){
  * roadmap/decisions.md (A42).
  */
 export const MINIMUM_STACK_RESERVE = 0x100000;
+
+/**
+ * How far below its stack's top the first thread begins, a frame more of stack for it. The
+ * frame at the top is followed by none of the stack's, so its entry in the frame table has
+ * SEAM: every access to it by a pointer is looked at apart, twice the instructions of a loop
+ * over a buffer there. Left empty, it still ends the stack where the thread block says. In a
+ * 64-bit process alone: a 32-bit one's run has no such entry.
+ */
+const ABOVE_FIRST_FRAME = 0x10000;
 
 /**
  * The stack a thread of an image linked for `reserve` gets.
@@ -1431,7 +1422,7 @@ function handedDown(options){
     const all = options.inheritedHandles ?? [
         ...(options.pipeEnds ?? []).map((/** @type {any} */ end)=>({
             handle: end.handle, type: 'pipe', object: pipeStandIn(end.id, end),
-            flags: end.flags })),
+            flags: end.flags, consoleOnly: end.consoleOnly })),
         ...options.inheritedFiles ?? []];
     if (!options.consoleHandles && !options.standardHandles)
     {
@@ -1559,7 +1550,9 @@ async function buildApp(options){
     // a program was linked for is a megabyte or more and the megabyte under the
     // image will not hold several of them.
     const STACK_POOL_WHOLE = 0x04000000;
-    const mainStack = placeMainStack(mainImage.stackReserve, STACK_POOL_START, STACK_POOL_WHOLE);
+    const aboveFirst = long ? ABOVE_FIRST_FRAME : 0;
+    const mainStack = placeMainStack(mainImage.stackReserve + aboveFirst, STACK_POOL_START,
+        STACK_POOL_WHOLE);
     const STACK_POOL_BASE = mainStack.poolBase;
     const STACK_POOL_SIZE = mainStack.poolSize;
     // What each of them gets: what the image was linked to expect, floored so a
@@ -1729,7 +1722,7 @@ async function buildApp(options){
         return {
             images,
             mainStack: mainStack.initialStack === undefined
-                ? Math.max(mainImage.stackReserve >>> 0, 0x10000)
+                ? Math.max(mainImage.stackReserve >>> 0, 0x10000) + aboveFirst
                 : mainStack.initialStack - STACK_POOL_START,
             heap: heapTouched(),
         };
@@ -2285,7 +2278,7 @@ async function buildApp(options){
 
     const filesystem = core.api('filesystem');
     const registryInherited = core.api('win32').registryInherited?.() ?? false;
-    const { seeded, saver, stopSavingRegistry } = await openSession({ options, events, filesystem,
+    const { seeded, stopSaving } = await openSession({ options, events, filesystem,
         registry: core.api('win32').registry(), inherited: registryInherited,
         standing: filesystem.inherited?.() ?? false, system: options.system });
     // A saved session restored the registry whole, with the client a past run
@@ -2418,7 +2411,8 @@ async function buildApp(options){
     // layout question rather than something to honour silently.
     const stackRoom = initialStack - (mainStack.initialStack === undefined
         ? thunkBase + cpu.layout.thunkCapacity : STACK_POOL_START);
-    const stackSize = Math.min(stackReserveOf(mainImage.stackReserve), stackRoom);
+    const stackSize = Math.min(stackReserveOf(mainImage.stackReserve) + aboveFirst,
+        stackRoom);
 
     memory.register({
         name: 'entry-vector', base: entryVector, size: long ? 8 : 4,
@@ -3274,7 +3268,8 @@ async function buildApp(options){
     // Its id the one the parent was told, for a child.
     const mainThread = kernel.createThread({
         entry: start,
-        stackTop: initialStack,
+        stackTop: initialStack - aboveFirst,
+        stackBase: initialStack,
         stackLimit: initialStack - stackSize,
         name: 'main',
         id: options.mainThreadId,
@@ -3497,7 +3492,7 @@ async function buildApp(options){
         const soonest = thread === null ? timer
             : timer === null || thread <= timer ? thread : timer;
         let wall = soonest === null ? null : Math.max(0, soonest - clock.virtualTime());
-        const feeding = filmTickedAt !== -Infinity && clockSource() - filmTickedAt < FILM_ACTIVE_MS
+        const feeding = clockSource() - filmTickedAt < FILM_ACTIVE_MS
             || (soundOutput()?.tracks() ?? 0) > 0;
         if (feeding && (wall === null || wall > DEVICE_LOOK_MS))
         {
@@ -3595,8 +3590,8 @@ async function buildApp(options){
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
-        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun, saver,
-        showVideoFrame, soundOutput, stopSavingRegistry, systemLibraries, translationStore,
+        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
+        showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries,
         // The machine its children run on: a system program's width there.
         machine: options.machine ?? (processBits === 64 ? 'amd64' : 'x86'),
@@ -5039,12 +5034,13 @@ async function startApp(options, onFailure){
          * them.
          */
         dispose: ()=>stopProcesses()
+            // The last save reads its files of the bundle and the page file.
+            .then(()=>/** @type {any} */ (system).session?.saved)
             .then(()=>{
                 // The run is over: what its last processes held goes with them.
                 [...serving.values()].map(line=>line.current).concat(current)
                     .forEach(processGone);
                 system.bundle?.stop();
-                // Closed once the last save under way has read its files.
                 if (!options.system)
                 {
                     system.processDirectory?.clear();

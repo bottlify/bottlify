@@ -129,11 +129,10 @@ const PREDICATE_QUERIES = new Set([
 ]);
 
 /**
- * @typedef {Object} DeviceOptions
+ * @typedef {Object} DeviceSettings
  * @property {any} [adapter]   The adapter the device runs on; one is made if absent.
  * @property {(format: number, sampleCount: number) => number} [multisampleQualityLevels]
  * @property {import('./dxgi.js').FactoryOptions} [factoryOptions]
- * @property {any} [backend]   The GPU backend; absent, the device keeps state and never draws.
  * @property {(descriptor: object) => any} [createSampler]
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  *     Where a call that succeeded without doing all it promises is reported.
@@ -153,11 +152,18 @@ const PREDICATE_QUERIES = new Set([
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
  * @property {import('./render.js').GuestStorage} [guest]  Guest memory for the bytes of
  *     the resources a program maps, which a map then hands out as they are.
- * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
- *     Where each resource's bytes are held for its life: the run's cache
- *     (`cache/scratch.js` `hold`).
  * @property {ReturnType<typeof createSharing>} [sharing]  The shared resources of every
  *     device made with the same options (`sharing.js`).
+ */
+
+/**
+ * A device's options: one that draws is handed the run's holds with its backend.
+ *
+ * @typedef {(name: string, length: number) => import('../../cache/scratch.js').Held} Holds
+ * @typedef {DeviceSettings & ({ backend?: null, holds?: Holds } | {
+ *     backend: object, holds: Holds })} DeviceOptions
+ *     `backend`: the GPU's; without one the device keeps state and never draws. `holds`: where
+ *     each resource's bytes are held for its life, the run's cache (`cache/scratch.js` `hold`)
  */
 
 /**

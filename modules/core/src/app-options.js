@@ -7,8 +7,7 @@
 /**
  * A wait on the run's turn bell. When racing another event, the caller
  * supplies a watch to receive the cancellation of just this wait.
- * @typedef {((ms: number, watch?: { clear?: () => void }) => Promise<unknown>) &
- *     { wake?: () => void }} Nap  The run's bell can also wake its naps directly.
+ * @typedef {(ms: number, watch?: { clear?: () => void }) => Promise<unknown>} Nap
  */
 
 /**
@@ -352,7 +351,7 @@
  *           standard handles, duplicated for it (`consoleOnly`), its own when it
  *           is a console program; a window program has none (`handedDown`).
  * @property {{ handle: number, side: 'server' | 'client', canRead: boolean, canWrite: boolean,
- *     messages: boolean, flags?: number }[]} [pipeEnds]
+ *     messages: boolean, flags?: number, consoleOnly?: boolean }[]} [pipeEnds]
  *           The pipe ends a child in a worker of its own inherits, under the
  *           parent's numbers: served where the parent holds them, across the
  *           link (`system.pipes`), and held here as stand-ins.
@@ -530,11 +529,6 @@
  *     `timer` is the page's own distinction, between a machine that has
  *     stopped retiring instructions and one still spinning through turns,
  *     which its default wait needs.
- * @property {boolean} [yieldsOnWait]  A wait with sleep false is just a yield.
- *     While asleep for a deadline the event loop can run too.
- * @property {() => void} [wake]  End a timer wait on a host answer.
- *     With this the loop rings the sleeper directly instead of giving it
- *     a promise for the same answer among `wakes`.
  * @property {(count: number) => void} [machines]
  *     How many machines take turns on the thread now, told whenever it
  *     changes: a pacing that may block the thread to wait must not while

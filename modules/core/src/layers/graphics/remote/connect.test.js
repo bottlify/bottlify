@@ -264,7 +264,7 @@ test('a frame the worker sends back is presented as one drawn here, its texture 
     const device = fakeDevice();
     /** @type {any[]} */
     const shown = [];
-    const end = connectIn({ worker, device, presentTo: frame=>shown.push(frame) });
+    const end = connectIn({ worker, device, presentTo: frame=>shown.push({ ...frame }) });
     const pixels = new Uint8Array(256 * 2);
     worker.answer({ type: 'frame', pixels, bytesPerRow: 256, width: 2, height: 2, frameIndex: 4,
         format: 'bgra8unorm' });
@@ -382,7 +382,7 @@ test('a frame the worker counted is presented with no picture, and nothing is dr
     const device = fakeDevice();
     /** @type {any[]} */
     const shown = [];
-    const end = connectIn({ worker, device, presentTo: frame=>shown.push(frame),
+    const end = connectIn({ worker, device, presentTo: frame=>shown.push({ ...frame }),
         source: 3 });
     worker.answer({ type: 'frame', frameIndex: 9, source: 3 });
     assert.deepEqual(shown, [{ surface: null, frameIndex: 9, source: 3 }]);
@@ -403,7 +403,7 @@ test('a picture this thread\'s device refuses has the worker send bytes from the
         };
         /** @type {any[]} */
         const shown = [];
-        const end = connectIn({ worker, device, presentTo: frame=>shown.push(frame) });
+        const end = connectIn({ worker, device, presentTo: frame=>shown.push({ ...frame }) });
         let closed = false;
         const bitmap = { width: 2, height: 2, close: ()=>{
             closed = true;
@@ -460,7 +460,7 @@ test('on the run\'s link a frame read back comes as its place in the run\'s memo
     /** @type {any[]} */
     const shown = [];
     const end = connectIn({ worker, link: linked.link, device,
-        presentTo: frame=>shown.push(frame) });
+        presentTo: frame=>shown.push({ ...frame }) });
     try
     {
         linked.worker.pump();

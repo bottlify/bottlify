@@ -25,10 +25,8 @@ function callbacks(threads){
         cpu: { readReg32: ()=>0, bits: ()=>32 },
         kernel: {
             threads: ()=>threads,
-            /** @param {any} thread @param {number} eip @param {number} esp
-             * @param {number} [returnValue] @param {any} [registers] */
-            scheduleResume: (thread, eip, esp, returnValue, registers)=>
-                resumed.push([thread.name, { eip, esp, returnValue, registers }]),
+            /** @param {any} thread @param {any} where */
+            scheduleResume: (thread, where)=>resumed.push([thread.name, where]),
         },
         memory: {
             /** @param {number} address @param {number} value */
@@ -73,9 +71,8 @@ test('a call that answered is no longer named as holding anything', ()=>{
     const report = made.diagnostics();
     assert.equal(report.suspended, 0);
     assert.deepEqual(report.suspendedCalls, []);
-    assert.deepEqual(resumed, [
-        ['thread-2', { eip: 0x50, esp: 0x40, returnValue: 7, registers: undefined }],
-    ], 'and the thread went back to its own code where the call left it');
+    assert.deepEqual(resumed, [['thread-2', { eip: 0x50, esp: 0x40, returnValue: 7 }]],
+        'and the thread went back to its own code where the call left it');
 });
 
 test('a driver waiting for an answer is woken by the next call that finishes', async()=>{
@@ -328,7 +325,7 @@ test('a transfer abandons every call below the line and keeps every one above it
     assert.deepEqual(made.diagnostics().suspendedCalls.map((/** @type {any} */ call)=>call.name),
         ['USER32.dll!DispatchMessageA'], 'the dispatch the procedure runs under is still waiting');
     assert.deepEqual(resumed.at(-1), ['main', {
-        eip: 0x402200, esp: 0x2ff500, returnValue: undefined, registers: { ebp: 0x2ff5a0 },
+        eip: 0x402200, esp: 0x2ff500, registers: { ebp: 0x2ff5a0 },
     }]);
 
     // The procedure returns to its sentinel normally afterwards: the frame it
@@ -390,7 +387,7 @@ test('a catch the guest jumped to itself is seen at the thread\'s next wait', ()
     // to the continuation, and neither the throw nor the handler's callback
     // returns. The thread's next host call stands above both, and a wait
     // there is a wait for the host -- not a callback the scheduler runs.
-    const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackTop: 0x300000 });
+    const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackBase: 0x300000 });
     const { made } = callbacks([main]);
     made.reserve();
     // Each handler builds its callback's frame, then suspends.
@@ -417,7 +414,7 @@ test('a catch the guest jumped to itself is seen at the thread\'s next wait', ()
 });
 
 test('a wait made with nothing open but abandoned frames is a wait for the host', ()=>{
-    const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackTop: 0x300000 });
+    const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackBase: 0x300000 });
     const { made } = callbacks([main]);
     made.reserve();
     made.call({ thread: main, entry: 0x403000, args: [1, 2], stackAtRest: 0x2ff100 });
@@ -430,7 +427,7 @@ test('a wait made with nothing open but abandoned frames is a wait for the host'
 });
 
 test('a call made on a fiber\'s stack leaves the thread\'s own frames alone', ()=>{
-    const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackTop: 0x300000 });
+    const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackBase: 0x300000 });
     const { made } = callbacks([main]);
     made.reserve();
     made.call({ thread: main, entry: 0x403000, args: [1], stackAtRest: 0x2ff100 });
@@ -446,7 +443,7 @@ test('a call that builds its callback before it suspends keeps it', ()=>{
     // An enumeration calls the guest back from its handler, and only then
     // is it suspended: the frame stands below the call's own stack, and it
     // is the callback the thread is about to run, not one it jumped out of.
-    const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackTop: 0x300000 });
+    const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackBase: 0x300000 });
     const { made } = callbacks([main]);
     made.reserve();
     made.call({ thread: main, entry: 0x403000, args: [1, 2, 3, 4], stackAtRest: 0x2ff7e0 });
@@ -459,7 +456,7 @@ test('a call that builds its callback before it suspends keeps it', ()=>{
 
 /** A thread with a stack, and the callbacks of a process of it. */
 function oneThread(){
-    const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackTop: 0x300000 });
+    const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackBase: 0x300000 });
     const { made } = callbacks([main]);
     made.reserve();
     const looking = lookingForAnswer(made);
@@ -585,8 +582,8 @@ test('a call is answered in its turn as by a loop that waits for every one, but 
 test('a call running the guest it called back waits on nothing from the host', ()=>{
     // A server's message window dispatching a COM method: two calls out, the
     // guest at work under both, and nothing for a run loop to wait for.
-    const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackTop: 0x300000 });
-    const worker = /** @type {any} */ ({ name: 'worker', stackLimit: 0x100000, stackTop: 0x200000 });
+    const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackBase: 0x300000 });
+    const worker = /** @type {any} */ ({ name: 'worker', stackLimit: 0x100000, stackBase: 0x200000 });
     const { made } = callbacks([main, worker]);
     made.reserve();
     made.call({ thread: main, entry: 0x402000, args: [1, 2, 3, 4], stackAtRest: 0x2ff7e0 });
@@ -639,8 +636,8 @@ test('a 64-bit routine is handed a negative argument sign-extended, any other ze
             cpu: { readReg32: ()=>0, bits: ()=>64 },
             kernel: {
                 threads: ()=>[],
-                /** @param {any} who @param {number} eip @param {number} esp */
-                scheduleResume: (who, eip, esp)=>resumed.push({ eip, esp }),
+                /** @param {any} who @param {any} where */
+                scheduleResume: (who, where)=>resumed.push(where),
             },
             memory: {
                 /** @param {number} address @param {number} value */
@@ -677,8 +674,8 @@ test('a 64-bit routine is handed a quadword whole: an argument that came into th
         cpu: { readReg32: ()=>0, bits: ()=>64 },
         kernel: {
             threads: ()=>[],
-            /** @param {any} who @param {number} eip @param {number} esp */
-            scheduleResume: (who, eip, esp)=>resumed.push({ eip, esp }),
+            /** @param {any} who @param {any} where */
+            scheduleResume: (who, where)=>resumed.push(where),
         },
         memory: {
             /** @param {number} address @param {number} value */
@@ -707,7 +704,7 @@ test('a 64-bit routine is handed a quadword whole: an argument that came into th
 
 test('a callback checks live thread records without a snapshot', ()=>{
     const main = thread('main');
-    const gone = { name: 'gone', state: 'terminated', stackLimit: 0x1000, stackTop: 0x3000 };
+    const gone = { name: 'gone', state: 'terminated', stackLimit: 0x1000, stackBase: 0x3000 };
     const threads = [main, gone];
     let writes = 0;
     const made = createCallbacks({

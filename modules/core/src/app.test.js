@@ -2602,32 +2602,6 @@ test('a DLL resource keeps its owner with a null or different loaded module', ()
     assert.equal(lookup.resourceValue(main.base, handle, false), null);
 });
 
-test('a host answer wakes the machine without waking the page reader', async()=>{
-    const page = openDoorbell(createDoorbell());
-    const nap = napOn(openDoorbell(createDoorbell()));
-    let posts = 0;
-    let closed = false;
-    const inbound = { closed: ()=>closed, pump: ()=>posts,
-        idleAsync: (ms = Infinity)=>page.waitAsync(page.seen(), ms) };
-    let turns = 0;
-    const pacing = pagePacing({ macrotask: async()=>{ turns++; }, hidden: ()=>false, inbound,
-        nap, lookMs: 500 });
-    const answer = pacing.wake;
-    assert.ok(answer);
-    const before = page.seen();
-    const idle = { timer: true, sleep: true, deadlineMs: null, wakes: [] };
-    const sleeping = pacing.wait(idle);
-    answer();
-    assert.equal(await sleeping, 'woke');
-    assert.equal(page.seen(), before);
-    posts = 1;
-    await pacing.wait(idle);
-    posts = 0;
-    closed = true;
-    await pacing.wait(idle);
-    assert.equal(turns, 2, 'a page post or close takes a turn without sleeping');
-});
-
 test('page link waits observe the guest deadline and the limit for other devices', async()=>{
     /** @type {number[]} */
     const limits = [];

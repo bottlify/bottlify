@@ -15,14 +15,16 @@
 
 import { setTimeout as sleep } from 'node:timers/promises';
 import '../../modules/cork/src/testing/workspace.preload.js';
-import { createApp, pagePacing } from '../../modules/core/src/app.js';
+import { createApp } from '../../modules/core/src/app.js';
+import { enginePacing } from '../../modules/core/src/host/engine-pacing.js';
 import { graphicsThread } from '../../modules/core/src/host/graphics-thread.fixture.js';
 import { openEngineEnd, placePageLink } from '../../modules/core/src/host/page-link.js';
-import { WORKER_YIELD_MS } from '../../modules/core/src/host/serve.js';
 import { createFakeDevice }
     from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js';
 import { INPUT_CALLS } from '../fixtures/input-program.mjs';
+import { RATE } from '../fixtures/tone-program.mjs';
 import { ENDLESS } from '../lib/endless-programs.mjs';
+import { listen } from '../lib/audio-thread.mjs';
 import { heapSites } from '../lib/heap-sites.mjs';
 import { MAIN, sampleHeaps } from '../lib/node-heaps.mjs';
 import { INTERVAL, seesWhatItMade } from './check-garbage.mjs';
@@ -46,6 +48,7 @@ const frames = (/** @type {any} */ app)=>metricsOf(app, 'graphics').worker.recei
  * @type {Record<string, (app: any) => number>}
  */
 const STEPS = { threads: hostCalls, input: app=>hostCalls(app) / INPUT_CALLS, sound: turns,
+    'sound-heard': turns, 'sound-voices': turns, 'sound-waves': turns, 'sound-stream': turns,
     gl: frames, d3d8: frames, d3d9: frames };
 
 /** A thread by what it does. @param {string} name */
@@ -81,11 +84,12 @@ setInterval(()=>{
 Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
     createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
 const app = await createApp({ executable: scenario.program(), imagePath: 'C:\\step.exe',
-    // The same link and sleep bell as the engine worker (`serve.js`).
     onRunMemory: (/** @type {any} */ run, /** @type {() => Promise<void>} */ turn,
-        /** @type {import('../../modules/core/src/app-options.js').Nap} */ nap)=>({
-        pacing: pagePacing({ macrotask: turn, nap, hidden: ()=>false, yieldMs: WORKER_YIELD_MS,
-            inbound: openEngineEnd(placePageLink(run).a, {}, undefined, run).link }) }),
+        /** @type {import('../../modules/core/src/app-options.js').Nap} */ nap)=>enginePacing({
+        run, turn, nap, threaded: true, hidden: ()=>false,
+        link: openEngineEnd(placePageLink(run).a, {}, undefined, run).link }).options,
+    ...(scenario.windows ? { windows: /** @type {any} */ (scenario.windows) } : {}),
+    ...(scenario.heard ? { audio: { drained: true, sampleRate: RATE } } : {}),
     ...(scenario.cores ? { cpu: { cores: scenario.cores }, cork: { config: { workerUrl:
         new URL('../../modules/cork/src/runtime/translator.worker.js', import.meta.url).href } } }
         : {}),
@@ -93,6 +97,10 @@ const app = await createApp({ executable: scenario.program(), imagePath: 'C:\\st
         adapter: { vendor: 'fake', architecture: '', description: 'stand-in' },
         ...(scenario.graphics ? { openWorker: graphicsThread({ frames: 'none' }).openWorker }
             : {}) } });
+if (scenario.heard)
+{
+    await listen(app.soundOutput(), { rate: RATE, burst: 8 });
+}
 /** Why the program is not running any more, if it is not. */
 let ended = '';
 app.run({ maxTurns: Infinity }).then((/** @type {number} */ code)=>{
@@ -138,9 +146,10 @@ for (let window = 0; window < WINDOWS; window++)
     const sites = {};
     for (const { name: thread, profile } of profiles)
     {
-        // The fake GPU, the programs' fixtures and this script are no thread of the engine's.
+        // The fake GPU, the programs' fixtures, the audio thread's bundler and this script are no
+    // thread of the engine's.
         const found = heapSites(profile, { interval: INTERVAL, host: false,
-            without: /\/fake-device\.js$|\/tools\/(checks|fixtures|lib)\// });
+            without: /\/fake-device\.js$|\/tools\/(checks|fixtures|lib)\/|\/node_modules\/esbuild\// });
         (sites[kindOf(thread)] ??= []).push(...found.sites.map(one=>{
             const numbers = one.numbers ?? 0;
             const bytes = what === 'numbers' ? numbers : one.bytes - numbers;

@@ -31,11 +31,7 @@
  * Exits 1 on any difference.
  */
 
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { launchWithGpu, shutdown } from '../lib/browser.mjs';
-import { CdpEndpoint } from '../lib/cdp.mjs';
-import { serveStatic } from '../lib/server.mjs';
+import { onGatePage } from './gate-page.mjs';
 import {
     add, assemble, dclInput, dclInputPs, dclOutput, dclOutputSiv, mov, o, ret, v,
 } from '../../modules/core/src/layers/graphics/d3d10/shader-fixtures.js';
@@ -55,7 +51,6 @@ const RGBA32_FLOAT = 2;
  */
 const SMALL_FLOATS = [[0, 6], [11, 6], [22, 5]];
 
-const TOOL_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
 
 /** @param {string} format a WebGPU vertex format @returns {number} a COMPONENT_TYPE */
 const componentTypeOf = format=>(format.startsWith('uint') ? COMPONENT_TYPE.UINT
@@ -218,7 +213,7 @@ function caseOf(seed){
 function pageRunner(){
     const page = /** @type {any} */ (globalThis);
     page.pullDevice = (async()=>{
-        const adapter = await navigator.gpu?.requestAdapter();
+        const adapter = await /** @type {any} */ (navigator).gpu?.requestAdapter();
         return adapter ? { device: await adapter.requestDevice() } : { error: 'no adapter' };
     })();
     /** @param {any} scene */
@@ -229,39 +224,10 @@ function pageRunner(){
             return { error: opened.error };
         }
         const device = opened.device;
-        const { D3D11CreateDevice } = await import('/src/layers/graphics/d3d10/device.js');
-        const { createBackend } = await import('/src/layers/graphics/webgpu/backend.js');
-        // The backend's rooms, held in a real cache as a run's are.
-        const { testScratch } = await import('/src/layers/cache/testing.fixture.js');
-        /** @type {string[]} */
-        const said = [];
-        device.pushErrorScope('validation');
-        const backend = createBackend({ scratches: testScratch,
-            device, queue: device.queue, presentTo: ()=>{} });
-        /** @type {any} */
-        const out = { wantDevice: true, wantContext: true };
-        const hr = D3D11CreateDevice(null, 1, null, 0, [0xb000], out, {
-            backend,
-            createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
-            createTexture: (/** @type {any} */ descriptor)=>device.createTexture(descriptor),
-            divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
-                said.push(detail),
-        });
-        if (hr !== 0)
-        {
-            return { error: `D3D11CreateDevice answered ${hr}` };
-        }
-        const d3d = out.device;
-        const context = out.context;
+        const { openDrawingDevice } = await import('/sandbox/drawing-device.mjs');
+        const { d3d, context, said, check, texelsOf, failure } = openDrawingDevice(device);
         /** @type {any} */
         const made = {};
-        /** @param {string} what @param {number} answer */
-        const check = (what, answer)=>{
-            if (answer !== 0)
-            {
-                throw new Error(`${what} answered ${answer >>> 0}`);
-            }
-        };
         /** @param {Uint8Array} bytes @param {number} [misc] */
         const buffer = (bytes, misc = 0)=>{
             check('CreateBuffer', d3d.CreateBuffer({ ByteWidth: bytes.length, Usage: 0,
@@ -318,44 +284,11 @@ function pageRunner(){
             {
                 context.DrawInstanced(width, height, scene.startVertex, arm.startInstance);
             }
-            check('staging', d3d.CreateTexture2D({ Width: width, Height: height, MipLevels: 1,
-                ArraySize: 1, Format: 3, SampleDesc: { Count: 1, Quality: 0 }, Usage: 3,
-                BindFlags: 0, CPUAccessFlags: 0x20000, MiscFlags: 0 }, null, made));
-            const staging = made.resource;
-            context.CopyResource(staging, target);
-            context.Flush();
-            await d3d.idle();
-            /** @type {any} */
-            const mapped = {};
-            check('Map', await staging.Map(0, 1, 0, mapped));
-            const words = new Uint32Array(mapped.data.slice().buffer);
-            /** @type {number[]} */
-            const pixels = [];
-            for (let y = 0; y < height; y++)
-            {
-                for (let x = 0; x < width * 4; x++)
-                {
-                    pixels.push(words[y * mapped.rowPitch / 4 + x]);
-                }
-            }
-            results.push(pixels);
+            results.push(await texelsOf(target, width, height, 3, 4));
         }
-        const failure = await device.popErrorScope();
-        return { results, said, error: failure?.message ?? null };
+        const refused = await failure();
+        return { results, said, error: refused };
     };
-}
-
-/** @param {any} cdp @param {string} sessionId @param {string} expression */
-async function evaluate(cdp, sessionId, expression){
-    const answer = await cdp.send('Runtime.evaluate', {
-        expression: `${expression}.then(r => JSON.stringify(r))`,
-        awaitPromise: true, returnByValue: true,
-    }, sessionId);
-    if (answer.exceptionDetails)
-    {
-        throw new Error(`page threw: ${JSON.stringify(answer.exceptionDetails)}`);
-    }
-    return JSON.parse(answer.result.value);
 }
 
 async function main(){
@@ -365,37 +298,8 @@ async function main(){
     };
     const cases = argument('--cases', 60);
     const firstSeed = argument('--seed', 1);
-    const server = await serveStatic({ sandboxDir: TOOL_ROOT,
-        srcDir: resolve(TOOL_ROOT, '../../modules/core/src') });
-    const browser = await launchWithGpu({ headed: process.argv.includes('--headed') });
-    /** @type {CdpEndpoint | null} */
-    let cdp = null;
     let failed = 0;
-    try
-    {
-        cdp = new CdpEndpoint(browser.browserWs);
-        await cdp.open();
-        const { targetId } = await cdp.send('Target.createTarget',
-            { url: `http://127.0.0.1:${server.port}/sandbox/shader-gate.html` });
-        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-        await cdp.send('Runtime.enable', {}, sessionId);
-        for (let tries = 0; ; tries++)
-        {
-            const loaded = await cdp.send('Runtime.evaluate', {
-                expression: 'document.readyState === \'complete\'', returnByValue: true,
-            }, sessionId);
-            if (loaded.result?.value === true)
-            {
-                break;
-            }
-            if (tries > 100)
-            {
-                throw new Error('the gate page did not load');
-            }
-            await new Promise(done=>setTimeout(done, 100));
-        }
-        await cdp.send('Runtime.evaluate', { expression: `(${pageRunner.toString()})(); null` },
-            sessionId);
+    await onGatePage([pageRunner], async call=>{
         /** @type {Record<string, number>} */
         const kinds = { pulled: 0, indirect: 0, stepped: 0, everyInstance: 0, pulledOnly: 0 };
         for (let seed = firstSeed; seed < firstSeed + cases; seed++)
@@ -406,7 +310,7 @@ async function main(){
             kinds.indirect += scene.indirect ? 1 : 0;
             kinds.stepped += scene.perInstance && scene.rate > 1 ? 1 : 0;
             kinds.everyInstance += scene.perInstance && scene.rate === 0 ? 1 : 0;
-            const got = await evaluate(cdp, sessionId, `pullRun(${JSON.stringify(scene)})`);
+            const got = await call('pullRun', scene);
             const [laid, packed] = got.results ?? [[], []];
             const drawn = laid.length > 0 && laid.every((/** @type {number} */ word,
                 /** @type {number} */ at)=>word === packed[at])
@@ -425,13 +329,7 @@ async function main(){
         }
         console.log(`${cases - failed} of ${cases} cases drew the same bits both ways`
             + ` (${JSON.stringify(kinds)})`);
-    }
-    finally
-    {
-        cdp?.close();
-        await shutdown(browser);
-        await server.close();
-    }
+    });
     process.exitCode = failed === 0 ? 0 : 1;
 }
 

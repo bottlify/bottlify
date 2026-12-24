@@ -962,8 +962,14 @@ export function createProcessFunctions(host){
             const FROM_ADDRESS = 4;
             const asked = flags >>> 0;
             const both = PIN | UNCHANGED_REFCOUNT;
-            if ((out >>> 0) === 0 || (asked & both) === both)
+            if ((out >>> 0) === 0 || (asked & both) === both
+                || (asked & ~(both | FROM_ADDRESS)) !== 0)
             {
+                // Refused with somewhere to say it, it says no module.
+                if (wholeAddress(out) !== 0)
+                {
+                    guest.setPtr(wholeAddress(out), 0);
+                }
                 setError(ERROR_INVALID_PARAMETER);
                 return 0;
             }
@@ -1728,14 +1734,14 @@ export function createProcessFunctions(host){
         Sleep: {
             sig: 'VOID Sleep(DWORD dwMilliseconds)',
             /** @param {number[]} args */
-            handler: args=>{
+            handler: ([milliseconds])=>{
                 // Zero gives the rest of the turn to another thread ready to
                 // run, and returns at once when there is none. Answered at once
                 // always, a thread polling for another's work -- WaitForSingle-
                 // Object(h, 0) then Sleep(0), round and round -- spun out its
                 // whole turn while the thread it waited for stood in the queue:
                 // millions of calls a second, and a world loading at a crawl.
-                const wait = wholeAddress(args[0]);
+                const wait = wholeAddress(milliseconds);
                 if (wait === 0)
                 {
                     return host.yieldTurn?.() ? host.park() : 0;
