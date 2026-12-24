@@ -266,6 +266,8 @@ const IMPORTS = {
 const PROGRAMS = [
     { name: 'variadic', source: 'variadic.c', cxx: false },
     { name: 'variadic64', source: 'variadic.c', cxx: false, x64: true },
+    { name: 'textforms', source: 'textforms.c', cxx: false },
+    { name: 'textforms64', source: 'textforms.c', cxx: false, x64: true },
     { name: 'seh', source: 'seh.c', cxx: false },
     { name: 'cxxeh', source: 'cxxeh.cpp', cxx: true },
     { name: 'unhandled', source: 'unhandled.cpp', cxx: true },

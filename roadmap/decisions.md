@@ -2503,10 +2503,12 @@ failure - an empty handler is how games live with the check. With no handler the
 `_invoke_watson` ends it, STATUS_INVALID_CRUNTIME_PARAMETER (0xC0000417). msvcrt.dll keeps no
 handler, so its same functions answer EINVAL and go on. The refusal is found where every function
 of the runtimes says it, the errno set to EINVAL during a call that came through MSVCR80's or
-ucrtbase's export (`msvcrt/invalid-parameter.js`); a call one function of a runtime makes into
+ucrtbase's export (`msvcrt/invalid-parameter.js`); the secure printers refuse a buffer too small
+the same way with errno ERANGE, unless the count asks for the text cut (`_TRUNCATE`); a call one function of a runtime makes into
 another belongs to the call the program made. The ending is loud on purpose: an error in the
 journal names the function and its arguments, because a parameter Windows lets through and ours
-refuses is a defect of our check, not something to stay quiet about. *2026-11-15.*
+refuses is a defect of our check, not something to stay quiet about. *2026-11-15, the secure
+printers' ERANGE 2026-12-24.*
 
 **A256. A static import of a library found nowhere and carried by no Windows ends the process at
 its start with STATUS_DLL_NOT_FOUND; one Windows carries and the engine does not recreate lets it

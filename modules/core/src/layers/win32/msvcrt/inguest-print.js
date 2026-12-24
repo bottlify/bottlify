@@ -63,6 +63,10 @@ const isLetter = (/** @type {number} */ c)=>((c | 32) >= 97 && (c | 32) <= 122 ?
 const isInteger = (/** @type {number} */ c)=>(c === 100 || c === 105 || c === 111
     || c === 117 || c === 120 || c === 88 ? 1 : 0);
 
+/** Whether a byte is a conversion the code here renders: an integer or "csCSpn%". */
+const isRendered = (/** @type {number} */ c)=>(isInteger(c) !== 0 || c === 99 || c === 115
+    || c === 67 || c === 83 || c === 112 || c === 110 || c === 37 ? 1 : 0);
+
 /**
  * 1 when every conversion of a format is one `printInto` renders, else 0.
  *
@@ -199,12 +203,9 @@ export function formatInGuest({ u8, pointerBytes }, format){
         {
             return 0;
         }
-        // A double, and %a's and %F's too: the universal runtime writes them
-        // as numbers where msvcrt writes the letter, which the host's
-        // printer knows by the call's style.
-        if (conversion === 90 || conversion === 101 || conversion === 69 || conversion === 102
-            || conversion === 103 || conversion === 71 || conversion === 97 || conversion === 65
-            || conversion === 70)
+        // A double, %F and %a, which the runtimes read apart, and one no runtime knows,
+        // which a strict printer refuses: the host's.
+        if (isRendered(conversion) === 0)
         {
             return 0;
         }
@@ -692,16 +693,15 @@ export function _vsnprintf({ u8, u32, ptr, setU8, setU32, host, pointerBytes }, 
     {
         return host();
     }
+    // No room for the terminator is said by errno too, which is the handler's: known before
+    // anything is written, for a text printed over what it is made of.
+    if (printInto({ u8, u32, ptr, setU8, setU32, pointerBytes }, 0, 0, format, list, 0) >= count)
+    {
+        return host();
+    }
     const total = printInto({ u8, u32, ptr, setU8, setU32, pointerBytes }, buffer, count, format,
         list, 1);
-    if (total < count)
-    {
-        setU8(buffer + total, 0);
-    }
-    if (total > count)
-    {
-        return -1;
-    }
+    setU8(buffer + total, 0);
     return total | 0;
 }
 
@@ -1016,12 +1016,9 @@ export function formatInGuestWide({ u16, pointerBytes }, format){
         {
             return 0;
         }
-        // A double, and %a's and %F's too: the universal runtime writes them
-        // as numbers where msvcrt writes the letter, which the host's
-        // printer knows by the call's style.
-        if (conversion === 90 || conversion === 101 || conversion === 69 || conversion === 102
-            || conversion === 103 || conversion === 71 || conversion === 97 || conversion === 65
-            || conversion === 70)
+        // A double, %F and %a, which the runtimes read apart, and one no runtime knows,
+        // which a strict printer refuses: the host's.
+        if (isRendered(conversion) === 0)
         {
             return 0;
         }
@@ -1491,20 +1488,20 @@ export function _vsnwprintf({ u16, u32, ptr, setU16, setU32, host, pointerBytes 
     {
         return host();
     }
-    const total = printIntoWide({ u16, u32, ptr, setU16, setU32, pointerBytes }, buffer,
-        buffer === 0 ? 0 : count, format, list, 1);
     if (buffer === 0)
     {
-        return total | 0;
+        return printIntoWide({ u16, u32, ptr, setU16, setU32, pointerBytes }, 0, 0, format, list,
+            1) | 0;
     }
-    if (total < count)
+    // As _vsnprintf: a text without room for its terminator is the handler's.
+    if (printIntoWide({ u16, u32, ptr, setU16, setU32, pointerBytes }, 0, 0, format, list, 0)
+        >= count)
     {
-        setU16(buffer + total * 2, 0);
+        return host();
     }
-    if (total > count)
-    {
-        return -1;
-    }
+    const total = printIntoWide({ u16, u32, ptr, setU16, setU32, pointerBytes }, buffer, count,
+        format, list, 1);
+    setU16(buffer + total * 2, 0);
     return total | 0;
 }
 

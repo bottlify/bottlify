@@ -171,6 +171,10 @@ export function createMsvcr80Functions(crt, host){
         // The heap functions this runtime added: _recalloc, the aligned ones'.
         .../** @type {any} */ (crt)[LATER_HEAP] ?? {},
         .../** @type {any} */ (crt)[LATER_PRINTERS] ?? {},
+        // swprintf with a size, which the C++ headers of these runtimes call by.
+        '?swprintf@@YAHPAGIPBGZZ': crt._snwprintf,
+        '?swprintf@@YAHPA_WIPB_WZZ': crt._snwprintf,
+        '?vswprintf@@YAHPA_WIPB_WPAD@Z': crt._vsnwprintf,
         // `__pioinfo` in this runtime's layout, over msvcrt's descriptors:
         // a program built against it reads `textmode` past the lock.
         ...(/** @type {any} */ (crt)[IOINFO_EXPORT]
@@ -221,16 +225,6 @@ export function createMsvcr80Functions(crt, host){
                 purecallHandler = wholeAddress(handler);
                 return before;
             },
-        },
-
-        /** `_vsnwprintf` under a locale this runtime has one of. */
-        _vswprintf_c_l: {
-            sig: 'int _vswprintf_c_l(wchar_t *buffer, size_t count, const wchar_t *format, '
-                + '_locale_t locale, va_list args)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([buffer, count, format, , list])=>
-                crt._vsnwprintf.handler([buffer, count, format, list]),
         },
 
         /**
@@ -371,21 +365,6 @@ export function createMsvcr80Functions(crt, host){
         _wsopen_s: openSecure(
             'errno_t _wsopen_s(int *fd, const wchar_t *path, int flags, int share, int mode)',
             '_wsopen'),
-
-        /** No format is EINVAL. */
-        vfprintf_s: {
-            sig: 'int vfprintf_s(FILE *stream, const char *format, va_list args)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([stream, format, list])=>{
-                if (wholeAddress(format) === 0)
-                {
-                    fail(EINVAL);
-                    return -1;
-                }
-                return crt.vfprintf.handler([stream, format, list]);
-            },
-        },
 
         // std::exception: msvcrt's exception class, which Visual C++ 2005
         // moved into the namespace without changing it.
