@@ -300,8 +300,9 @@ test('a cut whose place was not met again is met, the address before EIP left to
                     0x0f, 0x85, ...u32(-(turn.length + 6)), 0xff, 0x15, ...u32(iat('GetACP')),
                     0x6a, 0x00, 0xff, 0x15, ...u32(iat('ExitProcess'))];
             } });
-        const app = await createApp({ executable, exitNotice: false, cpu: { cores: 1, stretch: true },
-            cork: { config: { clock: 'virtual' } } });
+        const app = await createApp({ executable, exitNotice: false, cpu: { cores: 1,
+            stretch: true },
+        cork: { config: { clock: 'virtual' } } });
         const asked = app.debug.stretch({ from: 0, instructions: 5e7, proof: 1 });
         await app.run({ maxTurns: Number.MAX_SAFE_INTEGER });
         const { record } = await asked;
