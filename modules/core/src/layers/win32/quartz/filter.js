@@ -137,9 +137,6 @@ const PINDIR_OUTPUT = 1;
 
 const NAME_BYTES = MAX_NAME * 2;
 
-/** IPin's slots this calls on a peer, IUnknown's three counted. */
-const PIN = { QueryDirection: 9, EnumMediaTypes: 12 };
-
 /** ALLOCATOR_PROPERTIES: four LONGs. */
 const PROPERTIES_BYTES = 16;
 
@@ -1010,7 +1007,7 @@ export function createFilterBase(host){
         try
         {
             guest.setPtr(slot, 0);
-            if (!failed(await call(peer, PIN.EnumMediaTypes, [slot])))
+            if (!failed(await call(peer, VTABLE.PinEnumMediaTypes, [slot])))
             {
                 enumTypes = guest.ptr(slot);
             }
@@ -1135,7 +1132,7 @@ export function createFilterBase(host){
                 return VFW_E_TYPE_NOT_ACCEPTED;
             }
             const slot = host.allocate(4);
-            await call(peer, PIN.QueryDirection, [slot]);
+            await call(peer, VTABLE.PinQueryDirection, [slot]);
             const direction = guest.u32(slot);
             host.free(slot);
             if (direction !== PINDIR_OUTPUT)
