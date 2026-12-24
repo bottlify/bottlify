@@ -30,10 +30,15 @@ const THREADS = [['engine\'s thread', /\/game\/worker\.js/],
 export async function takeTab({ cdp, sessionId, page, path }){
     const ask = ()=>cdp.send('Runtime.evaluate', { awaitPromise: true, returnByValue: true,
         expression: 'window.__bottlify__.tabHeld()' }, sessionId, 120_000);
-    // The graphics worker says what it holds in an answer that comes after the first ask.
-    await ask();
-    await new Promise(done=>setTimeout(done, 1000));
-    const { result, exceptionDetails } = await ask();
+    // The graphics worker says what it holds in an answer that comes after an ask, a busy one's
+    // later: a run without one is not waited for longer.
+    let answer = await ask();
+    for (let tries = 0; tries < 10 && answer.result?.value && !answer.result.value.gpu; tries++)
+    {
+        await new Promise(done=>setTimeout(done, 1000));
+        answer = await ask();
+    }
+    const { result, exceptionDetails } = answer;
     /** @type {any} */
     const held = result?.value ?? null;
     if (held === null || 'error' in held)

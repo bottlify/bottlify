@@ -406,7 +406,8 @@ export async function playerGate({ only, seconds = 40, headed = false } = {}){
         const { cdp, sessionId } = shows;
         for (const name of names)
         {
-            const { samples, ends = false, ownDevice = false, concurrency = 1 }
+            const { samples, ends = false, ownDevice = false, concurrency = 1,
+                executors = 1 }
                 = STILL[name];
             try
             {
@@ -415,7 +416,7 @@ export async function playerGate({ only, seconds = 40, headed = false } = {}){
                 for (const way of WAYS)
                 {
                     shown.push(await picturesOf(cdp, `${base}?bottle=${name}&graphics=${way}`
-                        + `&concurrency=${concurrency}`,
+                        + `&concurrency=${concurrency}&cores=${executors}`,
                     ends, seconds, way === 'canvas').catch(e=>{
                         throw new Error(`${way}: ${e.message}`);
                     }));

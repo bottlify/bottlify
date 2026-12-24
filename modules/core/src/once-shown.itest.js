@@ -19,7 +19,7 @@ import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.
 /** Past the time a desktop draw is held back for a paint pass (`call-later.js`). */
 const LATE = 700;
 
-for (const api of ['d3d8', 'd3d9', 'ddraw7', 'd3d7'])
+for (const api of ['d3d8', 'd3d9', 'd3d11', 'ddraw7', 'd3d7'])
 {
     for (const [width, height] of [[640, 480], [320, 240]])
     {
