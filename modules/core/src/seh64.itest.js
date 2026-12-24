@@ -15,7 +15,8 @@
  * Run twice: where its relocations let the image be put, and with them
  * stripped at 0x140000000, in the process's space, where every frame's address, its
  * handler, its scope's filter and target and the address the exception was
- * raised at lie past 4 GiB and are whole only with every bit of them.
+ * raised at lie past 4 GiB and are whole only with every bit of them; and both again on a
+ * stack the program made past 4 GiB, where every record, context and callback lies there.
  */
 
 import { test } from 'node:test';
@@ -26,13 +27,14 @@ import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
 const FIXTURE = new URL('../test/fixtures/seh64.exe', import.meta.url);
 
-for (const wide of [false, true])
+for (const [wide, high] of [[false, false], [true, false], [false, true], [true, true]])
 {
     test(`a 64-bit program dispatches exceptions through its unwind tables${wide
-        ? ', its image past 4 GiB' : ''}`, { timeout: 120000 }, async t=>{
+        ? ', its image past 4 GiB' : ''}${high ? ', on a stack past 4 GiB' : ''}`,
+    { timeout: 120000 }, async t=>{
         const bytes = new Uint8Array(await readFile(FIXTURE));
         const app = await createApp({ executable: wide ? fixedPastFourGiB(bytes) : bytes,
-            commandLine: '"C:\\seh64.exe"' });
+            commandLine: `"C:\\seh64.exe"${high ? ' high' : ''}` });
         t.after(()=>app.dispose());
         /** @type {string[]} */
         const output = [];
@@ -41,6 +43,7 @@ for (const wide of [false, true])
         const code = await app.run({ timeoutMs: 100000 });
         const text = output.join('');
         assert.doesNotMatch(text, /FAIL/, text);
+        assert.equal(/^ok {3}a stack past 4 GiB$/m.test(text), high, text);
         assert.match(text, /^ok {3}a raised exception reaches its __except block$/m, text);
         assert.match(text, /^ok {3}a divide by zero is an exception$/m, text);
         assert.match(text, /^ok {3}a __finally runs as the stack unwinds past it$/m, text);

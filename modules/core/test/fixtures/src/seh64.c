@@ -250,7 +250,39 @@ static int __stdcall last_chance(POINTERS *fault)
     return mend(fault, -1);
 }
 
+__declspec(dllimport) const char *__stdcall GetCommandLineA(void);
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *address, unsigned long long bytes,
+    DWORD type, DWORD protect);
+
+/* The checks on a stack that starts at `top`, called by nobody. */
+__attribute__((naked, noreturn)) static void on_stack(void *top, int (*checks)(void))
+{
+    __asm__("mov %rcx, %rsp\n\tsub $0x28, %rsp\n\tmovq $0, (%rsp)\n\tjmp *%rdx");
+}
+
+static int checks(void);
+
+/* With `high` on the command line, on a stack of the program's own past 4 GiB, its thread
+ * block told of it as a fiber library tells it. */
 int mainCRTStartup(void)
+{
+    const char *line = GetCommandLineA();
+    while (*line && !(line[0] == ' ' && line[1] == 'h'))
+    {
+        line++;
+    }
+    if (*line)
+    {
+        const unsigned long long size = 1 << 20;
+        char *stack = VirtualAlloc((void *)0x102000000, size, 0x3000, 4);
+        check("a stack past 4 GiB", stack == (char *)0x102000000);
+        __asm__ volatile("movq %0, %%gs:8\n\tmovq %1, %%gs:16" : : "r"(stack + size), "r"(stack));
+        on_stack(stack + size, checks);
+    }
+    return checks();
+}
+
+static int checks(void)
 {
     volatile int r = 0;
 
