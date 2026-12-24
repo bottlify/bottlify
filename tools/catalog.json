@@ -2424,6 +2424,17 @@
    ]
   },
   {
+   "path": "tools/lib/submit-bytes.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "How many bytes of uploads does each submit of a capture carry, and so what does a load hold at once (`graphics-replay.mjs --submits`)",
+   "command": "",
+   "tests": [
+    "tools/lib/submit-bytes.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/tab-account.mjs",
    "category": "lib",
    "kind": "library",
