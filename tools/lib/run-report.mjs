@@ -39,6 +39,20 @@ export function describeRelinked(cork){
 }
 
 /**
+ * How much of what an executor retired its translated code did. A part of more than there was,
+ * or of nothing, is no share: it says what was counted instead.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeShare(cork){
+    const { translatedShare: share, retired = 0, allRetired = 'not measured' } = cork;
+    return share >= 0 && share <= 1 && allRetired > 0
+        ? `share ${(share * 100).toFixed(1)}% (retired ${retired})`
+        : `share not measured (retired ${retired} of ${allRetired})`;
+}
+
+/**
  * Where the translator's batches were made, in one line (cork's `batchRooms`): in ranges of
  * the run's free pages, or in arrays of their own.
  *
