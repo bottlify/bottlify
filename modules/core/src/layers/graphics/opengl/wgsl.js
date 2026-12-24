@@ -149,42 +149,94 @@ const LIGHT = Object.freeze({ ambient: 0, diffuse: 4, specular: 8, position: 12,
     spot: 16, params: 20 });
 
 /**
- * The uniform block's layout, in floats, shared with the renderer that fills
- * it. One block per draw, so what is here is only what changes per draw.
- * The current coordinate values run to every set the varyings carry, not
- * only the conventional units: a program stage reads the sets the fixed
- * pipeline never combines.
+ * The uniform block's fields in order, each with its WGSL type and its floats: the layout the
+ * renderer fills and the struct a shader declares are both made from these. One block per draw,
+ * so what is here is only what changes per draw. The rarer a field is read the later it lies: a
+ * draw is given the block up to the last field its shader reads (`uniformReads`).
  */
-export const UNIFORM = Object.freeze({
-    modelViewProjection: 0,
-    modelView: 16,
-    normalMatrix: 32,
-    textureMatrix: 48,        // UNITS mat4x4f
-    planes: 48 + UNITS * 16,  // UNITS * 4 vec4f, object or eye plane per coordinate
-    color: 48 + UNITS * 32,
-    secondary: 48 + UNITS * 32 + 4,
-    normal: 48 + UNITS * 32 + 8,
-    texCoord: 48 + UNITS * 32 + 12,      // VARYING_TEXCOORDS vec4f
-    envColor: 48 + UNITS * 32 + 12 + VARYING_TEXCOORDS * 4,   // UNITS vec4f
-    fogColor: 48 + UNITS * 36 + 12 + VARYING_TEXCOORDS * 4,
-    fogParams: 48 + UNITS * 36 + 16 + VARYING_TEXCOORDS * 4,  // density, start, end, coordinate
-    // alpha reference, -, the target's row order, its height
-    misc: 48 + UNITS * 36 + 20 + VARYING_TEXCOORDS * 4,
-    lightModelAmbient: 48 + UNITS * 36 + 24 + VARYING_TEXCOORDS * 4,
-    // emission, ambient, diffuse, specular, then shininess
-    material: 48 + UNITS * 36 + 28 + VARYING_TEXCOORDS * 4,
-    lights: 48 + UNITS * 36 + 48 + VARYING_TEXCOORDS * 4,     // LIGHTS * LIGHT_FLOATS
-    // CLIP_PLANES vec4f, eye space, the enabled ones first
-    clipPlanes: 48 + UNITS * 36 + 48 + VARYING_TEXCOORDS * 4 + LIGHTS * LIGHT_FLOATS,
+const FIELDS = /** @type {const} */ ([
+    // What any stage may read, a program's too: with the least a block takes, 256 bytes.
+    ['modelViewProjection', 'mat4x4f', 16],
     // CLIP_REMAP's: y's sign, then z's scale and w's into z
-    clipControl: 48 + UNITS * 36 + 48 + VARYING_TEXCOORDS * 4 + LIGHTS * LIGHT_FLOATS
-        + CLIP_PLANES * 4,
+    ['clipControl', 'vec4f', 4],
+    // alpha reference, -, the target's row order, its height
+    ['misc', 'vec4f', 4],
+    ['color', 'vec4f', 4],
+    ['secondary', 'vec4f', 4],
+    ['fogColor', 'vec4f', 4],
+    // density, start, end, coordinate
+    ['fogParams', 'vec4f', 4],
+    // What every fixed vertex stage reads, then what a texture unit adds.
+    ['modelView', 'mat4x4f', 16],
+    ['textureMatrix', `array<mat4x4f, ${UNITS}>`, UNITS * 16],
+    ['envColor', `array<vec4f, ${UNITS}>`, UNITS * 4],
+    // Current values that stand in for an array a draw has nearly always.
+    ['normal', 'vec4f', 4],
+    // Every set the varyings carry: a program stage reads those the fixed pipeline never does.
+    ['texCoord', `array<vec4f, ${VARYING_TEXCOORDS}>`, VARYING_TEXCOORDS * 4],
     // the viewport and the layer of a draw repeated for each (`geometryDrawStage`)
-    route: 48 + UNITS * 36 + 52 + VARYING_TEXCOORDS * 4 + LIGHTS * LIGHT_FLOATS + CLIP_PLANES * 4,
-    floats: 48 + UNITS * 36 + 56 + VARYING_TEXCOORDS * 4 + LIGHTS * LIGHT_FLOATS + CLIP_PLANES * 4,
+    ['route', 'vec4f', 4],
+    // What few draws turn on: generated coordinates (object or eye plane per coordinate),
+    // clip planes, and the lights last, the longest.
+    ['planes', `array<vec4f, ${UNITS * 4}>`, UNITS * 16],
+    ['normalMatrix', 'mat4x4f', 16],
+    // eye space, the enabled ones first
+    ['clipPlanes', `array<vec4f, ${CLIP_PLANES}>`, CLIP_PLANES * 4],
+    ['lightModelAmbient', 'vec4f', 4],
+    // emission, ambient, diffuse, specular, then shininess
+    ['material', 'array<vec4f, 5>', 20],
+    ['lights', `array<GlLight, ${LIGHTS}>`, LIGHTS * LIGHT_FLOATS],
+]);
+
+/**
+ * Where each field lies in the block, in floats, and `floats`, those of the whole.
+ *
+ * @type {Readonly<Record<typeof FIELDS[number][0] | 'floats', number>>}
+ */
+export const UNIFORM = (()=>{
+    /** @type {any} */
+    const at = {};
+    let floats = 0;
+    for (const [name, , length] of FIELDS)
+    {
+        at[name] = floats;
+        floats += length;
+    }
+    at.floats = floats;
+    return Object.freeze(at);
+})();
+
+/** Each field's bit in what a draw reads (`UniformReads`). */
+const FIELD_BIT = /** @type {Readonly<Record<typeof FIELDS[number][0], number>>} */ (
+    Object.freeze(Object.fromEntries(FIELDS.map(([name], k)=>[name, 1 << k]))));
+
+/**
+ * What a draw reads of the uniform block.
+ *
+ * @typedef {Object} UniformReads
+ * @property {number} floats  how much of the block it is given: to the end of the last field
+ * @property {number} fields  the fields, a bit each: only they are compared with a block's
+ */
+
+/** The whole block, for the passes and shaders whose text is not looked at. */
+export const READS_ALL = Object.freeze({ floats: UNIFORM.floats, fields: -1 });
+
+/** The bits of the fields that change together. */
+export const READS = Object.freeze({
+    product: FIELD_BIT.modelViewProjection,
+    current: FIELD_BIT.color | FIELD_BIT.secondary | FIELD_BIT.normal | FIELD_BIT.texCoord
+        | FIELD_BIT.fogParams,
+    fog: FIELD_BIT.fogColor | FIELD_BIT.fogParams,
+    alpha: FIELD_BIT.misc,
+    matrices: FIELD_BIT.modelView | FIELD_BIT.textureMatrix | FIELD_BIT.normalMatrix,
+    units: FIELD_BIT.textureMatrix | FIELD_BIT.envColor | FIELD_BIT.planes,
+    colours: FIELD_BIT.envColor,
+    clipPlanes: FIELD_BIT.clipPlanes,
+    lighting: FIELD_BIT.lightModelAmbient | FIELD_BIT.material | FIELD_BIT.lights,
 });
 
-export const UNIFORM_STRUCT = `struct GlLight {
+/** The struct a shader given `floats` of the block declares. @param {number} floats */
+const uniformStruct = floats=>`${floats > UNIFORM.lights ? `struct GlLight {
     ambient: vec4f,
     diffuse: vec4f,
     specular: vec4f,
@@ -192,29 +244,34 @@ export const UNIFORM_STRUCT = `struct GlLight {
     spot: vec4f,
     params: vec4f,
 };
-struct Uniforms {
-    modelViewProjection: mat4x4f,
-    modelView: mat4x4f,
-    normalMatrix: mat4x4f,
-    textureMatrix: array<mat4x4f, ${UNITS}>,
-    planes: array<vec4f, ${UNITS * 4}>,
-    color: vec4f,
-    secondary: vec4f,
-    normal: vec4f,
-    texCoord: array<vec4f, ${VARYING_TEXCOORDS}>,
-    envColor: array<vec4f, ${UNITS}>,
-    fogColor: vec4f,
-    fogParams: vec4f,
-    misc: vec4f,
-    lightModelAmbient: vec4f,
-    material: array<vec4f, 5>,
-    lights: array<GlLight, ${LIGHTS}>,
-    clipPlanes: array<vec4f, ${CLIP_PLANES}>,
-    clipControl: vec4f,
-    route: vec4f,
+` : ''}struct Uniforms {
+${FIELDS.filter(([name])=>UNIFORM[name] < floats)
+        .map(([name, type])=>`    ${name}: ${type},`).join('\n')}
 };
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 `;
+
+export const UNIFORM_STRUCT = uniformStruct(UNIFORM.floats);
+
+/**
+ * What a shader reads of the block, found in its text: a draw is never given less.
+ *
+ * @param {string} code @returns {UniformReads}
+ */
+const uniformReads = code=>{
+    // The least takes no more room than less would: blocks are laid at 256 bytes.
+    let floats = UNIFORM.modelView;
+    let fields = 0;
+    for (const [name, , length] of FIELDS)
+    {
+        if (new RegExp(`\\buniforms\\.${name}\\b`).test(code))
+        {
+            floats = Math.max(floats, UNIFORM[name] + length);
+            fields |= FIELD_BIT[name];
+        }
+    }
+    return { floats, fields };
+};
 
 /** The colour-material bits, by the property they stand for. */
 const COLOUR_MATERIAL_BIT = Object.freeze({ ambient: 1, diffuse: 2, specular: 4, emission: 8 });
@@ -1282,8 +1339,9 @@ const INTEGER_FORMAT = /[su]int$/;
  * and -- when a program stage runs -- what its uniform block has to carry.
  *
  * @param {DrawState} state
- * @returns {{ code: string, label: string, readsFixedState: boolean,
- *             programs: ProgramStages | null, glsl?: GlslStages }}
+ * @returns {{ code: string, label: string, uniforms: UniformReads,
+ *             programs: ProgramStages | null, glsl?: GlslStages }}  `uniforms`: what it reads
+ *     of the uniform block
  */
 export function generateDraw(state){
     const generated = state.glsl ? generateGlslDraw(state)
@@ -1295,17 +1353,11 @@ export function generateDraw(state){
     // The passes before a draw are texts of their own, and read the block as well.
     const glsl = /** @type {GlslStages | undefined} */ (/** @type {any} */ (made).glsl);
     const passes = glsl?.geometry || glsl?.tessellation || glsl?.capture;
-    return { ...made, readsFixedState: Boolean(passes) || FIXED_STATE.test(made.code),
-        code: targets > 1 && !state.glsl && made.code !== '' ? broadcast(made.code, targets)
-            : made.code };
+    const uniforms = passes ? READS_ALL : uniformReads(made.code);
+    const code = made.code.replace(UNIFORM_STRUCT, uniformStruct(uniforms.floats));
+    return { ...made, uniforms,
+        code: targets > 1 && !state.glsl && code !== '' ? broadcast(code, targets) : code };
 }
-
-/**
- * What of the uniform block only the fixed stages and gl_ built-ins read: found in the text
- * itself, so a draw is never said to leave out what its shader reads.
- */
-const FIXED_STATE = new RegExp('\\buniforms\\.(modelView|normalMatrix|textureMatrix|planes|envColor'
-    + '|lightModelAmbient|material|lights)\\b');
 
 /** Where every draw's fragment stage starts: the fixed one's, a program's, a GLSL one's. */
 const FRAGMENT_ENTRY = /fn fragmentMain\(input: VertexOut[^{]*\{\n/;

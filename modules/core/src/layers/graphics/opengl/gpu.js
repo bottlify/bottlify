@@ -95,7 +95,8 @@ import {
     VERTEX_PROGRAM_BINDING, samplerBinding, samplerIndex,
 } from './arb-wgsl.js';
 import {
-    BLIT_UNIFORM_FLOATS, CLEAR_UNIFORM_FLOATS, CLIP_PLANES, COPY_UNIFORM_FLOATS, UNIFORM, UNITS,
+    BLIT_UNIFORM_FLOATS, CLEAR_UNIFORM_FLOATS, CLIP_PLANES, COPY_UNIFORM_FLOATS, READS, READS_ALL,
+    UNIFORM, UNITS,
     blitKey, clearDescriptor, clearKey, copyKey, drawDescriptor, drawKey, generateBlit,
     blendsBySecondSource, generateClear, generateCopy, generateDraw, generateShow,
     lightingStateOf, sameKeyInputs, showDescriptor, showKey, writeLighting,
@@ -3949,16 +3950,15 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * Whether a scene's active units read into the fixed block what the cache's units did
-     * but for their matrices, which the matrices' version answers for: the same units, in
-     * the same order, each with the same environment colour (replaced whole on a change in
-     * `context-textures.js`); a unit generating coordinates is always read as changed.
+     * Whether a scene's active units read into the fixed block what the cache's did: the same
+     * units in the same order, each with the same environment colour where `colours` says they
+     * are read. A unit generating coordinates is always read as changed.
      *
      * @param {{ unitIndices: number[], unitColours: any[], unitCount: number,
      *     unitsGenerate: boolean }} kept
-     * @param {readonly import('./pipeline.js').SceneUnit[]} units
+     * @param {readonly import('./pipeline.js').SceneUnit[]} units @param {boolean} colours
      */
-    const sameUnits = (kept, units)=>{
+    const sameUnits = (kept, units, colours)=>{
         if (kept.unitsGenerate || kept.unitCount !== units.length)
         {
             return false;
@@ -3967,7 +3967,7 @@ export function createGpuRenderer(services){
         {
             const unit = units[i];
             if (unit.index !== kept.unitIndices[i] || unit.generation !== null
-                || !sameNumbers(unit.env.colour, kept.unitColours[i]))
+                || (colours && !sameNumbers(unit.env.colour, kept.unitColours[i])))
             {
                 return false;
             }
@@ -4096,7 +4096,7 @@ export function createGpuRenderer(services){
      * to be reused when nothing it was built from has moved.
      *
      * @type {WeakMap<object, { matrices: object, matrixVersion: number,
-     *           mvp: number[], fixed: boolean,
+     *           mvp: number[], floats: number,
      *           unitIndices: number[], unitColours: any[], unitCount: number,
      *           unitsGenerate: boolean,
      *           current: { color: Float64Array, secondary: Float64Array, normal: Float64Array,
@@ -4121,22 +4121,26 @@ export function createGpuRenderer(services){
      *          draw's own so it is not multiplied out a second time for a
      *          program stage that reads the same matrix (see `stateMatrixRow`)
      * @param {{ flipped: boolean, height: number }} target
-     * @param {boolean} [fixed]  whether the draw reads what only the fixed stages do
-     *          (`readsFixedState`): one that does not leaves those parts unwritten, and
-     *          keeps the block when they change
+     * @param {import('./wgsl.js').UniformReads} [reads]  it is given no more, and keeps the
+     *          block it has when only the rest changes
      */
-    const uniformsOf = (arena, context, scene, mvp, target, fixed = true)=>{
+    const uniformsOf = (arena, context, scene, mvp, target, reads = READS_ALL)=>{
         const ySign = target.flipped ? -1 : 1;
         const cached = fixedUniformsCache.get(context);
         // A lit draw's block is built anew: the lighting's values are not compared.
-        if (cached && (!fixed || (cached.fixed && !scene.lighting && !cached.lit
-                && cached.matrixVersion === scene.matrices.version
-                && sameUnits(cached, scene.units)))
-            && sameClipPlanes(cached, scene.clipPlanes)
-            && cached.matrices === scene.matrices
-            && (cached.matrixVersion === scene.matrices.version || sameNumbers(cached.mvp, mvp))
-            && sameCurrent(cached.current, scene.current) && sameFog(cached.fog, scene.fog)
-            && sameAlphaTest(cached.alphaTest, scene.alphaTest)
+        const { floats, fields } = reads;
+        const sameMatrices = cached?.matrices === scene.matrices
+            && cached.matrixVersion === scene.matrices.version;
+        if (cached && cached.floats >= floats
+            && ((fields & READS.product) === 0 || sameMatrices || sameNumbers(cached.mvp, mvp))
+            && ((fields & READS.matrices) === 0 || sameMatrices)
+            && ((fields & READS.units) === 0
+                || sameUnits(cached, scene.units, (fields & READS.colours) !== 0))
+            && ((fields & READS.current) === 0 || sameCurrent(cached.current, scene.current))
+            && ((fields & READS.fog) === 0 || sameFog(cached.fog, scene.fog))
+            && ((fields & READS.alpha) === 0 || sameAlphaTest(cached.alphaTest, scene.alphaTest))
+            && ((fields & READS.clipPlanes) === 0 || sameClipPlanes(cached, scene.clipPlanes))
+            && ((fields & READS.lighting) === 0 || (!scene.lighting && !cached.lit))
             && cached.depthDirection === depthDirectionOf(scene) && cached.ySign === ySign
             && cached.height === target.height
             && cached.upperLeft === !!scene.clipControl?.upperLeft
@@ -4146,18 +4150,21 @@ export function createGpuRenderer(services){
             return cached.block;
         }
         stats.uniformsBuilt++;
-        const slot = arena.reserve(UNIFORM.floats, cached?.block ?? null);
+        const slot = arena.reserve(floats, cached?.block ?? null);
         // Written where the ring holds it: a view of the block made per draw was garbage.
         const block = slot.page.floats;
         const o = slot.dynamicOffset >>> 2;
         block.set(mvp, o + UNIFORM.modelViewProjection);
-        if (fixed)
+        if (floats > UNIFORM.modelView)
         {
             block.set(scene.modelview, o + UNIFORM.modelView);
+        }
+        if (floats > UNIFORM.normalMatrix)
+        {
             writeNormalMatrix(scene.modelview, block, o + UNIFORM.normalMatrix, 4);
             block[o + UNIFORM.normalMatrix + 15] = 1;
         }
-        const units = fixed ? scene.units : NO_UNITS;
+        const units = floats > UNIFORM.textureMatrix ? scene.units : NO_UNITS;
         for (let u = 0; u < units.length; u++)
         {
             const unit = units[u];
@@ -4166,8 +4173,11 @@ export function createGpuRenderer(services){
                 continue;
             }
             block.set(unit.matrix, o + UNIFORM.textureMatrix + unit.index * 16);
-            block.set(unit.env.colour, o + UNIFORM.envColor + unit.index * 4);
-            const generation = unit.generation;
+            if (floats > UNIFORM.envColor)
+            {
+                block.set(unit.env.colour, o + UNIFORM.envColor + unit.index * 4);
+            }
+            const generation = floats > UNIFORM.planes ? unit.generation : null;
             const modes = generation ? generation.modes : NO_MODES;
             for (let k = 0; k < modes.length; k++)
             {
@@ -4182,12 +4192,16 @@ export function createGpuRenderer(services){
         const current = scene.current;
         block.set(current.color, o + UNIFORM.color);
         block.set(current.secondary, o + UNIFORM.secondary);
-        const normalAt = o + UNIFORM.normal;
-        block[normalAt] = current.normal[0];
-        block[normalAt + 1] = current.normal[1];
-        block[normalAt + 2] = current.normal[2];
+        if (floats > UNIFORM.normal)
+        {
+            const normalAt = o + UNIFORM.normal;
+            block[normalAt] = current.normal[0];
+            block[normalAt + 1] = current.normal[1];
+            block[normalAt + 2] = current.normal[2];
+        }
         const texCoords = current.texCoords;
-        const texCoordCount = Math.min(texCoords.length, VARYING_TEXCOORDS);
+        const texCoordCount = floats > UNIFORM.texCoord
+            ? Math.min(texCoords.length, VARYING_TEXCOORDS) : 0;
         for (let unit = 0; unit < texCoordCount; unit++)
         {
             const coords = texCoords[unit];
@@ -4219,11 +4233,12 @@ export function createGpuRenderer(services){
         const range = zeroToOne ? 1 : 2;
         block[o + UNIFORM.clipControl + 1] = depthDirection / range;
         block[o + UNIFORM.clipControl + 2] = (zeroToOne && depthDirection > 0 ? 0 : 1) / range;
-        if (fixed && scene.lighting)
+        if (floats > UNIFORM.lightModelAmbient && scene.lighting)
         {
             writeLighting(block, scene.lighting, o);
         }
-        const clipCount = Math.min(scene.clipPlanes.length, CLIP_PLANES);
+        const clipCount = floats > UNIFORM.clipPlanes
+            ? Math.min(scene.clipPlanes.length, CLIP_PLANES) : 0;
         for (let plane = 0; plane < clipCount; plane++)
         {
             block.set(scene.clipPlanes[plane], o + UNIFORM.clipPlanes + plane * 4);
@@ -4231,7 +4246,7 @@ export function createGpuRenderer(services){
         // The context's entry, written over: it holds what the scene named, never the scene
         // nor its records, which the next draw fills again.
         const kept = cached ?? { matrices: scene.matrices, matrixVersion: 0,
-            mvp: [], fixed,
+            mvp: [], floats,
             unitIndices: [], unitColours: [], unitCount: 0, unitsGenerate: false,
             current: { color: new Float64Array(4), secondary: new Float64Array(4),
                 normal: new Float64Array(3), texCoords: [], fogCoord: 0, version: -1 },
@@ -4241,11 +4256,8 @@ export function createGpuRenderer(services){
         kept.matrices = scene.matrices;
         kept.matrixVersion = scene.matrices.version;
         keepNumbers(kept, 'mvp', mvp);
-        kept.fixed = fixed;
-        if (fixed)
-        {
-            keepUnits(kept, scene.units);
-        }
+        kept.floats = floats;
+        keepUnits(kept, scene.units);
         const parts = kept.current;
         parts.color.set(current.color);
         parts.secondary.set(current.secondary);
@@ -5183,7 +5195,7 @@ export function createGpuRenderer(services){
         const mvp = mvpFor(scene);
         const arena = recording.uniforms;
         const uniforms = uniformsOf(arena, context, scene, mvp, target,
-            generated.readsFixedState);
+            generated.uniforms);
         const glslStages = generated.glsl ?? null;
         const vertexUniforms = glslStages && executable
             ? glslStages.vertex && glslUniforms(arena, glslStages.vertex, executable,

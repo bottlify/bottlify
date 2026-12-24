@@ -29,23 +29,27 @@ import { bytesMadeIn } from './allocation-by-file.fixture.js';
  * ring in one write per frame rather than a write each.
  *
  * @param {{ gpu: any }} r
- * @returns {{ buffer: any, bytes: Uint8Array, size: number }[]}
+ * @returns {{ buffer: any, bytes: Uint8Array, size: number, binding: number }[]}
  */
 function uniformBlocks(r){
     return r.gpu.of('setBindGroup')
         .flatMap((/** @type {any} */ call)=>call.resolved)
         .filter((/** @type {any} */ block)=>/uniforms/.test(block.buffer.descriptor.label))
         .map((/** @type {any} */ block)=>({
-            buffer: block.buffer, bytes: block.range, size: block.size,
+            buffer: block.buffer, bytes: block.range, size: block.size, binding: block.binding,
         }));
 }
+
+/** Whether a range bound is a draw's fixed block, however much of it: a clear's is shorter.
+ * @param {{ binding: number, size: number }} range */
+const isFixed = ({ binding, size })=>binding === 0 && size >= UNIFORM.modelView * 4;
 
 /** @param {{ gpu: any }} r */
 function lastFixedBlock(r){
     const blocks = uniformBlocks(r);
     const block = blocks[blocks.length - 1];
-    assert.equal(block.size, UNIFORM.floats * 4);
-    return new Float32Array(block.bytes.buffer, block.bytes.byteOffset, UNIFORM.floats);
+    assert.ok(isFixed(block));
+    return new Float32Array(block.bytes.buffer, block.bytes.byteOffset, block.size / 4);
 }
 
 /**
@@ -146,6 +150,8 @@ test('a value written in place after a draw does not change what the cached unif
         context.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
             0x2000);
         context.glEnable(GL.TEXTURE_2D);
+        // The mode that reads the environment colour.
+        context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.BLEND);
         let write = false;
         const { drawArrays } = renderer;
         renderer.drawArrays = (drawn, request, sceneOf)=>drawArrays(drawn, request, ()=>{
@@ -794,8 +800,8 @@ test('a matrix changed where it lies between two draws reaches the GPU changed: 
         context.glEnd();
     };
     /** Element `at` of the fixed block of each draw, in order. @param {number} at */
-    const drawn = at=>uniformBlocks(r).filter(w=>w.size === UNIFORM.floats * 4)
-        .map(w=>new Float32Array(w.bytes.buffer, w.bytes.byteOffset, UNIFORM.floats)[at]);
+    const drawn = at=>uniformBlocks(r).filter(isFixed)
+        .map(w=>new Float32Array(w.bytes.buffer, w.bytes.byteOffset, w.size / 4)[at]);
     draw();
     context.glMatrixMode(GL.TEXTURE);
     context.glTranslatef(0.5, 0, 0);
@@ -854,6 +860,8 @@ test('a texture environment colour set again unchanged keeps the block; a new on
             Uint8Array.of(255, 255, 255, 255));
         context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
         context.glEnable(GL.TEXTURE_2D);
+        // The mode that reads the colour: under another a new one changes nothing.
+        context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.BLEND);
         const draw = ()=>{
             context.glBegin(GL.TRIANGLES);
             context.glVertex2f(0, 0);
@@ -885,13 +893,11 @@ test('two draws with unchanged state share the fixed uniform block; a changed on
     async()=>{
         const r = rig();
         const { context } = r;
-        const draw = ()=>{
-            context.glBegin(GL.TRIANGLES);
-            context.glVertex2f(0, 0);
-            context.glVertex2f(8, 0);
-            context.glVertex2f(8, 8);
-            context.glEnd();
-        };
+        // From an array with no colours: vertices between glBegin and glEnd carry their own.
+        triangle(r, 0x1000);
+        context.glEnableClientState(GL.VERTEX_ARRAY);
+        context.glVertexPointer(3, GL.FLOAT, STRIDE, 0x1000);
+        const draw = ()=>context.glDrawArrays(GL.TRIANGLES, 0, 3);
         context.glColor4f(0.25, 0.5, 0.75, 1);
         draw();
         draw();
@@ -2249,12 +2255,13 @@ test('a draw under both programs keeps its block where only what the fixed stage
         assert.equal(built(), 1, 'no program reads a texture matrix or an environment colour');
         context.glTranslatef(1, 0, 0);
         draw();
-        assert.equal(built(), 2, 'a vertex program may read the product matrix');
+        assert.equal(built(), 1, 'the vertex program takes its matrix as parameters');
         context.glEnable(GL.TEXTURE_2D);
+        context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.BLEND);
         context.glDisable(GL.VERTEX_PROGRAM_ARB);
         context.glDisable(GL.FRAGMENT_PROGRAM_ARB);
         draw();
-        assert.equal(built(), 3, 'the fixed stages read what the programs\' block left out');
+        assert.equal(built(), 2, 'the fixed stages read what the programs\' block left out');
         await r.swap();
         const last = lastFixedBlock(r);
         assert.equal(last[UNIFORM.textureMatrix + 12], 0.5);
@@ -2276,15 +2283,24 @@ test('seeded draws fixed, half and wholly under programs, of two contexts in tur
     };
     const eighths = ()=>(1 + below(4)) / 8;
     /** A context, and its state as the test keeps it: matrices that only scale, so a product is
-     * one of numbers. @param {any} context */
-    const sideOf = context=>{
+     * one of numbers. @param {any} context
+     * @param {boolean} invariant  whether its vertex program reads the product matrix */
+    const sideOf = (context, invariant)=>{
         programRig({ ...r, context });
+        if (invariant)
+        {
+            context.glProgramStringARB(GL.VERTEX_PROGRAM_ARB, GL.PROGRAM_FORMAT_ASCII_ARB,
+                putProgram(r, 0x3000, '!!ARBvp1.0\nOPTION ARB_position_invariant;\n'
+                    + 'MOV result.color, vertex.color;\nEND\n'), 0x3000);
+            assert.equal(context.glGetError(), GL.NO_ERROR);
+        }
         context.glEnable(GL.TEXTURE_2D);
         context.glEnable(GL.DEPTH_TEST);
         context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.BLEND);
         context.glDisableClientState(GL.COLOR_ARRAY);
-        const now = { projection: 1, modelview: 1, texture: 1, env: 0, colour: 1,
-            vertex: true, fragment: true };
+        const now = { invariant, projection: 1, modelview: 1, texture: 1, env: 0, colour: 1,
+            vertex: true, fragment: true, textured: true, blend: true, clip: false, plane: 0,
+            lit: false, ambient: 0, tested: false, reference: 0 };
         const scaled = (/** @type {number} */ mode, /** @type {number} */ by)=>{
             context.glMatrixMode(mode);
             context.glLoadIdentity();
@@ -2294,11 +2310,16 @@ test('seeded draws fixed, half and wholly under programs, of two contexts in tur
         scaled(GL.MODELVIEW, 1);
         return { context, now, scaled, expected: /** @type {(typeof now)[]} */ ([]) };
     };
-    const sides = [sideOf(r.context), sideOf(second)];
+    const sides = [sideOf(r.context, false), sideOf(second, true)];
     for (let step = 0; step < 6000; step++)
     {
         const { context, now, scaled, expected } = sides[below(2)];
-        const roll = below(10);
+        const roll = below(15);
+        /** @param {'vertex' | 'fragment' | 'textured' | 'clip' | 'lit' | 'tested'} what @param {number} cap */
+        const turned = (what, cap)=>{
+            now[what] = below(2) === 1;
+            context[now[what] ? 'glEnable' : 'glDisable'](cap);
+        };
         if (roll === 0)
         {
             scaled(GL.PROJECTION, now.projection = eighths());
@@ -2323,13 +2344,36 @@ test('seeded draws fixed, half and wholly under programs, of two contexts in tur
         }
         else if (roll === 5)
         {
-            now.vertex = below(2) === 1;
-            context[now.vertex ? 'glEnable' : 'glDisable'](GL.VERTEX_PROGRAM_ARB);
+            turned('vertex', GL.VERTEX_PROGRAM_ARB);
         }
         else if (roll === 6)
         {
-            now.fragment = below(2) === 1;
-            context[now.fragment ? 'glEnable' : 'glDisable'](GL.FRAGMENT_PROGRAM_ARB);
+            turned('fragment', GL.FRAGMENT_PROGRAM_ARB);
+        }
+        else if (roll === 7)
+        {
+            turned('textured', GL.TEXTURE_2D);
+            now.blend = below(2) === 1;
+            context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE,
+                now.blend ? GL.BLEND : GL.MODULATE);
+        }
+        else if (roll === 8)
+        {
+            turned('clip', GL.CLIP_PLANE0);
+            now.plane = eighths();
+            context.glClipPlane(GL.CLIP_PLANE0, [0, 0, 0, now.plane]);
+        }
+        else if (roll === 10)
+        {
+            turned('tested', GL.ALPHA_TEST);
+            now.reference = eighths();
+            context.glAlphaFunc(GL.GREATER, now.reference);
+        }
+        else if (roll === 9)
+        {
+            turned('lit', GL.LIGHTING);
+            now.ambient = eighths();
+            context.glLightModelfv(GL.LIGHT_MODEL_AMBIENT, [now.ambient, 0, 0, 1]);
         }
         else
         {
@@ -2346,7 +2390,8 @@ test('seeded draws fixed, half and wholly under programs, of two contexts in tur
     const expected = sides.flatMap(side=>side.expected);
     const { uniformsBuilt, uniformsReused } = r.renderer.diagnostics();
     assert.ok(uniformsBuilt > 100 && uniformsReused > 100, `${uniformsBuilt} ${uniformsReused}`);
-    assert.deepEqual(r.divergences, []);
+    // On a device without clip-distances a fragment program cuts by no plane, and it is said.
+    assert.ok(r.divergences.every(detail=>/user clip planes/.test(detail)), r.divergences.join());
     // The fixed block bound at each draw.
     /** @type {Float32Array[]} */
     const given = [];
@@ -2356,30 +2401,35 @@ test('seeded draws fixed, half and wholly under programs, of two contexts in tur
     {
         if (call.op === 'setBindGroup')
         {
-            block = call.resolved.find((/** @type {any} */ range)=>
-                range.size === UNIFORM.floats * 4) ?? block;
+            block = call.resolved.find(isFixed) ?? block;
         }
         else if (call.op === 'drawIndexed')
         {
             given.push(new Float32Array(block.range.buffer, block.range.byteOffset,
-                UNIFORM.floats));
+                block.size / 4));
         }
     }
     assert.equal(given.length, expected.length, 'no two draws were joined');
     given.forEach((at, k)=>{
-        const { projection, modelview, texture, env, colour } = expected[k];
-        const read = [at[UNIFORM.modelViewProjection], at[UNIFORM.color]];
-        const kept = [projection * modelview, colour];
-        if (!expected[k].vertex)
-        {
-            read.push(at[UNIFORM.modelView], at[UNIFORM.textureMatrix]);
-            kept.push(modelview, texture);
-        }
-        if (!expected[k].fragment)
-        {
-            read.push(at[UNIFORM.envColor]);
-            kept.push(env);
-        }
+        const { invariant, projection, modelview, texture, env, colour, vertex, fragment, textured,
+            blend, clip, plane, lit, ambient, tested, reference } = expected[k];
+        const read = [at[UNIFORM.color]];
+        const kept = [colour];
+        /** @param {boolean} reads @param {number} field @param {number} value */
+        const check = (reads, field, value)=>{
+            if (reads)
+            {
+                read.push(at[field]);
+                kept.push(value);
+            }
+        };
+        check(!vertex || invariant, UNIFORM.modelViewProjection, projection * modelview);
+        check(!vertex, UNIFORM.modelView, modelview);
+        check(!vertex && textured, UNIFORM.textureMatrix, texture);
+        check(!fragment && textured && blend, UNIFORM.envColor, env);
+        check(!vertex && !fragment && clip, UNIFORM.clipPlanes + 3, plane);
+        check(!vertex && lit, UNIFORM.lightModelAmbient, ambient);
+        check(tested, UNIFORM.misc, reference);
         assert.deepEqual(read, kept, `draw ${k}`);
     });
 });
@@ -2475,7 +2525,8 @@ test('seeded draws preserve every bound byte across queued swaps', async()=>{
         const blocks = uniformBlocks(r);
         for (const block of blocks.slice(count))
         {
-            hash.update(block.bytes);
+            // The product is not read there, and may be an earlier draw's.
+            hash.update(isFixed(block) ? block.bytes.subarray(16 * 4) : block.bytes);
         }
         count = blocks.length;
     };
@@ -2486,10 +2537,10 @@ test('seeded draws preserve every bound byte across queued swaps', async()=>{
     await r.swap();
     assert.equal(r.renderer.diagnostics().unflushed, 0);
     assert.equal(count, 6000);
-    // Three blocks per draw. Showing the completed frame has none. In the fixed one the parts
-    // no program reads (`readsFixedState`) are zero.
+    // Three blocks per draw. Showing the completed frame has none. The fixed one is its
+    // head alone, as no program reads the rest (`uniformReads`).
     assert.equal(hash.digest('hex'),
-        '19ff3ef47b0dae3e40e103f5baf3bbf2f8007ae1030dea87e2e110f16e676a04');
+        'd858cd2d4d70c626a5880a2d2b6cd09c7d8f5bc020c3b31d6aaeeb381c3e8f0a');
 });
 
 test('a draw under both programs runs the emitted stages and fills their blocks', async()=>{
@@ -2570,11 +2621,11 @@ test('the MVP product lies in the context\'s own cell, multiplied out once a cha
     matrices.mvp.set(mvp);
     await r.swap();
     const blocks = uniformBlocks(r);
-    const fixed = blocks.find(w=>w.size === UNIFORM.floats * 4);
+    const fixed = blocks.find(isFixed);
     const program = blocks.find(w=>w.size === 5 * 4 * 4);
     assert.ok(fixed && program, 'both blocks went to the GPU');
     const fixedFloats = new Float32Array(fixed.bytes.buffer, fixed.bytes.byteOffset,
-        UNIFORM.floats);
+        UNIFORM.modelView);
     const rows = new Float32Array(program.bytes.buffer, program.bytes.byteOffset, 16);
     for (let row = 0; row < 4; row++)
     {
@@ -3396,8 +3447,8 @@ test('each lit draw\'s block holds its own material, where the block lies in the
         draw(0.5);
         draw(0.75);
         await r.swap();
-        const emissions = uniformBlocks(r).filter(w=>w.size === UNIFORM.floats * 4)
-            .map(w=>new Float32Array(w.bytes.buffer, w.bytes.byteOffset, UNIFORM.floats)[
+        const emissions = uniformBlocks(r).filter(isFixed)
+            .map(w=>new Float32Array(w.bytes.buffer, w.bytes.byteOffset, w.size / 4)[
                 UNIFORM.material]);
         assert.deepEqual(emissions, [0.25, 0.5, 0.75]);
     });
