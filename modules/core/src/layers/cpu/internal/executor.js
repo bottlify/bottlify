@@ -95,6 +95,8 @@ const settledOnce = ()=>{
         done: ()=>done };
 };
 
+/** How long a worker whose loop has ended is given to let go of the run. Chosen, generously. */
+const LEAVE_MS = 2000;
 /** A pump of an executor's closed side that reads only why it failed (`failed`). */
 const FAILED_ONLY = Object.freeze({ only: { executor: ['failed'] } });
 /** An executor may be stopped on a memory access inside a guest critical section. */
@@ -351,6 +353,22 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
      */
     const endWorker = detached=>workerEnded ??= (detached
         ? worker.terminate() : run.end(worker.raw)).then(()=>storeAsks.end());
+    /**
+     * A worker closed on purpose lets go of the run itself, on its own thread, and is ended
+     * with nothing to repair here. One that does not is ended by the run, which repairs, and
+     * said, unless it went meanwhile: no event tells the run of that in a browser.
+     */
+    const leave = async()=>{
+        const left = await run.leave(worker.raw, { withinMs: LEAVE_MS }).catch(
+            (/** @type {any} */ e)=>e?.message ?? String(e));
+        if (left !== null && !detachedDuringClose)
+        {
+            account.lost(`executor ${index} did not leave the run, and is ended: ${left}`);
+        }
+        workerEnded ??= (left === null ? worker.terminate()
+            : run.end(worker.raw).catch(()=>worker.terminate())).then(()=>storeAsks.end());
+        await workerEnded;
+    };
     /**
      * A slice out on a lost worker ends with the reason it went.
      * @param {string} reason @param {boolean} detached
@@ -953,7 +971,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                         await state.waitAsync(Word.STOPPED, 0);
                         clock.again();
                     }
-                    const gone = endWorker(detachedDuringClose);
+                    const gone = workerEnded === null && !detachedDuringClose ? leave()
+                        : endWorker(detachedDuringClose);
                     clock.part('its worker told to end');
                     await gone;
                     clock.again();
