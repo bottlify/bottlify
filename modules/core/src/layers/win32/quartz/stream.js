@@ -1341,16 +1341,12 @@ export function createStreaming(host){
     };
 
     /**
-     * What a graph owes the program's objects as its last reference goes,
-     * made inside that Release on the program's thread, as quartz makes it:
-     * the filters stopped if they were running, the source's connection
-     * broken, each filter told it is in no graph and let go. Nothing of it is
-     * left for later -- by then the program has freed what it was for.
-     *
+     * A program can free its filters and site as soon as Release returns.
+     * Finish outstanding deliveries and release every reference on its caller.
      * @param {Source | null} source @param {number[]} filters @param {boolean} running
-     * @param {number} clock
+     * @param {number} clock @param {number} site
      */
-    const teardown = async(source, filters, running, clock)=>{
+    const teardown = async(source, filters, running, clock, site)=>{
         const thread = host.currentThread();
         if (source)
         {
@@ -1401,6 +1397,10 @@ export function createStreaming(host){
         if (clock)
         {
             await call(thread, clock, VTABLE.Release);
+        }
+        if (site)
+        {
+            await call(thread, site, VTABLE.Release);
         }
     };
 

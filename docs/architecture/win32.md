@@ -245,6 +245,8 @@ sequenceDiagram
   AddFilter uses the supplied name or the filter's own name. The graph assigns
   a numeric suffix to resolve duplicates and a number to an unnamed filter.
   FindFilterByName reads the live names and returns one filter reference.
+  The graph holds its site until replacement, clearing or final release.
+  GetSite queries that object or returns E_NOINTERFACE if it has no site.
   ConnectDirect calls the output pin once. Connect also tries free pins on
   transforms already in the graph, newest first. It preserves the direct
   result on success. A leading tilde in a pin name excludes it from automatic

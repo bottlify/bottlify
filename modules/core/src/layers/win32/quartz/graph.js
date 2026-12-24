@@ -61,6 +61,8 @@ const WHOLE_NAME = 32767;
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
 const E_NOTIMPL = 0x80004001;
+const E_NOINTERFACE = 0x80004002;
+const E_FAIL = 0x80004005;
 const E_POINTER = 0x80004003;
 const E_ABORT = 0x80004004;
 const E_INVALIDARG = 0x80070057;
@@ -1937,28 +1939,8 @@ function createQuartz(host, base){
         },
     };
 
-    /**
-     * A method of an object the program gave the graph - a clock, a site -
-     * called through its own vtable, as the graph calls one.
-     *
-     * @param {number} self @param {number} slot @param {number[]} [args]
-     */
-    const callObject = async(self, slot, args = [])=>{
-        const stream = host.stream;
-        if (!stream || self === 0)
-        {
-            return E_NOTIMPL;
-        }
-        return (await stream.callGuest(guest.method(self, slot), [self, ...args],
-            stream.currentThread())) >>> 0;
-    };
-    /** IUnknown's slots, as callObject numbers them. */
-    const QUERY_INTERFACE = 0;
-    const ADD_REF = 1;
-    const RELEASE = 2;
     /** VFW_E_FRAME_STEP_UNSUPPORTED: no renderer in the graph steps a frame at a time. */
     const VFW_E_FRAME_STEP_UNSUPPORTED = 0x8004028e;
-    const E_FAIL = 0x80004005;
 
     /**
      * IMediaFilter on the graph: the graph's own state, as IMediaControl
@@ -1988,9 +1970,9 @@ function createQuartz(host, base){
                 return E_POINTER;
             }
             answerPointer(out, graph.syncSource);
-            if (graph.syncSource)
+            if (graph.syncSource && streaming)
             {
-                await callObject(graph.syncSource, ADD_REF);
+                await streaming.call(host.stream?.currentThread(), graph.syncSource, VTABLE.AddRef);
             }
             return graph.syncSource ? S_OK : S_FALSE;
         },
@@ -2007,15 +1989,20 @@ function createQuartz(host, base){
     const objectWithSite = {
         /** @param {FilterGraphState} graph @param {number[]} args */
         SetSite: async(graph, [site])=>{
-            if (site !== 0)
+            if (!streaming)
             {
-                await callObject(site, ADD_REF);
+                return site ? E_NOTIMPL : S_OK;
+            }
+            const thread = host.stream?.currentThread();
+            if (site)
+            {
+                await streaming.call(thread, site, VTABLE.AddRef);
             }
             const before = graph.site;
             graph.site = site;
             if (before)
             {
-                await callObject(before, RELEASE);
+                await streaming.call(thread, before, VTABLE.Release);
             }
             return S_OK;
         },
@@ -2025,12 +2012,12 @@ function createQuartz(host, base){
             {
                 return E_POINTER;
             }
-            if (!graph.site)
+            if (!graph.site || !streaming)
             {
-                answerPointer(out, 0);
-                return E_FAIL;
+                return refuse(out, E_NOINTERFACE);
             }
-            return callObject(graph.site, QUERY_INTERFACE, [iid, out]);
+            return streaming.call(host.stream?.currentThread(), graph.site, VTABLE.QueryInterface,
+                [iid, out]);
         },
     };
 
@@ -2093,23 +2080,30 @@ function createQuartz(host, base){
                         streaming.later(state.syncSource, VTABLE.Release);
                         state.syncSource = 0;
                     }
+                    if (state.site)
+                    {
+                        streaming.later(state.site, VTABLE.Release);
+                        state.site = 0;
+                    }
                 }
             },
             // The program's own filters are told the graph is gone inside the
             // Release that ends it, as quartz tells them: the program frees them
             // right after, and anything left for later would reach freed memory.
             lastRelease: ()=>{
-                if (!streaming || (!state.filters.length && !state.source && !state.syncSource))
+                if (!streaming || !(state.filters.length || state.source || state.syncSource
+                    || state.site))
                 {
                     return;
                 }
                 playing.delete(state);
-                const { source, filters, syncSource } = state;
+                const { source, filters, syncSource, site } = state;
+                state.site = 0;
                 state.syncSource = 0;
                 state.source = null;
                 state.filters = [];
                 return streaming.teardown(source, filters, state.state !== STATE_STOPPED,
-                    syncSource);
+                    syncSource, site);
             },
             interfaces: [
                 describe(IID_IFILTER_GRAPH, IFILTER_GRAPH_SLOTS,

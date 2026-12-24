@@ -15,7 +15,7 @@ import { createStreaming, packBottomUpRgb24 } from './stream.js';
 import {
     CLSID_ASYNC_READER, CLSID_FILTER_GRAPH, CLSID_FILTER_GRAPH_NO_THREAD, IID_IBASE_FILTER,
     CLSID_SYSTEM_CLOCK, IID_IMEDIA_FILTER, IID_IREFERENCE_CLOCK,
-    CLSID_MEMORY_ALLOCATOR, IID_IMEM_ALLOCATOR,
+    CLSID_MEMORY_ALLOCATOR, IID_IMEM_ALLOCATOR, IID_IOBJECT_WITH_SITE,
     FILTER_INFO, IID_IFILTER_GRAPH2, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
     IID_IMEDIA_EVENT_SINK, IID_IMEDIA_POSITION, IID_IMEM_INPUT_PIN, IID_IPIN, PIN_INFO,
 } from './interfaces.js';
@@ -1288,4 +1288,75 @@ testAtWidths('the mapper reads the offered type in place and releases rejected f
         assert.deepEqual([...joined], [right]);
         assert.equal(refs, 0);
         assert.ok(freed.has(type) && freed.has(format));
+    });
+
+/** @param {4 | 8} width */
+function graphWithSite(width){
+    const m = machine(width);
+    const { guest, stream } = m.host;
+    const registry = createComRegistry();
+    registerQuartzClasses(registry, /** @type {any} */ (m.host));
+    const object = registry.create(CLSID_FILTER_GRAPH);
+    assert.ok(object);
+    const graph = stream.publish(object, IID_IOBJECT_WITH_SITE);
+    return { m, guest, stream, graph, object };
+}
+
+testAtWidths('GetSite reports an absent site and queries the installed one',
+    async width=>{
+        const { m, guest, stream, graph, object } = graphWithSite(width);
+        const iid = m.allocate(16);
+        const out = m.allocate(width);
+        guest.setGuid(iid, IID_IMEDIA_FILTER);
+        let refs = 0;
+        const site = m.guestObject([([self, wanted, result])=>{
+            assert.equal(guest.guid(wanted), IID_IMEDIA_FILTER);
+            guest.setPtr(result, self);
+            refs++;
+            return S_OK;
+        }, ()=>++refs, ()=>--refs]);
+        const absent = async()=>{
+            guest.setPtr(out, 1);
+            assert.equal(await m.invoke(graph, 'GetSite', [iid, out]) >>> 0, E_NOINTERFACE);
+            assert.equal(guest.ptr(out), 0);
+        };
+        await absent();
+        assert.equal(await m.invoke(graph, 'SetSite', [site]), S_OK);
+        assert.equal(await m.invoke(graph, 'GetSite', [iid, out]), S_OK);
+        assert.equal(guest.ptr(out), site);
+        assert.equal(refs, 2);
+        await stream.callGuest(guest.method(site, 2), [site]);
+        assert.equal(await m.invoke(graph, 'SetSite', [0]), S_OK);
+        assert.equal(refs, 0);
+        await absent();
+        await releaseAll(object);
+    });
+
+testAtWidths('the graph replaces a site on the caller and drops its reference during Release',
+    async width=>{
+        const { m, stream, graph, object } = graphWithSite(width);
+        const { thread } = m.host;
+        let current = thread;
+        stream.currentThread = ()=>current;
+        let refs = 0;
+        const site = m.guestObject([()=>E_NOINTERFACE, ()=>++refs, ()=>--refs]);
+        const next = m.guestObject([()=>E_NOINTERFACE, ()=>{
+            current = { name: 'worker' };
+            return ++refs;
+        }, ()=>--refs]);
+        /** @type {string[]} */
+        const callers = [];
+        const call = stream.callGuest;
+        stream.callGuest = async(entry, args, caller = current)=>{
+            callers.push(caller.name);
+            return call(entry, args);
+        };
+        assert.equal(await m.invoke(graph, 'SetSite', [site]), S_OK);
+        assert.equal(await m.invoke(graph, 'SetSite', [next]), S_OK);
+        assert.equal(refs, 1);
+        current = thread;
+        await releaseAll(object);
+        assert.deepEqual(callers, ['main', 'main', 'main', 'main']);
+        assert.equal(refs, 0);
+        assert.equal(m.host.queue.length, 0);
     });
