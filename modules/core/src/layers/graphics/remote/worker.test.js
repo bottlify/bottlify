@@ -6,6 +6,8 @@
 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { deviceRooms, roomy, testScratch } from '../../cache/testing.fixture.js';
 import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import { reportedBufferTotals } from '../buffer-totals.js';
@@ -1067,6 +1069,73 @@ test('a worker that leaves a run lets all of it go and keeps the canvas for the 
         assert.equal(run.place(SHOWN_BYTES), at, 'its place in the run given back');
         await linking.close();
     }
+});
+
+/** A device that can be lost, made apart: it holds nothing of who asked for it. */
+const losable = ()=>{
+    const { device, queue } = createFakeDevice();
+    /** @type {{ destroyed: number, lose: (info: { reason: string }) => void }} */
+    const said = { destroyed: 0, lose(){} };
+    Object.assign(device, { queue, lost: new Promise(resolve=>{
+        said.lose = resolve;
+    }), destroy(){
+        said.destroyed++;
+        said.lose({ reason: 'destroyed' });
+    } });
+    return { device, said };
+};
+
+/**
+ * One run of a worker with the canvas, its device lost in it and another made: what the run's
+ * scope holds, and what was done to that second device.
+ *
+ * @param {any} canvas
+ */
+async function runWithLoss(canvas){
+    const scope = Object.assign(new EventTarget(), { postMessage(){} });
+    const linking = linked();
+    linking.bridge.handlers.screen = { shown(){}, failed: assert.fail };
+    /** @type {ReturnType<typeof losable>['said'][]} */
+    const devices = [];
+    const gpu = { requestAdapter: async()=>({ features: new Set(), info: {},
+        requestDevice: async()=>{
+            const { device, said } = losable();
+            devices.push(said);
+            return device;
+        } }) };
+    const served = serveGraphics(scope, { hold: roomyHold, run: linking.run,
+        handlers: linking.handlers, gpu });
+    const { graphics } = linking.handlers;
+    await graphics.open({});
+    scope.dispatchEvent(Object.assign(new Event('message'), { data: { type: 'canvas', canvas } }));
+    await graphics.canvas(null);
+    await graphics.surfaces(1);
+    devices[0].lose({ reason: 'unknown' });
+    await settle();
+    // On the second device, which the canvas keeps from here on.
+    const place = lent.run.place(16);
+    graphics.surface(1, 1, place, 16, 2, 2, 8, 'bgra8unorm', 1, 1);
+    await served.leave();
+    lent.run.give(place);
+    await linking.close();
+    delete linking.handlers.graphics;
+    return { held: new WeakRef(gpu), destroyed: devices.map(({ destroyed })=>destroyed) };
+}
+
+test('the device made after a loss goes with its run, and keeps nothing of it', async()=>{
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc');
+    const { canvas, of } = createFakeDevice();
+    const { held, destroyed } = await runWithLoss(canvas);
+    assert.deepEqual(destroyed, [1, 1]);
+    assert.equal(new Set(of('configure').map(call=>call.descriptor.device)).size, 1,
+        'the canvas was given a device, and keeps it');
+    for (let turn = 0; turn < 40 && held.deref(); turn++)
+    {
+        await new Promise(resolve=>setImmediate(resolve));
+        gc();
+    }
+    assert.equal(held.deref(), undefined, 'what the run was served with is collected');
 });
 
 test('the screen\'s next device is of the adapter the run asked for', async()=>{

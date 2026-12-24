@@ -123,6 +123,8 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
     const displays = new Map();
     /** The device the screen is made on. @type {any} */
     let device = null;
+    /** The one made after a loss, this screen's to end. @type {any} */
+    let ownDevice = null;
     /** Makes the screen on a device, once the canvas is here. @type {((on: any) => void) | null} */
     let make = null;
     /** The ramp in effect, for a screen made anew. @type {GammaRamp | null} */
@@ -226,6 +228,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
                 throw new Error(`${DEVICES_LOST + 1} lost within ${DEVICES_LOST_MS / 1000} s`);
             }
             const next = await another();
+            ownDevice = next;
             make(next);
             next.lost?.then((/** @type {{ reason?: string }} */ info)=>{
                 if (info?.reason !== 'destroyed')
@@ -249,6 +252,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
          */
         async leave(){
             scope.removeEventListener?.('message', heard);
+            await making;
             show();
             // A picture is seen as the task that drew it ends, its device still there.
             await new Promise(resolve=>setTimeout(resolve));
@@ -260,7 +264,9 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             uploads.forEach(each=>each.dispose());
             uploads.clear();
             screen?.dispose();
-            screen = windows = make = device = null;
+            // The canvas keeps it, and it whoever waits for its loss, until it is ended.
+            ownDevice?.destroy?.();
+            screen = windows = make = device = ownDevice = null;
             return kept;
         },
         showing: ()=>make !== null,
