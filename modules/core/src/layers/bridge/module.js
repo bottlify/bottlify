@@ -9,7 +9,8 @@ import { createParking } from './internal/parking.js';
 import { createDispatcher } from './internal/dispatch.js';
 import { unsignedAddress } from './internal/arguments.js';
 import { createCallbacks } from './internal/callback.js';
-import { driven, isDriven, stepsThroughPromises } from './internal/drive.js';
+import { driven, isDriven } from './internal/drive.js';
+import { answerOf, isPromise, stepsThroughPromises } from '../../system/steps.js';
 import { createVtables } from './internal/vtable.js';
 import { roomDenied } from '../../system/byte-range.js';
 import { argBytesOf } from '../../system/signature.js';
@@ -236,11 +237,41 @@ export function createBridgeModule(){
                 // the stack, so reading it now would find an argument.
                 kernel.holdThread();
                 state.callbacks.suspended(thread, frame);
+                settleLater(answer, thread, entry, zeroExtends);
+            };
+
+            /**
+             * Steps of a thread that is off the processor, their guest calls named by the
+             * host call they are of.
+             *
+             * @param {import('./internal/drive.js').Steps} steps @param {any} thread
+             * @param {string} name @param {Promise<any>} [waited]
+             */
+            const throughPromises = (steps, thread, name, waited)=>stepsThroughPromises(steps,
+                one=>state.callbacks.call({ thread, by: name, ...one }), waited);
+
+            /**
+             * The answer of a suspended host call once it comes: the thread goes
+             * back with it, or on where it says. Refused memory is an answer too.
+             *
+             * @param {Promise<any>} answer @param {any} thread
+             * @param {any} entry  the function called @param {boolean} zeroExtends
+             */
+            const settleLater = (answer, thread, entry, zeroExtends)=>{
+                const { name } = entry;
                 answer.then(
                     value=>{
                         // The process ended meanwhile, its threads' records given back.
                         if (state.disposed)
                         {
+                            return;
+                        }
+                        if (isDriven(value))
+                        {
+                            // Raised once the handler had waited: the thread is off the
+                            // processor, so the steps run as the rest of the wait.
+                            settleLater(throughPromises(value.steps, thread, name), thread, entry,
+                                zeroExtends);
                             return;
                         }
                         record?.({ t: 'finish', name, thread: thread?.name });
@@ -264,8 +295,11 @@ export function createBridgeModule(){
                     (/** @type {Error} */ error)=>{
                         if (roomDenied(error))
                         {
-                            state.callbacks.finish(thread, lateAnswer(
-                                state.dispatcher.refuse(entry, thread, error), zeroExtends));
+                            if (!state.disposed)
+                            {
+                                state.callbacks.finish(thread, lateAnswer(
+                                    state.dispatcher.refuse(entry, thread, error), zeroExtends));
+                            }
                             return;
                         }
                         state.failure ??= named(error, name);
@@ -293,42 +327,40 @@ export function createBridgeModule(){
                 const driveBegan = performance.now();
                 state.callbacks.suspended(thread, frame);
                 /**
-                 * @param {import('./internal/drive.js').GuestCall} call
+                 * @param {import('./internal/drive.js').GuestCall | Promise<any>} call
                  * @param {number} [stackAtRest]
                  */
-                const enter = (call, stackAtRest)=>state.callbacks.callNow({
-                    thread, entry: call.entry, args: call.args ?? [], stackAtRest, by: name,
-                    onReturn: step,
-                });
+                const enter = (call, stackAtRest)=>{
+                    if (isPromise(call))
+                    {
+                        // Not the guest's to answer: the thread is let go, and what is
+                        // left of the steps runs through promises.
+                        kernel.holdThread();
+                        settleLater(throughPromises(token.steps, thread, name, call), thread, entry,
+                            zeroExtends);
+                        return;
+                    }
+                    state.callbacks.callNow({
+                        thread, entry: call.entry, args: call.args ?? [],
+                        stackAtRest: call.stackAtRest ?? stackAtRest, registers: call.registers,
+                        by: name,
+                        /** @param {number} low @param {number} [high] */
+                        onReturn: (low, high)=>step(answerOf(call, low, high)),
+                    });
+                };
                 /**
                  * What a call's slot answers in place (`answerInPlace`): a
                  * device's setter, which the guest would only have written
                  * into its command ring, made here with no entry into the
                  * guest and no trap back. Undefined for a call that goes in.
                  *
-                 * @param {import('./internal/drive.js').GuestCall} call
+                 * @param {import('./internal/drive.js').GuestCall | Promise<any>} call
                  */
-                const inPlace = call=>state.vtables?.answerInPlace(call.entry, call.args ?? []);
-                /**
-                 * As a promise's rejection: refused memory is the call's answer; for
-                 * anything else whoever drives the machine is told, and the thread waits
-                 * on an answer that never comes.
-                 *
-                 * @param {any} error
-                 */
-                const failed = error=>{
-                    kernel.holdThread();
-                    if (roomDenied(error))
-                    {
-                        state.callbacks.finish(thread, lateAnswer(
-                            state.dispatcher.refuse(entry, thread, error), zeroExtends));
-                        return;
-                    }
-                    state.failure ??= named(error, name);
-                };
-                /** @param {number} returned */
+                const inPlace = call=>(isPromise(call) || call.wide ? undefined
+                    : state.vtables?.answerInPlace(call.entry, call.args ?? []));
+                /** @param {number | bigint} returned */
                 function step(returned){
-                    /** @type {IteratorResult<import('./internal/drive.js').GuestCall, any>} */
+                    /** @type {IteratorResult<import('./internal/drive.js').GuestCall | Promise<any>, any>} */
                     let next;
                     try
                     {
@@ -341,7 +373,12 @@ export function createBridgeModule(){
                         }
                     }
                     catch (e){
-                        failed(e);
+                        // As a promise's rejection: raised in the program where it is
+                        // a guest access memory refused, else whoever drives the
+                        // machine is told, the thread waiting on no answer.
+                        kernel.holdThread();
+                        settleLater(Promise.resolve(token.raises?.(e) ?? Promise.reject(e)),
+                            thread, entry, zeroExtends);
                         return;
                     }
                     if (!next.done)
@@ -361,6 +398,12 @@ export function createBridgeModule(){
                     }
                     record?.({ t: 'finish', name, thread: thread?.name });
                     token.onDone?.(isReturning(value) ? value.value : value);
+                    if (isPromise(value))
+                    {
+                        kernel.holdThread();
+                        settleLater(value, thread, entry, zeroExtends);
+                        return;
+                    }
                     if (isContinuation(value) || isReturning(value))
                     {
                         // What else they set is applied where a promise's is: on
@@ -380,14 +423,16 @@ export function createBridgeModule(){
                 }
                 // The first call from where the call in flight left the stack;
                 // the rest from where it rests, as `callGuest` builds them.
-                const first = /** @type {import('./internal/drive.js').GuestCall} */ (token.first);
+                const first = /** @type {import('./internal/drive.js').GuestCall | Promise<any>} */ (
+                    token.first);
                 let answered;
                 try
                 {
                     answered = inPlace(first);
                 }
                 catch (e){
-                    failed(e);
+                    kernel.holdThread();
+                    settleLater(Promise.reject(e), thread, entry, zeroExtends);
                     return;
                 }
                 if (answered !== undefined)
@@ -408,6 +453,10 @@ export function createBridgeModule(){
             state.dispatcher = createDispatcher({
                 cpu, memory, parking: state.parking, suspend, lastError: config?.lastError,
                 inPlace: call=>{
+                    if (isPromise(call) || call.wide)
+                    {
+                        return undefined;
+                    }
                     const answered = state.vtables?.answerInPlace(call.entry, call.args ?? []);
                     if (answered !== undefined)
                     {
@@ -923,7 +972,7 @@ export function createBridgeModule(){
 
                 /**
                  * What a handler returns to call the guest step by step: `steps`
-                 * yields `{ entry, args }` for each call and is handed back what
+                 * yields a `GuestCall` for each call and is handed back what
                  * it returned (EAX, signed); what it returns is the call's
                  * answer. The bridge runs them in the slice the call came in
                  * (see `internal/drive.js`); with `driveGuestCalls` off, through
