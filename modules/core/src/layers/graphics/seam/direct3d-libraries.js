@@ -24,7 +24,7 @@ import { createShaderValidator } from './shader-validator.js';
 import { createFocusWindows } from './focus.js';
 import { DEVICE_STATE } from '../d3d9/device.js';
 import { wholeAddress } from '../../../system/address.js';
-import { once } from './once.js';
+import { once } from '../../../system/once.js';
 
 const DD_OK = 0;
 /** DDERR_INVALIDPARAMS. */
