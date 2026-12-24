@@ -2500,6 +2500,13 @@ export function createRecording(options){
                 {
                     return copyInTurn(applied[copies.into], moves, coming);
                 }
+                // A target locked while the pixels a copy asked for are on their way.
+                const pixels = name === 'LockRect' || name === 'GetDC'
+                    ? pixelsComing.get(target) : undefined;
+                if (pixels && result === 0)
+                {
+                    return pixels.filled.then(()=>0);
+                }
                 return typeof result === 'object' ? answerOf(result) : result;
             }
             if (name === 'GetRenderTargetData' && applied[1])
@@ -2536,7 +2543,12 @@ export function createRecording(options){
                 return S_FALSE;
             }
             const reply = /** @type {PlayedAnswer | Promise<PlayedAnswer>} */ (
-                ask(name));
+                ask(name, target.pixelsLost ? ({ answer })=>{
+                    if (answer !== 0)
+                    {
+                        target.pixelsLost();
+                    }
+                } : undefined));
             return reply instanceof Promise ? tookLater(reply, args.slice())
                 : took(args, reply);
         };

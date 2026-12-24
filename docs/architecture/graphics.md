@@ -452,8 +452,9 @@ flowchart TB
   frame does not pace the program. OpenGL's `SwapBuffers` waits the same way, as many blanks on as
   `wglSwapIntervalEXT` set (one unless set, none for zero), once three frames wait to be shown. Only the calls whose result only the renderer knows wait for
   an answer. For Direct3D 8/9 those are `GetData` on a query other than an event or occlusion
-  query, `GetRenderTargetData`, `GetFrontBuffer(Data)`, plus `LockRect` and `GetDC` on a render
-  target, and `CopyRects` out of one something has drawn into since it was last read back. And
+  query, `GetRenderTargetData`, `GetFrontBuffer(Data)`, plus `LockRect`, `GetDC` and `CopyRects`
+  out of a render target something has drawn into since it was last read back
+  (`graphics/internal/target-pictures.js`). And
   what waits is the program's thread, not the engine's: the bridge parks it in the scheduler,
   and the program's other threads keep running. An event query answers on the program's side.
   An occlusion query's count is asked of the renderer once its end is issued, and the program's
