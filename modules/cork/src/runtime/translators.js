@@ -67,8 +67,24 @@ export function createTranslators(state){
     /** @param {Translator} one */
     const isFree = one=>one.ready && !one.leaving && one.pending === null;
     /** One that can take a batch now, one that scans no image first. */
-    const freeTranslator = ()=>translators.find(one=>isFree(one) && one.scanning !== true)
-        ?? translators.find(isFree) ?? null;
+    const freeTranslator = ()=>{
+        /** @type {Translator | null} */
+        let scanning = null;
+        // Asked at every turn of a run: a loop makes no closure.
+        for (let k = 0; k < translators.length; k++)
+        {
+            const one = translators[k];
+            if (isFree(one))
+            {
+                if (one.scanning !== true)
+                {
+                    return one;
+                }
+                scanning ??= one;
+            }
+        }
+        return scanning;
+    };
     /** Whether any translator takes batches, free or not. */
     const translatorReady = ()=>translators.some(one=>one.ready && !one.leaving);
     /**
