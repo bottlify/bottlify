@@ -18,6 +18,7 @@
  * undefined, the choice made here is written down at the function.
  */
 
+import { createBitFunctions } from './bits.js';
 import { MSVCRT_STYLE, PRINT_STYLE, formatToString, guestAccess, sequentialArguments,
     varargsSlots, variadicSlots } from './format.js';
 import { createStringFunctions } from './strings.js';
@@ -1330,6 +1331,7 @@ export function createMsvcrtFunctions(host){
             },
         },
         ...narrow,
+        ...createBitFunctions(host),
         // Bound to the byte functions above, so the two families cannot drift.
         ...createMultiByteFunctions(narrow, {
             guest: host.guest,

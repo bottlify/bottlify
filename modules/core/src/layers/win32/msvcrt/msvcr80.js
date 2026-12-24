@@ -16,6 +16,7 @@
  * rest crosses, as each is called once or on a failure.
  */
 
+import { createByteSwaps } from './bits.js';
 import { guestEntry } from './guest-code.js';
 import { LATER_PRINTERS } from './functions.js';
 import { LATER_HEAP } from './heap.js';
@@ -37,6 +38,7 @@ const EINVAL = 22;
  * @property {(entry: number, args: number[], thread?: unknown) => any} [callGuest]
  *           What calls the program's invalid-parameter handler.
  * @property {() => unknown} [currentThread]
+ * @property {(values: Record<string, number>) => void} [setRegisters]
  * @property {string} [library]  The DLL's name, MSVCR80.dll unless said: the
  *           2008 runtime, MSVCR90.dll, is the same table under its own name.
  * @property {(crt: Record<string, any>, fail: (code: number) => number) =>
@@ -403,7 +405,7 @@ export function createMsvcr80Functions(crt, host){
         '??4exception@std@@QEAAAEAV01@AEBV01@@Z': crt['??4exception@@QAEAAV0@ABV0@@Z'],
         '?what@exception@std@@UEBAPEBDXZ': crt['?what@exception@@UBEPBDXZ'],
     };
-    Object.assign(table, host.later?.(table, fail));
+    Object.assign(table, createByteSwaps(host), host.later?.(table, fail));
     // Every export a call of this runtime: what its functions refuse reaches
     // its handler, where msvcrt.dll's same function answers EINVAL alone.
     return seam ? watchedExports(table, seam.watch, invalid) : table;
