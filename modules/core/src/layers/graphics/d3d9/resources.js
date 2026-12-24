@@ -719,8 +719,9 @@ const BI_BITFIELDS = 3;
 
 /**
  * @typedef {Object} TargetPixels
- * @property {(surface: Surface) => Promise<void>} readBack
- *           Settles once the surface's guest bytes hold what the GPU holds.
+ * @property {(surface: Surface) => Promise<void>} [readBack]
+ *           Settles once the surface's guest bytes hold what the GPU holds; none on a
+ *           device that draws elsewhere, whose played one answers with them.
  * @property {(surface: Surface) => void} written
  *           The guest bytes are newer than the GPU's now.
  */
@@ -869,7 +870,7 @@ export function createSurface(options){
             // The flags decide whether the backend may rename the storage or
             // must write into it; whoever consumes this must see them.
             lockFlags = flags;
-            if (target && options.pixels)
+            if (target && options.pixels?.readBack)
             {
                 // The pointer is handed out only once the bytes behind it
                 // are the target's pixels; the caller is suspended until then.
@@ -960,7 +961,7 @@ export function createSurface(options){
                 out.dc = handle;
                 return D3D_OK;
             };
-            return options.type === SURFACE_TYPE.RENDER_TARGET && options.pixels
+            return options.type === SURFACE_TYPE.RENDER_TARGET && options.pixels?.readBack
                 ? options.pixels.readBack(self).then(answer)
                 : answer();
         },

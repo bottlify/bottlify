@@ -488,9 +488,6 @@ const ORIGIN = performance.timeOrigin;
  *     compares what it reads in guest memory with what the played side was sent of it
  *     (`draw-check.js`); a function is a switch, read at every send and draw: how many
  *     times it was turned on, 0 while it is off
- * @param {(target: any, name: string, args: any[]) => void} [options.observe]
- *     told every call the recorded device has made, with its own objects, before
- *     `answered` is asked: what the call changed, for a question asked later
  * @param {import('./fence.js').PageHold['hold']} [options.holdPages]  where the transport
  *     lends (`Transport.lender`): the memory layer's hold of pages from the program's
  *     stores. Everything a call hands the played side is then lent where it lies and held
@@ -526,7 +523,7 @@ const ORIGIN = performance.timeOrigin;
  */
 export function createRecording(options){
     const { root, guest, transport, answered = ()=>false, answers = new Set(),
-        observe = null, applyMoves = null, watchWrites = null, readsAs = null,
+        applyMoves = null, watchWrites = null, readsAs = null,
         holdPages = null } = options;
     if (!transport.lender || !holdPages)
     {
@@ -702,11 +699,15 @@ export function createRecording(options){
         const reply = called(WAIT.ANSWER, name);
         if (reply instanceof Promise)
         {
-            unanswered.add(reply);
-            const done = ()=>unanswered.delete(reply);
-            reply.then(done, done);
+            outstanding(reply);
         }
         return reply;
+    };
+    /** Holds what is freed meanwhile until `coming` has settled (`settled`). @param {Promise<any>} coming */
+    const outstanding = coming=>{
+        unanswered.add(coming);
+        const done = ()=>unanswered.delete(coming);
+        coming.then(done, done);
     };
     /** @type {WeakMap<object, number>} */
     const numbers = new WeakMap([[root, 0]]);
@@ -1631,6 +1632,8 @@ export function createRecording(options){
      * @type {WeakMap<object, Promise<void>>}
      */
     const readbacks = new WeakMap();
+    /** The render targets a copy asked the pixels of, until they have come. @type {WeakMap<object, Promise<any>>} */
+    const pixelsComing = new WeakMap();
     /**
      * Whether a copy into this surface can be answered before it is made:
      * one the recording can wait on later, at whatever reads it.
@@ -2200,10 +2203,6 @@ export function createRecording(options){
                 }
             }
             claimWritten(target, name, args);
-            if (!failed)
-            {
-                observe?.(target, name, applied);
-            }
             if (paced)
             {
                 const held = called(WAIT.PACED, name, result);
@@ -2235,6 +2234,15 @@ export function createRecording(options){
                     occlusionQueries.set(/** @type {number} */ (number), new WeakRef(target));
                 }
             }
+            // A copy out of a target whose pixels an earlier one asked for and that have not
+            // come yet: its memory holds them when that one is answered.
+            const coming = name === 'CopyRects' && applyMoves && applied[5]?.readBack === false
+                ? pixelsComing.get(applied[0]) : undefined;
+            if (coming)
+            {
+                fillLater(applied[3], movesAfter(coming, applied[5].moves));
+                applied[5].moves = [];
+            }
             if (!mayAnswer || !answered(target, name, applied))
             {
                 called(WAIT.NONE, name);
@@ -2256,7 +2264,9 @@ export function createRecording(options){
             if (name === 'CopyRects' && applyMoves && copiesBack(applied[3]))
             {
                 const into = applied[3];
-                fillLater(into, movesLater(ask(name), applyMoves));
+                const filled = movesLater(ask(name), applyMoves);
+                until(pixelsComing, [applied[0]], filled);
+                fillLater(into, filled);
                 // The copies are made when the pixels come; made now, they
                 // would copy what the target's memory held before.
                 if (args[5] && typeof args[5] === 'object')
@@ -2386,22 +2396,33 @@ export function createRecording(options){
      * @param {any} into @param {Promise<any>} filled
      */
     const fillLater = (into, filled)=>{
-        const filledNow = [into, into.container].filter(
-            one=>one !== null && typeof one === 'object');
-        for (const one of filledNow)
+        outstanding(filled);
+        until(readbacks, [into, into.container].filter(
+            one=>one !== null && typeof one === 'object'), filled);
+    };
+    /**
+     * Keeps `settled` by each of `keys` until it settles, or a later one is kept there.
+     *
+     * @param {WeakMap<object, Promise<any>>} kept @param {object[]} keys
+     * @param {Promise<any>} settled
+     */
+    const until = (kept, keys, settled)=>{
+        for (const key of keys)
         {
-            readbacks.set(one, filled);
+            kept.set(key, settled);
         }
-        filled.then(()=>{
-            for (const one of filledNow)
+        settled.then(()=>{
+            for (const key of keys)
             {
-                if (readbacks.get(one) === filled)
+                if (kept.get(key) === settled)
                 {
-                    readbacks.delete(one);
+                    kept.delete(key);
                 }
             }
         });
     };
+    /** Copies made here once `coming` has brought their source. @param {Promise<any>} coming @param {any[]} moves */
+    const movesAfter = (coming, moves)=>coming.then(()=>applyMoves?.(moves));
 
     /**
      * An occlusion query's count asked for: told (`whenCounted`) as it comes, and answered

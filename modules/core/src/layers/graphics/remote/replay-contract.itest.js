@@ -120,6 +120,8 @@ async function guestMemory(lend){
         lost: detail=>assert.fail(detail) }) : null;
     const ram = shared?.ram ?? new Uint8Array(RAM_SIZE);
     let next = RAM_BASE + 0x10000;
+    /** @type {Set<number>} */
+    const given = new Set();
     const raw = shared?.raw ?? portOver(ram, {}, 4, RAM_BASE);
     return {
         ram,
@@ -134,8 +136,10 @@ async function guestMemory(lend){
             return at;
         },
         free: (/** @type {number} */ address)=>{
-            void address;
+            given.add(address);
         },
+        /** Whether the program's block at `address` was given back: none is handed out again. */
+        gone: (/** @type {number} */ address)=>given.has(address),
         guest: shared?.guest ?? raw,
         raw,
         over: shared,
@@ -269,6 +273,10 @@ async function rig(version, way, caps = {}){
             createSampler,
             borrower: over?.borrower,
             writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
+                if (memory.gone(address))
+                {
+                    losses.push(`pixels read back into 0x${address.toString(16)}, given back`);
+                }
                 if (lend)
                 {
                     memory.raw.setBytes(address, bytes);
@@ -685,6 +693,7 @@ async function divergences(version, scenario, ways = WAYS, caps = {}, against = 
             played.on.close();
         }
         refused(way, played.on);
+        found.push(...played.on.losses.map(loss=>`[${way}] lost: ${loss}`));
         const answers = parting(direct.seen, played.seen, 'what the program saw');
         if (answers)
         {
@@ -2977,6 +2986,153 @@ test('Direct3D 8: a Reset after render targets, a state block and surfaces of it
         }
         await run.look('end');
     });
+});
+
+test('Direct3D 8: a target copied out of again undrawn is read back once, and what it held can be'
+    + ' given back before the copies are played', async()=>{
+    for (const way of WAYS)
+    {
+        const { d3d, memory, gpu, settle, close, losses } = await rig(8, way);
+        try
+        {
+            /** @type {{ device?: any }} */
+            const made = {};
+            assert.equal(await d3d.CreateDevice({ ...PARAMETERS }, made), D3D_OK);
+            const { device } = made;
+            /** @type {{ surface?: any }} */
+            const target = {};
+            assert.equal(device.CreateRenderTarget(16, 16, D3DFMT.X8R8G8B8, 0, target), D3D_OK);
+            /** @type {{ surface?: any }} */
+            const image = {};
+            assert.equal(device.CreateImageSurface(16, 16, D3DFMT.X8R8G8B8, image), D3D_OK);
+            const copied = ()=>device.CopyRects(target.surface, null, 0, image.surface, null, {});
+            assert.equal(copied(), D3D_OK);
+            await settle();
+            gpu.reset();
+            // As a program reads pixel by pixel (Wine's d3d8 visual, getPixelColor).
+            for (let again = 0; again < 3; again++)
+            {
+                assert.equal(await copied(), D3D_OK);
+            }
+            const { base } = target.surface;
+            target.surface.release();
+            device.release();
+            assert.ok(memory.gone(base), `${way}: nobody waits for pixels of it`);
+            await settle();
+            assert.deepEqual(losses, [], way);
+            assert.equal(gpu.calls.filter((/** @type {any} */ call)=>
+                call.op === 'copyTextureToBuffer').length, 0, `${way}: read back again`);
+        }
+        finally
+        {
+            close();
+        }
+    }
+});
+test('Direct3D 8: a target copied into two surfaces with nothing waited on in between leaves its'
+    + ' pixels in both', async()=>{
+    for (const way of WAYS)
+    {
+        const { d3d, memory, release, settle, close, losses } = await rig(8, way);
+        try
+        {
+            /** @type {{ device?: any }} */
+            const made = {};
+            assert.equal(await d3d.CreateDevice({ ...PARAMETERS }, made), D3D_OK);
+            const { device } = made;
+            /** @type {{ surface?: any }} */
+            const target = {};
+            assert.equal(device.CreateRenderTarget(16, 16, D3DFMT.X8R8G8B8, 0, target), D3D_OK);
+            // What its memory held before is not what the GPU has in it.
+            memory.writing(target.surface.base, 16 * 16 * 4);
+            memory.guest.fill(target.surface.base, 0xee, 16 * 16 * 4);
+            const images = [{}, {}].map((/** @type {{ surface?: any }} */ out)=>{
+                assert.equal(device.CreateImageSurface(16, 16, D3DFMT.X8R8G8B8, out), D3D_OK);
+                return out.surface;
+            });
+            for (const image of images)
+            {
+                /** @type {{ moves?: any[] }} */
+                const held = {};
+                assert.equal(await device.CopyRects(target.surface, null, 0, image, null, held),
+                    D3D_OK);
+                applyMoves(/** @type {any} */ ({ on: { memory } }), held);
+            }
+            const read = await Promise.all(images.map(async image=>{
+                /** @type {{ pBits?: number }} */
+                const pixels = {};
+                const locked = image.LockRect(pixels, null, D3DLOCK.READONLY);
+                release();
+                await settle();
+                assert.equal(await locked, D3D_OK);
+                return memory.guest.snapshot(/** @type {number} */ (pixels.pBits), 16 * 16 * 4);
+            }));
+            assert.ok(!read[0].includes(0xee), `${way}: the first holds what the GPU had`);
+            assert.deepEqual(read[1], read[0], `${way}: and the second`);
+            assert.deepEqual(losses, [], way);
+        }
+        finally
+        {
+            close();
+        }
+    }
+});
+test('pixels on their way back to surfaces the program has let go of are written before the memory'
+    + ' is given back, whatever asked for them', async()=>{
+    /**
+     * What asks, of which version, and how.
+     *
+     * @type {[string, 8 | 9, (device: any, from: any, into: any) => any][]}
+     */
+    const reads = [
+        ['CopyRects', 8, (device, from, into)=>device.CopyRects(from, null, 0, into, null, {})],
+        ['LockRect of a target', 8, (device, from)=>from.LockRect({}, null, D3DLOCK.READONLY)],
+        ['GetFrontBuffer', 8, (device, from, into)=>device.GetFrontBuffer(into, {})],
+        ['GetRenderTargetData', 9, (device, from, into)=>device.GetRenderTargetData(from, into)],
+        ['LockRect of a target', 9, (device, from)=>from.LockRect({}, null, D3DLOCK.READONLY)],
+        ['GetFrontBufferData', 9, (device, from, into)=>device.GetFrontBufferData(0, into)],
+        ['GetDC of a target', 9, (device, from)=>from.GetDC({ createSurfaceDc: ()=>7 }, {})],
+    ];
+    for (const [name, version, read] of reads)
+    {
+        for (const way of WAYS)
+        {
+            const { d3d, memory, settle, close, losses } = await rig(version, way);
+            try
+            {
+                /** @type {{ device?: any }} */
+                const made = {};
+                assert.equal(await d3d.CreateDevice({ ...PARAMETERS }, made), D3D_OK);
+                const { device } = made;
+                /** @type {{ surface?: any }} */
+                const from = {};
+                /** @type {{ surface?: any }} */
+                const into = {};
+                const format = name.startsWith('GetFront') ? D3DFMT.A8R8G8B8 : D3DFMT.X8R8G8B8;
+                assert.equal(device.CreateRenderTarget(32, 32, D3DFMT.X8R8G8B8, true, from),
+                    D3D_OK);
+                assert.equal(version === 8 ? device.CreateImageSurface(32, 32, format, into)
+                    : device.CreateOffscreenPlainSurface(32, 32, format, D3DPOOL.SYSTEMMEM, into),
+                D3D_OK);
+                const bases = [from.surface.base, into.surface.base];
+                const answer = read(device, from.surface, into.surface);
+                assert.ok(answer === D3D_OK || answer instanceof Promise,
+                    `${version} ${name}: ${answer}`);
+                from.surface.release();
+                into.surface.release();
+                device.release();
+                await settle();
+                assert.equal(await answer, D3D_OK, `${version} ${name}, ${way}`);
+                await settle();
+                assert.ok(bases.every(memory.gone), `${version} ${name}, ${way}: given back`);
+                assert.deepEqual(losses, [], `${version} ${name}, ${way}`);
+            }
+            finally
+            {
+                close();
+            }
+        }
+    }
 });
 
 test('Direct3D 8: a small target read back every frame, drawn into only now and then, leaves'
