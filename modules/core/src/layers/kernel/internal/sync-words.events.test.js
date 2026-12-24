@@ -7,6 +7,7 @@
 import { RoomRefused, createMemory } from '@bottlify/cellar';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { EVENT_WORD, createSyncWords } from './sync-words.js';
 import { EVENT_TAG, HANDLE_WORD, createHandleWords } from './handle-words.js';
 import { createHandleTable } from './handles.js';
@@ -419,4 +420,34 @@ test('events and counts keep their only state in the word even while the kernel 
     words.clear();
     assert.equal(event.signalled, false);
     assert.equal(semaphore.count, 5);
+});
+
+test('a word taken and given back makes nothing', async()=>{
+    const ROUNDS = 10_000;
+    const { events, sync } = machine();
+    events.attach(SyncKind.EVENT, BASE, 8);
+    const [event] = Array.from({ length: 8 }, ()=>/** @type {any} */ (sync.createEvent({})));
+    const taken = ()=>events.diagnostics()[SyncKind.EVENT].taken;
+    const before = taken();
+    const made = await bytesMadeIn('internal/sync-words.js', ()=>{
+        for (let round = 0; round < ROUNDS; round++)
+        {
+            sync.setEvent(event);
+            sync.resetEvent(event);
+        }
+    }) / ROUNDS;
+    assert.ok(taken() - before >= 2 * ROUNDS, 'both crossed to the host each round');
+    assert.ok(made < 8, `${made} bytes a round`);
+});
+
+test('an object held past the end of its words keeps its state, and writes none of them', ()=>{
+    const { words, events, sync } = machine();
+    events.attach(SyncKind.EVENT, BASE, 4);
+    const [set, clear] = [true, false].map(signalled=>/** @type {any} */ (
+        sync.createEvent({ manualReset: true, signalled })));
+    const before = new Map(words);
+    events.dispose();
+    assert.deepEqual([set.signalled, clear.signalled], [true, false]);
+    events.settle();
+    assert.deepEqual(words, before);
 });
