@@ -157,6 +157,8 @@ const MAP_READ = 0x01;
  * @param {{ gpu: any,
  *     canvas?: (width: number, height: number) => any,
  *     clockAt?: import('./screen-here.js').ClockAt, keptCanvas?: any,
+ *     collections?: { often: (everyMs?: number) => void, frameShown: () => void,
+ *         asked: () => any },
  *     driven?: { borrow: () => import('./lending.js').Borrower,
  *         drain: () => void },
  *     hold?: import('../../cache/scratch.js').Hold,
@@ -180,7 +182,7 @@ const MAP_READ = 0x01;
  */
 export function serveGraphics(scope, deps){
     const { gpu, canvas = (width, height)=>new OffscreenCanvas(width, height),
-        driven = null, hold = null } = deps;
+        driven = null, hold = null, collections = null } = deps;
     // A run that never joins this thread leaves its lending roots unplayed, said by each.
     const run = deps.run;
     run?.catch(()=>{});
@@ -761,7 +763,10 @@ export function serveGraphics(scope, deps){
             }
         });
         const backend = createBackend({ device, queue: device.queue, run: memory,
-            presentTo: (/** @type {any} */ frame)=>present(device, frame),
+            presentTo: (/** @type {any} */ frame)=>{
+                present(device, frame);
+                collections?.frameShown();
+            },
             scratches: name=>backendRooms.scratch(name) });
         // A validation error drops the whole frame it was in and says so
         // only here, where a page's console does not reach: it goes to the
@@ -1047,7 +1052,8 @@ export function serveGraphics(scope, deps){
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 cached: cachedBy?.() ?? null, uploads: uploadsBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures(),
-                screen: screenOn.figures() } : null),
+                screen: screenOn.figures(),
+                collections: collections?.asked() ?? null } : null),
             holding: ()=>ledger?.held ?? null,
             times: latency.times,
             // A batch sent after the guest's memory grew may use what it gained:
@@ -1258,6 +1264,7 @@ export function serveGraphics(scope, deps){
         /** @param {any} data */
         async open(data){
             frames = data.frames ?? 'none';
+            collections?.often(data.collectMs);
             if (listedFrom(data.watchBuffers) > 0)
             {
                 watchBuffers('graphics worker', listedFrom(data.watchBuffers));
