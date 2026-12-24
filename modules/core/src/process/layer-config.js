@@ -1065,7 +1065,7 @@ export async function layerConfig(deps){
                 /** @param {any} asked */
                 resolved: asked=>events.emit('resolved', asked),
                 ...resourceLookup(()=>mainModule(),
-                    { get: modules.atWholeBase, values: modules.all }, dataFiles,
+                    { get: modules.atBase, values: modules.all }, dataFiles,
                     (address, length)=>guestFields(core().api('memory').port(), address, length)),
                 /**
                  * The version resource of a file on the volume, by path: what
