@@ -7042,7 +7042,6 @@ export function createWindowFunctions(host){
         bitmapSize: host.bitmapSize,
         guest,
         setLastError: host.setLastError,
-        divergence: host.divergence,
     });
 
     const paint = createPaintFunctions({
@@ -7092,12 +7091,13 @@ export function createWindowFunctions(host){
         }
         const isDown = message.message === WM_KEYDOWN || message.message === WM_SYSKEYDOWN;
         const character = isDown
-            ? host.queue.takeComposed?.(message.lParam) ?? characterOf(message.wParam & 0xff, {
-                shift: heldAsOfMessage(0x10),
-                capsLock: ((host.keyState?.(0x14) ?? 0) & 0x0001) !== 0,
-                control: heldAsOfMessage(0x11),
-                alt: heldAsOfMessage(0x12),
-            })
+            ? host.queue.takeComposed?.(message.lParam, message.wParam & 0xffff)
+                ?? characterOf(message.wParam & 0xff, {
+                    shift: heldAsOfMessage(0x10),
+                    capsLock: ((host.keyState?.(0x14) ?? 0) & 0x0001) !== 0,
+                    control: heldAsOfMessage(0x11),
+                    alt: heldAsOfMessage(0x12),
+                })
             : null;
         if (character !== null)
         {
