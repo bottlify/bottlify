@@ -457,6 +457,8 @@ export function guestExport(compiled, fallback){
     const quadwords = [];
     /** @type {number[]} A pointer's slot: the address whole to a handler of a 64-bit caller. */
     const addresses = [];
+    /** @type {number[]} A dword's slot, whose high half a 64-bit caller leaves undefined. */
+    const dwords = [];
     let word = 0;
     for (const type of compiled.params)
     {
@@ -477,6 +479,10 @@ export function guestExport(compiled, fallback){
         {
             addresses.push(word);
         }
+        if (type === 'u32' || type === 'i32')
+        {
+            dwords.push(word);
+        }
         word += type === 'f64' || type === 'i64' ? 2 : type === 'x87' ? 0 : 1;
     }
     // RAX as the x86-64 code leaves it for the declared type, which the trap
@@ -486,7 +492,8 @@ export function guestExport(compiled, fallback){
         : compiled.returns === 'u32' ? 'u32' : undefined;
     const declared = { ...Object.keys(floats).length > 0 ? { floats } : {},
         ...quadwords.length > 0 ? { quadwords } : {},
-        ...addresses.length > 0 ? { addresses } : {}, ...returns ? { returns } : {} };
+        ...addresses.length > 0 ? { addresses } : {},
+        ...dwords.length > 0 ? { dwords } : {}, ...returns ? { returns } : {} };
     /**
      * A width's code with its jump to the trap filled in, where it has one.
      *

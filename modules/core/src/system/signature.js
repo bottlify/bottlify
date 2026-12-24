@@ -575,6 +575,8 @@ export function resultKindOf(written){
  * @property {number[]} sizes  The dwords that hold a `size_t`, taken whole.
  * @property {Record<number, 'iptr' | 'uptr'>} numbers  Each other pointer-sized integer's dword
  *     (LONG_PTR, WPARAM), taken whole by its sign.
+ * @property {number[]} dwords  The dwords a type of 32 bits or fewer declares: the x64 convention
+ *     leaves the high half of such an argument's slot undefined.
  * @property {string} [returns]  `'pointer'` where the result is an address.
  */
 
@@ -592,7 +594,7 @@ export const answersAddress = name=>name.startsWith('??0')
 
 /** The fields of a `Shape`, as a spec may name them beside its `sig`. */
 export const SHAPE_FIELDS = Object.freeze(['argBytes', 'quadwords', 'floats', 'structs',
-    'addresses', 'sizes', 'numbers', 'returns']);
+    'addresses', 'sizes', 'numbers', 'dwords', 'returns']);
 
 /**
  * A signature in its parts: the result's type as written, the name, and the
@@ -650,6 +652,25 @@ function numbersOf(params, shift){
         word += words;
     }
     return numbers;
+}
+
+/** The kinds an argument of 32 bits or fewer has. @type {ReadonlySet<Kind | null>} */
+const DWORD_KINDS = new Set(/** @type {Kind[]} */ (['u8', 'i8', 'u16', 'i16', 'u32', 'i32']));
+
+/** The dwords a type of 32 bits or fewer declares. @param {string} params @param {number} shift */
+function dwordsOf(params, shift){
+    /** @type {number[]} */
+    const found = [];
+    let word = shift;
+    for (const { kind, words } of parametersOf(params))
+    {
+        if (DWORD_KINDS.has(kind))
+        {
+            found.push(word);
+        }
+        word += words;
+    }
+    return found;
 }
 
 /** @type {Map<string, Shape>} */
@@ -720,6 +741,7 @@ export function declarationOf(sig, { method = false, thiscall = false } = {}){
         addresses: [...method || thiscall ? [0] : [], ...placed(pointerWords(args, true, false))],
         sizes: placed(pointerWords(args, false, true)),
         numbers: numbersOf(params, shift),
+        dwords: dwordsOf(params, shift),
     };
     if (resultOf(result) === 'address')
     {
@@ -789,6 +811,7 @@ export function shapeOf(spec, form){
             .filter(([at, size])=>Number(at) + size <= words));
         derived.addresses = derived.addresses?.filter(at=>at < words);
         derived.sizes = derived.sizes?.filter(at=>at < words);
+        derived.dwords = derived.dwords?.filter(at=>at < words);
         derived.numbers = Object.fromEntries(Object.entries(derived.numbers ?? {})
             .filter(([at])=>Number(at) < words));
     }
