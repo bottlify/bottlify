@@ -11,11 +11,12 @@ import { verifyGuestRange } from '../../../system/port.js';
  * The sign of each height determines which end holds the first row.
  */
 
-import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO, mediaType } from './filter.js';
+import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO, mediaType, serialReceiver } from './filter.js';
 import { VIDEOINFOHEADER } from '../common/media-type.js';
 import { BITMAPINFOHEADER } from '../gdi32/structs.js';
 
 const S_OK = 0x00000000;
+const E_OUTOFMEMORY = 0x8007000e | 0;
 const VFW_E_INVALIDMEDIATYPE = 0x80040200 | 0;
 const VFW_E_TYPE_NOT_ACCEPTED = 0x8004022a | 0;
 const VFW_E_NOT_CONNECTED = 0x80040209 | 0;
@@ -492,8 +493,9 @@ function outputLayout(type, from){
  * @param {import('./filter.js').FilterHost} host
  * @param {ReturnType<typeof import('./passthru.js').createPassThru>} passThru
  * @returns {Map<string, () => import('../ole32/objects.js').ComClassDefinition>}
+ * @param {(pointer: number) => any} [objectAt]
  */
-export function createColorSpaceConverter(base, host, passThru){
+export function createColorSpaceConverter(base, host, passThru, objectAt){
     const { guest } = host;
     /**
      * @typedef {Object} ConverterState
@@ -516,54 +518,133 @@ export function createColorSpaceConverter(base, host, passThru){
         return source && from ? OUTPUTS.map(sub=>rgbType(guest, from, sub, source.format)) : [];
     };
 
+    /** @param {import('./filter.js').Filter} filter */
+    const outputType = filter=>{
+        const state = stateOf(filter);
+        /** @param {import('./filter.js').MediaType} type */
+        return type=>{
+            const layout = outputLayout(type, state.from);
+            if (!layout)
+            {
+                return VFW_E_TYPE_NOT_ACCEPTED;
+            }
+            state.to = layout;
+            return S_OK;
+        };
+    };
+
     /**
-     * Converts one sample and pushes it on, on the thread that pushed it.
-     *
-     * @param {import('./filter.js').Pin} pin @param {number} sample
+     * The upstream writer can ask for its buffer before Receive. Reserve the
+     * destination now so that changes of format precede the write.
+     * @param {import('./filter.js').Pin} input
+     * @returns {import('./allocator.js').Partner}
      */
-    const receive = async(pin, sample)=>{
-        const { from, to } = stateOf(pin.filter);
-        const out = outputOf(pin.filter);
-        if (!out || out.peer === 0 || !from || !to)
-        {
-            return VFW_E_NOT_CONNECTED;
-        }
-        const scratch = host.allocate(36);
-        await base.call(sample, SAMPLE.GetPointer, [scratch]);
-        const data = guest.ptr(scratch);
-        const length = await base.call(sample, SAMPLE.GetActualDataLength) | 0;
-        const timed = await base.call(sample, SAMPLE.GetTime, [scratch + 4, scratch + 12]);
-        const mediaTimed = await base.call(sample, SAMPLE.GetMediaTime,
-            [scratch + 20, scratch + 28]);
-        // What is said of the sample passes on with it, as the base transform
-        // copies it; a preroll sample's flag does not.
-        const sync = await base.call(sample, SAMPLE.IsSyncPoint) === S_OK;
-        const discontinuity = await base.call(sample, SAMPLE.IsDiscontinuity) === S_OK;
-        const start = Number(guest.i64(scratch + 4));
-        const stop = Number(guest.i64(scratch + 12));
-        const media = mediaTimed === S_OK
-            ? { start: Number(guest.i64(scratch + 20)), stop: Number(guest.i64(scratch + 28)) }
-            : undefined;
-        host.free(scratch);
-        // A sample with a start alone reads its stop as one past it (GetTime's
-        // answer), and the output carries both.
-        const times = timed === S_OK || timed === VFW_S_NO_STOP_TIME ? { start, stop } : {};
-        let into = to;
-        /** @type {import('./filter.js').Outgoing} */
-        const outgoing = { length: to.stride * to.height,
-            write: address=>writeConverted(host, data, length, address, from, into),
-            retype: type=>{
-                const layout = outputLayout(type, from);
-                if (!layout)
+    const partner = input=>{
+        const retype = outputType(input.filter);
+        return {
+            acquire: async(buffer, flags)=>{
+                const output = outputOf(input.filter);
+                if (!output?.allocator)
                 {
-                    return VFW_E_TYPE_NOT_ACCEPTED;
+                    return S_OK;
                 }
-                into = stateOf(pin.filter).to = layout;
-                outgoing.length = layout.stride * layout.height;
-                return S_OK;
+                const scratch = host.allocate(guest.pointerSize);
+                if (!scratch)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                try
+                {
+                    const answer = await base.acquire(output, scratch, flags, base.call, retype);
+                    if (answer === S_OK)
+                    {
+                        buffer.reserved = guest.ptr(scratch);
+                    }
+                    return answer;
+                }
+                finally
+                {
+                    host.free(scratch);
+                }
             },
-            ...times, sync, discontinuity, media };
-        return base.deliver(out, outgoing, true);
+            release: base.release,
+        };
+    };
+
+    /** @param {import('./filter.js').Filter} filter */
+    const receiver = filter=>{
+        const state = stateOf(filter);
+        const retype = outputType(filter);
+        const pointer = [0];
+        const times = [0, 0];
+        const media = { start: 0, stop: 0 };
+        let data = 0;
+        let length = 0;
+        /** @type {import('./filter.js').Outgoing} */
+        const outgoing = {
+            write: address=>state.from && state.to
+                ? writeConverted(host, data, length, address, state.from, state.to)
+                : VFW_E_NOT_CONNECTED,
+            retype: type=>{
+                const answer = retype(type);
+                if (answer === S_OK && state.to)
+                {
+                    outgoing.length = state.to.stride * state.to.height;
+                }
+                return answer;
+            },
+        };
+        return serialReceiver(async sample=>{
+            const out = outputOf(filter);
+            const input = inputOf(filter);
+            if (!out?.peer || !input || !state.from || !state.to)
+            {
+                return VFW_E_NOT_CONNECTED;
+            }
+            const scratch = host.allocate(16);
+            if (!scratch)
+            {
+                return E_OUTOFMEMORY;
+            }
+            try
+            {
+                const borrowed = objectAt?.(sample)?.state;
+                outgoing.inputBuffer = borrowed?.pool
+                    && borrowed.pool === objectAt?.(input.allocator)?.state
+                    ? borrowed.buffer : undefined;
+                pointer[0] = scratch;
+                const got = await base.call(sample, SAMPLE.GetPointer, pointer);
+                if (got !== S_OK)
+                {
+                    return got;
+                }
+                data = guest.ptr(scratch);
+                length = await base.call(sample, SAMPLE.GetActualDataLength) | 0;
+                times[0] = scratch;
+                times[1] = scratch + 8;
+                const timed = await base.call(sample, SAMPLE.GetTime, times);
+                const valid = timed === S_OK || timed === VFW_S_NO_STOP_TIME;
+                outgoing.start = valid ? Number(guest.i64(scratch)) : undefined;
+                outgoing.stop = valid ? Number(guest.i64(scratch + 8)) : undefined;
+                const result = await base.call(sample, SAMPLE.GetMediaTime, times);
+                if (result === S_OK)
+                {
+                    media.start = Number(guest.i64(scratch));
+                    media.stop = Number(guest.i64(scratch + 8));
+                }
+                outgoing.media = result === S_OK ? media : undefined;
+                outgoing.sync = await base.call(sample, SAMPLE.IsSyncPoint) === S_OK;
+                outgoing.discontinuity = await base.call(sample, SAMPLE.IsDiscontinuity) === S_OK;
+                outgoing.length = state.to.stride * state.to.height;
+                return await base.deliver(out, outgoing, true);
+            }
+            finally
+            {
+                data = length = times[0] = times[1] = pointer[0] = 0;
+                outgoing.inputBuffer = undefined;
+                host.free(scratch);
+            }
+        });
     };
 
     const define = base.defineFilter({
@@ -574,6 +655,7 @@ export function createColorSpaceConverter(base, host, passThru){
                 name: 'Input',
                 id: 'In',
                 direction: 'input',
+                partner,
                 accepts: (_pin, type)=>layoutOf(type) !== null,
                 connected: (pin, type)=>{
                     const layout = layoutOf(type);
@@ -597,7 +679,7 @@ export function createColorSpaceConverter(base, host, passThru){
                 disconnected: pin=>{
                     Object.assign(stateOf(pin.filter), { source: null, from: null });
                 },
-                receive,
+                receive: receiver(filter),
                 endOfStream: pin=>{
                     const out = outputOf(pin.filter);
                     return out ? base.deliverEndOfStream(out, true) : S_OK;

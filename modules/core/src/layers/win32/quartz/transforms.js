@@ -7,7 +7,7 @@
 /** The AVI Decompressor proposes standard video formats. Only the codec can accept one. */
 
 import {
-    FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO, STATE_STOPPED,
+    FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO, STATE_STOPPED, serialReceiver,
 } from './filter.js';
 import { ICDECOMPRESSEX } from '../msvfw32/structs.js';
 import { RECT } from '../../../system/layout.js';
@@ -430,24 +430,7 @@ export function createTransforms(base, host, icm, passThru){
                 }
             }
         };
-        /** @type {Promise<number> | null} */
-        let active = null;
-        /** @param {import('./filter.js').Pin} _pin @param {number} sample */
-        return async(_pin, sample)=>{
-            for (let pending = active; pending; pending = active)
-            {
-                await pending;
-            }
-            active = receive(sample);
-            try
-            {
-                return await active;
-            }
-            finally
-            {
-                active = null;
-            }
-        };
+        return serialReceiver(receive);
     };
 
     const define = base.defineFilter({

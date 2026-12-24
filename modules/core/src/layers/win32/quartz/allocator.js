@@ -81,6 +81,14 @@ const AM_SAMPLE2_PROPERTIES = struct([['cbData', 'u32'], ['dwTypeSpecificFlags',
  * @property {number} memory   The block's start, as allocated.
  * @property {number} data     Where the sample's bytes begin, past the prefix and aligned.
  * @property {number} actual   Kept from one use of the buffer to the next.
+ * @property {number} reserved  A downstream sample held while this buffer is out.
+ * @property {() => Promise<void>} [lastRelease]
+ */
+
+/**
+ * @typedef {Object} Partner
+ * @property {(buffer: Buffer, flags: number) => Promise<number>} acquire
+ * @property {(sample: number) => Promise<number>} release
  */
 
 /**
@@ -111,9 +119,10 @@ const AM_SAMPLE2_PROPERTIES = struct([['cbData', 'u32'], ['dwTypeSpecificFlags',
  * The memory allocator's class.
  *
  * @param {AllocatorHost} host
+ * @param {Partner} [partner]
  * @returns {() => import('../ole32/objects.js').ComClassDefinition}
  */
-export function createMemoryAllocator(host){
+export function createMemoryAllocator(host, partner){
     const { guest } = host;
     const width = pointerWidth(guest.pointerSize);
     const SAMPLE2 = AM_SAMPLE2_PROPERTIES.at(guest.pointerSize);
@@ -325,6 +334,24 @@ export function createMemoryAllocator(host){
         },
     };
 
+    /** @param {Buffer} buffer */
+    const releasePartner = async buffer=>{
+        const held = buffer.reserved;
+        buffer.reserved = 0;
+        if (held)
+        {
+            await partner?.release(held);
+        }
+    };
+
+    /** @param {AllocatorState} pool @param {Buffer} buffer */
+    const recycle = (pool, buffer)=>{
+        pool.out--;
+        pool.free.push(buffer);
+        pool.waiting.shift()?.();
+        settle(pool);
+    };
+
     /**
      * Hands a buffer out as a sample with one reference.
      *
@@ -336,7 +363,6 @@ export function createMemoryAllocator(host){
             pool, buffer, flags: 0, typeFlags: 0, stream: 0, start: 0, stop: 0,
             mediaStart: null, mediaStop: null, mediaType: 0,
         };
-        pool.out++;
         const object = createComObject(CLSID_MEMORY_ALLOCATOR, {
             state,
             interfaces: [
@@ -344,20 +370,50 @@ export function createMemoryAllocator(host){
                 describe(IID_IMEDIA_SAMPLE2, IMEDIA_SAMPLE2_SLOTS,
                     { ...sample, ...sample2 }),
             ],
-            // Back to the pool on the last Release: a waiting GetBuffer takes it first.
+            lastRelease: buffer.lastRelease,
+            // A waiting GetBuffer gets first use of the returned buffer.
             destroy: ()=>{
                 freeMediaType(state.mediaType);
-                pool.out--;
-                pool.free.push(buffer);
-                const next = pool.waiting.shift();
-                if (next)
-                {
-                    next();
-                }
-                settle(pool);
+                recycle(pool, buffer);
             },
         });
         return host.publish(object, IID_IMEDIA_SAMPLE);
+    };
+
+    /**
+     * A transform may need the output sample's format before the source fills
+     * the input. Count the input as outstanding while waiting for the output.
+     * @param {AllocatorState} pool @param {Buffer} buffer @param {Partner} pair
+     * @param {number} out @param {number} flags
+     */
+    const paired = async(pool, buffer, pair, out, flags)=>{
+        let given = false;
+        try
+        {
+            const answer = await pair.acquire(buffer, flags);
+            if (answer !== S_OK || !pool.committed)
+            {
+                guest.setPtr(out, 0);
+                return answer !== S_OK ? answer : VFW_E_NOT_COMMITTED;
+            }
+            guest.setPtr(out, handOut(pool, buffer));
+            given = true;
+            return S_OK;
+        }
+        finally
+        {
+            if (!given)
+            {
+                try
+                {
+                    await releasePartner(buffer);
+                }
+                finally
+                {
+                    recycle(pool, buffer);
+                }
+            }
+        }
     };
 
     /** @type {Record<string, (state: AllocatorState, args: number[]) => number | Promise<number>>} */
@@ -426,7 +482,13 @@ export function createMemoryAllocator(host){
             {
                 const memory = host.allocate(prefix + size + align);
                 const data = Math.ceil((memory + prefix) / align) * align;
-                pool.free.push({ memory, data, actual: size });
+                /** @type {Buffer} */
+                const buffer = { memory, data, actual: size, reserved: 0 };
+                if (partner)
+                {
+                    buffer.lastRelease = ()=>releasePartner(buffer);
+                }
+                pool.free.push(buffer);
             }
             pool.committed = true;
             return S_OK;
@@ -451,7 +513,7 @@ export function createMemoryAllocator(host){
             {
                 return E_POINTER;
             }
-            /** @returns {number | null} */
+            /** @returns {number | Promise<number> | null} */
             const take = ()=>{
                 if (!pool.committed)
                 {
@@ -462,6 +524,11 @@ export function createMemoryAllocator(host){
                 if (!buffer)
                 {
                     return null;
+                }
+                pool.out++;
+                if (partner)
+                {
+                    return paired(pool, buffer, partner, out, flags);
                 }
                 guest.setPtr(out, handOut(pool, buffer));
                 return S_OK;
