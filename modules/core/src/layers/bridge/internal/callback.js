@@ -508,6 +508,23 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         return at >= 0 ? frames[at] : undefined;
     };
 
+    /**
+     * Whether a thread in a host call is off in guest code that call sent it to, or about to be:
+     * sent elsewhere now it would never run that, or lose where it was, and the call waits for
+     * an answer nobody gives. Two calls into the guest at once are made one after the other.
+     *
+     * @param {any} thread
+     */
+    const sentAlready = thread=>thread.awaitingHost !== true && hostCalls(thread).length > 0
+        && callbackFrames(thread).length > 0;
+    /** The next call that waited for the thread to come back. @param {any} thread */
+    const sendNext = thread=>{
+        if (thread.awaitingHost === true && thread.callsToSend?.length > 0)
+        {
+            thread.callsToSend.shift()();
+        }
+    };
+
     return {
         /**
          * Takes the sentinel's slot in the stub table.
@@ -583,6 +600,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // the wait on the frame itself so a nested call has its own stamp.
             call.at = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? Date.now() : 0;
             hostCalls(thread).push(call);
+            sendNext(thread);
         },
 
         /**
@@ -682,17 +700,23 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          *        What the routine finds in the registers besides its stack --
          *        a funclet reads its parent's frame through EBP before it has
          *        set anything.
+         * @param {boolean} [call.inHand]  Its thread's host call still holds the processor.
          * @returns {Promise<number> & { high?: number }}  `high`, once resolved: the
          *     high half of a 64-bit routine's RAX
          */
-        call({ thread, entry: given, args = [], stackAtRest, by = 'somewhere', registers }){
+        call({ thread, entry: given, args = [], stackAtRest, by = 'somewhere', registers,
+            inHand = false })
+        {
             // The routine's address made whole once, here: who hands it passes on what it has.
             const entry = wholeAddress(given);
             /** @type {(value: number) => void} */
             let resolved = ()=>{};
+            /** @type {(why: unknown) => void} */
+            let refused = ()=>{};
             /** @type {Promise<number> & { high?: number }} */
-            const answer = new Promise(resolve=>{
+            const answer = new Promise((resolve, reject)=>{
                 resolved = resolve;
+                refused = reject;
             });
             // The answer's high half, set on the promise before it resolves:
             // whoever awaits it reads this call's, not a later one's.
@@ -701,10 +725,29 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
                 answer.high = high;
                 resolved(value);
             };
-            const frameBase = enter({ thread, entry, args, stackAtRest, by, settle, now: false });
-            const start = startOf(entry, registers);
-            kernel.scheduleResume(thread, { eip: start.eip, esp: frameBase,
-                registers: start.registers });
+            const send = ()=>{
+                const frameBase = enter({ thread, entry, args, stackAtRest, by, settle,
+                    now: false });
+                const start = startOf(entry, registers);
+                kernel.scheduleResume(thread, { eip: start.eip, esp: frameBase,
+                    registers: start.registers });
+            };
+            if (inHand || !sentAlready(thread))
+            {
+                send();
+            }
+            else
+            {
+                (thread.callsToSend ??= []).push(()=>{
+                    try
+                    {
+                        send();
+                    }
+                    catch (e){
+                        refused(e);
+                    }
+                });
+            }
             return answer;
         },
 
@@ -786,6 +829,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // Back inside whatever host call was waiting for it, which has not
             // answered yet: nothing for this thread to run until it does.
             thread.awaitingHost = suspended.length > 0;
+            sendNext(thread);
             // A 64-bit routine's answer is RAX whole, which the sentinel's stub
             // kept in RCX: its high half goes beside the dword, for a caller
             // that hands the answer on (an LRESULT).
