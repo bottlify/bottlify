@@ -15,7 +15,7 @@ import { Codec, openBundle } from '../layers/filesystem/internal/bundle/format.j
 import { createBlockCache, resolveBlockStore } from '../layers/filesystem/internal/bundle/cache.js';
 import { BLOCK_DIRECTORY, blockCacheName } from '../layers/filesystem/internal/bundle/saved.js';
 import { NOT_MEASURED } from '../memory-zones.js';
-import { createFiller } from './bundle-filler.js';
+import { LOADING_BYTES, createFiller } from './bundle-filler.js';
 import { createForwardReaders } from './forward-readers.js';
 import { createLineMeasure } from './line-measure.js';
 import { isVirtual } from './process-layout.js';
@@ -912,11 +912,13 @@ async function mountOneBundle(deps){
         }
     });
 
+    const taken = { bytes: 0 };
     const source = createBundleSource({
         bundle,
         device,
         atOnce: now !== undefined,
         blocks: cache,
+        taken,
         reached(index){
             filler.read(index);
             readers?.read(index);
@@ -1488,6 +1490,8 @@ async function mountOneBundle(deps){
         // A stored block of a bottle read from the device is read there when it
         // is wanted: brought in ahead, it would be a body no read takes.
         const asked = new Set(absent.map(block=>block.index));
+        // A view's reads are seen here alone.
+        taken.bytes += absent.reduce((sum, block)=>sum + block.packed, 0);
         const reaching = withWindow(absent, bundle, has, window)
             .filter(block=>!device || asked.has(block.index)
                 || bundle.block(block.index).codec !== Codec.STORED);
@@ -1585,6 +1589,9 @@ async function mountOneBundle(deps){
             || index < member.firstBlock || index >= member.firstBlock + member.blocks),
         requestBytes: ()=>2 * windowFor(line.roundTrip()),
         full: ()=>cache.full(),
+        taken: ()=>taken.bytes,
+        // A slow line is a load's at less: half of what it brings.
+        loading: ()=>Math.min(LOADING_BYTES, line.speed() * 500 || LOADING_BYTES),
         order: cache.order(),
         async bring(blocks){
             const { signal } = spared;

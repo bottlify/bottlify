@@ -4,38 +4,45 @@
  * See LICENSE for details
  */
 
+/** What the program reads is weighed over so long, and looked at so often. */
+const WEIGHED_MS = 1000;
+const LOOK_MS = 250;
 /**
- * How long the program has read nothing before the filler asks for anything. A level's loading
- * works between its reads, and a request made in that gap shares the line with the next read:
- * a load of 96 MB behind 256 MB of other files took 10.8 s for 7.3 (200 Mbit, 30 ms).
+ * Bytes a second the program reads from which on it loads: between a game in play, which reads
+ * its sound and what comes into sight, and a level that takes all it can get. Chosen, not
+ * measured in a game. A filler beside a load shared its line and its thread: 96 MB behind
+ * 256 MB of other files took 10.8 s for 7.3 (200 Mbit, 30 ms).
  */
-export const QUIET_MS = 1000;
+export const LOADING_BYTES = 4 << 20;
+
+/** @typedef {{ index: number, offset: number, packed: number }} Asked */
 
 /**
- * `count`: the bundle's blocks; `absent`: neither here nor on its way; `requestBytes`: how much
- * to ask for at once; `full`: whether there is nowhere to keep more; `order`: what comes first.
+ * `absent`: neither here nor on its way; `requestBytes`: how much to ask for at once; `full`:
+ * nowhere to keep more; `taken`: the bytes the program has read; `loading`: how many a second
+ * make a load; `order`: what comes first.
  *
  * @typedef {{ count: number, block: (index: number) => { offset: number, packed: number },
- *     absent: (index: number) => boolean,
- *     bring: (blocks: { index: number, offset: number, packed: number }[]) => Promise<void>,
- *     requestBytes: () => number, full: () => unknown, order?: number[],
- *     quietMs?: number }} FillerDeps
+ *     absent: (index: number) => boolean, bring: (blocks: Asked[]) => Promise<void>,
+ *     requestBytes: () => number, full: () => unknown, taken: () => number,
+ *     loading?: () => number, order?: number[] }} FillerDeps
  */
 
 /**
- * Brings in the blocks nobody asked for, a request at a time, while the program reads nothing:
+ * Brings in the blocks nobody asked for, a request at a time, while the program does not load:
  * first what the last run asked for (`order`), then what follows the program's last read, round
  * the whole bundle. Each block is asked for once.
  *
  * @param {FillerDeps} deps
  */
-export function createFiller({ count, block, absent, bring, requestBytes, full, order = [],
-    quietMs = QUIET_MS })
+export function createFiller({ count, block, absent, bring, requestBytes, full, taken,
+    loading = ()=>LOADING_BYTES, order = [] })
 {
     const asked = new Uint8Array(count);
     let stopped = false;
     let waiting = 0;
-    let readAt = performance.now();
+    /** What had been read when, the last second's and one from before it. */
+    const looks = [{ at: performance.now(), bytes: taken() }];
     /** Where the program read last since the filler looked, -1 where nowhere. */
     let readBlock = -1;
     /** @type {(() => void) | null} */
@@ -45,25 +52,30 @@ export function createFiller({ count, block, absent, bring, requestBytes, full, 
         wake = null;
     };
 
-    /** How long until the program has read nothing for `quietMs`, as it stands now. */
-    const untilQuiet = ()=>{
-        if (stopped)
+    /** Whether the program loads, as it stands now: not known before a second is weighed. */
+    const loads = ()=>{
+        const at = performance.now();
+        const bytes = taken();
+        looks.push({ at, bytes });
+        while (looks.length > 2 && looks[1].at <= at - WEIGHED_MS)
         {
-            return 0;
+            looks.shift();
         }
-        return waiting > 0 ? Infinity : readAt + quietMs - performance.now();
+        const [{ at: since, bytes: before }] = looks;
+        return at - since < WEIGHED_MS || (bytes - before) / (at - since) * 1000 >= loading();
     };
-    /** Settles once it has, or the filler is stopped. */
-    const quiet = async()=>{
-        for (let left = untilQuiet(); left > 0; left = untilQuiet())
+    const standsAside = ()=>!stopped && (waiting > 0 || loads());
+    /** Settles once the program neither waits for a read nor loads, or the filler is stopped. */
+    const idle = async()=>{
+        while (standsAside())
         {
             /** @type {any} */
             let timer;
             await /** @type {Promise<void>} */ (new Promise(resolve=>{
                 wake = resolve;
-                if (left !== Infinity)
+                if (waiting === 0)
                 {
-                    timer = setTimeout(resolve, left);
+                    timer = setTimeout(resolve, LOOK_MS);
                     // A run's timer is not what keeps a host's process alive.
                     timer.unref?.();
                 }
@@ -114,7 +126,7 @@ export function createFiller({ count, block, absent, bring, requestBytes, full, 
             let last = 0;
             for (let at = 0; ;)
             {
-                await quiet();
+                await idle();
                 if (stopped || full())
                 {
                     return;
@@ -141,7 +153,6 @@ export function createFiller({ count, block, absent, bring, requestBytes, full, 
         /** The program read of block `index`. @param {number} index */
         read(index){
             readBlock = index;
-            readAt = performance.now();
         },
         /** A read waits for a request of its own. */
         readWaits(){
@@ -150,7 +161,6 @@ export function createFiller({ count, block, absent, bring, requestBytes, full, 
         /** It waits no more. */
         readGoesOn(){
             waiting--;
-            readAt = performance.now();
             woken();
         },
         stop(){
