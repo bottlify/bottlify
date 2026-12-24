@@ -74,7 +74,7 @@ const PERMITS = {
  *     memory behind it, by 64 KiB frame: what an arena holds of its span.
  */
 export function createRegionMap({ backed = ()=>true } = {}){
-    /** @type {Region[]} */
+    /** The lowest address first. @type {Region[]} */
     const regions = [];
     /**
      * The last two regions a lookup found, most recent first. Both are
@@ -177,7 +177,8 @@ export function createRegionMap({ backed = ()=>true } = {}){
                     + `+0x${region.size.toString(16)} overlaps "${clash.name}"`
                     + ` at 0x${clash.base.toString(16)}+0x${clash.size.toString(16)}`);
             }
-            regions.push({ ...region });
+            const above = regions.findIndex(candidate=>candidate.base > region.base);
+            regions.splice(above < 0 ? regions.length : above, 0, { ...region });
             table.version++;
             return region;
         },
@@ -351,9 +352,10 @@ export function createRegionMap({ backed = ()=>true } = {}){
         },
 
         /** @returns {Region[]} every region, lowest address first. */
-        list(){
-            return [...regions].sort((a, b)=>a.base - b.base);
-        },
+        list: ()=>[...regions],
+
+        /** The same without a list made. @param {(region: Region, index: number) => void} each */
+        each: each=>regions.forEach(each),
     };
     return table;
 }

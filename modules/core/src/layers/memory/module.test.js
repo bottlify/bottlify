@@ -58,6 +58,31 @@ test('the layout is published as a table, lowest first, and kept current', async
     await memoryModule.dispose();
 });
 
+test('a region mapped, reprotected or gone tells the table without garbage, however many there are',
+    async()=>{
+        const log = await fakeLog();
+        const memory = await open(log);
+        const at = (/** @type {number} */ index)=>0x1000000 + index * 0x20000;
+        // Declared out of order, as a program's libraries and views come.
+        for (let index = 0; index < 300; index++)
+        {
+            const place = index * 7 % 300;
+            memory.register({ name: `view ${place}`, base: at(place), size: 0x10000,
+                kind: 'image', access: 'r' });
+        }
+        memory.unregister('view 150');
+        const table = openTable(log.metrics.describe().memory.regions);
+        const bases = Array.from({ length: 300 }, (_, index)=>at(index));
+        bases.splice(150, 1);
+        assert.deepEqual(table.all().map(row=>row.base), bases);
+        assert.deepEqual(memory.list().map((/** @type {any} */ region)=>region.base), bases);
+        let turn = 0;
+        const bytes = await bytesPerCall(()=>
+            memory.protect('view 7', turn++ % 2 ? 'r' : 'rw'), { calls: 2000 });
+        assert.ok(bytes < 500, `${bytes} bytes a region reprotected among 299`);
+        await memoryModule.dispose();
+    });
+
 // A region released is gone for good, and the RAM under it with it: every frame it
 // touched but one another region still touches (`roadmap/mmu.md`, B2).
 test('a region released gives back the frames no other region touches', async()=>{

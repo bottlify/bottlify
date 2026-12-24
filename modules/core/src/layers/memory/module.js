@@ -32,6 +32,8 @@ import { wholeAddress } from '../../system/address.js';
  */
 export const REGION_COLUMNS = ['name', 'base', 'size', 'access'];
 const REGION_ROWS = 1024;
+/** What a region's access is told as: its place here. @type {string[]} */
+const ACCESSES = Object.values(Access);
 
 /**
  * What this layer publishes as numbers. Both are the frame's rather than the
@@ -202,18 +204,24 @@ export function createMemoryModule(){
             // walked on request.
             const table = log.metrics.table('memory', 'regions',
                 { rows: REGION_ROWS, columns: REGION_COLUMNS });
-            const publish = ()=>{
-                const mapped = state.regions.list();
-                const rows = Math.min(mapped.length, table.rows);
-                for (let row = 0; row < rows; row++)
+            let told = 0;
+            const tell = (/** @type {import('./internal/regions.js').Region} */ region,
+                /** @type {number} */ row)=>
+            {
+                if (row < table.rows)
                 {
-                    const region = mapped[row];
                     table.set(row, 0, log.intern(region.name));
                     table.set(row, 1, region.base);
                     table.set(row, 2, region.size);
-                    table.set(row, 3, Object.values(Access).indexOf(region.access));
+                    table.set(row, 3, ACCESSES.indexOf(region.access));
+                    told = row + 1;
                 }
-                table.use(rows);
+            };
+            // Nothing made on the way: a program that loads maps and lets go of views all along.
+            const publish = ()=>{
+                told = 0;
+                state.regions.each(tell);
+                table.use(told);
             };
 
             /**
