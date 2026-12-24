@@ -426,7 +426,7 @@ export function createSeh(host){
         const registers = readContext(at);
         const fields = guestFields(guest, at, CONTEXT.SIZE);
         const groupsWanted = fields.getUint32(CONTEXT.FLAGS, true);
-        const debug = debugGroupOf(fields, groupsWanted);
+        const debug = debugGroupOf(guest, at);
         if (debug !== null && thread)
         {
             setDebugRegisters(thread, debug, host.divergence, 'exception');

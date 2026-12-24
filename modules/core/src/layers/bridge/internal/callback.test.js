@@ -348,6 +348,21 @@ test('a transfer with no line given draws it at the new stack pointer', ()=>{
     assert.equal(made.pendingCalls(), 1);
 });
 
+test('a call whose answer sends its thread into its own code ends, its return address put back',
+    ()=>{
+        const worker = thread('main');
+        const { made, written } = callbacks([worker]);
+        made.suspended(worker, { name: 'outer', restingStack: 0x2ff800, hostReturn: 0x401000 });
+        made.suspended(worker, { name: 'SetThreadContext', callerStack: 0x2ff300,
+            restingStack: 0x2ff30c, hostReturn: 0x401100 });
+
+        made.transfer(worker, { eip: 0x90000, esp: 0x2ff300 }, 0x2ff300);
+
+        assert.deepEqual(made.diagnostics().suspendedCalls.map(
+            (/** @type {any} */ call)=>call.name), ['outer']);
+        assert.equal(written.get(0x2ff300), 0x401100, 'where its `ret` finds it');
+    });
+
 test('a callback whose handler jumped to its catch is passed over by the one that returns',
     async()=>{
         // A guest exception handler that finds its catch unwinds and jumps
