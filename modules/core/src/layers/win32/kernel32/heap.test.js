@@ -3677,7 +3677,13 @@ test('a heap\'s block of frames of its own zeroes the kept frames it takes, and 
     assert.deepEqual(calls, [[GRANULARITY, 9 * GRANULARITY]], 'the guest heap\'s too, in one call');
 });
 
-test('a block asked for whole crosses no frame\'s edge or is backed in one call', ()=>{
+test('a 32-bit process\'s whole blocks lie as any others, side by side', ()=>{
+    const allocator = createHeapAllocator({ base: 0x100000, size: 0x100000 });
+    assert.deepEqual([1, 2, 3].map(()=>allocator.allocate(0x12000, { whole: true })),
+        [0x100000, 0x112000, 0x124000]);
+});
+
+test('a 64-bit process\'s whole block crosses no frame\'s edge or is backed in one call', ()=>{
     const FRAME = 0x10000;
     let state = 7;
     /** @param {number} most */
@@ -3689,7 +3695,7 @@ test('a block asked for whole crosses no frame\'s edge or is backed in one call'
     /** @type {Map<number, number>} */
     const backed = new Map();
     let call = 0;
-    const allocator = createHeapAllocator({ base: 0x100000, size: 0x4000000,
+    const allocator = createHeapAllocator({ base: 0x100000, size: 0x4000000, alignment: 16,
         back: (from, to)=>{
             call++;
             for (let frame = Math.floor(from / FRAME); frame * FRAME < to; frame++)

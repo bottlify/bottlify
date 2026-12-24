@@ -1016,7 +1016,8 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     return {
         /**
          * `reserving`: address space, its pages held as committed; `past`: past the arena's split
-         * (a 64-bit space's heap end); `whole`: a surface's, backed in one call, likely one run.
+         * (a 64-bit space's heap end); `whole`: a surface's, backed in one call at 64 bits, so
+         * likely one run - a 32-bit process is one altogether.
          *
          * @param {number} bytes
          * @param {{ alignment?: number, owner?: any, reserving?: boolean, past?: boolean,
@@ -1026,6 +1027,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         allocate(bytes, { alignment = least, owner = null, reserving = false, past = false,
             whole = false } = {})
         {
+            whole &&= least === ALIGNMENT_64;
             // A zero-byte request still yields a distinct pointer, because a
             // program compares it against NULL to decide whether it failed.
             const own = !reserving && bytes >= OWN_FRAMES_FROM;
