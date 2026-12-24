@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describeAdapter, firstAdapter, sweepLeftProfiles } from './browser.mjs';
+import { asksHardware, describeAdapter, firstAdapter, sweepLeftProfiles } from './browser.mjs';
 
 test('a launch removes the profiles killed runs left, not one just made or another file', ()=>{
     const home = mkdtempSync(join(tmpdir(), 'sweep-'));
@@ -63,4 +63,11 @@ test('a run on a software adapter, or on none, does not read as one on a card', 
     assert.match(describeAdapter({ vendor: 'google', architecture: 'swiftshader',
         description: '' }), /google swiftshader \(software, no card\)/);
     assert.match(describeAdapter(null), /none in 10 s/);
+});
+
+test('a card is asked for by name, and another word is refused', ()=>{
+    assert.equal(asksHardware(['node', 'gate.mjs']), false);
+    assert.equal(asksHardware(['node', 'gate.mjs', '--adapter', 'hardware']), true);
+    assert.throws(()=>asksHardware(['--adapter', 'nvidia']), /--adapter nvidia: only hardware/);
+    assert.throws(()=>asksHardware(['--adapter']), /only hardware/);
 });

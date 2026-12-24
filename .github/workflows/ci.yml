@@ -190,6 +190,10 @@ jobs:
       - run: npm run cdp:pull
         env:
           CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+      # A Direct3D 8 program's frame, drawn in the graphics worker as the product draws it.
+      - run: npm run cdp:triangle -- --graphics-worker
+        env:
+          CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
       # An ARB program loaded and frames shown, through the launcher's path.
       - run: npm run cdp:arb
         env:

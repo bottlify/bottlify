@@ -215,11 +215,14 @@ export function launch({ browser = findBrowser() } = {}){
  * @param {string[]} [options.extraFlags]  Extra Chrome flags a scenario needs on
  *     top of the common GPU set, e.g. `--js-flags=--no-liftoff` for a V8-tiering
  *     diagnostic run.
+ * @param {boolean} [options.hardware]  Refuse a software adapter, or none: the run is then not
+ *     measured rather than passed on it. `--adapter hardware` of any tool's command line.
  * @returns {Promise<BrowserHandle & { adapter: GpuAdapter | null }>}  with the adapter its
  *     pages are given, said on stderr too: what was drawn on is part of every answer
  */
 export async function launchWithGpu(
-    { browser = findBrowser(), headed = false, profileDir, extraFlags = [] } = {},
+    { browser = findBrowser(), headed = false, profileDir, extraFlags = [],
+        hardware = asksHardware(process.argv) } = {},
 )
 {
     const handle = await start(browser, [
@@ -236,6 +239,10 @@ export async function launchWithGpu(
     {
         const adapter = await adapterOf(handle.browserWs);
         console.error(describeAdapter(adapter));
+        if (hardware && (adapter === null || isSoftware(adapter)))
+        {
+            throw new Error(`not measured: a card was asked for, ${describeAdapter(adapter)}`);
+        }
         return Object.assign(handle, { adapter });
     }
     catch (e){
@@ -299,15 +306,32 @@ async function adapterOf(browserWs){
     }
 }
 
+/**
+ * Whether a command line asks for a card. A word it does not know is refused: a run would else
+ * pass on whatever answered.
+ *
+ * @param {string[]} argv
+ */
+export function asksHardware(argv){
+    const at = argv.indexOf('--adapter');
+    if (at >= 0 && argv[at + 1] !== 'hardware')
+    {
+        throw new Error(`--adapter ${argv[at + 1] ?? ''}: only hardware can be asked for`);
+    }
+    return at >= 0;
+}
+
+/** @param {GpuAdapter} adapter */
+const isSoftware = adapter=>/swiftshader|llvmpipe|warp/i.test(Object.values(adapter).join(' '));
+
 /** @param {GpuAdapter | null} adapter @returns {string} */
 export function describeAdapter(adapter){
     if (adapter === null)
     {
         return `gpu adapter: none in ${ADAPTER_MS / 1000} s`;
     }
-    const software = /swiftshader|llvmpipe|warp/i.test(Object.values(adapter).join(' '));
     return `gpu adapter: ${Object.values(adapter).filter(Boolean).join(' ') || 'not named'}`
-        + `${software ? ' (software, no card)' : ''}`;
+        + `${isSoftware(adapter) ? ' (software, no card)' : ''}`;
 }
 
 /**

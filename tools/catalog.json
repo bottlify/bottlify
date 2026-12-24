@@ -2146,7 +2146,9 @@
    "browser": false,
    "question": "Build PE programs for the packages' tests",
    "command": "",
-   "tests": []
+   "tests": [
+    "tools/fixtures/make-pe.test.js"
+   ]
   },
   {
    "path": "tools/fixtures/tone-program.mjs",
