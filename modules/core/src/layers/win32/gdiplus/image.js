@@ -1223,12 +1223,18 @@ export function createImageFunctions(kit, host){
         {
             return OutOfMemory;
         }
+        const line = new ByteRange(guest.run);
         try
         {
             for (let y = 0; y < height; y++)
             {
                 guest.assertRange?.(rowAt(image, y), row, 'read');
                 guest.assertRange?.(rowAt(image, y), row, 'write');
+            }
+            // Before a row moves: refused later, the picture would be left half turned.
+            if (across)
+            {
+                line.reserve(row);
             }
             if (down && !overlap)
             {
@@ -1256,29 +1262,20 @@ export function createImageFunctions(kit, host){
             const tail = width * bits % 8;
             if (across)
             {
-                const line = new ByteRange(guest.run);
-                try
+                for (let y = 0; y < height; y++)
                 {
-                    line.reserve(row);
-                    for (let y = 0; y < height; y++)
+                    const source = rowAt(image, overlap && down ? height - 1 - y : y);
+                    const input = guestFields(guest, source, row);
+                    const out = line.bytes;
+                    if (bits < 8)
                     {
-                        const source = rowAt(image, overlap && down ? height - 1 - y : y);
-                        const input = guestFields(guest, source, row);
-                        const out = line.bytes;
-                        if (bits < 8)
-                        {
-                            out.fill(0);
-                        }
-                        for (let x = 0; x < width; x++)
-                        {
-                            movePixel(input, x * bits, out, (width - 1 - x) * bits, bits);
-                        }
-                        guest.setBytes(overlap ? temp + y * row : rowAt(image, y), out);
+                        out.fill(0);
                     }
-                }
-                finally
-                {
-                    line.dispose();
+                    for (let x = 0; x < width; x++)
+                    {
+                        movePixel(input, x * bits, out, (width - 1 - x) * bits, bits);
+                    }
+                    guest.setBytes(overlap ? temp + y * row : rowAt(image, y), out);
                 }
             }
             else if (overlap || tail)
@@ -1308,6 +1305,7 @@ export function createImageFunctions(kit, host){
         }
         finally
         {
+            line.dispose();
             if (temp)
             {
                 host.free(temp);

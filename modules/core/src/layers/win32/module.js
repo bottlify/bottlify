@@ -1205,6 +1205,8 @@ export function createWin32Module(){
 
             /** Everything a table needs from the kernel's handle table. */
             const handles = {
+                /** Room for one more handle, or the refusal. */
+                room: ()=>void kernel.handles.room(),
                 /**
                  * @param {string} type @param {any} object @param {number | null} [access]
                  * @param {number} [flags]  HANDLE_FLAG_*

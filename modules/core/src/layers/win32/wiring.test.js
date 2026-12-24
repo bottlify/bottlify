@@ -358,6 +358,7 @@ test('msvcrt\'s descriptors and kernel32\'s file handles are handles in one tabl
             next += 4;
             return next - 4;
         },
+        room: ()=>{},
         /** @param {number} handle @param {string} [type] */
         resolve(handle, type){
             const entry = entries.get(handle);
@@ -803,6 +804,7 @@ function handleTable(){
             next += 4;
             return next - 4;
         },
+        room: ()=>{},
         /** @param {number} handle @param {string} [type] */
         resolve(handle, type){
             const entry = entries.get(handle);
