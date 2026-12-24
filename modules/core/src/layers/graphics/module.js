@@ -12,7 +12,7 @@ import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss } from './webgpu/loss.js';
 import { blockTexturesOn } from './webgpu/features.js';
 import { markWorkerFrame, publishFigures } from './figures.js';
-import { ringTrace } from './d3d8/commands.js';
+import { ringTrace } from './d3d8/ring-trace.js';
 import { noIndexReads } from './d3d8/drawn.js';
 import { ringPlay } from './seam/ring-tally.js';
 import { profileBehaviour, profileCaps } from './seam/adapter.js';
@@ -651,18 +651,29 @@ export function createGraphicsModule(){
                 {
                     return null;
                 }
-                const coming = [
-                    here.has(code) ? null : apiCode.load(code)
+                const awaited = workerLink !== null && played !== undefined
+                    && !inWorker.has(played);
+                // Asked at every SwapBuffers, so nothing is made where all is here.
+                if (here.has(code) && !awaited)
+                {
+                    return null;
+                }
+                const coming = [];
+                if (!here.has(code))
+                {
+                    coming.push(apiCode.load(code)
                         .then(()=>loadGuestCode(config?.pointerSize === 8 ? 64 : 32))
                         .then(()=>{
                             here.add(code);
-                        }),
-                    workerLink && played && !inWorker.has(played)
-                        ? workerLink.call('graphics', 'bring', [played]).then(()=>{
-                            inWorker.add(played);
-                        }) : null,
-                ].filter(Boolean);
-                return coming.length === 0 ? null : Promise.all(coming).then(()=>{});
+                        }));
+                }
+                if (awaited)
+                {
+                    coming.push(workerLink.call('graphics', 'bring', [played]).then(()=>{
+                        inWorker.add(played);
+                    }));
+                }
+                return Promise.all(coming).then(()=>{});
             };
             /**
              * What a root's DXT blocks become, for a factory's own ask or the
