@@ -718,7 +718,7 @@ export async function openRunCache(opened = {}){
 
         /** A thread joining: the memory and root it makes its reader over, all it needs. */
         join(){
-            return { shared: keeper.shared };
+            return { shared: keeper.shared, pageFile: pageFile !== null };
         },
 
         /**
@@ -1044,7 +1044,7 @@ function releaseOwner(keeper, prefix, held, { onTail, quiet }){
  * before its process is; `serve` one in a worker of the process's (a
  * graphics root, `channelSpace`). Only the channel's place crosses the link.
  *
- * @param {{ shared: import('@bottlify/cellar').SharedIndex }} joined
+ * @param {{ shared: import('@bottlify/cellar').SharedIndex, pageFile?: boolean }} joined
  * @param {import('@bottlify/cellar').Link} link
  */
 export function remoteCache(joined, link){
@@ -1062,8 +1062,11 @@ export function remoteCache(joined, link){
         reader: createReader({ shared: joined.shared, keeper: client.keeper }),
         /** Room in the run's account, made by its keeper across the link. */
         room: client.room,
-        /** The run's page file across the link, the one its own thread puts frames out to. */
-        pageFile: client.pageFile,
+        /**
+         * The run's page file across the link, the one its own thread puts frames out to. None
+         * where the run has none: frames think a file that takes nothing is a full one.
+         */
+        pageFile: joined.pageFile ? client.pageFile : null,
         /** @type {import('../layers/cache/module.js').Own} */
         own: name=>{
             const prefix = prefixOf(name);
