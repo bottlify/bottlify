@@ -101,6 +101,7 @@
  "layers/graphics/remote/screen-there.js",
  "layers/graphics/remote/shown.js",
  "layers/graphics/remote/wire.js",
+ "layers/graphics/remote/worker-watch.js",
  "layers/graphics/remote/write-stamps.js",
  "layers/graphics/seam/block.js",
  "layers/graphics/seam/structs.js",
