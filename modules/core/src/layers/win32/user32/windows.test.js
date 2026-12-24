@@ -9122,8 +9122,63 @@ test('an open popup\'s items are where GetMenuItemRect says, and a click there c
     {
         fns.AppendMenuA.handler([menu, 0, id, 0]);
     }
+    // Relative to the window's client area while not shown: nothing before it was, its last
+    // layout after (Wine's menu.c test_GetMenuItemRect, and click_menu where a click comes
+    // before the popup), and nothing again once the menu is another.
+    fns.SetWindowPos.handler([hwnd, 0, 30, 20, 0, 0, 0x5]);
+    const rect = (/** @type {number} */ index)=>{
+        assert.equal(fns.GetMenuItemRect.handler([hwnd, menu, index, RECT_BUFFER]), 1);
+        return [0, 4, 8, 12].map(at=>memory.u32(RECT_BUFFER + at));
+    };
+    const [x, y] = rect(1);
+    assert.deepEqual(rect(1), [x, y, x, y], 'never shown');
     assert.equal(await fns.TrackPopupMenu.handler([menu, 0x100, 40, 40, 0, hwnd, 0]), 8);
     assert.deepEqual(found, [0, 1, 1, -1]);
+    const [first, second] = [rect(0), rect(1)];
+    assert.ok(first[2] > first[0] && first[3] > first[1], 'its last showing\'s');
+    assert.deepEqual([second[0], second[1]], [first[0], first[3]], 'under the first');
+    assert.ok(first[0] - x < 8 && first[1] - y < 8, 'at the client area');
+    fns.AppendMenuA.handler([menu, 0, 9, 0]);
+    assert.deepEqual(rect(1), [x, y, x, y], 'and changed since');
+});
+
+test('GetMenuBarInfo says a followed bar has the focus, its item and the popup from it', async()=>{
+    // Wine's menu.c asks at every message of the menu loop (test_menu_input's WndProc).
+    const [ENTER, INIT, INITPOPUP, SELECT, UNINIT, EXIT] =
+        [0x211, 0x116, 0x117, 0x11f, 0x125, 0x212];
+    const [MF_BYPOSITION, MF_HILITE, NCDOWN, HTMENU] = [0x400, 0x80, 0xa1, 5];
+    /** The bar's focus, the first item's and whether it has a popup, by message. */
+    /** @type {[number, number[]][]} */
+    const seen = [];
+    const { fns, memory } = listening(({ message })=>{
+        if ([ENTER, INIT, INITPOPUP, SELECT, UNINIT, EXIT, WM_ENTERIDLE].includes(message))
+        {
+            seen.push([message, info()]);
+        }
+        return message === WM_ENTERIDLE ? fns.SendMessageA.handler([hwnd, WM_CANCELMODE, 0, 0])
+            : undefined;
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const [popup, bar] = [fns.CreatePopupMenu.handler(), fns.CreateMenu.handler([])];
+    fns.AppendMenuA.handler([popup, 0, 7, 0]);
+    fns.AppendMenuA.handler([bar, 0x10, popup, 0]);
+    assert.equal(await fns.SetMenu.handler([hwnd, bar]), 1);
+    const info = ()=>[0, 1].flatMap(item=>{
+        memory.putU32s(RECT_BUFFER, [32]);
+        assert.equal(fns.GetMenuBarInfo.handler([hwnd, -3, item, RECT_BUFFER]), 1);
+        return [memory.u32(RECT_BUFFER + 28), Number(memory.u32(RECT_BUFFER + 24) !== 0)];
+    }).concat(Number((fns.GetMenuState.handler([bar, 0, MF_BYPOSITION]) & MF_HILITE) !== 0));
+    const still = [0, 0, 0, 0, 0];
+    assert.deepEqual(info(), still);
+    fns.GetMenuItemRect.handler([hwnd, bar, 0, RECT_BUFFER]);
+    const [x, y] = [0, 4].map(at=>memory.u32(RECT_BUFFER + at) + 1);
+    await fns.SendMessageA.handler([hwnd, NCDOWN, HTMENU, y << 16 | x]);
+    assert.deepEqual(seen, [
+        [ENTER, [3, 0, 1, 0, 0]], [INIT, [3, 0, 1, 0, 0]],
+        [SELECT, [3, 0, 3, 0, 1]], [INITPOPUP, [3, 0, 3, 0, 1]],
+        [WM_ENTERIDLE, [3, 0, 3, 1, 1]],
+        [UNINIT, [3, 0, 3, 1, 1]], [SELECT, [3, 0, 1, 0, 0]], [EXIT, [3, 0, 1, 0, 0]]]);
+    assert.deepEqual(info(), still, 'over');
 });
 
 test('an item the program draws is offered the system font\'s height', async()=>{

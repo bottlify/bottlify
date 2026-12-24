@@ -124,6 +124,8 @@ const MF_BYPOSITION = 0x0400;
 const MF_GRAYED = 0x0001;
 const MF_DISABLED = 0x0002;
 const MF_CHECKED = 0x0008;
+/** MENUBARINFO's fBarFocused and fFocused. */
+const [BAR_FOCUSED, FOCUSED] = [1, 2];
 const MF_HILITE = 0x0080;
 const MFT_SEPARATOR = 0x0800;
 const MF_BITMAP = 0x0004;
@@ -611,7 +613,8 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
  *     barHeight: (record: any) => number, drawBar: (record: any, hdc: number,
  *         at: { left: number, top: number }, toolkit: any) => void,
  *     menuOf: (handle: number) => any, submenuOf: (item: any) => any,
- *     layOut: (record: any, menu: any) => import('./menu-bar.js').BarLayout })
+ *     layOut: (record: any, menu: any) => import('./menu-bar.js').BarLayout,
+ *     laidOut: (menu: any, layout: any) => void })
  *         => void} [options.menus]
  *        Handed what the window manager asks of menus: one loaded out of a module, for a
  *        window made with its class's, and a window's bar measured and drawn.
@@ -1333,22 +1336,24 @@ export function createObjectFunctions(options){
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE, color),
             bitmap: (bitmap, rect)=>draw.bitmap(hdc, rect.left, rect.top, bitmap,
                 rect.right - rect.left, rect.bottom - rect.top),
-        }, menu.items.map((/** @type {any} */ item, /** @type {number} */ index)=>(
-            index === record.barSelected ? { ...item, state: (item.state ?? 0) | MF_HILITE }
-                : item)),
-        layOutBar(record, menu), at);
+        }, menu.items, layOutBar(record, menu), at);
     };
 
-    options.menus?.({ load: loadMenu, barHeight, drawBar, menuOf, submenuOf, layOut: layOutBar });
+    options.menus?.({ load: loadMenu, barHeight, drawBar, menuOf, submenuOf, layOut: layOutBar,
+        /** A popup laid out to be shown, kept as a bar's layout is. */
+        laidOut: (/** @type {any} */ menu, /** @type {any} */ layout)=>{
+            menu.popupLayout = { ...layout, inputs: layoutInputs(menu) };
+        } });
 
     /**
-     * A bar's layout as it stands, or null where none was made or the menu
-     * changed since.
+     * A layout kept with its menu as it stands, or null where none was made or
+     * the menu changed since.
      *
-     * @param {any} menu
+     * @param {any} menu @param {any} layout
      */
-    const currentLayout = menu=>(menu.barLayout && sameInputs(menu, menu.barLayout.inputs)
-        ? menu.barLayout : null);
+    const standing = (menu, layout)=>(layout && sameInputs(menu, layout.inputs) ? layout : null);
+    /** A bar's. @param {any} menu */
+    const currentLayout = menu=>standing(menu, menu.barLayout);
 
     /**
      * How deep a menu tree is: one for a menu with no submenus. A submenu
@@ -2037,8 +2042,8 @@ export function createObjectFunctions(options){
 
         /**
          * The item's state and type flags together, which is the shape of the
-         * old MF_ bits; for a submenu the low byte is the number of items in
-         * it. -1 when there is no such item.
+         * old MF_ bits; for a submenu the low byte alone, MF_POPUP in it, under
+         * the number of its items. -1 when there is no such item.
          */
         GetMenuState: {
             sig: 'UINT GetMenuState(HMENU hMenu, UINT uId, UINT uFlags)',
@@ -2053,7 +2058,7 @@ export function createObjectFunctions(options){
                 const item = found.menu.items[found.at];
                 const child = menuOf(item.submenu);
                 const bits = (item.state | item.type) >>> 0;
-                return child ? (bits & 0xffffff00) | (child.items.length & 0xff) : bits;
+                return child ? (child.items.length & 0xff) << 8 | MF_POPUP | bits & 0xff : bits;
             },
         },
 
@@ -2320,7 +2325,8 @@ export function createObjectFunctions(options){
          * Where an item is on the screen. An item of the window's menu bar is
          * laid out now, the bar recomputed for what it holds; an item of a
          * popup open now is where its window shows it, whichever window is
-         * named; of one not open, an empty rectangle at the client area.
+         * named; of one not open, where its last showing laid it out, from the
+         * client area - an empty rectangle there for one never shown.
          */
         GetMenuItemRect: {
             sig: 'BOOL GetMenuItemRect(HWND hWnd, HMENU hMenu, UINT uItem, LPRECT lprcItem)',
@@ -2341,10 +2347,11 @@ export function createObjectFunctions(options){
                 }
                 const record = live(hwnd);
                 const origin = record ? menuBar?.(record) ?? { x: 0, y: 0 } : { x: 0, y: 0 };
-                const layout = record && (record.menu >>> 0) === (handle >>> 0)
+                const bar = record && (record.menu >>> 0) === (handle >>> 0)
                     ? layOutBar(record, menu) : null;
-                const rect = layout?.rects[item >>> 0] ?? { left: 0, top: 0, right: 0, bottom: 0 };
-                const top = origin.y - (layout?.height ?? 0);
+                const rect = (bar ?? standing(menu, menu.popupLayout))?.rects[item >>> 0]
+                    ?? { left: 0, top: 0, right: 0, bottom: 0 };
+                const top = origin.y - (bar?.height ?? 0);
                 guest.set32s(out, [rect.left + origin.x, rect.top + top,
                     rect.right + origin.x, rect.bottom + top]);
                 return 1;
@@ -2408,7 +2415,14 @@ export function createObjectFunctions(options){
                     ? [rect.left + origin.x, rect.top + top, rect.right + origin.x,
                         rect.bottom + top]
                     : [0, 0, 0, 0]);
-                BAR.put(wholeAddress(out), { hMenu: record.menu, hwndMenu: 0, focused: 0 });
+                // The bar has the focus from WM_ENTERMENULOOP to WM_EXITMENULOOP, and of its
+                // items the one chosen, whose popup is named while it is open.
+                const tracked = record.barTracked;
+                const chosen = tracked && (item | 0) === tracked.selected() + 1;
+                BAR.put(wholeAddress(out), { hMenu: record.menu,
+                    hwndMenu: chosen && (item | 0) > 0 ? tracked.popup() : 0,
+                    focused: tracked ? BAR_FOCUSED | (chosen || (item | 0) === 0 ? FOCUSED : 0)
+                        : 0 });
                 return 1;
             },
         },

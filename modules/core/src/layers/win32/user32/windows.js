@@ -7175,6 +7175,7 @@ export function createWindowFunctions(host){
         menuOf: handle=>menus.menuOf(handle),
         submenuOf: item=>menus.submenuOf(item),
         lineHeight: ()=>/** @type {any} */ (table).GetDialogBaseUnits.handler([]) >>> 16,
+        laidOut: (menu, layout)=>menus.laidOut(menu, layout),
         take: thread=>andThen(receiveSent(thread),
             ()=>takeThrough({ hwnd: ANY_WINDOW, first: 0, last: 0, remove: true }, thread)),
         // Each message is shown to the filter hooks as a MSG.
