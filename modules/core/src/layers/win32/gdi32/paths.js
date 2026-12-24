@@ -24,6 +24,7 @@
  */
 
 import { WINDING, areaOf, polygonArea } from './regions.js';
+import { strokeFigures } from './wide.js';
 
 /** GetPath's and PolyDraw's point types. */
 export const PT_CLOSEFIGURE = 0x01;
@@ -309,67 +310,19 @@ export function flattened(path){
     return flat;
 }
 
-/** Sides of the polygon a round join or end is drawn as. */
-const ROUND_SIDES = 16;
-
 /**
- * @param {Point[]} points
- * @returns {Point[]} the same polygon, counterclockwise in the maths sense
- */
-const wound = points=>{
-    let twice = 0;
-    for (let index = 0; index < points.length; index++)
-    {
-        const a = points[index];
-        const b = points[(index + 1) % points.length];
-        twice += a.x * b.y - b.x * a.y;
-    }
-    return twice < 0 ? [...points].reverse() : points;
-};
-
-/**
- * What the pen covers drawing the figures, as a path: WidenPath. Each line
- * is a band as wide as the pen and each point it passes a disc as wide, the
- * round joins and ends of the pen CreatePen makes; together they are one
- * area, given back as the rectangles it is made of, each a closed figure --
- * which fill, stroke and make a region the same way the outline would.
+ * What the pen covers drawing the figures, as a path: WidenPath. The stroke is one area, given
+ * back as the rectangles it is made of, each a closed figure -- which fill, stroke and make a
+ * region the same way the outline would.
  *
- * @param {Path} path @param {number} width  The pen's, in logical units; one at least.
+ * @param {Path} path @param {import('./wide.js').Nib} nib
  * @returns {Path}
  */
-export function widened(path, width){
-    const half = Math.max(1, width) / 2;
-    /** @type {Point[][]} */
-    const pieces = [];
-    for (const figure of figuresOf(path))
-    {
-        const points = figure.points;
-        const count = figure.closed ? points.length : points.length - 1;
-        for (let index = 0; index < count; index++)
-        {
-            const a = points[index];
-            const b = points[(index + 1) % points.length];
-            const length = Math.hypot(b.x - a.x, b.y - a.y);
-            if (length === 0)
-            {
-                continue;
-            }
-            const nx = -(b.y - a.y) / length * half;
-            const ny = (b.x - a.x) / length * half;
-            pieces.push(wound([{ x: a.x + nx, y: a.y + ny }, { x: b.x + nx, y: b.y + ny },
-                { x: b.x - nx, y: b.y - ny }, { x: a.x - nx, y: a.y - ny }]));
-        }
-        for (const point of points)
-        {
-            pieces.push(wound(Array.from({ length: ROUND_SIDES }, (_, side)=>{
-                const angle = 2 * Math.PI * side / ROUND_SIDES;
-                return { x: point.x + half * Math.cos(angle), y: point.y + half * Math.sin(angle) };
-            })));
-        }
-    }
-    const area = areaOf(polygonArea(pieces, WINDING));
+export function widened(path, nib){
+    const pieces = figuresOf(path).flatMap(({ points, closed })=>
+        strokeFigures(points, closed, nib));
     const wide = { ...createPath(), open: path.open };
-    for (const rect of area)
+    for (const rect of areaOf(polygonArea(pieces, WINDING)))
     {
         pathFigure(wide, [{ x: rect.right, y: rect.top }, { x: rect.left, y: rect.top },
             { x: rect.left, y: rect.bottom }, { x: rect.right, y: rect.bottom }],

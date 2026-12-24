@@ -11,8 +11,8 @@
  */
 
 import { struct } from '../../../system/layout.js';
+import { lowDword, wholeAddress } from '../common/pointers.js';
 import { paired } from '../common/text.js';
-import { lowDword } from '../common/pointers.js';
 import { createMci, DEVICE_TYPES, MCI_ALL_DEVICE_ID, MCI_DEVTYPE_FIRST, then } from './mci.js';
 import { MCIERR, mciWords } from './mci-words.js';
 
@@ -354,9 +354,10 @@ export function createMciCalls({ guest, drivers, post, divergence }){
      *
      * @type {PairedHandler}
      */
-    const sendCommand = ([id, message, options, parameters], text)=>{
-        const flags = lowDword(options);
-        const at = Number(parameters);
+    const sendCommand = ([id, message, command, parameters], text)=>{
+        // Both are DWORD_PTRs: the flags are the low dword, the parameters a block's address.
+        const flags = lowDword(command);
+        const at = wholeAddress(parameters);
         const what = message >>> 0;
         const tail = [...(flags & MCI_NOTIFY) !== 0 ? ['notify'] : [],
             ...(flags & MCI_WAIT) !== 0 ? ['wait'] : []];
