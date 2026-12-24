@@ -38,6 +38,9 @@ const CALL_IN_COMPARES = 32;
 /** The least share of a call's samples its callees formed in take together:
  * below it the region is not worth forming again. */
 const WORTH_SHARE = 8;
+/** The blocks of the largest region formed again only to stop sampling one of its calls: a larger
+ * one's compile is taken to cost more than the samples do (not measured). */
+const QUIET_BLOCKS = 16;
 /** How long a relink's chunk waits with none more of its records back from the run's disk, in ms
  * of the host's clock: past it, the regions of the rest are emitted again. */
 const STORED_BACK_MS = 250;
@@ -666,6 +669,12 @@ export function createRelink(state){
     // samples a few at a time over a long run.
     const CALL_WINDOW = settings.callWindow;
     let readings = 0;
+    // A region is formed again whole for one call: it takes along its other calls with this
+    // share of the samples they need.
+    const ALONG = 0.5;
+    /** The samples a call's callees are looked at after. @param {Map<number, number>} targets */
+    const needOf = targets=>Math.max(PREDICT_AFTER,
+        SAMPLES_A_CALLEE * Math.min(targets.size, PREDICT_CALLEES));
     const profileAt = settings.callTargets === true && table !== null
         ? layout.callProfile ?? -1 : -1;
     /**
@@ -737,8 +746,7 @@ export function createRelink(state){
             // after its first forty-eight had half of them formed in, and the
             // region formed again for the rest. A call with more callees than
             // may be formed in is due as it was.
-            if (++seen.total >= PREDICT_AFTER
-                && seen.total >= SAMPLES_A_CALLEE * Math.min(seen.targets.size, PREDICT_CALLEES))
+            if (++seen.total >= needOf(seen.targets))
             {
                 callsDue.add(site);
             }
@@ -789,21 +797,31 @@ export function createRelink(state){
             {
                 break;
             }
-            callsDue.delete(site);
             const seen = callSamples.get(site);
-            callSamples.delete(site);
             if (seen === undefined)
             {
+                callsDue.delete(site);
                 continue;
             }
+            const spanning = [...byPage.get(site >>> 12) ?? []]
+                .filter(record=>rt.facts.holds(record.facts, site));
+            for (const [other, { total, targets }] of callSamples)
+            {
+                if (total >= PREDICT_AFTER && total >= ALONG * needOf(targets)
+                    && !callsDue.has(other)
+                    && spanning.some(record=>rt.facts.holds(record.facts, other)))
+                {
+                    callsDue.add(other);
+                }
+            }
+            callsDue.delete(site);
+            callSamples.delete(site);
             counts.predictDue++;
             const shared = calleesWorth(seen.targets, seen.total, PREDICT_CALLEES,
                 PREDICT_DOUBT);
             // Asked of each region holding the call, by what that region has: one
             // formed after the call's first due, or formed again without it, takes
             // its callees as the first did.
-            const spanning = [...byPage.get(site >>> 12) ?? []]
-                .filter(record=>rt.facts.holds(record.facts, site));
             const log = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? logOf(site) : undefined;
             if (log)
             {
@@ -828,13 +846,18 @@ export function createRelink(state){
                     added: new Map(), quiet: new Set() };
                 const had = one.targets.get(site) ?? [];
                 const unformed = record.unformed?.get(site) ?? [];
-                const added = shared.filter(target=>!had.includes(target)
+                const missing = shared.filter(target=>!had.includes(target)
                     && !unformed.includes(target)).slice(0, PREDICT_CALLEES - had.length);
+                // Callees past those it has are worth a new region by the share they take.
+                const taking = missing.reduce((sum, target)=>
+                    sum + /** @type {number} */ (seen.targets.get(target)), 0);
+                const added = had.length > 0 && taking * WORTH_SHARE < seen.total ? [] : missing;
                 // A call named with no callees is quiet here already; one with a
                 // callee formed in samples only the calls that still leave.
                 const quiet = added.length === 0 && one.targets.get(site)?.length !== 0
                     && had.every(target=>unformed.includes(target));
-                if (added.length === 0 && !quiet)
+                if (added.length === 0 && (!quiet
+                    || rt.facts.blocks(record.facts) > QUIET_BLOCKS && !wanted.has(record)))
                 {
                     continue;
                 }
