@@ -202,6 +202,19 @@ async function formed(seed, rules, apart){
     }
 }
 
+test('a region stops for enough code left to others alone, and takes a short tail in again',
+    async()=>{
+        const at = (/** @type {number} */ least)=>run(functionProgram(3, 32, BASE, [0xf4]),
+            { functionStops: true, functionStopBytes: least },
+            functionProgram(3, 32, BASE, [0xf4]).map);
+        const [all, some, none] = [await at(0), await at(40), await at(1 << 16)];
+        assert.deepEqual(some.ends, all.ends);
+        assert.deepEqual(none.ends, all.ends);
+        assert.ok(all.byFunction.stops > some.byFunction.stops
+            && some.byFunction.stops > 0 && none.byFunction.stops === 0,
+        JSON.stringify([all, some, none].map(one=>one.byFunction.stops)));
+    });
+
 for (const [name, rules] of RULES)
 {
     test(`a translator forms by a map what the engine's thread does: ${name}`, async()=>{

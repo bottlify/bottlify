@@ -46,10 +46,11 @@ const LOOK_MS = 20, LOOKS = 150;
 /**
  * @param {import('../emit/workspace.js').WorkspaceRun | null} run  whose pages a scan works in
  * @param {number} codeBase  what the images' addresses have over the regions'
- * @param {boolean} wanted  whether regions are formed by the maps
+ * @param {{ wanted: boolean, least: number }} by  whether regions are formed by the maps, and
+ *     what a region's stops leave to others at least (`Known`)
  * @param {() => Translator | null} idle  a translator nothing is wanted of now
  */
-export function createImageScans(run, codeBase, wanted, idle){
+export function createImageScans(run, codeBase, { wanted, least }, idle){
     /** @type {{ image: MappedImage, formed: number, tries: number, after: number }[]} */
     let images = [];
     /** @typedef {{ id: number, translator: Translator, lent: number[], bytes: number,
@@ -122,9 +123,9 @@ export function createImageScans(run, codeBase, wanted, idle){
         const of = /** @type {NonNullable<typeof run>} */ (run);
         // The first range begins with the guard, a word on a boundary of its own.
         const ahead = asked.guard === null ? 8 : 0;
-        const least = Math.ceil((bytes + ahead) / PAGE_BYTES) * PAGE_BYTES;
+        const needed = Math.ceil((bytes + ahead) / PAGE_BYTES) * PAGE_BYTES;
         const share = spareCount(of.pages) * PAGE_BYTES;
-        for (const length of new Set([Math.max(least, LENT_LEAST), least]))
+        for (const length of new Set([Math.max(needed, LENT_LEAST), needed]))
         {
             const at = length > share ? -1 : of.place(length, { wait: false });
             if (at < 0)
@@ -258,7 +259,7 @@ export function createImageScans(run, codeBase, wanted, idle){
             /** @type {{ made: T } | undefined} */
             const answer = taken && image.place !== undefined ? image.maps?.with(
                 codeMapKey(image.place), map=>(isCodeMap(map) ? { made:
-                    use(knownBy(map, image.from, image.changed, codeBase)) } : undefined))
+                    use(knownBy(map, image.from, image.changed, codeBase, least)) } : undefined))
                 : undefined;
             counts.away += taken && answer === undefined ? 1 : 0;
             return answer === undefined ? use(null) : answer.made;

@@ -20,20 +20,22 @@ import { keyOf } from './entries.js';
 const SENT_CAP = 1 << 16;
 
 /**
- * What a map knows, by a region's addresses; `stops`: how many it gave a region.
+ * What a map knows, by a region's addresses; `least`: the bytes a region's stops by it leave
+ * to others at least, or there are none; `stops`: how many it gave a region.
  * @typedef {{ functionOf: (address: number) => number, looped: (address: number) => boolean,
- *     weak: (address: number) => boolean, stops: number }} Known
+ *     weak: (address: number) => boolean, least: number, stops: number }} Known
  */
 
 /**
  * @param {Uint8Array} map  lent, as the answer is @param {number} from  the image's address
  * @param {Int32Array} changed  (`isFiles`)
  * @param {number} codeBase  what the image's address has over the regions'
- * @returns {Known}
+ * @param {number} least @returns {Known}
  */
-export function knownBy(map, from, changed, codeBase){
+export function knownBy(map, from, changed, codeBase, least){
     const base = from - codeBase;
     return {
+        least,
         stops: 0,
         /** The start of the function whose block an address is, or -1. */
         functionOf(address){

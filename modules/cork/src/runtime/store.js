@@ -90,7 +90,7 @@ export function createStore(state){
         + (settings.atomic === true ? 'A' : '')
         // The same code cut otherwise: right for each other, but not what is asked for.
         + (settings.functionStarts === true ? 'B' : '')
-        + (settings.functionStops === true ? 'E' : '')
+        + (settings.functionStops === true ? `E${settings.functionStopBytes || ''}` : '')
         + `p${(settings.trapPort ?? 0).toString(16)}`;
     const namespace = { version: cacheVersion, features: found, variant,
         layoutId: emitLayout.id, bundleId: settings.bundleId ?? 'unknown' };
