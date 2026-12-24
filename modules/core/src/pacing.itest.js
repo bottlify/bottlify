@@ -116,3 +116,47 @@ for (const cores of [1, 2])
                 `${trips} trips round the event loop in ${turns} turns`);
         });
 }
+
+test('a call the host answered as the turn yielded is gone on with, not slept over',
+    { timeout: 60000 }, async t=>{
+        // One call, which waits for a person: a message box.
+        const executable = buildExe({
+            imports: { 'KERNEL32.dll': ['ExitProcess'], 'USER32.dll': ['MessageBoxA'] },
+            data: { text: [0x68, 0x69, 0x00, 0x00] },
+            codeSize: 0x40,
+            code: ({ iat, at })=>[
+                0x6a, 0x04, 0x68, ...u32(at('text')), 0x68, ...u32(at('text')), 0x6a, 0x00,
+                0xff, 0x15, ...u32(iat('MessageBoxA')),
+                0x50, 0xff, 0x15, ...u32(iat('ExitProcess')),
+            ],
+        });
+        /** @type {((button: number) => void) | null} */
+        let answer = null;
+        let answered = false;
+        /** Waits begun with the answer there already and nothing left to end them. */
+        let late = 0;
+        const app = await createApp({
+            executable,
+            imagePath: 'C:\\App\\Asks.exe',
+            unattended: { answer: ()=>new Promise(resolve=>{
+                answer = resolve;
+            }) },
+            pacing: {
+                async yield(){
+                    if (answer !== null && !answered)
+                    {
+                        answered = true;
+                        answer(7);
+                    }
+                    await new Promise(resolve=>setImmediate(resolve));
+                },
+                async wait(){
+                    late += answered ? 1 : 0;
+                    await new Promise(resolve=>setImmediate(resolve));
+                },
+            },
+        });
+        t.after(()=>app.dispose());
+        assert.equal(await app.run({ timeoutMs: 40000 }), 7);
+        assert.equal(late, 0, 'the loop slept with the thread ready to run');
+    });
