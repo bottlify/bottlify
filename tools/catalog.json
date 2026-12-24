@@ -1112,6 +1112,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-gl-state-writes.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Is a value of an OpenGL context's state written anywhere but by its writer, past the version a draw's scene goes by?",
+   "command": "node tools/checks/check-gl-state-writes.mjs",
+   "tests": [
+    "tools/checks/check-gl-state-writes.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-guest-access.mjs",
    "category": "checks",
    "kind": "check",
