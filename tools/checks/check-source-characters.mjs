@@ -17,9 +17,7 @@ import { join, relative, sep } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
 
 /** Files still wide, and why; one that no longer is fails until it is taken out. */
-export const KNOWN = new Map([
-        'an ellipsis in two of its error messages'],
-]);
+export const KNOWN = new Map();
 
 /**
  * The first character of a text past one byte, with the line it is on.
