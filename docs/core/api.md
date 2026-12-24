@@ -254,7 +254,7 @@ counts the frames that went so.
 | `open-url` | `{ url }` | The program asked the shell to open an address (a link, a `.url` shortcut); the page decides whether to open it. |
 | `divergence` | `{ api, detail }` | A call answered differently from Windows: accepted, and not all of it done. Said once; journalled as a warning. |
 | `loss` | `{ api, detail, seen?, code? }` | Something the program made did not happen at all: a draw or a frame dropped, an object the GPU refused. `code` `'DISK_FULL'`: the run's cache has no room for what the program writes; it holds as much as the smaller of `memorySize` and `machineMemory`. Said the first time and every 256th with `seen`, the count; journalled as an error. The program is not stopped. With the engine in a worker, the page says its own as `api: 'page'` (a subscription or the input's attach that failed), on the console where no handler listens. |
-| `error` | the failure | A failure inside the engine. |
+| `error` | the failure | A failure inside the engine. A handler may return an `Error` for `run()` to reject with in its place; anything else it returns, an async handler's promise too, is no answer (said once, as a `divergence`), and is not waited for. |
 | `windows` | `{ windows, because }` | `windows: 'auto'` chose this Windows for the run; `because` says what of the program's image decided it. |
 | `present-failed` | the failure | A frame could not be shown. |
 | `bundle-fetching` | `{ fetching }` | The program waits on bundle data not yet on this device (`true`), or has all it asked for again (`false`): a page can say a stall is the download. |

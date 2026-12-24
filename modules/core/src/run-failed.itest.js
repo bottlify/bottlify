@@ -37,7 +37,7 @@ const FAULTS = [0x31, 0xc0, 0x89, 0x00];
 
 /**
  * @param {Record<string, any>} options @param {any} limit
- * @param {(event: any) => void} [failed]  told each `error` event
+ * @param {(event: any) => any} [failed]  told each `error` event
  */
 async function outcome(options, limit, failed = ()=>{}){
     const app = await createApp(/** @type {any} */ (options));
@@ -67,6 +67,13 @@ for (const concurrency of [1, 2])
                 assert.ok(ended.message.length > 0);
             });
     }
+
+    test(`an async handler of \`error\` leaves run() its reason: concurrency ${concurrency}`,
+        { timeout: 60000 }, async()=>{
+            const ended = await outcome({ executable: program(FAULTS), concurrency },
+                { timeoutMs: 30000 }, async()=>{});
+            assert.equal(ended.reason, 'guest-fault', JSON.stringify(ended));
+        });
 
     test(`a program goes on past ${ONCE_MOST} turns unless they are named its limit:`
         + ` concurrency ${concurrency}`, { timeout: 60000 }, async()=>{
