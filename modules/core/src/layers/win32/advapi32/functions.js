@@ -691,11 +691,11 @@ export function createRegistryFunctions(host){
          * @param {boolean} create
          */
         const openOrCreate = (out, attributes, disposition, create)=>{
-            if ((out >>> 0) === 0 || (attributes >>> 0) === 0)
+            if (wholeAddress(out) === 0 || wholeAddress(attributes) === 0)
             {
                 return STATUS.ACCESS_VIOLATION;
             }
-            const named = namedBy(attributes >>> 0);
+            const named = namedBy(wholeAddress(attributes));
             if (typeof named === 'number')
             {
                 return named;
@@ -713,7 +713,7 @@ export function createRegistryFunctions(host){
             }
             const made = found ? { key: found, created: false }
                 : hive.create(named.base, named.path);
-            guest.set32(out, allocate(made.key));
+            guest.setPtr(out, allocate(made.key));
             writeDwordIf(disposition >>> 0,
                 made.created ? REG_CREATED_NEW_KEY : REG_OPENED_EXISTING_KEY);
             return STATUS.SUCCESS;
@@ -865,7 +865,7 @@ export function createRegistryFunctions(host){
         {
             namedSecurity[KEY_SECURITY].record(made.key, secured.descriptor);
         }
-        guest.set32(result, allocate(made.key));
+        guest.setPtr(result, allocate(made.key));
         writeDwordIf(disposition,
             made.created ? REG_CREATED_NEW_KEY : REG_OPENED_EXISTING_KEY);
         return ERROR_SUCCESS;
@@ -1626,7 +1626,7 @@ export function createRegistryFunctions(host){
         {
             return ERROR_INVALID_HANDLE;
         }
-        guest.set32(result, handle);
+        guest.setPtr(result, handle);
         return ERROR_SUCCESS;
     };
 
@@ -1916,7 +1916,7 @@ export function createRegistryFunctions(host){
             importTree(key, tree);
             const handle = allocate(key);
             appKeys.set(handle, path);
-            guest.set32(out, handle);
+            guest.setPtr(out, handle);
             return ERROR_SUCCESS;
         };
         const tree = readHive(path);

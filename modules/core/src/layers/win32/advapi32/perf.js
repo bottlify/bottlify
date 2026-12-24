@@ -5,6 +5,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 
 /**
  * Performance counters, version 2: a provider registers its counter sets and
@@ -31,8 +32,9 @@ const COUNTERSET_INFO_SIZE = 40;
 const COUNTER_INFO_SIZE = 32;
 /** PERF_COUNTERSET_INSTANCE: the set's GUID, its size, id, name offset and size. */
 const INSTANCE_HEADER = 32;
-/** PERF_PROVIDER_CONTEXT on a 32-bit machine. */
-const PROVIDER_CONTEXT_SIZE = 24;
+/** PERF_PROVIDER_CONTEXT: its size, a reserved word, the callback and the memory routines. */
+const PROVIDER_CONTEXT = struct([['SIZE_GIVEN', 'u32'], ['RESERVED', 'u32'],
+    ['CONTROL', 'ptr'], ['ALLOCATE', 'ptr'], ['RELEASE', 'ptr'], ['CONTEXT', 'ptr']]);
 /** PERF_COUNTER_IDENTIFIER. */
 const COUNTER_IDENTIFIER_SIZE = 40;
 /** PERF_DATA_HEADER: sizes, three clocks and a SYSTEMTIME. */
@@ -80,15 +82,15 @@ export function createPerfFunctions(host){
 
     /** @param {number} guid @param {number} out */
     const startProvider = (guid, out)=>{
-        if ((guid >>> 0) === 0 || (out >>> 0) === 0)
+        if (wholeAddress(guid) === 0 || wholeAddress(out) === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
         // A pointer to memory of the provider's, not a kernel handle.
         const handle = host.allocate(16);
         guest.copy(handle, guid, 16);
-        providers.set(handle >>> 0, new Map());
-        guest.set32(out, handle);
+        providers.set(handle, new Map());
+        guest.setPtr(out, handle);
         return ERROR_SUCCESS;
     };
 
@@ -100,7 +102,7 @@ export function createPerfFunctions(host){
      */
     const counterOf = (provider, instance, id)=>{
         const base = wholeAddress(instance);
-        const set = providers.has(provider >>> 0) ? instances.get(base) : undefined;
+        const set = providers.has(provider) ? instances.get(base) : undefined;
         if (!set)
         {
             return ERROR_INVALID_PARAMETER;
@@ -153,19 +155,19 @@ export function createPerfFunctions(host){
                 + 'PPERF_PROVIDER_CONTEXT ProviderContext, HANDLE *Provider)',
             /** @param {number[]} args */
             handler: ([guid, context, out])=>(wholeAddress(context) === 0
-                || guest.u32(context) < PROVIDER_CONTEXT_SIZE ? ERROR_INVALID_PARAMETER
-                : startProvider(guid, out)),
+                || guest.u32(context) < PROVIDER_CONTEXT.sizeOf(guest.pointerSize)
+                ? ERROR_INVALID_PARAMETER : startProvider(guid, out)),
         },
 
         PerfStopProvider: {
             sig: 'ULONG PerfStopProvider(HANDLE ProviderHandle)',
             /** @param {number[]} args */
             handler: ([provider])=>{
-                if (!providers.delete(provider >>> 0))
+                if (!providers.delete(provider))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                host.release?.(provider >>> 0);
+                host.release?.(provider);
                 return ERROR_SUCCESS;
             },
         },
@@ -179,7 +181,7 @@ export function createPerfFunctions(host){
                 + 'PPERF_COUNTERSET_INFO Template, ULONG TemplateSize)',
             /** @param {number[]} args */
             handler: ([provider, template, size])=>{
-                const sets = providers.get(provider >>> 0);
+                const sets = providers.get(provider);
                 if (!sets || wholeAddress(template) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
@@ -216,7 +218,7 @@ export function createPerfFunctions(host){
                 + 'LPCGUID CounterSetGuid, PCWSTR Name, ULONG Id)',
             /** @param {number[]} args */
             handler: ([provider, guid, namePointer, id])=>{
-                const sets = providers.get(provider >>> 0);
+                const sets = providers.get(provider);
                 const name = wholeAddress(namePointer);
                 if (!sets || wholeAddress(guid) === 0 || name === 0)
                 {
@@ -264,7 +266,8 @@ export function createPerfFunctions(host){
                 + 'PPERF_COUNTERSET_INSTANCE InstanceBlock)',
             /** @param {number[]} args */
             handler: ([provider, instance])=>{
-                if (!providers.has(provider >>> 0) || !instances.delete(wholeAddress(instance)))
+                if (!providers.has(provider)
+                    || !instances.delete(wholeAddress(instance)))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }

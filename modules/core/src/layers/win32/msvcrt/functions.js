@@ -525,8 +525,7 @@ export function createMsvcrtFunctions(host){
      * @param {number} list
      */
     const varargsAt = list=>varargsSlots(guest,
-        address=>host.regionAt?.(address) ?? null, list, VA_LIST_SLOTS,
-        guest.pointerSize === 8 ? 2 : 1);
+        address=>host.regionAt?.(address) ?? null, list, VA_LIST_SLOTS);
 
     /**
      * The secure printers' shared body. A size of zero leaves nowhere to put

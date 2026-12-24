@@ -6,14 +6,11 @@
 
 
 /**
- * hid.dll: the HID class driver's user-mode side, on a machine with no HID
- * device but the keyboard and mouse the system owns.
- *
- * A program finds HID devices through SetupAPI with the class GUID this hands
- * out, and the device-interface enumeration finds none, so the calls that act
- * on an open device are reached only with a handle that is no device's: each
- * answers as Windows does for one, FALSE with ERROR_INVALID_HANDLE, and
- * HidP_GetCaps, which takes no handle, rejects data no device parsed.
+ * hid.dll: the HID class driver's user-mode side, on a machine with no HID device but the
+ * keyboard and mouse the system owns. Enumeration finds none, so a call on an open device has
+ * a handle that is none's: each fails as on Windows, FALSE with ERROR_INVALID_HANDLE. The
+ * parser's (HidP_*) take what a device's description was parsed into, and refuse anything
+ * else before they look at the rest.
  */
 
 import { partsOf } from '../../../system/signature.js';
@@ -25,6 +22,12 @@ const HID_GUID = Uint8Array.from([
 ]);
 const ERROR_INVALID_HANDLE = 6;
 const HIDP_STATUS_INVALID_PREPARSED_DATA = 0xc0110001;
+
+/** What the parser's calls end with, name a value by, and name a page's buttons by. */
+const REPORT = 'PVOID PreparsedData, PVOID Report, ULONG ReportLength';
+const USAGE = 'DWORD ReportType, USHORT UsagePage, USHORT LinkCollection, USHORT Usage';
+const USAGES = 'DWORD ReportType, USHORT UsagePage, USHORT LinkCollection, PVOID UsageList, '
+    + 'PULONG UsageLength';
 
 /**
  * The calls on a device's handle, which no device here has: all that hid.dll exports, as a HID
@@ -47,6 +50,9 @@ const ON_DEVICE = Object.freeze([
     'BOOLEAN HidD_GetNumInputBuffers(HANDLE, PULONG)',
     'BOOLEAN HidD_SetNumInputBuffers(HANDLE, ULONG)',
     'BOOLEAN HidD_FlushQueue(HANDLE)',
+    'BOOLEAN HidD_GetConfiguration(HANDLE, PVOID, ULONG)',
+    'BOOLEAN HidD_SetConfiguration(HANDLE, PVOID, ULONG)',
+    'BOOLEAN HidD_GetMsGenreDescriptor(HANDLE, PVOID, ULONG)',
 ]);
 
 /**
@@ -59,6 +65,11 @@ export function createHidFunctions(host){
         host.setLastError(ERROR_INVALID_HANDLE);
         return 0;
     };
+
+    /** A call of the parser, over data no device parsed. @param {string} sig */
+    const unparsed = sig=>({ sig, handler: ()=>HIDP_STATUS_INVALID_PREPARSED_DATA });
+    /** A count of the parser's, a ULONG and no status: none. @param {string} sig */
+    const none = sig=>({ sig, handler: ()=>0 });
 
     return {
         HidD_GetHidGuid: {
@@ -81,9 +92,46 @@ export function createHidFunctions(host){
 
         ...Object.fromEntries(ON_DEVICE.map(sig=>[partsOf(sig).name, { sig, handler: noDevice }])),
 
-        HidP_GetCaps: {
-            sig: 'NTSTATUS HidP_GetCaps(PHIDP_PREPARSED_DATA, PHIDP_CAPS)',
-            handler: ()=>HIDP_STATUS_INVALID_PREPARSED_DATA,
-        },
+        HidP_GetCaps: unparsed('NTSTATUS HidP_GetCaps(PVOID PreparsedData, PVOID Capabilities)'),
+        HidP_GetLinkCollectionNodes: unparsed('NTSTATUS HidP_GetLinkCollectionNodes('
+            + 'PVOID Nodes, PULONG Length, PVOID PreparsedData)'),
+        HidP_GetButtonCaps: unparsed('NTSTATUS HidP_GetButtonCaps(DWORD ReportType, '
+            + 'PVOID ButtonCaps, PUSHORT Length, PVOID PreparsedData)'),
+        HidP_GetSpecificButtonCaps: unparsed('NTSTATUS HidP_GetSpecificButtonCaps('
+            + `${USAGE}, PVOID ButtonCaps, PUSHORT Length, PVOID PreparsedData)`),
+        HidP_GetValueCaps: unparsed('NTSTATUS HidP_GetValueCaps(DWORD ReportType, '
+            + 'PVOID ValueCaps, PUSHORT Length, PVOID PreparsedData)'),
+        HidP_GetSpecificValueCaps: unparsed('NTSTATUS HidP_GetSpecificValueCaps('
+            + `${USAGE}, PVOID ValueCaps, PUSHORT Length, PVOID PreparsedData)`),
+        HidP_GetExtendedAttributes: unparsed('NTSTATUS HidP_GetExtendedAttributes('
+            + 'DWORD ReportType, USHORT DataIndex, PVOID PreparsedData, PVOID Attributes, '
+            + 'PULONG LengthAttributes)'),
+        HidP_InitializeReportForID: unparsed('NTSTATUS HidP_InitializeReportForID('
+            + `DWORD ReportType, UCHAR ReportID, ${REPORT})`),
+        HidP_GetData: unparsed('NTSTATUS HidP_GetData(DWORD ReportType, PVOID DataList, '
+            + `PULONG DataLength, ${REPORT})`),
+        HidP_SetData: unparsed('NTSTATUS HidP_SetData(DWORD ReportType, PVOID DataList, '
+            + `PULONG DataLength, ${REPORT})`),
+        HidP_GetUsages: unparsed(`NTSTATUS HidP_GetUsages(${USAGES}, ${REPORT})`),
+        HidP_SetUsages: unparsed(`NTSTATUS HidP_SetUsages(${USAGES}, ${REPORT})`),
+        HidP_UnsetUsages: unparsed(`NTSTATUS HidP_UnsetUsages(${USAGES}, ${REPORT})`),
+        HidP_GetUsagesEx: unparsed('NTSTATUS HidP_GetUsagesEx(DWORD ReportType, '
+            + `USHORT LinkCollection, PVOID ButtonList, PULONG UsageLength, ${REPORT})`),
+        HidP_GetUsageValue: unparsed(
+            `NTSTATUS HidP_GetUsageValue(${USAGE}, PULONG UsageValue, ${REPORT})`),
+        HidP_SetUsageValue: unparsed(
+            `NTSTATUS HidP_SetUsageValue(${USAGE}, ULONG UsageValue, ${REPORT})`),
+        HidP_GetScaledUsageValue: unparsed(
+            `NTSTATUS HidP_GetScaledUsageValue(${USAGE}, PLONG UsageValue, ${REPORT})`),
+        HidP_SetScaledUsageValue: unparsed(
+            `NTSTATUS HidP_SetScaledUsageValue(${USAGE}, LONG UsageValue, ${REPORT})`),
+        HidP_GetUsageValueArray: unparsed(`NTSTATUS HidP_GetUsageValueArray(${USAGE}, `
+            + `PVOID UsageValue, USHORT UsageValueByteLength, ${REPORT})`),
+        HidP_SetUsageValueArray: unparsed(`NTSTATUS HidP_SetUsageValueArray(${USAGE}, `
+            + `PVOID UsageValue, USHORT UsageValueByteLength, ${REPORT})`),
+        HidP_MaxDataListLength: none(
+            'ULONG HidP_MaxDataListLength(DWORD ReportType, PVOID PreparsedData)'),
+        HidP_MaxUsageListLength: none('ULONG HidP_MaxUsageListLength(DWORD ReportType, '
+            + 'USHORT UsagePage, PVOID PreparsedData)'),
     };
 }

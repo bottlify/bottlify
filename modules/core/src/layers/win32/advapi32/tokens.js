@@ -29,7 +29,10 @@ import { everyRight } from '../kernel32/access.js';
 import { guestFields } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
 import { COMPUTER_NAME } from '../kernel32/drives.js';
-import { EXPLICIT_ACCESS, TRUSTEE, createDescriptorCodec } from './descriptors.js';
+import {
+    ABSOLUTE, EXPLICIT_ACCESS, TRUSTEE, SD, createDescriptorCodec,
+    descriptorReader,
+} from './descriptors.js';
 import { probedNatives } from '../ntdll/probe.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 
@@ -95,12 +98,6 @@ const SE_PRIVILEGE_USED_FOR_ACCESS = 0x80000000;
 /** A machine named other than this one: there is no network to reach it over. */
 const RPC_S_SERVER_UNAVAILABLE = 1722;
 
-/**
- * An absolute SECURITY_DESCRIPTOR: revision, a pad byte, the control word,
- * then pointers to the owner, the group, the SACL and the DACL.
- */
-const SD = Object.freeze({ REVISION: 0, CONTROL: 2, OWNER: 4, GROUP: 8, SACL: 12, DACL: 16,
-    SIZE: 20 });
 const SECURITY_DESCRIPTOR_REVISION = 1;
 const SE_OWNER_DEFAULTED = 0x0001;
 const SE_GROUP_DEFAULTED = 0x0002;
@@ -1199,50 +1196,23 @@ export function createTokenFunctions(host){
         return guest.u8(sid) === 1 && count <= 15 ? guest.snapshot(sid, 8 + 4 * count) : null;
     };
 
+    /** An absolute descriptor in memory, whose parts are written as pointers. */
+    const absolute = ABSOLUTE.at(guest.pointerSize);
     /**
-     * An absolute descriptor the caller made, or null: InitializeSecurity-
-     * Descriptor's revision, and not the self-relative form this surface
-     * does not build.
+     * Any descriptor a getter is handed: an absolute one, or a self-relative one -- what
+     * GetFileSecurity and RegGetKeySecurity fill in. Null for anything else.
+     */
+    const anyDescriptor = descriptorReader(guest);
+
+    /**
+     * Where an absolute descriptor the caller made is, or null: a setter
+     * does not build the self-relative form.
      *
      * @param {number} descriptor
      */
     const descriptorAt = descriptor=>{
-        if ((descriptor >>> 0) === 0)
-        {
-            return null;
-        }
-        return guest.u8(descriptor + SD.REVISION) === SECURITY_DESCRIPTOR_REVISION
-            && (guest.u16(descriptor + 2) & SE_SELF_RELATIVE) === 0 ? descriptor >>> 0 : null;
-    };
-
-    /**
-     * Any descriptor a getter is handed: an absolute one, whose parts are
-     * pointers, or a self-relative one -- what GetFileSecurity and
-     * RegGetKeySecurity fill in -- whose parts are offsets from its start.
-     * Null for anything else.
-     *
-     * @param {number} descriptor
-     * @returns {{ at: number, control: number, part: (slot: number) => number } | null}
-     */
-    const anyDescriptor = descriptor=>{
-        if ((descriptor >>> 0) === 0)
-        {
-            return null;
-        }
-        const at = wholeAddress(descriptor);
-        if (guest.u8(at) !== SECURITY_DESCRIPTOR_REVISION)
-        {
-            return null;
-        }
-        const control = guest.u16(at + SD.CONTROL);
-        const relative = (control & SE_SELF_RELATIVE) !== 0;
-        return {
-            at, control,
-            part: slot=>{
-                const value = guest.u32(at + slot);
-                return relative && value !== 0 ? (at + value) >>> 0 : value;
-            },
-        };
+        const held = anyDescriptor(descriptor);
+        return held === null || held.relative ? null : held.at;
     };
 
     /** @param {number} acl  An ACL's size, from its header. */
@@ -1256,9 +1226,9 @@ export function createTokenFunctions(host){
      * it was defaulted.
      *
      * @param {string} sig
-     * @param {number} slot @param {number} bit
+     * @param {import('./descriptors.js').PartName} name @param {number} bit
      */
-    const getSidOf = (sig, slot, bit)=>({
+    const getSidOf = (sig, name, bit)=>({
         sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [descriptor, out, defaulted])=>{
@@ -1271,7 +1241,7 @@ export function createTokenFunctions(host){
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            guest.set32(out, held.part(slot));
+            guest.setPtr(out, held.part(name));
             guest.set32(defaulted, (held.control & bit) !== 0 ? 1 : 0);
             return 1;
         },
@@ -1283,9 +1253,10 @@ export function createTokenFunctions(host){
      * defaulted; an absent one leaves the other two as they were.
      *
      * @param {string} sig
-     * @param {number} slot @param {number} presentBit @param {number} defaultedBit
+     * @param {import('./descriptors.js').PartName} name @param {number} presentBit
+     * @param {number} defaultedBit
      */
-    const getAclOf = (sig, slot, presentBit, defaultedBit)=>({
+    const getAclOf = (sig, name, presentBit, defaultedBit)=>({
         sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [descriptor, present, out, defaulted])=>{
@@ -1302,9 +1273,9 @@ export function createTokenFunctions(host){
             guest.set32(present, isPresent ? 1 : 0);
             if (isPresent)
             {
-                if ((out >>> 0) !== 0)
+                if (out !== 0)
                 {
-                    guest.set32(out, held.part(slot));
+                    guest.setPtr(out, held.part(name));
                 }
                 if ((defaulted >>> 0) !== 0)
                 {
@@ -1321,9 +1292,9 @@ export function createTokenFunctions(host){
      * was defaulted.
      *
      * @param {string} sig
-     * @param {number} slot @param {number} bit
+     * @param {import('./descriptors.js').PartName} name @param {number} bit
      */
-    const setSidOf = (sig, slot, bit)=>({
+    const setSidOf = (sig, name, bit)=>({
         sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [descriptor, sid, defaulted])=>{
@@ -1332,7 +1303,7 @@ export function createTokenFunctions(host){
             {
                 return fail(ERROR_INVALID_SECURITY_DESCR);
             }
-            guest.set32(at + slot, wholeAddress(sid));
+            guest.setPtr(at + absolute[name], wholeAddress(sid));
             const control = guest.u16(at + SD.CONTROL);
             guest.set16(at + SD.CONTROL, defaulted ? control | bit : control & ~bit);
             return 1;
@@ -1371,7 +1342,7 @@ export function createTokenFunctions(host){
             const type = guest.u8(acl + at);
             const flags = guest.u8(acl + at + 1);
             const mask = guest.u32(acl + at + 4);
-            const sid = type <= SYSTEM_ALARM_ACE_TYPE ? sidAt((acl >>> 0) + at + 8) : null;
+            const sid = type <= SYSTEM_ALARM_ACE_TYPE ? sidAt(wholeAddress(acl) + at + 8) : null;
             aces.push({ type, flags, mask, sid, at, next: at + aceSize });
             at += aceSize;
         }
@@ -1873,7 +1844,7 @@ export function createTokenFunctions(host){
         {
             return ERROR_INVALID_PARAMETER;
         }
-        guest.set32(out, host.handles.open('token', { process: process >>> 0 }));
+        guest.setPtr(out, host.handles.open('token', { process: process >>> 0 }));
         return ERROR_SUCCESS;
     };
 
@@ -2091,7 +2062,7 @@ export function createTokenFunctions(host){
         {
             return ERROR_INVALID_PARAMETER;
         }
-        guest.set32(out, host.handles.open('token', token));
+        guest.setPtr(out, host.handles.open('token', token));
         return ERROR_SUCCESS;
     };
 
@@ -2111,7 +2082,7 @@ export function createTokenFunctions(host){
      * @returns {number | null}
      */
     const rightsBy = (held, member, map)=>{
-        const dacl = held.part(SD.DACL);
+        const dacl = held.part('DACL');
         if ((held.control & SE_DACL_PRESENT) === 0 || dacl === 0)
         {
             return EVERY_RIGHT;
@@ -2502,7 +2473,7 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const bytes = new Uint8Array(SD.SIZE);
+                const bytes = new Uint8Array(absolute.SIZE);
                 bytes[SD.REVISION] = SECURITY_DESCRIPTOR_REVISION;
                 guest.setBytes(descriptor, bytes);
                 return 1;
@@ -2538,16 +2509,16 @@ export function createTokenFunctions(host){
         },
 
         GetSecurityDescriptorOwner: getSidOf('BOOL GetSecurityDescriptorOwner('
-            + 'PSECURITY_DESCRIPTOR, PSID *, LPBOOL)', SD.OWNER, SE_OWNER_DEFAULTED),
+            + 'PSECURITY_DESCRIPTOR, PSID *, LPBOOL)', 'OWNER', SE_OWNER_DEFAULTED),
 
         GetSecurityDescriptorGroup: getSidOf('BOOL GetSecurityDescriptorGroup('
-            + 'PSECURITY_DESCRIPTOR, PSID *, LPBOOL)', SD.GROUP, SE_GROUP_DEFAULTED),
+            + 'PSECURITY_DESCRIPTOR, PSID *, LPBOOL)', 'GROUP', SE_GROUP_DEFAULTED),
 
         GetSecurityDescriptorDacl: getAclOf('BOOL GetSecurityDescriptorDacl(PSECURITY_DESCRIPTOR, '
-            + 'LPBOOL, PACL *, LPBOOL)', SD.DACL, SE_DACL_PRESENT, SE_DACL_DEFAULTED),
+            + 'LPBOOL, PACL *, LPBOOL)', 'DACL', SE_DACL_PRESENT, SE_DACL_DEFAULTED),
 
         GetSecurityDescriptorSacl: getAclOf('BOOL GetSecurityDescriptorSacl(PSECURITY_DESCRIPTOR, '
-            + 'LPBOOL, PACL *, LPBOOL)', SD.SACL, SE_SACL_PRESENT, SE_SACL_DEFAULTED),
+            + 'LPBOOL, PACL *, LPBOOL)', 'SACL', SE_SACL_PRESENT, SE_SACL_DEFAULTED),
 
         /**
          * What the descriptor takes made self-relative: its header and each
@@ -2562,9 +2533,9 @@ export function createTokenFunctions(host){
                 {
                     return 0;
                 }
-                return SD.SIZE + sidLength(held.part(SD.OWNER)) + sidLength(held.part(SD.GROUP))
-                    + ((held.control & SE_DACL_PRESENT) !== 0 ? aclLength(held.part(SD.DACL)) : 0)
-                    + ((held.control & SE_SACL_PRESENT) !== 0 ? aclLength(held.part(SD.SACL)) : 0);
+                return SD.SIZE + sidLength(held.part('OWNER')) + sidLength(held.part('GROUP'))
+                    + ((held.control & SE_DACL_PRESENT) !== 0 ? aclLength(held.part('DACL')) : 0)
+                    + ((held.control & SE_SACL_PRESENT) !== 0 ? aclLength(held.part('SACL')) : 0);
             },
         },
 
@@ -2576,10 +2547,10 @@ export function createTokenFunctions(host){
         },
 
         SetSecurityDescriptorOwner: setSidOf('BOOL SetSecurityDescriptorOwner('
-            + 'PSECURITY_DESCRIPTOR, PSID, BOOL bOwnerDefaulted)', SD.OWNER, SE_OWNER_DEFAULTED),
+            + 'PSECURITY_DESCRIPTOR, PSID, BOOL bOwnerDefaulted)', 'OWNER', SE_OWNER_DEFAULTED),
 
         SetSecurityDescriptorGroup: setSidOf('BOOL SetSecurityDescriptorGroup('
-            + 'PSECURITY_DESCRIPTOR, PSID, BOOL bGroupDefaulted)', SD.GROUP, SE_GROUP_DEFAULTED),
+            + 'PSECURITY_DESCRIPTOR, PSID, BOOL bGroupDefaulted)', 'GROUP', SE_GROUP_DEFAULTED),
 
         /**
          * Present with a NULL ACL is the null DACL, which grants everything;
@@ -2601,7 +2572,7 @@ export function createTokenFunctions(host){
                     control |= SE_DACL_PRESENT | (defaulted ? SE_DACL_DEFAULTED : 0);
                 }
                 guest.set16(at + SD.CONTROL, control);
-                guest.set32(at + SD.DACL, present ? wholeAddress(acl) : 0);
+                guest.setPtr(at + absolute.DACL, present ? wholeAddress(acl) : 0);
                 return 1;
             },
         },
@@ -2809,7 +2780,7 @@ export function createTokenFunctions(host){
             handler: (/** @type {number[]} */ [handle, type, wanted, owner, group, dacl, sacl,
                 descriptor])=>{
                 const outs = [owner, group, dacl, sacl, descriptor];
-                if (outs.every(out=>(out >>> 0) === 0))
+                if (outs.every(out=>wholeAddress(out) === 0))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -2826,10 +2797,10 @@ export function createTokenFunctions(host){
                 const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
                 [[owner, SD.OWNER], [group, SD.GROUP], [sacl, SD.SACL], [dacl, SD.DACL]]
                     .forEach(([out, slot])=>{
-                        if ((out >>> 0) !== 0)
+                        if (wholeAddress(out) !== 0)
                         {
                             const offset = view.getUint32(slot, true);
-                            guest.set32(out, offset === 0 ? 0 : block + offset);
+                            guest.setPtr(out, offset === 0 ? 0 : block + offset);
                         }
                     });
                 if (wholeAddress(descriptor) !== 0)

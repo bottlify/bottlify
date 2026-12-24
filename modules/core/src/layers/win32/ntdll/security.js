@@ -4,7 +4,9 @@
  * See LICENSE for details
  */
 
+import { descriptorReader } from '../advapi32/descriptors.js';
 import { wholeAddress } from '../common/pointers.js';
+import { blockLayouts } from '../kernel32/teb.js';
 import { partsOf } from '../../../system/signature.js';
 
 /**
@@ -23,11 +25,9 @@ const STATUS_UNSUCCESSFUL = 0xc0000001;
 const STATUS_INVALID_SID = 0xc0000078;
 const STATUS_INVALID_PARAMETER = 0xc000000d;
 const STATUS_UNKNOWN_REVISION = 0xc0000058;
-const SECURITY_DESCRIPTOR_REVISION = 1;
 /** SECURITY_DESCRIPTOR_CONTROL's bits these read. */
 const SE_OWNER_DEFAULTED = 0x0001;
 const SE_GROUP_DEFAULTED = 0x0002;
-const SE_SELF_RELATIVE = 0x8000;
 /** ACL_REVISION and ACL_REVISION_DS, the revisions an ACL has; and its header's size. */
 const MIN_ACL_REVISION = 2;
 const MAX_ACL_REVISION = 4;
@@ -43,9 +43,6 @@ const STATUS_OF_ERROR = new Map([
     [1338, 0xc0000079], // ERROR_INVALID_SECURITY_DESCR: STATUS_INVALID_SECURITY_DESCR
     [1344, 0xc0000099], // ERROR_ALLOTTED_SPACE_EXCEEDED: STATUS_ALLOTTED_SPACE_EXCEEDED
 ]);
-
-/** The TEB's LastErrorValue, 32-bit. */
-const LAST_ERROR = 0x34;
 
 /** The Rtl names that answer exactly what advapi32's do. */
 const SAME = {
@@ -100,6 +97,8 @@ const AS_STATUS = {
  */
 export function createSecurityFunctions(host){
     const { advapi32, guest } = host;
+    const heldAt = descriptorReader(guest);
+    const { LAST_ERROR } = blockLayouts(guest.pointerSize).teb;
     /** @type {Record<string, Entry>} */
     const table = {};
     for (const [rtl, name] of Object.entries(SAME))
@@ -117,7 +116,7 @@ export function createSecurityFunctions(host){
      * @param {Entry} entry @param {number[]} args
      */
     const status = (entry, args)=>{
-        const slot = (host.teb() + LAST_ERROR) >>> 0;
+        const slot = host.teb() + LAST_ERROR;
         const kept = guest.u32(slot);
         try
         {
@@ -159,36 +158,35 @@ export function createSecurityFunctions(host){
      * its defaulted bit as a BOOLEAN - one byte where advapi32's is a BOOL.
      *
      * @param {string} sig
-     * @param {number} slot  the field's offset in the absolute layout
+     * @param {'OWNER' | 'GROUP'} name
      * @param {number} defaultedBit  SE_OWNER_DEFAULTED or SE_GROUP_DEFAULTED
      */
-    const sidOf = (sig, slot, defaultedBit)=>({
+    const sidOf = (sig, name, defaultedBit)=>({
         sig,
         /** @param {number[]} args */
         handler: ([descriptor, out, defaulted])=>{
-            if ((descriptor >>> 0) === 0)
+            if (descriptor === 0)
             {
                 return STATUS_INVALID_PARAMETER;
             }
-            if ((guest.u32(descriptor) & 0xff) !== SECURITY_DESCRIPTOR_REVISION)
+            const held = heldAt(descriptor);
+            if (held === null)
             {
                 return STATUS_UNKNOWN_REVISION;
             }
-            const control = guest.u16(descriptor + 2);
-            const value = guest.u32(descriptor + slot);
-            const sid = (control & SE_SELF_RELATIVE) === 0 || value === 0 ? value
-                : (descriptor + value) >>> 0;
+            const sid = held.part(name);
             guest.setPtr(out, sid);
             guest.set8(wholeAddress(defaulted),
-                sid !== 0 && (control & defaultedBit) !== 0 ? 1 : 0);
+                sid !== 0 && (held.control & defaultedBit) !== 0 ? 1 : 0);
             return STATUS_SUCCESS;
         },
     });
     table.RtlGetOwnerSecurityDescriptor = sidOf('NTSTATUS RtlGetOwnerSecurityDescriptor('
-        + 'PSECURITY_DESCRIPTOR, PSID *Owner, PBOOLEAN OwnerDefaulted)', 4, SE_OWNER_DEFAULTED);
+        + 'PSECURITY_DESCRIPTOR, PSID *Owner, PBOOLEAN OwnerDefaulted)', 'OWNER',
+    SE_OWNER_DEFAULTED);
     table.RtlGetGroupSecurityDescriptor = sidOf('NTSTATUS RtlGetGroupSecurityDescriptor('
         + 'PSECURITY_DESCRIPTOR SecurityDescriptor, PSID *Group, '
-        + 'PBOOLEAN GroupDefaulted)', 8, SE_GROUP_DEFAULTED);
+        + 'PBOOLEAN GroupDefaulted)', 'GROUP', SE_GROUP_DEFAULTED);
 
     /**
      * Where the next ACE would go, after the ACL's last: NULL with TRUE when

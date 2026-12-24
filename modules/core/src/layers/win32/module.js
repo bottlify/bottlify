@@ -100,9 +100,9 @@ import { userLayouts, writeWindowClass } from './user32/structs.js';
 import { createCryptoFunctions } from './advapi32/crypto.js';
 import {
     HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-    MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ, shellFolderDirectories,
-    shellFolders,
+    MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ,
 } from './advapi32/registry.js';
+import { shellFolderDirectories, shellFolders } from './common/known-folders.js';
 import { createGdiFunctions } from './gdi32/functions.js';
 import { createSteamStart } from './steamclient/steam-start.js';
 import { STEAM_PATH, announceSteamClient, steamClientDll, steamLaunchEnvironment }
@@ -4897,6 +4897,16 @@ export function createWin32Module(){
                     openEvent: (/** @type {string} */ name)=>kernel.handles.open('event',
                         kernel.createEvent({ handleOwned: true, manualReset: true, name })),
                 }),
+                // The DNS client asks the resolver the sockets' lookups ask.
+                'DNSAPI.dll': ({ HOSTNAME, createDnsapiFunctions })=>createDnsapiFunctions({
+                    guest, hostName: HOSTNAME, resolve: name=>sockets.resolve(name),
+                    now: ()=>kernel.clock.virtualTime(),
+                    allocate: bytes=>wholeAddress(libraries['KERNEL32.dll'].LocalAlloc
+                        .handler([0x40, bytes])),
+                    free: address=>void libraries['KERNEL32.dll'].LocalFree
+                        .handler([address]),
+                    divergence: config?.divergence,
+                }),
                 // TransmitFile is wsock32's and mswsock's, never ws2_32's.
                 'WS2_32.dll': code=>Object.fromEntries(Object.entries(winsockOf(code).sockets)
                     .filter(([name])=>name !== 'TransmitFile')),
@@ -5089,6 +5099,7 @@ export function createWin32Module(){
                 'SHLWAPI.dll': ({ createShlwapiFunctions, createUnknownFunctions })=>
                     ({ ...createShlwapiFunctions({
                         guest,
+                        regionAt: address=>memory.find(address) ?? null,
                         // The COM helpers call methods of the program's own objects.
                         drive: steps=>bridge.drive(steps),
                         // SHCreateStreamOnFile's streams are objects of shlwapi's own.

@@ -20,7 +20,7 @@ import {
     SE_DACL_AUTO_INHERITED, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_DEFAULTED, SE_DACL_PRESENT,
     SE_DACL_PROTECTED, SE_GROUP_DEFAULTED, SE_OWNER_DEFAULTED, SE_SACL_AUTO_INHERITED,
     SE_SACL_AUTO_INHERIT_REQ, SE_SACL_DEFAULTED, SE_SACL_PRESENT, SE_SACL_PROTECTED,
-    OBJECTS_AND_NAME, OBJECTS_AND_SID, SE_RM_CONTROL_VALID, SE_SELF_RELATIVE, TRUSTEE,
+    ABSOLUTE, OBJECTS_AND_NAME, OBJECTS_AND_SID, SE_RM_CONTROL_VALID, SE_SELF_RELATIVE, TRUSTEE,
     createDescriptorCodec,
 } from './descriptors.js';
 import {
@@ -265,7 +265,8 @@ export function createSecurityFunctions(host){
         return bytes;
     };
 
-    const { sidAt, aclAt, acesIn, partsOf, selfRelative, partsAskedFor } =
+    const absoluteAt = ABSOLUTE.at(width.size);
+    const { heldAt, sidAt, aclAt, acesIn, partsOf, selfRelative, partsAskedFor } =
         createDescriptorCodec(guest);
 
     /**
@@ -575,22 +576,19 @@ export function createSecurityFunctions(host){
             + 'BOOL bSaclPresent, PACL pSacl, BOOL bSaclDefaulted)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [descriptor, present, acl, defaulted])=>{
-            if ((descriptor >>> 0) === 0 || guest.u8(descriptor) !== 1)
+            const held = heldAt(descriptor);
+            if (held === null || held.relative)
             {
                 return fail(ERROR_INVALID_SECURITY_DESCR);
             }
-            let control = guest.u16(descriptor + SD.CONTROL);
-            if ((control & SE_SELF_RELATIVE) !== 0)
-            {
-                return fail(ERROR_INVALID_SECURITY_DESCR);
-            }
+            let { control } = held;
             control &= ~(SE_SACL_PRESENT | SE_SACL_DEFAULTED);
             if (present !== 0)
             {
                 control |= SE_SACL_PRESENT | (defaulted !== 0 ? SE_SACL_DEFAULTED : 0);
-                guest.set32(descriptor + SD.SACL, acl);
+                guest.setPtr(held.at + absoluteAt.SACL, acl);
             }
-            guest.set16(descriptor + SD.CONTROL, control);
+            guest.set16(held.at + SD.CONTROL, control);
             return 1;
         },
     };
@@ -1046,7 +1044,7 @@ export function createSecurityFunctions(host){
                     return fail(ERROR_BAD_DESCRIPTOR_FORMAT);
                 }
                 const wanted = [
-                    [absoluteSize, SD.SIZE], [daclSize, parts.dacl?.length ?? 0],
+                    [absoluteSize, absoluteAt.SIZE], [daclSize, parts.dacl?.length ?? 0],
                     [saclSize, parts.sacl?.length ?? 0], [ownerSize, parts.owner?.length ?? 0],
                     [groupSize, parts.group?.length ?? 0],
                 ];
@@ -1072,14 +1070,14 @@ export function createSecurityFunctions(host){
                     guest.setBytes(at, part);
                     return wholeAddress(at);
                 };
-                const header = new Uint8Array(SD.SIZE);
+                const header = new Uint8Array(absoluteAt.SIZE);
                 const view = new DataView(header.buffer);
                 header[0] = 1;
                 view.setUint16(SD.CONTROL, parts.control & ~SE_SELF_RELATIVE, true);
-                view.setUint32(SD.OWNER, place(parts.owner, owner), true);
-                view.setUint32(SD.GROUP, place(parts.group, group), true);
-                view.setUint32(SD.SACL, place(parts.sacl, sacl), true);
-                view.setUint32(SD.DACL, place(parts.dacl, dacl), true);
+                width.set(view, absoluteAt.OWNER, place(parts.owner, owner));
+                width.set(view, absoluteAt.GROUP, place(parts.group, group));
+                width.set(view, absoluteAt.SACL, place(parts.sacl, sacl));
+                width.set(view, absoluteAt.DACL, place(parts.dacl, dacl));
                 guest.setBytes(absolute, header);
                 return 1;
             },

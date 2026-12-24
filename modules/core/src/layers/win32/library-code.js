@@ -157,6 +157,11 @@ const OWN_CODE = {
     'IMM32.dll': {
         code: ()=>import('./imm32/functions.js'),
     },
+    'DNSAPI.dll': {
+        code: ()=>together(
+            import('./wsock32/names.js'),
+            import('./dnsapi/functions.js')),
+    },
     'IPHLPAPI.dll': {
         code: ()=>together(
             import('./wsock32/functions.js'),

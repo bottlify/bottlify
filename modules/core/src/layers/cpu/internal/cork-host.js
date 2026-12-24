@@ -2143,6 +2143,20 @@ export function createCorkHost(config){
         return true;
     };
     /**
+     * An executor past the first lets go of the space, which goes on without it: its opening
+     * of the frames and of the quiet closed on its own thread. Left open, the process's thread
+     * walked every frame of the space for what this one might have half done.
+     */
+    const leaveSpace = ()=>{
+        if (executor === 0)
+        {
+            throw new Error('cork-host: the process\'s own executor ends its space');
+        }
+        frames?.settle();
+        frames?.close();
+        section?.close();
+    };
+    /**
      * Unmaps every frame of the space the process holds, its executors gone so no one
      * holds a delta: what a process gone leaves. Answers how many were unmapped.
      */
@@ -5400,6 +5414,7 @@ export function createCorkHost(config){
         },
         /** Goes on with that range's give; false while the space has not ended. */
         endSpace: giveSlotBack,
+        leaveSpace,
         /** Where a space's process's own range begins, for its other executors; -1 elsewhere. */
         slotAt: ()=>stateAt ?? -1,
         /** The run's free frames of the RAM, where the memory is a space; null elsewhere. */

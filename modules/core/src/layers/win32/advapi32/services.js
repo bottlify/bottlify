@@ -31,6 +31,7 @@ import {
 } from './registry.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { createCredFunctions } from './cred.js';
+import { descriptorReader } from './descriptors.js';
 import { createPerfFunctions } from './perf.js';
 import {
     WELL_KNOWN_SIDS, aceBytes, aclBytes, selfRelativeDescriptor, sidBytes,
@@ -139,9 +140,7 @@ const LOCAL_SYSTEM = 'LocalSystem';
 /** SetServiceObjectSecurity's refusal of what is no descriptor. */
 const ERROR_INVALID_SECURITY_DESCR = 1338;
 /** What a security descriptor's header says. */
-const SECURITY_DESCRIPTOR_REVISION = 1;
 const SE_DACL_PRESENT = 0x0004;
-const SE_SELF_RELATIVE = 0x8000;
 /** The rights SetServiceObjectSecurity needs for the owner and for the DACL. */
 const WRITE_DAC = 0x00040000;
 const WRITE_OWNER = 0x00080000;
@@ -244,6 +243,7 @@ const mapAccess = (access, mapping)=>{
  */
 export function createServiceFunctions(host){
     const { guest } = host;
+    const heldAt = descriptorReader(guest);
     const { hive } = host;
     const pointer = pointerWidth(host.guest.pointerSize);
     /** A pointer handed to the program's own code: a quadword past 4 GiB goes whole. @param {number} value */
@@ -483,30 +483,21 @@ export function createServiceFunctions(host){
      * @returns {ServiceSecurity | null}
      */
     const descriptorParts = at=>{
-        if (at === 0)
+        const read = heldAt(at);
+        if (read === null)
         {
             return null;
         }
-        if (guest.u8(at) !== SECURITY_DESCRIPTOR_REVISION)
-        {
-            return null;
-        }
-        const control = guest.u16(at + 2);
-        const relative = (control & SE_SELF_RELATIVE) !== 0;
-        /** @param {number} slot */
-        const part = slot=>{
-            const value = guest.u32(at + slot);
-            return value === 0 ? 0 : relative ? (at + value) >>> 0 : value;
-        };
+        const { control, part } = read;
         // Copies: the parts become the service's descriptor, kept past the call.
         /** @param {number} sid */
         const sidAt = sid=>(sid === 0 ? undefined
             : guest.snapshot(sid, 8 + 4 * guest.u8(sid + 1)));
         /** @type {ServiceSecurity} */
-        const parts = { owner: sidAt(part(4)), group: sidAt(part(8)) };
+        const parts = { owner: sidAt(part('OWNER')), group: sidAt(part('GROUP')) };
         if ((control & SE_DACL_PRESENT) !== 0)
         {
-            const dacl = part(16);
+            const dacl = part('DACL');
             // An ACL says its own size in its header's third and fourth bytes.
             parts.dacl = dacl === 0 ? null
                 : guest.snapshot(dacl, guest.u32(dacl) >>> 16);

@@ -572,7 +572,7 @@ export function createRegistryHelpers(host){
             const path = `${CLSID_SETTINGS}${named}` + (sub ? `\\${sub}` : '');
             const key = keyAt((user | 0) !== 0 ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE, path,
                 (create | 0) !== 0);
-            guest.set32(out, key);
+            guest.setPtr(out, key);
             return key === 0 ? E_FAIL : S_OK;
         },
     });

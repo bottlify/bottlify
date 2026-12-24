@@ -128,12 +128,12 @@ export function defaultEnvironment(windows, folders, processors = 1, process = {
         // 32-bit process's are Program Files (x86), and both widths are named
         // too, as WOW64 sets them.
         ProgramFiles: folders.ProgramFiles,
-        CommonProgramFiles: folders.CommonFiles,
+        CommonProgramFiles: folders.ProgramFilesCommon,
         ...process.long || process.wow64 ? {
             'ProgramFiles(x86)': folders.ProgramFilesX86,
-            'CommonProgramFiles(x86)': folders.CommonFilesX86,
-            ProgramW6432: folders.ProgramFiles64,
-            CommonProgramW6432: folders.CommonFiles64,
+            'CommonProgramFiles(x86)': folders.ProgramFilesCommonX86,
+            ProgramW6432: folders.ProgramFilesX64,
+            CommonProgramW6432: folders.ProgramFilesCommonX64,
         } : {},
         SystemRoot: WINDOWS_DIRECTORY,
         TEMP: `${WINDOWS_DIRECTORY}\\TEMP`,
