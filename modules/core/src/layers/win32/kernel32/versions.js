@@ -185,6 +185,13 @@ export const WINDOWS_VERSIONS = Object.freeze({
 export const DEFAULT_WINDOWS = 'winxp';
 
 /**
+ * A release by its number, 5.1 for XP: what tells a class of a later Windows.
+ *
+ * @param {{ major: number, minor: number }} version
+ */
+export const windowsNumber = ({ major, minor })=>major + minor / 10;
+
+/**
  * The record for a name; absent is the default. A name that is not one of the
  * four is refused rather than quietly read as the default, since a bottle that
  * asked for a Windows it did not get would fail somewhere that says nothing
