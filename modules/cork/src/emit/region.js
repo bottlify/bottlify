@@ -63,12 +63,11 @@ import {
 } from './memory.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask, widthOf } from './width.js';
-import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64Of, mmuAt,
-    offsetPast, helperMemory, deltaType,
-    pageFlagsAt, usedAt } from './bases.js';
+import { atState, atTables, importBases, intoState, intoTables, memory64Of, mmuAt,
+    helperMemory, deltaType, pageFlagsAt } from './bases.js';
 import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, flatLayout, hashSlotsOf,
     mechanismAt,
-    ENTERED_NOW, mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
+    ENTERED_NOW, mmuAt as mmuFrom, tablesSize, transferTargetAt, usedAt, usedSlot }
     from '../runtime/layout.js';
 import { shutTo } from '../runtime/pages.js';
 import { closeTables, f64Table, i32Table, lastingI32Table, LastingWords, openTables,
@@ -2862,14 +2861,13 @@ export class RegionEmitter {
         // The region entered: the store keeps only the regions a run entered
         // (`Tables.USED`), and lets go what none enters (`entered.js`). Read first, so a hot
         // entry writes once a window.
-        const used = offsetPast(usedAt(this.layout), usedSlot(this.region.entry));
-        const { b } = this;
-        b.loadAt('i32_8u', baseOf(b, used)).i32const(ENTERED_NOW).op(0x71 /* i32.and */)
+        const { b, context } = this;
+        const used = usedAt(this.layout) + usedSlot(this.region.entry);
+        atTables(context, b).loadAt('i32_8u', used).i32const(ENTERED_NOW).op(0x71 /* i32.and */)
             .op(0x45 /* i32.eqz */).if(EMPTY);
-        const at = baseOf(b, used);
-        b.loadAt('i32_8u', baseOf(b, used)).i32const(ENTERED_NOW).op(0x72 /* i32.or */)
-            .storeAt('i32_8', at).end();
-        this.b.i32const(1).globalSet(this.context.entered);
+        atTables(context, atTables(context, b)).loadAt('i32_8u', used).i32const(ENTERED_NOW).op(0x72 /* i32.or */)
+            .storeAt('i32_8', used).end();
+        b.i32const(1).globalSet(context.entered);
         this.loadState(true);
         this.resetRun(true);
         // Any block may be the one entered: the bytes one of them starts with owed.

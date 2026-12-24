@@ -43,21 +43,12 @@ export const PAGE = 65536;
  */
 const CODE_RANGES = 1 << 20;
 /**
- * Past the code granules, a byte per bucket of entries (`usedSlot`) that a
- * region's function marks as it is entered (`usedAt`, `ENTERED_NOW`), the
- * process's own as the page flags are: what a run's store keeps of the regions
- * it made. A third of what a cold run of a game translates is regions whose
- * entry never runs again once the interpreter has met it (a block profile of
- * Crysis's CPU benchmark), and four runs kept them on disk to 1.4 GB.
- */
-const USED = CODE_RANGES + (1 << 21);
-/**
- * Past the buckets, the address space's frame table (`mmuAt`): a dword per
+ * Past the code granules, the address space's frame table (`mmuAt`): a dword per
  * 64 KiB frame of the 4 GiB space, the delta from the frame's address to where
  * it lies in the RAM, which every access adds (`roadmap/mmu.md`). Zero is the
  * identity.
  */
-const MMU = USED + (1 << 18);
+const MMU = CODE_RANGES + (1 << 21);
 /**
  * Past the frame table, room for the null frame (`nullFrameOf`): 64 KiB no one
  * is given, where every frame not mapped points (with CHECK), found 64 KiB
@@ -72,12 +63,20 @@ const NULL_FRAME = MMU + (1 << 18);
  */
 const OWN = NULL_FRAME + (1 << 17);
 /**
+ * Past the ring, a byte per bucket of entries (`usedSlot`) that a region's function marks as
+ * it is entered (`usedAt`, `ENTERED_NOW`): which of its regions this executor runs, and what
+ * a run's store keeps of those it made. A third of what a cold run of a game translates is
+ * regions whose entry never runs again once the interpreter has met it (a block profile of
+ * Crysis's CPU benchmark), and four runs kept them on disk to 1.4 GB.
+ */
+const USED = OWN + 16 + 4096 * 24;
+/**
  * The entry hash, last of the tables: its size is the layout's (`hashSlots`). Open
  * addressing over the guest address, slots of the address, the region's index in the
  * function table, the block's label and the x87 top it was compiled for (8 for any); an
  * empty slot holds address 0, a removed one all ones.
  */
-const HASH = OWN + 16 + 4096 * 24;
+const HASH = USED + (1 << 18);
 
 export const Tables = Object.freeze({
     PAGE_FLAGS: 0,
@@ -995,12 +994,11 @@ export function frameDelta(memory, layout, address){
 export const codeRangesAt = layout=>layout.codeRanges ?? layout.tables + Tables.CODE_RANGES;
 
 /**
- * Where the regions' entered bytes lie (`Tables.USED`), as the page flags: the
- * process's, whichever executor entered.
+ * Where an executor's entered bytes lie (`Tables.USED`).
  *
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {{ tables: number }} layout
  */
-export const usedAt = layout=>layout.used ?? layout.tables + Tables.USED;
+export const usedAt = layout=>layout.tables + Tables.USED;
 
 /** A region's byte: what its function sets as it is entered, moved a bit up as a window ends
  * (`entered.js`), and what stays of one entered in any window. */
@@ -1102,7 +1100,6 @@ export function executorLayout(layout, base, index = 1){
     }
     fields.pageFlags = pageFlagsAt(layout);
     fields.codeRanges = codeRangesAt(layout);
-    fields.used = usedAt(layout);
     fields.mmu = mmuAt(layout);
     return /** @type {any} */ ({ ...fields, id: layoutId(fields) });
 }
@@ -1140,7 +1137,6 @@ export function sharedLayout(layout){
     // own executor runs this layout too, and the others' words are never stored.
     fields.pageFlags = pageFlagsAt(layout);
     fields.codeRanges = codeRangesAt(layout);
-    fields.used = usedAt(layout);
     fields.mmu = mmuAt(layout);
     fields.tables = 0;
     fields.shared = true;
@@ -1149,7 +1145,7 @@ export function sharedLayout(layout){
 
 /** The fields an executor's layout names in its process's range, past the state fields. */
 const RANGE_FIELDS = Object.freeze(['tables', 'wrap', 'lockWord', 'pageFlags', 'codeRanges',
-    'staleSpan', 'used', 'mmu']);
+    'staleSpan', 'mmu']);
 
 /**
  * The layout a process's translations are made for: `layout` with its process's range

@@ -593,20 +593,6 @@ test('one executor of a process relinks at a time', ()=>{
     assert.equal(b.claimRelink(), true);
 });
 
-test('a window of the entered bytes is one executor\'s to end, once it is over', context=>{
-    context.mock.timers.enable({ apis: ['Date'], now: 2 ** 31 - 10 });
-    const m = memory();
-    const [a, b] = [0, 1].map(index=>executor(m, index));
-    assert.deepEqual([a.endWindow(20), b.endWindow(20)], [false, false], 'the first begins');
-    context.mock.timers.tick(19);
-    assert.deepEqual([a.endWindow(20), b.endWindow(20)], [false, false], 'not over');
-    context.mock.timers.tick(1);
-    assert.deepEqual([b.endWindow(20), a.endWindow(20)], [true, false], 'over, the clock\'s'
-        + ' word begun anew meanwhile');
-    context.mock.timers.tick(20);
-    assert.deepEqual([a.endWindow(20), b.endWindow(20)], [true, false]);
-});
-
 /**
  * Two runtimes of a process on one memory and one store, the second reaching it as an
  * executor's relay does (sharing no compiled module); `place(entry, i)` writes a small

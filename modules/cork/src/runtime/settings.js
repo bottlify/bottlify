@@ -296,7 +296,8 @@ export const SETTINGS = {
             + ' went) and `forms` (each instruction form\'s executions and wasm bytes); a run'
             + ' with it keeps no translation store.' },
     enteredMs: { kind: 'debug', value: 20_000,
-        doc: 'Milliseconds a window: in which of the last seven a held region was entered is'
+        doc: 'Milliseconds a window of an executor, one it ran nothing in not counted: in which'
+            + ' of its last seven a held region was entered is'
             + ' known, so a relink has the functions of those that run compiled ahead, and'
             + ' `entered` in the diagnostics says what of the held code was last entered how many'
             + ' windows ago, and how many entries came back after how many without one (0: only'

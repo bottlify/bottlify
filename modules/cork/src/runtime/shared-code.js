@@ -28,7 +28,7 @@
  * for good (`SharedSwitch`) -- the process's translations are one, and an
  * executor that went on compiling the other way would keep the hazard the
  * switch was flipped for. And which executor relinks now: one at a time, so the
- * others take its modules as it made them.
+ * others take its modules as it made them. And which regions any of them ever entered.
  */
 
 import { Tables } from './layout.js';
@@ -38,8 +38,8 @@ const PAGES = Tables.PAGE_FLAGS_SIZE;
 const STACK_WORDS = PAGES / 32;
 /** The head, past the holders, by word: which executors opened the record (READERS), the
  * switches flipped, who relinks, the relinks stored, the 4 GiB block of code whose pages
- * the record is of, plus one, and when the window of the entered bytes began. */
-const READERS = 0, SWITCHES = 1, RELINKER = 2, RELINKS = 3, BLOCK = 4, WINDOW = 5;
+ * the record is of, plus one. */
+const READERS = 0, SWITCHES = 1, RELINKER = 2, RELINKS = 3, BLOCK = 4;
 const HEAD_AT = PAGES * 4;
 const STACKS_AT = HEAD_AT + 64;
 /** The marks of the regions executors are forming (`markForming`), four words each: the
@@ -54,7 +54,10 @@ const FORMING_AT = STACKS_AT + STACK_WORDS * 4;
 const WRITTEN = 0, WORDS = PAGES / 32, GROUPS = WORDS + PAGES / 1024,
     TOP = GROUPS + PAGES / 32768;
 const MARKS_BYTES = Math.ceil((TOP + 1) * 4 / 64) * 64;
-const MARKS_AT = FORMING_AT + FORMING_SLOTS * 16;
+/** A bit for each bucket of entries (`usedSlot`) some executor entered. */
+const ENTERED_WORDS = Tables.USED_SIZE / 32;
+const ENTERED_AT = FORMING_AT + FORMING_SLOTS * 16;
+const MARKS_AT = ENTERED_AT + ENTERED_WORDS * 4;
 
 /** Bytes the record takes, from where the host places it, for a process of so many executors.
  * @param {number} executors */
@@ -89,6 +92,7 @@ export function createSharedCode(memory, at, index, codeBase = 0){
     const head = new Int32Array(memory.buffer, at + HEAD_AT, 16);
     const stacks = new Int32Array(memory.buffer, at + STACKS_AT, STACK_WORDS);
     const marks = new Int32Array(memory.buffer, at + FORMING_AT, FORMING_SLOTS * 4);
+    const entered = new Int32Array(memory.buffer, at + ENTERED_AT, ENTERED_WORDS);
     /** A key's slot, its first word. @param {number} key */
     const markAt = key=>(Math.imul((key | 0) ^ Math.floor(key / 2 ** 32), 0x9e3779b1) >>> 21) * 4;
     const bit = 1 << index;
@@ -193,18 +197,13 @@ export function createSharedCode(memory, at, index, codeBase = 0){
                 && Atomics.load(marks, slot + 1) === Math.floor(key / 2 ** 32)
                 && (Date.now() - Atomics.load(marks, slot + 3) + 2 ** 31) % 2 ** 31 < ms;
         },
-        /**
-         * Whether the window of the entered bytes (`entered.js`) that began `ms` ago or more is
-         * this executor's to end: the next begins, and no other ends it. The first to ask
-         * begins one.
-         * @param {number} ms
-         */
-        endWindow(ms){
-            const now = Date.now() % 2 ** 31 || 1;
-            const began = Atomics.load(head, WINDOW);
-            return (began === 0 || (now - began + 2 ** 31) % 2 ** 31 >= ms)
-                && Atomics.compareExchange(head, WINDOW, began, now) === began && began !== 0;
+        /** This executor entered a region of the bucket, for the others to know
+         * (`everEntered`). @param {number} bucket */
+        noteEntered(bucket){
+            Atomics.or(entered, bucket >>> 5, 1 << (bucket & 31));
         },
+        /** Whether some executor said so. @param {number} bucket */
+        everEntered: bucket=>(Atomics.load(entered, bucket >>> 5) & 1 << (bucket & 31)) !== 0,
         /** Relinks whose records are in the store, of every executor: a count that moves. */
         relinksStored: ()=>Atomics.load(head, RELINKS),
         /**
