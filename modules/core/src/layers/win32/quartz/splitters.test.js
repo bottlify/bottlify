@@ -10,6 +10,8 @@ import { audioSubtype, createParsers, parseAvi, parseWave, videoSubtype } from '
 import {
     FORMAT_VIDEO_INFO, FORMAT_WAVE_FORMAT_EX, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO, createFilterBase,
 } from './filter.js';
+import { createRenderers } from './renderers.js';
+import { createPassThru } from './passthru.js';
 import { IID_IMEDIA_SEEKING } from './interfaces.js';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 
@@ -291,16 +293,20 @@ test('the splitter reads into the allocator sample and never delivers a partial 
     assert.equal(delivered, 1);
 });
 
-/** @param {4 | 8} width @param {number} bits @param {number} [size] */
-async function aviOutput(width, bits, size = 0){
+/** @param {4 | 8} width @param {number} bits @param {number} [size]
+ * @param {number[]} [lengths] */
+async function aviOutput(width, bits, size = 0, lengths = [16]){
     const bitmap = bytes(40, view=>{
         view.setUint32(0, 40, true);
+        view.setInt32(4, 2, true);
+        view.setInt32(8, 2, true);
+        view.setUint16(12, 1, true);
         view.setUint16(14, bits, true);
     });
     const hdrl = list('hdrl', [list('strl', [strh('vids', 1, 25, 16, size),
         chunk('strf', bitmap)])]);
     const file = concat([text('RIFF'), new Uint8Array(4), text('AVI '), hdrl,
-        list('movi', [chunk('00db', new Uint8Array(16))])]);
+        list('movi', lengths.map((n, i)=>chunk('00db', new Uint8Array(n).fill(i + 1))))]);
     const guest = guestOver(new Uint8Array(0x4000), width);
     const [readerAt, table] = [0x100, 0x200];
     guest.setPtr(readerAt, table);
@@ -337,7 +343,7 @@ async function aviOutput(width, bits, size = 0){
     const filter = /** @type {any} */ (define().state);
     const input = filter.pins[0];
     assert.equal(await input.spec.connected(input, null, readerAt), 0);
-    return { guest, pin: filter.pins[0] };
+    return { base, host, guest, pin: filter.pins[0] };
 }
 
 testAtWidths('AVI video separates its sample size from its allocator size', async width=>{
@@ -395,3 +401,71 @@ testAtWidths('AVI seeking converts at the stream rate and keeps requested limits
     assert.equal(await seek('GetDuration', stop), 0);
     assert.equal(guest.i64(stop), 400000n);
 });
+
+testAtWidths('the AVI splitter reaches the last picture after empty and short RGB chunks',
+    async width=>{
+        const { base, host, guest, pin } = await aviOutput(width, 24, 0, [16, 0, 3, 16]);
+        const clsid = '{70E102B0-5556-11CE-97C0-00AA0055595A}';
+        const define = createRenderers(base, host, createPassThru(base, host)).get(clsid);
+        assert.ok(define);
+        const renderer = /** @type {any} */ (define().state);
+        const input = renderer.pins[0];
+        const [allocator, sample, sink, buffer] = [0x110, 0x120, 0x130, 0x1000];
+        for (const self of [allocator, sample, sink])
+        {
+            guest.setPtr(self, 0x400);
+        }
+        for (let slot = 0; slot < 18; slot++)
+        {
+            guest.setPtr(0x400 + width * slot, slot);
+        }
+        pin.allocator = allocator;
+        pin.memInput = pin.peer = input.peer = sink;
+        assert.equal(await input.spec.connected(input, pin.spec.types(pin)[0]), 0);
+        const read = host.callGuest;
+        let length = 0;
+        let ended = false;
+        /** @type {number[]} */
+        const received = [];
+        host.callGuest = async(slot, args, thread)=>{
+            const [self, at] = args;
+            if (self === allocator && slot === 7)
+            {
+                guest.setPtr(at, sample);
+            }
+            else if (self === sample)
+            {
+                switch (slot)
+                {
+                    case 3: guest.setPtr(at, buffer); break;
+                    case 4: return 16;
+                    case 11: return length;
+                    case 12: length = at; break;
+                }
+            }
+            else if (self === sink && slot === 6)
+            {
+                const hr = await input.spec.receive(input, at, thread);
+                received.push(length && guest.u8(buffer));
+                return hr;
+            }
+            else if (self === sink && slot === 14)
+            {
+                ended = true;
+            }
+            else if (self === 0x100)
+            {
+                return read(slot, args, thread);
+            }
+            return 0;
+        };
+        await base.changeState(renderer, base.STATE_RUNNING);
+        await base.changeState(pin.filter, base.STATE_RUNNING);
+        await pin.filter.state2.loop;
+        assert.deepEqual(received, [1, 0, 3, 4]);
+        assert.equal(renderer.state2.drawn, 2);
+        assert.equal(renderer.state2.dropped, 1);
+        assert.equal(ended, true);
+        await base.changeState(pin.filter, base.STATE_STOPPED);
+        await base.changeState(renderer, base.STATE_STOPPED);
+    });

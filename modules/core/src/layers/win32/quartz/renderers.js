@@ -25,7 +25,6 @@ import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS, VTABLE } from './interfac
 
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
-const VFW_E_SAMPLE_REJECTED = 0x8004022b | 0;
 const VFW_E_SAMPLE_REJECTED_EOS = 0x8004022c | 0;
 const VFW_S_STATE_INTERMEDIATE = 0x00040237;
 const E_POINTER = 0x80004003 | 0;
@@ -134,7 +133,7 @@ export function createRenderers(base, host, passThru, clock){
      *     window: Record<string, number>, stamp: number[], end: number,
      *     completion: { cancel: () => void } | null,
      *     aborted: boolean, hwnd: number, destroyed: boolean, opening: Promise<void> | null,
-     *     drawn: number, clock: number, video: ReturnType<typeof videoControls>
+     *     drawn: number, dropped: number, clock: number, video: ReturnType<typeof videoControls>
      * }} RendererState
      */
 
@@ -355,9 +354,7 @@ export function createRenderers(base, host, passThru, clock){
             (_, [size, image])=>currentImage(host, stateOf(filter).video,
                 filter.state === base.STATE_PAUSED, size, image))] : [],
         ...spec.video ? [describe(IID_IQUAL_PROP, IQUAL_PROP_SLOTS, {
-            // Every sample is drawn as it comes, so none is dropped and none
-            // is late: the counts are the frames drawn and zeros.
-            get_FramesDroppedInRenderer: (_f, [out])=>answerLong(out, 0),
+            get_FramesDroppedInRenderer: (_f, [out])=>answerLong(out, stateOf(filter).dropped),
             get_FramesDrawn: (_f, [out])=>answerLong(out, stateOf(filter).drawn),
             get_AvgFrameRate: (_f, [out])=>answerLong(out, 0),
             get_Jitter: (_f, [out])=>answerLong(out, 0),
@@ -386,7 +383,7 @@ export function createRenderers(base, host, passThru, clock){
             needsFrame: !!spec.video, window: windowControls(),
             aborted: false, hwnd: 0, destroyed: false, opening: null,
             end: 0, completion: null, stamp: [0, 0, 0],
-            held: [], waiting: [], drawn: 0, clock: 0, audio: audioControls(),
+            held: [], waiting: [], drawn: 0, dropped: 0, clock: 0, audio: audioControls(),
             address: 0, length: 0, video: videoControls(),
             generation: 0, pointer: [0, 0], self: [0] }),
         interfaces: filter=>faces(spec, filter),
@@ -463,7 +460,13 @@ export function createRenderers(base, host, passThru, clock){
                         }
                         if (state.length < state.video.bytes)
                         {
-                            return VFW_E_SAMPLE_REJECTED;
+                            // An empty AVI chunk repeats the last picture. A damaged
+                            // picture loses just that frame. Refusal ends the stream.
+                            if (state.length)
+                            {
+                                state.dropped++;
+                            }
+                            return S_OK;
                         }
                         state.video.frame = state.address;
                     }
