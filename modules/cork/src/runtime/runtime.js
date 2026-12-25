@@ -136,7 +136,8 @@ export function createCorkRuntime(env){
     join(rt, createModules(rt));
     let windowBegan = rt.nowMs();
     join(rt, { madeLog: settings.madeLog
-        ? createMadeLog(rt.nowMs, entry=>rt.entered.ever(entry)) : null });
+        ? createMadeLog(rt.nowMs, entry=>rt.entered.ever(entry), settings.madeLog === 'rows')
+        : null });
     join(rt, { entered: createEntered({ layout, buffer: ()=>rt.memory.buffer,
         everyMs: settings.enteredMs, heldModules: rt.heldModules,
         spansOf: record=>rt.facts.spans(record.facts),

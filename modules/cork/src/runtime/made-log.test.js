@@ -28,14 +28,59 @@ test('each region published is of one reason, in the minute it came', ()=>{
     log.published({ ...one, again: true, calls: true });
     log.published({ ...one, again: true });
     log.relinked(0x1000, 10);
-    const { minutes, again } = log.report();
+    const { minutes, often, rows } = log.report();
     assert.deepEqual(minutes[0], { new: { regions: 1, guest: 10, stored: 0 } });
     assert.deepEqual(Object.fromEntries(Object.entries(minutes[1]).map(([why, { regions }])=>
         [why, regions])), { top: 1, form: 1, same: 1, code: 1, returned: 1, copies: 1, calls: 2,
         quieted: 1, relinked: 1 });
     assert.equal(minutes[1].same.stored, 1);
-    assert.deepEqual(again.calls, [['1000', 2]]);
-    assert.deepEqual(again.new, []);
+    assert.deepEqual(often, [['1000', { new: 1, top: 1, form: 1, same: 1, code: 1, returned: 1,
+        copies: 1, calls: 2, quieted: 1, relinked: 1 }]]);
+    assert.equal(rows, undefined, 'the rows are for who asks for them');
+});
+
+test('a hundred thousand regions over hours are told in 64 KB, none left out of the sums', ()=>{
+    let now = 0;
+    const log = createMadeLog(()=>now, ()=>false);
+    const REGIONS = 100_000, HOURS = 5;
+    const whys = [{ returned: true }, { again: true }, { again: true, calls: true },
+        { again: true, copying: true }, {}];
+    for (let k = 0; k < REGIONS; k++)
+    {
+        now = Math.floor(k * HOURS * 3_600_000 / REGIONS);
+        // Thirty addresses come back again and again, each less often than the one before.
+        const often = k % 4 === 0;
+        const entry = often ? 0x7ff000000000 + Math.floor((k % 997 / 997) ** 2 * 30) : 0x400000 + k;
+        const held = { bytes: 100, functions: 1 };
+        log.published({ entry, entryTop: 8, hash: `${k}`, form: '', again: false, returned: false,
+            guest: 10, stored: k % 2 === 0, spans: [[entry, entry + 10]], ...whys[k % 5] });
+        log.placed({ held, entry });
+        log.died({ held, entry }, k % 3 ? 'moved' : 'written');
+    }
+    const told = log.report();
+    const size = JSON.stringify(told).length;
+    assert.ok(size < 1 << 16, `${size} bytes`);
+    const all = Object.values(told.minutes).flatMap(row=>Object.values(row));
+    assert.equal(all.reduce((sum, { regions })=>sum + regions, 0), REGIONS);
+    assert.equal(all.reduce((sum, { guest })=>sum + guest, 0), 10 * REGIONS);
+    assert.equal(all.reduce((sum, { stored })=>sum + stored, 0), REGIONS / 2);
+    assert.equal(Object.values(told.wasm.minutes).reduce((sum, { dead })=>sum + dead, 0),
+        100 * REGIONS);
+    assert.ok(told.minutes.earlier && told.minutes[HOURS * 60 - 1], 'the last minutes apart');
+    const times = told.often.map(([, by])=>Object.values(by).reduce((sum, n)=>sum + n, 0));
+    assert.equal(times.length, 20);
+    assert.deepEqual(times, [...times].sort((a, b)=>b - a));
+    assert.ok(told.often.every(([at])=>at.startsWith('7ff0000000')));
+});
+
+test('its rows are kept where they are asked for, one a region made here', ()=>{
+    const log = createMadeLog(()=>0, ()=>true, true);
+    const one = { entry: 0x1000, entryTop: 8, hash: 'a', form: '', again: false, returned: false,
+        guest: 10, stored: false, spans: /** @type {[number, number][]} */ ([[0x1000, 0x100a]]) };
+    log.published(one);
+    log.published({ ...one, entry: 0x2000, stored: true });
+    assert.deepEqual(log.report().rows?.map(({ entry, why, spans })=>({ entry, why, spans })),
+        [{ entry: 0x1000, why: 'new', spans: [[0x1000, 0x100a]] }]);
 });
 
 test('a runtime asked for it says what it published and why', async()=>{
