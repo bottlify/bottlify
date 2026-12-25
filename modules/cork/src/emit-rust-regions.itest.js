@@ -14,11 +14,12 @@
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
+import { batchesOf, compareRoom } from '../../../tools/lib/two-emitters.mjs';
 import { rustEmitter } from './emit-rust-regions.js';
 import { emitFirstBy } from './emit/region.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
-import { batchOptions, BIT_TEST, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
+import { batchOptions, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
 import { integerProgram } from './testing/integer-programs.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
@@ -77,6 +78,34 @@ SETS.forEach((set, which)=>{
     });
 });
 
+test('where the Rust runs out of room the region is the JavaScript\'s, and the next is whole', ()=>{
+    /** What an emitter with so much room takes and leaves. @type {number[][]} */
+    const met = [];
+    const batches = [...batchesOf(32, { regions: 6, sequences: 0 })].filter((_, k)=>k % 7 === 0);
+    for (const batch of batches)
+    {
+        const { differences, refused } = compareRoom(emitBatch, (bytes, run)=>{
+            const { emitter, told } = rustEmitter(memory, 1024, { room: bytes });
+            emitFirstBy(emitter);
+            try
+            {
+                run();
+            }
+            finally
+            {
+                emitFirstBy(null);
+            }
+            met.push([told.taken.regions, told.why.get('room') ?? 0]);
+            assert.ok(![...told.why.keys()].some(why=>why.startsWith('fault')), [...told.why.keys()]
+                .join(', '));
+        }, batch, [340 << 10, 400 << 10, 600 << 10, 2 << 20]);
+        assert.deepEqual(differences, []);
+        assert.equal(refused, 0);
+    }
+    const sum = (/** @type {number} */ k)=>met.reduce((all, one)=>all + one[k], 0);
+    assert.ok(sum(0) > 0 && sum(1) > 0, `${sum(0)} taken, ${sum(1)} out of room`);
+});
+
 test('seeded x87 programs, entered at any top under each precision: every one taken, the same',
     ()=>{
         // Exact x87 state and an interrupt word are the JavaScript's alone.
@@ -119,7 +148,7 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
         {
             emitFirstBy(null);
         }
-        assert.deepEqual([...told.why.keys()].filter(why=>why !== BIT_TEST), []);
-        assert.equal(told.taken.regions + (told.why.get(BIT_TEST) ?? 0), X87_SEEDS);
+        assert.deepEqual([...told.why], []);
+        assert.equal(told.taken.regions, X87_SEEDS);
         assert.ok(met.size >= 80, `${met.size} of the x87's operations met`);
     });

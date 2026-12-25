@@ -20,7 +20,7 @@ import { formRegion, formedWith } from './region.js';
 import { relinkBatch, relinkJob } from './runtime/emit-built.js';
 import { formOptionsOf } from './runtime/form-options.js';
 import { DEFAULTS } from './runtime/settings.js';
-import { ALONE, batchOptions, BIT_TEST, LEAST, memory } from './testing/emit-rust.fixture.js';
+import { ALONE, batchOptions, LEAST, memory } from './testing/emit-rust.fixture.js';
 import { HOST_PORT, hostedProgram } from './testing/integer-programs.js';
 import { random } from './testing/sequences.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
@@ -114,7 +114,7 @@ const calling = ()=>Array.from({ length: HOSTED }, (_, seed)=>{
                 taken += told.taken.regions;
                 if (file.startsWith('hosted'))
                 {
-                    hosted += told.left.regions - (told.why.get(BIT_TEST) ?? 0);
+                    hosted += told.left.regions;
                 }
                 assert.ok(file !== 'cold' || told.taken.regions === 1, 'the cold branch\'s region');
             }
