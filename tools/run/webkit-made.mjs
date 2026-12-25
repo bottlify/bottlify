@@ -15,6 +15,9 @@
  *         [--windows 60-95,180-235] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON]
  *         [--top 30] [--rows FILE]
  *
+ * `compiled code` is the engine's own: a function of ours linked or compiled once more, told at the
+ * code's length. It is garbage once the code is thrown away, and nothing in the function makes it.
+ *
  * A heap is told as a free list runs out, some KB at a time, so a row is laid to who ran it out:
  * sums hold, a line of a few rows may not. `--rows` writes all of them as JSON.
  *
@@ -89,12 +92,14 @@ export function readMade(ledger){
 
 /** The kinds of cell, by the engine's function that asked, the first that fits.
  * @type {[string, RegExp][]} */
-const KINDS = [['scope', /LexicalEnvironment|createActivation/], ['function', /JSFunction|NewFunc/],
-    ['typed array', /TypedArray|ArrayBufferView|DataView|Uint8Adaptor/],
-    ['string', /JSString|Rope|StringImpl/], ['iterator', /Iterator/], ['promise', /Promise/],
-    ['BigInt', /BigInt/], ['array', /JSArray|NewArray/],
-    ['object', /JSFinalObject|NewObject|createWithButterfly|createThis|EmptyObject/],
-    ['butterfly', /Butterfly|PropertyStorage/]];
+const KINDS = [['compiled code',
+    /\bsetJITCode|CodeBlock::(finishCreation|create|setupWith)|UnlinkedCodeBlockGenerator|CodeBlockFor/],
+['scope', /LexicalEnvironment|createActivation/], ['function', /JSFunction|NewFunc/],
+['typed array', /TypedArray|ArrayBufferView|DataView|Uint8Adaptor/],
+['string', /JSString|Rope|StringImpl/], ['iterator', /Iterator/], ['promise', /Promise/],
+['BigInt', /BigInt/], ['array', /JSArray|NewArray/],
+['object', /JSFinalObject|NewObject|createWithButterfly|createThis|EmptyObject/],
+['butterfly', /Butterfly|PropertyStorage/]];
 
 /** A name without what stands in `<>`, however deep. @param {string} name */
 const bare = name=>{

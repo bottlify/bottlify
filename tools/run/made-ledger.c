@@ -27,6 +27,9 @@
 #define DEPTH 44
 #define ROWS (1u << 22)
 #define STACKS (1u << 20)
+/* So many rows on, the ledger's pages leave the process: they stay in the file. WebKit throws its
+ * code away as the tab passes a limit, which must not be passed for the ledger. */
+#define LET_GO 2048
 
 /* The file's layout, which the reader knows by these numbers. */
 struct Row { uint64_t bytes, ns; uint32_t stack, thread; };
@@ -111,6 +114,8 @@ void madeNote(uint64_t bytes, uint64_t caller, uintptr_t frame)
     uint64_t at = atomic_fetch_add(&ledger->rows, 1);
     if (at < ROWS)
         ledger->row[at] = (struct Row){ bytes, t.tv_sec * 1000000000ull + t.tv_nsec, stack, thread };
+    if (at % LET_GO == 0)
+        madvise(ledger, sizeof *ledger, MADV_DONTNEED);
 }
 
 /* Entered in didAllocate(heap, bytes)'s place: notes, does what its first bytes did, goes on. */
