@@ -12,7 +12,8 @@ import { openRunCache } from '../../../process/run-cache.js';
 import { crc32 } from '../../../system/hash.js';
 import { cacheSpace } from '../../cache/module.js';
 import { fakeOpfs } from '../../filesystem/internal/opfs.fixture.js';
-import { compileKey, compileName, compileSpace, createCompile } from './compile-cache.js';
+import { compileKey, compileName, createCompile } from './compile-cache.js';
+import { compileSpace } from './compile-space.js';
 
 const SOURCE = '#include "k.h"\nfloat4 main() : COLOR { return K; }';
 /** @typedef {import('./hlsl-compile.js').CompileOptions} CompileOptions */
