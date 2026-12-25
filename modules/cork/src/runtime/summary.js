@@ -501,7 +501,8 @@ class StandingRegion {
 /** Nothing of a region is held once it is hashed. @type {{ start: number, bytes: Uint8Array }[]} */
 const NO_SOURCES = [];
 /** What `copied` reads by, of the region asked about last: a function made for each region was
- * garbage at every one. One at a time, as the hash itself is (`startLanes`). The span read last is tried first: a hash reads one in a run.
+ * garbage at every one. One region at a time, as the hash itself is (`startLanes`). The span
+ * read last is tried first: a hash reads one in a run.
  * @type {{ sources: { start: number, bytes: Uint8Array }[],
  *     last: { start: number, bytes: Uint8Array } | undefined,
  *     read: (address: number) => number }} */
