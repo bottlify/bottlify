@@ -37,15 +37,17 @@ import { glRun } from '../opengl/run.fixture.js';
  * program asks (`play`).
  *
  * @param {{ remote?: boolean, holdsWait?: boolean, apart?: number, watch?: boolean,
- *     stack?: { address: number, length: number } }} [options]
+ *     stack?: { address: number, length: number },
+ *     keepFrames?: import('./read-back.js').KeepFrames }} [options]
  *     `remote` false: the contexts draw themselves, no played side, the reference;
  *     `holdsWait` false: a write over a held page goes on at once, as a program's would
  *     with no lock; `apart`, a frame placed apart from the one before it; `watch`, the
  *     engine's write watch over the program's writes (`watchWrites`); `stack`, a range whose
- *     stores test no page, as a thread's stack's through esp, so no hold stops them
+ *     stores test no page, as a thread's stack's through esp, so no hold stops them;
+ *     `keepFrames`, the memory layer's, with which nothing can be lent
  */
 async function harness({ remote = true, holdsWait = true, apart = -1, watch = false,
-    stack = { address: 0, length: 0 } } = {})
+    stack = { address: 0, length: 0 }, keepFrames = undefined } = {})
 {
     // The frame table in the RAM's last 256 KiB, every frame where it is but `apart`,
     // whose bytes lie a frame up from it: a space's heap over frames placed apart.
@@ -82,7 +84,7 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
         untested: (address, length)=>address < stack.address + stack.length
             && stack.address < address + length,
     });
-    const lent = { lending, identity: run.identity, ramAt: bytes.byteOffset,
+    const lent = { lending, run, ramAt: bytes.byteOffset,
         ramBytes: bytes.length, frames };
     const borrower = remote ? createBorrower(lending, placed, borrowing) : null;
     /** @type {ReturnType<typeof createReceiver> | null} */
@@ -120,11 +122,13 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
                     receiver?.writeBack(address, data),
                 borrower: /** @type {import('./lending.js').Borrower} */ (borrower) });
             receiver = createReceiver({ played: /** @type {any} */ (played), rings, serve: false });
-            sender = createSender({ rings, lending: lent,
+            // One thread is both sides: a fence is played as it waits.
+            sender = createSender({ rings, lending: lent, keepFrames,
+                whileFull: keepFrames && (()=>receiver?.take()),
                 on: { wrote: services.guest.setBytes,
                     divergence: (_, detail)=>losses.push(detail) } });
             return recordedOpengl(factory, services, /** @type {any} */ (sender),
-                holdsWait ? holds.hold : ()=>({ lend: -1 }));
+                keepFrames ? ()=>null : holdsWait ? holds.hold : ()=>({ lend: -1 }));
         } : undefined,
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
@@ -510,7 +514,7 @@ test('a lend is read where the frame table puts its pages, and frames apart are 
         // Frame 1's bytes two frames up; frame 2 apart from it, at its own place.
         table[1] = 0x20000;
         ram.fill(7, 0x30000, 0x30000 + 0x8000);
-        const lender = createLender({ lending, identity: run.identity,
+        const lender = createLender({ lending, run,
             ramAt: ram.byteOffset, ramBytes: ram.length, frames,
             lost: ()=>{} });
         const borrower = createBorrower(lending, placed, borrowing);
@@ -552,7 +556,7 @@ test('a write the played side never reads for is let through after the wait, sai
 test('a range written again each frame, its lend read by then, is neither copied nor faulted for:'
     + ' a batch sent and a frame played open what was read', async t=>{
     const { run, ram, lending, placed, borrowing } = await lendingOver(STASH_BYTES + 0x10000);
-    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+    const lender = createLender({ lending, run, ramAt: ram.byteOffset,
         ramBytes: ram.length, lost: detail=>assert.fail(detail) });
     const borrower = createBorrower(lending, placed, borrowing);
     t.after(()=>{
@@ -678,6 +682,51 @@ async()=>{
     assert.ok(!handed.some(bytes=>bytes.includes(0x33)));
     assert.deepEqual(runs[1], runs[0]);
 });
+
+for (const missing of [0, 2])
+{
+    test(`what cannot be lent is kept where it lies until the played side has read it, ${missing}`
+        + ' frames of it gone for good', async()=>{
+        /** @type {string[]} */
+        const kept = [];
+        /** @type {() => number} */
+        let batches = ()=>0;
+        const h = await harness({ keepFrames: (address, length)=>{
+            kept.push(`${address} ${length} before ${batches()} batches`);
+            return { missing, letGo(){
+                kept.push(`let go after ${batches()}`);
+                // As a frame that went, another's bytes in its place.
+                h.bytes.fill(0xee, address, address + length);
+            } };
+        } });
+        batches = ()=>h.sent().batches;
+        try
+        {
+            h.gl('glGenBuffersARB', 1, 0x3800);
+            h.gl('glBindBufferARB', GL.ARRAY_BUFFER, h.view.getUint32(0x3800, true));
+            h.write(0x10000, 0x8000, 0x5a);
+            const before = batches();
+            h.gl('glBufferDataARB', GL.ARRAY_BUFFER, 0x8000, 0x10000, GL.STATIC_DRAW);
+            assert.deepEqual(kept, [`65536 32768 before ${before} batches`,
+                `let go after ${before + 1}`]);
+            h.gl('glEnableClientState', GL.VERTEX_ARRAY);
+            h.gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
+            h.gl('glDrawArrays', GL.TRIANGLES, 0, 3);
+            h.play();
+            const given = bufferWrites(h).map(bytes=>Buffer.from(bytes, 'base64'));
+            assert.ok(given.some(bytes=>bytes.equals(Buffer.alloc(0x8000, 0x5a))));
+            assert.ok(!given.some(bytes=>bytes.includes(0xee)));
+            const { fences, unlent } = h.sent();
+            assert.deepEqual({ fences, unlent }, { fences: 1, unlent: 0x8000 });
+            assert.equal(h.losses.length, missing > 0 ? 1 : 0);
+            missing > 0 && assert.match(h.losses[0], /2 frames of 32768 bytes at 0x10000/);
+        }
+        finally
+        {
+            h.close();
+        }
+    });
+}
 
 test('glBufferData from a block over frames placed apart lends the part in each frame where it'
     + ' lies, and its call waits for nothing', async()=>{
@@ -1090,9 +1139,10 @@ test('glBufferData from a thread\'s stack, whose stores no hold stops, reaches t
 
 test('a range the program writes again before each lend is read is copied as it is lent,'
     + ' and held where the stash has no room', async t=>{
-    const { run, ram, lending, placed, borrowing } = await lendingOver(STASH_BYTES + 0x10000);
+    const { run, ram, lending, placed, borrowing } = await lendingOver(STASH_BYTES + 0x10000,
+        -1, 1, 0, 0, STASH_BYTES);
     const at = STASH_BYTES;
-    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+    const lender = createLender({ lending, run, ramAt: ram.byteOffset,
         ramBytes: ram.length, lost: detail=>assert.fail(detail) });
     const borrower = createBorrower(lending, placed, borrowing);
     t.after(()=>{
@@ -1137,10 +1187,11 @@ test('a range the program writes again before each lend is read is copied as it 
 test('a stack lend made ahead cannot be published without room for its immediate copy',
     async t=>{
         const at = STASH_BYTES;
-        const { run, ram, lending, placed, borrowing } = await lendingOver(at + 0x10000);
+        const { run, ram, lending, placed, borrowing } = await lendingOver(at + 0x10000,
+            -1, 1, 0, 0, STASH_BYTES);
         /** @type {string[]} */
         const losses = [];
-        const lender = createLender({ lending, identity: run.identity,
+        const lender = createLender({ lending, run,
             ramAt: ram.byteOffset, ramBytes: ram.length, recordOpen: ()=>true,
             lost: detail=>losses.push(detail) });
         const borrower = createBorrower(lending, placed, borrowing);

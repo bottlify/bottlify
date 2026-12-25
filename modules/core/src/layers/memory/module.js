@@ -110,7 +110,9 @@ export function createMemoryModule(){
             // The module contract describes an API as an open record, so the shape
             // this layer needs from cpu is asserted here rather than inferred.
             const cpu = /** @type {import('./internal/accessors.js').RawMemory & {
-                pin: (low: number, high: number) => boolean }} */ (
+                pin: (low: number, high: number) => boolean,
+                pinRun: (low: number, high: number) => boolean,
+                unpinRun: (low: number, high: number) => void }} */ (
                 /** @type {unknown} */ (host.requireApi('cpu')));
             const log = host.requireApi('log');
 
@@ -127,10 +129,13 @@ export function createMemoryModule(){
              *          reader: DwordReader | null,
              *          writers: import('./internal/writers.js').WriterAccount | null,
              *          holds: ReturnType<typeof createPageHolds> | null,
+             *          pinnedRuns: { held: number, bytes: number, apart: number,
+             *              refused: number } | null,
              *          disposed: boolean }}
              */
             const state = {
                 regions: null, accessors: null, reader: null, writers: null, holds: null,
+                pinnedRuns: null,
                 disposed: false,
             };
             state.regions = createRegionMap({
@@ -149,7 +154,8 @@ export function createMemoryModule(){
             // writes until it has (`holdPages`).
             const machine = /** @type {any} */ (cpu);
             const holds = createPageHolds({
-                close: (address, length)=>machine.holdPages?.(address, length, true) === true,
+                close: (address, length)=>machine.holdPages?.(address, length, true)
+                    ?? 'no pages to hold',
                 open: (address, length)=>{
                     machine.holdPages?.(address, length, false);
                 },
@@ -278,6 +284,9 @@ export function createMemoryModule(){
                 }
                 return start;
             };
+            /** What `pinnedRuns` answers. */
+            const pinnedRuns = { held: 0, bytes: 0, apart: 0, refused: 0 };
+            state.pinnedRuns = pinnedRuns;
             /**
              * A compare-exchange can store on the first attempt. Settle
              * loans and check the current mapping before taking ownership.
@@ -847,6 +856,42 @@ export function createMemoryModule(){
                 },
                 placedRun,
                 /**
+                 * Where a span lies whole in the shared RAM (`placedRun`), for a reader that
+                 * keeps the place until `unpinRun`: its frames are pinned meanwhile, so they
+                 * neither move nor are paged out. -1, and nothing pinned, where they lie apart
+                 * or cannot be pinned.
+                 *
+                 * @param {number} address @param {number} length
+                 */
+                pinnedRun: (address, length)=>{
+                    const whole = wholeAddress(address);
+                    // Pinned first: bringing a frame back may put it elsewhere.
+                    if (!live() || !cpu.pinRun(whole, whole + length))
+                    {
+                        pinnedRuns.refused++;
+                        return -1;
+                    }
+                    const at = placedRun(whole, length);
+                    if (at < 0)
+                    {
+                        cpu.unpinRun(whole, whole + length);
+                        pinnedRuns.apart++;
+                        return -1;
+                    }
+                    pinnedRuns.held++;
+                    pinnedRuns.bytes += length;
+                    return at;
+                },
+                /** Lets go of a run `pinnedRun` placed. @param {number} address
+                 * @param {number} length */
+                unpinRun: (address, length)=>{
+                    pinnedRuns.held--;
+                    pinnedRuns.bytes -= length;
+                    cpu.unpinRun(wholeAddress(address), wholeAddress(address) + length);
+                },
+                /** The runs held in place now, their bytes, and how often one was refused and why. */
+                pinnedRuns: ()=>({ ...pinnedRuns }),
+                /**
                  * Lend one writable, unbroken range of this run's RAM. Pin
                  * before translating, make source pages private, and charge
                  * only a completed write. No reader, unmap or reprotection
@@ -908,6 +953,16 @@ export function createMemoryModule(){
                  */
                 outsideFrames: work=>(live()
                     ? /** @type {any} */ (cpu).outsideFrames(work) : work()),
+                /**
+                 * The frames of a range kept where they lie for another thread that reads them
+                 * while this one waits for it so (the cpu layer's `keepFrames`): how many none
+                 * could bring back, and what lets go of the rest.
+                 *
+                 * @param {number} address @param {number} length
+                 * @returns {{ missing: number, letGo: () => void } | null}
+                 */
+                keepFrames: (address, length)=>(live()
+                    ? /** @type {any} */ (cpu).keepFrames(address, address + length) : null),
                 /**
                  * Runs of pages made of the program's frames for `count` holds of `length`
                  * bytes (the cpu layer's `makeRuns`), the caller borrowing no guest memory.
@@ -1208,6 +1263,9 @@ export function createMemoryModule(){
                     // What the graphics worker's lends cost the program: stores that
                     // waited on a held page, how long, and holds refused.
                     pageHolds: instance.holds?.figures() ?? null,
+                    // The command rings and their blocks read where they lie, now; and how
+                    // often one was read by its address: its frames apart, or not to be held.
+                    pinnedRuns: { ...instance.pinnedRuns },
                     // Worth having in a snapshot: a layout that looks wrong usually
                     // explains a fault faster than the fault itself does.
                     layout: mapped.map((/** @type {any} */ region)=>

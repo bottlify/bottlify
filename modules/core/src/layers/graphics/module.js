@@ -18,7 +18,6 @@ import { cardCaps } from './seam/adapter.js';
 import { videoCard } from '../win32/devices.js';
 import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
-import { commandPlacement } from './seam/placement.js';
 import { createPresentedWindow } from './seam/present-window.js';
 import { createPresenter, expandRow } from './webgpu/internal/presenter.js';
 import { createGdiDrawing } from './gdi/context.js';
@@ -418,7 +417,6 @@ export function createGraphicsModule(){
             const card = videoCard(config?.card);
             const memory = host.requireApi('memory');
             const kernel = host.requireApi('kernel');
-            const placement = { framesAt: memory.framesAt, placedRun: memory.placedRun };
             const win32 = host.requireApi('win32');
             const bridge = host.requireApi('bridge');
             const log = /** @type {any} */ (host.requireApi('log'));
@@ -617,9 +615,14 @@ export function createGraphicsModule(){
                     holdPages: (/** @type {number} */ address, /** @type {number} */ length,
                         /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway)=>
                         memory.holdPages(address, length, reader, anyway) ?? null,
+                    // Whoever waits for the worker lets the program's frames go meanwhile,
+                    // but those it is to read: it may be waiting for one to go itself.
+                    outsideFrames: wait=>memory.outsideFrames(wait),
+                    keepFrames: (address, length)=>memory.keepFrames(address, length),
                     // The bound the run's presenter holds a device here to, for
                     // the devices that draw there.
                     maxFrameLatency: config?.maxFrameLatency,
+                    ringBytes: config?.ringBytes,
                     countsInGuest: config?.countsInGuest,
                     // The process its frames are told apart by on the screen.
                     source: typeof config?.processId === 'number' ? config.processId : undefined,
@@ -770,13 +773,17 @@ export function createGraphicsModule(){
                  */
                 sharedMemory: ()=>memory.shared() ?? null,
                 /**
-                 * A stable physical placement for a command reader, or -1
-                 * where the reader must keep the virtual address.
+                 * Where a command ring lies in that RAM for as long as it is there
+                 * (`memory.pinnedRun`), or -1 where it is to be read by its address.
                  *
                  * @param {number} address @param {number} length
                  */
-                placedRun: (address, length)=>commandPlacement(placement, address, length),
+                placedRun: (address, length)=>memory.pinnedRun(address, length),
+                /** The ring's end, before its memory goes back.
+                 * @param {number} address @param {number} length */
+                unpinRun: (address, length)=>memory.unpinRun(address, length),
                 pumpMemory: kernel.pumpMemory,
+                outsideFrames: (/** @type {() => any} */ wait)=>memory.outsideFrames(wait),
                 /**
                  * Watches a range for writes: what a draw from a dynamic buffer
                  * compares is the pages written since its last look.
@@ -996,6 +1003,7 @@ export function createGraphicsModule(){
                     guest: services.guest,
                     // A context's command ring read where it lies.
                     sharedMemory: services.sharedMemory, placedRun: services.placedRun,
+                    unpinRun: services.unpinRun,
                     screen: ()=>services.screen,
                     // A device queues the frame itself. A headless build
                     // draws on the processor and presents guest pixels.

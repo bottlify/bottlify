@@ -3538,3 +3538,14 @@ error in the journal and the report, and a caller that wanted a double reads wha
 It stands in for the names those runtimes still lack (361 of ucrtbase's 2547 on 2026-12-25). To be
 removed, and the process stopped as for the other libraries, once they are written and the reports
 of the games on the stand show no such loss. *2026-12-25.*
+
+**A347. Temporary: a lend made ahead of its call is refused where no one room of the stash holds its
+copy, and the call that reads it is fenced.** Such a copy could be made in pieces, but the worker
+reads every lend by its number, and the Cellar core takes reads one in pieces by number only whole,
+ending it. Found by the place of its range instead it was read as zeros once its frame had gone, or
+its bytes given to the range that lay there next. One longer than the whole
+stash is never copied, and is lent as before. The program waits for the worker where the stash is
+full or in small parts, counted as `aheadRoomless`: 847 of 48,244 in the test that keeps two threads
+lending without a pause, none of 240 in `full-heap.c`, 640 MB of textures in a bottle of 256.
+It goes with the Cellar that has `readBegun`: `AHEAD` in
+`remote/lending.js` takes `pieces: true` again, and `remote/in-place.js` reads by it. *2026-12-25.*

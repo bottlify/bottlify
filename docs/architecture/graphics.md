@@ -69,32 +69,37 @@ flowchart TB
   lie together in the run's memory), the batch carrying its address, length
   and slot, and the pages it lies on held from the program's stores until the graphics thread has
   read it. The twin reads the RAM itself (`remote/in-place.js`), through Cellar's borrower, and
-  a read takes each byte from the newest lend over it, else the RAM. A call's own lends are read
-  by their number, where the borrower says their bytes lie (`begin`: in place, or in the stash a
-  claim copied them into), never by where their range lies now: once a claim stashed one, the
-  program may free the frame under it and be given the range in another frame, and the frame
-  may hold another range, before the call is played. An unlock's lend, made ahead of the call
-  that reads it, is told to the borrower (`expect`) and read where its range lies (`readInto`,
-  `viewOf`). The call played, what it began is done, and a lend of its own no read reached given
-  back unread (`release`). A lend made ahead waits unbegun until a read reaches it, so a store
-  before that stashes it; one wholly under a newer lend told is read by nothing more, and is
+  a read takes each byte from the newest lend over it, else the RAM. Every lend is read
+  by its number, where the borrower says its bytes lie (`begin`: in place, or in the stash a
+  claim copied them into), never by where its range lies now: once a claim stashed one, its
+  frame may go to the disk, or the range be given another frame and the frame another range,
+  before it is read. An unlock's lend, made ahead of the call that reads it, waits in the same
+  table (`in-place.js`), by its guest address. The call played, what it began
+  is done, and a lend of its own no read reached given back
+  unread (`release`). A lend made ahead waits unbegun until a read reaches it, so a store
+  before that stashes it; one wholly under newer lends is read by nothing more, and is
   given back then. A block a device lets go of goes back to the program's heap once every lend
-  made of it is read (`whenRead`): one made ahead is found by its address, and that address given
-  away meanwhile read as zeros, or as what the program wrote there next. No more than 16 MiB
+  made of it is read (`whenRead`): one made ahead waits by its address, and given to another
+  block meanwhile it would be read for that one. No more than 16 MiB
   waits so (`LEAVING_BYTES`): a call past that waits for the worker, as the blocks' pages are pinned; and a
   heap about to refuse the program asks for them first (`takeBack`). A call's lend takes a slot
   and no room of the stash; a claim of one not begun
   copies it into one room (never in pieces: Cellar's borrower reads a lend in pieces by its
   number only whole), and a copy that finds no room sends the batch first (`beforeWait`) and
   waits for the read. A lend made ahead may never be read, so it takes its copy's room at the
-  lend (Cellar's `room`) and its claim never waits for that read; where the stash has none it is
-  lent without (`aheadRoomless`). A claim inside a record still open cannot send the batch: it
+  lend (Cellar's `room`) and its claim never waits for that read; where the stash has no one
+  room it is refused (`aheadRoomless`), but for one longer than the stash,
+  which nothing copies. The stash takes 256 KiB of the run at first and more by steps as copies fill
+  it (`STASH_STEP`), up to its share of the bottle; a step empty for some seconds goes back. A claim inside a record still open cannot send the batch: it
   waits for nothing (`wait: false`), and a lend not sent left reading the range, its copy with no
   room, is a loss said at once rather than after the wait's limit. A range that still cannot be
   lent (no slot, pages or frames that cannot be held) is copied nowhere: the call that
   reads it is fenced - its batch sent, and the program's thread waits until the worker has played
   it (`fence`, a `FENCE` record answered `fenced`; counted in the sender's `fences` and
-  `fenceMs`). The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
+  `fenceMs`), the frames it reads there kept from going (`keepFrames`). Every wait of the
+  program's thread for the worker - a fence, a claim, a full ring, a block still read - is made
+  outside the thread's section of the space's frames (`outsideFrames`): the worker may itself
+  wait for room, which only a frame that goes out gives. The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
   memory beside the RAM (`run.place`) and given back when the root ends; a claim stashes a lend
   the worker has not begun, waits out one it is reading, and does nothing for one it has read.
   OpenGL reads the program's memory at
@@ -348,6 +353,14 @@ flowchart TB
   A routine reads a byte of each page it is to copy before it takes the lock or room in the ring:
   a pointer that faults is the program's fault there, with nothing left half done. Every version's
   does so.
+- **Where a ring is read.** A device's ring and its block are read where they lie in the RAM, never
+  word by word through the guest's addresses (`createCommandReader`): their frames are pinned while
+  the device lives (`memory.pinnedRun`), so they neither move nor go to the page file. That is 64 KiB
+  for Direct3D 10 and 11 and some 1.1 MB a device or context for the others, let go of with it,
+  before its memory goes back to the heap; a process that ends lets go of all. A ring whose frames
+  lie apart, or for which a full bottle has no room, is read by address, slower, and looked for again
+  each time it starts over. The memory layer's report counts them (`pinnedRuns`: held, their bytes,
+  apart, refused).
 - **Direct3D 10's command ring.** This version's setters and draws are `void`, so the guest's
   routines (`graphics/seam/d3d10-inguest.js`, written as `@guestCode`) carry every call they
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,

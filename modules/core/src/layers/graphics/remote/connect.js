@@ -28,8 +28,9 @@ import { framePresenter } from './pictures.js';
  * The run's memory as this thread opened it (Cellar's `createMemory` or `openMemory`).
  *
  * @typedef {{ memory: WebAssembly.Memory, identity: import('@bottlify/cellar').Identity,
- *     place: (bytes: number) => number, give: (at: number) => void,
- *     entryBytes?: number,
+ *     place: (bytes: number, options?: { wait?: boolean, name?: string }) => number,
+ *     give: (at: number) => void, step: (at: number, bytes: number) => number,
+ *     giveStep: (at: number, step: number) => void, entryBytes?: number,
  *     hot: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
  */
 
@@ -93,7 +94,8 @@ function plainOf(services){
  *     readBack: { sent: number, shared: number }, lent: Record<string, any>,
  *     sent: { batches: number, bytes: number, ms: number, made: number, grown: number,
  *         copied: number, spilled: number, inPlace: number, copiedIn: number, parts: number,
- *         waited: number, waitedMs: number, waiting: number },
+ *         waited: number, waitedMs: number, waitedMost: number, waitedLong: number,
+ *         waiting: number },
  *     link: { calls: number, promiseCalls: number },
  *     received: Record<string, number>,
  *     occlusion: { counted: number, ms: number, maxMs: number, polls: number, asks: number,
@@ -583,6 +585,12 @@ function join(worker, connection, run, link){
  * @param {import('./fence.js').PageHold['hold']} [options.holdPages]  the memory layer's
  *     hold of whole pages from the program's writes: a root lends what its calls read where
  *     it lies through it
+ * @param {import('./read-back.js').Outside} [options.outsideFrames]  the memory layer's: every
+ *     wait of this thread for the worker is made through it
+ * @param {import('./read-back.js').KeepFrames} [options.keepFrames]  and its frames kept for the
+ *     worker to read through such a wait
+ * @param {number} [options.ringBytes]  a root's ring of calls (`CALLS_BYTES`), for a gate that
+ *     has its writer wait often
  * @param {number} [options.maxFrameLatency]  the frames a root's presents may leave the
  *     worker's GPU drawing (`graphics.maxFrameLatency`); absent, Direct3D's three, 0 no bound
  * @param {boolean} [options.countsInGuest]  false: a lent root's occlusion counts come as
@@ -594,7 +602,8 @@ function join(worker, connection, run, link){
  */
 export function connectGraphicsWorker(options){
     const { worker, link, device, presentTo, framePlayed, guest, sharedMemory, framesAt, frameCount,
-        ramStart, ramInRun, run, memoryGrown, adoptMemory, openWrite, holdPages, divergence, lost,
+        ramStart, ramInRun, run, memoryGrown, adoptMemory, openWrite, holdPages, outsideFrames,
+        keepFrames, ringBytes, divergence, lost,
         failed, source, maxFrameLatency, pointerSize = 4, countsInGuest = true } = options;
     /**
      * A root's lending placed in the run's memory; null, said, where it has no room: the
@@ -645,7 +654,7 @@ export function connectGraphicsWorker(options){
     const readBack = { sent: 0, shared: 0 };
     /**
      * The roots the program let go of whose played side is still catching up, each with its
-     * end. One the program has makes 19 MB of the run's memory its own (`placeRings`,
+     * end. One the program has makes some 3 MB of the run's memory its own and more (`placeRings`,
      * `placeLending`), so it ends as it is let go of, not with the process.
      *
      * @type {Map<ReturnType<typeof createSender>, Promise<void>>}
@@ -789,7 +798,8 @@ export function connectGraphicsWorker(options){
             const lending = memory && table >= 0 && holdPages && lendable()
                 && (mayBlock ??= mayWait()) ? lendingIn(run) : null;
             // The worker returns the rings and permission word as the root ends there.
-            const { places, ...rings } = placeRings(run, { write: !!lending && !!openWrite });
+            const { places, ...rings } = placeRings(run,
+                { calls: ringBytes, write: !!lending && !!openWrite });
             const plain = { ...plainOf(services), pointerSize };
             const root = { api, options: plain, places, source, frameLatency: maxFrameLatency };
             link.link.tell('graphics', 'root', [{ ...root,
@@ -823,8 +833,10 @@ export function connectGraphicsWorker(options){
                     divergence, lost, failed,
                 },
                 gapMs: BATCH_GAP_MS,
+                outside: outsideFrames,
+                keepFrames,
                 lending: lending
-                    ? { lending, identity: run.identity, ...tableShape,
+                    ? { lending, run, ...tableShape,
                         ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
                     : null,
             });
@@ -947,13 +959,16 @@ export function connectGraphicsWorker(options){
                     {
                         out[key] = value + (one[key] ?? 0);
                     }
+                    out.waitedMost = Math.max(sum.waitedMost, one.waitedMost ?? 0);
                     out.ms = Math.round(out.ms);
                     out.fenceMs = Math.round(out.fenceMs);
                     return /** @type {typeof sum} */ (out);
-                }, { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, openFlushes: 0,
+                }, { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, unlent: 0,
+                    openFlushes: 0,
                     made: 0, grown: 0,
                     copied: 0, spilled: 0,
-                    inPlace: 0, copiedIn: 0, parts: 0, waited: 0, waitedMs: 0, waiting: 0 }),
+                    inPlace: 0, copiedIn: 0, parts: 0, waited: 0, waitedMs: 0, waitedMost: 0,
+                    waitedLong: 0, waiting: 0 }),
                 // A diagnostic's (`checkDraws`): draws whose bytes the played
                 // side had otherwise, with the first of them.
                 ...(senders.some(sender=>(sender.drawChecks?.() ?? []).length > 0)

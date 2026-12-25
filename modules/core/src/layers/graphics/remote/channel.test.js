@@ -121,6 +121,49 @@ function receiverOf(played, options = {}){
     };
 }
 
+test('what is done of a frame shown or a value said may wait for the played side: the record is'
+    + ' not heard again, and the answer behind it is', ()=>{
+    for (const kind of [KIND.PRESENT, KIND.VALUE])
+    {
+        const replies = createRingMemory({ capacity: 4096, align: 8 });
+        const rings = { replies, calls: createRingMemory({ capacity: 4096, align: 8,
+            roomBell: replies.bell }) };
+        const back = openRingOut(replies);
+        let fences = 0;
+        const calls = openRingIn(rings.calls, ()=>{
+            back.writer.value({ type: 'fenced', serial: ++fences }, NONE);
+            back.publish(KIND.VALUE, 0);
+        });
+        let heard = 0;
+        /** @type {string[]} */
+        const losses = [];
+        const waits = ()=>{
+            assert.ok(++heard < 4, 'heard again and again');
+            made.fence();
+        };
+        const made = createSender({ rings, serve: false, later: ()=>{}, whileFull: ()=>{
+            calls.drain();
+        }, on: { presented: waits, lost: waits,
+            divergence: (_api, detail)=>losses.push(detail) } });
+        if (kind === KIND.PRESENT)
+        {
+            back.writer.u32(1);
+            back.writer.u32(0);
+        }
+        else
+        {
+            back.writer.value({ type: 'lost' }, NONE);
+        }
+        back.publish(kind, 0);
+        made.heard();
+        assert.equal(heard, 1);
+        assert.equal(fences, 1);
+        assert.deepEqual(losses, []);
+        made.close();
+        calls.close();
+    }
+});
+
 test('with no gap every turn that recorded something sends it', ()=>{
     const s = sender(0);
     s.turn();
@@ -799,7 +842,7 @@ test('a sender closes its lender before its rings', async()=>{
         replies: createRingMemory({ capacity: 1 << 16, align: 8 }) };
     const { run, ram, lending } = await lendingOver();
     const closing = createSender({ rings, serve: false,
-        lending: { lending, identity: run.identity,
+        lending: { lending, run,
             ramAt: ram.byteOffset, ramBytes: ram.length } });
     const lender = /** @type {import('./lending.js').Lender} */ (closing.lender);
     assert.ok(lender.lend(0x1000, 0x4000) >= 0);
@@ -818,7 +861,7 @@ test('a heap that asks inside a record waits for the blocks whose lends are sent
         // and a wait shows as time gone.
         let step = 0;
         const sent = createSender({ rings, serve: false, later: ()=>{}, now: ()=>ms += step,
-            lending: { lending, identity: run.identity,
+            lending: { lending, run,
                 ramAt: ram.byteOffset, ramBytes: ram.length } });
         const lender = /** @type {import('./lending.js').Lender} */ (sent.lender);
         const borrower = createBorrower(lending, placed, borrowing);
@@ -1158,4 +1201,31 @@ test('one stalled root queues only its reply suffix while another still presents
     fast.sent.close();
     fast.receiver.close();
     run.close();
+});
+
+test('a call that waits for the played side, made as what that side said is heard, is said at once'
+    + ' and waits for nothing: the word would lie behind the one being heard', ()=>{
+    const rings = ownRings();
+    /** @type {string[]} */
+    const said = [];
+    /** @type {number[]} */
+    const heard = [];
+    const program = createSender({ rings, serve: false, on: {
+        divergence: (_, detail, kind)=>void said.push(`${kind}: ${detail}`),
+        wrote: address=>{
+            heard.push(address);
+            assert.ok(heard.length < 50, 'the same word heard again');
+            program.fence();
+        },
+    } });
+    const receiver = createReceiver({ played: { read: ()=>assert.fail(), spent: ()=>{},
+        play: ()=>assert.fail() }, rings, serve: false });
+    receiver.writeBack(41, Uint8Array.of(1));
+    receiver.writeBack(42, Uint8Array.of(2));
+    assert.equal(program.take(), 2);
+    assert.deepEqual(heard, [41, 42]);
+    assert.equal(said.length, 2);
+    assert.match(said[0], /^loss: a call made as the graphics worker is heard/);
+    program.close();
+    receiver.close();
 });

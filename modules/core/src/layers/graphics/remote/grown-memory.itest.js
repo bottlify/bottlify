@@ -167,7 +167,7 @@ async function play(seed, entryBytes, readerOf){
     const sender = createSender({ rings, run, framesAhead: 100,
         on: { divergence: (api, detail)=>said.push(`${api}: ${detail}`),
             failed: message=>said.push(message) },
-        lending: { lending: over.lending, identity: run.identity, ...table } });
+        lending: { lending: over.lending, run, ...table } });
     /** @type {any[]} */
     const counts = [];
     sender.hearCounts(heard=>counts.push(heard));
