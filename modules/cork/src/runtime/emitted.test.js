@@ -344,6 +344,8 @@ const EMITTED = {
     294: '0c888749317b2062',
     // Those of 279 to 292 over 294.
     296: '7a90acd63f2a3118',
+    // A way out in a loop within one instruction stores what the loop writes past it too.
+    297: 'fc6898a9e7c6c654',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
