@@ -1048,8 +1048,12 @@ export function createFakeDevice(options = {}){
             calls.push({ op: 'resolveQuerySet', encoder, querySet, firstQuery, queryCount,
                 destination, destinationOffset });
         };
-        /** @param {any} source @param {any} destination @param {any} size */
-        encoder.copyTextureToTexture = (source, destination, size)=>{
+        /** @param {any} from @param {any} to @param {any} extent */
+        encoder.copyTextureToTexture = (from, to, extent)=>{
+            // Read at the call, as `copyBufferToTexture`'s.
+            const source = { ...from, ...from.origin ? { origin: { ...from.origin } } : {} };
+            const destination = { ...to, ...to.origin ? { origin: { ...to.origin } } : {} };
+            const size = Array.isArray(extent) ? [...extent] : { ...extent };
             copied('copyTextureToTexture', source.texture, destination.texture,
                 copyRefusal(source, destination, size));
             deferred.push(()=>moveTexels(source, destination, size));

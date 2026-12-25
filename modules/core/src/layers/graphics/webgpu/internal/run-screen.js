@@ -6,6 +6,8 @@
 
 import { baseOf, compositionPlan, visibleProcess } from './compose.js';
 
+const PRESENT = Object.freeze({ label: 'present' });
+
 /** Milliseconds on the clock every thread of the run reads alike. */
 const sharedNow = ()=>performance.timeOrigin + performance.now();
 
@@ -263,6 +265,12 @@ export function createRunScreen(options){
         }
     };
 
+    /** What a present hands the device, filled again by the next: it reads them at the call. */
+    const copied = { from: { texture: /** @type {any} */ (null) },
+        to: { texture: /** @type {any} */ (null) },
+        size: { width: 0, height: 0, depthOrArrayLayers: 1 } };
+    /** @type {any[]} */
+    const submitted = [null];
     /** The finished frame, onto the canvas. @param {any} frame */
     const showNow = frame=>{
         const surface = frame.surface;
@@ -286,7 +294,7 @@ export function createRunScreen(options){
                 canvas.height = surface.height;
             }
             configured(surface.format);
-            const encoder = gpu.createCommandEncoder({ label: 'present' });
+            const encoder = gpu.createCommandEncoder(PRESENT);
             const canvasTexture = screen.getCurrentTexture();
             if (gammaInEffect && readable(surface.texture))
             {
@@ -295,12 +303,16 @@ export function createRunScreen(options){
             }
             else
             {
-                encoder.copyTextureToTexture(
-                    { texture: surface.texture },
-                    { texture: canvasTexture },
-                    { width: surface.width, height: surface.height, depthOrArrayLayers: 1 });
+                copied.from.texture = surface.texture;
+                copied.to.texture = canvasTexture;
+                copied.size.width = surface.width;
+                copied.size.height = surface.height;
+                encoder.copyTextureToTexture(copied.from, copied.to, copied.size);
+                copied.from.texture = copied.to.texture = null;
             }
-            queue.submit([encoder.finish()]);
+            submitted[0] = encoder.finish();
+            queue.submit(submitted);
+            submitted[0] = null;
             counters.shown++;
             frameClock?.tick(now());
             const label = labelOf(surface);
