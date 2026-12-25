@@ -29,18 +29,23 @@ const KINDS = ['', 'fallthrough', 'jcc', 'jump', 'call', 'indirect', 'ret', 'hlt
 
 before(placeTestWorkspace);
 
+/** The slot a call of an import's stub goes through. @param {any} last */
+const stubOf = last=>(last?.thunk === undefined ? [] : [last.operands[0].disp]);
+
 /** A region as the words of `told.rs`, by the format's description and not by the writer's code.
  * @param {import('./region.js').Region} region */
 const wordsOf = region=>[region.entry, region.blocks.length, ...region.blocks.flatMap(
-    ({ start, end, exit })=>[start, end, KINDS.indexOf(exit.kind)
+    ({ start, end, exit, instructions })=>[start, end, KINDS.indexOf(exit.kind)
         | (exit.predicted ? 0x100 : 0) | (exit.quiet ? 0x200 : 0)
+        | (stubOf(instructions.at(-1)).length > 0 ? 0x400 : 0)
         | exit.targets.reduce((bits, to, k)=>bits | (exit.cold?.includes(to) ? 1 << 16 + k : 0), 0),
-    exit.next, exit.targets.length,
+    exit.next, ...stubOf(instructions.at(-1)), exit.targets.length,
     ...exit.targets, exit.table?.entries.length ?? 0, ...exit.table === undefined ? []
         : [exit.table.index, exit.table.address, ...exit.table.entries]])];
 
 /** What a region is formed under, as a run tells it. @typedef {{ maxBlocks: number,
- *     maxBytes: number, stops: number[], shut: number[], marks?: Uint8Array }} Under  `marks`:
+ *     maxBytes: number, stops: number[], shut: number[], marks?: Uint8Array,
+ *     callTargets?: Map<number, number[]> }} Under  `marks`:
  *     a byte per four of code, wrapping, not zero where code was jumped to */
 /** @type {Under} */
 const PLAIN = { maxBlocks: 128, maxBytes: 8192, stops: [], shut: [] };
@@ -86,10 +91,12 @@ function compare(regions){
     for (const asked of regions)
     {
         rust.bytes.set(asked.code, CODE_AT);
-        const { maxBlocks, maxBytes, stops, shut, marks } = asked.under ?? PLAIN;
+        const { maxBlocks, maxBytes, stops, shut, marks, callTargets } = asked.under
+            ?? PLAIN;
         marks && rust.bytes.set(marks, MARKS_AT);
         const words = [maxBlocks, maxBytes, marks ? MARKS_AT : 0, marks ? marks.length - 1 : 0,
-            stops.length, ...stops, shut.length, ...shut];
+            stops.length, ...stops, shut.length, ...shut,
+            ...[...callTargets ?? []].flatMap(([site, places])=>[site, places.length, ...places])];
         const at = rust.exports.input(words.length, 0);
         new Uint32Array(rust.bytes.buffer, at, words.length).set(words);
         if (rust.exports.form_alone(CODE_AT, asked.code.length, asked.at, asked.entry, at,
@@ -125,15 +132,19 @@ test('seeded integer programs: every one formed alike', ()=>{
     assert.equal(taken, SEEDS);
 });
 
-const FUNCTIONS = 48, APART = 0x180, FLOW_AT = 0x401000;
+const FUNCTIONS = 48, APART = 0x180, FLOW_AT = 0x401000, SLOTS_AT = FUNCTIONS * APART;
 
 /** Functions some pages apart that call one another, branch near and to far code, and return:
  * what the corpus's small images have little of. @param {number} seed @returns {Case} */
 function flowProgram(seed){
     const next = random(seed);
     const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
-    const code = new Uint8Array(FUNCTIONS * APART).fill(0xcc);
+    const code = new Uint8Array(SLOTS_AT + 4 * FUNCTIONS).fill(0xcc);
     const u32 = (/** @type {number} */ value)=>[value, value >> 8, value >> 16, value >> 24];
+    for (let slot = 0; slot < FUNCTIONS; slot++)
+    {
+        code.set(u32(pick(8) === 0 ? 0 : FLOW_AT + pick(FUNCTIONS) * APART), SLOTS_AT + 4 * slot);
+    }
     for (let f = 0; f < FUNCTIONS; f++)
     {
         let at = f * APART;
@@ -143,6 +154,12 @@ function flowProgram(seed){
             at += bytes.length;
         };
         const any = ()=>pick(FUNCTIONS) * APART;
+        if (f > 0 && pick(6) === 0)
+        {
+            // An import's stub.
+            put(0xff, 0x25, ...u32(FLOW_AT + SLOTS_AT + 4 * pick(FUNCTIONS)));
+            continue;
+        }
         for (let left = 1 + pick(f === 0 ? 24 : 9); left > 0; left--)
         {
             put(0x40 + pick(4), 0x8b, 0x44, 0x24, 4 * pick(8));
@@ -152,7 +169,8 @@ function flowProgram(seed){
             // jcc near ahead, jcc anywhere, call, call through a register, a jump back.
             kind < 2 ? put(0x0f, 0x80 + pick(16), ...u32(target - at - 6))
                 : kind < 5 ? put(0xe8, ...u32(any() - at - 5))
-                    : kind < 6 ? put(0xff, 0xd0)
+                    : kind < 6 ? pick(2) === 0 ? put(0xff, 0xd0)
+                        : put(0xff, 0x15, ...u32(FLOW_AT + SLOTS_AT + 4 * pick(FUNCTIONS)))
                         : kind < 9 ? put(0x70 + pick(16), pick(6))
                             : put(0x75, from - at - 2 & 0xff);
         }
@@ -171,13 +189,23 @@ function* conditioned(regions, seed){
     {
         const form = (/** @type {object} */ under)=>formRegion(
             address=>one.code[address - one.at] ?? 0xf4, one.entry, under);
-        const starts = form({}).blocks.flatMap(({ start, exit, instructions })=>[start,
+        const plain = form({});
+        const starts = plain.blocks.flatMap(({ start, exit, instructions })=>[start,
             ...exit.targets, ...instructions.map(({ eip })=>eip)]);
         const caps = pick(3) === 0 ? { maxBlocks: 1 + pick(40), maxBytes: 1 + pick(150) }
             : { maxBlocks: 128, maxBytes: 8192 };
         const cuts = form(caps).blocks.filter(({ exit })=>exit.kind === 'cut').map(({ end })=>end);
         const stops = Array.from({ length: pick(4) }, ()=>starts[pick(starts.length)]);
         const page = starts[pick(starts.length)] >>> 12;
+        // Where its indirect calls and far branches were seen to go, or that they were looked at.
+        const sites = plain.blocks.flatMap(({ exit, instructions })=>{
+            const last = instructions.at(-1);
+            const far = exit.kind === 'jcc' || exit.kind === 'indirect' && last?.op === 'call';
+            return far && last !== undefined && pick(2) === 0 ? [{ last, exit }] : [];
+        });
+        const callTargets = new Map(pick(2) === 0 ? [] : sites.map(({ last, exit })=>[last.eip,
+            pick(4) === 0 ? [] : exit.kind === 'jcc' ? [exit.targets[0]]
+                : Array.from({ length: 1 + pick(4) }, ()=>starts[pick(starts.length)])]));
         // Some of what the region reaches ran, from little of it to nearly all.
         const share = next();
         const marks = pick(2) === 0 ? undefined : new Uint8Array(MARKS);
@@ -185,7 +213,8 @@ function* conditioned(regions, seed){
             marks[start >>> 2 & MARKS - 1] = next() < share ? 1 : 0;
         });
         yield { ...one, under: { stops: [...stops, ...cuts],
-            shut: pick(3) === 0 && page !== one.entry >>> 12 ? [page] : [], ...caps, marks } };
+            shut: pick(3) === 0 && page !== one.entry >>> 12 ? [page] : [], ...caps,
+            marks, callTargets } };
     }
 }
 
@@ -230,8 +259,20 @@ test('code that never ran, met again by another way than the one it was left at'
     assert.deepEqual([taken, left], [4, {}]);
 });
 
-test('stops, shut pages and caps: each region alike', t=>{
-    const met = { stopped: 0, shut: 0, cut: 0, moved: 0, cold: 0, unmet: 0 };
+test('callees seen at a call fill the room they have past the caps, and no more', ()=>{
+    // call eax; ret; then leaves of sixteen blocks each.
+    const leaf = [...Array(15).fill([0x74, 0]).flat(), 0xc3];
+    const code = Uint8Array.from([0xff, 0xd0, 0xc3, 0xcc, ...Array(40).fill(leaf).flat()]);
+    const callTargets = new Map([[FLOW_AT,
+        Array.from({ length: 40 }, (_, k)=>FLOW_AT + 4 + leaf.length * k)]]);
+    const { taken, left } = compare([1, 4, 20, 128].map(maxBlocks=>({ name: `room${maxBlocks}`,
+        code, at: FLOW_AT, entry: FLOW_AT, under: { ...PLAIN, maxBlocks, callTargets } })));
+    assert.deepEqual([taken, left], [4, {}]);
+});
+
+test('stops, shut pages, caps, marks and calls seen: each region alike', t=>{
+    const met = { stopped: 0, shut: 0, cut: 0, moved: 0, cold: 0, unmet: 0,
+        predicted: 0, quiet: 0 };
     for (let seed = 1; seed <= 6; seed++)
     {
         const regions = [...conditioned([...corpus(32), ...flows(400)], seed)];
@@ -243,11 +284,16 @@ test('stops, shut pages and caps: each region alike', t=>{
             const { words } = reference({ ...one, under: PLAIN });
             const own = reference(one);
             const other = own.words.join() !== words.join();
-            const plain = maxBlocks === 128 && marks === undefined;
+            const plain = maxBlocks === 128 && marks === undefined
+                && /** @type {Under} */ (one.under).callTargets?.size === 0;
             met.stopped += other && plain && stops.length > 0 && shut.length === 0 ? 1 : 0;
             met.shut += other && plain && stops.length === 0 ? 1 : 0;
             met.cut += own.full ? 1 : 0;
             met.moved += own.moved ? 1 : 0;
+            const { blocks } = formRegion(address=>one.code[address - one.at] ?? 0xf4, one.entry,
+                { callTargets: one.under?.callTargets });
+            met.predicted += blocks.some(({ exit })=>exit.predicted) ? 1 : 0;
+            met.quiet += blocks.some(({ exit })=>exit.quiet) ? 1 : 0;
             met.unmet += marks !== undefined && own.stops.length > new Set(stops).size ? 1 : 0;
             met.cold += /(^|,)(65538|131074|196610)(,|$)/.test(own.words.join()) ? 1 : 0;
         }

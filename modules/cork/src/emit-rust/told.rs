@@ -28,7 +28,9 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
     let entry = next();
     let count = next() as usize;
     let mut blocks: T<Block> = arena.room(count);
-    let mut targets: Vek<u64> = arena.list(words.len() + count * SITE_BLOCKS as usize + 64);
+    // A site's own list may stand beside the one told, and a copied block's.
+    let most = words.len().saturating_sub(6 * count) * 2 + SITE_BLOCKS as usize * 16 + 64;
+    let mut targets: Vek<u64> = arena.list(most);
     let mut tables: Vek<Table> = arena.list(64);
     let mut table_entries: Vek<u32> = arena.list(words.len());
     // The last, given back past what the code has.
@@ -129,7 +131,10 @@ const STUB: u32 = 0x400;
 
 /// The words `read_formed` reads, of a region formed here.
 pub fn tell(arena: &mut Arena, region: &Region) -> Vek<u32> {
-    let held = |block: &Block| 6 + block.exit.count as usize
+    // The slot a block's last call goes through, where it was one of an import's stub.
+    let stub = |block: &Block| region.code(block).last().filter(|last| last.stub)
+        .map(|last| last.ops[0].value);
+    let held = |block: &Block| 7 + block.exit.count as usize
         + if block.exit.table > 0 { 2 + region.entries(block.exit.table).len() } else { 0 };
     let mut words = arena.list(2 + region.blocks.items().iter().map(held).sum::<usize>());
     words.push(region.entry);
@@ -139,8 +144,12 @@ pub fn tell(arena: &mut Arena, region: &Region) -> Vek<u32> {
         words.push(block.start as u32);
         words.push(block.end as u32);
         words.push(exit.kind as u32 | if exit.predicted { PREDICTED } else { 0 }
-            | if exit.quiet { QUIET } else { 0 } | (exit.cold as u32) << 16);
+            | if exit.quiet { QUIET } else { 0 } | (exit.cold as u32) << 16
+            | if stub(block).is_some() { STUB } else { 0 });
         words.push(exit.next as u32);
+        if let Some(slot) = stub(block) {
+            words.push(slot);
+        }
         words.push(exit.count as u32);
         region.targets(block).iter().for_each(|&target| { words.push(target as u32); });
         let entries = if exit.table > 0 { region.entries(exit.table) } else { &[] };

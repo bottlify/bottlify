@@ -918,12 +918,12 @@ fn record_at_end(code: &[Ins]) -> Option<Record> {
 /// so one of these stays short of it.
 const CODE_MOST: usize = 1024;
 
-/// What a function's tables are sized by: its instructions and blocks, eight times over where
+/// What a function's tables are sized by: its instructions and blocks, three times over where
 /// that was not enough.
 fn units_of(region: &Region, roomy: bool) -> usize {
     let code: usize = region.blocks.items().iter().map(|block| block.count as usize).sum();
     let units = code + 2 * region.blocks.len() + 2 * region.table_entries.n + 64;
-    if roomy { 8 * units } else { units }
+    if roomy { 3 * units } else { units }
 }
 
 impl<'a> Emitter<'a> {
@@ -1089,8 +1089,8 @@ impl<'a> Emitter<'a> {
         self.byte_locals = [-1; 4];
         self.controls = self.arena.list(4 * count + 64 + self.region.table_entries.n);
         self.guard_at = -1;
-        self.deferred = self.arena.list(2 * units);
-        self.exits = self.arena.list(units);
+        self.deferred = self.arena.list(units + units / 2);
+        self.exits = self.arena.list(units / 2 + 32);
         self.fixed_frames = self.arena.list(units.min(1024));
         self.stack_delta = -1;
         self.uses_stack_delta = false;
@@ -1111,7 +1111,7 @@ impl<'a> Emitter<'a> {
         self.kills = self.arena.table(count, None);
         self.sites = self.arena.list(count + 1);
         self.last_site = self.arena.table(count, -1);
-        self.points = self.arena.list(units);
+        self.points = self.arena.list(units / 2 + 32);
         self.segment = None;
         self.segments_begun = false;
         self.stores_outside = false;
@@ -1836,8 +1836,8 @@ impl<'a> Emitter<'a> {
         let shared = if tails.n > 0 { tails.n as u32 + 1 } else { 0 };
         let windows = self.plan_fixup_locals();
         let marks = main.hints.n + main.calls.n + self.deferred.n + 256;
-        let room = main.size + 64 * self.deferred.n + 128 * self.region.blocks.len()
-            + 4096 + 128 * self.fixed_frames.n
+        let most = if self.cfg.roomy { 3 } else { 1 };
+        let room = main.size + most * (28 * self.deferred.n + 24 * self.region.blocks.len()) + 1536 + 128 * self.fixed_frames.n
             + if self.x87.active { 1024 * (self.deferred.items().iter()
                 .filter(|(_, fix)| matches!(fix, Fix::X87 | Fix::Load { .. })).count()) } else { 0 };
         self.b = Body::new(self.arena, room, marks);
@@ -2549,20 +2549,26 @@ impl<'a> Emitter<'a> {
         let count = self.region.blocks.len();
         self.stack_reached = self.arena.table(count, false);
         self.stack_offset = self.arena.table(count, 0);
+        let mark = self.arena.mark();
         let mut windows: T<Option<StackWindow>> = self.arena.table(count, None);
         let mut order: Vek<i32> = self.arena.list(count);
-        loop {
-            match self.stack_offsets(&mut windows, &order) {
-                Reach::Bounded => return true,
-                Reach::Unbounded => return false,
-                Reach::Conflict(at) if self.stack_proofs[at] => return false,
+        let bounded = loop {
+            let walk = self.arena.mark();
+            let reach = self.stack_offsets(&mut windows, &order);
+            self.arena.back_to(walk);
+            match reach {
+                Reach::Bounded => break true,
+                Reach::Unbounded => break false,
+                Reach::Conflict(at) if self.stack_proofs[at] => break false,
                 Reach::Conflict(at) => {
                     self.stack_proofs[at] = true;
                     order.push(at);
                     self.proof_count += 1;
                 }
             }
-        }
+        };
+        self.arena.back_to(mark);
+        bounded
     }
 
     fn stack_offsets(&mut self, windows: &mut T<Option<StackWindow>>, order: &Vek<i32>) -> Reach {
@@ -3893,18 +3899,14 @@ impl<'a> Emitter<'a> {
     /// Calls the host with eax, the state whole in the state block and taken back after it, and
     /// goes on past the instruction unless the host put the program elsewhere.
     pub fn call_host(&mut self) {
-        if self.x87.active {
-            // The handler may leave another stack than the code after it is for.
-            self.nope(Why::Shape, self.current().eip);
-            return;
-        }
-        const END_TURN: i32 = 2;
         let next = self.current().next();
         self.charge();
         self.b.i32(next as i32).set(local::EIP);
+        self.x87_normalise();
         let point = if self.cfg.hash { self.note_point(Stores::Full, false) } else { -1 };
         self.defer(Fix::Store { regs: Regs::All, chained: false, site: -1, point });
         self.store_ip();
+        self.store_x87();
         self.b.get(local::BUDGET).set(local::ORIGIN);
         self.store_state(local::BUDGET, ORIGIN);
         self.b.i32(0).set(local::MMX_TOUCHED).i32(0).set(local::STALE);
@@ -3912,13 +3914,30 @@ impl<'a> Emitter<'a> {
         self.b.get(eax).call(self.cfg.trap).set(local::T1);
         self.defer(Fix::Load { regs: Regs::None, record: true, site: -1 });
         self.pending = None;
+        self.x87_prologue();
         self.defer(Fix::Load { regs: Regs::All, record: false, site: -1 });
         if !self.cfg.flat {
             self.load_stack_delta();
             self.defer(Fix::Frames);
         }
+        if self.x87.active {
+            // The handler may leave another stack than the code after it is compiled for.
+            self.x87_reloaded();
+            self.leave_from_host();
+            self.dead = true;
+            return;
+        }
         self.b.get(local::T1);
         self.open_guard(name::ANY);
+        self.leave_from_host();
+        self.close();
+        let block = self.layout.edges.get(next as u64);
+        self.check_frames_past(next as u64, Fix::StackHost(block));
+    }
+
+    /// Leaves for where the host's handler left EIP, the turn ended if it answered so in T1.
+    fn leave_from_host(&mut self) {
+        const END_TURN: i32 = 2;
         self.at_state(EIP).set(local::EIP);
         self.b.get(local::T1).i32(END_TURN).op(op::EQ);
         self.open_if(name::ANY, EMPTY);
@@ -3928,9 +3947,6 @@ impl<'a> Emitter<'a> {
         self.b.at(STORE, origin).i32(0).set(local::BUDGET);
         self.close();
         self.exit_dynamic(exit::UNTRANSLATED);
-        self.close();
-        let block = self.layout.edges.get(next as u64);
-        self.check_frames_past(next as u64, Fix::StackHost(block));
     }
 
     /// The block an address of the current block's own copy is.

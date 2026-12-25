@@ -29,7 +29,7 @@ export const Answer = Object.freeze({
 
 /** What it takes of the memory besides its statics: a stack, and room for a region's tables, of
  * which only what the largest region met has used is ever written. */
-const STACK = 256 << 10;
+const STACK = 64 << 10;
 const TABLES = 32 << 20;
 /** What an instance takes before its tables. */
 const BEFORE = Math.ceil(STATICS / 16) * 16 + STACK;

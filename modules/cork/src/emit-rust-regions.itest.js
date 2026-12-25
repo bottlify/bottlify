@@ -98,7 +98,7 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
             met.push([told.taken.regions, told.why.get('room') ?? 0]);
             assert.ok(![...told.why.keys()].some(why=>why.startsWith('fault')), [...told.why.keys()]
                 .join(', '));
-        }, batch, [340 << 10, 400 << 10, 600 << 10, 2 << 20]);
+        }, batch, [150 << 10, 200 << 10, 300 << 10, 512 << 10]);
         assert.deepEqual(differences, []);
         assert.equal(refused, 0);
     }

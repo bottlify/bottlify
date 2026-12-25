@@ -12,22 +12,51 @@ use core::ops::{Index, IndexMut};
 pub struct Arena {
     at: *mut u8,
     bytes: usize,
+    /// What is taken from the start, and where what is taken from the end begins (`aside`).
     used: usize,
+    top: usize,
     pub most: usize,
 }
 
 impl Arena {
     pub const fn new() -> Self {
-        Arena { at: core::ptr::null_mut(), bytes: 0, used: 0, most: 0 }
+        Arena { at: core::ptr::null_mut(), bytes: 0, used: 0, top: 0, most: 0 }
     }
 
     /// The room, 16 bytes aligned.
     pub fn place(&mut self, at: *mut u8, bytes: usize) {
-        *self = Arena { at, bytes, used: 0, most: 0 };
+        *self = Arena { at, bytes, used: 0, top: bytes, most: 0 };
     }
 
     pub fn clear(&mut self) {
         self.used = 0;
+        self.top = self.bytes;
+    }
+
+    /// A table a walk works with, from the room's other end: given back by `aside_to` whatever
+    /// of the walk's answers was taken meanwhile.
+    pub fn aside<E: Copy>(&mut self, count: usize) -> T<E> {
+        let at = match self.top.checked_sub(count * size_of::<E>()) {
+            Some(at) if at & !15 >= self.used => at & !15,
+            _ => crate::out_of_room(),
+        };
+        self.top = at;
+        self.most = self.most.max(self.used + self.bytes - at);
+        T { p: unsafe { self.at.add(at) as *mut E }, n: count as u32 }
+    }
+
+    pub fn aside_table<E: Copy>(&mut self, count: usize, value: E) -> T<E> {
+        let mut table = self.aside(count);
+        table.fill(value);
+        table
+    }
+
+    pub fn aside_mark(&self) -> usize {
+        self.top
+    }
+
+    pub fn aside_to(&mut self, mark: usize) {
+        self.top = mark;
     }
 
     /// Where the next table goes, to take back to (`back_to`) all taken after.
@@ -58,11 +87,11 @@ impl Arena {
         let align = align_of::<E>();
         let at = (self.used + align - 1) & !(align - 1);
         let end = at + count * size_of::<E>();
-        if end > self.bytes {
+        if end > self.top {
             crate::out_of_room();
         }
         self.used = end;
-        self.most = self.most.max(end);
+        self.most = self.most.max(end + self.bytes - self.top);
         T { p: unsafe { self.at.add(at) as *mut E }, n: count as u32 }
     }
 
