@@ -938,6 +938,7 @@
   "cork/src/runtime/entries.js",
   "cork/src/runtime/first-batch.js",
   "cork/src/runtime/first-form.js",
+  "cork/src/runtime/first-rows.js",
   "cork/src/runtime/held-reader.js",
   "cork/src/runtime/key-set.js",
   "cork/src/runtime/layout.js",
