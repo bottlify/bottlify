@@ -201,6 +201,7 @@ function exclusiveDirectory(){
                     file.held = true;
                     holding.add(name);
                     return { ...access, close(){
+                        access.close();
                         file.held = false;
                         holding.delete(name);
                     } };
@@ -265,12 +266,16 @@ test('disk quota counts toward commit only where the run can use a page file', a
     /** @param {false | 'local' | { root: any }} pageFile */
     const extra = async pageFile=>{
         let bytes = -1;
+        /** @type {string[]} */
+        const lost = [];
         const app = await createApp({ executable, pageFile, memorySize: 128 * mib,
             cache: { budget: 32 * mib }, cpu: { cores: 1 },
             onRunMemory: run=>{
                 bytes = run.limit - run.hot;
             } });
+        app.on('loss', (/** @type {{ detail: string }} */ { detail })=>lost.push(detail));
         await app.dispose();
+        assert.deepEqual(lost, [], 'each run finds the files the one before it closed');
         return bytes;
     };
     assert.equal(await extra(false), 0, 'disabled explicitly');
