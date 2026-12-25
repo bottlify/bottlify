@@ -214,7 +214,8 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
 
 /** Each program the same with the Rust asked first, and every one taken.
  * @param {((floats?: boolean) => { module: Buffer, rows: any, bodies: any })[]} asked
- * @param {{ module: Buffer, rows: any, bodies: any }[]} wanted  the JavaScript's own */
+ * @param {{ module: Buffer, rows: any, bodies: any }[]} wanted  the JavaScript's own
+ * @param {(at: number) => string} [name]  what one is called where it differs */
 function sameByRust(asked, wanted, name = seed=>`seed ${seed + 1}`){
     const { emitter, told } = rustEmitter(memory, 1024);
     emitFirstBy(emitter);

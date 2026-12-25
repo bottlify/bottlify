@@ -152,8 +152,8 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
     };
 
     /** The region's words and bytes in the emitter's room: their place and counts, or why not.
-     * @param {Region} region @param {any} context */
-    const put = (region, context)=>{
+     * @param {Region} region */
+    const put = region=>{
         const { blocks } = region;
         if (blocks.length === 0)
         {
@@ -246,7 +246,7 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
     const run = (context, region, options, copies, more)=>{
         configure(context, options);
         view[config] |= more;
-        const at = region === null ? null : put(region, context);
+        const at = region === null ? null : put(region);
         if (typeof at === 'string')
         {
             return at;

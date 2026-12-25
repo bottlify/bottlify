@@ -90,8 +90,8 @@ const LAYERS = {
     mmx: ['emms', 'movntq', 'maskmovq', 'pshufw', 'cvtps2pi', 'cvttps2pi', 'cvtpd2pi', 'cvttpd2pi',
         'cvtpi2ps', 'cvtpi2pd', 'movq2dq', 'movdq2q'],
     // Those that are nothing, a way out or a word of the processor's among them.
-    rare: ['loop', 'loope', 'loopne', 'jecxz', 'xlat', 'cpuid', 'sgdt', 'sidt', 'sldt', 'str', 'smsw',
-        'rcl', 'rcr', 'popcnt', 'crc32', 'movnti', 'movbe', 'arpl', 'salc', 'daa', 'das', 'aaa',
+    rare: ['loop', 'loope', 'loopne', 'jecxz', 'xlat', 'cpuid', 'sgdt', 'sidt', 'sldt', 'str',
+        'smsw', 'rcl', 'rcr', 'popcnt', 'crc32', 'movnti', 'movbe', 'arpl', 'salc', 'daa', 'das', 'aaa',
         'aas', 'aam', 'aad', 'pushad', 'popad', 'pushf', 'popf', 'lahf', 'sahf', 'clc', 'stc',
         'cmc', 'enter', 'int', 'int3', 'into', 'ud1', 'ud2', 'bound', 'prefetch',
         'prefetchw', 'prefetchnta', 'prefetcht0', 'prefetcht1', 'prefetcht2', 'lfence', 'mfence',
@@ -217,7 +217,7 @@ export function tablesOf(){
         const at = names.indexOf(cc !== undefined && CONDITIONAL.get(op) || op);
         if (at < 0)
         {
-            throw new Error(`${op}: neither emitted (LAYERS) nor on the list of what is not (LEFT)`);
+            throw new Error(`${op}: neither emitted (LAYERS) nor known to be left (LEFT)`);
         }
         met.add(at);
         return at;
