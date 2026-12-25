@@ -21,9 +21,12 @@ export class Numbers {
     put(number){
         if (this.count === this.words.length)
         {
-            const more = new Int32Array(this.count * 2);
-            more.set(this.words);
-            this.words = more;
+            const { words } = this;
+            this.words = new Int32Array(this.count * 2);
+            for (let k = 0; k < this.count; k++)
+            {
+                this.words[k] = words[k];
+            }
         }
         this.words[this.count++] = number;
     }
