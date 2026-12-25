@@ -573,6 +573,32 @@ export function heapSizeFor(memorySize, asked, base = HEAP_FLOOR){
 }
 
 /**
+ * Where the heap begins (`options.heapBase`): the least its process has room for, or as asked, an
+ * address or `'away'`, past the last frame a bottle of `hot` bytes has a home for (`flatBytesOf`),
+ * so that an access code makes with no look at its address traps at once.
+ *
+ * @param {number | 'away' | undefined} asked @param {number} least @param {number} hot
+ */
+export function heapBaseOf(asked, least, hot){
+    if (asked === undefined)
+    {
+        return least;
+    }
+    const homes = homesOf(hot);
+    if (asked === 'away' && homes >= GUEST_SPACE)
+    {
+        throw new Error(`heapBase: a bottle of ${hot / 2 ** 20} MiB has a home for every address`);
+    }
+    const base = asked === 'away' ? Math.max(homes, least) : asked;
+    if (!(Number.isInteger(base) && base % 0x10000 === 0 && base >= least && base < 0x7ffe0000))
+    {
+        throw new Error(`heapBase: ${asked}, not 'away' nor a 64 KiB address from`
+            + ` 0x${least.toString(16)} to 0x7ffe0000`);
+    }
+    return base;
+}
+
+/**
  * A film's sound on its way to its track: what the track took, in the device's
  * frames, and what it had no room for yet, kept whole and offered again.
  *
@@ -1540,8 +1566,10 @@ async function buildApp(options){
     const long = mainImage.bits === 64;
     /** The machine every image mapped into the process must be (`parsePe`). */
     const processBits = long ? 64 : 32;
-    const { moduleBase: MODULE_BASE, stackPoolBase: STACK_POOL_START, heapBase: HEAP_BASE }
+    const { moduleBase: MODULE_BASE, stackPoolBase: STACK_POOL_START, heapBase: LEAST_HEAP_BASE }
         = spaceAbove(mainImage.imageBase + mainImage.sizeOfImage, mainImage.imageBase);
+    const HEAP_BASE = heapBaseOf(options.heapBase, LEAST_HEAP_BASE,
+        options.memorySize ?? defaultMemorySize());
     // `options.memorySize` is the program's RAM: a limit on what it is given in all, not
     // its address space. The address space is Windows's: 2 GiB, and for a program
     // linked /LARGEADDRESSAWARE 4 GiB under WOW64 or 3 GiB on a 32-bit Windows
@@ -1564,6 +1592,11 @@ async function buildApp(options){
     const LIBRARIES_END = STACK_POOL_START;
     /** The program's image lies in the heap's span, which gives that part up (`spaceAbove`). */
     const imageInHeap = mainImage.imageBase >= HEAP_BASE;
+    if (!imageInHeap && mainImage.imageBase >= LEAST_HEAP_BASE)
+    {
+        throw new Error(`heapBase: 0x${HEAP_BASE.toString(16)} is past this program's image at`
+            + ` 0x${mainImage.imageBase.toString(16)}`);
+    }
     // Where a thread that is not the first gets its stack. Above the space
     // libraries are mapped into and below the heap, because a stack of the size
     // a program was linked for is a megabyte or more and the megabyte under the
@@ -3634,7 +3667,7 @@ async function buildApp(options){
     return processController({
         allocateFromHeap, blocksSeen, bridge, bundleReads,
         clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
-        filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
+        filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, heapBase: HEAP_BASE, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
         options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
@@ -3740,6 +3773,9 @@ const GUEST_SPACE = 2 ** 31;
  * keeps it for what never moves, as the translator's tables. */
 const HOMES_AT = 128 << 20;
 
+/** The first address a bottle of `hot` bytes has no home for in one run. @param {number} hot */
+const homesOf = hot=>Math.min(GUEST_SPACE, hot - Math.min(HOMES_AT, hot / 4));
+
 /** The least bottle in one run where the engine pays for a memory's length: with Doom 3 in 512 MiB
  * Safari showed 30 frames a second so, and 45 by the table (`roadmap/decisions.md` A340). */
 const LENGTH_FROM = 640 << 20;
@@ -3757,7 +3793,7 @@ export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
     {
         return 0;
     }
-    const homes = Math.min(GUEST_SPACE, hot - Math.min(HOMES_AT, hot / 4));
+    const homes = homesOf(hot);
     // Past 4 GiB every address would be a memory64's.
     return hot <= 2 ** 32 && (homes === GUEST_SPACE || homes - HEAP_FLOOR >= hot / 2)
         ? GUEST_SPACE : 0;

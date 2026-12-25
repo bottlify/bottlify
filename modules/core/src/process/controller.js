@@ -63,7 +63,7 @@ export function processController(deps){
     const {
         allocateFromHeap, blocksSeen, bridge, bundleReads,
         clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
-        filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
+        filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, heapBase, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
         options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
@@ -175,6 +175,8 @@ export function processController(deps){
                     // where this process mounted it (a bundle the run's system
                     // mounted is the system's to report). The run's cache is a
                     // kind of the run's account, counted there once.
+                    // Where the program's heap began (`options.heapBase`).
+                    heapBase,
                     bytesHeld: {
                         guest: guestHeld(),
                         heaps: mountedBlocks() ? blocks()?.held?.() ?? {} : {},
