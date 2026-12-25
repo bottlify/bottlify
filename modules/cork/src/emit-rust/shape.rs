@@ -126,7 +126,7 @@ impl Region {
     /// The ways on from a block without leaving its function.
     pub fn each_way(&self, block: &Block, mut to: impl FnMut(u64)) {
         match block.exit.kind {
-            Kind::Fallthrough | Kind::Jcc | Kind::Jump => self.targets(block).iter()
+            Kind::Fallthrough | Kind::Jcc | Kind::Jump | Kind::Loop => self.targets(block).iter()
                 .for_each(|&target| to(target)),
             Kind::Indirect if block.exit.table > 0 => self.targets(block).iter()
                 .for_each(|&target| to(target)),
