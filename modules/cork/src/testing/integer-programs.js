@@ -25,6 +25,8 @@ const FORMS = X87.flatMap(({ mem, reg }, k)=>[
 ].flatMap(({ entry, ...form })=>(entry && !ENVIRONMENT.has(entry.op)
     ? [{ op: entry.op, escape: 0xd8 + k, ...form }] : [])));
 const FORM_OPS = [...new Set(FORMS.map(({ op })=>op))];
+/** The values a program's expressions keep on the stack from one to another. */
+const HELD = 2;
 /** What compiled code is mostly made of: else a stack of eight is seldom anything but wrong. */
 const COMMON = ['fld', 'fld', 'fld', 'fild', 'fldz', 'fld1', 'fstp', 'fstp', 'fst', 'fistp', 'fxch',
     'fmul', 'fadd', 'fsub', 'faddp', 'fmulp', 'fsubrp', 'fdivp', 'fcomp', 'fcomi', 'fnstsw',
@@ -78,14 +80,47 @@ export function integerProgram(seed, length, x87 = 0){
         const { escape, second, memory: held } = among[below(among.length)];
         return [escape, ...held ? memory(second) : [second]];
     };
+    /** x87 code that leaves the stack as deep as it was, past `HELD` values under it, as an
+     * expression's is: floats loaded, moved, computed and stored. */
+    const expression = ()=>{
+        const out = [];
+        let deep = HELD;
+        const inside = ()=>below(deep);
+        for (let left = 2 + below(8); left > 0 || deep > HELD; left--)
+        {
+            const closing = left <= 0;
+            const operation = below(8);
+            // The fields 2 and 3 are the compares.
+            const row = operation === 2 || operation === 3 ? 1 : operation;
+            const free = deep > HELD ? 11 : next() < 0.5 ? 1 : 8;
+            switch (closing || deep > 6 ? 8 + below(3) : below(free))
+            {
+                case 0: case 1: out.push(0xd9, ...memory(0)); deep++; break;
+                case 2: out.push(0xd9, next() < 0.5 ? 0xe8 : 0xee); deep++; break;
+                case 3: out.push(0xd9, 0xc0 | inside()); deep++; break;
+                case 4: out.push(0xd8, 0xc0 | row << 3 | inside()); break;
+                case 5: out.push(0xdc, 0xc0 | row << 3 | inside()); break;
+                case 6: out.push(0xd8, ...memory(row)); break;
+                case 7: out.push(...[[0xd9, 0xe0], [0xd9, 0xe1], [0xd9, 0xfa],
+                    [0xd9, 0xc8 | inside()], [0xdd, 0xd0 | inside()], [0xd9, ...memory(2)],
+                ][below(6)]); break;
+                case 8: out.push(0xd9, ...memory(3)); deep--; break;
+                default: out.push(...deep > 1 && next() < 0.8
+                    ? [0xde, 0xc0 | row << 3 | 1 + below(deep - 1)] : [0xdd, 0xd8]); deep--;
+            }
+        }
+        return out;
+    };
     /** @type {(number[] | { cc: number, to: number, near: boolean })[]} */
-    const items = [];
+    const items = x87 > 0 && next() < 0.6
+        ? [Array.from({ length: HELD }, ()=>[0xd9, ...memory(0)]).flat()] : [];
+    const expressions = items.length > 0 ? 0.8 : 0.2;
     const count = length ?? 3 + below(next() < 0.2 ? 60 : 18);
     for (let i = 0; i < count; i++)
     {
         if (x87 > 0 && next() < x87)
         {
-            items.push(x87Item());
+            items.push(next() < expressions ? expression() : x87Item());
             continue;
         }
         const wide = next() < 0.8 ? 1 : 0;

@@ -103,6 +103,10 @@ impl Returns {
         self.rows.push((address, -1));
     }
 
+    pub fn count(&self) -> usize {
+        self.rows.n
+    }
+
     /// The first row of a block's list, by its place as formed.
     pub fn first(&self, block: i32) -> i32 {
         if block < 0 { -1 } else { self.head[block] }

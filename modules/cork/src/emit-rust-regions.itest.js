@@ -196,23 +196,27 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
         // Exact x87 state and an interrupt word are the JavaScript's alone.
         const sets = /** @type {any[]} */ ([...OPTIONS, ...RUN_OPTIONS])
             .filter(({ precise, processors = 1 })=>!precise && processors === 1).map(batchOptions);
-        const precisions = /** @type {const} */ (['mixed', 'wide', 'narrow', undefined]);
+        const precisions = /** @type {const} */ (['mixed', 'wide', 'narrow', 'narrow', undefined]);
         const met = new Set();
         const asked = Array.from({ length: X87_SEEDS }, (_, seed)=>{
-            const code = integerProgram(seed + 1, undefined, 0.3 + seed % 5 * 0.15);
+            const code = integerProgram(seed + 1, undefined, 0.3 + seed % 7 * 0.1);
             const region = formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000);
             region.blocks.forEach(({ instructions })=>instructions.forEach(({ op })=>
                 op[0] === 'f' && met.add(op)));
             const { layout, features, options, job } = sets[seed % sets.length];
-            return ()=>{
+            return (floats = seed % 4 > 0)=>{
                 const { module, rows, bodies } = emitBatch([{ region, ...job,
                     copies: seed % 2 === 0, entryTop: (seed >> 1) % 8, checked: seed % 3 === 0,
-                    precision: precisions[(seed >> 2) % 4] }], layout, features, options);
+                    precision: precisions[seed % 5], floats }], layout, features, options);
                 return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
             };
         });
         emitFirstBy(null);
         const wanted = asked.map(emit=>emit());
+        // Else the arithmetic in floats was asked for and never met: it needs a stack in order.
+        const inFloats = asked.filter((emit, seed)=>
+            !emit(false).module.equals(wanted[seed].module)).length;
+        assert.ok(inFloats > X87_SEEDS / 8, `${inFloats} programs compute in floats`);
         const { emitter, told } = rustEmitter(memory, 1024);
         emitFirstBy(emitter);
         try

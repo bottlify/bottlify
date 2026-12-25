@@ -8,9 +8,9 @@
 //! state each is entered in, which registers are surely held or empty there, what an entry
 //! tests, and what a block may leave unwritten for those it goes on to.
 
-use crate::arena::{Arena, T};
-use crate::decode::Ins;
-use crate::edges::{calls_out, returns_of, Index, Paths};
+use crate::arena::{Arena, Vek, T};
+use crate::decode::{Ins, Operand, MEM, REL, X87 as ST};
+use crate::edges::{calls_out, returns_of, Edges, Index, Paths, Returns};
 use crate::form::{Kind, Region};
 use crate::tables::*;
 use crate::x87_stack::*;
@@ -508,4 +508,190 @@ pub fn plan_carried(arena: &mut Arena, all: &Analysis) -> T<Carried> {
         }
     }
     out
+}
+
+/// The registers' locals whose value is held as a float too, and those of them known to be no
+/// NaN.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Floats {
+    pub held: i32,
+    pub numeric: i32,
+}
+pub const NO_FLOATS: Floats = Floats { held: 0, numeric: 0 };
+
+impl Floats {
+    pub fn set(&mut self, locals: i32, numeric: bool) {
+        self.held |= locals;
+        self.numeric = if numeric { self.numeric | locals } else { self.numeric & !locals };
+    }
+
+    pub fn drop(&mut self, locals: i32) {
+        self.held &= !locals;
+        self.numeric &= !locals;
+    }
+}
+
+/// The four operations on two floats, a register's or one in memory.
+pub fn computes_floats(op: u16) -> bool {
+    matches!(op, FADD | FSUB | FSUBR | FMUL | FDIV | FDIVR | FADDP | FSUBP | FSUBRP | FMULP | FDIVP
+        | FDIVRP)
+}
+
+/// The register an operation on two writes.
+pub fn target_of(one: &Ins) -> i32 {
+    if one.ops[0].kind == ST { one.ops[0].reg as i32 } else { 0 }
+}
+
+/// Whether a form with these operands is computed in floats.
+pub fn takes_floats(one: &Ins, state: State, floats: Floats) -> bool {
+    let (dst, src) = (&one.ops[0], &one.ops[1]);
+    let held = |i: i32| is_in(floats.held, state, i);
+    let float = |from: &Operand| from.kind == MEM && from.size == 4
+        || from.kind == ST && held(from.reg as i32);
+    match one.op {
+        FLD => float(src),
+        FLD1 | FLDZ => true,
+        FST | FSTP => held(0) && (dst.kind == ST
+            || dst.kind == MEM && dst.size == 4 && is_in(floats.numeric, state, 0)),
+        FCHS | FABS | FSQRT => held(0),
+        op => computes_floats(op) && held(target_of(one)) && float(src),
+    }
+}
+
+/// The floats a form leaves behind: one computed in them wrote its own.
+pub fn floats_gone(one: &Ins, state: State, taken: bool) -> i32 {
+    match exact_writes(one, state) {
+        None => if taken { 0 } else { 0xff },
+        Some((written, popped)) => if taken { popped } else { written | popped },
+    }
+}
+
+/// The floats a block ends with and its state there, from those it starts with.
+fn floats_across(code: &[Ins], mut state: State, mut floats: Floats, mut stack: Shape)
+    -> (Floats, State)
+{
+    for one in code.iter().filter(|one| is_x87(one)) {
+        let next = step(one, state);
+        if next < 0 {
+            return (floats, NO_STATE);
+        }
+        let top = top_of(state);
+        let used = use_of(one, top);
+        let read = used.sources().iter().fold(0, |all, &i| all | 1 << ((top + i as i32) & 7));
+        let clear = read & !held(stack) == 0
+            && !(used.pushes && empty(stack) >> ((top - 1) & 7) & 1 == 0);
+        let taken = takes_floats(one, state, floats) && clear;
+        if taken {
+            let bit = |i: i32| 1 << local_of(state, i);
+            let numeric = |i: i8| is_in(floats.numeric, state, i as i32);
+            let (dst, src) = (&one.ops[0], &one.ops[1]);
+            match one.op {
+                FLD => floats.set(bit(-1), src.kind == ST && numeric(src.reg)),
+                FLD1 | FLDZ => floats.set(bit(-1), true),
+                FST | FSTP if dst.kind == ST => floats.set(bit(dst.reg as i32), numeric(0)),
+                FSQRT => floats.numeric |= bit(0),
+                op if computes_floats(op) => floats.set(bit(target_of(one)), true),
+                _ => {}
+            }
+        }
+        floats.drop(floats_gone(one, state, taken));
+        stack = advance(stack, &used, top);
+        state = next;
+    }
+    (floats, state)
+}
+
+/// Locals at an edge's end as those of the block it goes to.
+fn moved(mask: i32, end: State, to: State) -> i32 {
+    (0..8).filter(|&k| mask >> slot_of(end, k) & 1 != 0)
+        .fold(0, |there, k| there | 1 << slot_of(to, k))
+}
+
+/// The floats each block starts with: what every edge into it from the region leaves there,
+/// settled from all of them down. After a call, out of an indirect jump or onto another top, none.
+pub fn plan_floats(arena: &mut Arena, region: &Region, edges: &Edges, returns: &Returns,
+    all: &Analysis) -> T<Floats>
+{
+    let count = region.blocks.len();
+    let bound: usize = region.blocks.items().iter()
+        .map(|block| block.exit.count as usize + 1).sum::<usize>() + returns.count();
+    // Each edge: from, to, and whether the floats go along.
+    let mut ways: Vek<(u32, u32, bool)> = arena.list(bound);
+    let mut entered: T<bool> = arena.table(count, false);
+    for (from, block) in region.blocks.items().iter().enumerate() {
+        let exit = &block.exit;
+        let mut edge = |target: u64, goes: bool| {
+            let to = edges.get(target);
+            if to >= 0 {
+                ways.push((from as u32, to as u32, goes));
+                entered[to] = true;
+            }
+        };
+        if exit.kind == Kind::Ret {
+            let mut row = returns.first(edges.original.get(block.start));
+            while row >= 0 {
+                let (target, next) = returns.row(row);
+                edge(target, true);
+                row = next;
+            }
+            continue;
+        }
+        let targets = region.targets(block);
+        if matches!(exit.kind, Kind::Fallthrough | Kind::Jump | Kind::Jcc) {
+            targets.iter().for_each(|&target| edge(target, true));
+            continue;
+        }
+        let direct = region.code(block).last()
+            .is_some_and(|last| last.op == CALL && last.ops[0].kind == REL);
+        if exit.kind == Kind::Call && !exit.predicted && direct && edges.get(targets[0]) >= 0 {
+            edge(targets[0], true);
+            continue;
+        }
+        targets.iter().for_each(|&target| edge(target, false));
+        edge(exit.next, false);
+    }
+    // Only a register known held at the block's start is a float there.
+    let mut holds: T<i32> = arena.table(count, 0);
+    let mut start: T<Floats> = arena.table(count, NO_FLOATS);
+    for i in 0..count {
+        let state = all.states[i];
+        if state < 0 {
+            continue;
+        }
+        holds[i] = (0..8).filter(|&k| held(all.shapes[i]) >> k & 1 != 0)
+            .fold(0, |mask, k| mask | 1 << slot_of(state, k));
+        if entered[i] && all.guarded[i] < 0 {
+            start[i] = Floats { held: holds[i], numeric: holds[i] };
+        }
+    }
+    let mut end: T<(Floats, State)> = arena.table(count, (NO_FLOATS, NO_STATE));
+    let mut into: T<Floats> = arena.table(count, NO_FLOATS);
+    let mut changed = true;
+    let mut passes = 0;
+    while changed && passes < 16 * count + 16 {
+        changed = false;
+        passes += 1;
+        for i in 0..count {
+            end[i] = if all.states[i] < 0 { (NO_FLOATS, NO_STATE) } else {
+                floats_across(region.code(&region.blocks[i]), all.states[i], start[i],
+                    all.shapes[i])
+            };
+            into[i] = Floats { held: holds[i], numeric: holds[i] };
+        }
+        for &(from, to, goes) in ways.items() {
+            let (floats, state) = end[from];
+            let there = all.states[to];
+            let goes = goes && state >= 0 && there >= 0 && top_of(state) == top_of(there);
+            into[to].held &= if goes { moved(floats.held, state, there) } else { 0 };
+            into[to].numeric &= if goes { moved(floats.numeric, state, there) } else { 0 };
+        }
+        for i in 0..count {
+            let now = Floats { held: into[i].held, numeric: into[i].numeric & into[i].held };
+            if start[i].held != 0 && now != start[i] {
+                start[i] = now;
+                changed = true;
+            }
+        }
+    }
+    start
 }

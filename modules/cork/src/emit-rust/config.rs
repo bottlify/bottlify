@@ -64,6 +64,8 @@ pub struct Config {
     /// Compiled for the wide precision controls, or for single.
     pub wide: bool,
     pub narrow: bool,
+    /// Single, its arithmetic in floats.
+    pub floats: bool,
     /// The host's own NaN is positive, where the processor's is not.
     pub signs_nan: bool,
     /// The functions x87 code calls: the conversions, the rounding, the remainder, and the
@@ -91,7 +93,7 @@ impl Config {
             materialise: 9, code_hit: 13,
             span_hit: 17, window_hit: 18, transfer: 0, guest_call: 0, sampled_call: 0,
             profile: 0, first: IMPORTED, entry_top: 0, checked: true, wide: false,
-            narrow: false, signs_nan: false, f80_to_f64: 0, f64_to_f80: 0, f64_to_bcd: 0,
+            narrow: false, floats: false, signs_nan: false, f80_to_f64: 0, f64_to_f80: 0, f64_to_bcd: 0,
             x87_round: 0, remainder: 0, math: [0; math::COUNT],
         }
     }
@@ -109,7 +111,8 @@ impl Config {
             transfer: words[15], guest_call: words[16], first: words[17],
             shut: words[18] as i32, entered: words[19], sampled_call: words[20],
             profile: words[21], entry_top: words[22], checked: flag(8), wide: flag(9),
-            narrow: flag(10), signs_nan: flag(11), f80_to_f64: words[23], f64_to_f80: words[24],
+            narrow: flag(10), signs_nan: flag(11), floats: flag(12),
+            f80_to_f64: words[23], f64_to_f80: words[24],
             f64_to_bcd: words[25], x87_round: words[26], remainder: words[27],
             math: core::array::from_fn(|k| words[28 + k]),
         }

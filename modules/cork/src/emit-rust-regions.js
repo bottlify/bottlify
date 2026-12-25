@@ -106,7 +106,8 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
             | (frameFallback & FrameFallback.FIXED ? 64 : 0) | (context.moved === true ? 128 : 0)
             | (checked ? 256 : 0) | (precision === 'wide' ? 512 : 0)
             | (precision === 'narrow' ? 1024 : 0)
-            | (context.features.defaultNaNNegative ? 0 : 2048),
+            | (context.features.defaultNaNNegative ? 0 : 2048)
+            | (precision === 'narrow' && options.floats ? 4096 : 0),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
@@ -201,10 +202,9 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
     /** Emits a region into the module, or says why not.
      * @param {any} context @param {Region} region @param {EmitOptions} options */
     const emit = (context, region, options)=>{
-        const { entryTop = 0, copies = true, frameFallback = 0, ownWindows = false,
-            floats = false } = options;
-        const why = floats ? 'floats'
-            : ownWindows || frameFallback & FrameFallback.CLOSED ? 'frames' : leftFor(context);
+        const { entryTop = 0, copies = true, frameFallback = 0, ownWindows = false } = options;
+        const why = ownWindows || frameFallback & FrameFallback.CLOSED ? 'frames'
+            : leftFor(context);
         if (why !== null)
         {
             return why;

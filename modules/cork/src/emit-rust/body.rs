@@ -445,6 +445,10 @@ impl Body {
         }
     }
 
+    pub fn f32(&mut self, value: f32) -> &mut Self {
+        self.byte(0x43).raw(&value.to_bits().to_le_bytes())
+    }
+
     pub fn f64(&mut self, value: f64) -> &mut Self {
         self.byte(0x44).raw(&value.to_bits().to_le_bytes())
     }

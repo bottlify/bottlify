@@ -8,11 +8,12 @@
 //! (`emit/x87.js`): the eight registers in f64 locals by where the tracker has them, the top and
 //! the empty mask left unwritten while they are known, a way out's and an edge's moves.
 //!
-//! Left to the other emitter: exact exceptions (`precise`), arithmetic in floats, MMX in the
-//! same region, and the environment's loads and stores.
+//! Compiled for single precision its arithmetic may be in floats (`Singles`), where what comes
+//! out is what the processor makes. Left to the other emitter: exact exceptions (`precise`), MMX
+//! in the same region, and the environment's loads and stores.
 
 use crate::arena::{Arena, T};
-use crate::body::{op, Access, EMPTY, F64, I32, I64, LOAD, LOAD_16U, STORE, STORE_16};
+use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, STORE, STORE_16};
 use crate::config::Config;
 use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, PF, REG, X87 as ST, ZF};
 use crate::edges::Index;
@@ -52,6 +53,15 @@ mod f64s {
     pub const PROMOTE: u8 = 0xbb;
     pub const BITS: u8 = 0xbd;
     pub const FROM_BITS: u8 = 0xbf;
+}
+mod f32s {
+    pub const EQ: u8 = 0x5b;
+    pub const ABS: u8 = 0x8b;
+    pub const NEG: u8 = 0x8c;
+    pub const SQRT: u8 = 0x91;
+    /// The f64's opcode less this is the f32's, of the four operations.
+    pub const LESS: u8 = 0x0e;
+    pub const BITS: u8 = 0xbc;
 }
 mod i64s {
     pub const EQ: u8 = 0x51;
@@ -105,6 +115,8 @@ const DEFAULT_CONTROL: i32 = 0x37f;
 /// control another.
 const SHAPE: u32 = 3;
 const PRECISION: u32 = 2;
+/// A float result that is not the one the processor makes, or an entry's double that is no float.
+const RANGE: u32 = 4;
 
 const QUIET: i64 = 0x0008_0000_0000_0000;
 const INDEFINITE: i64 = -QUIET;
@@ -128,6 +140,17 @@ struct Known {
     top_stale: bool,
 }
 const UNKNOWN: Known = Known { block: -1, held: 0, empty: 0, stale: 0, top: 0, top_stale: false };
+
+/// What the block holds in the registers' f32 locals: a chain of operations runs in them, the
+/// f64 local written where something else reads it.
+#[derive(Clone, Copy)]
+struct Singles {
+    block: i32,
+    floats: Floats,
+    /// Those whose f64 local does not hold the value yet.
+    stale: i32,
+}
+const NO_SINGLES: Singles = Singles { block: -1, floats: NO_FLOATS, stale: 0 };
 
 /// A compare its branch makes itself: the locals of the two, and whether the flags' record has
 /// them too.
@@ -161,6 +184,12 @@ pub struct X87State {
     exact: i32,
     exact_nan: i32,
     compare: Option<Compare>,
+    singles: Singles,
+    /// The f32 locals beside the registers', and scratch ones, or -1: made as asked for.
+    single: [i32; 8],
+    float_scratch: [i32; 3],
+    /// By block, the floats it starts with; empty where the arithmetic is not in floats.
+    floats_in: T<Floats>,
     pub guards: u32,
     pub relaxed_reads: u32,
     pub fused: u32,
@@ -173,6 +202,7 @@ impl X87State {
             active: plan.is_some(), plan, base: 0, marks: -1, shadow: 0, precision_in: T::none(),
             carried: T::none(), current: NO_STATE, landed: NO_STATE, stack: NOTHING,
             known: UNKNOWN, checked_precision: -1, exact: 0, exact_nan: 0, compare: None,
+            singles: NO_SINGLES, single: [-1; 8], float_scratch: [-1; 3], floats_in: T::none(),
             guards: 0, relaxed_reads: 0, fused: 0,
         }
     }
@@ -192,6 +222,8 @@ struct Form {
     safe: bool,
     /// Nothing it does can fault: found as it is written.
     clear: bool,
+    /// Its operands are floats: with nothing to fault it is computed in them.
+    in_floats: bool,
     /// The exact quadwords it makes, those of them that may be the indefinite, and one it
     /// copies whose exactness is known as the code runs: from, to.
     made: i32,
@@ -304,6 +336,10 @@ impl Emitter<'_> {
             self.x87.marks = self.new_local(I32) as i32;
             self.x87.shadow = self.new_local(I64);
             (1..8).for_each(|_| { self.new_local(I64); });
+        }
+        if self.cfg.floats {
+            let (region, edges, returns) = (self.region, self.layout.edges, self.returns);
+            self.x87.floats_in = plan_floats(self.arena, &region, &edges, &returns, &plan);
         }
         if copies {
             // Entered otherwise than the region's own blocks are.
@@ -473,7 +509,8 @@ impl Emitter<'_> {
         let mut test_of: T<i32> = self.arena.table(count, 0);
         let mut tests = 0;
         for label in 0..count {
-            if self.entered(label) && (plan.needs[label] >= 0 || self.precision_known(label)) {
+            if self.entered(label) && (plan.needs[label] >= 0 || self.precision_known(label)
+                || self.floats_into(label).held != 0) {
                 tested[tests] = label as i32;
                 tests += 1;
                 test_of[label] = tests as i32;
@@ -497,12 +534,64 @@ impl Emitter<'_> {
                 self.precision_guard(start);
             }
             self.shape_guard(plan.needs[label], start);
+            self.fill_floats(self.floats_into(label).held, start);
             if k + 1 < tests {
                 let past = self.depth_of(name::SHAPED);
                 self.b.br(past);
             }
         }
         self.close();
+    }
+
+    fn floats_into(&self, block: usize) -> Floats {
+        if self.x87.floats_in.len() > 0 { self.x87.floats_in[block] } else { NO_FLOATS }
+    }
+
+    /// Fills the floats a block takes from the doubles loaded, each of which must be one.
+    fn fill_floats(&mut self, floats: i32, eip: u64) {
+        if floats == 0 {
+            return;
+        }
+        let mut tested = false;
+        for k in (0..8).filter(|k| floats >> k & 1 != 0) {
+            let (register, single) = (self.x87.base + k, self.single(k as i32));
+            self.b.get(register).op(f64s::DEMOTE).tee(single).op(f64s::PROMOTE).get(register)
+                .op(f64s::EQ);
+            if tested {
+                self.b.op(op::AND);
+            }
+            tested = true;
+        }
+        self.b.op(op::EQZ);
+        self.open_guard(name::ANY);
+        self.exit_at(eip, exit::UNTRANSLATED, RANGE);
+        self.close();
+    }
+
+    /// The f32 local beside a register's.
+    fn single(&mut self, k: i32) -> u32 {
+        if self.x87.single[k as usize] < 0 {
+            self.x87.single[k as usize] = self.new_local(F32) as i32;
+        }
+        self.x87.single[k as usize] as u32
+    }
+
+    fn float_scratch(&mut self, which: usize) -> u32 {
+        for k in 0..=which {
+            if self.x87.float_scratch[k] < 0 {
+                self.x87.float_scratch[k] = self.new_local(F32) as i32;
+            }
+        }
+        self.x87.float_scratch[which] as u32
+    }
+
+    /// Writes the f64 locals left behind from their floats.
+    fn write_singles(&mut self) {
+        let stale = self.x87.singles.stale;
+        for k in (0..8).filter(|k| stale >> k & 1 != 0) {
+            let (register, single) = (self.x87.base + k, self.single(k as i32));
+            self.b.get(single).op(f64s::PROMOTE).set(register);
+        }
     }
 
     /// Leaves for `eip` where the stack is not in the shape needed there, or none is.
@@ -543,6 +632,10 @@ impl Emitter<'_> {
             return;
         };
         self.x87.known = UNKNOWN;
+        let floats = self.floats_into(index);
+        self.x87.singles = if floats.held == 0 { NO_SINGLES } else {
+            Singles { block: index as i32, floats, stale: 0 }
+        };
         self.x87.exact = 0;
         self.x87.exact_nan = 0;
         let top = plan.guarded[index] as i32;
@@ -597,14 +690,14 @@ impl Emitter<'_> {
         let (to, from) = (self.state_of(target), self.x87.current);
         if to < 0 {
             self.x87.landed = if from < 0 { NO_STATE } else { with_top(IDENTITY, from) };
-            self.x87_move(self.x87.landed);
+            self.x87_move(self.x87.landed, false);
             return true;
         }
         if from >= 0 && top_of(to) != top_of(from) {
             return false;
         }
         self.x87.landed = if from < 0 { NO_STATE } else { to };
-        self.x87_move(to);
+        self.x87_move(to, self.floats_into(target).held != 0);
         true
     }
 
@@ -615,7 +708,7 @@ impl Emitter<'_> {
         }
         self.x87_flush(false, 0, false);
         if self.x87.current >= 0 {
-            self.x87_move(with_top(IDENTITY, self.x87.current));
+            self.x87_move(with_top(IDENTITY, self.x87.current), false);
         }
     }
 
@@ -632,6 +725,9 @@ impl Emitter<'_> {
     /// Writes the mask's bits and the top left unwritten, but those of `keep`. `commit`: on the
     /// block's straight path, which goes on with them written.
     fn x87_flush(&mut self, commit: bool, keep: i32, keep_top: bool) {
+        if !commit {
+            self.write_singles();
+        }
         let known = self.x87.known;
         let stale = known.stale & !keep;
         if stale != 0 {
@@ -667,16 +763,28 @@ impl Emitter<'_> {
                 (carried.keeps, carried.keeps_top)
             }
         };
+        self.write_singles();
+        self.x87.singles = NO_SINGLES;
         self.x87_flush(true, keeps, top);
     }
 
-    /// Moves the registers from where they are to where `to` has them, cycle by cycle.
-    fn x87_move(&mut self, to: State) {
+    /// Moves the registers from where they are to where `to` has them, cycle by cycle; with
+    /// `floats` their f32 locals too.
+    fn x87_move(&mut self, to: State, floats: bool) {
         let from = self.x87.current;
         if from < 0 || from == to {
             return;
         }
         let (base, spare) = (self.x87.base, self.x87.scratch(0));
+        self.x87_cycles(to, spare, |_, k| base + k as u32);
+        if floats {
+            let spare = self.float_scratch(0);
+            self.x87_cycles(to, spare, Self::single);
+        }
+    }
+
+    fn x87_cycles(&mut self, to: State, spare: u32, local: impl Fn(&mut Self, i32) -> u32) {
+        let from = self.x87.current;
         let mut source = [0; 8];
         let mut moved = 0;
         for k in 0..8 {
@@ -689,16 +797,19 @@ impl Emitter<'_> {
             if moved >> start & 1 == 0 {
                 continue;
             }
-            self.b.get(base + start as u32).set(spare);
+            let saved = local(self, start);
+            self.b.get(saved).set(spare);
             let mut dest = start;
             loop {
                 let from = source[dest as usize];
                 moved &= !(1 << dest);
                 if from == start {
-                    self.b.get(spare).set(base + dest as u32);
+                    let into = local(self, dest);
+                    self.b.get(spare).set(into);
                     break;
                 }
-                self.b.get(base + from as u32).set(base + dest as u32);
+                let (held, into) = (local(self, from), local(self, dest));
+                self.b.get(held).set(into);
                 dest = from;
             }
         }
@@ -727,6 +838,7 @@ impl Emitter<'_> {
         };
         self.x87.current = NO_STATE;
         self.x87.known = UNKNOWN;
+        self.x87.singles = NO_SINGLES;
         self.x87.stack = NOTHING;
         self.x87.exact = 0;
         self.x87.exact_nan = 0;
@@ -795,12 +907,175 @@ impl Emitter<'_> {
             self.x87_flush(true, 0, false);
             self.x87.known = Known { block, top: top_of(state), ..UNKNOWN };
         }
+        if self.x87.singles.block != block {
+            self.x87.singles = Singles { block, ..NO_SINGLES };
+        }
+        let in_floats = self.cfg.floats && takes_floats(&one, state, self.x87.singles.floats);
+        if !in_floats && !matches!(one.op, FXCH | FWAIT | FNOP | FNSTSW | FNSTCW | FLDCW) {
+            self.leave_floats();
+        }
         let mut form = Form {
-            one, state, next, used: use_of(&one, top_of(state)), safe, clear: false, made: 0,
+            one, state, next, used: use_of(&one, top_of(state)), safe, clear: false, in_floats,
+            made: 0,
             made_nan: 0, copied: None,
         };
         self.x87_form(&mut form, live);
         self.x87_finish(&form);
+    }
+
+    /// The registers' values in their f64 locals again, the floats kept beside them.
+    fn leave_floats(&mut self) {
+        self.write_singles();
+        self.x87.singles.stale = 0;
+    }
+
+    /// Computes a form in floats where nothing it does can fault; false leaves it to the f64s.
+    fn form_in_floats(&mut self, cx: &mut Form) -> bool {
+        if !cx.in_floats {
+            return false;
+        }
+        if !cx.clear {
+            self.leave_floats();
+            return false;
+        }
+        let one = cx.one;
+        let (dst, src) = (&one.ops[0], &one.ops[1]);
+        let numeric = |e: &Self, k: i32| e.x87.singles.floats.numeric >> k & 1 != 0;
+        match one.op {
+            FLD => {
+                let into = cx.local(-1);
+                let known = if src.kind == ST {
+                    let from = cx.local(src.reg as i32);
+                    let (held, single) = (self.single(from), self.single(into));
+                    self.b.get(held).set(single);
+                    self.copy_exact(cx, from, into);
+                    numeric(self, from)
+                } else {
+                    self.load_single(src);
+                    let single = self.single(into);
+                    self.b.set(single);
+                    false
+                };
+                self.push_float(cx, known);
+            }
+            FLD1 | FLDZ => {
+                let single = self.single(cx.local(-1));
+                self.b.f32(if one.op == FLD1 { 1.0 } else { 0.0 }).set(single);
+                self.push_float(cx, true);
+            }
+            FST | FSTP => {
+                let from = cx.local(0);
+                let held = self.single(from);
+                if dst.kind == ST {
+                    let to = cx.local(dst.reg as i32);
+                    let single = self.single(to);
+                    self.b.get(held).set(single);
+                    self.mark_register(cx, cx.top() + dst.reg as i32, true);
+                    self.copy_exact(cx, from, to);
+                    self.set_float(to, numeric(self, from));
+                } else {
+                    self.prepare(dst, THROUGH);
+                    self.note_store(4);
+                    let offset = self.access_address(dst);
+                    self.b.get(held);
+                    self.store_guest(STORE_F32, offset);
+                }
+                self.pop(cx);
+            }
+            FCHS | FABS => {
+                let k = cx.local(0);
+                let single = self.single(k);
+                self.b.get(single).op(if one.op == FCHS { f32s::NEG } else { f32s::ABS })
+                    .set(single);
+                self.set_float(k, numeric(self, k));
+            }
+            FSQRT => {
+                let k = cx.local(0);
+                let out = self.float_scratch(0);
+                let single = self.single(k);
+                self.b.get(single).op(f32s::SQRT).tee(out);
+                self.push_finite();
+                self.unless_float();
+                self.b.get(out).set(single);
+                self.set_float(k, true);
+            }
+            _ => self.compute_floats(cx),
+        }
+        true
+    }
+
+    /// The f32 operation is the processor's 24-bit result wherever that is a normal float, and a
+    /// sum's below it: any other leaves for the host.
+    fn compute_floats(&mut self, cx: &Form) {
+        let one = cx.one;
+        let src = &one.ops[1];
+        let Some((opcode, reversed)) = arithmetic_of(one.op) else {
+            return;
+        };
+        let into = cx.local(target_of(&one));
+        let [mine, theirs, out] = [0, 1, 2].map(|k| self.float_scratch(k));
+        let single = self.single(into);
+        self.b.get(single).set(mine);
+        if src.kind == ST {
+            let other = self.single(cx.local(src.reg as i32));
+            self.b.get(other);
+        } else {
+            self.load_single(src);
+        }
+        self.b.set(theirs);
+        let (a, c) = if reversed { (theirs, mine) } else { (mine, theirs) };
+        self.b.get(a).get(c).op(opcode - f32s::LESS).tee(out);
+        if matches!(opcode, f64s::MUL | f64s::DIV) {
+            // Above the smallest normal and at most the largest, by the magnitude's bits. A zero
+            // out of a zero operand is the processor's too.
+            self.b.op(f32s::BITS).i32(0x7fffffff).op(op::AND).i32(0x00800001).op(op::SUB)
+                .i32(0x7effffff).op(op::LT_U).op(op::EQZ);
+            self.open_guard(name::ANY);
+            self.b.get(out).f32(0.0).op(f32s::EQ);
+            self.b.get(a).f32(0.0).op(f32s::EQ);
+            self.b.get(c).f32(0.0).op(f32s::EQ).op(op::OR).op(op::AND);
+            self.unless_float();
+            self.close();
+        } else {
+            self.push_finite();
+            self.unless_float();
+        }
+        self.b.get(out).set(single);
+        self.set_float(into, true);
+        self.pop(cx);
+    }
+
+    fn load_single(&mut self, src: &Operand) {
+        self.prepare(src, THROUGH);
+        let offset = self.access_address(src);
+        self.load_guest(LOAD_F32, offset);
+    }
+
+    fn set_float(&mut self, k: i32, numeric: bool) {
+        self.x87.singles.floats.set(1 << k, numeric);
+        self.x87.singles.stale |= 1 << k;
+    }
+
+    /// Pushes a value already in the new top's float.
+    fn push_float(&mut self, cx: &Form, numeric: bool) {
+        self.mark_register(cx, cx.top() - 1, true);
+        self.set_top(cx, cx.top() - 1);
+        self.set_float(cx.local(-1), numeric);
+    }
+
+    /// Whether the f32 on the stack is no infinity and no NaN.
+    fn push_finite(&mut self) {
+        self.b.op(f32s::BITS).i32(0x7f800000).op(op::AND).i32(0x7f800000).op(op::NE);
+    }
+
+    /// Leaves before the instruction unless the i32 on the stack says its result stands.
+    fn unless_float(&mut self) {
+        self.b.op(op::EQZ);
+        self.open_guard(name::ANY);
+        self.block_retired -= 1;
+        self.exit_at(self.current().eip as u64, exit::UNTRANSLATED, RANGE);
+        self.block_retired += 1;
+        self.close();
     }
 
     fn x87_form(&mut self, cx: &mut Form, live: bool) {
@@ -821,6 +1096,9 @@ impl Emitter<'_> {
             }
             FLD => {
                 self.guard(cx, false);
+                if self.form_in_floats(cx) {
+                    return;
+                }
                 if src.kind == ST {
                     let from = self.st(cx, src.reg as i32);
                     self.b.get(from);
@@ -858,6 +1136,9 @@ impl Emitter<'_> {
             FLD1 | FLDZ | FLDPI | FLDL2E | FLDLN2 | FLDLG2 | FLDL2T => {
                 use core::f64::consts::*;
                 self.guard(cx, false);
+                if self.form_in_floats(cx) {
+                    return;
+                }
                 self.b.f64(match one.op {
                     FLD1 => 1.0,
                     FLDZ => 0.0,
@@ -871,6 +1152,9 @@ impl Emitter<'_> {
             }
             FST | FSTP => {
                 self.guard(cx, false);
+                if self.form_in_floats(cx) {
+                    return;
+                }
                 if dst.kind == ST {
                     let i = dst.reg as i32;
                     let (from, to) = (self.st(cx, 0), self.st(cx, i));
@@ -919,6 +1203,9 @@ impl Emitter<'_> {
             }
             FCHS | FABS => {
                 self.guard(cx, false);
+                if self.form_in_floats(cx) {
+                    return;
+                }
                 let top = self.st(cx, 0);
                 self.b.get(top).op(if one.op == FABS { f64s::ABS } else { f64s::NEG });
                 self.or_indefinite(cx);
@@ -926,6 +1213,9 @@ impl Emitter<'_> {
             }
             FSQRT => {
                 self.guard(cx, false);
+                if self.form_in_floats(cx) {
+                    return;
+                }
                 let top = self.st(cx, 0);
                 self.b.get(top).tee(spare).op(f64s::SQRT);
                 self.host_nan(spare, None);
@@ -1055,14 +1345,16 @@ impl Emitter<'_> {
 
     fn compute(&mut self, cx: &mut Form) {
         let one = cx.one;
-        let (dst, src) = (&one.ops[0], &one.ops[1]);
+        let src = &one.ops[1];
         let Some((opcode, reversed)) = arithmetic_of(one.op) else {
             return;
         };
         let [mine, theirs] = [0, 1].map(|k| self.x87.scratch(k));
-        let target = if dst.kind == ST { dst.reg as i32 } else { 0 };
         self.guard(cx, false);
-        let into = self.st(cx, target);
+        if self.form_in_floats(cx) {
+            return;
+        }
+        let into = self.st(cx, target_of(&one));
         self.b.get(into).set(mine);
         if src.kind == ST {
             let other = self.st(cx, src.reg as i32);
@@ -1657,6 +1949,10 @@ impl Emitter<'_> {
 
     fn x87_finish(&mut self, cx: &Form) {
         self.x87.current = cx.next;
+        if self.x87.singles.floats.held != 0 {
+            let gone = floats_gone(&cx.one, cx.state, cx.in_floats && cx.clear);
+            self.x87.singles.floats.drop(gone);
+        }
         if !cx.safe {
             self.x87.known.block = -1;
         }
