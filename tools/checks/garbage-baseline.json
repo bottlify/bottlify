@@ -1,8 +1,8 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "e1c50ba5f",
-  "node": "v24.24.0"
+  "commit": "70ff01c51",
+  "node": "v24.22.3"
  },
  "scenarios": {
   "threads": {
@@ -633,7 +633,7 @@
      "tell cellar/src/wake.js": 8.24,
      "turn cellar/src/bell.js": 134
     },
-    "numbers": 13700,
+    "numbers": 1640,
     "waits": 2.24,
     "numbersWaits": 2.26
    },

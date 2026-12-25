@@ -475,6 +475,7 @@ const LIST_TYPES = new Map([
 /**
  * @typedef {Object} OpenglServices
  * @property {import('../../../system/port.js').Port} guest
+ * @property {(address: number, length: number) => void} [unpinRun]  lets go of one placed
  * @property {(address: number, length: number) => number} [placedRun]  where a span
  *     lies whole in the shared RAM, or -1 (the frame table's place)
  * @property {() => Uint8Array | null} [sharedMemory]  the RAM over shared memory, byte 0
@@ -835,13 +836,14 @@ export function createOpengl(services){
             return null;
         }
         // Pages of their own: the routines write them on every call.
-        const block = (span + RING_PAGE - 1) & ~(RING_PAGE - 1);
+        const block = ((span + RING_PAGE - 1) & ~(RING_PAGE - 1)) >>> 0;
         const ring = block + GL_PROOFS + PROOF_BYTES;
         services.guest.fill(block, 0, GL_PROOFS + PROOF_BYTES);
         placeCommandRing(block, ring, services.guest, DEVICE_RING_BYTES);
         const reader = createCommandReader({
             block, ring, guest: services.guest, bytes: DEVICE_RING_BYTES,
             shared: services.sharedMemory, placedRun: services.placedRun,
+            unpinRun: services.unpinRun,
             take: records=>{
                 // With no doubt no call of the run is an error: those whose effect is known
                 // here by other means are the drawing side's alone.
@@ -851,8 +853,17 @@ export function createOpengl(services){
                 if (left === PASSED.bound)
                 {
                     ringUnbound += calls;
-                    guest.i32s(block + GL_BLOCK.ARRAY_BUFFER, TAKEN.length, TAKEN);
-                    context.takeBound(TAKEN, entry.pointers);
+                    const words = entry.reader.blockInPlace();
+                    if (words)
+                    {
+                        context.takeBound(words.words, words.at + GL_BLOCK.ARRAY_BUFFER / 4,
+                            entry.pointers);
+                    }
+                    else
+                    {
+                        guest.i32s(block + GL_BLOCK.ARRAY_BUFFER, TAKEN.length, TAKEN);
+                        context.takeBound(TAKEN, 0, entry.pointers);
+                    }
                 }
                 else
                 {
@@ -989,6 +1000,41 @@ export function createOpengl(services){
         }
     };
     /**
+     * Writes a run of a block's words, those that differ: the routines keep most of them as the
+     * context has them, and a write through the memory makes a number of its address.
+     *
+     * @param {{ block: number, reader: CommandReader }} ring
+     * @param {number} byte  of the block @param {ArrayLike<number>} values
+     */
+    const writeChanged = ({ block, reader }, byte, values)=>{
+        const words = reader.blockInPlace();
+        if (!words)
+        {
+            guest.set32s(block + byte, values);
+            return;
+        }
+        const from = words.at + (byte >>> 2);
+        for (let k = 0; k < values.length; k++)
+        {
+            if (words.words[from + k] !== (values[k] | 0))
+            {
+                guest.set32(block + byte + k * 4, values[k]);
+            }
+        }
+    };
+    /** Whether `count` words of a block are zero already, as far as can be seen in place.
+     * @param {{ reader: CommandReader }} ring @param {number} byte @param {number} count */
+    const isZero = ({ reader }, byte, count)=>{
+        const words = reader.blockInPlace();
+        const from = (words?.at ?? 0) + (byte >>> 2);
+        let zero = words !== null;
+        for (let k = 0; k < count && zero; k++)
+        {
+            zero = words?.words[from + k] === 0;
+        }
+        return zero;
+    };
+    /**
      * Writes what a draw's routine checks (`GL_BLOCK`) into the block of the
      * calling thread's context as the context holds it, after each entry into
      * the host: the routines keep it only for the calls they take.
@@ -998,12 +1044,15 @@ export function createOpengl(services){
         const ring = context ? rings.get(context) : undefined;
         if (ring !== undefined)
         {
-            guest.set32s(ring.block + GL_BLOCK.ARRAY_BUFFER, context.drawSources);
+            writeChanged(ring, GL_BLOCK.ARRAY_BUFFER, context.drawSources);
             if (!stand || ring.wrong)
             {
-                guest.set32s(ring.block + GL_BOUND.ACTIVE_UNIT, context.boundWords);
+                writeChanged(ring, GL_BOUND.ACTIVE_UNIT, context.boundWords);
                 // Said by the context's own arrays now: what a routine keeps next is new.
-                guest.fill(ring.block + GL_POINTERS.AT, 0, ring.pointers.byteLength);
+                if (!isZero(ring, GL_POINTERS.AT, ring.pointers.length))
+                {
+                    guest.fill(ring.block + GL_POINTERS.AT, 0, ring.pointers.byteLength);
+                }
                 ring.pointers.fill(0);
             }
             ring.wrong = false;
@@ -1918,6 +1967,7 @@ export function createOpengl(services){
             if (ring && (teb === undefined || teb === services.currentTeb?.()))
             {
                 rings.delete(context);
+                ring.reader.close();
                 services.scratch?.free?.(ring.span);
             }
             // The handle is not reused: a program that deletes a context and
