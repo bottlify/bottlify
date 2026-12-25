@@ -5,11 +5,11 @@
  */
 
 /**
- * Lists read by their numbers. `([handle, , bytes])=>`, `const [low, high] = pair`,
- * `[a, b] = [b, a]` and `for (const one of list)` go through an iterator and an answer an element, which V8 makes until
- * it has compiled the function, and over a program's load that is most of its calls: 168 bytes
- * for three arguments taken apart, 288 for a loop over five. The sources keep the forms that read
- * well; a bundle has `list[0]` and a count in their place, and makes nothing for either.
+ * Lists read by their numbers. `([handle, , bytes])=>`, `const [low, high] = pair`, `[a, b] = [b,
+ * a]` and `for (const one of list)` go through an iterator and an answer an element, which V8
+ * makes until it has compiled the function, and over a program's load that is most of its calls:
+ * 168 bytes for three arguments taken apart, 288 for a loop over five. The sources keep the forms
+ * that read well; a bundle has `list[0]` and a count in their place, and makes nothing for either.
  *
  * What is no array - a Map, a Set, a generator - is told as it runs (`$list`, `$steps`) and gone
  * through as it was, one thing apart: a loop left early does not close its iterator. A generator
@@ -209,8 +209,9 @@ export function listsByNumber(code, file = 'a.js', helpers = inFull){
             from = from.expression;
         }
         const was = node.getText(source);
-        if (ts.isArrayLiteralExpression(from) && from.elements.length > 0 && !from.elements.some(one=>ts.isSpreadElement(one)
-            || ts.isOmittedExpression(one)) && from.elements.length >= name.elements.length
+        if (ts.isArrayLiteralExpression(from) && from.elements.length > 0
+            && !from.elements.some(one=>ts.isSpreadElement(one) || ts.isOmittedExpression(one))
+            && from.elements.length >= name.elements.length
             && name.elements.every(one=>!ts.isOmittedExpression(one) && !one.dotDotDotToken
                 && !one.initializer && ts.isIdentifier(one.name)))
         {
