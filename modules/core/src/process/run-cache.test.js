@@ -334,7 +334,7 @@ test('a process in a worker of its own is served names of its own: its scratches
         const until = Date.now() + 10_000;
         while (Atomics.load(busy, 0) === 0 && Date.now() < until)
         {
-            run.answerAsked();
+            run.turn();
         }
         assert.equal(busy[0], 1, 'answered between turns');
 
@@ -578,6 +578,67 @@ test('a body kept in the origin\'s store is the next run\'s; one the only copy f
         }
     });
 
+// Doom 3 in a tab: 7000 translations in memory and 431 on the disk, the engine's thread not at
+// its timers for a minute of play. What a killed tab had kept is to be the next run's.
+for (const [name, everyMs, turns] of /** @type {[string, number, boolean][]} */ ([
+    ['whose timers never come', Infinity, true],
+    ['whose timers come twice a second and no turn does', 500, false],
+    ['whose timers come as asked', 0, true]]))
+{
+    test(`a run ${name} has what it kept five seconds ago on its disk`, async t=>{
+        const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
+        const opfs = fakeOpfs();
+        let at = 0;
+        /** @type {Map<number, { due: number, run: () => void }>} */
+        const timers = new Map();
+        let made = 0;
+        const later = (/** @type {() => void} */ run, /** @type {number} */ ms = 0)=>{
+            timers.set(++made, { due: at + ms, run });
+            return { made, unref(){} };
+        };
+        t.mock.method(globalThis, 'setTimeout', later);
+        t.mock.method(globalThis, 'clearTimeout', (/** @type {any} */ timer)=>{
+            timers.delete(timer?.made);
+        });
+        const run = await openRunCache({ budget: 64 << 20, store: opfs.root, now: ()=>at,
+            onLoss: detail=>assert.fail(detail) });
+        const kept = reserveFlags({ disk: 'kept', idle: 'stay' });
+        const body = new Uint8Array(3000);
+        let records = 0;
+        const longAgo = 5000;
+        for (; at < 10_000; at++)
+        {
+            if (at % 4 === 0)
+            {
+                assert.ok(run.reader.put(`kept/${records}`, body.fill(records++), kept));
+                run.persist();
+            }
+            for (const [id, timer] of everyMs === 0 || at % everyMs === 0 ? [...timers] : [])
+            {
+                if (timer.due <= at)
+                {
+                    timers.delete(id);
+                    timer.run();
+                }
+            }
+            turns && run.turn();
+        }
+        const next = await openRunCache({ budget: 64 << 20, store: opfs.left(),
+            onLoss: detail=>assert.fail(detail) });
+        let found = 0;
+        for (let n = 0; n < records; n++)
+        {
+            found += next.reader.look(`kept/${n}`) === null ? 0 : 1;
+        }
+        t.diagnostic(`${found} of ${records} on the disk`);
+        assert.ok(found >= (10_000 - longAgo) / 4, `${found} of ${records}`);
+        assert.equal(next.reader.with('kept/7', (/** @type {Uint8Array} */ bytes)=>
+            bytes.every(byte=>byte === 7), { wait: true }), true, 'read back whole');
+        next.close();
+        run.close();
+    });
+}
+
 test('a store another run holds: the cache\'s disk is the run\'s own folder, and it is said',
     async()=>{
         const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
@@ -785,15 +846,17 @@ test('the run\'s figures look at no record: as many loads with a thousand bodies
         }
     });
 
-test('the run\'s cache makes no report at a tick of its timer', async t=>{
-    /** @type {() => void} */
-    let tick = ()=>{};
-    const timers = t.mock.method(globalThis, 'setInterval', (/** @type {() => void} */ run)=>{
-        tick = run;
-        return { unref(){} };
-    });
-    const run = await openRunCache({ budget: 64 << 20 });
-    timers.mock.restore();
+test('the run\'s cache makes no report at a sweep', async()=>{
+    let at = 0;
+    const run = await openRunCache({ budget: 64 << 20, sweepMs: 1000, now: ()=>at });
+    /** A second of the run's turns, one sweep in it. */
+    const tick = ()=>{
+        for (let turn = 0; turn < 20; turn++)
+        {
+            at += 50;
+            run.turn();
+        }
+    };
     for (let n = 0; n < 1000; n++)
     {
         assert.ok(run.reader.put(`reads/${n}`, new Uint8Array(100)));
@@ -803,7 +866,7 @@ test('the run\'s cache makes no report at a tick of its timer', async t=>{
     assert.equal(placed.spacesPeakAt, placed.placedBytesPeak);
     // The keeper's own sweep is in it, a list or two; its report was 5 KB.
     const bytes = await bytesPerCall(()=>tick(), { calls: 2000 });
-    assert.ok(bytes < 1000, `${bytes.toFixed(1)} bytes a tick`);
+    assert.ok(bytes < 1000, `${bytes.toFixed(1)} bytes a second`);
     run.close();
 });
 

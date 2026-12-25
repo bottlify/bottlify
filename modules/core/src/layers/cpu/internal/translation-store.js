@@ -99,12 +99,6 @@ const KEPT = reserveFlags({ disk: 'kept' });
 export const TRACED_KEYS = 4096;
 
 /**
- * How often, at most, the run's cache is asked to save after a record is kept: a run
- * killed loses what it kept since.
- */
-const NAMES_MS = 2000;
-
-/**
  * The run's cache as a store keeps its records in it: its reader, whether what
  * it keeps is the next run's, what saves it every few seconds at most
  * (`persist`) and now (`save`), and what is held under a prefix.
@@ -341,18 +335,6 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
     let closing = false;
     let lossSaid = false;
     const opened = { records: reader.countNames(prefix, RECORD_END) };
-    /** The save put off for the last record's sake. @type {any} */
-    let later = null;
-    const persistSoon = ()=>{
-        if (later === null && !closing)
-        {
-            later = setTimeout(()=>{
-                later = null;
-                home.persist();
-            }, NAMES_MS);
-            later.unref?.();
-        }
-    };
     /** A call that failed: the store answers nothing from here, and says why. @param {string} what @param {any} e */
     const breakOn = (what, e)=>{
         brokenBy ??= `${what}: ${e?.message ?? e}`;
@@ -373,7 +355,10 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
             return false;
         }
         counts.puts++;
-        persistSoon();
+        if (!closing)
+        {
+            home.persist();
+        }
         return true;
     };
     /** @param {string} recordName @param {Uint8Array} framed */
@@ -771,7 +756,6 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
                 return;
             }
             closing = true;
-            clearTimeout(later);
             await seeding;
         },
     };

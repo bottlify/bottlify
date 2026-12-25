@@ -75,8 +75,8 @@ export function processController(deps){
     } = deps;
     // Asked for: set after this controller is made.
     const { blocks, fetched, fetching, mainModule, paused } = deps;
-    /** The run cache's channels answered between turns (`run-cache.js` answerAsked). */
-    const cacheAsked = options.cache?.answerAsked ?? null;
+    /** The run cache's part of a turn (`run-cache.js` turn). */
+    const cacheTurn = options.cache?.turn ?? null;
     /** The graphics layer's rings played between turns, where the build has the layer. */
     const drainRings = core.modules.some((/** @type {{ name: string }} */ module)=>
         module.name === 'graphics') ? core.api('graphics').drainRings ?? null : null;
@@ -419,8 +419,9 @@ export function processController(deps){
 
                     // And what the run's cache was asked from another thread is answered:
                     // a graphics worker's hold waits for it, and this thread reaches its
-                    // event loop only between turns that yield.
-                    cacheAsked?.();
+                    // event loop only between turns that yield. What the cache owes its
+                    // disk goes on too: a timer may not come for as long as a game is played.
+                    cacheTurn?.();
 
                     // And a device's command ring holding much is played now, as
                     // a host call would play it, so a frame reaches the graphics

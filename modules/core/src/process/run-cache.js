@@ -52,6 +52,7 @@ import { STORE_FOLDER, forgotten, isOtherStore } from '../layers/cache/store.js'
 import { BLOCK_DIRECTORY } from '../layers/filesystem/internal/bundle/saved.js';
 import { opfsDisk } from '../layers/filesystem/internal/opfs-disk.js';
 import { heldBuffers, markGuest } from '../system/buffers.js';
+import { cacheUpkeep } from './cache-upkeep.js';
 import { givenPages } from './given-pages.js';
 
 const MIB = 1024 * 1024;
@@ -70,49 +71,6 @@ const SEGMENT_BYTES = 16 * MIB;
  * words, and as many out at once as a process nests or sends unwaited.
  */
 export const CACHE_CALLS = Object.freeze({ words: 256, slots: 8 });
-
-/**
- * How often, at most, what the run kept is written out with an index naming
- * it (`persist`): a run killed loses what it kept since, which the next run
- * makes again.
- */
-const SAVE_MS = 2000;
-
-/**
- * Between two parts of a save or a sweep: the keeper's thread makes the program's frames too,
- * and a save whole held it for 31 to 63 ms with a level just loaded, a part for a tenth.
- */
-const PART_GAP_MS = 4;
-
-/**
- * Work done a part at a time, each at a turn of the host's loop of its own.
- *
- * @param {() => boolean} part  true while more is left
- */
-function inParts(part){
-    /** @type {any} */
-    let next = null;
-    const go = ()=>{
-        next = null;
-        if (part())
-        {
-            next = setTimeout(go, PART_GAP_MS);
-            // A run's timer is not what keeps a host's process alive.
-            next.unref?.();
-        }
-    };
-    return {
-        /** Begins, unless it is under way. */
-        begin(){
-            if (next === null)
-            {
-                go();
-            }
-        },
-        underWay: ()=>next !== null,
-        stop: ()=>clearTimeout(next),
-    };
-}
 
 /** A body idle so long goes: hot is what was used in the last seconds, not the last minute (owner, 30.11). */
 const IDLE_MS = 10_000;
@@ -584,70 +542,27 @@ export async function openRunCache(opened = {}){
     const persistent = storeLost === null && store !== null;
     /** The saves asked for and those the keeper said were not whole. */
     const saves = { made: 0, partial: 0 };
-    /** Whether anything was kept since the save under way began: the next one's. */
-    let keptSince = false;
-    let savedAt = -Infinity;
     /** @param {boolean} whole  what the keeper answered */
     const saved = whole=>{
         saves.made++;
         saves.partial += whole ? 0 : 1;
-        savedAt = performance.now();
         return whole;
     };
-    /** Writes every hot body with no copy on the disk, and the index naming the kept ones. */
-    const saving = inParts(()=>{
-        const whole = keeper.savePart();
-        if (whole === null)
-        {
-            return true;
-        }
-        saved(whole);
-        if (keptSince)
-        {
-            keptSince = false;
-            persist();
-        }
-        return false;
-    });
-    /** A save put off for the last one's sake, to come at its time. @type {any} */
-    let later = null;
     let closed = false;
-    /**
-     * What was kept since the last save is written out with an index naming
-     * it, every `SAVE_MS` at most: one kept sooner is saved when they are up,
-     * so the last of a run is on the disk however the run ends.
-     */
+    const upkeep = cacheUpkeep({ savePart: keeper.savePart, sweepPart: keeper.sweepPart, saved,
+        sweepMs, ...now ? { now } : {}, sweeps(){
+            // Read before the sweep lets idle bodies and empty segments go.
+            peak.sweep();
+            everGiven?.sweep();
+        } });
+    /** What was kept is written out with an index naming it, so that it is on the disk
+     * however the run ends. */
     const persist = ()=>{
-        if (!persistent || closed || later !== null)
+        if (persistent && !closed)
         {
-            return;
+            upkeep.persist();
         }
-        if (saving.underWay())
-        {
-            keptSince = true;
-            return;
-        }
-        const wait = savedAt + SAVE_MS - performance.now();
-        if (wait > 0)
-        {
-            later = setTimeout(()=>{
-                later = null;
-                persist();
-            }, wait);
-            later.unref?.();
-            return;
-        }
-        saving.begin();
     };
-    const sweep = inParts(()=>keeper.sweepPart());
-    const sweeping = sweepMs === Infinity ? undefined : setInterval(()=>{
-        // Read before the sweep lets idle bodies and empty segments go.
-        peak.sweep();
-        everGiven?.sweep();
-        sweep.begin();
-    }, sweepMs);
-    // A run's timer is not what keeps a host's process alive.
-    /** @type {any} */ (sweeping)?.unref?.();
 
     return {
         reader,
@@ -733,10 +648,14 @@ export async function openRunCache(opened = {}){
         full: ()=>full,
 
         /**
-         * What the channels asked the keeper, answered now: a run's turns call it, so a
-         * graphics worker that holds memory waits a turn of this thread, not its event loop.
+         * A turn of the run: what the channels asked the keeper is answered, so a graphics
+         * worker that holds memory waits a turn of this thread, not its event loop, and what
+         * the cache owes its disk goes on (`cacheUpkeep`).
          */
-        answerAsked,
+        turn(){
+            answerAsked();
+            upkeep.turn();
+        },
 
         /**
          * A scratch of the run's own (its presenter's), held under names of
@@ -814,9 +733,7 @@ export async function openRunCache(opened = {}){
             }
             closing = true;
             closed = true;
-            clearTimeout(later);
-            saving.stop();
-            sweep.stop();
+            upkeep.stop();
             runRooms?.rooms.releaseAll();
             runRooms?.owner.close();
             runRooms = null;
@@ -825,7 +742,6 @@ export async function openRunCache(opened = {}){
                 releaseOut(prefix, null);
             }
             stop();
-            clearInterval(sweeping);
             const finish = ()=>{
                 unlist();
                 if (!keeper.close() && persistent)

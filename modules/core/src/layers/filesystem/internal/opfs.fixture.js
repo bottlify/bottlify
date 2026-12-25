@@ -252,5 +252,13 @@ export function fakeOpfs({ quota = Infinity, takes = Infinity } = {}){
         return at?.kind === 'directory' ? [...at.children.keys()].sort() : [];
     };
 
-    return { root: directory(top), node, put, names, used: ()=>used() };
+    /** @param {DirectoryNode} from @returns {DirectoryNode} */
+    const copyOf = from=>({ kind: 'directory', children: new Map([...from.children].map(
+        ([name, child])=>[name, child.kind === 'directory' ? copyOf(child)
+            : { kind: 'file', data: child.data.slice(), locked: false,
+                modified: child.modified }])) });
+    /** The origin as a tab killed now leaves it to the next one. */
+    const left = ()=>directory(copyOf(top));
+
+    return { root: directory(top), node, put, names, left, used: ()=>used() };
 }

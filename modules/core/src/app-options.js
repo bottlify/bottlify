@@ -332,7 +332,7 @@
  *           room?: ((bytes: number) => boolean) | null,
  *           pageFile?: import('@bottlify/cellar').PageFile | null,
  *           home?: import('./layers/filesystem/internal/bundle/cache.js').BlocksHome,
- *           answerAsked?: (() => void) | null
+ *           turn?: (() => void) | null
  *           }} [cache]  The run's
  *           cache (Cellar): `budget`, the bytes of shared memory it holds bodies in at most,
  *           its kind's ceiling in the run's account (`RUN_CACHE_BYTES` by default);
@@ -346,8 +346,8 @@
  *           alone, numbered by the keeper, `room`, room made in the run's account,
  *           cold bodies let go for it, `pageFile`, where a process's cold frames go and come
  *           back from, `home`, the cache as the bundles' blocks are
- *           kept in it, and `answerAsked`, what those channels asked answered at once,
- *           where the keeper is on the process's thread -- all set by the run, not by
+ *           kept in it, and `turn`, the cache's part of a turn of the run, what those
+ *           channels asked answered with it, where the keeper is on the process's thread -- all set by the run, not by
  *           its caller.
  * @property {(name: string, payload: any) => void} [relay]
  *           Told every event this process emits, for a process in a worker of its own
