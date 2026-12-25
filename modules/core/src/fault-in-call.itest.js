@@ -8,7 +8,7 @@
  * What the engine answers a thread outside a call is that thread's, though another's call is in
  * progress: one thread stops a second and reads its context, as a garbage collector does, and the
  * call waits for the other executor and takes what that one raised meanwhile. A handler runs on
- * the thread that faulted, a stack grows in its own thread's block, and a thread that ends while
+ * the thread that faulted, and a thread that ends while
  * it is waited for has no context to read.
  */
 
