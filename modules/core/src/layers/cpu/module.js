@@ -2123,7 +2123,7 @@ export function createCpuModule(){
                  */
                 onExecutor(index, work){
                     // A lost one too: the thread it ran last is read off its block.
-                    const remote = executorAt(state.remotes, index)
+                    const remote = executorAt(state.ready, index)
                         ?? executorAt(state.lostRemotes, index);
                     if (!remote)
                     {
