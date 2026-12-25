@@ -538,12 +538,13 @@ const DEFAULTS = valuesOf(SETTINGS);
 /**
  * The defaults that are an engine's own (`engine`). JavaScriptCore keeps and compiles a wasm
  * function whole, some 7 bytes of the tab a byte of it once it runs, so code that never runs
- * weighs on it as code that does: Doom 3 in WebKitGTK, regions of 32 blocks against 128, two runs
- * by turns, the tab at frame 1000 1533 and 1497 MB against 1901 and 1799, frames in 240 s 2808
- * and 2480 against 1513 and 1261.
+ * weighs on it as code that does, and past 1,536 MB of the tab it throws all compiled JavaScript
+ * away each 30 s. Doom 3, WebKitGTK 2.52.6, 512 MB with a disk, 300 s: of nine marks of the tab
+ * 5 to 7 were over that with regions of 32 blocks and 1 with 16, the peak 1,631 to 1,719 MB
+ * against 1,602 to 1,635.
  * @type {Record<string, { maxRegionBlocks?: number }>}
  */
-const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 32 } };
+const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16 } };
 
 /** @param {import('../../../core/src/layers/cpu/engine.js').EngineConfig} config */
 export function runtimeSettings(config){
