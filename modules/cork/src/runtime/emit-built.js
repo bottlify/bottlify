@@ -391,7 +391,8 @@ export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, 
     const batchFormable = formable === undefined ? given : new Set(formable);
     const decoder = idleDecoders.pop() ?? { workspace: new DecodeWorkspace(), chunks: [] };
     const { workspace, chunks } = decoder;
-    const live = ram === undefined ? null : over?.live ?? createLiveBytes(ram, given, chunks);
+    const live = ram === undefined ? null : over?.live ?? createLiveBytes(chunks);
+    over === undefined && ram !== undefined && live?.attach(ram, given);
     // A writer could change a byte between its decoding and its hash. On shared memory both
     // are given the first value observed.
     const stable = live !== null && typeof SharedArrayBuffer !== 'undefined'
