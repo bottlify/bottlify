@@ -29,10 +29,9 @@
 - A program is told it has one processor for each of its executors
   ([`cpu.cores`](../configuration.md#cpu)), and a thread's affinity mask keeps it to those executors.
   Not done: a child process does not inherit its parent's narrowed process mask; a process handle
-  other than the caller's own reads and sets the caller's mask;
-  `NtSetInformationProcess(ProcessAffinityMask)` is accepted and ignored;
-  `NtQueryInformationThread`/`NtSetInformationThread` know no affinity; GetActiveProcessorCount,
-  GetLogicalProcessorInformationEx and the processor-group calls are not exported.
+  other than the caller's own reads and sets the caller's mask, and a thread made in another
+  process by `CreateRemoteThreadEx` starts on that process's processors whatever the attribute list
+  names.
 - The instructions a thread retired (the kernel's `byThread`) are the same on any number of
   executors for the same path through the program, and the cpu's `instructions` are every
   executor's together. A call that blocks retires its stub up to the call into the host; its
@@ -205,8 +204,7 @@
   concurrency 1: it is told the process, ntdll, its threads and its libraries, the child stopped
   until each is continued, then breaks in on a thread of its own running `DbgUiRemoteBreakin`,
   as `DebugBreakProcess` breaks into a debuggee: its `DbgBreakPoint` is what the debugger hears,
-  and a breakpoint the debugger declines ends that thread, not the process (a 64-bit process's
-  thread runs `DbgBreakPoint` alone, with no such frame). A debuggee belongs to a debug object - the
+  and a breakpoint the debugger declines ends that thread, not the process. A debuggee belongs to a debug object - the
   debugging thread's, made at its first `DEBUG_PROCESS` or attach (`DbgUiConnectToDbg`), or one
   made by `NtCreateDebugObject` and attached through (`NtDebugActiveProcess`); when its last
   handle closes, or its process ends, the debuggees end (`STATUS_DEBUGGER_INACTIVE`) where it
@@ -218,6 +216,5 @@
   named - and hands out the state change `DbgUiConvertStateChangeStructure` converts. Not done:
   an alertable native wait is not ended by an APC; a debuggee's own children are not debugged
   under `DEBUG_PROCESS`;
-  hardware breakpoints raise nothing, and a debugger's step by the trap flag is not tested; a
-  64-bit debuggee reports neither its start nor its exceptions; `hFile` and `lpImageName` are
-  always null.
+  hardware breakpoints raise nothing, and a debugger's step by the trap flag is not tested;
+  `hFile` and `lpImageName` are always null.
