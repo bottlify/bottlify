@@ -20,7 +20,10 @@ called by `b`. A name is a compiled function: what the optimiser inlined into it
 own, and an anonymous function has none. `not yet compiled` is code still interpreted, told by
 the engine's entry that ran it. The kind is read off the engine's own stack: `scope` is a closure's
 variables, `butterfly` an array's or object's storage; `function` may hold a few objects of
-others. `ownedBuffer` in the graphics thread is the stand-in card's, not ours. A place under 0.15 %
+others. In the graphics thread a line that begins with a method of the device (`beginRenderPass`,
+`createBindGroup`, `createBuffer`, `ownedBuffer`) is the stand-in card's, not ours. The engine
+thread's first line, `Uint8Array` under `next`, is a count and no memory: the bundle is read into
+one buffer handed round, which this engine counts whole as new at each read. A place under 0.15 %
 of its thread is left out.
 
 ## engine: 2023.9 MB made in 238 s; 60 to 95 s 605.4 MB, 180 to 235 s 77.8 MB (1.42 MB/s)
