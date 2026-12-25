@@ -6182,6 +6182,11 @@ export function createCorkHost(config){
         newCodeBytes: ()=>runtime.newCodeBytes?.() ?? 0,
         /** Where the program ran lately here (`warm`). @returns {number[]} */
         enteredLately: ()=>runtime.enteredLately?.() ?? [],
+        /** The compiled modules that code lies in, for another executor to run as they are. */
+        compiledLately: ()=>runtime.compiledLately?.() ?? [],
+        /** @param {{ key: string, module: WebAssembly.Module, bytes: number }[] | null} modules */
+        takeCompiled: modules=>runtime.takeCompiled?.(modules),
+        handedOver: ()=>runtime.handedOver?.() ?? { modules: 0, bytes: 0 },
         /** Has this host know of the program what a slice begins with (`followProgram`), before
          * any code is asked for ahead (`warm`): made by what was true before, it all went at the
          * first slice. */

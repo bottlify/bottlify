@@ -980,6 +980,10 @@ export function createPublish(state, onPublished){
             if (made !== null && (typeof source === 'string' || source instanceof Cut))
             {
                 moduleLive(made, source instanceof Cut ? source.key : source, !relinked);
+                if (source instanceof Cut && source.of !== null)
+                {
+                    rt.noteCutOf(made, source.of);
+                }
             }
         }
         return made;

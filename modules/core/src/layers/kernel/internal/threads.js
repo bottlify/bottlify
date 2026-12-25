@@ -141,6 +141,18 @@ const RESTS_FOR = 30;
  */
 const CALL_MS = 0.04;
 const CALLS_STAY = 0.2;
+/**
+ * The thread that fills this executor goes to another by degrees: once each `TRIAL_EVERY_MS`, for as
+ * long as costs it `TRIAL_LOSS_MS` by its rate there, longer as that grows, till it runs there at
+ * `TRIALS_ENOUGH` of its rate here. What code is there does not have, its entries amid other code
+ * and what the engine makes fast as it is called, is learned by running it: a game's main thread
+ * that went at once stood in frames of 165 to 300 ms for three seconds. No longer than
+ * `TRIALS_MOST_MS`; and one that loses `GOES_AT_ONCE` of its time here waits for none of it. Chosen.
+ */
+const TRIAL_EVERY_MS = 50, TRIAL_LOSS_MS = 4, TRIALS_MOST_MS = 30_000;
+const TRIALS_ENOUGH = 0.8, GOES_AT_ONCE = 1 / 3;
+/** The least it ran there in a window for its rate to be told, in ms. */
+const TRIALS_TELL_MS = 10;
 /** For how many windows they must cost less before one that came back for them goes again. */
 const CAME_BACK_FOR = 5;
 /** The part of a window a thread runs without a call into the host to be named a spinner. */
@@ -1392,6 +1404,11 @@ export function createScheduler(options){
             next.crossSeen = true;
         }
         next.crossingsAt = next.crossings;
+        if (next === filling && trials.on !== 0)
+        {
+            trials[remote === undefined ? 'hereMs' : 'thereMs'] += held;
+            trials[remote === undefined ? 'hereRan' : 'thereRan'] += instructions;
+        }
         // Nor did a slice that gave its turn away compute beside them.
         const could = next.gaveTurn ? 0 : Math.min(standing.length, 3);
         if (remote === undefined && standing.length > 0)
@@ -2010,6 +2027,64 @@ export function createScheduler(options){
     let dwellerMoves = 0;
     /** The executor it is to go to once its code is there (`codeOn`), 0 for none. */
     let comingTo = 0;
+    /**
+     * Its trials there (`TRIAL_LOSS_MS`): to which executor, 0 for none; since when, and since when the
+     * one under way, below zero for none; when the next begins; and what it ran in this window, in
+     * ms and instructions, here and there; its rate there as a part of the one here, and for how
+     * long it goes by it.
+     */
+    const trials = { on: 0, began: 0, from: -1, next: 0, rate: 0, forMs: TRIAL_LOSS_MS, hereMs: 0, hereRan: 0, thereMs: 0,
+        thereRan: 0 };
+    /** The one whose trials did not bring it to its rate in their time, and stays. @type {any} */
+    let slowThere = null;
+    /** By window of the trials, the rate there in per cent of the one here. @type {number[]} */
+    const trialRates = [];
+    /** Begins and ends a trial when its time is. */
+    const stepTrial = ()=>{
+        if (trials.on === 0 || filling === null)
+        {
+            return;
+        }
+        const at = wall();
+        if (trials.from >= 0 && at - trials.from >= trials.forMs)
+        {
+            trials.next = trials.from + TRIAL_EVERY_MS;
+            trials.from = -1;
+        }
+        else if (trials.from < 0 && at >= trials.next)
+        {
+            trials.from = at;
+            filling.ranHere = false;
+        }
+    };
+    const endTrials = ()=>{
+        trials.on = 0;
+        trials.from = -1;
+    };
+    /**
+     * Whether its trials on `index` have it run there as here, nearly, by this window: begins them
+     * where there are none.
+     * @param {number} index @param {number} at
+     */
+    const wornIn = (index, at)=>{
+        if (trials.on !== index)
+        {
+            Object.assign(trials, { on: index, began: at, from: -1, next: at,
+                rate: 0, forMs: TRIAL_LOSS_MS });
+        }
+        const { hereMs, hereRan, thereMs, thereRan } = trials;
+        Object.assign(trials, { hereMs: 0, hereRan: 0, thereMs: 0, thereRan: 0 });
+        if (thereMs < TRIALS_TELL_MS || hereRan === 0)
+        {
+            return false;
+        }
+        // Half by this window: one of a loading door says little by itself.
+        const rate = Math.min(1, thereRan / thereMs / (hereRan / hereMs));
+        trials.rate = trials.rate === 0 ? rate : (trials.rate + rate) / 2;
+        trials.forMs = TRIAL_LOSS_MS / (1 - Math.min(trials.rate, TRIALS_ENOUGH));
+        trialRates.push(Math.round(trials.rate * 100));
+        return trials.rate >= TRIALS_ENOUGH;
+    };
     /** The one that may be it, and for how many windows; the windows it no longer filled.
      * @type {any} */
     let filling = null;
@@ -2059,6 +2134,7 @@ export function createScheduler(options){
             {
                 windowsTurned = 0;
                 caller = stays ? long : null;
+                slowThere = null;
                 cameBack = stays && dweller !== null;
             }
         }
@@ -2084,8 +2160,10 @@ export function createScheduler(options){
         filling = filled === 1 ? fills : null;
         // One that is opening for it, till it is here and has its code.
         comingTo = filling === null || filling === caller ? 0 : needOpening;
-        if (filling === null || filling === caller || windowsFilled < FILLS_FOR)
+        if (filling === null || filling === caller || filling === slowThere
+            || windowsFilled < FILLS_FOR)
         {
+            endTrials();
             return;
         }
         for (let which = 0; which < remotes.length; which++)
@@ -2098,6 +2176,20 @@ export function createScheduler(options){
                     comingTo = remotes[which].index;
                     return;
                 }
+                const row = threadFields.numbers(filling);
+                if (row[CROWDED] - row[WINDOW_CROWDED] < took * GOES_AT_ONCE
+                    && !wornIn(remotes[which].index, at))
+                {
+                    comingTo = remotes[which].index;
+                    if (at - trials.began >= TRIALS_MOST_MS)
+                    {
+                        slowThere = filling;
+                        comingTo = 0;
+                        endTrials();
+                    }
+                    return;
+                }
+                endTrials();
                 dweller = filling;
                 dwellsOn = remotes[which].index;
                 dweller.ranHere = false;
@@ -2177,7 +2269,7 @@ export function createScheduler(options){
             {
                 const row = threadFields.numbers(filling);
                 // Less what its calls would cost it there: that much another would not save.
-                need.crowded(Math.max(0, row[CROWDED] - row[WINDOW_CROWDED]
+                need.crowded(filling === slowThere ? 0 : Math.max(0, row[CROWDED] - row[WINDOW_CROWDED]
                     - callsCost(filling)));
             }
             noteWindow(at - needLooked);
@@ -2185,6 +2277,7 @@ export function createScheduler(options){
         needLooked = at;
         need.look(at, remotes, needOpening !== 0);
         noteAccounts(remotes);
+        needs.accounts[needs.accounts.length - 1] += `~${Math.round(performance.timeOrigin + performance.now())},${Math.round(need.share() * 100)},${Math.round(need.crowd() * 100)},${threads[0]?.crossings ?? 0},${dweller === null ? caller === null ? 0 : 2 : 1},R${trials.on === 0 ? '-' : trialRates[trialRates.length - 1] ?? '?'}`;
         if (byNeed && needs.lost.push(Math.round(need.lost() / 100)) > NEED_SECONDS)
         {
             needs.lost.shift();
@@ -2284,6 +2377,10 @@ export function createScheduler(options){
             {
                 return 0;
             }
+        }
+        else if (thread === filling && trials.from >= 0 && isOpen(remotes, trials.on))
+        {
+            return trials.on;
         }
         if (thread.home !== undefined && allowedOn(thread, thread.home)
             && (thread.home === 0 || isOpen(remotes, thread.home)))
@@ -3081,6 +3178,7 @@ export function createScheduler(options){
     const keptHere = thread=>allowedOn(thread, 0)
         && (concentrated || thread === caller
         || thread === filling && dweller === null && options.fillerBeside !== false
+            && trials.from < 0
         || coupledNow(thread) > COUPLED
         || thread.crossSeen === true && threadFields.numbers(thread)[CROSS] > HOST_BOUND);
 
@@ -3132,6 +3230,7 @@ export function createScheduler(options){
     const choose = (remotes, bell)=>{
         awaitingExecutor = false;
         staying = null;
+        stepTrial();
         const candidates = runnable(chosenCandidates);
         // One whose processor this executor is about to play takes nothing new.
         const free = chosenFree;
@@ -4669,6 +4768,7 @@ export function createScheduler(options){
                 executorNeed: { share: need.share(), lostMs: Math.round(need.lost()),
                     lost: needs.lost.join(' '), accounts: needs.accounts.join(' '),
                     soonAgain: needs.soonAgain, stays: caller?.name ?? null,
+                    trials: trialRates.join(' '), slowThere: slowThere?.name ?? null,
                     changes: needs.changes.map(({ at, index, opened, lostMs })=>
                         ({ atMs: Math.round(at - together.first * 1000), index, opened, lostMs })),
                     spun: Object.fromEntries(needs.spun) },

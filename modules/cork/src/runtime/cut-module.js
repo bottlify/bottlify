@@ -212,6 +212,9 @@ export class Cut {
         this.bytes = bytes;
         /** The batch's key where it turned out to be the whole batch. @type {string | undefined} */
         this.key = undefined;
+        /** The batch it is of and the names of its regions there, by which another executor of the
+         * process asks for it (`takeCompiled`). @type {{ key: string, names: string[] } | null} */
+        this.of = null;
         /** @type {WebAssembly.Instance | null} */
         this.instance = null;
     }

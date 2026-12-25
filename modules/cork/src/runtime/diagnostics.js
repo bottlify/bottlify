@@ -239,6 +239,8 @@ export function createDiagnostics(state){
         missBytes: 0, missFormedOther: 0, missModes: 0, missPrecision: 0, missFloats: 0,
         hitsFormedAgain: 0, formedAsRecorded: 0,
         takenUnformed: 0, storedFormed: 0, sharedModules: 0,
+        // Of `handedOver`: modules another executor of the process compiled, and their bytes.
+        handedModules: 0, handedBytes: 0,
         toStoredRegion: 0, precisionSwitches: 0,
         readSwitches: 0,
         mapSwitches: 0,

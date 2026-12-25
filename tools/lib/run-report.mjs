@@ -471,14 +471,14 @@ export function describeOpenings(opened, frames){
         return ms.length === 0 ? 'not measured' : `${Math.max(...ms).toFixed(1)} ms`;
     };
     return opened.map(({ index, asked, open, ready = open, listed, taken, refused, failed,
-        made = 0 })=>{
+        made = 0, ...rest })=>{
         const code = listed === undefined ? '' : ` with ${taken} of ${listed} regions, ${
             refused} not to be had, ${(made / 1024).toFixed(0)} KB of it made anew${
             failed ? ` (${failed})` : ''}`;
         return `executor ${index} asked for at ${(asked / 1000).toFixed(1)} s, open ${
             (open - asked).toFixed(0)} ms later, to threads ${(ready - open).toFixed(0)} ms after${
             code}: longest frame ${longest(ready, ready + OPENING_MS)} in the 10 s from then, ${
-            longest(ready - OPENING_MS, ready)} in the 10 s before`;
+            longest(ready - OPENING_MS, ready)} in the 10 s before ${JSON.stringify(rest)}`;
     });
 }
 

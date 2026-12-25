@@ -897,7 +897,12 @@ export function createStore(state){
      */
     const moduleWanted = cached=>{
         const key = cached?.moduleKey;
-        return key !== undefined && !batchInstances.has(key) ? key : undefined;
+        if (key === undefined || batchInstances.has(key))
+        {
+            return undefined;
+        }
+        // Another executor's cut with this region in it goes by a name of its own.
+        return rt.handedCut(key, cached?.exportName ?? 'r0') ?? key;
     };
     /** A batch module's record as the store answered it: its module's bytes, or none.
      * @param {Uint8Array | null} bytes */
@@ -943,7 +948,13 @@ export function createStore(state){
         const names = namesOf(wanted);
         const cut = cutWorth(module, names, spentOn(key));
         noteCut(key, names.size, cut?.length ?? null, module.length);
-        return cut === null ? keep(module) : new Cut(cut);
+        if (cut === null)
+        {
+            return keep(module);
+        }
+        const made = new Cut(cut);
+        made.of = { key, names: [...names] };
+        return made;
     };
     /** @param {(import('./cache.js').CachedRegion | null)[]} wanted */
     const namesOf = wanted=>new Set(wanted.map(one=>one?.exportName ?? 'r0'));
@@ -988,6 +999,7 @@ export function createStore(state){
             return made.module;
         } };
         const cut = new Cut(making);
+        cut.of = { key, names: [...names] };
         return cut;
     };
     /**
@@ -1039,6 +1051,11 @@ export function createStore(state){
      *     | Promise<import('./state.js').StoredModule | Cut | null>}
      */
     const storedModule = (store, key, wanted, bytes = name=>store.get(name))=>{
+        const over = rt.cutNamed(key);
+        if (over !== undefined)
+        {
+            return over;
+        }
         const compiled = sharedModule(key);
         if (compiled !== undefined)
         {
@@ -1401,7 +1418,7 @@ export function createStore(state){
                 any = true;
                 const key = lookup.wanted[lookup.modules.size];
                 const module = storedModule(store, key,
-                    lookup.cached.filter(cached=>cached?.moduleKey === key), one);
+                    lookup.cached.filter(cached=>moduleWanted(cached) === key), one);
                 if (module === undefined || module instanceof Promise)
                 {
                     return 'later';
@@ -1507,7 +1524,7 @@ export function createStore(state){
                     // Its batch's module, unless this run instantiated it already.
                     settle(one, cached, batchKey === undefined ? undefined
                         : await moduleOf(batchKey,
-                            records.filter(record=>record?.moduleKey === batchKey)));
+                            records.filter(record=>moduleWanted(record) === batchKey)));
                 }
                 catch {
                     settle(one, null);

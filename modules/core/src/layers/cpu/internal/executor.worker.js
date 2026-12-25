@@ -161,6 +161,13 @@ const side = linkSide({ handlers: { translator: loans.handlers, worker: {
         reportsAsked.push({ resolve, whole });
     }) : report(whole)),
     warm: (/** @type {number[]} */ list, /** @type {number} */ mostMs)=>warm(list, mostMs),
+    // Asked once the modules of its round were posted, which may come after this.
+    compiled: (/** @type {number} */ round)=>handOver.of(round),
+    warmed: ()=>{
+        const host = /** @type {ReturnType<typeof createCorkHost>} */ (running);
+        host.takeCompiled(null);
+        return host.handedOver();
+    },
 } }, lost: detail=>{
     if (opened !== null)
     {
@@ -169,10 +176,34 @@ const side = linkSide({ handlers: { translator: loans.handlers, worker: {
 } });
 /** Puts what its translator made and took ready into its words. @type {(() => void) | null} */
 let tellCode = null;
+/** The process's executor's compiled modules, posted as objects, a round at a time: V8 runs one
+ * machine code in both threads, as optimised as it was there, where the same code of other bytes is
+ * compiled anew, starts slow and is held twice. */
+const handOver = {
+    came: 0,
+    /** @type {{ round: number, resolve: () => void } | null} */
+    waits: null,
+    take(/** @type {number} */ round, /** @type {any[]} */ modules){
+        running?.takeCompiled(modules);
+        handOver.came = round;
+        if (handOver.waits !== null && handOver.waits.round <= round)
+        {
+            handOver.waits.resolve();
+            handOver.waits = null;
+        }
+    },
+    of: (/** @type {number} */ round)=>(handOver.came >= round ? undefined
+        : new Promise(resolve=>{
+            handOver.waits = { round, resolve: ()=>resolve(undefined) };
+        })),
+};
 /** How often regions asked for ahead are looked for, in ms: a batch takes some 40. */
 const WARM_LOOK_MS = 10;
 /** How many are out at once: a few batches. By all at once a batch waits for its slowest read. */
 const WARM_AT_ONCE = 512;
+/** After how many ms with none come the rest is not waited for: one of 1,500 may never come, and the
+ * thread it was for stood by an empty executor for ten seconds. */
+const WARM_STILL_MS = 400;
 /**
  * Takes the regions `list` names (`enteredLately`) before a thread runs them here, for `mostMs`
  * at most: how many are here and how many are not to be had. One not asked for by then comes as
@@ -185,6 +216,8 @@ const warm = async(list, mostMs)=>{
     const host = /** @type {ReturnType<typeof createCorkHost>} */ (running);
     const until = performance.now() + mostMs;
     const told = { taken: 0, refused: 0 };
+    // The first may take its time: a batch is read off the disk.
+    let cameAt = Infinity;
     host.followProgram();
     /** Those out, as `list` has them. @type {number[]} */
     let out = [];
@@ -198,6 +231,7 @@ const warm = async(list, mostMs)=>{
         else
         {
             told[here ? 'taken' : 'refused']++;
+            cameAt = performance.now();
         }
     };
     for (let next = 0;;)
@@ -212,7 +246,8 @@ const warm = async(list, mostMs)=>{
         {
             look(list[next], list[next + 1]);
         }
-        if (out.length === 0 || performance.now() >= until)
+        if (out.length === 0 || performance.now() >= until
+            || performance.now() - cameAt >= WARM_STILL_MS)
         {
             tellCode?.();
             return told;
@@ -587,7 +622,8 @@ function bind(listen){
                 throw e;
             });
         });
-    listen(loans.receive);
+    listen(message=>(message?.type === 'compiled-modules' ? handOver.take(message.round, message.modules)
+        : loans.receive(message)));
 }
 
 if (typeof self !== 'undefined' && typeof (/** @type {any} */ (self)).postMessage === 'function')

@@ -660,6 +660,10 @@ export function createCorkRuntime(env){
                 note(eip, top, hotness);
             }
         },
+        compiledLately: rt.compiledLately,
+        takeCompiled: rt.takeCompiled,
+        /** The modules taken of those another executor handed over, and their bytes. */
+        handedOver: ()=>({ modules: counts.handedModules, bytes: counts.handedBytes }),
         /** Where the program ran lately, for an executor that is to run it next: each region's
          * entry and x87 top, one after the other. @returns {number[]} */
         enteredLately(){

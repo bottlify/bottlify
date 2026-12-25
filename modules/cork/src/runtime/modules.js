@@ -10,6 +10,7 @@
  * compiled code, even when the engine has not collected anything yet.
  */
 
+import { Cut } from './cut-module.js';
 import { TIER_SLOT, mathImports } from '../emit/region.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
@@ -149,6 +150,15 @@ export function createModules(state){
     // Charge through it only after confirming the exact compiled object is still there.
     /** @type {WeakMap<WebAssembly.Instance, WebAssembly.Module> | null} */
     const sources = sharedModules?.paid ? new WeakMap() : null;
+    /** Each instance's compiled module, for an executor it is handed to (`compiledLately`).
+     * @type {WeakMap<WebAssembly.Instance, WebAssembly.Module>} */
+    const compiledOf = new WeakMap();
+    /** Of which batch and regions an instance is a cut.
+     * @type {WeakMap<WebAssembly.Instance, { key: string, names: string[] }>} */
+    const cutsOf = new WeakMap();
+    /** What another executor handed over, by store key, while this one takes the program's code
+     * ahead. @type {Map<string, { module: WebAssembly.Module, bytes: number }> | null} */
+    let handed = null;
     let nextTable = resumable ? TIER_SLOT + 1 : 0;
     /**
      * The instances and compiled modules this runtime made, and of them those the engine
@@ -731,6 +741,7 @@ export function createModules(state){
             lives.instances++;
             whenCollected(instance, countCollected, lives, null);
             instanceBytes.set(instance, bytes);
+            compiledOf.set(instance, compiled);
             sources?.set(instance, compiled);
             placeModule(instance);
             return instance;
@@ -773,21 +784,96 @@ export function createModules(state){
             keepsModulesFor.hold?.(key, module, bytes);
         }
     };
+    /** The keys taken of `handed`: a module is counted once. @type {Set<string>} */
+    const handedTaken = new Set();
     /**
-     * A batch module another runtime sharing the store compiled, or undefined.
+     * A batch module another runtime sharing the store compiled, or another executor of the
+     * process handed over (`takeCompiled`), or undefined.
      * @param {string} key
      */
     const sharedModule = key=>{
-        const one = sharedModules?.get(key, rt.nowMs());
+        const over = handed?.get(key);
+        const one = over ?? sharedModules?.get(key, rt.nowMs());
         if (one === undefined)
         {
             return undefined;
         }
-        counts.sharedModules++;
+        if (over === undefined)
+        {
+            counts.sharedModules++;
+        }
+        else if (!handedTaken.has(key))
+        {
+            handedTaken.add(key);
+            counts.handedModules++;
+            counts.handedBytes += over.bytes;
+        }
         compiledBytes.set(one.module, one.bytes);
         return one.module;
     };
+    /**
+     * The compiled modules held with a region the program entered lately, by the key they are
+     * stored under: the same machine code, as far as it was optimised, for an executor that is to
+     * run it. One known by no key can not be asked for.
+     *
+     * @returns {{ key: string, module: WebAssembly.Module, bytes: number }[]}
+     */
+    const compiledLately = ()=>{
+        const modules = [];
+        for (const { instance, bytes, records } of heldModules.values())
+        {
+            const module = compiledOf.get(instance);
+            const key = instanceKeys.get(instance);
+            const cut = key === undefined ? cutsOf.get(instance) : undefined;
+            if (module !== undefined && (key !== undefined || cut !== undefined)
+                && [...records].some(({ entry })=>rt.entered.lately(entry)))
+            {
+                modules.push({ key: key ?? /** @type {any} */ (cut).key, module, bytes,
+                    names: cut?.names });
+            }
+        }
+        return modules;
+    };
+    /** The cuts handed over, by the name each goes by, and that name by batch and region.
+     * @type {Map<string, Cut>} */
+    let cuts = new Map();
+    /** @type {Map<string, string>} */
+    let cutNames = new Map();
+    /** Takes what `compiledLately` named, until told null: then what was not asked for goes.
+     * @param {{ key: string, module: WebAssembly.Module, bytes: number, names?: string[] }[]
+     *     | null} modules */
+    const takeCompiled = modules=>{
+        handed = modules && new Map(modules.filter(({ names })=>names === undefined)
+            .map(({ key, module, bytes })=>[key, { module, bytes }]));
+        cuts = new Map();
+        cutNames = new Map();
+        for (const [at, { key, module, bytes, names }] of (modules ?? []).entries())
+        {
+            if (names === undefined)
+            {
+                continue;
+            }
+            const cut = new Cut({ length: bytes, ahead: true, start: async()=>{
+                counts.handedModules++;
+                counts.handedBytes += bytes;
+                return module;
+            } });
+            cut.of = { key, names };
+            cuts.set(`${key}#${at}`, cut);
+            names.forEach(name=>cutNames.set(`${key}/${name}`, `${key}#${at}`));
+        }
+    };
     return {
+        /** @param {string} key @param {string} name  a region's in the batch @returns {string | undefined} */
+        handedCut: (key, name)=>cutNames.get(`${key}/${name}`),
+        /** @param {string} name */
+        cutNamed: name=>cuts.get(name),
+        /** @param {WebAssembly.Instance} instance @param {{ key: string, names: string[] }} of */
+        noteCutOf(instance, of){
+            cutsOf.set(instance, of);
+        },
+        compiledLately,
+        takeCompiled,
         /** What `lives` counts, or null where the engine tells no collection. */
         moduleLives: ()=>(tellsCollected ? { ...lives } : null),
         bindFunction,

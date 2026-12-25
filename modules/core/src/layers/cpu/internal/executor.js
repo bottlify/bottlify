@@ -662,6 +662,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         }
     };
     const loans = translatorSender(link, worker);
+    /** How often it was handed compiled modules (`warm`). */
+    let rounds = 0;
     const executor = {
         index,
         /**
@@ -857,9 +859,12 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * game's thread waited 20 s for half its code. After `mostMs` the rest comes as it is met.
          *
          * @param {number[]} list @param {number} mostMs
-         * @returns {Promise<{ listed: number, taken: number, refused: number }>}
+         * @param {{ key: string, module: WebAssembly.Module, bytes: number }[]} [compiled]  the
+         *     modules that code lies in as the process's executor runs them (`compiledLately`)
+         * @returns {Promise<{ listed: number, taken: number, refused: number,
+         *     handed: { modules: number, bytes: number } }>}
          */
-        async warm(list, mostMs){
+        async warm(list, mostMs, compiled = []){
             // Code is made by the state of the processor it is to run on, its stack's bounds and
             // its x87 precision: the thread's that runs now, as if it stood there already. Not over
             // one that does run there: it has a state of its own.
@@ -867,8 +872,12 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             {
                 theirBlock.set(host.block());
             }
-            return { listed: list.length / 2,
-                ...await answerOf(link.call('worker', 'warm', [list, mostMs])) };
+            const round = ++rounds;
+            worker.post({ type: 'compiled-modules', round, modules: compiled }, []);
+            await answerOf(link.call('worker', 'compiled', [round]));
+            const told = await answerOf(link.call('worker', 'warm', [list, mostMs]));
+            return { listed: list.length / 2, ...told,
+                handed: await answerOf(link.call('worker', 'warmed', [])) };
         },
         lendTranslator: loans.lend,
         recallTranslator: loans.recall,

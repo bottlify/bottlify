@@ -2270,16 +2270,17 @@ test('a shared turn is counted in the same interval it contributes to the total'
  *     `handed` waits for the long thread, which wakes it at each of its calls into the host.
  * @param {{ others: Other[], home: number, first?: 'long' | 'others' | 'none', ms?: number,
  *     fillerBeside?: boolean, setUp?: (long: any) => void, calls?: (ms: number) => number,
- *     codeAt?: number,
+ *     codeAt?: number, wears?: number,
  *     rounds?: { work: number, wait: number }, rests?: [number, number] }} how  `rounds`: the
  *     long one waits so after each; `rests`: it waits from the one ms to the other. `calls`: how
  *     many calls into the host it makes a ms at that ms, counted and no more. `codeAt`: from
- *     which ms the second executor has the code.
+ *     which ms the second executor has the code. `wears`: in how many ms there it comes from a
+ *     tenth of its rate to the whole.
  *     The long thread's home; the others' is this executor. `first`: who runs before the rest
  *     begin, the long one for a ms, the others for a tenth of the time, so their visits are known.
  */
 function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBeside, setUp,
-    rounds, rests, calls = ()=>1, codeAt = 0 })
+    rounds, rests, calls = ()=>1, codeAt = 0, wears = 0 })
 {
     const PER_MS = 800_000;
     let wall = 0;
@@ -2292,6 +2293,10 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
     /** What the long thread ran on this executor, in ms, and since its last call from here. */
     let hereMs = 0;
     let sinceCall = 0;
+    /** Ms the long thread was on the second executor, and what each 50 ms of the run lost by it. */
+    let thereMs = 0;
+    /** @type {number[]} */
+    const lost = [];
     /** What each thread did, in ms. @type {Map<any, number>} */
     const did = new Map();
     /** Starts of the others on the second executor, by the ms they came. @type {number[]} */
@@ -2344,12 +2349,13 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
     };
     // The second executor's slice: a stretch of a call's length at a time, or a turn's.
     const STRETCH = 0.2;
-    const slice = { thread: /** @type {any} */ (null), until: Infinity };
+    const slice = { thread: /** @type {any} */ (null), until: Infinity, ran: 0 };
     const remote = { index: 1, busy: ()=>slice.thread !== null, ending: ()=>false,
         start: ()=>{
             slice.thread = [long, ...visits.keys()].find(thread=>
                 thread.state === ThreadState.RUNNING);
             slice.until = wall + STRETCH;
+            slice.ran = 0;
             placements += slice.thread === long ? 1 : 0;
             if (slice.thread !== long)
             {
@@ -2362,7 +2368,16 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
                 return null;
             }
             const { thread } = slice;
-            const waits = ran(thread, STRETCH);
+            let did = STRETCH;
+            if (thread === long)
+            {
+                thereMs += STRETCH;
+                did *= wears === 0 ? 1 : Math.min(1, 0.1 + 0.9 * thereMs / wears);
+                const at = Math.floor(wall / 50);
+                lost[at] = (lost[at] ?? 0) + STRETCH - did;
+            }
+            const waits = ran(thread, did);
+            slice.ran += did;
             if (thread === long)
             {
                 fromSleep += slept ? 1 : 0;
@@ -2375,7 +2390,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
             }
             slice.thread = null;
             slice.until = Infinity;
-            return { instructions: STRETCH * PER_MS, fault: null };
+            return { instructions: slice.ran * PER_MS, fault: null };
         } };
     const bell = { rung: ()=>0, hold(){
         goOn = false;
@@ -2444,7 +2459,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
         sched.runOnce();
     }
     return { placements, fromSleep, hereMs, on: sched.processorOf(long),
-        fills: sched.diagnostics().fills, visitsThere, long: did.get(long) ?? 0,
+        fills: sched.diagnostics().fills, visitsThere, lost, long: did.get(long) ?? 0,
         recalls: sched.diagnostics().recalls,
         other: [...visits.keys()].reduce((sum, thread)=>sum + (did.get(thread) ?? 0), 0) };
 }
@@ -2524,6 +2539,15 @@ test('a thread that fills an executor stays where its calls are answered while i
     assert.equal(steps(200, 3), 1, 'by 200 ms between three thousand calls a second and one');
     // Loads of three seconds, three apart: there, and back for good.
     assert.equal(steps(3000, 10), 2);
+    // Slow there till it has run there for a second, it goes by degrees: no 50 ms loses it more than
+    // a trial may, but the last.
+    const slow = besideLong({ home: 0, ms: 40_000, others, wears: 1000 });
+    assert.deepEqual([slow.fills.on, slow.fills.moves], [1, 1]);
+    const most = Math.max(...slow.lost.filter(ms=>ms > 0));
+    assert.ok(most <= 12, `${most} ms lost of 50, at the most`);
+    // One that never comes to its rate there stays here.
+    const never = besideLong({ home: 0, ms: 50_000, others, wears: 1e7 });
+    assert.deepEqual([never.fills.thread, never.fills.moves], [null, 0]);
     // It waits here for its code to be there.
     const late = besideLong({ home: 0, ms: 20_000, others, codeAt: 9000 });
     assert.deepEqual([late.fills.on, late.fills.moves], [1, 1]);
