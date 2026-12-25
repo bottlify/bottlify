@@ -5,6 +5,7 @@
  */
 
 import { FilesUnread } from '../../system/files-unread.js';
+import { createRecent } from '../../system/recent.js';
 import { ErrorCode, fsError } from './internal/errors.js';
 import { fetchToSave } from './internal/fetch-to-save.js';
 import { Disposition, SeekFrom, createFileTable, createSharing } from './internal/handles.js';
@@ -38,6 +39,20 @@ const splitComponents = path=>path.split(/[\\/]/).filter(Boolean);
  */
 const onDrive = (drive, path)=>(/\/|^\\|\\\\|\\$/.test(path)
     ? formatPath(drive, splitComponents(path)) : `${drive}:\\${path}`);
+
+/**
+ * What a tree said of a name, this caller's own, with its places on the drive.
+ *
+ * @param {any} entry @param {string} drive @param {readonly string[]} components
+ * @param {string} [name]  of an entry in the folder they lead to
+ */
+function onVolume(entry, drive, components, name){
+    const path = `${drive}:\\${components.join('\\')}`;
+    entry.path = name === undefined ? path : components.length === 0 ? path + name
+        : `${path}\\${name}`;
+    entry.identity = onDrive(drive, entry.identity);
+    return entry;
+}
 
 /** How often a read asks again for blocks it had fetched, before it fails. */
 const MISS_FETCHES = 5;
@@ -517,10 +532,9 @@ export function createFilesystemModule(){
             // relative path resolves to something even before anyone sets it.
             state.directories = createDirectoryState({ drive: [...state.drives.keys()][0] });
 
-            /** Where each path lies that `resolve` answers again, for the next question of it.
-             * @type {WeakMap<object, { tree: any, drive: string, components: string[],
-             *     key: string }>} */
-            const located = new WeakMap();
+            /** Where the last paths resolved lie, for the next question of each.
+             * @type {ReturnType<typeof createRecent<object, any>>} */
+            const located = createRecent(4);
             /**
              * @param {string} path
              * @param {boolean} [allowWildcard]
@@ -561,7 +575,8 @@ export function createFilesystemModule(){
                 // Not a pattern's: only an enumeration may ask of one.
                 if (!resolved.wildcard)
                 {
-                    located.set(resolved, at);
+                    located.keep(resolved, at);
+                    tree.remember?.(at.components);
                 }
                 return at;
             };
@@ -982,8 +997,7 @@ export function createFilesystemModule(){
                     }
                     const { tree, drive, components } = locate(path);
                     const entry = tree.stat(components);
-                    return entry ? { ...entry, path: formatPath(drive, components),
-                        identity: onDrive(drive, entry.identity) } : null;
+                    return entry && onVolume(entry, drive, components);
                 },
 
                 /**
@@ -1097,11 +1111,7 @@ export function createFilesystemModule(){
                         : { directory: path, pattern };
                     const { tree, drive, components } = locate(split.directory);
                     return tree.list(components, split.pattern ?? undefined).map(
-                        (/** @type {any} */ entry)=>({
-                            ...entry,
-                            path: formatPath(drive, [...components, entry.name]),
-                            identity: onDrive(drive, entry.identity),
-                        }));
+                        (/** @type {any} */ entry)=>onVolume(entry, drive, components, entry.name));
                 },
 
                 /** @param {string} path @returns {boolean} true when it was created. */

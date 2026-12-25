@@ -20,6 +20,7 @@
  */
 
 import { ErrorCode, fsError } from './errors.js';
+import { createRecent } from '../../../system/recent.js';
 import { foldName } from '../../../system/text.js';
 
 /**
@@ -56,7 +57,7 @@ const usableName = name=>{
 export { foldName };
 
 /** @param {string} name */
-const hasWildcard = name=>name.includes('*') || name.includes('?');
+export const hasWildcard = name=>name.includes('*') || name.includes('?');
 
 /**
  * Strips what Win32 strips from a component before looking it up: trailing dots
@@ -284,9 +285,10 @@ export function splitPattern(text){
  * @param {string} name
  * @returns {boolean}
  */
-export function matchName(pattern, name){
-    const p = foldName(pattern);
-    const n = foldName(name);
+export const matchName = (pattern, name)=>matchFolded(foldName(pattern), foldName(name));
+
+/** `matchName` of a pattern and a name folded already. @param {string} p @param {string} n */
+export function matchFolded(p, n){
 
     /**
      * @param {number} pi
@@ -352,9 +354,6 @@ export function matchName(pattern, name){
     return from(0, 0);
 }
 
-/** The paths a process is known to have asked about lately (`resolve`). */
-const RECENT_PATHS = 8;
-
 /**
  * The process's current directory, kept the way Win32 keeps it: one current
  * drive, plus a directory remembered separately for every drive visited. That
@@ -368,14 +367,9 @@ export function createDirectoryState({ drive = 'C', directory = [] } = {}){
     /** @type {Map<string, string[]>} */
     const current = new Map([[drive.toUpperCase(), [...directory]]]);
     let active = drive.toUpperCase();
-    /** The last texts resolved and what each came to, until a current directory moves: one call
-     * of a program asks the volume several things of one path, and a program that looks for a
-     * file before every step looks for the same few.
-     * @type {{ text: string, resolved: Readonly<ResolvedPath> }[]} */
-    const recent = [];
-    /** The place of the one asked for last, and of the one let go of next. */
-    let last = 0;
-    let oldest = 0;
+    /** What the last texts came to, until a current directory moves.
+     * @type {ReturnType<typeof createRecent<string, Readonly<ResolvedPath>>>} */
+    const recent = createRecent(4);
 
     return {
         drive: ()=>active,
@@ -394,8 +388,7 @@ export function createDirectoryState({ drive = 'C', directory = [] } = {}){
         setCurrent(letter, components){
             active = letter.toUpperCase();
             current.set(active, [...components]);
-            recent.length = 0;
-            oldest = 0;
+            recent.clear();
         },
 
         /**
@@ -406,33 +399,22 @@ export function createDirectoryState({ drive = 'C', directory = [] } = {}){
          * @returns {Readonly<ResolvedPath>}
          */
         resolve(text){
-            if (recent[last]?.text === text)
+            const known = recent.get(text);
+            if (known !== undefined)
             {
-                return recent[last].resolved;
-            }
-            for (let at = 0; at < recent.length; at++)
-            {
-                if (recent[at].text === text)
-                {
-                    last = at;
-                    return recent[at].resolved;
-                }
+                return known;
             }
             const parsed = parsePath(text);
             const letter = parsed.drive ?? active;
             const base = parsed.rooted ? [] : (current.get(letter) ?? []);
             const components = normalise(base.length === 0 ? parsed.components
                 : [...base, ...parsed.components]);
-            const resolved = Object.freeze({
+            return recent.keep(text, Object.freeze({
                 drive: letter,
                 components: /** @type {string[]} */ (Object.freeze(components)),
                 device: parsed.device,
                 wildcard: parsed.wildcard,
-            });
-            last = oldest;
-            recent[last] = { text, resolved };
-            oldest = (oldest + 1) % RECENT_PATHS;
-            return resolved;
+            }));
         },
     };
 }

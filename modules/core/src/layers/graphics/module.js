@@ -7,7 +7,6 @@
 import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
 import { reportedBufferTotals } from './buffer-totals.js';
-import { createBackend } from './webgpu/backend.js';
 import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss } from './webgpu/loss.js';
 import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
@@ -569,6 +568,7 @@ export function createGraphicsModule(){
             if (device?.device)
             {
                 watchDevice();
+                await apiCode.load('webgpu');
             }
             /**
              * Has this thread's own GPU device made: a run whose graphics worker draws and
@@ -581,7 +581,8 @@ export function createGraphicsModule(){
                 {
                     return null;
                 }
-                return Promise.resolve(device?.openDevice?.()).then(made=>{
+                return Promise.all([device?.openDevice?.(),
+                    apiCode.load('webgpu')]).then(([made])=>{
                     if (!made)
                     {
                         throw new Error('no GPU device is to be had on this thread');
@@ -1194,7 +1195,7 @@ export function createGraphicsModule(){
                             throw new Error(
                                 'graphics: no GPU device was supplied to this build');
                         }
-                        state.backend = createBackend({
+                        state.backend = apiCode.get('webgpu').createBackend({
                             device: device.device,
                             queue: device.queue,
                             presentTo: device.presentTo,

@@ -162,8 +162,6 @@ const FILE_PIPE_LOCAL_INFORMATION = 24;
 
 /** Where a pipe's names begin, in the namespace's own spelling. */
 const PREFIXES = ['\\\\.\\pipe\\', '\\\\?\\pipe\\'];
-/** Each one's length. */
-const PIPE_PREFIX = 9;
 /** The run's table keys pipes under this, which no event or mutex name begins with. */
 const TABLE_PREFIX = 'pipe:';
 
@@ -173,13 +171,16 @@ const NAME_BYTES = 520;
 /** What a server end's client is, by its handle (`functions[PIPE_CLIENT]`). */
 export const PIPE_CLIENT = Symbol('pipeClient');
 
+/** Whether a name is one of the pipe device's. @param {string} lower  the name in lower case */
+const hasPipePrefix = lower=>PREFIXES.some(prefix=>
+    lower.startsWith(prefix) && lower.length > prefix.length);
+
 /**
  * Whether a name is a pipe's, as CreateFile is handed one.
  *
  * @param {string} name
  */
-export const isPipeName = name=>name.length > PIPE_PREFIX && name.charCodeAt(0) === 92
-    && PREFIXES.includes(name.slice(0, PIPE_PREFIX).toLowerCase());
+export const isPipeName = name=>name.startsWith('\\\\') && hasPipePrefix(name.toLowerCase());
 
 /**
  * A pipe's name in the object namespace - `\??\pipe\` (or `\DosDevices\`,

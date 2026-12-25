@@ -79,6 +79,11 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'nod
 import { join } from 'node:path';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parsePe, readImports, rvaToFileOffset }
+    from '../../modules/core/src/layers/loader/internal/pe.js';
+import { listResources, loadString }
+    from '../../modules/core/src/layers/loader/internal/resources.js';
+import { newerLibrary } from '../../modules/core/src/layers/win32/kernel32/versions.js';
 import { isMain } from '../lib/common.mjs';
 
 const ROOT = new URL('../../', import.meta.url);
@@ -154,12 +159,19 @@ export const PRESETS = {
 export const WINDOWS_10_LIBRARIES = new Set(['combase', 'shcore']);
 
 /**
- * @param {string} module
+ * By the library's name, and by what its test program imports: one that needs a library newer
+ * than Windows 7 would stop as it loads there, and be counted as a gap of ours.
+ *
+ * @param {string} module @param {string[]} [imports]  of its test program
  * @returns {'win7' | 'win10'}
  */
-export function windowsOf(module){
-    return WINDOWS_10_LIBRARIES.has(module) || module.startsWith('windows.') ? 'win10' : 'win7';
+export function windowsOf(module, imports = []){
+    return WINDOWS_10_LIBRARIES.has(module) || module.startsWith('windows.')
+        || newerLibrary(imports) ? 'win10' : 'win7';
 }
+
+/** @param {Uint8Array} exe */
+const importsOf = exe=>readImports(exe, parsePe(exe, { wide: true })).map(table=>table.dll);
 
 /**
  * @typedef {Object} FailedCheck
@@ -428,10 +440,6 @@ const EXPECTED_MISSING = new Set(['ntdll.dll!wine_server_call']);
  * @returns {Promise<Uint8Array | null>}
  */
 export async function extractTest(winetest, module){
-    const { parsePe, rvaToFileOffset } = await import(
-        '../../modules/core/src/layers/loader/internal/pe.js');
-    const { listResources } = await import(
-        '../../modules/core/src/layers/loader/internal/resources.js');
     const image = parsePe(winetest, { wide: true });
     const wanted = `${module}_test.exe`.toUpperCase();
     const found = listResources(winetest, image)
@@ -451,8 +459,6 @@ export async function extractTest(winetest, module){
  * @returns {Promise<string | null>}
  */
 async function buildId(winetest){
-    const { parsePe } = await import('../../modules/core/src/layers/loader/internal/pe.js');
-    const { loadString } = await import('../../modules/core/src/layers/loader/internal/resources.js');
     return loadString(winetest, parsePe(winetest, { wide: true }), 1);
 }
 
@@ -463,7 +469,6 @@ async function buildId(winetest){
  * @returns {Promise<Width>}
  */
 export async function widthOf(winetest){
-    const { parsePe } = await import('../../modules/core/src/layers/loader/internal/pe.js');
     return parsePe(winetest, { wide: true }).bits === 64 ? 'x86-64' : 'i386';
 }
 
@@ -1230,7 +1235,8 @@ async function main(){
             bundles.set(module, packTest(module, exePath,
                 options.build === WINETEST.x64));
         }
-        const machine = { ...settings, windows: options.windows ?? windowsOf(module) };
+        const machine = { ...settings, windows: options.windows
+            ?? windowsOf(module, importsOf(exe)) };
         let names = tests;
         if (!names)
         {

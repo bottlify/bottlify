@@ -1310,9 +1310,6 @@
  "modules/core/src/layers/win32/kernel32/mountmgr.js": [
   "mountManagerControl"
  ],
- "modules/core/src/layers/win32/kernel32/name-expression.js": [
-  "a list to change over"
- ],
  "modules/core/src/layers/win32/kernel32/object-directories.js": [
   "handler",
   "handler"
