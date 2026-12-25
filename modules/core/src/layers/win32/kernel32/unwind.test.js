@@ -7,7 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
-import { UNW_FLAG, createUnwinder, stackOf } from './unwind.js';
+import { stepsThroughPromises } from '../../../system/steps.js';
+import { copyContext, createUnwinder, stackOf, UNW_FLAG } from './unwind.js';
+
+/** UNWIND_CODE's second byte: UWOP_SAVE_XMM128 of xmm6. */
+const UWOP_SAVE_XMM6 = 8 | 6 << 4;
 
 /**
  * A chunk of guest memory a test writes structures into and the unwinder
@@ -323,35 +327,33 @@ test('a range a JIT installs a callback for is looked up through the callback', 
     m.putD(entry, 0x100);
     m.putD(entry + 4, 0x200);
     m.putD(entry + 8, 0x300);
-    const walker = { name: 'walker' };
     /** @type {number[][]} */
     const asked = [];
-    const unwinder = createUnwinder({ ...m.host(), callGuest: async(callback, args, thread)=>{
-        asked.push([callback, ...args]);
-        assert.equal(thread, walker, 'on the thread whose walk asks');
-        return args[0] >= base + 0x100 && args[0] < base + 0x200 ? entry : 0;
-    } });
+    const unwinder = createUnwinder(m.host());
+    const resolve = (/** @type {number} */ pc)=>stepsThroughPromises(unwinder.resolve(pc),
+        async({ entry: callback, args })=>{
+            asked.push([callback, ...args]);
+            return args[0] >= base + 0x100 && args[0] < base + 0x200 ? entry : 0;
+        });
     assert.equal(unwinder.install(0x150002, base, 0x1000, 0x7000, 0x8000), false,
         'an identifier without its low two bits set is refused');
     assert.equal(unwinder.install(0x150003, base, 0x1000, 0x7000, 0x8000), true);
     assert.equal(unwinder.known(base + 0x180), true, 'the range is code the walk knows');
     assert.equal(unwinder.lookup(base + 0x180), null, 'not without asking the callback');
 
-    const found = await unwinder.resolve(base + 0x180, walker);
+    const found = await resolve(base + 0x180);
     assert.deepEqual([found?.begin, found?.end, found?.unwindInfo],
         [base + 0x100, base + 0x200, base + 0x300]);
     assert.deepEqual(asked, [[0x7000, base + 0x180, 0x8000]]);
-    assert.equal(await unwinder.resolve(base + 0x800, walker), null,
-        'the callback answering NULL');
-    assert.equal(await unwinder.resolve(0x41000, walker), null,
-        'outside the range it is not asked');
+    assert.equal(await resolve(base + 0x800), null, 'the callback answering NULL');
+    assert.equal(await resolve(0x41000), null, 'outside the range it is not asked');
     assert.equal(asked.length, 2);
 
     assert.equal(unwinder.remove(0x150003), true, 'RtlDeleteFunctionTable by the identifier');
     assert.equal(unwinder.known(base + 0x180), false);
 });
 
-test('a growable table is searched by its entries in use, as the program grows it', async()=>{
+test('a growable table is searched by its entries in use, as the program grows it', ()=>{
     const m = machine();
     const base = 0x170000;
     const table = 0x180000;
@@ -362,7 +364,7 @@ test('a growable table is searched by its entries in use, as the program grows i
     });
     const unwinder = createUnwinder(m.host());
     const handle = unwinder.addGrowable(table, 1, 2, base, base + 0x1000);
-    assert.equal((await unwinder.resolve(base + 0x18, null))?.begin, base + 0x10);
+    assert.equal(unwinder.lookup(base + 0x18)?.begin, base + 0x10);
     assert.equal(unwinder.lookup(base + 0x38), null, 'the second entry is not in use yet');
     unwinder.grow(handle, 2);
     assert.equal(unwinder.lookup(base + 0x38)?.unwindInfo, base + 0xa0);
@@ -370,4 +372,25 @@ test('a growable table is searched by its entries in use, as the program grows i
     assert.equal(unwinder.lookup(base + 0x38)?.begin, base + 0x30, 'past the maximum: unchanged');
     unwinder.deleteGrowable(handle);
     assert.equal(unwinder.lookup(base + 0x18), null);
+});
+
+test('a copy of a context keeps its XMM registers when the walk restores one a frame saved', ()=>{
+    // UWOP_SAVE_XMM128 of xmm6 at [rsp + 0x20], under an allocation of 0x40.
+    const m = machine();
+    const info = 0x42000;
+    m.put(info, [1, 9, 3, 0]);
+    m.put(info + 4, [9, UWOP_SAVE_XMM6, 2, 0, 4, 0x02 | (7 << 4)]);
+    m.addFunction(0x41000, 0x41100, info);
+    const rsp = 0x100000;
+    m.put(rsp + 0x20, new Array(16).fill(0xab));
+    m.putQ(rsp + 0x40, 0x40780n);
+    const ctx = context(rsp);
+    const before = copyContext(ctx);
+    const unwinder = createUnwinder(m.host());
+    unwinder.virtualUnwind(UNW_FLAG.EHANDLER, /** @type {any} */ (unwinder.lookup(0x41050)),
+        0x41050, ctx);
+    assert.deepEqual([...ctx.xmm.subarray(96, 112)], new Array(16).fill(0xab),
+        'the caller\'s xmm6');
+    assert.ok(before.xmm.every(byte=>byte === 0), 'the frame\'s own registers as they were');
+    assert.equal(before.gpr[4], BigInt(rsp));
 });

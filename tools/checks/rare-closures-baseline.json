@@ -37,8 +37,8 @@
  ],
  "modules/core/src/layers/bridge/module.js": [
   "diagnostics",
-  "holdForFault",
-  "suspend"
+  "enter",
+  "holdForFault"
  ],
  "modules/core/src/layers/bridge/replay.js": [
   "trapFor"
@@ -294,7 +294,6 @@
   "drawText",
   "handSnapshots",
   "keyStages",
-  "madeBuffer",
   "mixedPiecesOf",
   "narrowed",
   "own",
@@ -408,7 +407,6 @@
   "alphaBlend",
   "bitBlt",
   "clear",
-  "clipped",
   "drawPicture",
   "ellipse",
   "extTextOutA",
@@ -637,12 +635,12 @@
   "(anonymous)",
   "glReadPixels",
   "glReadnPixels",
+  "once",
   "pixelFormatAttributes",
   "ringOf",
   "vectorReader",
   "wglBindTexImageARB",
   "wglChoosePixelFormatARB",
-  "wglShareLists",
   "whenRead"
  ],
  "modules/core/src/layers/graphics/opengl/glsl-check.js": [
@@ -798,8 +796,7 @@
   "userOf"
  ],
  "modules/core/src/layers/graphics/remote/direct3d.js": [
-  "called",
-  "free"
+  "called"
  ],
  "modules/core/src/layers/graphics/remote/opengl.js": [
   "recordedOpengl"
@@ -807,6 +804,7 @@
  "modules/core/src/layers/graphics/remote/replay.js": [
   "copyInTurn",
   "filledLater",
+  "freed",
   "methodOf",
   "serviceOf",
   "viewsInto"
@@ -1045,7 +1043,6 @@
   "flushWrites"
  ],
  "modules/core/src/layers/memory/internal/accessors.js": [
-  "fill",
   "writable"
  ],
  "modules/core/src/layers/memory/internal/page-holds.js": [
@@ -1055,6 +1052,7 @@
   "a list to change over"
  ],
  "modules/core/src/layers/memory/module.js": [
+  "compareExchangeU32",
   "compareExchangeU64"
  ],
  "modules/core/src/layers/win32/common/automation.js": [
@@ -1222,9 +1220,6 @@
  "modules/core/src/layers/win32/kernel32/fibers.js": [
   "handler"
  ],
- "modules/core/src/layers/win32/kernel32/file-views.js": [
-  "flush"
- ],
  "modules/core/src/layers/win32/kernel32/files.js": [
   "(anonymous)",
   "after",
@@ -1240,6 +1235,7 @@
   "handler",
   "handler",
   "informationError",
+  "libraryAt",
   "lockRange",
   "moveError",
   "ntCreateFile",
@@ -1427,6 +1423,7 @@
  "modules/core/src/layers/win32/kernel32/sync.js": [
   "handler",
   "handler",
+  "handler",
   "replaceContext"
  ],
  "modules/core/src/layers/win32/kernel32/system.js": [
@@ -1479,14 +1476,17 @@
  "modules/core/src/layers/win32/msvcrt/byte-ranges.js": [
   "(anonymous)"
  ],
+ "modules/core/src/layers/win32/msvcrt/cdecl.js": [
+  "passOn"
+ ],
  "modules/core/src/layers/win32/msvcrt/convert.js": [
   "wideDigitValue"
  ],
+ "modules/core/src/layers/win32/msvcrt/eh.js": [
+  "handler"
+ ],
  "modules/core/src/layers/win32/msvcrt/eh64.js": [
   "readFuncInfo3"
- ],
- "modules/core/src/layers/win32/msvcrt/format.js": [
-  "variadicSlots"
  ],
  "modules/core/src/layers/win32/msvcrt/guest-code.js": [
   "code",
@@ -1594,9 +1594,6 @@
  ],
  "modules/core/src/layers/win32/ntdll/debug-buffer.js": [
   "handler"
- ],
- "modules/core/src/layers/win32/ntdll/debug.js": [
-  "slots"
  ],
  "modules/core/src/layers/win32/ntdll/environment.js": [
   "handler"
@@ -1820,8 +1817,8 @@
  ],
  "modules/core/src/layers/win32/user32/unicode.js": [
   "(anonymous)",
-  "lending",
-  "translated"
+  "converting",
+  "lending"
  ],
  "modules/core/src/layers/win32/user32/user-words.js": [
   "inGuest"
@@ -1846,11 +1843,9 @@
   "broadcastSystem",
   "calcClient",
   "callHook",
-  "callProcedure",
   "carriedOf",
   "changeWindowLongPtr",
   "clickScrollBar",
-  "defWindowProc",
   "defaultFor",
   "destroyAsked",
   "destroyChildren",
@@ -1890,10 +1885,8 @@
   "showNow",
   "showWindow",
   "sizedWithin",
-  "takeNext",
   "tell",
   "unregister",
-  "watchDispatch",
   "wholeOnScreen"
  ],
  "modules/core/src/system/buffers.js": [

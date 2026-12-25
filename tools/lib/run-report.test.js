@@ -15,11 +15,62 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces, describeBottle,
     describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
-    describeTabMemory,
-    describeWriteWatch, liveWriteWatch,
+    describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
+    describeOpenings, describeTakenOff, takenOff,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
+
+test('what the other executors took off the first is told against one doing it all', ()=>{
+    const own = { hereMs: 600, answerMs: 100, waitMs: 250, betweenMs: 50, hereRetired: 3e9,
+        elsewhereRetired: 2e9 };
+    const remotes = [{ index: 1, slicesMs: 700, answerWaitMs: 200 }];
+    const whole = takenOff({ own, remotes });
+    assert.deepEqual(whole, { wall: 1000, byTime: 1.25, byInstructions: 1.15 });
+    // Over a stretch of the run, only what came in it.
+    const then = { own: Object.fromEntries(Object.entries(own).map(([name, one])=>
+        [name, one / 2])), remotes: [{ index: 1, slicesMs: 0, answerWaitMs: 0 }] };
+    assert.equal(takenOff({ own, remotes }, then)?.byTime, (375 + 500) / 500);
+    // An executor that did not answer, or was closed since, is not taken for one that did nothing.
+    for (const none of [[], [{ index: 1, slicesMs: null, answerWaitMs: null }]])
+    {
+        assert.equal(takenOff({ own, remotes: none })?.byTime, null);
+    }
+    assert.equal(takenOff({ own, remotes: [{ index: 1, slicesMs: 100, answerWaitMs: 50 }] },
+        { own: then.own, remotes })?.byTime, null);
+    assert.equal(takenOff(null), null);
+    assert.equal(describeTakenOff('the run', whole), 'one executor would have taken the run,'
+        + ' 1.0 s, so many times as long: by time 1.25, by instructions 1.15');
+    assert.match(describeTakenOff('the run', null), /by time not measured, by instructions not/);
+});
+
+test('what opening an executor cost a frame is read beside the frames before it', ()=>{
+    const frames = [[1000, 90], [16_000, 12], [19_990, 30], [20_100, 41], [25_000, 20],
+        [25_400, 70]].map(([startedAt, ms])=>({ startedAt, ms }));
+    assert.deepEqual(describeOpenings([{ index: 1, asked: 20_000, open: 20_250 }], frames), [
+        'executor 1 asked for at 20.0 s, open 250 ms later: longest frame 41.0 ms from then to'
+            + ' 5 s after, 30.0 ms in the 5 s before']);
+    assert.match(describeOpenings([{ index: 1, asked: 500, open: 600 }], [])[0],
+        /longest frame not measured from .*, not measured in/);
+    assert.deepEqual(describeOpenings([], frames), []);
+});
+
+test('the share of time two threads could compute at once, by thread, or not measured', ()=>{
+    const lines = describeTogether({ ms: [9000, 800, 200, 0], most: 0.301, mostOver: 5,
+        mostAt: 12, threads: {
+            main: [32e9, 9000, 700, 0, 0, 0, 8, 0], sound: [5e9, 1000, 300, 0, 0, 0, 8, 0],
+            idle: [0, 0, 0, 0, 0, 0, 8, 0] } });
+    assert.deepEqual(lines, [
+        'two threads ready to compute at once: 1.0 s of 10.0 s of slices (10.0 %), at most 30.1 %'
+            + ' of 5 seconds together, 12 s into the run',
+        '  main: stood ready 0.7 s, ran 9.0 s, retired 32000 M',
+        '  sound: stood ready 0.3 s, ran 1.0 s, retired 5000 M']);
+    for (const nothing of [null, undefined,
+        { ms: [0, 0, 0, 0], most: 0, mostOver: 5, mostAt: 0, threads: {} }])
+    {
+        assert.match(describeTogether(nothing)[0], /not measured/);
+    }
+});
 
 test('the run cache line carries the budget, what the keeper holds now and at most', ()=>{
     const line = describeRunCache({ budget: 160 * MIB, segments: 2, segmentBytes: 32 * MIB,
@@ -107,6 +158,23 @@ test('the run cache line tells the bodies its disk should have had from those le
     assert.ok(older.includes('its disk 0.0 MiB of no bound (full not measured times'), older);
     assert.ok(older.includes('should have had them: not measured; gone else: not measured'),
         'a Cellar that gives no reasons');
+    assert.ok(older.includes('; disk by space not measured; free in its segments: whole pages'
+        + ' between bodies not measured'), 'nor what is free');
+    const whole = describeRunCache({ ...figures, freeInsideBytes: 3 * MIB, freeEndBytes: MIB,
+        holeBytes: 2 * MIB, memoryBytes: 512 * MIB,
+        touched: { bytes: 344 * MIB, freeBytes: 40 * MIB, most: { atBytes: 344 * MIB,
+            frames: 200 * MIB, cache: 100 * MIB, placed: 30 * MIB, taken: 4 * MIB,
+            free: 10 * MIB } },
+        spacesBack: { texels: { times: 2, bytes: MIB } },
+        spacesWritten: { reads: { times: 0, bytes: 0, unread: 0, unreadBytes: 0 }, late: null,
+            texels: { times: 5, bytes: 4 * MIB, unread: 3, unreadBytes: 2 * MIB } } });
+    assert.ok(whole.includes('; disk by space: late not counted, texels written 5 (4.0 MiB),'
+        + ' gone unread 3 (2.0 MiB), read back 2 (1.0 MiB)'), whole);
+    assert.ok(whole.includes('between bodies 3.0 MiB, past the last 1.0 MiB, in pages a body lies'
+        + ' in 2.0 MiB; the run\'s memory is 512.0 MiB long, touched ever 344.0 MiB'
+        + ' (free of it now 40.0); at 344.0 MiB: the program 200.0, the cache 100.0, the'
+        + ' engine\'s own places 34.0, free 10.0'), whole);
+    assert.ok(older.includes('touched not measured'), older);
 });
 
 test('a run cache that did not answer says so, never a zero', ()=>{

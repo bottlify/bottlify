@@ -25,11 +25,24 @@
     },
     "patches": {
         "=== -1": 2,
-        ">>> 0": 2722,
-        "forwarded": 19,
+        ">>> 0": 2703,
+        "forwarded": 25,
         "lowDword": 5,
         "pointerArg": 27,
-        "wholeAddress": 3501,
+        "wholeAddress": 3457,
         "| 0": 676
+    },
+    "variadics": {
+        "ADVAPI32.dll": 1,
+        "CRTDLL.dll": 1,
+        "MSVCR120.dll": 1,
+        "MSVCR71.dll": 1,
+        "MSVCR80.dll": 1,
+        "MSVCR90.dll": 1,
+        "OLEDLG.dll": 2,
+        "RPCRT4.dll": 1,
+        "VCRUNTIME140.dll": 1,
+        "msvcrt.dll": 1,
+        "ucrtbase.dll": 1
     }
 }

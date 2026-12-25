@@ -225,7 +225,7 @@
    "kind": "instrument",
    "browser": false,
    "question": "How much memory does a program's tab take in WebKit, Safari's engine, without a Mac: over time, of what, and whose JavaScript heap grows?",
-   "command": "node tools/run/webkit.mjs <program.exe | bundle-id> [--dist DIR] [--seconds 180] [--every 5] [--args '...'] [--memory MB] [--executors 1] [--cork JSON] [--gc] [--json]",
+   "command": "node tools/run/webkit.mjs <program.exe | bundle-id> [--dist DIR] [--seconds 180] [--every 5] [--args '...'] [--memory MB] [--executors 1] [--cork JSON] [--gc] [--json] [--browser webkit|chrome]",
    "tests": [
     "tools/run/webkit.test.js"
    ],
@@ -753,6 +753,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/translator/exception-bench.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "What does one exception cost a program, SEH and C++, by the frames it passes?",
+   "command": "node tools/translator/exception-bench.mjs [--rounds 3] [--bits 32|64]",
+   "tests": [],
+   "sample": "us an exception, the median of 1 rounds of 3000 (min..max); node 24.24.0, Intel(R) Xeon(R) Processor @ 2.80GHz, load 6.4 on 4 cores\n64-bit seh    0 frames    301.6  (301.6..301.6)\n64-bit c++    0 frames    518.9  (518.9..518.9)\n64-bit seh    8 frames    299.1  (299.1..299.1)\n64-bit c++    8 frames   1147.4  (1147.4..1147.4)\n64-bit seh   32 frames    744.7  (744.7..744.7)\n64-bit c++   32 frames   2846.9  (2846.9..2846.9)",
+   "source": "exception-bench.mjs --rounds 1 --bits 64, on a machine doing other work (its load on the first line)",
+   "read": "us from the raise to the handler's block, 3000 of each after 200 to warm. The c++ rows destroy an object in every frame, so their growth by frames is what one destructor called in an unwind costs; the seh rows' growth is the walk alone. The first line's load says whether the times can be compared with another run's: on a busy machine compare CPU time, the two trees in turn.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/translator/host-call-bench.mjs",
    "category": "translator",
    "browser": false,
@@ -777,6 +789,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/bench/turn-bench.mjs",
+   "category": "bench",
+   "browser": false,
+   "question": "What does a turn of the scheduler cost, and does it grow with the threads a program has made?",
+   "command": "node tools/bench/turn-bench.mjs [--root DIR]",
+   "tests": [],
+   "sample": "a turn, executors 1: 10 threads 1.66 us, 100 threads 1.99 us, 1000 threads 1.95 us\na turn, executors 2: 10 threads 2.58 us, 100 threads 2.84 us, 1000 threads 2.66 us",
+   "source": "node tools/bench/turn-bench.mjs, Node 24.24.0, a 4-core VM with other work on it, 2026-12-24",
+   "read": "Microseconds of the scheduler alone, two threads ready, a third blocked, the rest ended. A line that grows from left to right is a walk over every thread in a turn; the numbers are this machine's. --root measures another checkout.",
+   "kind": "instrument"
+   },
+   {
    "path": "tools/bench/memory-road.mjs",
    "category": "bench",
    "browser": false,
@@ -1938,7 +1962,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "How many exports have no signature, name a type of no kind, or patch a parameter's width by hand; each number only falls (--list says which)",
+   "question": "How many exports have no signature, name a type of no kind, take their variadic arguments by hand, or patch a parameter's width; each number only falls (--list says which)",
    "command": "node tools/checks/check-signatures.mjs [--write] [--list [library]]",
    "tests": [
     "tools/checks/check-signatures.test.js",
@@ -2932,6 +2956,14 @@
    "kind": "fixture",
    "browser": false,
    "question": "A program that reads a file by 4 KB into its heap and writes each piece to another, for ever",
+   "command": "",
+   "tests": []
+  },  {
+   "path": "tools/fixtures/load-rounds-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A game that loads: opens a file and reads it, asks for one that is not there, takes a heap block and gives it back, for ever",
    "command": "",
    "tests": []
   },

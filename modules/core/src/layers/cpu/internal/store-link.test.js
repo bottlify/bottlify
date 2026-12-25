@@ -29,6 +29,7 @@ import { linkSide } from '../../../system/run-link.js';
 /** The run's memory a process's link to the run lies in. */
 const placing = await createMemory({ memory: { hot: 64 << 20 } });
 import { sharedModulesOf } from '@bottlify/cork';
+import { SETTINGS } from '../../../../../cork/src/runtime/settings.js';
 import { machine, piece, translateUntil } from '../../../../../cork/src/testing/seeded-pieces.js';
 import { placeTestWorkspace } from '../../../../../cork/src/testing/workspace.fixture.js';
 import { testAccount } from '../testing.fixture.js';
@@ -426,6 +427,42 @@ test('a process across the link sends each module it compiles to the store\'s th
     assert.deepEqual([...await kept.get('k') ?? []], [1, 2, 3], 'the store it wraps answers');
     assert.ok(kept.stats().records >= 1, 'with the store\'s own figures');
 });
+
+test('the last modules held on the store\'s thread go in time, though no module comes after them',
+    async t=>{
+        let now = 0;
+        t.mock.method(performance, 'now', ()=>now);
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        /** @param {number} ms */
+        const pass = ms=>{
+            now += ms;
+            t.mock.timers.tick(ms);
+        };
+        let paid = 0;
+        const charge = { take: (/** @type {number} */ n)=>{ paid += n; return true; },
+            give: (/** @type {number} */ n)=>{ paid -= n; } };
+        const kept = withHeldModules(await opened(), 1000,
+            { holderOf: sharedModulesOf, charge });
+        const module = new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
+        const held = ()=>kept.stats().heldModules.held;
+        const cold = SETTINGS.coldMs.value;
+        kept.hold?.('a', module, 100);
+        pass(cold / 2);
+        kept.hold?.('b', module, 100);
+        pass(cold / 2 - 1);
+        assert.equal(held(), 2, 'both younger than the age');
+        pass(1);
+        assert.equal(held(), 1, 'the older gone at its age');
+        // Held again, it is used now.
+        kept.hold?.('b', module, 100);
+        pass(cold - 1);
+        assert.equal(held(), 1);
+        pass(1);
+        assert.deepEqual([held(), paid], [0, 0], 'and what it was paid with is given back');
+        kept.hold?.('c', module, 100);
+        pass(cold);
+        assert.equal(held(), 0, 'one held after a rest goes too');
+    });
 
 test('the modules a process\'s relinks replaced are let go on the store\'s thread too: what it '
     + 'keeps for the run falls back to one generation', async()=>{

@@ -14,7 +14,8 @@
  * The answers to a comparison are CompareString's less one, -1, 0 or 1.
  */
 
-import { formatToString, varargsSlots, variadicSlots } from '../msvcrt/format.js';
+import { variadic } from '../msvcrt/cdecl.js';
+import { formatToString, varargsSlots } from '../msvcrt/format.js';
 import { wholeAddress } from '../common/pointers.js';
 import {
     STRRET, STRRET_CAPACITY, STRRET_CSTR, STRRET_OFFSET, STRRET_WSTR,
@@ -722,12 +723,8 @@ export function createStringFunctions(host, { A, W }){
          * of no size takes nothing; one of a negative size only the
          * terminator (Wine's test_StrXXX_overflows).
          */
-        wnsprintfA: signed(
-            'int wnsprintfA(PSTR pszDest, int cchDest, PCSTR pszFmt, ...)',
-            printer(A)),
-        wnsprintfW: signed(
-            'int wnsprintfW(PSTR pszDest, int cchDest, PCSTR pszFmt, ...)',
-            printer(W)),
+        wnsprintfA: printer('A', A),
+        wnsprintfW: printer('W', W),
 
         /**
          * wnsprintf's text with its arguments read from the list the caller
@@ -944,14 +941,11 @@ export function createStringFunctions(host, { A, W }){
         };
     }
 
-    /** @param {import('./text.js').Width} width */
-    function printer(width){
-        return {
-            convention: /** @type {'cdecl'} */ ('cdecl'),
-            argBytes: 12 + 4 * VARIADIC_MOST,
-            handler: (/** @type {number[]} */ args)=>print(width, args[0], args[1], args[2],
-                variadicSlots(args, 3)),
-        };
+    /** @param {'A' | 'W'} form @param {import('./text.js').Width} width */
+    function printer(form, width){
+        return variadic(`int wnsprintf${form}(PSTR pszDest, int cchDest, PCSTR pszFmt, ...)`,
+            ([destination, room, format], rest)=>
+                print(width, destination, room, format, rest.slots()), VARIADIC_MOST);
     }
 
     /**

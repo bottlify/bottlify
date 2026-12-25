@@ -49,7 +49,8 @@
  * @property {(name: string, args: number[]) => any} [call]
  *           Another kernel32 export's handler, by name: what a callback asked
  *           to be done once it returns (ReleaseSemaphore, SetEvent, ...).
- * @property {(call: { entry: number, args: number[], thread: any }) => Promise<number>} [callGuest]
+ * @property {(call: { entry: number, args: (number | bigint)[], thread: any }) =>
+ *     Promise<number>} [callGuest]
  *           A guest routine called from inside a trap: a cleanup group's
  *           cancel callbacks, on the thread that closes its members.
  * @property {() => { reserve: number, commit: number } | null} [imageStack]
@@ -67,7 +68,7 @@
  *
  * @typedef {Object} Job
  * @property {number} entry
- * @property {number[]} args
+ * @property {(number | bigint)[]} args
  * @property {Owner} owner
  * @property {boolean} [instanced]  handed its callback instance before `args`
  * @property {Instance} [state]  what the callback asked of its instance
@@ -105,12 +106,12 @@
  * @property {Set<() => void>} [gathers]  waits for many owners at once, told each time
  * @property {number} [finalization]  its environment's FinalizationCallback, called on the
  *     same thread once each of its callbacks returns, with its instance and context
- * @property {number} [context]
+ * @property {number | bigint} [context]
  */
 
 /**
  * @typedef {Owner & {
- *     handle: number, queue: Queue, callback: number, parameter: number,
+ *     handle: number, queue: Queue, callback: number, parameter: number | bigint,
  *     period: number, spent: boolean, cancelled: boolean, clock: any }} Timer
  */
 
@@ -119,10 +120,10 @@
  */
 
 /**
- * @typedef {Owner & { handle: number, object: number, callback: number, context: number,
+ * @typedef {Owner & { handle: number, object: number, callback: number, context: number | bigint,
  *     timeout: number, id: number, once: boolean, inWaitThread: boolean,
  *     cancelled: boolean, spent: boolean, home?: any, owner?: Owner,
- *     argsFor?: (result: number) => number[], lane?: Lane, instanced?: boolean }} Wait
+ *     argsFor?: (result: number) => (number | bigint)[], lane?: Lane, instanced?: boolean }} Wait
  *     `id`: its time-out's in its wait thread's deadlines, -1 off one; `spent`: a wait
  *     that fires once has fired; `home`: the wait thread it is on, while it is;
  *     `lane`: the pool its callback runs on, the process's unless a thread
