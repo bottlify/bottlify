@@ -17,6 +17,7 @@
  */
 
 import { bufferNow } from './buffer-now.js';
+import { CallSamples } from './call-samples.js';
 import { storedIn } from './stored-functions.js';
 import { relinkBatch, relinkJob, relinkPages } from './emit-built.js';
 import { readableFrameOffset } from './pages.js';
@@ -66,21 +67,24 @@ const STORED_BACK_MS = 250;
  * itself finds its target among them by address (`predictCall`), so its code
  * is the same however they were sampled (`prediction-order.itest.js`).
  *
- * @param {Map<number, number>} targets @param {number} total
+ * @param {Uint32Array} targets  its callees in the order they were met, `seen` of them; the
+ *     ones worth it come first after, by address
+ * @param {Uint32Array} counts  how often each was, moved with them
+ * @param {number} seen @param {number} total
  * @param {number} most  how many a call may have formed in
  * @param {number} [doubt]
- * @returns {number[]}  the callees, by address
+ * @returns {number}  how many are worth it
  */
-export function calleesWorth(targets, total, most, doubt = 1){
-    const ranked = [...targets].sort((a, b)=>b[1] - a[1]);
+export function calleesWorth(targets, counts, seen, total, most, doubt = 1){
     let best = 0;
     let saved = 0;
     let taken = 0;
     let covered = 0;
     let walked = 0;
-    for (let k = 1; k <= Math.min(most, ranked.length); k++)
+    for (let k = 1; k <= Math.min(most, seen); k++)
     {
-        const share = Math.max(0, ranked[k - 1][1] - doubt) / total;
+        const count = nextRanked(targets, counts, seen, k - 1);
+        const share = Math.max(0, count - doubt) / total;
         if (share === 0)
         {
             break;
@@ -98,9 +102,59 @@ export function calleesWorth(targets, total, most, doubt = 1){
     }
     if (taken * WORTH_SHARE < 1)
     {
-        return [];
+        return 0;
     }
-    return ranked.slice(0, best).map(([target])=>target).sort((a, b)=>a - b);
+    byAddress(targets, best);
+    return best;
+}
+
+/**
+ * Brings the callee met most often from `at` on to it, the first met of equals, those it passes
+ * keeping their order. @param {Uint32Array} targets @param {Uint32Array} counts
+ * @param {number} seen @param {number} at @returns {number} how often it was met
+ */
+function nextRanked(targets, counts, seen, at){
+    let most = at;
+    for (let i = at + 1; i < seen; i++)
+    {
+        most = counts[i] > counts[most] ? i : most;
+    }
+    const target = targets[most], count = counts[most];
+    targets.copyWithin(at + 1, at, most);
+    counts.copyWithin(at + 1, at, most);
+    targets[at] = target;
+    counts[at] = count;
+    return count;
+}
+
+/** Sorts the first `length` addresses. @param {Uint32Array} addresses @param {number} length */
+function byAddress(addresses, length){
+    for (let i = 1; i < length; i++)
+    {
+        const address = addresses[i];
+        let at = i;
+        for (; at > 0 && addresses[at - 1] > address; at--)
+        {
+            addresses[at] = addresses[at - 1];
+        }
+        addresses[at] = address;
+    }
+}
+
+/** What a call has formed in where it has nothing. @type {number[]} */
+const NO_CALLEES = [];
+
+/** Whether the address at `at` is in a list: handed over by itself, it would be a number on the
+ * heap. @param {number[]} list @param {Uint32Array} addresses @param {number} at */
+function isAmong(list, addresses, at){
+    for (let i = 0; i < list.length; i++)
+    {
+        if (list[i] === addresses[at])
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 /** @param {ArrayBufferLike} buffer */
@@ -119,13 +173,6 @@ export function createRelink(state){
         finishBatch, forgetClosed, formAt, freeTranslator, logOf, placedLive,
         precisionFlags, precisionJob, recordAt, regions, stamp, translatorReady
     } = rt;
-    /** By the address of an indirect call in translated code, its targets sampled and how
-     * often, and its samples in all. @type {Map<number, { total: number,
-     *     targets: Map<number, number> }>} */
-    const callSamples = new Map();
-    /** The calls sampled `PREDICT_AFTER` times, whose callees are looked at next: what was
-     * a pass over every call sampled at each `translatePending`. @type {Set<number>} */
-    const callsDue = new Set();
     /** The chunks of running regions a relink still has to gather, or null between
      * relinks. @type {RegionRecord[][] | null} */
     let relinkQueue = null;
@@ -408,7 +455,7 @@ export function createRelink(state){
         : relinkGathered() && relinkMayBegin());
     /** Whether a region waits to be formed again with its calls' callees, and need not wait
      * longer. */
-    const reformDue = ()=>callsDue.size > 0
+    const reformDue = ()=>callSamples.due > 0
         || reformsWanted.size > 0 && rt.corkRetired >= reformsRipe;
 
     /**
@@ -940,9 +987,13 @@ export function createRelink(state){
     // again, which only a call hot now pays back, not one that gathers its
     // samples a few at a time over a long run.
     const CALL_WINDOW = settings.callWindow;
+    /** By the address of an indirect call in translated code, its targets sampled and how
+     * often; those sampled `PREDICT_AFTER` times are due, their callees looked at next. */
+    const callSamples = new CallSamples({ cap: CALL_SITES_CAP, after: PREDICT_AFTER,
+        each: SAMPLES_A_CALLEE, most: PREDICT_CALLEES });
     let readings = 0;
     /**
-     * The calls a look at gave nothing to: by page and address, until when their samples are
+     * The calls a look at gave nothing to: by page and place in it, until when their samples are
      * passed over (`corkRetired`) and how long that was. Looked at again each forty-eight
      * samples, those of a scene that stands were work and garbage for as long as it stood. A
      * region published on the page wakes them (`wakeCalls`).
@@ -958,10 +1009,10 @@ export function createRelink(state){
         const page = site >>> 12;
         const calls = resting.get(page) ?? new Map();
         resting.set(page, calls);
-        const one = calls.get(site) ?? { until: 0, wait: settings.reformWait / 4 };
+        const one = calls.get(site & 0xfff) ?? { until: 0, wait: settings.reformWait / 4 };
         one.wait *= 4;
         one.until = rt.corkRetired + one.wait;
-        calls.set(site, one);
+        calls.set(site & 0xfff, one);
     };
     /** @param {number} page */
     const wakeCalls = page=>{
@@ -997,13 +1048,7 @@ export function createRelink(state){
         words.setUint32(profileAt, 0, true);
         if (++readings % CALL_WINDOW === 0)
         {
-            for (const site of callSamples.keys())
-            {
-                if (!callsDue.has(site))
-                {
-                    callSamples.delete(site);
-                }
-            }
+            callSamples.sweep();
         }
         for (let i = 0; i < 16; i++)
         {
@@ -1012,40 +1057,19 @@ export function createRelink(state){
             {
                 continue;
             }
-            if (rt.corkRetired < (resting.get(site >>> 12)?.get(site)?.until ?? 0))
+            const one = resting.get(site >>> 12)?.get(site & 0xfff);
+            if (one !== undefined && rt.corkRetired < one.until)
             {
                 continue;
             }
-            const target = words.getUint32(profileAt + 12 + i * 8, true);
-            let seen = callSamples.get(site);
-            if (seen === undefined)
-            {
-                if (callSamples.size >= CALL_SITES_CAP)
-                {
-                    callSamples.clear();
-                    callsDue.clear();
-                }
-                seen = { total: 0, targets: new Map() };
-                callSamples.set(site, seen);
-            }
-            seen.targets.set(target, (seen.targets.get(target) ?? 0) + 1);
+            callSamples.add(words, profileAt + 8 + i * 8);
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
             {
-                const one = logOf(site);
-                if (one)
+                const log = logOf(site);
+                if (log)
                 {
-                    one.samples++;
+                    log.samples++;
                 }
-            }
-            // Due once the samples say where it goes: enough of them, and several
-            // for each callee seen - one spread over two dozen callees looked at
-            // after its first forty-eight had half of them formed in, and the
-            // region formed again for the rest. A call with more callees than
-            // may be formed in is due as it was.
-            if (++seen.total >= PREDICT_AFTER
-                && seen.total >= SAMPLES_A_CALLEE * Math.min(seen.targets.size, PREDICT_CALLEES))
-            {
-                callsDue.add(site);
             }
         }
     };
@@ -1155,6 +1179,159 @@ export function createRelink(state){
         counts.predictQuiet += quiet;
     };
 
+    /** The call `lookAt` is at, its callees worth forming in (`worth` of `sampled`), and what the
+     * regions holding it made of them: how many there are, whether one took any, is formed
+     * again for it (`gains`), was as often as it may be (`out`), or samples it no more, and
+     * how many became ripe. */
+    const due = { site: 0, worth: 0, spanning: 0, placed: false, gains: false, out: false,
+        quieted: false, ripened: 0 };
+    let sampled = new Uint32Array(256), sampledCounts = new Uint32Array(256);
+    /** The callees a region wants the call for, as it has them itself where nothing is wanted.
+     * @param {RegionRecord} record @param {Wanted | undefined} one @param {number} site */
+    const calleesIn = (record, one, site)=>{
+        if (one !== undefined)
+        {
+            return one.targets.get(site);
+        }
+        for (let i = (record.targets?.length ?? 0) - 1; i >= 0; i--)
+        {
+            const [at, callees] = /** @type {[number, number[]][]} */ (record.targets)[i];
+            if (at === site)
+            {
+                return callees;
+            }
+        }
+        return undefined;
+    };
+    /** Has a region formed again with the first `fresh` of the call's callees it is without.
+     * @param {Wanted} one @param {number[]} had @param {number[]} unformed
+     * @param {number} fresh */
+    const addCallees = (one, had, unformed, fresh)=>{
+        const added = Array.from(sampled.subarray(0, due.worth))
+            .filter(target=>!had.includes(target) && !unformed.includes(target)).slice(0, fresh);
+        // By address with the ones the region has, as `calleesWorth`
+        // gives them: which were sampled first is the readings'.
+        one.targets.set(due.site, [...had, ...added].sort((a, b)=>a - b));
+        one.added.set(due.site, added);
+        one.quiet.delete(due.site);
+    };
+    /** Gives a region holding the call the callees it has not, or has it sample the call no
+     * more. Asked by what that region has: one formed after the call's first due, or formed
+     * again without it, takes its callees as the first did. Most have them all, and nothing
+     * is made to find that. @param {RegionRecord} record */
+    const giveCallees = record=>{
+        const { site, worth } = due;
+        if (!rt.facts.holds(record.facts, site))
+        {
+            return;
+        }
+        due.spanning++;
+        const before = reformsWanted.get(record);
+        const has = calleesIn(record, before, site);
+        const had = has ?? NO_CALLEES;
+        const unformed = record.unformed?.get(site) ?? NO_CALLEES;
+        let fresh = 0;
+        for (let i = 0; i < worth && fresh < PREDICT_CALLEES - had.length; i++)
+        {
+            fresh += isAmong(had, sampled, i) || isAmong(unformed, sampled, i) ? 0 : 1;
+        }
+        // A call named with no callees is quiet here already; one with a
+        // callee formed in samples only the calls that still leave.
+        let quiet = fresh === 0 && has?.length !== 0;
+        for (let i = 0; quiet && i < had.length; i++)
+        {
+            quiet = unformed.includes(had[i]);
+        }
+        if (fresh === 0 && !quiet)
+        {
+            return;
+        }
+        if ((record.reforms?.get(site) ?? 0) >= REFORMS)
+        {
+            counts.predictReformsOut++;
+            due.out = true;
+            return;
+        }
+        const wasRipe = before !== undefined && ripe(record);
+        const one = before ?? { targets: new Map(record.targets ?? []), added: new Map(),
+            quiet: new Set() };
+        if (quiet)
+        {
+            one.targets.set(site, []);
+            one.quiet.add(site);
+            due.quieted = true;
+        }
+        else
+        {
+            addCallees(one, had, unformed, fresh);
+        }
+        reformsWanted.set(record, one);
+        due.ripened += !wasRipe && ripe(record) ? 1 : 0;
+        due.placed = true;
+        due.gains ||= gainsBy(record);
+    };
+    /** @param {NonNullable<ReturnType<typeof logOf>>} log @param {number} seen
+     * @param {number} total */
+    const logLook = (log, seen, total)=>{
+        const ranked = Array.from(sampled.subarray(0, seen), (target, i)=>
+            [target, sampledCounts[i]]).sort((a, b)=>b[1] - a[1]);
+        const spanning = [...byPage.get(due.site >>> 12) ?? []]
+            .filter(record=>rt.facts.holds(record.facts, due.site));
+        log.dues++;
+        log.top = ranked.slice(0, 4).map(([target])=>target);
+        log.share = ranked[0][1] / total;
+        log.spanning = spanning.length;
+        log.held = spanning.filter(record=>record.targets?.some(([at])=>at === due.site)).length;
+    };
+    /** Looks at a call due and lets go of its samples. @param {number} call
+     * @returns {number} how many regions became ripe to be formed again */
+    const lookAt = call=>{
+        const { site: sites, total: totals, kinds } = callSamples.calls.of;
+        const site = sites[call], total = totals[call], seen = kinds[call];
+        if (seen > sampled.length)
+        {
+            sampled = new Uint32Array(2 * seen);
+            sampledCounts = new Uint32Array(2 * seen);
+        }
+        callSamples.read(call, sampled, sampledCounts);
+        callSamples.drop(call);
+        counts.predictDue++;
+        due.site = site;
+        due.worth = 0;
+        due.spanning = due.ripened = 0;
+        due.placed = due.gains = due.out = due.quieted = false;
+        const log = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? logOf(site) : undefined;
+        if (log)
+        {
+            logLook(log, seen, total);
+        }
+        due.worth = calleesWorth(sampled, sampledCounts, seen, total, PREDICT_CALLEES,
+            PREDICT_DOUBT);
+        if (due.worth === 0)
+        {
+            counts.predictNoShare++;
+        }
+        byPage.get(site >>> 12)?.forEach(giveCallees);
+        if (!due.gains)
+        {
+            restCall(site);
+        }
+        let why = due.quieted ? 'quiet' : 'fresh';
+        if (!due.placed)
+        {
+            // Every region holding it has its callees or cannot take them, or
+            // none holds it yet: its region not yet published, or dropped since.
+            why = due.spanning === 0 ? 'no region' : due.out ? 'reforms out' : 'held';
+            counts.predictNoRegion += due.spanning === 0 ? 1 : 0;
+            counts.predictHeld += why === 'held' ? 1 : 0;
+        }
+        if (log)
+        {
+            log.last = why;
+        }
+        return due.ripened;
+    };
+
     /**
      * The indirect calls sampled `PREDICT_AFTER` times whose callees are not
      * yet in the regions holding them: each such region formed again with the
@@ -1185,114 +1362,14 @@ export function createRelink(state){
         const wanted = reformsWanted;
         findRipe();
         let ready = ripeNow.length;
-        for (const site of callsDue)
+        while (callSamples.due > 0 && ready < settings.batchRegions)
         {
-            if (ready >= settings.batchRegions)
-            {
-                break;
-            }
-            callsDue.delete(site);
-            const seen = callSamples.get(site);
-            callSamples.delete(site);
-            if (seen === undefined)
-            {
-                continue;
-            }
-            counts.predictDue++;
-            const shared = calleesWorth(seen.targets, seen.total, PREDICT_CALLEES,
-                PREDICT_DOUBT);
-            // Asked of each region holding the call, by what that region has: one
-            // formed after the call's first due, or formed again without it, takes
-            // its callees as the first did.
-            const spanning = [...byPage.get(site >>> 12) ?? []]
-                .filter(record=>rt.facts.holds(record.facts, site));
-            const log = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? logOf(site) : undefined;
-            if (log)
-            {
-                const ranked = [...seen.targets].sort((a, b)=>b[1] - a[1]);
-                log.dues++;
-                log.top = ranked.slice(0, 4).map(([target])=>target);
-                log.share = ranked[0][1] / seen.total;
-                log.spanning = spanning.length;
-                log.held = spanning.filter(record=>record.targets?.some(([at])=>at === site))
-                    .length;
-            }
-            if (shared.length === 0)
-            {
-                counts.predictNoShare++;
-            }
-            let placed = false;
-            let gains = false;
-            let out = false;
-            let quieted = false;
-            for (const record of spanning)
-            {
-                const one = wanted.get(record) ?? { targets: new Map(record.targets ?? []),
-                    added: new Map(), quiet: new Set() };
-                const had = one.targets.get(site) ?? [];
-                const unformed = record.unformed?.get(site) ?? [];
-                const added = shared.filter(target=>!had.includes(target)
-                    && !unformed.includes(target)).slice(0, PREDICT_CALLEES - had.length);
-                // A call named with no callees is quiet here already; one with a
-                // callee formed in samples only the calls that still leave.
-                const quiet = added.length === 0 && one.targets.get(site)?.length !== 0
-                    && had.every(target=>unformed.includes(target));
-                if (added.length === 0 && !quiet)
-                {
-                    continue;
-                }
-                if ((record.reforms?.get(site) ?? 0) >= REFORMS)
-                {
-                    counts.predictReformsOut++;
-                    out = true;
-                    continue;
-                }
-                if (quiet)
-                {
-                    one.targets.set(site, []);
-                    one.quiet.add(site);
-                    quieted = true;
-                }
-                else
-                {
-                    // By address with the ones the region has, as `calleesWorth`
-                    // gives them: which were sampled first is the readings'.
-                    one.targets.set(site, [...had, ...added].sort((a, b)=>a - b));
-                    one.added.set(site, added);
-                    one.quiet.delete(site);
-                }
-                const before = wanted.has(record) && ripe(record);
-                wanted.set(record, one);
-                ready += !before && ripe(record) ? 1 : 0;
-                placed = true;
-                gains ||= gainsBy(record);
-            }
-            if (!gains)
-            {
-                restCall(site);
-            }
-            if (!placed)
-            {
-                // Every region holding it has its callees or cannot take them, or
-                // none holds it yet: its region not yet published, or dropped since.
-                const why = spanning.length === 0 ? 'no region' : out ? 'reforms out' : 'held';
-                if (why === 'no region')
-                {
-                    counts.predictNoRegion++;
-                }
-                else if (why === 'held')
-                {
-                    counts.predictHeld++;
-                }
-                if (log)
-                {
-                    log.last = why;
-                }
-            }
-            else if (log)
-            {
-                log.last = quieted ? 'quiet' : 'fresh';
-            }
+            ready += lookAt(callSamples.nextDue());
+        }
+        if (reformsWanted.size === 0)
+        {
+            reformsRipe = Infinity;
+            return false;
         }
         const formed = [];
         const apart = rt.asksFirst();

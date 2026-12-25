@@ -56,7 +56,9 @@ flowchart TB
   blocked, Cellar checks the peer identity every 100 ms so a lost worker ends the wait.
   A reader holds a batch until its last user releases it. A waited call can fill its arguments
   later, so it gets independent views even when the batch came in parts. A graphics thread that stops, or says something the engine cannot read, fails every
-  call waiting for it, said in the journal, rather than leaving the program's thread parked. Resource bytes ride in the same batch. For a Direct3D buffer that is what the program
+  call waiting for it, said in the journal, rather than leaving the program's thread parked. Resource bytes ride in the same batch; first
+  bytes and updates of Direct3D 10 and 11 of 64 KB and more go as their place and are lent for the
+  call (the wire's `PLACE`), since a record is gathered in one piece. For a Direct3D buffer that is what the program
   wrote between `Lock` and `Unlock`; for a texture, everything written up to the next call that
   may read it - not a state set, a lock, a level handed out or a reference given back
   (`remote/replay.js` `readsNothing`), whose lend would wait for a read that may never come. Where the program's RAM lies in the run's memory (a process in a
@@ -69,32 +71,35 @@ flowchart TB
   lie together in the run's memory), the batch carrying its address, length
   and slot, and the pages it lies on held from the program's stores until the graphics thread has
   read it. The twin reads the RAM itself (`remote/in-place.js`), through Cellar's borrower, and
-  a read takes each byte from the newest lend over it, else the RAM. A call's own lends are read
-  by their number, where the borrower says their bytes lie (`begin`: in place, or in the stash a
-  claim copied them into), never by where their range lies now: once a claim stashed one, the
-  program may free the frame under it and be given the range in another frame, and the frame
-  may hold another range, before the call is played. An unlock's lend, made ahead of the call
-  that reads it, is told to the borrower (`expect`) and read where its range lies (`readInto`,
-  `viewOf`). The call played, what it began is done, and a lend of its own no read reached given
-  back unread (`release`). A lend made ahead waits unbegun until a read reaches it, so a store
-  before that stashes it; one wholly under a newer lend told is read by nothing more, and is
+  a read takes each byte from the newest lend over it, else the RAM. Every lend is read
+  by its number, where the borrower says its bytes lie (`begin`: in place, or in the stash a
+  claim copied them into), never by where its range lies now: once a claim stashed one, its
+  frame may go to the disk, or the range be given another frame and the frame another range,
+  before it is read. An unlock's lend, made ahead of the call that reads it, waits in the same
+  table (`in-place.js`), by its guest address. The call played, what it began
+  is done, and a lend of its own no read reached given back
+  unread (`release`). A lend made ahead waits unbegun until a read reaches it, so a store
+  before that stashes it; one wholly under newer lends is read by nothing more, and is
   given back then. A block a device lets go of goes back to the program's heap once every lend
-  made of it is read (`whenRead`): one made ahead is found by its address, and that address given
-  away meanwhile read as zeros, or as what the program wrote there next. No more than 16 MiB
+  made of it is read (`whenRead`): one made ahead waits by its address, and given to another
+  block meanwhile it would be read for that one. No more than 16 MiB
   waits so (`LEAVING_BYTES`): a call past that waits for the worker, as the blocks' pages are pinned; and a
   heap about to refuse the program asks for them first (`takeBack`). A call's lend takes a slot
   and no room of the stash; a claim of one not begun
-  copies it into one room (never in pieces: Cellar's borrower reads a lend in pieces by its
-  number only whole), and a copy that finds no room sends the batch first (`beforeWait`) and
+  copies it into one room, read where it lies, and a copy that finds no room sends the batch first (`beforeWait`) and
   waits for the read. A lend made ahead may never be read, so it takes its copy's room at the
-  lend (Cellar's `room`) and its claim never waits for that read; where the stash has none it is
-  lent without (`aheadRoomless`). A claim inside a record still open cannot send the batch: it
+  lend (Cellar's `room`), in pieces where there is no one room (read by `readBegun`), and its
+  claim never waits for that read; where the stash has less free it is refused
+  (`aheadRoomless`), but for one longer than the stash, which nothing copies. A claim inside a record still open cannot send the batch: it
   waits for nothing (`wait: false`), and a lend not sent left reading the range, its copy with no
   room, is a loss said at once rather than after the wait's limit. A range that still cannot be
   lent (no slot, pages or frames that cannot be held) is copied nowhere: the call that
   reads it is fenced - its batch sent, and the program's thread waits until the worker has played
   it (`fence`, a `FENCE` record answered `fenced`; counted in the sender's `fences` and
-  `fenceMs`). The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
+  `fenceMs`), the frames it reads there kept from going (`keepFrames`). Every wait of the
+  program's thread for the worker - a fence, a claim, a full ring, a block still read - is made
+  outside the thread's section of the space's frames (`outsideFrames`): the worker may itself
+  wait for room, which only a frame that goes out gives. The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
   memory beside the RAM (`run.place`) and given back when the root ends; a claim stashes a lend
   the worker has not begun, waits out one it is reading, and does nothing for one it has read.
   OpenGL reads the program's memory at
@@ -157,7 +162,11 @@ flowchart TB
   with its devices held leaves nothing. Frames are counted for each scope alone: what an owner lets
   go of waits for the recording it has open, whatever another process presents. A Direct3D 10 or 11 resource's GPU objects live while the
   resource, a view, another device's object of its share or its swap chain does, and are destroyed
-  once the frames that read them are submitted. The bytes of the worker's
+  once the frames that read them are submitted. What two roots share, of Direct3D 9Ex and of 10 or
+  11, is one texture of the thread's own backend, gone with the last renderer over it
+  (`internal/sharing.js`); each root has rings of its own, so from the first share on a mark is put
+  in them wherever the program goes from one root to another, and the second is read on only once
+  the first was played as far (`remote/order.js`). The bytes of the worker's
   buffers and textures also come with every frame it presents (`worker.deviceBytes`), so the memory
   zones have them in play, when nobody asks the worker.
 - **Pipelines, layouts and bind groups** are kept by what they were made from, in one kind of
@@ -240,7 +249,10 @@ flowchart TB
   there only where its constants hold other bits than the last draw's of the frame
   (`webgpu/internal/kept-block.js`): each forms its block whole, a shader stage's float
   registers up to the last its shader reads and the few the renderer adds, or the fixed
-  function's, and one that holds the same is read again, laid in the uniform ring once.
+  function's, and one that holds the same is read again, laid in the uniform ring once. Direct3D 10 and 11 lay
+  a constant buffer there too, once after each write of it, and bind it at an offset: up to
+  16 KiB, as many a stage as half of what the GPU allows a pipeline, and none the GPU wrote;
+  the others are bound as themselves.
   A stage's integer and boolean registers are blocks of their own, bound only where its
   shader reads one. The glyphs GDI draws
   text with (`gdi/fonts.js`) are pages of the run's cache under `glyphs/`, each a face's request
@@ -326,6 +338,13 @@ flowchart TB
   texture, a level read back after every step, and the run's cache holding nothing of a
   texture once it is gone. Texels written into a level are its own, held in
   the run's cache and let go of with it (`opengl/objects.js` `ownRgba`).
+- **A load's uploads go by the piece** (`webgpu/internal/uploads.js`). A browser keeps an upload's bytes until
+  the GPU has done the submit they go with, and a program that loads shows no frame to submit. So
+  uploads between frames are submitted 8 MB at a time, and the graphics thread plays no further
+  batch while more than 24 MB is submitted and not done; one texture larger than that still goes
+  whole. Block-compressed levels share staging buffers of up to 1 MB and one encoder, submitted ahead
+  of the next frame, of a texture's destruction, and of a direct write that would overtake
+  them. `game.mjs` prints the most that was under way.
 - **The Direct3D 8 and 9 command ring.** A program sets states, transforms and textures hundreds
   of times a frame and locks a buffer around every draw. Those setters and draws, a buffer's
   `Lock` and `Unlock`, and the getters of render states, transforms, texture stage states and
@@ -348,6 +367,14 @@ flowchart TB
   A routine reads a byte of each page it is to copy before it takes the lock or room in the ring:
   a pointer that faults is the program's fault there, with nothing left half done. Every version's
   does so.
+- **Where a ring is read.** A device's ring and its block are read where they lie in the RAM, never
+  word by word through the guest's addresses (`createCommandReader`): their frames are pinned while
+  the device lives (`memory.pinnedRun`), so they neither move nor go to the page file. That is 64 KiB
+  for Direct3D 10 and 11 and some 1.1 MB a device or context for the others, let go of with it,
+  before its memory goes back to the heap; a process that ends lets go of all. A ring whose frames
+  lie apart, or for which a full bottle has no room, is read by address, slower, and looked for again
+  each time it starts over. The memory layer's report counts them (`pinnedRuns`: held, their bytes,
+  apart, refused).
 - **Direct3D 10's command ring.** This version's setters and draws are `void`, so the guest's
   routines (`graphics/seam/d3d10-inguest.js`, written as `@guestCode`) carry every call they
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,
@@ -364,7 +391,9 @@ flowchart TB
   merged with the words they lie in at the frame's end (`mergeBehind`). What the program maps lies
   in its memory: a dynamic texture goes up from there, a dynamic buffer through the backend's copy,
   the one kept of it, so that a ring's many maps go up as one write. Kept are constant buffers and an
-  indirect draw's arguments (`keptBuffer`), staging resources where they are drawn, the textures the GPU holds in another
+  indirect draw's arguments (`keptBuffer`), staging resources the program reads where they are
+  drawn - one it only writes stays where it writes it (`lent`): a copy out of it lends its box, and
+  a map waits, or answers DXGI_ERROR_WAS_STILL_DRAWING, until the copies made of it are read -, the textures the GPU holds in another
   format than the program's, those of a depth buffer's typeless families, and multisampled ones. A
   device recorded for the graphics worker holds of all these the constant buffers and arguments the
   program does not map; a staging resource copied into out of the GPU's is mapped through the

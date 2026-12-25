@@ -51,6 +51,7 @@
  * flag every routine checks first, and leaves to the trap.
  */
 
+import { NumberList } from '../internal/number-list.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { D3DPOOL, D3DUSAGE, FORMAT_INFO, surfacePitch } from '../d3d8/constants.js';
 import {
@@ -94,6 +95,8 @@ export function placeCommandRing(block, ring, guest, bytes = COMMAND_RING_BYTES)
     guest.set32s(block + SHADOW.COMMANDS, [ring, bytes]);
 }
 
+const nothing = ()=>{};
+
 /**
  * A device's lock (`SHADOW.HELD`) as the host takes it: once, however deep
  * its calls into one another go, the host being one thread; a routine on
@@ -109,8 +112,10 @@ export function placeCommandRing(block, ring, guest, bytes = COMMAND_RING_BYTES)
  * @param {() => number} heldAt  the lock's word, 0 while the device has no block
  * @param {(detail: string) => void} refuse
  * @param {() => number} [pumpMemory]  page requests served or -1 at shutdown
+ * @param {import('../remote/read-back.js').Outside} [outside]  what a wait is made by: between two
+ *     looks at the word any frame may go, as the routine may wait for one
  */
-export function deviceLock(guest, heldAt, refuse, pumpMemory){
+export function deviceLock(guest, heldAt, refuse, pumpMemory, outside = wait=>wait()){
     /** Takes that found a routine holding it, the time they waited, and those that broke it. */
     const waits = { count: 0, ms: 0, broken: 0 };
     let holds = 0;
@@ -141,6 +146,7 @@ export function deviceLock(guest, heldAt, refuse, pumpMemory){
                     // A guest waiting for us to release a page cannot finish
                     // its routine. Never serve a trap or step the scheduler.
                     const served = pumpMemory();
+                    outside(nothing);
                     if (served < 0 || heldAt() !== at)
                     {
                         throw new Error('device lock: wait cancelled');
@@ -253,6 +259,36 @@ const LENGTH_WORD = COMMAND.BYTES >>> 2;
 /** The bytes read of a command ring that are cleared together. */
 const CLEARED_AT_ONCE = 64 * 1024;
 
+/** @typedef {{ shared?: () => Uint8Array | null,
+ *     placedRun?: (address: number, length: number) => number,
+ *     unpinRun?: (address: number, length: number) => void }} PlacedMemory */
+
+/**
+ * The RAM's words, and which of them is the first of a span that lies there whole and stays,
+ * for a reader to read by place. Null where it is to be read through the memory: no RAM is
+ * shared, or the span lies apart, could not be held, or nothing tells where it lies.
+ *
+ * @param {PlacedMemory} memory @param {number} address @param {number} length
+ * @returns {{ words: Int32Array, at: number } | null}
+ */
+export function wordsInPlace(memory, address, length){
+    // Where it lies first: finding a frame may show more of the RAM.
+    const at = memory.placedRun?.(address, length) ?? -1;
+    if (at < 0)
+    {
+        return null;
+    }
+    const ram = memory.shared?.() ?? null;
+    if (ram === null || (at & 3) !== 0 || (ram.byteOffset & 3) !== 0
+        || ram.byteLength < at + length)
+    {
+        memory.unpinRun?.(address, length);
+        return null;
+    }
+    return { words: new Int32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2),
+        at: at / 4 };
+}
+
 /**
  * The host's end of a command ring (`commandCode`): what the guest wrote into
  * it since the host last read it, handed to `take` in order -- every record
@@ -272,40 +308,64 @@ const CLEARED_AT_ONCE = 64 * 1024;
  *     address 0 (the memory layer's `shared`): the block and the ring read where they
  *     lie, the records handed on as the RAM's own bytes
  * @param {(address: number, length: number) => number} [deps.placedRun]  where a span lies
- *     whole for the reader's lifetime, or -1 for a movable or split range
+ *     whole until `unpinRun`, or -1 for a split range or one that cannot be held
+ * @param {(address: number, length: number) => void} [deps.unpinRun]
  */
 export function createCommandReader(deps){
     const { block, ring, guest, take, refuse,
         bytes = COMMAND_RING_BYTES } = deps;
     /**
-     * The RAM's words and bytes where the block and the ring lie in shared
-     * memory, made once: a window of the memory per word read and per take,
-     * each a view and a view of words over it, was the largest share of the
-     * engine's garbage in a menu of Doom 3. A shared buffer is never taken
-     * back, and one the memory grew into still holds every byte it held.
-     */
-    const ram = deps.shared?.() ?? null;
-    // Where the block and the ring lie in that RAM: each whole, or read through the memory.
-    // Told nothing of where they lie, they are read through it: a guest address is no
-    // place in the RAM where the frame table puts frames elsewhere.
-    const blockAt = ram ? deps.placedRun?.(block, SHADOW.SIZE) ?? -1 : -1;
-    const ringAt = ram ? deps.placedRun?.(ring, bytes) ?? -1 : -1;
-    const inPlace = ram !== null && (ram.byteOffset & 3) === 0 && blockAt >= 0 && ringAt >= 0
-        && ram.byteLength >= Math.max(blockAt + SHADOW.SIZE, ringAt + bytes);
-    const ramWords = inPlace
-        ? new Int32Array(ram.buffer, ram.byteOffset, Math.floor(ram.byteLength / 4)) : null;
-    /**
-     * The place of an address in the block or the ring, by which of the two holds it:
-     * the ring's pages may lie below the block's.
+     * Where the block and the ring lie in shared memory, each whole and held there, or both are
+     * read through the memory: a window of the memory per word read was the largest share of the
+     * engine's garbage in a menu of Doom 3. A shared buffer is never taken back, and one the
+     * memory grew into holds every byte it held.
      *
-     * @param {number} address
+     * @type {{ words: Int32Array, at: number } | null}
      */
-    const placeOf = address=>(address >= ring && address < ring + bytes ? ringAt + (address - ring)
-        : blockAt + (address - block));
-    /** @param {number} address */
-    const wordAt = address=>(ramWords !== null
-        ? Atomics.load(ramWords, placeOf(address) / 4) >>> 0 : guest.u32(address));
-    const readWord = ramWords !== null ? wordAt : guest.u32;
+    let blockIn = null;
+    /** @type {Int32Array | null} */
+    let ramWords = null;
+    let blockWords = 0;
+    let ringWords = 0;
+    /** The ring's bytes there, one view for every take. @type {Uint8Array | null} */
+    let ringBytes = null;
+    /**
+     * Looks for them where they are not held yet: as the reader is made, and again each time the
+     * ring starts over, since frames that lay apart or found no room may do by then.
+     */
+    const place = ()=>{
+        const [ofBlock, ofRing] = [wordsInPlace(deps, block, SHADOW.SIZE),
+            wordsInPlace(deps, ring, bytes)];
+        if (ofBlock && ofRing)
+        {
+            blockIn = ofBlock;
+            blockWords = ofBlock.at;
+            ringWords = ofRing.at;
+            ramWords = ofRing.words;
+            ringBytes = new Uint8Array(ramWords.buffer, ramWords.byteOffset + ringWords * 4, bytes);
+            return;
+        }
+        if (ofBlock)
+        {
+            deps.unpinRun?.(block, SHADOW.SIZE);
+        }
+        if (ofRing)
+        {
+            deps.unpinRun?.(ring, bytes);
+        }
+    };
+    place();
+    /**
+     * A word of the block, and one of the ring, by its byte there: by
+     * its place in the RAM, since an address past 2^30 is a number made at each read.
+     *
+     * @param {number} at
+     */
+    const blockWord = at=>(ramWords !== null
+        ? Atomics.load(ramWords, blockWords + (at >>> 2)) >>> 0 : guest.u32(block + at));
+    /** @param {number} at */
+    const ringWord = at=>(ramWords !== null
+        ? Atomics.load(ramWords, ringWords + (at >>> 2)) >>> 0 : guest.u32(ring + at));
     let tail = 0;
     /**
      * How far the ring is zero again. A record not written yet has no length, so what was read
@@ -330,7 +390,7 @@ export function createCommandReader(deps){
         if (ramWords !== null)
         {
             unread.words = ramWords;
-            unread.at = (ringAt + tail) / 4;
+            unread.at = ringWords + (tail >>> 2);
         }
         together = ramWords !== null || guest.placedWords(ring + tail, count, unread);
     };
@@ -344,16 +404,19 @@ export function createCommandReader(deps){
     const lengthAt = at=>(together ? Atomics.load(unread.words, unread.at + at + LENGTH_WORD)
         : guest.load32(ring + tail + (at + LENGTH_WORD) * 4)) >>> 2;
     let reading = false;
+    let closed = false;
     /** @param {number} length */
     const takeSpan = length=>{
         if (reading)
         {
-            return take(new GuestSpan(guest, ring + tail, length));
+            return take(new GuestSpan(guest, ring + tail, length, ringBytes, tail));
         }
         reading = true;
         try
         {
             span.address = ring + tail;
+            span.place = tail;
+            span.within = ringBytes;
             span.length = length;
             return take(span);
         }
@@ -368,7 +431,7 @@ export function createCommandReader(deps){
          *     before they are made
          */
         take(before){
-            const pending = readWord(block + SHADOW.DRAWS_PENDING);
+            const pending = blockWord(SHADOW.DRAWS_PENDING);
             if (pending !== 0)
             {
                 raised ||= pending;
@@ -376,13 +439,13 @@ export function createCommandReader(deps){
                 // raises it again, and one before it is read now.
                 guest.set32(block + SHADOW.DRAWS_PENDING, 0);
             }
-            const head = readWord(block + SHADOW.COMMAND_HEAD);
+            const head = blockWord(SHADOW.COMMAND_HEAD);
             if (head === tail)
             {
                 return;
             }
             // Raised on another thread since: by a record this take may read.
-            raised ||= readWord(block + SHADOW.DRAWS_PENDING);
+            raised ||= blockWord(SHADOW.DRAWS_PENDING);
             if (head < tail || head > bytes)
             {
                 refuse('the command ring\'s head went back');
@@ -415,16 +478,9 @@ export function createCommandReader(deps){
             if (whole > 0)
             {
                 before?.();
-                if (ram !== null && ramWords !== null)
-                {
-                    taken += take(ram.subarray(ringAt + tail, ringAt + tail + whole * 4));
-                }
-                else
-                {
-                    // Keep the whole batch for state reconciliation. Calls may
-                    // re-enter memory, so pass addresses, never borrowed pages.
-                    taken += takeSpan(whole * 4);
-                }
+                // The whole batch, for state reconciliation. Calls may re-enter memory, so its
+                // address is passed, and its place where that is kept (`wordsInPlace`).
+                taken += takeSpan(whole * 4);
             }
             tail += whole * 4;
             const over = tail === head && head > bytes - COMMAND_SLACK;
@@ -444,13 +500,17 @@ export function createCommandReader(deps){
                 {
                     tail = 0;
                     cleared = 0;
+                    if (ramWords === null && !closed)
+                    {
+                        place();
+                    }
                 }
             }
         },
         /** Whether something was raised that `raised` has not been asked of. */
         doubted: ()=>raised !== 0,
         /** The same with what the records not taken yet have raised. */
-        pending: ()=>raised !== 0 || readWord(block + SHADOW.DRAWS_PENDING) !== 0,
+        pending: ()=>raised !== 0 || blockWord(SHADOW.DRAWS_PENDING) !== 0,
         /** What the routines raised before the takes since this was last asked, 0 for nothing. */
         raised(){
             const was = raised;
@@ -459,9 +519,21 @@ export function createCommandReader(deps){
         },
         /** How many calls the ring has carried. */
         taken: ()=>taken,
+        /** The RAM's words and the first of the block's, null while it is read by its address. */
+        blockInPlace: ()=>blockIn,
+        /** The ring is over: its memory may move and be given back, which its owner does next. */
+        close(){
+            closed = true;
+            if (ramWords !== null)
+            {
+                deps.unpinRun?.(block, SHADOW.SIZE);
+                deps.unpinRun?.(ring, bytes);
+                blockIn = ramWords = ringBytes = span.within = null;
+            }
+        },
         /** The bytes of records written and not taken yet. */
         waiting(){
-            const head = readWord(block + SHADOW.COMMAND_HEAD);
+            const head = blockWord(SHADOW.COMMAND_HEAD);
             return head > tail && head <= bytes ? head - tail : 0;
         },
         /**
@@ -471,7 +543,7 @@ export function createCommandReader(deps){
          * @param {(word: number) => boolean} test
          */
         holds(test){
-            const head = readWord(block + SHADOW.COMMAND_HEAD);
+            const head = blockWord(SHADOW.COMMAND_HEAD);
             if (head <= tail || head > bytes)
             {
                 return false;
@@ -479,7 +551,7 @@ export function createCommandReader(deps){
             const count = (head - tail) >>> 2;
             for (let at = 0; at < count; at++)
             {
-                if (test(readWord(ring + tail + at * 4)))
+                if (test(ringWord(tail + at * 4)))
                 {
                     return true;
                 }
@@ -492,7 +564,7 @@ export function createCommandReader(deps){
          * leaves them there.
          */
         queued(){
-            const head = readWord(block + SHADOW.COMMAND_HEAD);
+            const head = blockWord(SHADOW.COMMAND_HEAD);
             if (head <= tail || head > bytes)
             {
                 return 0;
@@ -698,10 +770,12 @@ export function createDeviceRings(ringAt){
  * @property {GuestPort} guest  the guest's memory: the block's words read in
  *     place, nothing kept past the call that read it
  * @property {(address: number, length: number) => number} [placedRun]  where a span
- *     lies whole in the shared RAM, or -1 (the frame table's place)
+ *     lies whole in the shared RAM until `unpinRun`, or -1 (the frame table's place)
+ * @property {(address: number, length: number) => void} [unpinRun]
  * @property {() => Uint8Array | null} [shared]  the RAM over shared memory, byte 0 at
  *     address 0: the command ring read where it lies (`createCommandReader`)
  * @property {() => number} [pumpMemory]  answer page requests of a lock holder
+ * @property {import('../remote/read-back.js').Outside} [outsideFrames]  the memory layer's
  * @property {ShadowDevice} device
  * @property {(surface: any) => number} [surfacePointer]  zero until handed to the program
  * @property {(surface: any) => number} [countCell]  zero for a count held by the host
@@ -876,7 +950,7 @@ export function createShadow(deps){
     };
 
     const lock = deviceLock(guest, ()=>(address === 0 ? 0 : address + SHADOW.HELD),
-        detail=>refuse(`${name}::lock`, detail), deps.pumpMemory);
+        detail=>refuse(`${name}::lock`, detail), deps.pumpMemory, deps.outsideFrames);
     const { holding } = lock;
     const heldWaits = lock.waits;
 
@@ -1303,26 +1377,25 @@ export function createShadow(deps){
     const renamedPending = new Set();
     /** @param {number} block @param {{ buffer: ShadowBuffer }} entry */
     const movedAhead = (block, entry)=>guest.u32(block + BUFFER.BASE) !== entry.buffer.base;
-    /** After a run of the ring: the replays the moves held back. */
-    const settleMoved = ()=>{
-        for (const block of renamedPending)
+    /** @param {number} block */
+    const settleRenamed = block=>{
+        const entry = blocks.get(block);
+        if (entry && movedAhead(block, entry))
         {
-            const entry = blocks.get(block);
-            if (entry && movedAhead(block, entry))
-            {
-                continue;
-            }
-            renamedPending.delete(block);
-            if (guest.u32(block + BUFFER.LOCKED) !== 0)
-            {
-                flushHeld(block);
-            }
-            else
-            {
-                settle(block);
-            }
+            return;
+        }
+        renamedPending.delete(block);
+        if (guest.u32(block + BUFFER.LOCKED) !== 0)
+        {
+            flushHeld(block);
+        }
+        else
+        {
+            settle(block);
         }
     };
+    /** After a run of the ring: the replays the moves held back. */
+    const settleMoved = ()=>renamedPending.forEach(settleRenamed);
 
     /** Ranges the guest unlocked, as `settle` met them: sent, or why not. */
     const settled = { sent: 0, unknown: 0, released: 0, unattached: 0 };
@@ -1441,10 +1514,7 @@ export function createShadow(deps){
         const locks = guest.u32(address + SHADOW.LOCK_CALLS);
         if (locks + hostTaken === guest.u32(address + SHADOW.UNLOCK_CALLS) + hostReleased)
         {
-            if (heldLocks.size)
-            {
-                heldLocks.clear();
-            }
+            heldLocks.clear();
             heldSince = locks;
             return;
         }
@@ -1454,10 +1524,7 @@ export function createShadow(deps){
         if (taken > SHADOW.LOCK_RING_CAPACITY)
         {
             heldLocks.clear();
-            for (const block of lockedInGuest)
-            {
-                heldLocks.add(block);
-            }
+            lockedInGuest.forEach(pushHeld);
         }
         else if (taken > 0)
         {
@@ -1469,7 +1536,7 @@ export function createShadow(deps){
             for (let n = heldSince; n !== locks; n = (n + 1) >>> 0)
             {
                 const block = guest.u32(ring + (n & (SHADOW.LOCK_RING_CAPACITY - 1)) * 4);
-                heldLocks.add(block);
+                noteHeld(block);
                 if (blocks.has(block))
                 {
                     lockedInGuest.add(block);
@@ -1477,19 +1544,20 @@ export function createShadow(deps){
             }
         }
         heldSince = locks;
-        for (const block of heldLocks)
+        let left = 0;
+        for (let at = 0; at < heldLocks.length; at++)
         {
+            const block = heldLocks.at(at);
             if (!live(block) || !lockedInGuest.has(block))
             {
                 lockedInGuest.delete(block);
-                heldLocks.delete(block);
-                continue;
             }
-            if (!flushHeld(block))
+            else if (flushHeld(block))
             {
-                heldLocks.delete(block);
+                heldLocks.set(left++, block);
             }
         }
+        heldLocks.length = left;
     };
     /**
      * A block's entry while its buffer is the program's; one released --
@@ -1505,13 +1573,24 @@ export function createShadow(deps){
         {
             blocks.delete(block);
             lockedInGuest.delete(block);
-            heldLocks.delete(block);
             return undefined;
         }
         return entry;
     };
-    /** The blocks that may be held locked in the guest, as `settleHeld` last found them. */
-    const heldLocks = new Set();
+    /**
+     * The blocks that may be held locked in the guest, as `settleHeld` last found them, each
+     * once: few, and a set made a node of its own for each lock of a frame.
+     */
+    const heldLocks = new NumberList();
+    /** @param {number} block */
+    const pushHeld = block=>heldLocks.push(block);
+    /** @param {number} block */
+    const noteHeld = block=>{
+        if (!heldLocks.includes(block))
+        {
+            heldLocks.push(block);
+        }
+    };
     /** The lock routine's count at that look. */
     let heldSince = 0;
 
@@ -1732,6 +1811,7 @@ export function createShadow(deps){
         blocks.clear();
         address = 0;
         commands = 0;
+        commandReader?.close();
         commandReader = null;
         spans.splice(0).forEach(span=>deps.free?.(span));
     };
@@ -1772,6 +1852,7 @@ export function createShadow(deps){
                     placeCommandRing(address, commands, guest, ringBytes);
                     commandReader = createCommandReader({ block: address, ring: commands,
                         guest, shared: deps.shared, placedRun: deps.placedRun,
+                        unpinRun: deps.unpinRun,
                         take: /** @type {ShadowCommands} */ (deps.commands).take,
                         refuse: detail=>refuse(`${name}::commands`, detail),
                         bytes: ringBytes });
@@ -2109,7 +2190,7 @@ export function createShadow(deps){
                 return;
             }
             blockOf.delete(buffer);
-            for (const known of [blocks, lockedInGuest, heldLocks, adopted])
+            for (const known of [blocks, lockedInGuest, adopted])
             {
                 known.delete(block);
             }

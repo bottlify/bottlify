@@ -53,7 +53,8 @@ test('standalone replay reads large batches and captured lends from consecutive 
         writer.u8(WAIT.PACED);
         const batch = writer.give();
         const memory = capture.reading(()=>id, /** @type {any} */ ({ ahead(){}, take(){},
-            unlend(){}, window: (/** @type {number} */ _, /** @type {number} */ length)=>
+            unlend(){}, lastTaken: ()=>new Uint8Array(512),
+            window: (/** @type {number} */ _, /** @type {number} */ length)=>
                 new Uint8Array(length) }));
         capture.calls(id, batch.buffer, batch.length);
         if (lending)

@@ -126,8 +126,8 @@ const MATH_IMPORTS = Object.freeze([
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {number | bigint} [range]  where the process's range lies, for regions whose last
  *     parameter carries it (`Width.range`) in place of ebx: a memory64's an i64
- * @param {((label: number, budget: number, index: number) => number) | null} [doorstep]  long
- *     mode's way in with no bigint made of a register (`buildHelpersModule`)
+ * @param {((label: number, budget: number, index: number) => number) | null} [doorstep]  the
+ *     way in with no object made of a register (`buildHelpersModule`)
  * @param {number} [index]  the function's place in the table it goes by, or -1
  * @returns {number} the exit code
  */
@@ -5094,7 +5094,9 @@ export class RegionEmitter extends Reused {
             {
                 b.i32const(TransferPath.back).i32const(this.region.entry).localGet(Local.eip);
                 this.x87.active ? b.localGet(Local.x87Top) : b.i32const(-1);
-                b.i32const(address).i64const(this.entryLabel(label)).call(this.context.check.hook);
+                // With the label its own top: a module may hold the region at several.
+                b.i32const(address).i64const(BigInt(this.entryLabel(label))
+                    | BigInt(this.entryTop) << 32n).call(this.context.check.hook);
             }
             b.i32const(label);
             for (let local = Local.budget; local < STATE_PARAMS; local++)

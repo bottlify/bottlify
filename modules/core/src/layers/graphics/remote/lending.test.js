@@ -284,6 +284,24 @@ test('a lend is read where the frame table puts it, a range over frames apart no
         assert.equal(lender.diagnostics().stashed, 1);
     });
 
+test('a page away from its home that lies before the RAM\'s first is lent from there', async()=>{
+    // The RAM's first frame is the memory's second; the program's first page lies before it.
+    const FIRST = 0x10000;
+    const { run, ram, lending, frames, placed, borrowing } = await lendingOver(0x70000, 0x30000);
+    tableIn(ram)[1] = -FIRST;
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset + FIRST,
+        base: FIRST, frames, lost: unexpected });
+    const borrower = createBorrower(lending, placed, borrowing);
+    ram.fill(7, 0x40, 0x50);
+    const slot = lender.lend(FIRST + 0x40, 16);
+    assert.ok(slot >= 0, JSON.stringify(lender.diagnostics()));
+    lender.claim(FIRST + 0x40, 16);
+    ram.fill(0, 0x40, 0x50);
+    const bytes = new Uint8Array(16);
+    assert.ok(borrower.lends.copyInto(slot, bytes));
+    assert.deepEqual([...bytes], new Array(16).fill(7), 'as lent');
+});
+
 // An entry's reasons say whether its delta still places it (Cellar's `frame-table.js`): one
 // with a page closed lies where it did, one out or trimmed does not, one not mapped has none.
 test('a range beside a closed page is lent where it lies; none in a frame not mapped, out or'
@@ -424,9 +442,9 @@ test('a lend refused is counted by why: not in the memory',
             [1, 0, 0, 0]);
     });
 
-test('a lend made ahead that no one room of the stash holds takes its room in pieces, and is'
-    + ' read whole', async()=>{
-    const { ram, lender, read } = await pair(24 << 20);
+test('a lend made ahead that no one room of the stash holds has its room in pieces, and is refused'
+    + ' where the stash has less free than it', async()=>{
+    const { lender, read } = await pair(40 << 20);
     // The stash filled by the copies of 16 claimed lends of 1 MiB, every other one
     // read: 8 MiB free, in rooms of 1 MiB.
     const kept = [];
@@ -443,18 +461,10 @@ test('a lend made ahead that no one room of the stash holds takes its room in pi
     {
         read(kept[at], at << 20);
     }
-    for (let at = 0; at < 3 << 20; at++)
-    {
-        ram[(16 << 20) + at] = at % 251;
-    }
-    const lend = lender.lend(16 << 20, 3 << 20, 'other', true);
-    assert.ok(lend >= 0, 'lent, its room in pieces');
-    lender.claim(16 << 20, 1);
-    ram.fill(0, 16 << 20, 19 << 20);
-    const bytes = read(lend, 16 << 20);
-    assert.equal(bytes.length, 3 << 20);
-    assert.ok(bytes.every((value, at)=>value === at % 251), 'stashed in pieces, read in order');
-    assert.equal(lender.diagnostics().pieced, 1);
+    assert.ok(lender.lend(16 << 20, 3 << 20, 'other', true) >= 0);
+    assert.deepEqual([lender.diagnostics().pieced, lender.diagnostics().aheadRoomless], [1, 0]);
+    assert.equal(lender.lend(20 << 20, 6 << 20, 'other', true), -1, 'to be fenced');
+    assert.deepEqual([lender.diagnostics().pieced, lender.diagnostics().aheadRoomless], [1, 1]);
 });
 
 test('a claim whose copy finds no room sends the batch and waits for the read', async()=>{
@@ -510,13 +520,12 @@ test('a lend made ahead holds its copy\'s room from the lend: with the stash ful
     assert.equal(lender.diagnostics().aheadRoomless, 0);
 });
 
-test('a lend made ahead that finds no room in the stash is lent without, and counted', async()=>{
+test('a lend made ahead that finds no room in the stash is refused, and counted', async()=>{
     const { lender } = await pair(40 << 20);
     assert.ok(lender.lend(0, STASH_BYTES, 'other', true) >= 0, 'the whole stash its room');
-    const roomless = lender.lend(24 << 20, 4096, 'other', true);
-    assert.ok(roomless >= 0, 'lent all the same');
+    assert.equal(lender.lend(24 << 20, 4096, 'other', true), -1, 'to be fenced');
     assert.equal(lender.diagnostics().aheadRoomless, 1);
-    assert.equal(lender.reader.reads(24 << 20, 4096), roomless, 'read in place');
+    assert.equal(lender.reader.reads(24 << 20, 4096), -1);
 });
 
 test('a claim inside an open record over a lend not sent whose copy finds no room is said lost'

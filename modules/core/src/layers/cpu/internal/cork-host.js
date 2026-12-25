@@ -519,6 +519,9 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     process made: where its head lies, and its own range, `pages` pages from `page`
  * @property {(detail: string) => void} [onStands]  Told where an access of the program's has
  *     waited a second for a page of the run (`roomLater`)
+ * @property {(space: { host: any, frames: any, pages: any, memory: WebAssembly.Memory }) => void}
+ *     [whileOutside]  A gate's: told each time this thread left its section of the space's
+ *     frames for a wait, before it waits, when any frame not pinned may go
  * @property {(detail: string) => void} [onStacksTested]  Told once why stores through esp are
  *     tested from then on (`looseStacks`), which costs translated code some speed
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
@@ -739,6 +742,12 @@ export function createCorkHost(config){
     // How long an interpreted slice may take: a test's own where it names one
     // (`EngineConfig`), so its slices are cut by instructions alone.
     const sliceMs = corkConfig?.sliceMs ?? SLICE_MS;
+    const toldOutside = config.whileOutside ?? null;
+    /** `wait` with `whileOutside` told first. @template T @param {() => T} wait */
+    const toldBefore = wait=>()=>{
+        toldOutside?.({ host, frames, pages: spacePages, memory: framesMemory });
+        return wait();
+    };
     // The clock the host and its translator decide by (`EngineConfig.clock`): the
     // machine's, or the guest's own, the instructions it retired (`virtualNow`).
     const virtualClock = corkConfig?.clock === 'virtual';
@@ -1417,6 +1426,15 @@ export function createCorkHost(config){
     /** Whether the space's frame has a page outside its run. @param {number} frame */
     const elsewhere = frame=>runFlagged(frame) && !inRunNow(frame)
         && (ramWords[entryWord(frame)] & FRAME_AWAY) === 0;
+    /**
+     * Why page `page`, its flags `found`, is not to be held for another thread's read; null where
+     * it is. One flat code finds away from its home has no flag of its own to be held by.
+     *
+     * @param {number} found @param {number} page
+     */
+    const unheld = (found, page)=>((found & PAGE_INACCESSIBLE) !== 0 ? 'closed'
+        : engineHolds(page * 4096) ? 'the engine\'s'
+            : mapped && !isBacked(page >>> 4) ? 'not backed' : null);
     /** The frames of the space's run on another page than their home, which go there as it
      * comes free (Cellar's); a page shared lies where its owner has it. */
     const strays = ()=>{
@@ -1524,6 +1542,22 @@ export function createCorkHost(config){
         return answer === 'later' && fillsLater !== fills ? 'filling' : answer;
     };
     /**
+     * Whether pages of the run are out to another thread that reads them. Pinned till this one,
+     * which nobody else does it for, sees them read: so it is asked at every look of a wait.
+     */
+    const readsOut = ()=>roomWaitHandler?.() === true;
+    /**
+     * `askedOf` at a look of a wait: where no frame may go but for reads that are out, one may.
+     *
+     * @template {string} Answer
+     * @param {() => Answer} call
+     */
+    const askedAnew = call=>{
+        const out = readsOut();
+        const answer = askedOf(call);
+        return out && answer === 'failed' ? /** @type {Answer} */ ('later') : answer;
+    };
+    /**
      * `call` of the space's frames, `later` for want of pages, asked again through the run's one
      * way to room (Cellar's `withRoom`), outside the section: its answer, or the refusal's words
      * where no page came. `filling` ends the wait at once: no page brings a source's bytes, and
@@ -1542,7 +1576,7 @@ export function createCorkHost(config){
             {
                 return /** @type {Answer | 'filling'} */ (
                     /** @type {NonNullable<typeof spacePages>} */ (spacePages).withRoom(wanted,
-                        askRoom, roomRefused, ()=>askedOf(call), here));
+                        askRoom, roomRefused, ()=>askedAnew(call), here));
             }
             catch (e){
                 if (/** @type {any} */ (e)?.name !== 'RoomRefused')
@@ -1764,7 +1798,7 @@ export function createCorkHost(config){
         for (let waited = false; ; waited = true)
         {
             let answer = faultOf(opened, frame);
-            if (answer === 'later')
+            if (answer === 'later' || (answer === 'failed' && readsOut()))
             {
                 const room = !slice || asksRoom(frame) ? roomFor(1, ()=>faultOf(opened, frame))
                     : { refused: 'none yet' };
@@ -2339,6 +2373,8 @@ export function createCorkHost(config){
      * @type {Map<number, number>}
      */
     const rangePins = new Map();
+    /** Thread stacks named (`nameStack`), and those whose frames lie in several rows. */
+    const stacksNamed = { all: 0, apart: 0 };
     /**
      * Unmaps the space's whole frames in [from, to): each at once, its pages closed, its
      * page given back once no thread holds the delta it loaded (Cellar's quiet). A frame
@@ -3062,6 +3098,11 @@ export function createCorkHost(config){
      * @type {((address: number) => boolean) | null}
      */
     let heldPageHandler = null;
+    /**
+     * Who lets go of the pages another thread was lent and has read (`onRoomWait`).
+     * @type {(() => boolean) | null}
+     */
+    let roomWaitHandler = null;
     /** @type {((address: number, end: number) => void) | null} */
     let unbackedHandler = null;
     // V8 updates large counts in numeric fields without boxing each sum.
@@ -5026,6 +5067,7 @@ export function createCorkHost(config){
             // Whether its memory lies in one run (`flatSpace`), and why not where it was asked.
             oneRun: spaceRun !== null,
             noRunFor,
+            stacksNamed: { ...stacksNamed },
             // Whether it runs in the run's one memory, its frames from the run's account.
             inRunMemory: spaced,
             ...wasmTier === null ? {} : { interpretedRelaxedReads: wasmTier.relaxedReads() },
@@ -5786,13 +5828,14 @@ export function createCorkHost(config){
          * one the program closed, but an access there goes to the held page's
          * handler (`onHeldPage`), which waits the hold out, and is made again.
          * Translated reads, which do not test their page, read it as before.
-         * A page held already stays as it is. Answers whether it held them: not
-         * where any page is closed by the program, the engine's, past the RAM held,
-         * below `runsFrom`, or one whose stores go untested (a thread's stack
+         * A page held already stays as it is. True where it held them, else why not, in a
+         * word or two a report counts by: any page closed by the program, the engine's, past
+         * the RAM held, below `runsFrom`, or one whose stores go untested (a thread's stack
          * while stores through esp test no page).
          *
          * @param {number} address @param {number} length  page-aligned
          * @param {boolean} hold
+         * @returns {true | string}
          */
         holdPages: (address, length, hold)=>{
             const flags = runtime.pages;
@@ -5800,7 +5843,7 @@ export function createCorkHost(config){
             const end = start + (length >>> 0);
             if (!flags || end > spaceTop || start % 4096 !== 0 || end % 4096 !== 0)
             {
-                return false;
+                return 'no page of the program\'s';
             }
             if (!hold)
             {
@@ -5821,26 +5864,27 @@ export function createCorkHost(config){
             // elsewhere where the memory holds it.
             if (start < runsFrom || (!mapped && end > held))
             {
-                return false;
+                return 'no page of the program\'s';
             }
             for (let page = pageOf(start); page < end / 4096; page++)
             {
                 const pageFlags = flags.get(page);
-                if (!isHeld(pageFlags, page) && ((pageFlags & PAGE_INACCESSIBLE) !== 0
-                    || engineHolds(page * 4096) || (mapped && !isBacked(page >>> 4))))
+                const refused = isHeld(pageFlags, page) ? null : unheld(pageFlags, page);
+                if (refused !== null)
                 {
-                    return false;
+                    return refused;
                 }
             }
             if (!storesTested(start, end - start))
             {
                 // A store through esp there would not stop at the hold.
-                return false;
+                return 'stores untested';
             }
             // A held page is pinned, a pin a page: its frame stays where the reader
             // reads it, never evicted, discarded or unmapped under it.
             let low = pageOf(start);
             let high = low;
+            /** @type {true | string} */
             let success = true;
             /** @type {number[] | undefined} */
             let earlier;
@@ -5852,7 +5896,7 @@ export function createCorkHost(config){
                 }
                 if (frames && pinRefused(page * 4096, 4096) !== null)
                 {
-                    success = false;
+                    success = 'not pinned';
                     break;
                 }
                 if (page !== high)
@@ -5876,7 +5920,7 @@ export function createCorkHost(config){
             {
                 const from = earlier?.[i] ?? low;
                 const to = earlier?.[i + 1] ?? high;
-                if (success)
+                if (success === true)
                 {
                     flags.markRange(from * 4096, (to - from) * 4096, PAGE_HELD);
                 }
@@ -5929,6 +5973,15 @@ export function createCorkHost(config){
          */
         onHeldPage(handler){
             heldPageHandler = handler;
+        },
+        /**
+         * Who is asked at each look of a wait for pages: sends what this thread lent another and
+         * had not sent, lets go of what was read, and says whether some is read still.
+         *
+         * @param {(() => boolean) | null} handler
+         */
+        onRoomWait(handler){
+            roomWaitHandler = handler;
         },
         /**
          * Who is told a host write reaches `[address, end)` of the space where nothing
@@ -6090,7 +6143,8 @@ export function createCorkHost(config){
          * @param {() => T} wait
          * @returns {T}
          */
-        outsideFrames: outsideOf,
+        outsideFrames: wait=>outsideOf(toldOutside === null || section === null ? wait
+            : toldBefore(wait)),
         /**
          * The bytes the run may still commit to programs: its limit less what they hold and what
          * the run has taken for itself by now - tables, rings, the cache's bodies that stay. Null
@@ -6143,9 +6197,6 @@ export function createCorkHost(config){
             }
             return runs.length > 0;
         },
-        /** Names the stack the running thread is on from here, as a switched context does its
-         * own (`writeStackBounds`). @param {number} low @param {number} high */
-        nameStack: (low, high)=>engine.writeStackBounds?.(blockView, inBlock, low, high),
         /**
          * Pins a stack or engine block [low, high) until its frames are unbacked
          * (`rangePins`); nothing where the memory is no space. False where the frames
@@ -6186,6 +6237,92 @@ export function createCorkHost(config){
             }
             rangePins.set(start, endFrame);
             return true;
+        },
+        /**
+         * Pins the frames of [low, high) for a while, each brought back where it is out: what
+         * another thread is to read there while this one waits for it outside its section, where
+         * any other frame may go. A frame none can bring back is left out and counted.
+         *
+         * @param {number} low @param {number} high
+         * @returns {{ missing: number, letGo: () => void }}
+         */
+        keepFrames(low, high){
+            /** @type {number[]} */
+            const kept = [];
+            let missing = 0;
+            let room = true;
+            const end = frames === null ? 0 : high;
+            for (let at = Math.floor(low / 0x10000) * 0x10000; at < end; at += 0x10000)
+            {
+                const pin = ()=>/** @type {NonNullable<typeof frames>} */ (frames).pin(at, 0x10000);
+                const first = pin();
+                // Refused room once, the next is not waited for: each such wait is a second.
+                /** @type {ReturnType<typeof pin> | 'filling' | { refused: string }} */
+                const answer = first === 'later' && room ? roomFor(1, pin) : first;
+                if (answer === 'ok')
+                {
+                    kept.push(at);
+                    continue;
+                }
+                room = room && typeof answer === 'string';
+                missing++;
+            }
+            return { missing, letGo: ()=>kept.forEach(at=>frames?.release(at, 0x10000)) };
+        },
+        /**
+         * Pins the frames of [low, high) for a reader that ends before they are unbacked
+         * (`unpinRun`): counted by Cellar, whoever else pins them. One freed meanwhile stays
+         * mapped, and that is said; a space that ends lets go of them all. False where they
+         * could not be pinned, which the reader does without.
+         *
+         * @param {number} low @param {number} high
+         */
+        pinRun: (low, high)=>{
+            if (frames === null)
+            {
+                return true;
+            }
+            const start = Math.floor(low / 65536) * 65536;
+            const bytes = Math.ceil(high / 65536) * 65536 - start;
+            return pinRefused(start, bytes) === null;
+        },
+        /** @param {number} low @param {number} high */
+        unpinRun: (low, high)=>{
+            const start = Math.floor(low / 65536) * 65536;
+            frames?.release(start, Math.ceil(high / 65536) * 65536 - start);
+        },
+        /**
+         * Names a thread's stack [low, high) in its state block (`writeStackBounds`): its
+         * frames pinned, and of them those in one row with its top's, as short of memory it
+         * lies in several; none where they could not be pinned (decisions.md B13).
+         *
+         * @param {number} low @param {number} high
+         * @param {DataView} [view]  the block, the running thread's where none is given
+         * @param {import('../engine.js').StateLayout} [at]
+         */
+        nameStack: (low, high, view = blockView, at = inBlock)=>{
+            stacksNamed.all++;
+            if (!host.pinRange(low, high))
+            {
+                stacksNamed.apart++;
+                engine.writeStackBounds?.(view, at, 0, 0);
+                return;
+            }
+            let from = low;
+            if (frames !== null && high > low)
+            {
+                const delta = entryOf(high - 1);
+                for (let edge = frameOf(high - 1) * 0x10000; edge > low; edge -= 0x10000)
+                {
+                    if (entryOf(edge - 1) !== delta)
+                    {
+                        from = edge;
+                        stacksNamed.apart++;
+                        break;
+                    }
+                }
+            }
+            engine.writeStackBounds?.(view, at, from, high);
         },
         /**
          * A program's word about its memory (MEM_RESET, Discard/Offer/Reclaim/Prefetch-

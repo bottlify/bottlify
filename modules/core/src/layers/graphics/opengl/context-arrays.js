@@ -2045,25 +2045,26 @@ export function installArrayCalls(context, kernel){
     /**
      * The buffer bindings, the client unit and the arrays as a block has them (`takeBound`).
      *
-     * @param {Int32Array} words  from `GL_BLOCK.ARRAY_BUFFER` @param {Int32Array} taken
+     * @param {Int32Array} words @param {number} first  that of `GL_BLOCK.ARRAY_BUFFER`
+     * @param {Int32Array} taken
      */
-    kernel.side.takeArrays = (words, taken)=>{
+    kernel.side.takeArrays = (words, first, taken)=>{
         const enabledNow = drawSources()[3];
-        const differ = enabledNow ^ words[3];
-        setValue(GL.ARRAY_BUFFER_BINDING, words[0] >>> 0);
-        setValue(GL.ELEMENT_ARRAY_BUFFER_BINDING, words[1] >>> 0);
-        if (clientActive !== words[2])
+        const differ = enabledNow ^ words[first + 3];
+        setValue(GL.ARRAY_BUFFER_BINDING, words[first] >>> 0);
+        setValue(GL.ELEMENT_ARRAY_BUFFER_BINDING, words[first + 1] >>> 0);
+        if (clientActive !== words[first + 2])
         {
-            clientActive = words[2];
+            clientActive = words[first + 2];
             setValue(GL.CLIENT_ACTIVE_TEXTURE, GL.TEXTURE0 + clientActive);
             mirror('texCoord');
         }
-        const from = (GL_POINTERS.AT - GL_BLOCK.ARRAY_BUFFER) / 4;
+        const from = first + (GL_POINTERS.AT - GL_BLOCK.ARRAY_BUFFER) / 4;
         for (let bit = 0; bit < GL_POINTERS.COUNT; bit++)
         {
             if (((differ >>> bit) & 1) !== 0)
             {
-                enableArray(bit, (words[3] >>> bit) & 1);
+                enableArray(bit, (words[first + 3] >>> bit) & 1);
             }
             const at = from + bit * GL_POINTERS.WORDS;
             let same = true;

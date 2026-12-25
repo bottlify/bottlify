@@ -183,7 +183,7 @@ async function run(one, bits, cork, memoryOf){
     }
     else if (cause === 'held')
     {
-        assert.ok(h.holdPages(edge, PAGE, true));
+        assert.equal(h.holdPages(edge, PAGE, true), true);
         h.onHeldPage(()=>h.holdPages(edge, PAGE, false));
     }
     else if (cause === 'code')

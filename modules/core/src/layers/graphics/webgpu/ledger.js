@@ -50,6 +50,26 @@ const RENDER_ATTACHMENT = 0x10;
 /** Buffer usages that only carry bytes: a map, a copy, a query's resolve. */
 const CARRIES = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0200;
 
+/**
+ * What makes an object WebGPU has no destroy() for, by its kind: the collector alone gives it
+ * back, and the half a browser's graphics process holds with it. Not the encoders: one is made
+ * every frame, and counting it was a twentieth of what a frame leaves.
+ */
+const COLLECTED = Object.freeze({ createBindGroup: 'bind group', createSampler: 'sampler',
+    createBindGroupLayout: 'layout', createPipelineLayout: 'layout',
+    createShaderModule: 'shader module', createRenderPipeline: 'pipeline',
+    createRenderPipelineAsync: 'pipeline', createComputePipeline: 'pipeline',
+    createComputePipelineAsync: 'pipeline' });
+
+/**
+ * On an object followed: its weight, and its own methods under ours. There and not in a closure
+ * for each, which every buffer and texture made then paid for; nor in the weight, which the
+ * registry holds: a method may reach its object, and that would then never be collected.
+ */
+const HELD = Symbol('held');
+const DESTROY = Symbol('destroy');
+const CREATE_VIEW = Symbol('createView');
+
 /** How many of the last things made are kept, of each kind. */
 const RECENT = 12;
 /** The bytes an allocation is noted from. */
@@ -62,11 +82,11 @@ const LARGE = 1 << 20;
  */
 export function holderOf(descriptor){
     const label = descriptor.label ?? '';
-    for (const [pattern, holder] of LABELLED)
+    for (let k = 0; k < LABELLED.length; k++)
     {
-        if (pattern.test(label))
+        if (LABELLED[k][0].test(label))
         {
-            return holder;
+            return LABELLED[k][1];
         }
     }
     const usage = descriptor.usage ?? 0;
@@ -216,6 +236,20 @@ function openLedger(device){
         }
     };
 
+    /** Made, and taken by the collector since, of what has no destroy().
+     * @type {Record<string, { made: number, taken: number }>} */
+    const byCollector = Object.fromEntries(['view', ...Object.values(COLLECTED)].map(kind=>
+        [kind, { made: 0, taken: 0 }]));
+    const takenBack = new FinalizationRegistry((/** @type {string} */ kind)=>{
+        byCollector[kind].taken++;
+    });
+    /** @param {any} object @param {string} kind */
+    const count = (object, kind)=>{
+        byCollector[kind].made++;
+        takenBack.register(object, kind);
+        return object;
+    };
+
     /** @typedef {{ labels: Map<string, Weight>, holder: Holder, label: string, bytes: number, gone: boolean }} Held */
     /** @param {Held} held */
     const letGo = held=>{
@@ -250,17 +284,25 @@ function openLedger(device){
         liveBytes += bytes;
         peakBytes = Math.max(peakBytes, liveBytes);
         collected.register(resource, held, held);
-        const destroy = resource.destroy;
-        resource.destroy = function(){
-            if (!held.gone)
-            {
-                letGo(held);
-                collected.unregister(held);
-            }
-            return destroy.call(this);
-        };
+        resource[HELD] = held;
+        resource[DESTROY] = resource.destroy;
+        resource.destroy = destroyed;
         return resource;
     };
+    /** An object's destroy(). @this {any} */
+    function destroyed(){
+        const held = this[HELD];
+        if (!held.gone)
+        {
+            letGo(held);
+            collected.unregister(held);
+        }
+        return this[DESTROY]();
+    }
+    /** A texture's createView(). @this {any} @param {any} view */
+    function viewed(view){
+        return count(this[CREATE_VIEW](view), 'view');
+    }
 
     const createBuffer = device.createBuffer.bind(device);
     device.createBuffer = (/** @type {any} */ descriptor)=>{
@@ -285,8 +327,28 @@ function openLedger(device){
         {
             note('allocated', 'texture', descriptor, `${descriptor.format} ${bytes} bytes`);
         }
+        if (texture.createView)
+        {
+            texture[CREATE_VIEW] = texture.createView;
+            texture.createView = viewed;
+        }
         return follow(texture, textures, descriptor, descriptor.label || descriptor.format, bytes);
     };
+    for (const [name, kind] of Object.entries(COLLECTED))
+    {
+        const original = device[name]?.bind(device);
+        if (original)
+        {
+            device[name] = (/** @type {any} */ descriptor)=>{
+                const object = original(descriptor);
+                if (object instanceof Promise)
+                {
+                    return object.then(one=>count(one, kind));
+                }
+                return count(object, kind);
+            };
+        }
+    }
 
     // What the device was last asked to make, shaders and pipelines among
     // them: a GPU process that crashes takes the device with it and says
@@ -317,7 +379,8 @@ function openLedger(device){
         /**
          * What is alive now, in all, by kind and by what holds it, the heaviest
          * labels and kinds; the most it came to; what was made since the ledger
-         * was opened; and what was dropped without destroy() and has been collected.
+         * was opened; what was dropped without destroy() and has been collected; and of the
+         * kinds with no destroy(), how many the collector has not taken yet (`byCollector`).
          */
         diagnostics: ()=>({
             live: total(Object.values(holders)),
@@ -331,6 +394,8 @@ function openLedger(device){
             heaviestBufferKinds: heaviestKinds(buffers),
             heaviestTextureKinds: heaviestKinds(textures),
             made: { ...made },
+            byCollector: Object.fromEntries(Object.entries(byCollector).map(([kind, one])=>
+                [kind, { ...one, alive: one.made - one.taken }])),
             droppedWithoutDestroy: { ...total(dropped.values()), kinds: heaviestKinds(dropped) },
         }),
     };

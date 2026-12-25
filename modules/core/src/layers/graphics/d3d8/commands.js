@@ -22,6 +22,7 @@
  */
 
 import { traced } from './ring-trace.js';
+import { createKeptNumbers } from '../../../system/kept-numbers.js';
 import { intsOf, wordsOf } from '../internal/buffer-words.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
@@ -232,6 +233,11 @@ export function commandWord(all, index){
     return index >= 0 && index < (all.length >>> 2) ? all.guest.u32(all.address + index * 4) : 0;
 }
 
+/** The view a span of records lies in on whole words, null for others.
+ * @param {ByteSource} records */
+const withinOf = records=>(records instanceof GuestSpan && records.within !== null
+    && (records.within.byteOffset + records.place) % 4 === 0 ? records.within : null);
+
 /**
  * The words a run's records are read from: their buffer's one view where they lie
  * aligned in it, from `wordBase`; otherwise their own, from 0. A view made per run was
@@ -240,6 +246,11 @@ export function commandWord(all, index){
  * @param {ByteSource} records @returns {CommandWords}
  */
 export function recordWords(records){
+    const within = withinOf(records);
+    if (within !== null)
+    {
+        return wordsOf(within.buffer);
+    }
     return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
         ? wordsOf(records.buffer) : commandWords(records);
 }
@@ -250,8 +261,8 @@ export function recordWords(records){
  *
  * @param {ByteSource} records @param {SpanWords} near @returns {CommandWords}
  */
-export const walkWords = (records, near)=>(records instanceof GuestSpan ? near.of(records)
-    : recordWords(records));
+export const walkWords = (records, near)=>(records instanceof GuestSpan
+    && withinOf(records) === null ? near.of(records) : recordWords(records));
 
 /**
  * Whether the records' first `length` bytes lie together, `into` then told where: as signed
@@ -261,6 +272,13 @@ export const walkWords = (records, near)=>(records instanceof GuestSpan ? near.o
  * @param {{ words: Int32Array, at: number }} into
  */
 export const placedRecords = (records, length, into)=>{
+    const within = withinOf(records);
+    if (within !== null)
+    {
+        into.words = intsOf(within.buffer);
+        into.at = wordBase(records);
+        return true;
+    }
     if (records instanceof GuestSpan)
     {
         return records.guest.placedWords(records.address, Math.floor(length / 4), into);
@@ -276,10 +294,17 @@ export const placedRecords = (records, length, into)=>{
 
 /** Where a run's first word lies in its `recordWords`. @param {ByteSource} records */
 export function wordBase(records){
+    const within = withinOf(records);
+    if (within !== null)
+    {
+        return (within.byteOffset + /** @type {GuestSpan} */ (records).place) / 4;
+    }
     return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
         ? records.byteOffset >>> 2 : 0;
 }
 
+/** A record's arguments as numbers: a call's colour is no new object. */
+const keptNumber = createKeptNumbers();
 /** The state blocks a run that applies none does. @type {readonly number[]} */
 const NO_TOKENS = Object.freeze([]);
 /** What a record that names no objects has of them. @type {readonly any[]} */
@@ -511,7 +536,7 @@ export function commandSet(slots, table){
         };
         run.call = {
             bytes: 0,
-            arg: index=>run.argWords[index],
+            arg: index=>keptNumber(run.argWords, index),
             argFloats: new Float32Array(args),
             argInts: run.argInts,
             argDoubles,

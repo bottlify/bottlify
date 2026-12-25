@@ -77,14 +77,14 @@ function countCollected(lives, of){
  */
 export function createModules(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { baseGlobals, clock, entries, imports, layout, leaveOut, memory, resumable,
-        settings, sharedMemory, sharesStore, table
+    const { baseGlobals, clock, emitWidth, entries, imports, layout, leaveOut, memory,
+        rangeParam, resumable, settings, sharedMemory, sharesStore, table
     } = /** @type {import('./state.js').Base} */ (state);
     const { counts, refused } = rt;
     /** The runtime's own work as a clock, in milliseconds (`WORK_INSTRUCTIONS_PER_MS`). */
     const workMs = ()=>rt.corkRetired / WORK_INSTRUCTIONS_PER_MS;
     /** Whether regions are entered through a doorstep (`addDoorstep`). */
-    const enters = layout.bits === 64 && table !== null && settings.doorstep !== false;
+    const enters = table !== null && settings.doorstep !== false;
     /**
      * What every region module is given: the runtime's memory, table and host calls, `Math`'s
      * functions, and the helpers, a module of their own over this memory. One object for all,
@@ -97,7 +97,7 @@ export function createModules(state){
         {
             const helpers = new WebAssembly.Module(
                 /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout, sharedMemory,
-                    enters)));
+                    enters ? { width: emitWidth, range: rangeParam } : null)));
             given = { env: { memory, rdtsc: imports.rdtsc ?? (()=>{}), ...mathImports(),
                 trap: /** @type {WebAssembly.ImportValue} */ (imports.trap),
                 ...new WebAssembly.Instance(helpers,
@@ -531,10 +531,33 @@ export function createModules(state){
     /** What a module another executor pays for costs this one. @param {number} bytes */
     const partOf = bytes=>Math.ceil(bytes / settings.sharedModulePart);
     let chargesAt = 0;
-    /**
-     * The whole charge of a module taken up where the executor that paid for its code let it
-     * go: at most a second later, and one of those that run it still.
-     */
+    /** The whole charge of a module, where the executor that paid for its code let it go.
+     * @param {Held} held */
+    const takeUpCharge = held=>{
+        if (!held.elsewhere || !(/** @type {NonNullable<typeof rt.codeShared>} */ (rt.codeShared))
+            .payForModule(/** @type {string} */ (held.wholeKey)))
+        {
+            return;
+        }
+        setElsewhere(held, false);
+        if (held.sharedKey !== undefined)
+        {
+            // The store's holder on this thread pays.
+            return;
+        }
+        const rest = chargeFor(held.bytes - held.charged);
+        if (heldModules.has(held.instance))
+        {
+            held.charged += rest;
+        }
+        else
+        {
+            // Room for it was made of the module itself.
+            settings.charge?.give(rest);
+        }
+    };
+    /** Such charges taken up at most a second later, by one of those that run the module still.
+     * One let go on the way is not come to: no copy of the list is made for it. */
     const takeUpCharges = ()=>{
         const now = rt.nowMs();
         if (rt.codeShared === null || now - chargesAt < 1000)
@@ -542,29 +565,7 @@ export function createModules(state){
             return;
         }
         chargesAt = now;
-        for (const held of [...heldModules.values()])
-        {
-            if (held.elsewhere && heldModules.has(held.instance)
-                && rt.codeShared.payForModule(/** @type {string} */ (held.wholeKey)))
-            {
-                setElsewhere(held, false);
-                if (held.sharedKey !== undefined)
-                {
-                    // The store's holder on this thread pays.
-                    continue;
-                }
-                const rest = chargeFor(held.bytes - held.charged);
-                if (heldModules.has(held.instance))
-                {
-                    held.charged += rest;
-                }
-                else
-                {
-                    // Room for it was made of the module itself.
-                    settings.charge?.give(rest);
-                }
-            }
-        }
+        heldModules.forEach(takeUpCharge);
     };
     /**
      * Lets modules go until `bytes` more fit under `cacheBytes`: those gone
@@ -798,7 +799,7 @@ export function createModules(state){
     return {
         /** What `lives` counts, or null where the engine tells no collection. */
         moduleLives: ()=>(tellsCollected ? { ...lives } : null),
-        /** Long mode's way into a region by its place in the table, or null (`enterRegion`). */
+        /** The way into a region by its place in the table, or null (`enterRegion`). */
         doorstep: ()=>(enters ? /** @type {(label: number, budget: number, index: number) => number} */
             (allImports().env.enter) : null),
         bindFunction,

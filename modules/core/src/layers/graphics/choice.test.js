@@ -42,12 +42,16 @@ test('a DirectX choice has every DirectX up to it, OpenGL has itself alone', ()=
     });
 });
 
+const MB = 1024 * 1024;
+
 test('a bottle shows a card of its graphics\' years, unless it names one or the browser\'s', ()=>{
-    const { sm1, sm3, sm4, sm5 } = VIDEO_CARDS;
+    const memory = 256 * MB;
+    const [sm1, sm3, sm4, sm5] = ['sm1', 'sm3', 'sm4', 'sm5']
+        .map(name=>({ ...VIDEO_CARDS[name], memory }));
     const gpu = { vendor: 'intel' };
     const browsers = videoCard({ vendor: 'intel' });
     /** @param {any} options */
-    const shown = options=>videoCard(shownCard({ gpu, ...options }));
+    const shown = options=>videoCard(shownCard({ gpu, ...options }, 1024 * MB));
     assert.deepEqual(Object.keys(GRAPHICS_CHOICES).map(graphicsApi=>shown({ graphicsApi })),
         [sm1, sm1, browsers, sm4, sm5, browsers]);
     assert.deepEqual(shown({}), browsers, 'no choice');
@@ -57,5 +61,18 @@ test('a bottle shows a card of its graphics\' years, unless it names one or the 
         assert.deepEqual(shown({ graphicsApi, gpuProfile: 'host' }), browsers);
     }
     assert.deepEqual(shown({ graphicsApi: 'directx8', graphics: { videoMemory: 64 } }),
-        { ...sm1, memory: 64 * 1024 * 1024 });
+        { ...sm1, memory: 64 * MB });
+});
+
+test('a card has a quarter of the bottle\'s RAM, whichever it is, unless the bottle says', ()=>{
+    /** @param {number} ram @param {any} [options] */
+    const megabytes = (ram, options = {})=>
+        videoCard(shownCard(options, ram * MB)).memory / MB;
+    for (const gpuProfile of [undefined, 'host', ...Object.keys(VIDEO_CARDS)])
+    {
+        assert.deepEqual([256, 512, 1024, 2048, 3000].map(ram=>megabytes(ram, { gpuProfile })),
+            [64, 128, 256, 512, 750], gpuProfile);
+    }
+    assert.equal(megabytes(512, { graphics: { videoMemory: 256 } }), 256);
+    assert.equal(megabytes(16384), 4095, 'no more than 32 bits hold');
 });

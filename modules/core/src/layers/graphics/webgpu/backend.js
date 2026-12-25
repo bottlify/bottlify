@@ -17,6 +17,7 @@ import { createPipelineCache, pipelineDescriptor } from './internal/pipeline.js'
 import { generateFixedFunction } from './internal/fixedfunction.js';
 import { decodeFvf } from './internal/vertexformat.js';
 import { ObjectCache } from './internal/object-cache.js';
+import { createUploads } from './internal/uploads.js';
 import { Cuts, scopeOf } from './internal/scope.js';
 import {
     DEPTH_WRITE_SHADER, depthHasStencil, depthReadGrid, depthReadShader, depthReadValues,
@@ -138,6 +139,9 @@ function sameOffsets(held, offsets){
     }
     return true;
 }
+
+/** The frames shown by which the buffer of `copyThroughBuffer` is judged: two seconds at 60. */
+const BETWEEN_FRAMES = 120;
 
 /**
  * @param {import('./contract.js').BackendOptions} options
@@ -445,6 +449,9 @@ export function createBackend(options){
         },
     });
 
+    /** One for every dynamic buffer. @param {string} label @param {number} bytes */
+    const bufferUploaded = (label, bytes)=>profiler.bufferUpload(label, bytes);
+
     /** Each dynamic buffer's owner, whose frames its backings are numbered by.
      * @type {Map<any, any>} */
     const dynamicBuffers = new Map();
@@ -544,8 +551,9 @@ export function createBackend(options){
         }
         return carries.finish();
     };
-    /** @type {any[]} */
-    const pendingCopies = [];
+    /** The texture uploads made between frames, and how many bytes of them are under way. */
+    const uploads = createUploads({ device, queue, atMost: options.uploadsAtMost,
+        usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
     /**
      * When each surface was last written, and when each frame was presented.
      *
@@ -608,25 +616,30 @@ export function createBackend(options){
     /** @type {Set<import('../../cache/scratch.js').Scratch> | undefined} */
     let depthReads;
 
+    /** Whether a frame is being encoded, whose uploads keep their place among its draws. */
+    const inFrame = ()=>openFrame !== null && !openFrame.ended;
     const uploadTexture = createTextureUploader({
-        device,
-        queue,
-        stagingUsage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
-        onUpload: record=>profiler.textureUpload(record),
-        // A copy needs an encoder, and there is only ever the frame's. An upload
-        // issued while a frame is open joins it; one issued between frames waits
-        // for the next encoder rather than opening a second one. Either way the
-        // staging buffer the copy reads from is only safe to destroy once the
-        // frame that encoded the copy has been submitted, so it is tracked on
-        // that frame (`frame.stagingBuffers`) rather than here.
-        encodeCopy: (source, destination, size)=>{
-            if (openFrame && !openFrame.ended)
+        queue: {
+            writeTexture(destination, data, layout, size){
+                uploads.ahead();
+                queue.writeTexture(destination, data, layout, size);
+            },
+        },
+        onUpload: record=>{
+            profiler.textureUpload(record);
+            uploads.handed(record.bytes, inFrame());
+        },
+        staging: bytes=>uploads.staging(bytes, inFrame()),
+        // In a frame a copy keeps its place among the draws; between frames it goes ahead of
+        // the next.
+        encodeCopy: (source, destination, size, direct)=>{
+            if (inFrame())
             {
+                uploads.seal();
                 openFrame.encodeCopy(source, destination, size);
-                openFrame.stagingBuffers.push(source.buffer);
                 return;
             }
-            pendingCopies.push({ source, destination, size });
+            uploads.copy(source, destination, size, direct);
         },
     });
 
@@ -635,6 +648,34 @@ export function createBackend(options){
         const texture = device.createTexture(descriptor);
         profiler.count('surfacesCreated');
         return texture;
+    };
+
+    /**
+     * A surface over a texture there is already, as `createSurface` describes one.
+     *
+     * @param {any} texture @param {any} descriptor
+     * @returns {import('./contract.js').Surface}
+     */
+    const surfaceOver = (texture, descriptor)=>{
+        const { label = 'surface', mipLevelCount = 1 } = descriptor;
+        const dimension = descriptor.dimension === undefined ? {}
+            : { dimension: descriptor.dimension };
+        // The same texels read through their sRGB twin, decoded to linear
+        // before filtering: what a sampler asked to read sRGB is given.
+        const srgb = /** @type {string[] | undefined} */ (descriptor.viewFormats)
+            ?.find(format=>format.endsWith('-srgb'));
+        return {
+            texture,
+            view: texture.createView({ label, ...dimension }),
+            ...(srgb ? { srgbView: texture.createView({ label: `${label}-srgb`, format: srgb,
+                ...dimension }) } : {}),
+            width: descriptor.width,
+            height: descriptor.height,
+            format: descriptor.format,
+            mipLevelCount,
+            layers: descriptor.dimension === '3d' ? descriptor.depth ?? 1 : descriptor.layers ?? 1,
+            label,
+        };
     };
 
     /**
@@ -672,24 +713,7 @@ export function createBackend(options){
                 : descriptor.usage,
             ...(descriptor.viewFormats?.length ? { viewFormats: descriptor.viewFormats } : {}),
         });
-        const dimension = descriptor.dimension === undefined ? {}
-            : { dimension: descriptor.dimension };
-        // The same texels read through their sRGB twin, decoded to linear
-        // before filtering: what a sampler asked to read sRGB is given.
-        const srgb = /** @type {string[] | undefined} */ (descriptor.viewFormats)
-            ?.find(format=>format.endsWith('-srgb'));
-        return {
-            texture,
-            view: texture.createView({ label, ...dimension }),
-            ...(srgb ? { srgbView: texture.createView({ label: `${label}-srgb`, format: srgb,
-                ...dimension }) } : {}),
-            width: descriptor.width,
-            height: descriptor.height,
-            format: descriptor.format,
-            mipLevelCount,
-            layers,
-            label,
-        };
+        return surfaceOver(texture, descriptor);
     };
 
     /**
@@ -761,9 +785,6 @@ export function createBackend(options){
         depthStencilAttachment: undefined, occlusionQuerySet: undefined,
         timestampWrites: undefined };
 
-    /** What `setBlendColour` hands over; fractions from the start, so that its fields hold numbers. */
-    const BLEND = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
-
     /**
      * An open pass: what each slot and group holds now, so that the same set again is no
      * call into the browser. A class, its methods made once: as an object of closures, a
@@ -790,8 +811,8 @@ export function createBackend(options){
             this.indexBound = null;
             this.indexFormat = '';
             this.indexOffset = -1;
-            /** The D3DCOLOR it blends by, where it was given one. @type {number | null} */
-            this.blendColour = null;
+            /** The colour it blends by, no number until it is given one. */
+            this.blendNow = new Float64Array(4).fill(NaN);
             /** @type {any[]} */
             this.groupsBound = [];
             /** @type {number[][]} */
@@ -810,7 +831,7 @@ export function createBackend(options){
             this.target = target;
             this.occlusion = occlusion;
             this.viewportNow = null;
-            this.blendColour = null;
+            this.blendNow.fill(NaN);
             return this;
         }
 
@@ -887,27 +908,17 @@ export function createBackend(options){
          * @param {{ r: number, g: number, b: number, a: number }} color
          */
         setBlendConstant(color){
-            this.blendColour = null;
-            this.raw.setBlendConstant(color);
-        }
-
-        /**
-         * The same given as a D3DCOLOR, which every draw that blends by it names: set where the
-         * pass has another, in one object written over, since WebGPU reads it at the call.
-         *
-         * @param {number} argb
-         */
-        setBlendColour(argb){
-            if (this.blendColour === argb)
+            const blend = this.blendNow;
+            if (blend[0] === color.r && blend[1] === color.g && blend[2] === color.b
+                && blend[3] === color.a)
             {
                 return;
             }
-            this.blendColour = argb;
-            BLEND.r = (argb >>> 16 & 0xff) / 255;
-            BLEND.g = (argb >>> 8 & 0xff) / 255;
-            BLEND.b = (argb & 0xff) / 255;
-            BLEND.a = (argb >>> 24) / 255;
-            this.raw.setBlendConstant(BLEND);
+            blend[0] = color.r;
+            blend[1] = color.g;
+            blend[2] = color.b;
+            blend[3] = color.a;
+            this.raw.setBlendConstant(color);
         }
 
         /**
@@ -1199,15 +1210,7 @@ export function createBackend(options){
      * @param {any} texture
      */
     const destroyTexture = texture=>{
-        // Texels still waiting for the next frame's encoder go with it: a copy into a texture
-        // destroyed meanwhile has the whole frame refused.
-        for (let at = pendingCopies.length - 1; at >= 0; at--)
-        {
-            if (pendingCopies[at].destination.texture === texture)
-            {
-                pendingCopies.splice(at, 1)[0].source.buffer.destroy();
-            }
-        }
+        uploads.flush();
         texture.destroy();
         profiler.count('surfacesDestroyed');
     };
@@ -1250,6 +1253,29 @@ export function createBackend(options){
     let replayed = null;
     /** What is destroyed once it is submitted. @type {any[]} */
     const stagingBuffers = [];
+    /**
+     * The buffer texels go through from one format to another (`copyThroughBuffer`): copies run
+     * in order, so one serves all of them. `most`: the largest asked for in the `frames` shown
+     * since that was last judged.
+     */
+    const between = { buffer: /** @type {any} */ (null), size: 0, most: 0, frames: 0 };
+    /** Where in it a copy's texels lie, filled again by each: a copy reads it as it is made. */
+    const BETWEEN = { buffer: /** @type {any} */ (null), offset: 0, bytesPerRow: 0,
+        rowsPerImage: 0 };
+    /** A frame shown: the buffer let go of where it is over twice what was asked for of late. */
+    const judgeBetween = ()=>{
+        if (between.size === 0 || ++between.frames < BETWEEN_FRAMES)
+        {
+            return;
+        }
+        if (between.size > 2 * between.most)
+        {
+            between.buffer.destroy();
+            between.buffer = null;
+            between.size = 0;
+        }
+        between.frames = between.most = 0;
+    };
     /**
      * Its occlusion queries: one set, made by the first pass that counts, its slots handed out
      * in order across passes.
@@ -1318,13 +1344,24 @@ export function createBackend(options){
         copyThroughBuffer(source, destination, size, texelBytes){
             closeCurrentPass();
             const bytesPerRow = Math.ceil(size.width * texelBytes / 256) * 256;
-            const layout = { bytesPerRow, rowsPerImage: size.height };
-            const buffer = device.createBuffer({ label: 'reinterpreted',
-                size: bytesPerRow * size.height * (size.depthOrArrayLayers ?? 1),
-                usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
-            encoder.copyTextureToBuffer(source, { buffer, ...layout }, size);
-            encoder.copyBufferToTexture({ buffer, ...layout }, destination, size);
-            stagingBuffers.push(buffer);
+            const bytes = bytesPerRow * size.height * (size.depthOrArrayLayers ?? 1);
+            if (bytes > between.size)
+            {
+                if (between.buffer)
+                {
+                    stagingBuffers.push(between.buffer);
+                }
+                between.buffer = device.createBuffer({ label: 'reinterpreted', size: bytes,
+                    usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
+                between.size = bytes;
+            }
+            between.most = Math.max(between.most, bytes);
+            BETWEEN.buffer = between.buffer;
+            BETWEEN.bytesPerRow = bytesPerRow;
+            BETWEEN.rowsPerImage = size.height;
+            encoder.copyTextureToBuffer(source, BETWEEN, size);
+            encoder.copyBufferToTexture(BETWEEN, destination, size);
+            BETWEEN.buffer = null;
         },
 
         /**
@@ -1512,12 +1549,17 @@ export function createBackend(options){
                 await answers.of(staging.mapAsync(MapMode.READ), 'what is read back');
                 const mapped = new Uint8Array(staging.getMappedRange());
                 const rowBytes = columns * texel;
-                const data = new Uint8Array(rowBytes * rows);
-                for (let row = 0; row < rows; row++)
+                // The rows closed up where they lie, what is written there being this side's
+                // alone: a view for each row was the most a read-back made.
+                if (rowBytes < bytesPerRow)
                 {
-                    data.set(mapped.subarray(row * bytesPerRow,
-                        row * bytesPerRow + rowBytes), row * rowBytes);
+                    for (let row = 1; row < rows; row++)
+                    {
+                        mapped.copyWithin(row * rowBytes, row * bytesPerRow,
+                            row * bytesPerRow + rowBytes);
+                    }
                 }
+                const data = mapped.slice(0, rowBytes * rows);
                 staging.unmap();
                 // A snapshot that was in flight when `dispose()` ran has
                 // nowhere left to park a buffer: `spareStaging` will never
@@ -1706,6 +1748,7 @@ export function createBackend(options){
             profiler.phaseBegin('submit');
             if (!disposed)
             {
+                uploads.seal();
                 const commands = encoder.finish(FRAME_LABELS[frame.index % RING]);
                 const list = carried && carriedFirst ? twiceCarriedList
                     : carried || carriedFirst ? carriedList : oneList;
@@ -1722,6 +1765,7 @@ export function createBackend(options){
                 list[last] = commands;
                 queue.submit(list);
                 list.fill(null);
+                uploads.submitted();
             }
             timing?.settle();
             profiler.count('submits');
@@ -1791,6 +1835,7 @@ export function createBackend(options){
             if (shown)
             {
                 uniforms.shown();
+                judgeBetween();
                 profiler.phaseBegin('present');
                 shownFrame.surface = shown;
                 shownFrame.frameIndex = index;
@@ -1821,6 +1866,7 @@ export function createBackend(options){
         createTexture,
         destroyTexture,
         createSurface,
+        surfaceOver,
 
         /**
          * Whether the device was made with an optional feature: what a
@@ -1903,8 +1949,7 @@ export function createBackend(options){
                 room: descriptor.gpuOnly || descriptor.source ? undefined
                     : options.scratches?.('webgpu/dynamic-buffer'),
                 ...descriptor,
-                onUpload: (/** @type {string} */ label, /** @type {number} */ bytes)=>
-                    profiler.bufferUpload(label, bytes),
+                onUpload: bufferUploaded,
                 carry: descriptor.keep === false ? undefined : carries.add,
                 frames: owner.frames,
                 copied,
@@ -1966,6 +2011,7 @@ export function createBackend(options){
          */
         ownerEnded(owner){
             owner.frames.abandon();
+            uploads.flush();
             for (const entry of dying)
             {
                 if (owner === entry.owner
@@ -2109,6 +2155,7 @@ export function createBackend(options){
             // proven against, and loses every draw of the buffer where they reach further.
             profiler.phaseBegin('uploads');
             settleCarried();
+            uploads.flush();
             carriedFirst = sendUploads();
             profiler.phaseEnd('uploads');
             encoder = device.createCommandEncoder(FRAME_LABELS[frameIndex % RING]);
@@ -2121,17 +2168,6 @@ export function createBackend(options){
             occlusionAsked = null;
             frame.index = frameIndex++;
             frame.ended = false;
-            // Copies issued between frames: encoded into this frame's encoder now, so it is
-            // this frame's submit that frees their staging buffers.
-            profiler.phaseBegin('uploads');
-            while (pendingCopies.length > 0)
-            {
-                const copy = pendingCopies.shift();
-                encoder.copyBufferToTexture(copy.source, copy.destination, copy.size);
-                stagingBuffers.push(copy.source.buffer);
-            }
-            profiler.phaseEnd('uploads');
-
             openFrame = frame;
             return frame;
         },
@@ -2156,6 +2192,10 @@ export function createBackend(options){
             return typeof queue.onSubmittedWorkDone === 'function'
                 ? queue.onSubmittedWorkDone() : null;
         },
+
+        /** Null, or what settles once the uploads under way are few enough to go on (`uploads.js`). */
+        uploadRoom: uploads.room,
+        uploadFigures: uploads.figures,
 
         lastPresented(){
             return lastPresented;
@@ -2220,7 +2260,7 @@ export function createBackend(options){
                 // is a cut no frame will replay, and every backing retired
                 // since is held for it.
                 unsubmittedCuts: frames.cuts.length,
-                pendingTextureCopies: pendingCopies.length,
+                pendingTextureCopies: uploads.waitingCopies(),
                 // Read against the page's own record of when it copied each
                 // frame: a write to a surface timed before that copy is the
                 // ordering violation, and it can be named frame by frame.
@@ -2247,13 +2287,12 @@ export function createBackend(options){
             // Staged between frames but never encoded: their buffers are not on
             // any frame's list, so dropping the queue without destroying them
             // first would leak one per queued copy.
-            for (const copy of pendingCopies)
-            {
-                copy.source.buffer.destroy();
-            }
-            pendingCopies.length = 0;
+            uploads.dispose();
             spareStaging?.buffer.destroy();
             spareStaging = null;
+            between.buffer?.destroy();
+            between.buffer = null;
+            between.size = 0;
             caches.forEach(kept=>kept.clear());
             caches.clear();
             // A frame opened and never ended -- a fault mid-frame, the machine

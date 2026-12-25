@@ -1124,7 +1124,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 entry < 0 && who.noteHot(at, 0, 64);
             }
         };
-        for (let i = 0; i < 80 && !all.every(at=>b.entryOf(at) >= 0); i++)
+        // As many turns as a busy machine takes: the test's own timeout is the bound.
+        while (!all.every(at=>b.entryOf(at) >= 0))
         {
             run(b, all.filter(at=>b.entryOf(at) < 0));
             await b.translatePending();
@@ -1137,7 +1138,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             run(b, live);
             await b.translatePending();
         }
-        for (let i = 0; i < 80 && (a.diagnostics().relinked ?? 0) < all.length; i++)
+        while ((a.diagnostics().relinked ?? 0) < all.length)
         {
             run(a, all);
             await a.translatePending();

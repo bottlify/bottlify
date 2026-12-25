@@ -358,3 +358,15 @@ test('the specular alpha is the vertex fog factor, or the material\'s without ve
             + ` alpha ${got} against ${alpha}`);
     }
 });
+
+test('a normal or a texture coordinate copied keeps a NaN\'s bits', ()=>{
+    const s = space();
+    const fvf = FVF.XYZ | FVF.NORMAL | 1 << FVF.TEXCOUNT_SHIFT;
+    const [src, dest] = [s.buffer(fvf, 1), s.buffer(fvf, 1)];
+    // Patterns a JavaScript number does not carry: signalling NaNs.
+    const bits = [0x7f812345, 0xff800001, 0x7fa00000, 0xffffffff, 0x7f800002];
+    s.fill(src, [[0, 0, 0, ...bits]]);
+    assert.equal(processVertices({ memory: s.memory, vertexOp: D3DVOP.TRANSFORM, dest,
+        destIndex: 0, count: 1, source: s.source(src), state: device(), flags: 0 }), D3D_OK);
+    assert.deepEqual(bits.map((_, k)=>s.dword(dest.base + 12 + k * 4)), bits);
+});
