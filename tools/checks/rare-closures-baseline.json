@@ -735,9 +735,6 @@
  "modules/core/src/layers/graphics/remote/direct3d.js": [
   "called"
  ],
- "modules/core/src/layers/graphics/remote/opengl.js": [
-  "recordedOpengl"
- ],
  "modules/core/src/layers/graphics/remote/replay.js": [
   "copyInTurn",
   "filledLater",

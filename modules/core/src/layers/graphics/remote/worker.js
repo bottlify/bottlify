@@ -1077,6 +1077,7 @@ export function serveGraphics(scope, deps){
                 borrower,
                 divergence: (/** @type {string} */ detail, /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: 'OpenGL', detail, severity }),
+                unkept: ()=>post({ type: 'unkept' }),
                 frameQueued,
             });
         }

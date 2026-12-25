@@ -527,6 +527,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         }
     };
 
+    /** @type {(() => void) | null} */
+    let unkept = null;
     /** @param {any} message  what the receiver said */
     const receive = message=>{
         // Closed here, the root has ended and its process with it: what the
@@ -613,6 +615,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 break;
             case 'divergence':
                 on.divergence?.(message.api, message.detail, message.severity);
+                break;
+            case 'unkept':
+                unkept?.();
                 break;
             case 'lost':
                 on.lost?.();
@@ -1211,6 +1216,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         /** Whether it was closed here, or both rings by the other side. */
         closed: ()=>ended || (out.closed() && back.closed()),
+        /** @param {() => void} whom  told that the played side lacks a client range it was named */
+        onUnkept(whom){
+            unkept = whom;
+        },
 
         /** How many presents the played side still owes. */
         behind: ()=>presents - presented,

@@ -489,6 +489,8 @@ function visit(value, bind){
  * @property {() => any} [reported]  what the played side's diagnostics said last
  * @property {() => string | null} [stopped]  why it stopped before its end, or null
  * @property {() => void} recorded  a record that is not a call was written
+ * @property {(heard: () => void) => void} [onUnkept]  whom to tell that the played side lacks
+ *     a client range it was named (`opengl/kept-ranges.js` doubt)
  * @property {(detail: string) => void} [lost]  a range read outside any call that could not
  *     be lent even after a fence: not copied, a loss said
  * @property {() => void} fence  returns once the played side has played every record so
