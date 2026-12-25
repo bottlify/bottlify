@@ -16,7 +16,8 @@
 /** The causes, in the order they are told. */
 export const CAUSES = /** @type {const} */ ([
     'state block', 'state parked on the stack', 'address of an access', 'look: page flags',
-    'look: run\'s end', 'look: alignment', 'stack slots', 'registers moved', 'guest memory',
+    'look: run\'s end', 'look: frame', 'look: marked frame', 'frame\'s delta',
+    'look: alignment', 'stack slots', 'registers moved', 'guest memory',
     'vectors and floats', 'arithmetic', 'compares and branches', 'other']);
 /** @typedef {typeof CAUSES[number]} Cause */
 
@@ -56,12 +57,12 @@ function partsOf(text){
 /**
  * What each instruction of a straight run of code is for.
  *
- * @param {string[]} code @param {{ state: ReadonlySet<number>, flags: number, end: number }} where
- *     by their offsets from the state block's start: its fields, the page flags, and the word
- *     that says how far the run's memory reaches
+ * @param {string[]} code @param {{ state: ReadonlySet<number>, flags: number, end: number,
+ *     frames?: number }} where  by their offsets from the state block's start: its fields, the page
+ *     flags, the word that says how far the run's memory reaches, and the frame table
  * @returns {Cause[]}
  */
-export function causesOf(code, { state, flags, end }){
+export function causesOf(code, { state, flags, end, frames }){
     const parts = code.map(partsOf);
     /** @type {(Cause | undefined)[]} */
     const causes = new Array(code.length);
@@ -148,6 +149,7 @@ export function causesOf(code, { state, flags, end }){
             }
         }
     });
+    framesFound(parts, causes, frames);
     parts.forEach((one, i)=>{
         // Summed or copied in 32 bits, for an access soon after or the program's own.
         if (!one.dword || one.memory || one.op !== 'lea' && (one.op !== 'mov' || one.literal))
@@ -169,6 +171,61 @@ export function causesOf(code, { state, flags, end }){
     });
     causes.length = code.length;
     return parts.map((one, i)=>causes[i] ?? causeAlone(one, onStack(one)));
+}
+
+/**
+ * The looks for a frame: the entry loaded off the table, the shift and mask before it and the
+ * test after; the way of an entry with a mark (a seam, a closed page), told by the compare with a
+ * frame's or a page's end moved to the top, or by the entry's bits taken off; and the delta added
+ * to an address on its way to an access.
+ *
+ * @param {Parts[]} parts @param {(Cause | undefined)[]} causes @param {number | undefined} frames
+ */
+function framesFound(parts, causes, frames){
+    if (frames === undefined)
+    {
+        return;
+    }
+    const marked = parts.some(({ op, value, literal }, i)=>literal && (op === 'and'
+        && value === 0xffff0000 || op === 'cmp' && value >= 0xfff00000 && value < 0xffffffff
+        && parts[i - 1]?.op === 'shl'));
+    parts.forEach((one, i)=>{
+        const { op, to } = one;
+        if (one.memory && op === 'mov' && one.registers.length > 1 && one.disp === frames)
+        {
+            causes[i] = 'look: frame';
+            for (let k = i - 1; k >= Math.max(0, i - 5); k--)
+            {
+                if (/^(shr|and|shl)$/.test(parts[k].op) || parts[k].op === 'mov'
+                    && parts[k].dword && parts[k].to === parts[k].from)
+                {
+                    causes[k] = 'look: frame';
+                }
+            }
+            for (let k = i + 1; k < Math.min(parts.length, i + 4); k++)
+            {
+                if (parts[k].op === 'test' && parts[k].value === 3)
+                {
+                    causes[k] = 'look: frame';
+                    causes[k + 1] = 'look: frame';
+                }
+            }
+            return;
+        }
+        if (marked && causes[i] === undefined)
+        {
+            causes[i] = 'look: marked frame';
+        }
+        if (op === 'add' && !one.memory && !one.literal)
+        {
+            const used = parts.slice(i + 1, i + 4).some(({ memory, registers })=>memory
+                && registers.includes(to));
+            if (used)
+            {
+                causes[i] = 'frame\'s delta';
+            }
+        }
+    });
 }
 
 /** @param {Parts} one @param {boolean} onStack @returns {Cause} */
