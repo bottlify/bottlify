@@ -49,3 +49,16 @@ test('every pair of a device\'s worth of states moves the hash', ()=>{
     }
     assert.equal(seen.size, 256 * 5);
 });
+
+test('the count of changes moves with each write that changes a state, and with no other', ()=>{
+    const states = new HashedStates();
+    /** @type {[() => unknown, number][]} */
+    const writes = [[()=>states.set(1, 5), 1], [()=>states.set(1, 5), 0], [()=>states.set(1, 6), 1],
+        [()=>states.set(1, 5), 1], [()=>states.delete(2), 0], [()=>states.delete(1), 1],
+        [()=>states.clear(), 1]];
+    writes.forEach(([write, moves], index)=>{
+        const before = states.changes;
+        write();
+        assert.equal(states.changes - before, moves, `write ${index}`);
+    });
+});

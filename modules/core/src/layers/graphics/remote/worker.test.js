@@ -110,6 +110,9 @@ const linked = (over = lent)=>{
     return linking;
 };
 
+/** The roots made here, numbered as the program's thread numbers them. */
+let rootsMade = 0;
+
 /**
  * A root made through a way in -- the worker's own messages, or a client's
  * port -- over rings of its own, and the sender that records for it.
@@ -122,7 +125,7 @@ function rootOn(send, data){
     // Every root lends what it hands over: from the run here, unless the test names its own.
     const lending = data.lending ?? { lending: rootLending(), frames: -1 };
     const memory = data.memory ?? runBytes;
-    send({ ...data, type: 'root', rings, memory, lending });
+    send({ ...data, type: 'root', id: ++rootsMade, rings, memory, lending });
     const sender = createSender({ rings, framesAhead: 100,
         lending: { lending: lending.lending, identity: lent.run.identity,
             ramAt: data.lending ? memory.byteOffset : 0, ramBytes: memory.length,
@@ -206,7 +209,7 @@ test('a root whose rings were placed in the run\'s memory gives them back when i
     const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
     const before = used();
     const { places, ...rings } = placeRings(run);
-    scope.onmessage({ data: { type: 'root', api: 'd3d9', options: {},
+    scope.onmessage({ data: { type: 'root', id: ++rootsMade, api: 'd3d9', options: {},
         places,
         memory: new Uint8Array(run.memory.buffer),
         lending: { lending: placeLending(run), frames: -1 } } });
@@ -226,7 +229,8 @@ function linkedSender(link, source){
     const { places, ...rings } = placeRings(run, { calls: 65536, replies: 65536 });
     const lending = rootLending();
     const { at, slots, stash } = lending;
-    link.tell('graphics', 'root', [{ api: 'd3d9', options: {}, places, source,
+    link.tell('graphics', 'root', [{ id: ++rootsMade, api: 'd3d9',
+        options: {}, places, source,
         memory: { at: 0, length: run.memory.buffer.byteLength },
         lending: { at, slots, stash, frames: -1 } }]);
     const sender = createSender({ rings, lending: { lending, identity: run.identity,
@@ -1057,6 +1061,59 @@ test('a client link takes roots as the worker does, and is told when the GPU goe
         }
     });
 
+test('processes drawing one after another over the worker\'s device leave nothing on it', async()=>{
+    const gpu = createFakeDevice({ quiet: true });
+    let heard = 0;
+    Object.assign(gpu.device, { queue: gpu.queue, lost: { then: ()=>{
+        heard++;
+        return new Promise(()=>{});
+    } } });
+    const linking = linked();
+    /** @type {any} */
+    const scope = { postMessage: ()=>{}, onmessage: null };
+    const served = serveGraphics(scope, { hold: roomyHold, run: linking.run,
+        handlers: linking.handlers,
+        gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
+            requestDevice: async()=>gpu.device }) } });
+    scope.onmessage({ data: { type: 'open', frames: 'count' } });
+    await settle();
+    const drawn = async()=>{
+        const client = await clientOf(linking, 0x3000);
+        const sender = client.sender();
+        const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
+        /** @type {{ device?: any }} */
+        const out = {};
+        assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+            backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
+        D3D_OK);
+        out.device.BeginScene();
+        out.device.Clear(0, null, D3DCLEAR.TARGET, 0xff000000, 1, 0);
+        out.device.EndScene();
+        await out.device.Present();
+        await out.device.idle();
+        await settle();
+        sender.close();
+        await client.close();
+        await settle();
+    };
+    try
+    {
+        await drawn();
+        await drawn();
+        const before = heard;
+        for (let n = 0; n < 8; n++)
+        {
+            await drawn();
+        }
+        assert.equal(heard, before, 'as many listen for its loss as before them');
+    }
+    finally
+    {
+        served.close();
+        await linking.close();
+    }
+});
+
 test('a worker that leaves a run lets all of it go and keeps the canvas for the next', async()=>{
     const { canvas, screen } = createFakeDevice();
     /** @type {Set<(event: any) => void>} */
@@ -1148,6 +1205,21 @@ for (const driven of [false, true])
         device.CreateOffscreenPlainSurface(8, 8, D3DFMT.X8R8G8B8, D3DPOOL.SYSTEMMEM, read);
         /** @param {number} colour */
         const clear = colour=>device.Clear(0, null, D3DCLEAR.TARGET, colour, 1, 0);
+        const { graphics } = linking.handlers;
+        await graphics.surfaces(1);
+        const box = lent.run.place(16);
+        new Uint8Array(lent.run.memory.buffer, box, 16).fill(0x55);
+        let boxes = 0;
+        /** The screen with a message box laid over the picture, and lifted: no frame comes. */
+        const overPicture = ()=>{
+            const pixel = (/** @type {number} */ x, /** @type {number} */ y)=>[
+                ...screen.getCurrentTexture().bytes.subarray((y * 8 + x) * 4, (y * 8 + x) * 4 + 4)];
+            graphics.veil(1, 1, box, 16, 8, 8, [4, 4, 6, 6], ++boxes);
+            const seen = [pixel(0, 0), pixel(5, 5)];
+            graphics.unveil(1);
+            return [...seen, pixel(5, 5)];
+        };
+        const [red, laid] = [[0, 0, 0xff, 0xff], [0x55, 0x55, 0x55, 0x55]];
         try
         {
             for (let frame = 0; frame < 3; frame++)
@@ -1171,7 +1243,22 @@ for (const driven of [false, true])
                     call.descriptor.label === 'target');
                 assert.deepEqual([...target.texture.bytes.subarray(0, 4)], [0, 0xff, 0, 0xff],
                     'and green is in the very surface it was drawn on');
+                assert.deepEqual(overPicture(), [red, laid, red], 'and red it stays');
             }
+            // Its last picture outlives the device that drew it.
+            clear(0xffff0000);
+            const last = device.Present();
+            driven && served.take();
+            await last;
+            await settle();
+            [back, read].forEach(({ surface })=>surface.release());
+            assert.equal(device.release(), 0);
+            sender.flush();
+            driven && served.take();
+            await settle();
+            assert.ok(gpu.of('createTexture').some(({ descriptor, texture })=>
+                descriptor.label === 'target' && texture.destroyed), 'its surface is gone');
+            assert.deepEqual(overPicture(), [red, laid, red]);
         }
         finally
         {

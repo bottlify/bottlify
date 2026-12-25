@@ -56,7 +56,8 @@
  *                                    (`CaptureAsked`) writes down everything sent
  *                                    from then on (`capture.js`), for
  *                                    `tools/read/graphics-replay.mjs`.
- *   root({ api, options, places, memory, lending, source, frameLatency, cache })
+ *   root({ id, api, options, places, memory, lending, source, frameLatency, cache })
+ *                                    `id` the number what it shares is named by,
  *                                    `api` 'd3d7', 'd3d8', 'd3d9', 'd3d10' or 'opengl',
  *                                    `options` the plain part of what the root was
  *                                    made with; `places` the offsets of its calls' and replies'
@@ -102,6 +103,7 @@ import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
 import { blockTexturesOn, gpuFacts, gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
 import { channelSpace } from '../../cache/module.js';
 import { createReserve, createScratches, heldLine } from '../../cache/scratch.js';
+import { largeRooms } from '../../cache/writes.js';
 import { listedFrom, watchBuffers } from '../../../system/buffers.js';
 import { copyFigures } from '../../../system/byte-source.js';
 import { FNV_OFFSET } from '../../../system/hash.js';
@@ -572,8 +574,8 @@ export function serveGraphics(scope, deps){
         }
         if (screenOn.showing())
         {
-            screenOn.put({ surface: frame.surface, frameIndex: frame.frameIndex, source: playing },
-                at, device);
+            screenOn.put({ surface: frame.surface, frameIndex: frame.frameIndex, source: playing,
+                lent: true }, at, device);
             return;
         }
         const { surface } = frame;
@@ -798,6 +800,8 @@ export function serveGraphics(scope, deps){
             }
         });
         const backend = createBackend({ device, queue: device.queue, run: memory,
+            onScreen: { wrote: screenOn.wrote, overwriting: screenOn.overwriting,
+                submitting: shows=>screenOn.submitting(shows ? playing ?? null : null) },
             presentTo: (/** @type {any} */ frame)=>{
                 // Given up in the frame shown, it is held again as soon as there is room.
                 reserve.keep();
@@ -895,7 +899,8 @@ export function serveGraphics(scope, deps){
         // how many, as it does for a device drawn on the run's own thread.
         // DirectDraw's flips are held by nothing (none ever were), so a
         // Direct3D 7 root's frames are counted and timed under no bound.
-        const latency = createFrameLatency({ queue: device.queue, lost: device.lost,
+        const latency = createFrameLatency({ queue: device.queue, device,
+            ends: ()=>shared.counted('the end of a frame'),
             limit: api === 'd3d7' ? 0 : frameLatency });
         // A process may end with its devices held: what they made goes with the root.
         const backend = (source === undefined ? shared : drawingFor(shared, source,
@@ -1069,6 +1074,7 @@ export function serveGraphics(scope, deps){
                 borrower,
                 divergence: (/** @type {string} */ detail, /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: 'OpenGL', detail, severity }),
+                unkept: ()=>post({ type: 'unkept' }),
                 frameQueued,
             });
         }
@@ -1116,6 +1122,7 @@ export function serveGraphics(scope, deps){
                 copies: copyFigures(), scratch: backendRooms.figures(),
                 roomsHeld: `${heldLine([backendRooms, ...roomsOpen]
                     .map(one=>one.figures().byName))}; ${reserve.line()}`,
+                largeRooms: largeRooms(),
                 screen: screenOn.figures() } : null),
             holding: ()=>ledger?.held ?? null,
             times: latency.times,
@@ -1179,6 +1186,7 @@ export function serveGraphics(scope, deps){
             }
             // The engine's lender closed before the rings did: the lending goes back to the run.
             borrower.close();
+            latency.close();
             const left = (rootsOf.get(/** @type {number} */ (source)) ?? 1) - 1;
             if (source !== undefined && left === 0)
             {

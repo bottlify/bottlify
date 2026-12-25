@@ -1085,6 +1085,7 @@ export function createGraphicsModule(){
                     // On the configuration rather than the device handle: it
                     // concerns the build that has no device.
                     raster: drawing ? config?.raster : false,
+                    keepDraws: config?.keepDraws,
                     // With a graphics worker, contexts keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote
@@ -1299,6 +1300,7 @@ export function createGraphicsModule(){
                 schedule: config?.schedule,
                 maxFps: config?.maxFps,
                 maxFrameLatency: config?.maxFrameLatency,
+                frameEnds: ()=>state.backend?.counted('the end of a frame') ?? null,
                 scratches,
             });
             // The backend is asked for on the first present rather than now, so a
@@ -2117,6 +2119,8 @@ export function createGraphicsModule(){
                         // And the rooms of the graphics worker by who asked for them, its roots'
                         // and its backend's; the program's thread's are the cache's `heldByName`.
                         workerHeld: worker?.gpuMemory?.roomsHeld ?? null,
+                        // What it asked in one piece over 1 MiB; this thread's are the cache's.
+                        workerLargeRooms: worker?.gpuMemory?.largeRooms ?? null,
                         // State the program set in the guest, and the calls that never
                         // crossed: the saving is a number here, not a belief.
                         shadow: instance.seam.shadow(),

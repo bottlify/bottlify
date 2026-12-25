@@ -22,7 +22,7 @@ function buffer(size, alignment = 4){
         device: gpu.device,
         queue: gpu.queue,
         size,
-        usage: 0,
+        usage: 0x2c,
         label: 'vertices',
         alignment,
     });
@@ -253,7 +253,7 @@ test('what a frame writes into the copies buffers keep is counted, and the write
     const gpu = createFakeDevice();
     const copied = { frame: 0, sameOver: 0, sameOverBytes: 0 };
     const made = (/** @type {any} */ options)=>createDynamicBuffer({ device: gpu.device,
-        queue: gpu.queue, size: 256, usage: 0, copied, ...options });
+        queue: gpu.queue, size: 256, usage: 0x2c, copied, ...options });
     const dynamic = made({ label: 'vertices', room: testScratch('dynamic') });
     fill(dynamic, 0, 64, LockFlags.NONE, 0x22);
     assert.deepEqual(copied, { frame: 64, sameOver: 0, sameOverBytes: 0 });
@@ -299,7 +299,7 @@ test('the upload cost is reported per buffer, not just in total', ()=>{
         device: gpu.device,
         queue: gpu.queue,
         size: 1024,
-        usage: 0,
+        usage: 0x2c,
         label: 'indices',
         onUpload: (label, bytes)=>uploads.push([label, bytes]),
         carry: ()=>{},
@@ -352,7 +352,7 @@ function carrying(size){
     const gpu = createFakeDevice();
     const carries = createCarries(gpu.device);
     const dynamic = createDynamicBuffer({ room: testScratch('dynamic'),
-        device: gpu.device, queue: gpu.queue, size, usage: 0, label: 'vertices',
+        device: gpu.device, queue: gpu.queue, size, usage: 0x2c, label: 'vertices',
         carry: carries.add,
     });
     const endFrame = ()=>{
@@ -424,7 +424,7 @@ test('a lock with neither flag renames while the frame being recorded read the b
     const gpu = createFakeDevice();
     const frames = { presents: 0, submits: 0, aside: 0 };
     const dynamic = createDynamicBuffer({ room: testScratch('dynamic'),
-        device: gpu.device, queue: gpu.queue, size: 256, usage: 0, label: 'vertices', frames,
+        device: gpu.device, queue: gpu.queue, size: 256, usage: 0x2c, label: 'vertices', frames,
     });
     fill(dynamic, 0, 64, LockFlags.NONE, 0x22);
     frames.presents++;
@@ -578,7 +578,7 @@ test('a buffer that keeps nothing renames on DISCARD with no carry and sends onl
         /** @type {any[]} */
         const carries = [];
         const dynamic = createDynamicBuffer({ room: testScratch('dynamic'),
-            device: gpu.device, queue: gpu.queue, size: 4096, usage: 0, label: 'scratch',
+            device: gpu.device, queue: gpu.queue, size: 4096, usage: 0x2c, label: 'scratch',
             keep: false, carry: carry=>carries.push(carry),
         });
         fill(dynamic, 0, 4096, LockFlags.DISCARD, 0x22);
@@ -661,7 +661,7 @@ test('a lock that renamed a backing nothing is carried into sends all of itself'
     // part named by the caller is not enough.
     const gpu = createFakeDevice();
     const dynamic = createDynamicBuffer({ room: testScratch('dynamic'), device: gpu.device,
-        queue: gpu.queue, size: 4096, usage: 0, label: 'scratch', alignment: 4, keep: false });
+        queue: gpu.queue, size: 4096, usage: 0x2c, label: 'scratch', alignment: 4, keep: false });
     const lock = dynamic.lock(0, 4096, LockFlags.DISCARD);
     dynamic.unlock(lock, 100, 200);
     dynamic.flush();
@@ -674,7 +674,7 @@ test('a buffer\'s copy on the processor lies in the run cache, held from its fir
     const gpu = createFakeDevice();
     const room = testScratch('ring');
     const dynamic = createDynamicBuffer({ room, device: gpu.device, queue: gpu.queue,
-        size: 4096, usage: 0, label: 'ring', keep: false });
+        size: 4096, usage: 0x2c, label: 'ring', keep: false });
     assert.equal(dynamic.held.shadow, 0, 'nothing held before a write');
     const lock = dynamic.lock(0, 64, LockFlags.NOOVERWRITE);
     assert.equal(lock.data.buffer, room.bytes(4096).buffer, 'written in the room');
@@ -690,7 +690,7 @@ test('a delayed upload reads the size of its own shadow after the caller shrinks
     const gpu = createFakeDevice();
     let size = 12;
     const dynamic = createDynamicBuffer({ room: testScratch('dynamic'), device: gpu.device,
-        queue: gpu.queue, size, usage: 0, label: 'shadow', sourceSize: ()=>size });
+        queue: gpu.queue, size, usage: 0x2c, label: 'shadow', sourceSize: ()=>size });
     const lock = dynamic.lock(0, 12, LockFlags.NOOVERWRITE);
     lock.data.fill(71);
     dynamic.unlock(lock);
@@ -704,7 +704,7 @@ test('a buffer read from its source keeps no shadow and sends what an unlock nam
     const gpu = createFakeDevice();
     const store = Uint8Array.from({ length: 512 }, (_, i)=>i + 1);
     const dynamic = createDynamicBuffer({ device: gpu.device, queue: gpu.queue, size: 12,
-        usage: 0, label: 'store', source: ()=>store, sourceSize: ()=>10 });
+        usage: 0x2c, label: 'store', source: ()=>store, sourceSize: ()=>10 });
     assert.equal(dynamic.held.shadow, 0, 'no copy beside the store');
     const lock = dynamic.lock(6, 4, LockFlags.NOOVERWRITE);
     assert.equal(lock.data.buffer, store.buffer, 'the lock is a view on the store');
@@ -731,7 +731,7 @@ test('replacing a client range between draws allocates only its physical backing
     const gpu = createFakeDevice();
     const dynamic = createDynamicBuffer({
         device: gpu.device, queue: gpu.queue,
-        size: 12, usage: 0, keep: false, gpuOnly: true,
+        size: 12, usage: 0x2c, keep: false, gpuOnly: true,
     });
     const data = new Uint8Array(12);
     const source = new GuestSpan(portOver(data), 0, data.length);
@@ -768,7 +768,7 @@ test('full GPU uploads keep frame fragments aligned and retain unsubmitted draws
     for (const size of [3, 1, 2, 4, 4096, 8199])
     {
         const dynamic = createDynamicBuffer({ device: fake.device, queue: fake.queue,
-            size, usage: 0, keep: false, gpuOnly: true });
+            size, usage: 0x2c, keep: false, gpuOnly: true });
         const source = new GuestSpan(guest, at, size);
         const first = dynamic.gpu;
         const expected = new Uint8Array(Math.ceil(size / 4) * 4);
@@ -798,7 +798,7 @@ test('full GPU uploads keep frame fragments aligned and retain unsubmitted draws
 test('a GPU-only buffer filled by less than it holds has those bytes at its start', ()=>{
     const fake = createFakeDevice();
     const dynamic = createDynamicBuffer({ device: fake.device, queue: fake.queue, size: 16,
-        usage: 0, keep: false, gpuOnly: true });
+        usage: 0x2c, keep: false, gpuOnly: true });
     dynamic.replace(new Uint8Array(16).fill(1));
     dynamic.markRead();
     const before = dynamic.gpu;
@@ -848,7 +848,7 @@ test('bytes taken in from memory leave the buffer as bytes rewritten do: over ra
             const copied = { frame: 0, sameOver: 0, sameOverBytes: 0 };
             return { takes, gpu, frames, copied, dynamic: createDynamicBuffer({
                 room: testScratch('dynamic'), device: gpu.device, queue: gpu.queue, size: 512,
-                usage: 0, label: 'vertices', frames, copied }) };
+                usage: 0x2c, label: 'vertices', frames, copied }) };
         });
         for (let step = 0; step < 60; step++)
         {

@@ -11,6 +11,7 @@ import { createBindingCache, createUniformPool, dynamicOffsetsOf } from './inter
 import { ABSENT_PROFILER, createProfiler } from './internal/profiler.js';
 import { createGpuTimer } from './internal/gputime.js';
 import { createShaderCache } from './internal/shaders.js';
+import { createBlockEncoder } from './internal/block-encoder.js';
 import { blockInfo, createTextureUploader } from './internal/textures.js';
 import { checkExtent, fullTarget, viewportState } from './internal/viewport.js';
 import { createPipelineCache, pipelineDescriptor } from './internal/pipeline.js';
@@ -148,7 +149,7 @@ const BETWEEN_FRAMES = 120;
  * @returns {any}
  */
 export function createBackend(options){
-    const { device, queue, presentTo } = options;
+    const { device, queue, presentTo, onScreen = null } = options;
     const now = import.meta.BOTTLIFY_DIAGNOSTICS === false ? ()=>0
         : options.now === undefined ? ()=>performance.now() : options.now;
     // A measurement nothing draws by, left out of a production bundle.
@@ -157,7 +158,8 @@ export function createBackend(options){
     // The GPU's own time per pass, where the device can stamp it.
     const gpuTimer = createGpuTimer({ device, run: options.run,
         enabled: import.meta.BOTTLIFY_DIAGNOSTICS !== false });
-    const answers = createDeviceAnswers({ device, say: options.late });
+    const answers = createDeviceAnswers({ device, say: options.late,
+        after: options.answersLateAfter });
     const shaders = createShaderCache({ device, answers });
     /** @param {any} descriptor @returns {Promise<any>} */
     const renderPipeline = descriptor=>answers.of(device.createRenderPipelineAsync(descriptor),
@@ -493,6 +495,8 @@ export function createBackend(options){
             if (dying[i].at < dying[i].owner.frames.submits)
             {
                 forgetCarries(dying[i].gpu);
+                uploads.wrote(dying[i].gpu);
+                onScreen?.overwriting(dying[i].gpu);
                 dying[i].gpu.destroy();
                 dying.splice(i, 1);
             }
@@ -551,9 +555,21 @@ export function createBackend(options){
         }
         return carries.finish();
     };
+    const blockEncoder = createBlockEncoder(device);
     /** The texture uploads made between frames, and how many bytes of them are under way. */
     const uploads = createUploads({ device, queue, atMost: options.uploadsAtMost,
-        usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
+        ends: answers.counted('the end of the uploads'),
+        // Read by the pass that makes blocks of texels too, with their head.
+        usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST | BufferUsage.STORAGE
+            | BufferUsage.UNIFORM,
+        blocksUsage: BufferUsage.COPY_SRC | BufferUsage.STORAGE,
+        onLetGo: blockEncoder.forget, encodeBlocks: blockEncoder.encode,
+        onOver: texture=>onScreen?.overwriting(texture) });
+    /** A texture is written in a frame, by other means than an upload. @param {any} texture */
+    const wrote = texture=>{
+        uploads.wrote(texture);
+        onScreen?.wrote(texture);
+    };
     /**
      * When each surface was last written, and when each frame was presented.
      *
@@ -622,6 +638,8 @@ export function createBackend(options){
         queue: {
             writeTexture(destination, data, layout, size){
                 uploads.ahead();
+                uploads.wrote(destination.texture);
+                onScreen?.overwriting(destination.texture);
                 queue.writeTexture(destination, data, layout, size);
             },
         },
@@ -630,6 +648,18 @@ export function createBackend(options){
             uploads.handed(record.bytes, inFrame());
         },
         staging: bytes=>uploads.staging(bytes, inFrame()),
+        encodeBlocks: (staging, request, columns, rows, pitch, outPitch)=>{
+            const blocks = uploads.blocks(rows * outPitch);
+            blockEncoder.head(staging, request, columns, rows, pitch, outPitch);
+            if (inFrame())
+            {
+                uploads.seal();
+                blockEncoder.encode(openFrame.betweenPasses(), staging.buffer, staging.offset,
+                    blocks, columns, rows);
+            }
+            uploads.pass(staging.buffer, staging.offset, blocks, columns, rows);
+            return blocks;
+        },
         // In a frame a copy keeps its place among the draws; between frames it goes ahead of
         // the next.
         encodeCopy: (source, destination, size, direct)=>{
@@ -637,8 +667,11 @@ export function createBackend(options){
             {
                 uploads.seal();
                 openFrame.encodeCopy(source, destination, size);
+                uploads.copy(source, destination, size, direct, true);
                 return;
             }
+            // It goes in a submit of its own, which no frame tells of.
+            onScreen?.overwriting(destination.texture);
             uploads.copy(source, destination, size, direct);
         },
     });
@@ -712,6 +745,8 @@ export function createBackend(options){
                     | TextureUsage.COPY_SRC
                 : descriptor.usage,
             ...(descriptor.viewFormats?.length ? { viewFormats: descriptor.viewFormats } : {}),
+            // For the ledger alone; WebGPU reads no such member.
+            ...(descriptor.asked ? { asked: descriptor.asked } : {}),
         });
         return surfaceOver(texture, descriptor);
     };
@@ -767,6 +802,7 @@ export function createBackend(options){
                 view: null, depthSlice: undefined, loadOp: '', storeOp: 'store',
                 clearValue: OPAQUE_BLACK };
             attachment.view = target.view;
+            wrote(target.texture);
             // A slice of a volume is drawn into through a view of it whole.
             attachment.depthSlice = target.depthSlice;
             attachment.loadOp = clearValue ? 'clear' : 'load';
@@ -1211,6 +1247,8 @@ export function createBackend(options){
      */
     const destroyTexture = texture=>{
         uploads.flush();
+        uploads.wrote(texture);
+        onScreen?.overwriting(texture);
         texture.destroy();
         profiler.count('surfacesDestroyed');
     };
@@ -1300,12 +1338,19 @@ export function createBackend(options){
         ended: true,
         stagingBuffers,
 
+        /** The frame's encoder with no pass open, for a pass of the caller's own. */
+        betweenPasses(){
+            closeCurrentPass();
+            return encoder;
+        },
+
         /** @param {any} source @param {any} destination @param {any} size */
         encodeCopy(source, destination, size){
             // A copy cannot be recorded inside a render pass, and the
             // encoder is shared, so an upload mid-frame closes the pass
             // it interrupted rather than corrupting the recording.
             closeCurrentPass();
+            onScreen?.wrote(destination.texture);
             encoder.copyBufferToTexture(source, destination, size);
         },
 
@@ -1329,6 +1374,7 @@ export function createBackend(options){
          */
         copyTexture(source, destination, size){
             closeCurrentPass();
+            wrote(destination.texture);
             encoder.copyTextureToTexture(source, destination, size);
         },
 
@@ -1360,6 +1406,7 @@ export function createBackend(options){
             BETWEEN.bytesPerRow = bytesPerRow;
             BETWEEN.rowsPerImage = size.height;
             encoder.copyTextureToBuffer(source, BETWEEN, size);
+            wrote(destination.texture);
             encoder.copyBufferToTexture(BETWEEN, destination, size);
             BETWEEN.buffer = null;
         },
@@ -1379,6 +1426,7 @@ export function createBackend(options){
          */
         dispatch(work){
             closeCurrentPass();
+            uploads.ran();
             const pass = /** @type {any} */ (encoder)
                 .beginComputePass({ label: work.label ?? 'dispatch' });
             pass.setPipeline(work.pipeline);
@@ -1749,6 +1797,7 @@ export function createBackend(options){
             if (!disposed)
             {
                 uploads.seal();
+                uploads.ask();
                 const commands = encoder.finish(FRAME_LABELS[frame.index % RING]);
                 const list = carried && carriedFirst ? twiceCarriedList
                     : carried || carriedFirst ? carriedList : oneList;
@@ -1763,6 +1812,7 @@ export function createBackend(options){
                     list[last++] = carried;
                 }
                 list[last] = commands;
+                onScreen?.submitting(presenting !== null);
                 queue.submit(list);
                 list.fill(null);
                 uploads.submitted();
@@ -2195,6 +2245,8 @@ export function createBackend(options){
 
         /** Null, or what settles once the uploads under way are few enough to go on (`uploads.js`). */
         uploadRoom: uploads.room,
+        /** Asks made of the device at every frame, said when owed for long. */
+        counted: answers.counted,
         uploadFigures: uploads.figures,
 
         lastPresented(){
@@ -2271,6 +2323,8 @@ export function createBackend(options){
         },
 
         dispose(){
+            // Pictures presented outlive what drew them.
+            onScreen?.overwriting();
             disposed = true;
             carriedFirst = null;
             gpuTimer.dispose();
