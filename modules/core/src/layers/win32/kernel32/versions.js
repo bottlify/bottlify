@@ -305,9 +305,36 @@ const SUPPORTED_OS_NAMES = Object.freeze({
  */
 const NEWER_LIBRARIES = /^(api-ms-win-core-winrt-[a-z0-9-]+|combase|d3d12)(\.dll)?$/i;
 
-/** The first of a program's imports that keeps it from starting on a Windows before 8.
- * @param {string[]} imports */
-export const newerLibrary = imports=>imports.find(name=>NEWER_LIBRARIES.test(name));
+/** @typedef {{ dll: string, names: (string | null)[] }[]} ImportedNames */
+
+/**
+ * The Windows a program starts on for what it imports: `windows`, or the first after it here
+ * that has every library and function, with the one that asked for it.
+ *
+ * @param {ImportedNames} imports @param {WindowsName} windows
+ * @returns {{ windows: WindowsName, imported: string | null }}
+ */
+export function windowsHaving(imports, windows){
+    let since = windowsNumber(windowsVersion(windows));
+    /** @type {string | null} */
+    let imported = null;
+    for (const { dll, names } of imports)
+    {
+        if (NEWER_LIBRARIES.test(dll) && since < 6.2)
+        {
+            [since, imported] = [6.2, dll];
+        }
+        for (const name of names)
+        {
+            const from = name === null ? 0 : exportSince(dll, name);
+            if (from > since)
+            {
+                [since, imported] = [from, `${dll}!${name}`];
+            }
+        }
+    }
+    return { windows: imported === null ? windows : since > 6.1 ? 'win10' : 'win7', imported };
+}
 
 /**
  * The Windows a program is run on when the run names none (`windows: 'auto'`):
@@ -320,7 +347,7 @@ export const newerLibrary = imports=>imports.find(name=>NEWER_LIBRARIES.test(nam
  * to say it.
  *
  * @param {{ compatibility: ProgramCompatibility, bits: 32 | 64 | null,
- *     imports: { dll: string, names: (string | null)[] }[] }} program
+ *     imports: ImportedNames }} program
  * @returns {{ windows: WindowsName, because: string }}
  */
 export function windowsFor({ compatibility, imports, bits }){
@@ -342,22 +369,10 @@ export function windowsFor({ compatibility, imports, bits }){
             ? { windows: byVersion([image.major, image.minor]),
                 because: `its header names Windows ${image.major}.${image.minor}` }
             : { windows: DEFAULT_WINDOWS, because: 'it names no Windows' };
-    const newer = newerLibrary(imports.map(({ dll })=>dll));
-    if (newer && chosen.windows !== 'win10')
+    const having = windowsHaving(imports, chosen.windows);
+    if (having.imported !== null)
     {
-        chosen = { windows: 'win10', because: `it imports ${newer}` };
-    }
-    for (const { dll, names } of imports)
-    {
-        for (const name of names)
-        {
-            const since = name === null ? 0 : exportSince(dll, name);
-            if (since > windowsNumber(windowsVersion(chosen.windows)))
-            {
-                chosen = { windows: since > 6.1 ? 'win10' : 'win7',
-                    because: `it imports ${dll}!${name}` };
-            }
-        }
+        chosen = { windows: having.windows, because: `it imports ${having.imported}` };
     }
     if (bits === 64 && (chosen.windows === 'winxp' || chosen.windows === 'win2000'))
     {
