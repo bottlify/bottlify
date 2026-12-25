@@ -9,12 +9,14 @@
  * What objects a settled program has JavaScriptCore, Safari's engine, make on the engine's thread,
  * and where: the engine on Bun with its collections off, so that nothing made is lost, over a
  * program that never ends (`endless-programs.mjs`), or over the whole of `unpack`, which reads
- * and unpacks megabytes and meets new code all along, or of an .exe of your own. By kind it is
- * Bun's own count and exact. By place it is how often each expression that makes one ran
+ * and unpacks megabytes and meets new code all along, or of an .exe of your own, or over a
+ * bundle's program (`bundle:ID`) from its start, or from `--settle` on. By kind it is Bun's own
+ * count and exact. By place it is how often each expression that makes one ran
  * (`lib/jsc-places.mjs`), what the optimising compiler left out among it: a place counts only
  * where the kind's figure bears it out.
  *
- *     node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack,FILE.exe] [--args '...']
+ *     node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack,FILE.exe,bundle:ID]
+ *         [--args '...']
  *         [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2]
  *         [--seconds 1.5]
  */
@@ -122,12 +124,14 @@ if (isMain(import.meta.url))
     for (const program of programs)
     {
         const own = program.endsWith('.exe');
-        if (!own && program !== 'unpack' && !ENDLESS[program])
+        const bundle = program.startsWith('bundle:');
+        if (!own && !bundle && program !== 'unpack' && !ENDLESS[program])
         {
-            fail(`--program ${program}: an .exe, unpack, ${Object.keys(ENDLESS).join(', ')}`);
+            fail(`--program ${program}: an .exe, bundle:ID, unpack, ${
+                Object.keys(ENDLESS).join(', ')}`);
         }
         const ran = spawnSync(bun, [RUN, root, own ? resolve(program) : program,
-            String(number(argv, '--settle', 2)),
+            String(number(argv, '--settle', bundle ? 0 : 2)),
             String(number(argv, '--seconds', 1.5)), option(argv, '--args', '') ?? ''],
         { encoding: 'utf8', cwd: REPO_ROOT,
             maxBuffer: 1 << 28, env: { ...process.env, BUN_JSC_useGC: '0' } });

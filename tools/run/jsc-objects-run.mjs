@@ -16,6 +16,7 @@
 import { heapStats } from 'bun:jsc';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { FEATURES, bundledRun } from '../lib/bundled-run.mjs';
 import { countLists, countedPlaces } from '../lib/jsc-places.mjs';
 
 const [root, name, settle, seconds, args = ''] = process.argv.slice(2);
@@ -46,20 +47,27 @@ const { createFakeDevice } = await import(`${root}/modules/core/src/layers/graph
 const loads = name === 'unpack';
 /** A program from a file, whole: its run is the step. */
 const own = name.endsWith('.exe');
-const program = own ? { program: ()=>new Uint8Array(readFileSync(name)) }
+/** A bundle's: from its start on, its translator and its card's worker threads of their own. */
+const bundle = name.startsWith('bundle:') ? await bundledRun(name.slice(7), args) : null;
+const program = bundle ? null : own ? { program: ()=>new Uint8Array(readFileSync(name)) }
     : loads ? { program: ()=>loadProgram({ megabytes: MEGABYTES }) } : ENDLESS[name];
 const files = loads ? await countedBundle({ [FILES.level]: patterned(MEGABYTES << 20),
     [FILES.textures]: patterned(MEGABYTES << 20) }, { local: false, store: false }) : null;
 const gpu = createFakeDevice({ workDone: true, quiet: true, empty: true });
 setInterval(()=>gpu.finish(), 1);
-Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
+Object.assign(gpu.device, { queue: gpu.queue, features: new Set(bundle ? FEATURES : []),
     createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
-const app = await createApp({ executable: program.program(), imagePath: 'C:\\step.exe',
-    commandLine: `C:\\step.exe ${args}`,
-    ...program.windows ? { windows: program.windows } : {},
-    ...files ? { bundle: files.bundle } : {},
-    device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
-        adapter: { vendor: 'fake', architecture: '', description: 'stand-in' } } });
+const { graphicsThread } = await import(`${root}/modules/core/src/host/graphics-thread.fixture.js`);
+const app = await createApp({ ...bundle ? { ...bundle, cork: { config: {
+    workerUrl: `file://${root}/modules/cork/src/runtime/translator.worker.js` } } }
+    : { executable: program.program(), imagePath: 'C:\\step.exe',
+        commandLine: `C:\\step.exe ${args}`,
+        ...program.windows ? { windows: program.windows } : {} },
+...files ? { bundle: files.bundle } : {},
+device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
+    adapter: { vendor: 'fake', architecture: '', description: 'stand-in' },
+    ...bundle ? { openWorker: graphicsThread({ frames: 'none' }, undefined,
+        { features: FEATURES, empty: true }).openWorker } : {} } });
 let ended = '';
 /** Whether it is measured from its start to its end, not once settled. */
 const whole = loads || own;
@@ -83,7 +91,8 @@ const steps = ()=>{
 /** The heap's blocks, what lies outside it taken off: with no collection they only grow. */
 const held = ()=>{
     const { heapCapacity, extraMemorySize, objectTypeCounts } = heapStats();
-    return { bytes: heapCapacity - extraMemorySize, kinds: objectTypeCounts };
+    return { bytes: heapCapacity - extraMemorySize, beside: extraMemorySize,
+        kinds: objectTypeCounts };
 };
 const from = { steps: steps(), counters: counters.slice(), made: held(), at: performance.now() };
 await (whole ? run() : sleep(Number(seconds) * 1000));
@@ -100,7 +109,7 @@ console.log(JSON.stringify({
     calls: to.calls - from.steps.calls, turns: to.turns - from.steps.turns,
     frames: to.frames - from.steps.frames, megabytes: loads ? MEGABYTES : 0, runs: own ? 1 : 0,
     seconds: took,
-    bytes: made.bytes - from.made.bytes,
+    bytes: made.bytes - from.made.bytes, beside: made.beside - from.made.beside,
     made: Object.fromEntries(Object.entries(made.kinds).map(([kind, count])=>
         [kind, count - (from.made.kinds[kind] ?? 0)])),
     places: places.map(({ counter, ...place })=>

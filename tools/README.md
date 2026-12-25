@@ -204,7 +204,7 @@ From `node tools/run/allocations.mjs --program threads --frames 300,1200 --runs 
 
 ### What objects does a settled program have JavaScriptCore, Safari's engine, make on the engine's thread, and at which places of our code?
 
-[`run/jsc-objects.mjs`](run/jsc-objects.mjs): `node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack,FILE.exe] [--args '...'] [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]`
+[`run/jsc-objects.mjs`](run/jsc-objects.mjs): `node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack,FILE.exe,bundle:ID] [--args '...'] [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]`
 
 ```
 Bun 1.4.5, the engine of <checkout>
@@ -489,6 +489,26 @@ From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a run
 
 Needs the shared browser, a GPU or a phone: no sample yet from this
 machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or simd-locals.html from the launcher on the phone; the last two open as files too` and put what it prints here.
+
+### Which of our functions does a settled program or a game's bundle call hundreds of times a second, by V8's count of every call on every thread?
+
+[`run/hot-functions.mjs`](run/hot-functions.mjs): `node tools/run/hot-functions.mjs [--program load,files | --bundle ID --args '...' --settle 120 --memory 512] [--rate 500] [--seconds 3] [--top 5] [--write]`
+
+```
+load: 565 functions called, 405 at least 500 times a second
+     241985 main modules/core/src/layers/cpu/internal/cork-host.js frameOf
+     179165 main modules/core/src/system/address.js wholeAddress
+     156321 main modules/core/src/layers/cpu/internal/cork-host.js hostAt
+...
+gl: 2368 functions called, 590 at least 500 times a second
+     277582 main modules/core/src/layers/graphics/opengl/context-arrays.js enabledBit
+     277582 main modules/core/src/layers/graphics/opengl/context-arrays.js clientBit
+     247247 main modules/core/src/layers/graphics/opengl/context-arrays.js aliasRecord
+...
+1930 functions in 246 files
+```
+
+From `The default run with `--top 3` on cloud/next bcf650132 with the garbage chain of cloud/kernel-objects, Node 24.22 x64, 4 cores with tests running beside it, 2026-12-25; cut to two programs and its last line`. A line is calls a second, the thread, the file and the function; one with no name goes by the named one it is in, one of a table by the table's name before its own. The last line is what `--write` keeps in `checks/hot-functions.json`: every function called at least `--rate` times a second on some thread of some program, which `checks/check-garbage-forms.mjs` holds to none of the forms that make garbage. A run with `--bundle` adds to it. The GPU is a stand-in. A rate is the machine's, so a function near the limit comes and goes from run to run.
 
 ### Is the guest's code more than 4 % faster or slower with one tree than with another, in a game, on a machine whose own speed drifts (a cloud one)? Less than that, the engine's own part of a frame and the card's time it does not tell.
 
@@ -1664,7 +1684,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-cache-fallbacks.mjs`](checks/check-cache-fallbacks.mjs) - No site keeps a store of its own beside the run's cache for no cache or no room, and no layer stands in for a missing one (`node tools/checks/check-cache-fallbacks.mjs`)
 - [`checks/check-thread-loads.mjs`](checks/check-thread-loads.mjs) - No thread of a run loads a module it did not: the engine's, a process's, an executor's, a translator's, the graphics worker's (`node tools/checks/check-thread-loads.mjs`)
 - [`checks/check-top-loops.mjs`](checks/check-top-loops.mjs) - No loop runs at the top level of a module we ship, where V8 would compile the whole file for it (`node tools/checks/check-top-loops.mjs`)
-- [`checks/check-rare-closures.mjs`](checks/check-rare-closures.mjs) - No function in a hot folder is given a scope at every call for a closure it makes only sometimes, nor changes two variables over by a list; what is there already only shrinks (`node tools/checks/check-rare-closures.mjs [--write | --anew] [--list]`)
+- [`checks/check-garbage-forms.mjs`](checks/check-garbage-forms.mjs) - Has a function called hundreds of times a second, by count, or one in a hot folder a form that makes an object for Safari's engine to collect: a closure's scope made at every call for one made only sometimes, a regular expression, a default object, a spread, a table walked by its entries or whose keys come and go? What is there already only shrinks (`node tools/checks/check-garbage-forms.mjs [--write | --anew] [--list]`)
 - [`checks/check-library-needs.mjs`](checks/check-library-needs.mjs) - Every library of the engine's another one calls at once is brought with it (`node tools/checks/check-library-needs.mjs`)
 - [`checks/check-required-calls.mjs`](checks/check-required-calls.mjs) - No layer calls a method of a layer it requires as if it might be missing (`node tools/checks/check-required-calls.mjs`)
 - [`checks/check-emit-options.mjs`](checks/check-emit-options.mjs) - Every emit option reaches the cache key (`npm run check:boundaries`)
@@ -1788,6 +1808,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/canvas-texture.mjs`](lib/canvas-texture.mjs) - A canvas for a browser whose software GPU loses the device once one is shown: a plain texture in its place (`import { CANVAS_ON_TEXTURE } from '../lib/canvas-texture.mjs'`)
 - [`lib/cdp.mjs`](lib/cdp.mjs) - A Chrome DevTools Protocol client
 - [`lib/browser.mjs`](lib/browser.mjs) - Find and launch a Chromium with a GPU and a CDP endpoint
+- [`lib/bundled-run.mjs`](lib/bundled-run.mjs) - What createApp is given to run a bundle's program without a browser
 - [`lib/server.mjs`](lib/server.mjs) - A static server for the pages, the sources and a bundle
 - [`lib/connect.mjs`](lib/connect.mjs) - Attach to the shared browser and the launcher tab, for live.mjs
 - [`lib/profile.mjs`](lib/profile.mjs) - Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs
@@ -1802,6 +1823,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/device-lag.mjs`](lib/device-lag.mjs) - How far the device is behind the engine, for game.mjs
 - [`lib/run-report.mjs`](lib/run-report.mjs) - Which process a game report is of, the run's cache as its keeper stood, whence its relinks' functions came and how many of its modules are alive, for game.mjs
 - [`lib/frame-window.mjs`](lib/frame-window.mjs) - The frames a watched window holds, for frames.mjs
+- [`lib/function-names.mjs`](lib/function-names.mjs) - The name a function goes by in a list of ours, and a source's functions by where V8 says each begins
 - [`lib/png.mjs`](lib/png.mjs) - Pixels as a PNG - a frame opaque as the page shows it, a texture with its alpha - for game.mjs, install-watch.mjs and the live snapshot
 - [`lib/timeout-report.mjs`](lib/timeout-report.mjs) - What a run that did not answer leaves, for game.mjs and drive
 - [`lib/thread-window.mjs`](lib/thread-window.mjs) - A --series window by thread and executor, for game.mjs

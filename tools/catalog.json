@@ -174,7 +174,7 @@
    "kind": "instrument",
    "browser": false,
    "question": "What objects does a settled program have JavaScriptCore, Safari's engine, make on the engine's thread, and at which places of our code?",
-   "command": "node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack,FILE.exe] [--args '...'] [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]",
+   "command": "node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack,FILE.exe,bundle:ID] [--args '...'] [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]",
    "tests": [
     "tools/run/jsc-objects.test.js"
    ],
@@ -1353,17 +1353,18 @@
    ]
   },
   {
-   "path": "tools/checks/check-rare-closures.mjs",
+   "path": "tools/checks/check-garbage-forms.mjs",
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "No function in a hot folder is given a scope at every call for a closure it makes only sometimes, nor changes two variables over by a list; what is there already only shrinks",
-   "command": "node tools/checks/check-rare-closures.mjs [--write | --anew] [--list]",
+   "question": "Has a function called hundreds of times a second, by count, or one in a hot folder a form that makes an object for Safari's engine to collect: a closure's scope made at every call for one made only sometimes, a regular expression, a default object, a spread, a table walked by its entries or whose keys come and go? What is there already only shrinks",
+   "command": "node tools/checks/check-garbage-forms.mjs [--write | --anew] [--list]",
    "tests": [
-    "tools/checks/check-rare-closures.test.js"
+    "tools/checks/check-garbage-forms.test.js"
    ],
    "parts": [
-    "tools/checks/rare-closures-baseline.json"
+    "tools/checks/garbage-forms-baseline.json",
+    "tools/checks/hot-functions.json"
    ]
   },
   {
@@ -1518,6 +1519,20 @@
    "tests": [
     "tools/run/copy-guard.test.js"
    ]
+  },
+  {
+   "path": "tools/run/hot-functions.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "Which of our functions does a settled program or a game's bundle call hundreds of times a second, by V8's count of every call on every thread?",
+   "command": "node tools/run/hot-functions.mjs [--program load,files | --bundle ID --args '...' --settle 120 --memory 512] [--rate 500] [--seconds 3] [--top 5] [--write]",
+   "tests": [
+    "tools/run/hot-functions.test.js"
+   ],
+   "sample": "load: 565 functions called, 405 at least 500 times a second\n     241985 main modules/core/src/layers/cpu/internal/cork-host.js frameOf\n     179165 main modules/core/src/system/address.js wholeAddress\n     156321 main modules/core/src/layers/cpu/internal/cork-host.js hostAt\n...\ngl: 2368 functions called, 590 at least 500 times a second\n     277582 main modules/core/src/layers/graphics/opengl/context-arrays.js enabledBit\n     277582 main modules/core/src/layers/graphics/opengl/context-arrays.js clientBit\n     247247 main modules/core/src/layers/graphics/opengl/context-arrays.js aliasRecord\n...\n1930 functions in 246 files",
+   "source": "The default run with `--top 3` on cloud/next bcf650132 with the garbage chain of cloud/kernel-objects, Node 24.22 x64, 4 cores with tests running beside it, 2026-12-25; cut to two programs and its last line",
+   "read": "A line is calls a second, the thread, the file and the function; one with no name goes by the named one it is in, one of a table by the table's name before its own. The last line is what `--write` keeps in `checks/hot-functions.json`: every function called at least `--rate` times a second on some thread of some program, which `checks/check-garbage-forms.mjs` holds to none of the forms that make garbage. A run with `--bundle` adds to it. The GPU is a stand-in. A rate is the machine's, so a function near the limit comes and goes from run to run."
   },
   {
    "path": "tools/run/speed-pair.mjs",
@@ -2687,6 +2702,15 @@
    ]
   },
   {
+   "path": "tools/lib/bundled-run.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "What createApp is given to run a bundle's program without a browser",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/lib/server.mjs",
    "category": "lib",
    "kind": "library",
@@ -2838,6 +2862,16 @@
    "command": "",
    "tests": [
     "tools/lib/frame-window.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/function-names.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The name a function goes by in a list of ours, and a source's functions by where V8 says each begins",
+   "tests": [
+    "tools/lib/function-names.test.js"
    ]
   },
   {
