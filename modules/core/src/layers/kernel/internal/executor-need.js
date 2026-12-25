@@ -18,7 +18,7 @@
  * @property {number} opening  host ms lost that are worth an opening
  * @property {number} fade  in how many ms what was lost falls to a third (by e)
  * @property {number} newCode  the part of all code, made in `newCodeOver` windows, that is a load
- * @property {number} newCodeOver
+ * @property {number} newCodeOver @property {number} newCodeLeast  and the bytes it is at least
  * @property {number} newCodeWait  the windows after which what was lost decides alone
  * @property {number} closeAfter  how many windows running one must rest
  * @property {number} used  the part of a window from which one is in use
@@ -27,9 +27,11 @@
 /** @type {Readonly<NeedRule>} An opening made a game's load 4 to 5 s longer, measured: the new one
  * translates again what the first has. A steady loss of 8 % comes to that in the end. Of the code
  * made, ten seconds of two games' loads were 5 % and more, of their play under 2 %; a load may
- * go on for a minute after enough was lost. */
+ * go on for a minute after enough was lost. What it costs is bytes of code to make again: the
+ * least of those ten seconds was 2.7 MB, and a program of a few hundred KB waits for nothing. */
 export const NEED_RULE = Object.freeze({ windowMs: 1000, opening: 5000, fade: 60_000,
-    newCode: 0.04, newCodeOver: 10, newCodeWait: 120, closeAfter: 30, used: 0.01 });
+    newCode: 0.04, newCodeOver: 10, newCodeLeast: 1 << 20, newCodeWait: 120, closeAfter: 30,
+    used: 0.01 });
 
 /** The most executors a process has (`cpu.cores`). */
 const MOST = 32;
@@ -95,7 +97,8 @@ export function createExecutorNeed(rule = NEED_RULE){
             // The greater of the two: a visitor's slice that keeps the filler waiting is in both.
             now[LOST] = opening ? 0 : now[LOST] * Math.exp(-took / rule.fade)
                 + took * (now[SHARE] > now[CROWD] ? now[SHARE] : now[CROWD]);
-            now[NEW_CODE] = made > madeBy[0] ? (made - madeBy[0]) / (made + ready) : 0;
+            const fresh = made - madeBy[0];
+            now[NEW_CODE] = fresh >= rule.newCodeLeast ? fresh / (made + ready) : 0;
             // An idle stretch made none: its windows all end with what there is.
             madeBy.copyWithin(0, Math.min(windows, madeBy.length));
             madeBy.fill(made, Math.max(0, madeBy.length - windows));
@@ -130,7 +133,7 @@ export function createExecutorNeed(rule = NEED_RULE){
         lost: ()=>now[LOST],
         /** For how many windows an opening that was lost for waits on new code. */
         heldOff: ()=>Math.max(0, now[HELD_OFF] - 1),
-        /** The part of all code there is that the last windows made (`newCodeOver`). */
+        /** The part of all code that the last windows made, 0 where that is too little to matter. */
         newCode: ()=>now[NEW_CODE],
         /** The last window's share of it by threads that stood ready, and by the filler. */
         share: ()=>now[SHARE],
