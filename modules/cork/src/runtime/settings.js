@@ -118,7 +118,8 @@ export const SETTINGS = {
             + ' millisecond) with none of a module\'s functions entered (by the host\'s loop or a'
             + ' tail call from another module) before it is let go to the store, brought back'
             + ' from it if asked for again (0: never), then twice as long for each time. A'
-            + ' runtime left idle ages nothing.' },
+            + ' third of what the process\'s other executors run counts with it; a process left'
+            + ' idle ages nothing.' },
     // A module the bound has no room for lets those gone longest without running
     // go until there is (`take` answers false where there is none).
     charge: { kind: 'host',

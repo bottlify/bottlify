@@ -25,10 +25,16 @@ import { sharedModulesOf } from './shared-modules.js';
 
 /**
  * How a module's age is counted: by the translated instructions its runtime ran, at
- * the virtual clock's million a millisecond, not by the wall clock - an executor left
- * idle, or whose thread ran elsewhere a while, finds its code where it left it.
+ * the virtual clock's million a millisecond, not by the wall clock - a program that waits
+ * finds its code where it left it.
  */
 const WORK_INSTRUCTIONS_PER_MS = 1e6;
+/**
+ * What the process's other executors ran counts this part of it: an executor whose thread runs
+ * elsewhere a while keeps its code, and one the program left for good lets it go. Doom 3's own
+ * executor ran its load and answered calls from then on, 12.8 MB of wasm held to the end.
+ */
+const OTHERS_PART = 3;
 
 /** A batch's or a relink's export of each region's function (`emit-built.js`). */
 const REGION_EXPORT = /^r\d+$/;
@@ -72,8 +78,16 @@ export function createModules(state){
         rangeParam, resumable, settings, sharedMemory, sharesStore, table
     } = /** @type {import('./state.js').Base} */ (state);
     const { counts, refused } = rt;
-    /** The runtime's own work as a clock, in milliseconds (`WORK_INSTRUCTIONS_PER_MS`). */
-    const workMs = ()=>rt.corkRetired / WORK_INSTRUCTIONS_PER_MS;
+    /** What of this runtime's work the others were told, in whole milliseconds. */
+    let told = 0;
+    /** The runtime's own work as a clock, in milliseconds (`WORK_INSTRUCTIONS_PER_MS`), and a
+     * part of the other executors' (`OTHERS_PART`). */
+    const workMs = ()=>{
+        const own = rt.corkRetired / WORK_INSTRUCTIONS_PER_MS;
+        const more = Math.floor(own) - told;
+        told += more;
+        return own + ((rt.codeShared?.worked(more) ?? told) - told) / OTHERS_PART;
+    };
     /** Whether regions are entered through a doorstep (`addDoorstep`). */
     const enters = table !== null && settings.doorstep !== false;
     /**

@@ -131,7 +131,8 @@ for the access keeps testing one window for several (`closedReached`).
   (`coldMs = 0`), they accumulate until relink.
 - **When code leaves.** The [runtime](../../modules/cork/src/runtime/modules.js) sweeps
   between slices every quarter of `coldMs`, counting a million translated instructions per
-  millisecond. It releases a whole module after `coldMs` without an observed entry.
+  millisecond, and a third of those the process's other executors ran, so one the program left
+  for another lets its code go. It releases a whole module after `coldMs` without an observed entry.
   Every function sets the same Wasm mark, even on a tail call the host never sees. One
   active function therefore keeps its neighbours, including any that went idle after relink.
   When the last region leaves a batch, the runtime removes the instance from its
