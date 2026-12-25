@@ -8,6 +8,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import { Codec } from '../layers/filesystem/internal/bundle/codec.js';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { rangeFetcher } from '../bundle-fetch.js';
 import { createUnpacker } from './unpacker.js';
 import { crc32 } from '../system/hash.js';
 import { DAMAGED, DESK_BYTES, NOT_MADE, openDesk } from './unpacker-desk.js';
@@ -26,7 +29,7 @@ function blocks(count){
     };
     /** The words' place, zeroed as it is taken: how often it is out. */
     const desk = { out: 0 };
-    const here = take(1024);
+    const here = take(DESK_BYTES);
     return { desk, run: { memory, place: (/** @type {number} */ length)=>{
         desk.out++;
         here.fill(0);
@@ -56,7 +59,7 @@ test('blocks are unpacked into their rooms on one worker, closed once idle, open
         assert.equal(await unpacker.unpack({ ...first.packed, wanted: true }), BLOCK);
         await new Promise(resolve=>setTimeout(resolve, 120));
         assert.deepEqual(unpacker.counts(),
-            { blocks: 12, bytes: 12 * BLOCK, opened: 1, lost: 0 });
+            { blocks: 12, bytes: 12 * BLOCK, requests: 0, opened: 1, lost: 0 });
         assert.equal(await unpacker.unpack(first.packed), BLOCK);
         assert.equal(unpacker.counts().opened, 2);
         await unpacker.close();
@@ -183,3 +186,151 @@ test('a close settles once the worker has nothing in hand, what it was not given
         assert.equal(desk.out, 0, 'its words given back');
         assert.deepEqual(await Promise.all(answers), [BLOCK, BLOCK, -1, -1, -1, -1, -1, -1]);
     });
+
+/** A server of `bytes` by ranges, which answers each as `how` says. @param {Uint8Array} bytes */
+async function served(bytes){
+    /** @type {{ how: string }} */
+    const state = { how: 'whole' };
+    const server = createServer((request, response)=>{
+        const [, from, to] = /** @type {RegExpExecArray} */ (
+            /bytes=(\d+)-(\d+)/.exec(String(request.headers.range)));
+        const body = Buffer.from(bytes.subarray(Number(from), Number(to) + 1));
+        const { how } = state;
+        if (how === 'refused')
+        {
+            response.writeHead(500).end();
+            return;
+        }
+        response.writeHead(206, { etag: '"one"', 'content-range': `bytes ${from}-${to}/${
+            bytes.length}`, ...how === 'cut' ? {} : { 'content-length': body.length } });
+        const half = body.length >> 1;
+        response.write(body.subarray(0, half));
+        if (how === 'silent')
+        {
+            return;
+        }
+        setTimeout(()=>response.end(how === 'cut' ? undefined : body.subarray(half)), 2);
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+    return { state, url: `http://127.0.0.1:${port}/a.btl`, close(){
+        server.closeAllConnections();
+        server.close();
+    } };
+}
+
+// The gate of the second path: seeded requests down both, all that a watch is told compared.
+test('a range brought on the worker tells its watch, fails and fills as one fetched here',
+    async()=>{
+        const { desk, run, all } = blocks(2);
+        const bytes = Uint8Array.from({ length: 1 << 20 }, (_, i)=>i * 31 ^ i >> 7);
+        const server = await served(bytes);
+        const unpacker = createUnpacker({ ...run });
+        await unpacker.unpack(all[0].packed);
+        const room = 1 << 19;
+        const start = run.memory.buffer.byteLength - room;
+        let seed = 7;
+        const random = (/** @type {number} */ below)=>{
+            seed = Math.imul(seed, 1103515245) + 12345 >>> 0;
+            return (seed >>> 8) % below;
+        };
+        /** What one way made of a request. @param {any} asked
+         * @param {(...given: any[]) => Promise<void>} fetch */
+        const outcome = async({ offset, sizes, how }, fetch)=>{
+            server.state.how = how;
+            const space = new Uint8Array(run.memory.buffer, start, room).fill(0);
+            let at = 0;
+            const places = sizes.map((/** @type {number} */ size)=>{
+                const view = space.subarray(at, at + Math.abs(size));
+                at += Math.abs(size);
+                return size < 0 ? -size : view;
+            });
+            const stopped = new AbortController();
+            const told = { filled: /** @type {number[]} */ ([]), versions: /** @type {any[]} */ ([]),
+                arrived: 0, answers: 0 };
+            /** @type {ReturnType<typeof setTimeout> | undefined} */
+            let asking;
+            const failed = await fetch(offset, places, { signal: stopped.signal,
+                asks(/** @type {() => void} */ hear){
+                    // As one gone silent is asked, and then let go of.
+                    asking = setTimeout(()=>{
+                        hear();
+                        asking = setTimeout(()=>stopped.abort(new Error('left')), 40);
+                    }, 40);
+                },
+                version(/** @type {any} */ version){
+                    told.versions.push(version);
+                    if (how === 'other')
+                    {
+                        throw new Error('another file');
+                    }
+                },
+                filled: (/** @type {number} */ place)=>void told.filled.push(place),
+                arrived(more = 0){
+                    told.answers += more === 0 ? 1 : 0;
+                    told.arrived += more;
+                } }).then(()=>null, (/** @type {any} */ e)=>e.message);
+            clearTimeout(asking);
+            // A request that failed may have written on: its places are the next one's.
+            return { failed, ...told, space: failed === null ? Buffer.from(space) : null };
+        };
+        try
+        {
+            const ways = ['whole', 'whole', 'whole', 'refused', 'cut', 'other', 'silent'];
+            for (let round = 0; round < 60; round++)
+            {
+                const how = ways[round % ways.length];
+                const sizes = Array.from({ length: 1 + random(9) }, ()=>
+                    (random(4) === 0 ? -1 : 1) * (1 + random(1 << 15)));
+                const asked = { how, sizes, offset: random(1 << 18) };
+                const here = await outcome(asked, rangeFetcher(server.url));
+                const there = await outcome(asked, (...given)=>{
+                    const brought = unpacker.bring(server.url, given[0], given[1], given[2]);
+                    assert.ok(brought, 'the worker takes it');
+                    return brought;
+                });
+                if (how === 'silent')
+                {
+                    assert.equal(there.failed, 'left');
+                    assert.ok(there.arrived > 0, 'told what came before the silence');
+                    // How much of it the stream let go of by then is the platform's.
+                    here.arrived = there.arrived;
+                    here.filled.length = there.filled.length = Math.min(here.filled.length,
+                        there.filled.length);
+                }
+                assert.ok(here.space?.equals(/** @type {Buffer} */ (there.space)) ?? !there.space,
+                    `${how}, round ${round}: the bytes`);
+                here.space = there.space = null;
+                assert.deepEqual(there, here, `${how}, round ${round}`);
+            }
+            assert.equal(unpacker.counts().requests, 60);
+            assert.equal(unpacker.bring(server.url, 0, [new Uint8Array(8)]), null,
+                'an array of this thread\'s is not the run\'s memory');
+        }
+        finally
+        {
+            await unpacker.close();
+            server.close();
+        }
+        assert.equal(desk.out, 0, 'its words given back');
+    });
+
+test('a close stops the requests under way and waits for their end', async()=>{
+    const { desk, run, all } = blocks(2);
+    const server = await served(new Uint8Array(1 << 16));
+    server.state.how = 'silent';
+    const unpacker = createUnpacker({ ...run });
+    await unpacker.unpack(all[0].packed);
+    const brought = unpacker.bring(server.url, 0, [all[1].packed.into]);
+    let over = false;
+    const settled = brought?.then(()=>'done', ()=>'stopped').finally(()=>{
+        over = true;
+    });
+    await new Promise(resolve=>setTimeout(resolve, 20));
+    await unpacker.close();
+    assert.equal(over, true);
+    assert.equal(await settled, 'stopped');
+    assert.equal(desk.out, 0);
+    server.close();
+});

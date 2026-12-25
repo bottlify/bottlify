@@ -6,8 +6,9 @@
 
 /**
  * The words a bundle's unpacker and the engine's thread hand blocks over by, in the run's
- * memory: two counts, one a side, moved as it has written a slot, and the slots, each a block
- * the worker has. A place may lie past 4 GiB: it is two words.
+ * memory: two counts, one a side, moved as it has written a slot, the slots, each a block the
+ * worker has, and how far each request it makes has come. A place may lie past 4 GiB: it is two
+ * words.
  */
 
 import { bufferReaching, openWords, wordsBytes } from '@bottlify/cellar';
@@ -22,7 +23,19 @@ const SLOT_WORDS = 10;
 const [STATE, CODEC, FROM, PACKED, TO, LENGTH, CHECKED, CRC] = [0, 1, 2, 4, 5, 7, 8, 9];
 /** A slot's states. */
 const [FREE, GIVEN, DONE] = [0, 1, 2];
-const COUNT = FIRST + SLOTS * SLOT_WORDS;
+/** How many requests the worker makes at once. */
+export const LINES = 8;
+/** A request's words: how far it is, the bytes that came, how many of its places are filled,
+ * and two texts, the version answered with and why it failed. */
+const [AT, ARRIVED, FILLED, VERSION, WHY] = [0, 1, 2, 3, 132];
+const LINE_WORDS = 261;
+/** A text's: its length, -1 for a null and `UNSAID` for none yet, and two of its units a word. */
+const TEXT_UNITS = 256;
+const UNSAID = -2;
+/** How far a request is. */
+export const LineAt = Object.freeze({ ASKED: 0, ANSWERED: 1, DONE: 2, FAILED: 3 });
+const LINES_AT = FIRST + SLOTS * SLOT_WORDS;
+const COUNT = LINES_AT + LINES * LINE_WORDS;
 const HIGH = 2 ** 32;
 
 export const DESK_BYTES = wordsBytes({ count: COUNT });
@@ -49,6 +62,34 @@ export function openDesk(memory, at){
     };
     const placeAt = (/** @type {number} */ word)=>(words.load(word) >>> 0)
         + words.load(word + 1) * HIGH;
+    const lineWord = (/** @type {number} */ line, /** @type {number} */ word)=>
+        LINES_AT + line * LINE_WORDS + word;
+    /** The end of a text too long, where a version has its file's length. @param {number} place
+     * @param {string | null} text */
+    const putText = (place, text)=>{
+        const kept = text?.slice(-TEXT_UNITS) ?? '';
+        for (let unit = 0; unit < kept.length; unit += 2)
+        {
+            words.store(place + 1 + (unit >> 1), kept.charCodeAt(unit)
+                | (kept.charCodeAt(unit + 1) || 0) << 16);
+        }
+        words.store(place, text === null ? -1 : kept.length);
+    };
+    /** Undefined where none was said. @param {number} place */
+    const textAt = place=>{
+        const length = words.load(place);
+        if (length === UNSAID)
+        {
+            return undefined;
+        }
+        let text = '';
+        for (let unit = 0; unit < length; unit++)
+        {
+            text += String.fromCharCode(words.load(place + 1 + (unit >> 1)) >>> (unit & 1) * 16
+                & 0xffff);
+        }
+        return length < 0 ? null : text;
+    };
     const move = (/** @type {number} */ count)=>{
         words.add(count, 1);
         words.wake(count);
@@ -79,9 +120,26 @@ export function openDesk(memory, at){
             words.store(wordOf(slot, STATE), FREE);
             return made;
         },
+        /** A request is to begin on line `line`. @param {number} line */
+        clear(line){
+            words.store(lineWord(line, AT), LineAt.ASKED);
+            words.store(lineWord(line, ARRIVED), 0);
+            words.store(lineWord(line, FILLED), 0);
+            words.store(lineWord(line, VERSION), UNSAID);
+        },
+        /** How far it is, a `LineAt`. @param {number} line */
+        lineAt: line=>words.load(lineWord(line, AT)),
+        /** @param {number} line */
+        arrived: line=>words.load(lineWord(line, ARRIVED)),
+        /** @param {number} line */
+        filled: line=>words.load(lineWord(line, FILLED)),
+        /** @param {number} line */
+        version: line=>textAt(lineWord(line, VERSION)),
+        /** @param {number} line */
+        why: line=>textAt(lineWord(line, WHY)) ?? '',
         answered: ()=>words.load(ANSWERED),
         /** Settles once the worker has answered since `seen`. @param {number} seen */
-        answer: seen=>words.waitAsync(ANSWERED, seen),
+        moved: seen=>words.waitAsync(ANSWERED, seen),
         /** Ends this side's own `answer`. */
         leave: ()=>move(ANSWERED),
 
@@ -90,6 +148,31 @@ export function openDesk(memory, at){
             words.store(READY, 1);
             move(ANSWERED);
         },
+        /** So many bytes more came on line `line`. @param {number} line @param {number} bytes */
+        came(line, bytes){
+            words.add(lineWord(line, ARRIVED), bytes);
+        },
+        /** The first `places` of line `line` are filled. @param {number} line
+         * @param {number} places */
+        fill(line, places){
+            words.store(lineWord(line, FILLED), places);
+        },
+        /** Line `line` was answered, with this version. @param {number} line
+         * @param {string | null} version */
+        answer(line, version){
+            putText(lineWord(line, VERSION), version);
+            words.store(lineWord(line, AT), LineAt.ANSWERED);
+            move(ANSWERED);
+        },
+        /** Line `line` is over, `why` where it failed. @param {number} line
+         * @param {string | null} why */
+        over(line, why){
+            putText(lineWord(line, WHY), why);
+            words.store(lineWord(line, AT), why === null ? LineAt.DONE : LineAt.FAILED);
+            move(ANSWERED);
+        },
+        /** Has the engine look at the lines. */
+        tell: ()=>move(ANSWERED),
         asked: ()=>words.load(ASKED),
         /** Settles once a slot was given since `seen`. @param {number} seen */
         ask: seen=>words.waitAsync(ASKED, seen),

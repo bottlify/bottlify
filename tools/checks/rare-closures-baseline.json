@@ -1925,8 +1925,7 @@
  "modules/core/src/process/bundle-mount.js": [
   "(anonymous)",
   "bring",
-  "expectIndex",
-  "land"
+  "expectIndex"
  ],
  "modules/core/src/process/figures.js": [
   "read"
