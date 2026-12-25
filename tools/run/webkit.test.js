@@ -50,3 +50,12 @@ test('without a program it says so and fails, and gives no figure', ()=>{
     assert.match(stderr, /^not measured: /);
     assert.equal(stdout, '');
 });
+
+test('a browser it does not know is refused by name', ()=>{
+    const { stdout, stderr, status } = spawnSync(process.execPath,
+        [fileURLToPath(new URL('./webkit.mjs', import.meta.url)), 'doom3', '--browser', 'opera'],
+        { encoding: 'utf8' });
+    assert.equal(status, 1);
+    assert.match(stderr, /--browser opera: webkit or chrome/);
+    assert.equal(stdout, '');
+});
