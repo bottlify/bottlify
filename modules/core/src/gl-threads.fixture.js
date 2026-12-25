@@ -451,13 +451,18 @@ export const byWorker = mode=>mode === 'worker' || mode === 'placed';
 
 /**
  * What a ring's reader is given to read it by its place: the RAM, and where in it a span lies
- * by the frame table, pinned there.
+ * by the frame table, pinned there. `late`: how often it is told of no place first, as of frames
+ * that lie apart or would not pin; the reader asks again each time its ring starts over.
  *
- * @param {ReturnType<typeof createCorkHost>} host
+ * @param {ReturnType<typeof createCorkHost>} host @param {number} [late]
  */
-const ringInPlace = host=>({
+export const ringInPlace = (host, late = 0)=>({
     sharedMemory: ()=>host.ramView(),
     placedRun: (/** @type {number} */ address, /** @type {number} */ length)=>{
+        if (late-- > 0)
+        {
+            return -1;
+        }
         assert.equal(host.pinRun(address, address + length), true, 'pinned');
         const at = placeOf(host.ramView(), host.framesAt(), 0, address, length);
         assert.ok(at >= 0, 'whole in the RAM');

@@ -45,6 +45,7 @@ import { GL } from './constants.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { portThrough } from '../../memory/pointers.fixture.js';
+import { ringInPlace } from '../../../gl-threads.fixture.js';
 import { glRun } from './run.fixture.js';
 
 const PROGRAM = 0x8000;
@@ -183,14 +184,37 @@ const machine = ()=>{
 };
 
 /**
+ * How the host reads the ring: by its address, where it lies in the shared RAM, or by its
+ * address until it starts over and then where it lies.
+ *
+ * @typedef {'address' | 'place' | 'late'} Way
+ */
+/** @type {readonly Way[]} */
+const WAYS = ['address', 'place', 'late'];
+/** Each pair reads its ring the next way: the same calls are gone over by all three. */
+let ways = 0;
+const nextWay = ()=>WAYS[ways++ % WAYS.length];
+/** How often a reader was told where its block or its ring lies, by its way. */
+const told = { address: 0, place: 0, late: 0 };
+/** @param {ReturnType<typeof createCorkHost>} host @param {Way} way */
+const lying = (host, way)=>{
+    const { placedRun, ...rest } = ringInPlace(host, way === 'late' ? 2 : 0);
+    return { ...rest, placedRun: (/** @type {number} */ address, /** @type {number} */ length)=>{
+        const at = placedRun(address, length);
+        told[way] += at < 0 ? 0 : 1;
+        return at;
+    } };
+};
+
+/**
  * The two libraries over one machine's memory: `direct` with no TEB, so
  * nothing places a block for a routine and every call is its handler's, and
  * `ring` whose contexts the routines write -- the TEB the calling thread
  * runs on, as the bridge reports it. `thread` is the calling thread on both.
  *
- * @param {ReturnType<typeof machine>} processor
+ * @param {ReturnType<typeof machine>} processor @param {Way} [way]
  */
-const pair = processor=>{
+const pair = (processor, way = nextWay())=>{
     const { host } = processor;
     /** @type {{ thread: number }} */
     const calling = { thread: 0 };
@@ -212,6 +236,8 @@ const pair = processor=>{
             guest: portThrough((at, length)=>host.readPhysical(at >>> 0, length),
                 (at, bytes)=>host.writePhysical(at >>> 0, bytes)),
             holds: roomy.api.hold,
+            // The block and the ring are each asked after once as the reader is made.
+            ...(!routines || way === 'address' ? {} : lying(host, way)),
             screen: ()=>({ width: SIDE, height: SIDE }),
             currentThread: ()=>calling.thread + 1,
             currentTeb: routines ? ()=>TEBS[calling.thread] : undefined,
@@ -1565,13 +1591,13 @@ for (let part = 0; part < PARTS; part++)
  * The words a draw's routine checks are compared at each glGetError that
  * answers no error: what the routines kept against what the host writes.
  *
- * @param {Step[]} steps
+ * @param {Step[]} steps @param {Way} [way]
  * @returns {{ wrong: string[], answers: unknown[], trapped: number, taken: Set<string>,
  *     doubts: any, repeats: { left: number, forgotten: number }, drawsLeft: any }}
  */
-function sequence(steps){
+function sequence(steps, way){
     const processor = machine();
-    const { direct, ring, calling } = pair(processor);
+    const { direct, ring, calling } = pair(processor, way);
     /** @type {Map<string, number>[]} */
     const named = [new Map(), new Map()];
     /** @type {unknown[][]} */
@@ -1930,10 +1956,12 @@ test('seeded programs of arrays, bindings and draws leave the contexts and their
     + 'as made at once', { timeout: 300000 }, ()=>{
     /** @type {Set<string>} */
     const taken = new Set();
-    for (let seed = 1; seed <= 12; seed++)
+    for (let run = 0; run < 12 * WAYS.length; run++)
     {
-        const outcome = sequence(arraysProgram(seeded(seed), 150));
-        assert.deepEqual(outcome.wrong, [], `seed ${seed}`);
+        const seed = 1 + Math.floor(run / WAYS.length);
+        const way = WAYS[run % WAYS.length];
+        const outcome = sequence(arraysProgram(seeded(seed), 150), way);
+        assert.deepEqual(outcome.wrong, [], `seed ${seed}, by ${way}`);
         assert.ok(outcome.answers.at(-1) === GL.NO_ERROR, `seed ${seed}: every call was taken`);
         outcome.taken.forEach(name=>taken.add(name));
     }
@@ -2874,4 +2902,12 @@ test('the report says why each draw was left to the host, a ring full too',
             'glDrawElements: the ring full': { calls: 1, elements: 8190 },
             'glDrawElements: more indices than a record takes': { calls: 1, elements: 8196 },
             'glDrawElements: an array in the program\'s memory': { calls: 1, elements: 8190 } });
+    });
+
+test('the ring was read by its address, where it lies, and where it lies once it started over',
+    ()=>{
+        assert.equal(told.address, 0);
+        // A block and a ring each.
+        assert.ok(told.place >= 2 * Math.floor(ways / WAYS.length), JSON.stringify(told));
+        assert.ok(told.late > 0 && told.late < told.place, JSON.stringify(told));
     });
