@@ -234,6 +234,22 @@ gl, 1456 steps in 1.5 s, 2.5 KB a frame, objects: Object 13.3, JSLexicalEnvironm
 
 From `node tools/run/jsc-objects.mjs --bun <bun 1.4.5> --program gl --top 6 --kind all,JSLexicalEnvironment, on cloud/tools, dev 3c83717b4 with the fake GPU's still frames, Cellar 70ff01c5, a 4-core Linux VM, 2026-12-25`. The first line is exact: what the heap grew by, and Bun's own count of every object made a step, by kind, its collections off. A place's figure is how often the expression that makes the object was reached, so places add up to more than was made only where the optimising compiler left some out: the kind's line says both. By weight, the bytes of one are reckoned by its kind, not measured. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. What the engine's own built-ins make (a promise's reactions, a rope of two strings) is in the kinds and at no place. fake-device*.fixture.js is the stand-in GPU's, not ours. The engine's thread alone: executors and the graphics worker are not counted. The kind 'iterator before the optimiser' is no object of Bun's: WebKitGTK 2.52 makes one for an array taken apart and for each for...of while the function is not compiled by its optimiser, and none after, so it counts only for code that runs seldom or is too large to compile; asked for by --kind, and left out of the weights. A bottle is counted from where a file of its own says, as --after 'C:\App\demo\qconsole.log:12300' with +set logFile 2 says Doom 3's level is open: before it, the frames are the loading screen's. Its graphics are drawn on the engine's thread there. A place's count says where to look, not what it made: a gain is the total's slope falling, which --slope measures (unpack of 16 and of 48 MB, five rounds by turns, medians) and tells of two trees only from 4 % on and where no round of one falls among the other's. Bun 1.4.5 is the steadier: 1.5.0 scattered by some 10 % from round to round.
 
+### How many bytes does one call of a function leave for the collector in JavaScriptCore, Safari's engine?
+
+[`run/jsc-bytes.mjs`](run/jsc-bytes.mjs): `node tools/run/jsc-bytes.mjs --bun PATH MODULE [--calls 1000000]`
+
+```
+    32.0 bytes a call,    35 collections  control: an object kept
+     0.0 bytes a call,     0 collections  control: nothing
+     0.0 bytes a call,     0 collections  applied
+     0.0 bytes a call,     0 collections  fraction
+    55.1 bytes a call,    61 collections  keyInAndOut
+     0.0 bytes a call,     0 collections  restParameter
+    32.0 bytes a call,    36 collections  spreadCall
+```
+
+From `node tools/run/jsc-bytes.mjs --bun <bun 1.4.4> tools/run/jsc-bytes/ways.mjs, a million calls each, the same to half a byte in two runs, a 4-core Linux VM with a test suite on it, 2026-12-25`. Every function a module exports, called twice as often as counted first, then counted between two whole collections by what the engine's log says each of them found allocated. The two controls have to read as an object and as nothing, or nothing is measured. The figure is of compiled code: a call reached a few times a frame runs long before that and may make what the compiler leaves out (a rest parameter reads 0 here). A list spread into a call is made again, applied it is not. Bytes held outside the heap, a typed array's, are in the figure as the engine counts them.
+
 ### Which places put a new key into a Map or a Set, or take one out, in a settled program, by thread and a frame?
 
 [`run/map-keys.mjs`](run/map-keys.mjs): `node tools/run/map-keys.mjs [--program gl,gl-lists,ddraw] [--settle 12] [--seconds 5] [--top 12] [--json]`
