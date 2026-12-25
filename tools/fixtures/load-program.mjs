@@ -27,13 +27,17 @@ const [GENERIC_READ, OPEN_EXISTING] = [0x80000000, 3];
 /** The files it reads, as its bundle has them. */
 export const FILES = { level: 'level.bin', textures: 'textures.bin' };
 
-/** @param {{ megabytes: number }} shape @returns {Uint8Array} */
-export function loadProgram({ megabytes }){
+/**
+ * @param {{ megabytes: number, stays?: boolean }} shape  `stays`: having loaded it does not end,
+ *     but calls every routine again and sleeps 1 ms, for ever
+ * @returns {Uint8Array}
+ */
+export function loadProgram({ megabytes, stays = false }){
     const path = (/** @type {string} */ name)=>[...Buffer.from(`C:\\${name}`), 0];
     return buildExe({
         imports: importsWith({
             'KERNEL32.dll': ['CreateFileA', 'ReadFile', 'CreateFileMappingA', 'MapViewOfFile',
-                'UnmapViewOfFile', 'VirtualAlloc'],
+                'UnmapViewOfFile', 'VirtualAlloc', ...stays ? ['Sleep'] : []],
             'OPENGL32.dll': ['glBindTexture', 'glTexImage2D', 'glClear'],
         }),
         codeSize: 0x4000 + megabytes * ROUTINES * ROUTINE,
@@ -84,6 +88,13 @@ export function loadProgram({ megabytes }){
             const main = [...setup, ...step];
             // jb to the first piece
             main.push(0x0f, 0x82, ...u32(setup.length - (main.length + 6)));
+            if (stays)
+            {
+                const again = [0xbb, ...u32(routines), 0xbe, ...u32(megabytes * ROUTINES),
+                    0xff, 0xd3, 0x81, 0xc3, ...u32(ROUTINE), 0x4e, 0x75, 0xf5,
+                    ...call(iat, 'Sleep', [1])];
+                main.push(...again, 0xe9, ...u32(-(again.length + 5)));
+            }
             main.push(...call(iat, 'ExitProcess', [0]));
             if (main.length > 0x4000)
             {

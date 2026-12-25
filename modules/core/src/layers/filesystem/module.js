@@ -24,6 +24,10 @@ import {
 /** How much of a file to move at a time when renaming across the overlay. */
 const MOVE_CHUNK = 1 << 20;
 
+/** What this layer publishes as numbers (`log.metrics`): the files opened, each as it is, so
+ * that whoever tells a load from the play after it asks nothing of this thread. */
+const FILE_COUNTERS = ['opened'];
+
 /**
  * A store path back into the components the rest of this layer works in.
  *
@@ -37,7 +41,8 @@ const splitComponents = path=>path.split(/[\\/]/).filter(Boolean);
  *
  * @param {string} drive @param {string} path
  */
-const onDrive = (drive, path)=>(/\/|^\\|\\\\|\\$/.test(path)
+const onDrive = (drive, path)=>(path.includes('/') || path.startsWith('\\')
+    || path.endsWith('\\') || path.includes('\\\\')
     ? formatPath(drive, splitComponents(path)) : `${drive}:\\${path}`);
 
 /**
@@ -225,6 +230,7 @@ export function createFilesystemModule(){
          */
         async create(config, host){
             const log = host.requireApi('log');
+            const counters = log.metrics.counters('filesystem', FILE_COUNTERS, FILE_COUNTERS);
             const toSave = fetchToSave(config?.fetchBlocks ?? (()=>Promise.resolve()));
             /** Names `export` could not read, each said once. @type {Set<string>} */
             const unreadable = new Set();
@@ -350,7 +356,8 @@ export function createFilesystemModule(){
                 // was mounted -- rather than giving the drive a blank disk.
                 writables: shared?.writables ?? new Map(),
                 directories: null,
-                files: createFileTable({ sharing: shared?.sharing }),
+                files: createFileTable({ sharing: shared?.sharing,
+                    onOpened: ()=>counters.add(0, 0, 1) }),
                 reads: null,
                 disposed: false,
                 toSave,
