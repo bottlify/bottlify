@@ -35,6 +35,9 @@ mod sites;
 #[rustfmt::skip]
 mod tables;
 mod told;
+mod x87;
+mod x87_plan;
+mod x87_stack;
 
 use arena::{Arena, T};
 use core::ptr::{addr_of, addr_of_mut};
@@ -74,7 +77,7 @@ pub enum Why {
 
 /// The answer's words, which JavaScript reads: why, the operation or the place it was refused
 /// at, the module's place and length, then the summary.
-const ANSWER: usize = 34;
+const ANSWER: usize = 39;
 static mut OUT: [u32; ANSWER] = [0; ANSWER];
 static mut ARENA: Arena = Arena::new();
 

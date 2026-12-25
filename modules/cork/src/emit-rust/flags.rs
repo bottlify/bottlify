@@ -71,11 +71,73 @@ fn signed_operands(b: &mut Body, width: u8) {
     }
 }
 
+/// Pushes a condition of a compare of two doubles, each pushed by `push` with 0 or 1.
+pub fn float_condition(b: &mut Body, push: impl Fn(&mut Body, u32), cc: u32) {
+    const NE: u8 = 0x62;
+    const LT: u8 = 0x63;
+    const GT: u8 = 0x64;
+    const GE: u8 = 0x66;
+    let both = |b: &mut Body, opcode: u8| {
+        push(b, 0);
+        push(b, 1);
+        b.op(opcode);
+    };
+    match cc >> 1 {
+        1 => {
+            both(b, GE);
+            b.op(op::EQZ);
+        }
+        2 | 7 => {
+            both(b, LT);
+            both(b, GT);
+            b.op(op::OR).op(op::EQZ);
+        }
+        3 => {
+            both(b, GT);
+            b.op(op::EQZ);
+        }
+        5 => {
+            for which in [0, 1] {
+                push(b, which);
+                push(b, which);
+                b.op(NE);
+            }
+            b.op(op::OR);
+        }
+        _ => {
+            b.i32(0);
+        }
+    }
+    if cc & 1 == 1 {
+        b.op(op::EQZ);
+    }
+}
+
+/// Pushes an operand a float compare's record holds as bits.
+fn recorded(b: &mut Body, which: u32) {
+    let (low, high) = if which == 0 { (local::OP1, local::RES) } else { (local::OP2, local::CIN) };
+    const OR_64: u8 = 0x84;
+    const FROM_BITS: u8 = 0xbf;
+    b.get(low).op(op::EXTEND_U).get(high).op(op::EXTEND_U).i64(32).op(op::SHL_64).op(OR_64)
+        .op(FROM_BITS);
+}
+
 /// Pushes a flag, 0 or 1.
 pub fn emit_flag(b: &mut Body, Record { kind, width }: Record, flag: u32) {
     use local::{CIN, FLAGS, OP1, OP2, RES};
     if eager_flags_of(kind) & flag != 0 {
         b.get(FLAGS).i32(flag as i32).op(op::AND).i32(0).op(op::NE);
+        return;
+    }
+    if kind == FCMP {
+        match flag {
+            CF => float_condition(b, recorded, 2),
+            ZF => float_condition(b, recorded, 4),
+            PF => float_condition(b, recorded, 10),
+            _ => {
+                b.i32(0);
+            }
+        }
         return;
     }
     let sign = SIGN_BITS[width as usize];
@@ -136,6 +198,10 @@ pub fn emit_flag(b: &mut Body, Record { kind, width }: Record, flag: u32) {
 /// Pushes a condition, by its x86 code.
 pub fn emit_condition(b: &mut Body, record: Record, cc: u32) {
     use local::{OP1, OP2, RES};
+    if record.kind == FCMP {
+        float_condition(b, recorded, cc);
+        return;
+    }
     let test = cc >> 1;
     let negate = cc & 1 == 1;
     if record.kind == SUB {

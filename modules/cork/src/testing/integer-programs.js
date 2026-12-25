@@ -5,13 +5,30 @@
  */
 
 /**
- * Seeded 32-bit programs of integer instructions alone: random operands and
- * addresses, forward and backward branches between instructions, calls and
- * returns. The gate of an emitter that carries only the integer part of the
- * translator, which the mixed pool of `sequences.js` seldom reaches.
+ * Seeded 32-bit programs of integer instructions alone, or with the x87's among them: random
+ * operands and addresses, forward and backward branches between instructions, calls and
+ * returns. The gate of an emitter that carries only part of the translator, which the mixed
+ * pool of `sequences.js` seldom reaches.
  */
 
+import { X87 } from '../decode/table.js';
 import { HALT, random } from './sequences.js';
+
+/** The environment's and the whole state's: no part of what an emitter carries at first. */
+const ENVIRONMENT = new Set(['fnstenv', 'fldenv', 'fnsave', 'frstor', 'fbld']);
+/** Every other x87 instruction: its first byte, and its second or the row of its memory form.
+ * @type {{ op: string, escape: number, second: number, memory: boolean }[]} */
+const FORMS = X87.flatMap(({ mem, reg }, k)=>[
+    ...mem.map((entry, row)=>({ entry, second: row, memory: true })),
+    ...Object.entries(reg).map(([second, entry])=>({ entry, second: Number(second),
+        memory: false })),
+].flatMap(({ entry, ...form })=>(entry && !ENVIRONMENT.has(entry.op)
+    ? [{ op: entry.op, escape: 0xd8 + k, ...form }] : [])));
+const FORM_OPS = [...new Set(FORMS.map(({ op })=>op))];
+/** What compiled code is mostly made of: else a stack of eight is seldom anything but wrong. */
+const COMMON = ['fld', 'fld', 'fld', 'fild', 'fldz', 'fld1', 'fstp', 'fstp', 'fst', 'fistp', 'fxch',
+    'fmul', 'fadd', 'fsub', 'faddp', 'fmulp', 'fsubrp', 'fdivp', 'fcomp', 'fcomi', 'fnstsw',
+    'fldcw', 'fchs'];
 
 const ALU = [0, 1, 2, 3, 4, 5, 6, 7];
 
@@ -23,9 +40,10 @@ const dword = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, val
  *
  * @param {number} seed
  * @param {number} [length]  its instructions, chosen by the seed where not given
+ * @param {number} [x87]  the share of them that are the x87's
  * @returns {Uint8Array}
  */
-export function integerProgram(seed, length){
+export function integerProgram(seed, length, x87 = 0){
     const next = random(seed);
     /** @param {number} n */
     const below = n=>Math.floor(next() * n);
@@ -50,11 +68,26 @@ export function integerProgram(seed, length){
     };
     /** @param {number} reg */
     const either = reg=>(next() < 0.45 ? [0xc0 | reg << 3 | written()] : memory(reg));
+    /** An x87 instruction, each operation as likely as another past the common ones. */
+    const x87Item = ()=>{
+        const from = next() < 0.6 ? COMMON : FORM_OPS;
+        const op = from[below(from.length)];
+        const forms = FORMS.filter(form=>form.op === op);
+        const inMemory = forms.filter(form=>form.memory);
+        const among = inMemory.length > 0 && next() < 0.6 ? inMemory : forms;
+        const { escape, second, memory: held } = among[below(among.length)];
+        return [escape, ...held ? memory(second) : [second]];
+    };
     /** @type {(number[] | { cc: number, to: number, near: boolean })[]} */
     const items = [];
     const count = length ?? 3 + below(next() < 0.2 ? 60 : 18);
     for (let i = 0; i < count; i++)
     {
+        if (x87 > 0 && next() < x87)
+        {
+            items.push(x87Item());
+            continue;
+        }
         const wide = next() < 0.8 ? 1 : 0;
         const prefix = wide && next() < 0.08 ? [0x66] : [];
         switch (below(17))

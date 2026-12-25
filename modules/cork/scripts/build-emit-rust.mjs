@@ -39,6 +39,16 @@ const LAYERS = {
     integer: ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp', 'test', 'mov', 'movzx',
         'movsx', 'lea', 'inc', 'dec', 'not', 'neg', 'shl', 'sal', 'shr', 'sar', 'imul', 'push',
         'pop', 'nop', 'call', 'ret', 'jmp', 'hlt', 'jcc'],
+    x87: ['fld', 'fild', 'fld1', 'fldz', 'fldpi', 'fldl2e', 'fldln2', 'fldlg2', 'fldl2t', 'fst',
+        'fstp', 'fist', 'fistp', 'fisttp', 'fbstp', 'fbld', 'fxch', 'ffree', 'ffreep', 'fincstp',
+        'fdecstp', 'fchs', 'fabs', 'fsqrt', 'frndint', 'fscale', 'fxtract', 'fsin', 'fcos',
+        'fsincos', 'fptan', 'fpatan', 'f2xm1', 'fyl2x', 'fyl2xp1', 'fprem', 'fprem1', 'fadd',
+        'fsub', 'fsubr', 'fmul', 'fdiv', 'fdivr', 'faddp', 'fsubp', 'fsubrp', 'fmulp', 'fdivp',
+        'fdivrp', 'fiadd', 'fisub', 'fisubr', 'fimul', 'fidiv', 'fidivr', 'fcom', 'fcomp',
+        'fcompp', 'fucom', 'fucomp', 'fucompp', 'ftst', 'ficom', 'ficomp', 'fcomi', 'fcomip',
+        'fucomi', 'fucomip', 'fcmovb', 'fcmove', 'fcmovbe', 'fcmovu', 'fcmovnb', 'fcmovne',
+        'fcmovnbe', 'fcmovnu', 'fxam', 'fwait', 'fnop', 'fnclex', 'fninit', 'fldcw', 'fnstsw',
+        'fnstcw', 'fnstenv', 'fnsave', 'fldenv', 'frstor'],
 };
 export const MINE = Object.values(LAYERS).flat();
 /** Those the decoder names for the flow of a leaf it only looks through. */
@@ -47,19 +57,34 @@ const CONDITIONAL = new Set(table.CONDITIONS.map(cc=>`j${cc}`));
 const FAULTS = ['none', 'halt', 'trap', 'invalid', 'divide'];
 const SIZES = { '': 0, b: 1, w: 2, v: 3, z: 3, d: 4, y: 4, ss: 4, q: 5, sd: 5, ps: 6, pd: 6, dq: 6,
     x: 6 };
+/** The sizes of the memory forms that name their own: `FIXED_SIZES` of `decode.rs`. */
+const FIXED_SIZES = [2, 4, 8, 10, 28, 108];
 const FIXED = ['AL', 'CL', 'AX', 'DX', 'eAX', 'EAX', 'ECX', 'EDX'];
 const CLASSES = { E: 1, M: 2, G: 3, Z: 4, O: 7, V: 0xa, P: 0xa, W: 0xb, Q: 0xb, U: 0xc, N: 0xc,
     S: 0xd, X: 0xf, Y: 0xf };
 
 /** An operand form as a byte: its class above, its size or place below. @param {string} form */
 function formCode(form){
-    if (form === 'STi' || form === 'ST' || form === 'ST0' || form === 'XMM0')
+    if (form === 'STi' || form === 'ST' || form === 'ST0')
+    {
+        return form === 'STi' ? 0xa9 : 0xa8;
+    }
+    if (form === 'XMM0')
     {
         return 0xa0;
     }
     if (/^m\d/.test(form) || form === 'Menv' || form === 'Msave')
     {
-        return 0x20;
+        // A size of its own, by its place in the decoder's list (`FIXED_SIZES`); 0x90 is the
+        // constant 1.
+        const bytes = form === 'Menv' ? 28 : form === 'Msave' ? 108
+            : Number(/\d+/.exec(form)) / 8;
+        const place = FIXED_SIZES.indexOf(bytes);
+        if (place < 0)
+        {
+            throw new Error(`build-emit-rust: no size of ${bytes} bytes for the form ${form}`);
+        }
+        return 0x91 + place;
     }
     if (FIXED.includes(form))
     {

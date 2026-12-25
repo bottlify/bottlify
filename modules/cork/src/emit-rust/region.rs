@@ -23,6 +23,7 @@ use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed,
     Selected, Sources, Values, WindowPlan};
 use crate::shape::{guest_of, Block, Kind, Region, SITE};
 use crate::tables::*;
+use crate::x87::{self, X87State};
 use crate::{form, sites, told, Why};
 
 /// The function's locals: the parameters first, then what every region has.
@@ -42,9 +43,17 @@ pub mod local {
     pub const ADDR: u32 = 21;
     pub const T64: u32 = 22;
     pub const COUNT: u32 = 24;
+    /// Two doubles for a result's rounding.
+    pub const D0: u32 = 27;
+    pub const D1: u32 = 28;
     pub const MMX_TOUCHED: u32 = 29;
     pub const PFLAGS: u32 = 30;
     pub const STALE: u32 = 31;
+    pub const X87_TOP: u32 = 32;
+    pub const X87_EMPTY: u32 = 33;
+    pub const X87_STATUS: u32 = 34;
+    pub const X87_CONTROL: u32 = 35;
+    pub const X87_DIRTY: u32 = 36;
 }
 
 /// The locals a function has only once something asks for one.
@@ -65,7 +74,11 @@ pub mod lazy {
     /// Where the state and the tables lie, read once.
     pub const STATE_BASE: usize = 12;
     pub const TABLES_BASE: usize = 13;
-    pub const COUNT: usize = 14;
+    /// What is parked while a store's address is placed, of its type.
+    pub const SCRATCH_I64: usize = 14;
+    pub const SCRATCH_F32: usize = 15;
+    pub const SCRATCH_F64: usize = 16;
+    pub const COUNT: usize = 17;
 }
 
 /// The return stack, in the state page.
@@ -98,6 +111,7 @@ pub mod name {
     pub const WINDOWS_CLEAN: u32 = 5;
     pub const WINDOW_HELD: u32 = 6;
     pub const SWITCH_OUT: u32 = 7;
+    pub const SHAPED: u32 = 8;
     const EACH: u32 = 1024;
     pub const ENTRY: u32 = EACH;
     /// A block's code, and its entry's tests before it.
@@ -281,6 +295,8 @@ enum Fix {
     Store { regs: Regs, chained: bool, site: i32, point: i32 },
     Open,
     Tails,
+    /// The x87 registers written.
+    X87,
     Frames,
     Fixed,
     StackEntry,
@@ -451,6 +467,7 @@ pub struct Emitter<'a> {
     slot: u32,
     pub access_used: bool,
     pub streams: LoopPlan,
+    pub x87: X87State,
 
     // The summary.
     instructions: u32,
@@ -467,6 +484,10 @@ pub fn translate(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, ram_size: 
         Ok(region) => region,
         Err(why) => return why,
     };
+    // A module of its own has none of the functions x87 code calls.
+    if formed.ins.items().iter().any(|one| X87.contains(&one.op)) {
+        return (Why::Shape, entry);
+    }
     let config = Config::plain(ram_size);
     let (mut e, function, copies) = match emit_formed(arena, &formed, config, true) {
         Ok(made) => made,
@@ -526,7 +547,11 @@ pub fn translate_formed(arena: &mut Arena, config: Config, words: T<u32>, code: 
             closed.push(if start < SITE { start as u32 } else { u32::MAX });
         }
     }
-    out[32..34].copy_from_slice(&[closed.t.address(), closed.n as u32]);
+    // Nor what is compiled for an x87 stack the entry does not have, or none known.
+    let mut cut: Vek<u32> = e.arena.list(e.region.blocks.len());
+    e.x87_cut_blocks().for_each(|at| { cut.push(e.entry_label(at) as u32); });
+    out[32..39].copy_from_slice(&[closed.t.address(), closed.n as u32, cut.t.address(),
+        cut.n as u32, e.x87.guards, e.x87.relaxed_reads, e.x87.fused]);
     let head = [function, copies.unwrap_or(u32::MAX), labels.t.address(), labels.n as u32,
         e.instructions, e.loops, e.folds, e.proofs(), e.relaxed.t.address(), e.relaxed.n as u32];
     out[4..14].copy_from_slice(&head);
@@ -874,6 +899,7 @@ impl<'a> Emitter<'a> {
                 region.blocks[i] = sited.blocks[layout.edges.order[i]];
             }
         }
+        let x87 = X87State::of(x87::plan_of(arena, &region, &cfg));
         let sources = describe_accesses(arena, &region);
         let heads = if layout.looped { layout.loops } else { T::none() };
         let plan = plan_windows(arena, &region,
@@ -980,6 +1006,7 @@ impl<'a> Emitter<'a> {
             slot: 0,
             access_used: false,
             streams: LoopPlan { slots: T::none(), streams: Vek::none(), turns: 0 },
+            x87,
             instructions: 0,
             loops: 0,
             folds: 0,
@@ -1008,6 +1035,7 @@ impl<'a> Emitter<'a> {
             // ebx's: its parameter carries the range.
             self.locals.push(I32);
         }
+        self.begin_x87(copies);
         self.lazy = [-1; lazy::COUNT];
         self.byte_locals = [-1; 4];
         self.controls = self.arena.list(4 * count + 64 + self.region.table_entries.n);
@@ -1091,7 +1119,12 @@ impl<'a> Emitter<'a> {
 
     pub fn lazy(&mut self, which: usize) -> u32 {
         if self.lazy[which] < 0 {
-            self.lazy[which] = self.new_local(I32) as i32;
+            self.lazy[which] = self.new_local(match which {
+                lazy::SCRATCH_I64 => I64,
+                lazy::SCRATCH_F32 => F32,
+                lazy::SCRATCH_F64 => F64,
+                _ => I32,
+            }) as i32;
         }
         self.lazy[which] as u32
     }
@@ -1287,6 +1320,7 @@ impl<'a> Emitter<'a> {
         self.defer(Fix::Open);
         self.open(name::OUT, EMPTY);
         self.open(name::EMPTIED, EMPTY);
+        self.x87_entry_check();
         self.check_frames();
         let dispatch = self.b.place();
         self.open_loop(name::DISPATCH);
@@ -1309,7 +1343,7 @@ impl<'a> Emitter<'a> {
         self.close();
         self.defer(Fix::Tails);
         if self.cfg.hash {
-            self.b.place();
+            self.store_x87();
             self.defer(Fix::Store { regs: Regs::Uncarried, chained: true, site: -1, point: -1 });
             self.transfer(function);
             self.defer(Fix::Store { regs: Regs::All, chained: true, site: -1, point: -1 });
@@ -1317,7 +1351,7 @@ impl<'a> Emitter<'a> {
         } else {
             self.defer(Fix::Store { regs: Regs::All, chained: false, site: -1, point: -1 });
             self.store_ip();
-            self.b.place();
+            self.store_x87();
         }
         self.b.get(local::T0);
         self.fill_deferred();
@@ -1334,6 +1368,9 @@ impl<'a> Emitter<'a> {
         for k in 0..self.rejoins.n {
             let (address, label) = self.rejoins[k];
             self.b.get(local::EIP).i32(address as i32).op(op::EQ);
+            if self.x87.active {
+                self.b.get(local::X87_TOP).i32(self.cfg.entry_top as i32).op(op::EQ).op(op::AND);
+            }
             self.open_if(name::ANY, EMPTY);
             self.b.i32(label);
             (1..PARAMS).for_each(|param| { self.b.get(param); });
@@ -1358,7 +1395,8 @@ impl<'a> Emitter<'a> {
             return;
         }
         self.charge();
-        self.b.place();
+        self.x87_normalise();
+        self.store_x87();
         self.b.place();
         let point = self.note_point(Stores::Return, false);
         self.defer(Fix::Store { regs: Regs::Uncarried, chained: false, site: -1, point });
@@ -1381,6 +1419,7 @@ impl<'a> Emitter<'a> {
             self.exit_dynamic(exit::STALE);
             self.close();
         }
+        let top = self.x87_before_call(next);
         let block = self.block_index;
         let exposed = match self.segment {
             Some(segment) => self.exposed_of(&segment),
@@ -1391,7 +1430,7 @@ impl<'a> Emitter<'a> {
             after: self.arena.table(1, 0), reloads: 0, previous: self.last_site[block],
         }) as i32;
         self.last_site[block] = site;
-        self.b.place();
+        self.store_x87();
         self.defer(Fix::Store { regs: Regs::Uncarried, chained: false, site, point: -1 });
         self.push_state().i32(next as u32 as i32);
         self.b.at(STORE, self.cfg.state + call_stack::NEXT);
@@ -1409,11 +1448,13 @@ impl<'a> Emitter<'a> {
         self.close();
         self.at_state(call_stack::BUDGET).set(local::BUDGET);
         self.defer(Fix::Load { regs: Regs::None, record: true, site });
+        self.x87_prologue();
         self.defer(Fix::Load { regs: Regs::All, record: false, site });
         if !self.cfg.flat {
             self.defer(Fix::Frames);
         }
         self.open_segment(block, site, false);
+        self.x87_after_call(next, top);
         self.check_frames_after(next);
         self.returned = true;
     }
@@ -1600,6 +1641,16 @@ impl<'a> Emitter<'a> {
         self.deferred.push((at as u32, fix));
     }
 
+    /// Stores the x87 where the state goes back to its block.
+    fn store_x87(&mut self) {
+        if self.x87.active {
+            self.defer(Fix::X87);
+            self.x87_epilogue();
+        } else {
+            self.b.place();
+        }
+    }
+
     fn prologue(&mut self) {
         let used = self.cfg.used + (self.region.entry.wrapping_mul(0x9e3779b1) >> 14);
         let placed = self.cfg.placed;
@@ -1615,6 +1666,7 @@ impl<'a> Emitter<'a> {
         self.b.at(LOAD_8U, offset).i32(1).op(op::OR).at(STORE_8, offset).end();
         self.b.i32(1).global_set(self.cfg.entered);
         self.defer(Fix::Load { regs: Regs::None, record: true, site: -1 });
+        self.x87_prologue();
         self.defer(Fix::Load { regs: Regs::Uncarried, record: false, site: -1 });
         if !self.cfg.flat {
             self.load_stack_delta();
@@ -1668,7 +1720,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// A value a block, as a table by the labels the function is entered with.
-    fn by_label(&mut self, of: T<i32>) -> T<i32> {
+    pub fn by_label(&mut self, of: T<i32>) -> T<i32> {
         let count = self.region.blocks.len();
         if self.copy_function {
             let mut table = self.arena.table(2 * count + self.copies.len(), 0);
@@ -1728,7 +1780,9 @@ impl<'a> Emitter<'a> {
         let windows = self.plan_fixup_locals();
         let marks = main.hints.n + main.calls.n + self.deferred.n + 256;
         let room = main.size + 64 * self.deferred.n + 128 * self.region.blocks.len()
-            + 4096 + 128 * self.fixed_frames.n;
+            + 4096 + 128 * self.fixed_frames.n
+            + if self.x87.active { 1024 * (self.deferred.items().iter()
+                .filter(|(_, fix)| matches!(fix, Fix::X87 | Fix::Load { .. })).count()) } else { 0 };
         self.b = Body::new(self.arena, room, marks);
         for k in 0..self.deferred.n {
             let (at, fix) = self.deferred[k];
@@ -1781,6 +1835,7 @@ impl<'a> Emitter<'a> {
                     self.fill_tails(&tails);
                     self.fill_kinds(&kinds);
                 }
+                Fix::X87 => self.x87_store(|local| main.writes(local)),
                 Fix::Load { regs, record, site } => self.fill_load(&main, regs, record, site),
                 Fix::Store { regs, chained, site, point } =>
                     self.fill_store(&main, regs, chained, site, point, on_entry),
@@ -1877,6 +1932,9 @@ impl<'a> Emitter<'a> {
             if due {
                 self.at_state(4 * r).set(local);
             }
+        }
+        if regs != Regs::None {
+            self.x87_load(|local| main.uses(local));
         }
         if !record {
             return;
@@ -2621,10 +2679,13 @@ impl<'a> Emitter<'a> {
         self.push_read(flag, false);
     }
 
-    fn push_condition(&mut self, cc: u32) {
+    pub fn push_condition(&mut self, cc: u32) {
         if self.result_owed.is_some() && cc >> 1 == 2
             && self.pending.is_some_and(|record| record.kind == flags::SUB) {
             self.b.get(local::OP1).get(local::OP2).op(if cc & 1 == 0 { op::EQ } else { op::NE });
+            return;
+        }
+        if self.x87_condition(cc) {
             return;
         }
         self.push_read(cc, true);
@@ -2701,6 +2762,7 @@ impl<'a> Emitter<'a> {
     fn loops_onto_itself(&self, index: usize) -> bool {
         let block = &self.region.blocks[index];
         block.exit.kind == Kind::Jcc && self.region.targets(block)[0] == block.start
+            && self.x87_turns(index)
     }
 
     fn entry_label(&self, index: usize) -> i32 {
@@ -2713,7 +2775,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Whether the function's dispatch enters a block.
-    fn entered(&self, index: usize) -> bool {
+    pub fn entered(&self, index: usize) -> bool {
         let at = self.copied(index as i32);
         if self.copy_function { at > 0 } else { !interior(at) }
     }
@@ -3053,6 +3115,7 @@ impl<'a> Emitter<'a> {
         self.stale_check = false;
         self.start_bytes(index);
         self.current = block.first;
+        self.x87_block_start(index);
         self.emit_group_checks(REGION_PLAN, Some((index, block.start)));
     }
 
@@ -3069,6 +3132,10 @@ impl<'a> Emitter<'a> {
     }
 
     fn fall_into(&mut self, index: i32) {
+        if !self.x87_edge(index as usize) {
+            self.exit_at(self.region.blocks[index].start, exit::UNTRANSLATED, 0);
+            return;
+        }
         self.bring_bytes(index as usize);
         let count = if self.copying { 0 } else { self.count_in[index] };
         self.bring_count(count);
@@ -3108,12 +3175,15 @@ impl<'a> Emitter<'a> {
         if self.tested_once[index] >= 0 && !self.copying {
             self.b.i32(1).set(self.tested_once[index] as u32);
         }
+        self.x87_block_code(index, self.copying);
         self.self_loop = self.loops_onto_itself(index);
         self.relaxed_flag_reads(&block);
         if self.self_loop {
             let region = self.region;
             let code = region.code(&block);
-            let planned = plan_loop(self.arena, code, self.sources.part(index));
+            let planned = if self.x87.active { None } else {
+                plan_loop(self.arena, code, self.sources.part(index))
+            };
             if let Some(streams) = planned {
                 let stores = stores_any(&streams);
                 if !stores && reads_alone(code) {
@@ -3135,6 +3205,7 @@ impl<'a> Emitter<'a> {
             }
         }
         if self.emit_instructions(&block, index, MemPlan::Window(REGION_PLAN)) {
+            self.x87_block_end();
             self.emit_exit(&block, index);
             self.result_owed = None;
         }
@@ -3515,6 +3586,10 @@ impl<'a> Emitter<'a> {
             return;
         }
         self.bring_bytes(label as usize);
+        if !self.x87_edge(label as usize) {
+            self.exit_at(target, exit::UNTRANSLATED, 0);
+            return;
+        }
         if self.copying && self.copied(label) - 1 > self.copy_at {
             self.bring_count(0);
             let past = self.takes_from(label) || !self.entry_tested(label);
@@ -3533,16 +3608,16 @@ impl<'a> Emitter<'a> {
         let around = !self.copying
             && self.ranges.items().iter().any(|range| range.looped && range.lo == label);
         self.bring_count(0);
-        self.spent_exit(target);
+        self.x87_after_edge(|e| e.spent_exit(target));
         let at = self.copied(label);
         if if self.copy_function { at <= 0 } else { interior(at) } {
-            if self.copy_function && self.cfg.hash {
+            if self.copy_function && self.cfg.hash && !self.x87_cut(label as usize) {
                 let held = self.rejoins.items().iter().any(|&(address, _)| address == target);
                 if !held {
                     self.rejoins.push((target, label));
                 }
             }
-            self.exit_at(target, exit::UNTRANSLATED, 0);
+            self.x87_after_edge(|e| e.exit_at(target, exit::UNTRANSLATED, 0));
             return;
         }
         if !around || at == ENTERED {
@@ -3631,6 +3706,11 @@ impl<'a> Emitter<'a> {
         address
     }
 
+    /// The flags read past a block's last instruction.
+    pub fn live_out(&self, block: usize) -> u32 {
+        (self.live_after[self.sources.start_of[block + 1] - 1] & !LIVE) as u32
+    }
+
     pub fn flags_live_at(&self, eip: u64) -> u32 {
         let at = self.layout.edges.get(eip);
         let mine = eip >= SITE || self.way_at(eip) != eip
@@ -3651,9 +3731,11 @@ impl<'a> Emitter<'a> {
     }
 
     pub fn exit_with_kind(&mut self, kind: u32, vector: u32, live: u32, pushed: Pushed) {
+        self.x87_normalise();
         let emptied = live & ARITH_FLAGS == 0;
         if !emptied {
             self.pay_result();
+            self.x87_pay_compare();
         }
         let code = kind | vector << 8;
         let known = !self.stale_check && pushed == Pushed::Nothing;
