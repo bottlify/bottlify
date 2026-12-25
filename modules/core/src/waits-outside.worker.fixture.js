@@ -74,6 +74,8 @@ const DOES = {
             const seen = calls.seen();
             calls.drain() === 0 && calls.wait(seen, 100);
         }
+        // What was written before the close is there still.
+        calls.drain();
         const whole = new Uint8Array(records.reduce((sum, one)=>sum + one.length, 0));
         records.reduce((at, one)=>{
             whole.set(one, at);

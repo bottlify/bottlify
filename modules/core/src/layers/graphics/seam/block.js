@@ -316,19 +316,6 @@ export const GL_DOUBT = Object.freeze({
     SHARED: 76,
 });
 
-/** What the routines keep of the programs' parameters they wrote (`routines/repeat.js`). */
-export const GL_REPEATS = Object.freeze({
-    /**
-     * What a parameter kept is kept under, raised by the host where one was written by another
-     * road than a routine's: those kept before are unknown. 0 keeps none: while a list is open,
-     * whose calls are recorded each and may write nothing, and from a bind of a program in doubt
-     * until its thread's next entry into the host, as the block may name one not bound.
-     */
-    STAMP: 80,
-    /** How many calls made no record. */
-    LEFT: 84,
-});
-
 /** The texture targets a unit binds, in the order of its words in `GL_BOUND.TEXTURES`. */
 export const GL_TEXTURE_SLOTS = Object.freeze([0x0de1, 0x8513, 0x806f, 0x0de0, 0x84f5, 0x8c1a,
     0x8c18, 0x9009, 0x8c2a, 0x9100, 0x9102]);

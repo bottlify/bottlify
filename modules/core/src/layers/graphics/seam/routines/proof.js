@@ -13,7 +13,7 @@
 import { EAX, argAt, imm32 } from './assemble.js';
 import { GL } from '../../opengl/constants.js';
 import { STACK_LIMITS } from '../../opengl/matrix.js';
-import { GL_BLOCK, GL_BOUND, GL_DOUBT, GL_PROOFS, GL_REPEATS, GL_UNIT_WORDS } from '../block.js';
+import { GL_BLOCK, GL_BOUND, GL_DOUBT, GL_PROOFS, GL_UNIT_WORDS } from '../block.js';
 
 /** @typedef {import('./assemble.js').Part} Part */
 
@@ -27,11 +27,10 @@ import { GL_BLOCK, GL_BOUND, GL_DOUBT, GL_PROOFS, GL_REPEATS, GL_UNIT_WORDS } fr
  * `key`: what an error of the call hangs on, null where the block does not hold it, kept in
  * `places` (a power of two) from `at`. In doubt whatever the key: outside `primitive`, a
  * negative one of `signs`, `ordered`'s second below its first, a value `only` does not name; a
- * matrix saved or taken back (`stack`) with no room; the bound buffer's `store`. `binds`: a program
+ * matrix saved or taken back (`stack`) with no room or none; the bound buffer's `store`.
  * @typedef {{ key: readonly KeyPart[] | null, places: number, at: number, only?: Values,
  *     primitive?: 'outside' | 'inside' | 'any', signs?: readonly number[], stack?: 1 | -1,
- *     ordered?: readonly [number, number], store?: 'given' | 'part',
- *     binds?: boolean }} Proof
+ *     ordered?: readonly [number, number], store?: 'given' | 'part' }} Proof
  */
 
 /** How many places in a row a key may lie in, from its own: keys that share one keep both. */
@@ -165,7 +164,7 @@ const storeCode = (store, base, slot)=>[
  */
 export function proofCode(proof, slot, mirrored = false){
     const { key, at, places, primitive = 'outside', signs = [], ordered, only, stack,
-        store, binds = false } = proof;
+        store } = proof;
     /** @type {Part[]} */
     const parts = [];
     if ((key || stack || store) && primitive !== 'any')
@@ -274,9 +273,6 @@ export function proofCode(proof, slot, mirrored = false){
     }
     parts.push(
         { label: 'doubt' },
-        // Refused, it leaves the block naming a program not bound (`GL_REPEATS`).
-        // mov dword [ecx+STAMP], 0
-        ...(binds ? [[0xc7, 0x81, ...imm32(GL_REPEATS.STAMP), ...imm32(0)]] : []),
         [0x83, 0xb9, ...imm32(GL_DOUBT.CALL), 0x00],             // cmp dword [ecx+CALL], 0
         { jcc: 0x75, to: 'proved' },                             // jne proved
         [0xc7, 0x81, ...imm32(GL_DOUBT.CALL), ...imm32(slot)],   // mov dword [ecx+CALL], slot
