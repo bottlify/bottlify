@@ -1000,7 +1000,7 @@ function imm(size, value){
     }
     if (scratch)
     {
-        const operand = scratch.immediate ??= { kind: 'imm', size, value };
+        const operand = scratch.immediate ??= { size, kind: 'imm', value };
         operand.size = size;
         operand.value = value;
         return operand;
@@ -1027,7 +1027,7 @@ const isSmall = value=>value >= -0x40000000 && value < 0x40000000;
 function imm64(value, upper){
     if (scratch)
     {
-        const operand = scratch.immediate64 ??= { kind: 'imm', size: 8, value, upper };
+        const operand = scratch.immediate64 ??= { size: 8, kind: 'imm', value, upper };
         operand.value = value;
         operand.upper = upper;
         return operand;
