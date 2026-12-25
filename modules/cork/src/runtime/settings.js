@@ -106,6 +106,10 @@ export const SETTINGS = {
         doc: 'The wasm bytes of the modules running regions are in, past which those gone'
             + ' longest without running are let go (0: no ceiling); the core sets a ceiling'
             + ' only where `crossTailCalls` is off, the iOS path below.' },
+    wholeBottle: { kind: 'host', value: undefined, shown: 'on JavaScriptCore',
+        doc: 'The run\'s memory made at the bottle\'s whole length, never grown to it: that'
+            + ' engine makes every page a memory grew by resident, and none of one made so long.'
+            + ' `false` there reads memory by the frame table too, unless `flatSpace` is named.' },
     // A menu and a level's load reach code the level's frames never run again,
     // and outside the iOS ceiling nothing let it go: a module not entered over this
     // much of the runtime's work is let go to the store (`evictCold`).

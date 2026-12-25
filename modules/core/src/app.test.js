@@ -2659,9 +2659,32 @@ test('an engine that pays for a memory\'s length has a small bottle unasked,'
     const MIB = 2 ** 20;
     assert.deepEqual([true, false].map(defaultMemorySize), [512 * MIB, 1024 * MIB]);
     assert.equal(defaultMemorySize(), 1024 * MIB, 'node is V8');
-    assert.deepEqual([512 * MIB, 639 * MIB, 640 * MIB].map(hot=>flatBytesOf(hot, true)),
-        [0, 0, 2 ** 31]);
-    assert.equal(flatBytesOf(512 * MIB, false), 2 ** 31);
+    assert.deepEqual([384 * MIB, 512 * MIB, 640 * MIB].map(flatBytesOf), [0, 2 ** 31, 2 ** 31]);
+});
+
+test('the bottle is made at its whole length where asked so, and is not grown after', async()=>{
+    const MIB = 2 ** 20;
+    const memoryOf = (/** @type {boolean | undefined} */ wholeBottle)=>runMemoryOf({
+        executable: new Uint8Array(0), memorySize: 64 * MIB, cork: { config: { wholeBottle } } });
+    const whole = await memoryOf(true);
+    assert.equal(whole.memory.buffer.byteLength, 64 * MIB);
+    const { buffer } = whole.memory;
+    whole.place(MIB);
+    assert.equal(whole.memory.buffer, buffer, 'the one buffer it has from the first');
+    assert.ok(whole.pages.figures().touched * 65536 < 8 * MIB, 'given out as any other is');
+    assert.ok((await memoryOf(undefined)).memory.buffer.byteLength < 8 * MIB, 'V8 grows it');
+});
+
+test('an engine that pays for growth has the bottle whole and in one run, or neither', async()=>{
+    const memoryOf = async(/** @type {boolean} */ dear, /** @type {any} */ config = {})=>{
+        const { memory, window } = await runMemoryOf({ executable: new Uint8Array(0),
+            memorySize: 512 << 20, cork: { config } }, dear);
+        return [memory.buffer.byteLength === 512 << 20, window !== null];
+    };
+    assert.deepEqual(await memoryOf(true), [true, true]);
+    assert.deepEqual(await memoryOf(true, { wholeBottle: false }), [false, false]);
+    assert.deepEqual(await memoryOf(true, { flatSpace: false }), [true, false]);
+    assert.deepEqual(await memoryOf(false), [false, true]);
 });
 
 test('film audio lends the accepted prefix and queues only its owned tail until played', async()=>{
