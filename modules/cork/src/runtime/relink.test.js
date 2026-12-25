@@ -121,3 +121,19 @@ test('a scene that stands, its calls sampled and looked at over and over, makes 
     // The address of each call looked at, a third of one a reading, is a number on the heap.
     assert.ok(bytes < 24, `${bytes.toFixed(1)} bytes a reading`);
 });
+
+test('modules with too few functions gone to be worth a relink are looked at with nothing made',
+    async()=>{
+        const held = Array.from({ length: 200 }, (_, i)=>({ functions: 16, records: new Set(
+            Array.from({ length: 12 }, (_unused, k)=>({ linked: i === 0 || k < 11 }))) }));
+        const state = { settings: { mergeAfter: 0, relinkAfter: 0, deadShare: 0.2,
+            relinkRegions: 512, relinkQuiet: 0 }, codeShared: null, table: null, layout: {},
+        corkRetired: 0, modulePublishedAt: 0, translatorReady: ()=>true, regions: new Set(),
+        counts: {}, heldModules: new Map(held.map((one, i)=>[i, one])) };
+        const { relinkStep } = createRelink(state);
+        const bytes = await bytesPerCall(()=>{
+            state.corkRetired += 2 ** 26;
+            assert.equal(relinkStep(null), false);
+        }, { calls: 5000 });
+        assert.ok(bytes < 400, `${bytes.toFixed(0)} bytes a look at ${held.length}`);
+    });
