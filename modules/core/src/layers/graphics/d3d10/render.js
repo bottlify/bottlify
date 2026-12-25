@@ -4090,7 +4090,7 @@ export function createRenderer(services){
     /** What draws through a geometry shader and stream output are recorded with. */
     const geometryOf = ()=>{
         geometryPasses ??= createGeometry({
-            backend, BufferUsage, lose, diverge, computeFor, idOf, translationOf,
+            backend, BufferUsage, lose, diverge, computeFor, computed, idOf, translationOf,
             bindingsFor: (stage, entries, uavs)=>bindingsFor(stage, entries, uavs),
             vertexLayouts: (inputLayout, program, strides)=>
                 vertexLayouts(inputLayout, program, strides),
@@ -4105,7 +4105,7 @@ export function createRenderer(services){
     /** What draws through the tessellator are recorded with, made at the first. */
     const tessellationOf = ()=>{
         tessellation ??= createTessellation({
-            backend, BufferUsage, lose, computeFor, idOf, translationOf,
+            backend, BufferUsage, lose, computeFor, computed, idOf, translationOf,
             bindingsFor: (stage, entries, uavs)=>bindingsFor(stage, entries, uavs),
             vertexLayouts: (inputLayout, program, strides)=>
                 vertexLayouts(inputLayout, program, strides),
@@ -5681,6 +5681,10 @@ export function createRenderer(services){
             return { gpu, layouts: made, layout: made[0] };
         })());
     };
+
+    /** The pipeline of `computeFor` there is already: asked at each draw, before anything is made
+     * for one. @param {string} key @returns {Promise<any> | undefined} */
+    const computed = key=>pipelines.get(key);
 
     /**
      * The same over one group, a compute shader's or the renderer's own.
