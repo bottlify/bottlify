@@ -22,6 +22,7 @@ import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { REPO_ROOT } from '../lib/common.mjs';
 import { sceneOf } from '../lib/endless-programs.mjs';
 import { serveStatic } from '../lib/server.mjs';
+import { shippedScript } from '../lib/shipped-script.mjs';
 import { INTERVAL } from './check-garbage.mjs';
 import { measureWindows, orders } from './garbage-windows.mjs';
 
@@ -74,7 +75,8 @@ const folder = mkdtempSync(join(tmpdir(), 'garbage-page-'));
 const { executable, settle, ...scene } = sceneOf(name, '', RATE);
 writeFileSync(join(folder, 'program.exe'), executable);
 writeFileSync(join(folder, 'index.html'), '<!doctype html><title>garbage</title>');
-const server = await serveStatic({ sandboxDir: folder, srcDir: join(REPO_ROOT, 'modules/core/src'),
+const server = await serveStatic({ ...process.env.SHIPPED ? { script: shippedScript } : {},
+    sandboxDir: folder, srcDir: join(REPO_ROOT, 'modules/core/src'),
     coi: true, extra: ['modules', 'tools'].map(one=>
         ({ prefix: `/${one}/`, root: join(REPO_ROOT, one) })) });
 const browser = await launchWithGpu({
