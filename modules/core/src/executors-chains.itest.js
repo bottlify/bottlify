@@ -29,7 +29,7 @@ const u32 = value=>[
 
 /** An executor for each thread ready with none free: these tests need them open, not by need.
  * @param {number} cores */
-const atOnce = cores=>({ cores, eager: false, executorNeed: { openAfter: 0 } });
+const atOnce = cores=>({ cores, eager: false, executorNeed: { opening: 0 } });
 const WORKER_OFFSET = 0x200;
 /** Cork's translators, in workers of their own. */
 const TRANSLATOR = new URL('../../cork/src/runtime/translator.worker.js', import.meta.url).href;

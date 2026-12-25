@@ -1013,21 +1013,21 @@ test('one executor more is asked for by need, once it has lasted, or at once by 
     };
     made('a');
     const b = made('b');
-    run(2900);
-    assert.equal(asked.length, 0, 'two compute, for less than it takes');
+    run(900);
+    assert.equal(asked.length, 0, 'two compute, for less than an opening costs');
     sched.block(b, 'an event');
-    run(3000);
+    run(40_000);
     sched.wake(b);
-    run(2900);
-    assert.equal(asked.length, 0, 'counted afresh after a rest');
-    run(1200);
+    run(900);
+    assert.equal(asked.length, 0, 'what was lost then has faded');
+    run(2000);
     assert.equal(asked.at(0), 1);
     run(10_000);
     assert.ok(asked.every(index=>index === 1), 'no other while that one is on its way');
     const { changes, spun } = sched.diagnostics().executorNeed;
-    assert.deepEqual(changes.map((/** @type {any} */ one)=>[one.index, one.opened, one.share]),
-        [[1, true, 1]]);
-    assert.ok(changes[0].atMs > 8000 && changes[0].atMs < 10_100, `${changes[0].atMs}`);
+    assert.deepEqual(changes.map((/** @type {any} */ one)=>[one.index, one.opened]), [[1, true]]);
+    assert.ok(changes[0].lostMs >= 1200 && changes[0].lostMs < 2300, `${changes[0].lostMs}`);
+    assert.ok(changes[0].atMs > 42_000 && changes[0].atMs < 44_000, `${changes[0].atMs}`);
     assert.deepEqual(Object.keys(spun), ['a'], 'alone for whole windows, and never a call');
     // Bound to a processor whose executor is not open.
     const before = asked.length;
@@ -2650,7 +2650,7 @@ test('a thread alone that its executor\'s other work keeps waiting has one more 
                 wall += plays / 8;
             } });
         sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
-        while (wall < 10_000 && asked.length === 0)
+        while (wall < 60_000 && asked.length === 0)
         {
             sched.runOnce();
             wall += plays / 8;
@@ -2658,7 +2658,7 @@ test('a thread alone that its executor\'s other work keeps waiting has one more 
         assert.equal(asked.length > 0, opens, `${plays} ms of its own in some 2`);
         if (opens)
         {
-            assert.ok(wall > 3000 && wall < 8000, `once it has lasted: at ${wall}`);
+            assert.ok(wall > 5000 && wall < 20_000, `once it has cost as much: at ${wall}`);
             open = true;
             for (let turn = 0; turn < 5000 && remote.started === 0; turn++)
             {

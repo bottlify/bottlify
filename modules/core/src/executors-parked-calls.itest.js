@@ -27,7 +27,7 @@ const u32 = value=>[
 
 /** An executor for each thread ready with none free: these tests need them open, not by need.
  * @param {number} cores */
-const atOnce = cores=>({ cores, eager: false, executorNeed: { openAfter: 0 } });
+const atOnce = cores=>({ cores, eager: false, executorNeed: { opening: 0 } });
 const WORKER_OFFSET = 0x200;
 /** Rounds of each worker: fewer where each suspends itself or sleeps, a turn of the clock a round. */
 const ROUNDS = 3000;

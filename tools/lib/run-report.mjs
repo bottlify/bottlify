@@ -326,9 +326,12 @@ export function describeNeed(need, room = null){
         return ['executors by need: not measured'];
     }
     const spun = Object.entries(need.spun).sort(([, left], [, right])=>right - left).slice(0, 4);
-    return [`executors by need: ${need.changes.map(({ atMs, index, opened, share })=>
-        `${index} ${opened ? 'asked for' : 'let go'} at ${(atMs / 1000).toFixed(1)} s (${
-            Math.round(share * 100)} % waited)`).join(', ') || 'none asked for or let go'}; ${
+    const changes = need.changes.map(({ atMs, index, opened, lostMs })=>{
+        const at = `at ${(atMs / 1000).toFixed(1)} s`;
+        const lost = `${(lostMs / 1000).toFixed(1)} s lost for want of it`;
+        return opened ? `${index} asked for ${at}, ${lost}` : `${index} let go ${at}`;
+    });
+    return [`executors by need: ${changes.join('; ') || 'none asked for or let go'}; ${
         need.soonAgain} back within a minute${room === null ? '' : `; their pages ${
         Math.round(room.bytes / 1048576)} MiB, none free for one ${room.refused} times`}`,
     ...spun.length === 0 ? [] : [`  seconds a thread ran through with no call into the host: ${

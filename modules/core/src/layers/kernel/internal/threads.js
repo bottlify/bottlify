@@ -1896,7 +1896,7 @@ export function createScheduler(options){
     let needOpening = 0;
     /** What the report says of it: the last openings and closings, and the threads that spin. */
     const needs = {
-        changes: /** @type {{ at: number, index: number, opened: boolean, share: number }[]} */ ([]),
+        changes: /** @type {{ at: number, index: number, opened: boolean, lostMs: number }[]} */ ([]),
         soonAgain: 0,
         spun: /** @type {Map<string, number>} */ (new Map()),
     };
@@ -1910,7 +1910,7 @@ export function createScheduler(options){
         {
             needs.soonAgain++;
         }
-        needs.changes.push({ at, index, opened, share: need.share() });
+        needs.changes.push({ at, index, opened, lostMs: Math.round(need.lost()) });
         if (needs.changes.length > NEEDS_KEPT)
         {
             needs.changes.shift();
@@ -4565,9 +4565,10 @@ export function createScheduler(options){
                 // that ran whole windows with no call into the host.
                 fills: { thread: dweller?.name ?? null, on: dwellsOn, moves: dwellerMoves,
                     crowd: need.crowd() },
-                executorNeed: { share: need.share(), soonAgain: needs.soonAgain,
-                    changes: needs.changes.map(({ at, index, opened, share })=>
-                        ({ atMs: Math.round(at - together.first * 1000), index, opened, share })),
+                executorNeed: { share: need.share(), lostMs: Math.round(need.lost()),
+                    soonAgain: needs.soonAgain,
+                    changes: needs.changes.map(({ at, index, opened, lostMs })=>
+                        ({ atMs: Math.round(at - together.first * 1000), index, opened, lostMs })),
                     spun: Object.fromEntries(needs.spun) },
                 slowSlices: slowSlices.map(s=>`${Math.round(s.ms)}ms ${s.instructions} ${
                     s.thread ?? '?'} 0x${s.from.toString(16)}->0x${s.at.toString(16)}`).join('; '),
