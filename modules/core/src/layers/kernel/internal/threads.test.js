@@ -2354,27 +2354,43 @@ test('a shared turn is counted in the same interval it contributes to the total'
  *     in ms, a `wait` of 0 for one that never waits; its work may be another at each visit. One
  *     `handed` waits for the long thread, which wakes it at each of its calls into the host.
  * @param {{ others: Other[], home: number, first?: 'long' | 'others' | 'none', ms?: number,
- *     fillerBeside?: boolean, setUp?: (long: any) => void }} how
+ *     fillerBeside?: boolean, setUp?: (long: any) => void,
+ *     rounds?: { work: number, wait: number }, rests?: [number, number] }} how  `rounds`: the
+ *     long one waits so after each; `rests`: it waits from the one ms to the other.
  *     The long thread's home; the others' is this executor. `first`: who runs before the rest
  *     begin, the long one for a ms, the others for a tenth of the time, so their visits are known.
  */
-function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBeside, setUp }){
+function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBeside, setUp,
+    rounds, rests })
+{
     const PER_MS = 800_000;
     let wall = 0;
     let slept = false;
     let goOn = false;
     let placements = 0;
     let fromSleep = 0;
+    /** Ms the long thread worked since it last waited. */
+    let round = 0;
     /** What the long thread ran on this executor, in ms, and since its last call from here. */
     let hereMs = 0;
     let sinceCall = 0;
     /** What each thread did, in ms. @type {Map<any, number>} */
     const did = new Map();
+    /** Starts of the others on the second executor, by the ms they came. @type {number[]} */
+    const visitsThere = [];
     const workOf = (/** @type {Other} */ { work }, /** @type {number} */ visit)=>(
         typeof work === 'number' ? work : work(visit));
     /** A thread has run `ms` up to now. @param {any} thread @param {number} ms */
     const ran = (thread, ms)=>{
         did.set(thread, (did.get(thread) ?? 0) + ms);
+        if (thread === long && rounds !== undefined && (round += ms) >= rounds.work)
+        {
+            round = 0;
+            const until = rests !== undefined && wall >= rests[0] && wall < rests[1] ? rests[1]
+                : wall + rounds.wait;
+            sched.block(thread, 'its round', { deadline: until });
+            return true;
+        }
         const its = visits.get(thread);
         if (its === undefined)
         {
@@ -2412,6 +2428,10 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
                 thread.state === ThreadState.RUNNING);
             slice.until = wall + STRETCH;
             placements += slice.thread === long ? 1 : 0;
+            if (slice.thread !== long)
+            {
+                visitsThere.push(wall);
+            }
         },
         step: (/** @type {(reply: () => void) => void} */ answering)=>{
             if (wall < slice.until)
@@ -2500,7 +2520,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
         sched.runOnce();
     }
     return { placements, fromSleep, hereMs, on: sched.processorOf(long),
-        fills: sched.diagnostics().fills, long: did.get(long) ?? 0,
+        fills: sched.diagnostics().fills, visitsThere, long: did.get(long) ?? 0,
         recalls: sched.diagnostics().recalls,
         other: [...visits.keys()].reduce((sum, thread)=>sum + (did.get(thread) ?? 0), 0) };
 }
@@ -2561,6 +2581,24 @@ test('a thread that fills an executor lives beside the process\'s own, the short
     assert.equal(two.fills.moves, 0);
     assert.ok(two.long > 4500 && two.other > 4500, `${two.long} and ${two.other} ms`);
 });
+
+test('short threads do not take the executor of the one that fills it, nor does its rest move it',
+    ()=>{
+        // It waits a moment at each of its rounds; from the 8th second to the 13th it rests, and
+        // another works meanwhile: the executor is that one's too.
+        const others = [{ work: 0.5, wait: 5, priority: 1 }, { work: 0.3, wait: 1, handed: true },
+            { work: 2.5, wait: 2 }];
+        const { fills, visitsThere, long } = besideLong({ home: 0, ms: 20_000, others,
+            rounds: { work: 4, wait: 0.3 }, rests: [8000, 13_000] });
+        assert.deepEqual(fills, { thread: 'long', on: 1, moves: 1 });
+        const between = (/** @type {number} */ from, /** @type {number} */ to)=>
+            visitsThere.filter(at=>at >= from && at < to).length;
+        assert.equal(between(5000, 8000), 0, 'while it works, nobody comes');
+        assert.ok(between(10_000, 13_000) > 20, `while it rests, they do: ${between(10_000,
+            13_000)}`);
+        assert.equal(between(15_500, 20_000), 0, 'and no more once it is back');
+        assert.ok(long > 9500, `it ran ${long} ms`);
+    });
 
 test('it is the visitor that goes when a long thread that runs here waits for it no longer', ()=>{
     for (const home of [0, 1])
