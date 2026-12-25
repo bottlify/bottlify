@@ -31,8 +31,6 @@
   "(anonymous)"
  ],
  "modules/core/src/layers/bridge/internal/vtable.js": [
-  "dispatch",
-  "release",
   "sharedTable"
  ],
  "modules/core/src/layers/bridge/module.js": [
