@@ -1976,24 +1976,27 @@ export function createCorkHost(config){
     /** The source frame `frame` is backed by, or null. @param {number} frame */
     const sourceAt = frame=>rangeAt(frame)?.source ?? null;
     /**
-     * Makes the clean frames of a source's range in [from, to) their program's own
+     * Makes a source's clean frames touched by `length` bytes at `from` their program's own
      * (Cellar's `own`): kept from then on, never filled again from the source. False where
-     * `how` may be refused and one was, for want of commit.
+     * `how` may be refused and one was, for want of commit. By a length, not an end: past 2^30
+     * an address is an object to V8, and each made anew is one more.
      *
-     * @param {number} from @param {number} to @param {typeof WRITTEN | typeof REFUSABLE} [how]
+     * @param {number} from @param {number} length
+     * @param {typeof WRITTEN | typeof REFUSABLE} [how]
      */
-    const owning = (from, to, how = WRITTEN)=>{
+    const owning = (from, length, how = WRITTEN)=>{
         // Cellar checks just the affected frames and rechecks under its
         // lock before taking ownership. Every executor sees the same bits.
-        if (to <= from || frames === null)
+        if (length <= 0 || frames === null)
         {
             return true;
         }
         // Frame by frame, so each made its program's is counted in its own range.
-        const end = frameOf(to - 1);
-        for (let frame = frameOf(from); frame <= end; frame++)
+        const first = frameOf(from);
+        const end = frameOf(from + length - 1);
+        for (let frame = first; frame <= end; frame++)
         {
-            const owned = frames.own(frame * 0x10000, 1, how);
+            const owned = frames.own(frame === first ? from : frame * 0x10000, 1, how);
             if (owned < 0)
             {
                 return false;
@@ -2594,20 +2597,20 @@ export function createCorkHost(config){
      * Any other region is backed as it is declared (`memory.register`), so one not is a
      * region nobody declared. A source's clean frame written is made its program's own.
      *
-     * @param {number} from @param {number} to
+     * @param {number} from @param {number} length
      */
-    const writesBacked = (from, to)=>{
-        const last = to > from ? frameOf(to - 1) : -1;
+    const writesBacked = (from, length)=>{
+        const last = length > 0 ? frameOf(from + length - 1) : -1;
         for (let frame = frameOf(from); frame <= last; frame++)
         {
             if (!isBacked(frame))
             {
-                unbackedHandler?.(Math.max(from, frame * 0x10000), to);
+                unbackedHandler?.(Math.max(from, frame * 0x10000), from + length);
                 throw new Error(`cork-host: a host write at 0x${from.toString(16)}`
                     + ` into 0x${(frame * 0x10000).toString(16)}, which no region holds`);
             }
         }
-        owning(from, to);
+        owning(from, length);
     };
     /** Where the bytes of `address` lie in the RAM. @param {number} address */
     const placed = address=>{
@@ -2724,6 +2727,13 @@ export function createCorkHost(config){
         if (mmuWord < 0)
         {
             each(value, from, length, address);
+            return;
+        }
+        if (address % 0x10000 + length <= 0x10000
+            && (long || address >= 0 && address <= 0xffffffff))
+        {
+            // In one frame, as most are: its address handed on as it came.
+            length > 0 && each(value, from, length, placed(address));
             return;
         }
         for (let offset = 0; offset < length;)
@@ -4923,7 +4933,7 @@ export function createCorkHost(config){
         const address = hostAt(at);
         if (mapped)
         {
-            writesBacked(address, address + length);
+            writesBacked(address, length);
         }
         countWrite(length);
         try
@@ -4945,7 +4955,7 @@ export function createCorkHost(config){
         const address = hostAt(at);
         if (mapped)
         {
-            writesBacked(address, address + length);
+            writesBacked(address, length);
         }
         countWrite(length);
         framePieces(address, length, copyPiece, bytes, from);
@@ -4963,7 +4973,7 @@ export function createCorkHost(config){
         const source = hostAt(from);
         if (mapped)
         {
-            writesBacked(target, target + length);
+            writesBacked(target, length);
         }
         countWrite(length);
         const up = target > source && target < source + length;
@@ -5460,7 +5470,7 @@ export function createCorkHost(config){
         writeU32Data: (at, value)=>{
             if (mapped)
             {
-                writesBacked(hostAt(at), hostAt(at) + 4);
+                writesBacked(hostAt(at), 4);
             }
             const address = placed(hostAt(at));
             if (address < 0 || (address & 3) !== 0 || acrossEngine(address, 4))
@@ -5496,7 +5506,7 @@ export function createCorkHost(config){
                 // go only into those backed, and a reservation zeroed holds nothing.
                 countWrite(length);
                 const end = address + length;
-                owning(address, end);
+                owning(address, length);
                 for (let from = address; from < end; from = (frameOf(from) + 1) * 0x10000)
                 {
                     if (isBacked(frameOf(from)))
@@ -5510,7 +5520,7 @@ export function createCorkHost(config){
             }
             if (mapped)
             {
-                writesBacked(address, address + length);
+                writesBacked(address, length);
             }
             countWrite(length);
             framePieces(address, length, fillPiece, value);
@@ -6014,7 +6024,7 @@ export function createCorkHost(config){
          * @param {number} from @param {number} to @param {boolean} [written]
          */
         own(from, to, written = false){
-            return owning(from, to, written ? WRITTEN : REFUSABLE);
+            return owning(from, to - from, written ? WRITTEN : REFUSABLE);
         },
         /**
          * Gives back the RAM's frames under the whole frames of [from, to), which

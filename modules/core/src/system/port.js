@@ -420,13 +420,15 @@ export function createPort(memory, pointerSize = 4){
             const bytes = values.length * 4;
             for (let from = 0; from < bytes;)
             {
+                // Past 2^30 an address is an object to V8, and one made anew one more.
+                const start = from === 0 ? address : address + from;
                 // No run leaves its page, so none faults with a part of it written.
-                const room = 0x1000 - (address + from) % 0x1000;
+                const room = 0x1000 - start % 0x1000;
                 const length = Math.min(RUN_BYTES, bytes - from, room & ~3);
                 if (length <= 4)
                 {
                     // A mask such as all ones goes as -1: whole it is a number made to pass it.
-                    writeU32(address + from, values[from / 4] | 0);
+                    writeU32(start, values[from / 4] | 0);
                     from += 4;
                     continue;
                 }
@@ -434,7 +436,7 @@ export function createPort(memory, pointerSize = 4){
                 {
                     run.setInt32(at, values[(from + at) / 4] | 0, true);
                 }
-                store(address + from, runBytes, 0, length);
+                store(start, runBytes, 0, length);
                 from += length;
             }
             return address + bytes;
