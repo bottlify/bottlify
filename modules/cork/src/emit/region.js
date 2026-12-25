@@ -223,14 +223,14 @@ export const Exit = Object.freeze({
 /** @typedef {import('../wasm/local-set.js').LocalSet} LocalSet */
 
 /**
- * A guest call a block ends with, made as a wasm call (`callAndReturn`): the
- * block and the locals it wrote before the call. Under `planPaths` also the
- * block's code the call is in, what that code wrote on every way to the call
- * (`must`), the locals the code after the call reads before writing (`after`),
- * and what it reloads (`reloads`); without, whether it empties the record (`emptied`).
+ * A guest call a block ends with, made as a wasm call (`callAndReturn`): the block and the locals
+ * it wrote before the call. Under `planPaths` also what that code wrote on every way to the call
+ * (`must`), what the code after it reads before writing (`after`) and what it reloads
+ * (`reloads`); without, whether it empties the record (`emptied`).
  *
- * @typedef {{ block: number, written: LocalSet, must?: LocalSet, previous?: CallSite,
- *     exposed?: LocalSet, after?: LocalSet, reloads?: LocalSet, emptied?: boolean }} CallSite
+ * @typedef {{ number: number, block: number, written: LocalSet, must: LocalSet | undefined,
+ *     previous: CallSite | undefined, exposed: LocalSet | undefined,
+ *     after: LocalSet | undefined, reloads: LocalSet | undefined, emptied: boolean }} CallSite
  */
 
 /**
@@ -413,6 +413,11 @@ class RegisterTable {
 export class Controls {
     length = 0;
     rows = new LastingWords();
+
+    clear(){
+        this.length = 0;
+        this.rows.clear();
+    }
 
     /** @param {number} id @param {number} at @param {number} by */
     push(id, at, by){
@@ -1712,32 +1717,61 @@ const FIX_FRAMES = 6, FIX_FIXED = 7, FIX_STACK = 8, FIX_DELTA = 9;
 const ALL_REGS = 1, UNCARRIED = 2, X87_REGS = 4, WITH_RECORD = 8, CHAINED = 16;
 const AT_ENTRY = 32, AT_PROOF = 64, AFTER_CALL = 128;
 
+/** A region's call sites in the order they are made. Their objects stay with the emitter, for the
+ * next region's. */
+class CallSites {
+    count = 0;
+    /** @type {CallSite[]} */
+    kept = [];
+    /** By block, the last made of it. @type {(CallSite | undefined)[]} */
+    last = [];
+
+    /** @param {number} block @param {LocalSet} written */
+    take(block, written){
+        const number = this.count++;
+        const previous = this.last[block];
+        const site = this.kept[number] ??= { number, block, written, must: undefined, previous,
+            exposed: undefined, after: undefined, reloads: undefined, emptied: false };
+        site.block = block;
+        site.written = written;
+        site.previous = previous;
+        site.must = site.exposed = site.after = site.reloads = undefined;
+        site.emptied = false;
+        this.last[block] = site;
+        return site;
+    }
+
+    clear(){
+        this.count = 0;
+        this.last.fill(undefined);
+    }
+}
+
 /** The code written into a body once the whole of it is known (`fillDeferred`), in the body's
  * order: rows of the workspace, where an object each was garbage at every call and way out. */
 class Fixups {
     count = 0;
     rows = new LastingWords();
-    /** The call sites the rows name. @type {CallSite[]} */
-    sites = [];
+
+    clear(){
+        this.count = 0;
+        this.rows.clear();
+    }
 
     /**
      * @param {number} at @param {number} kind @param {number} [how]
      * @param {CallSite} [site] @param {number} [point] @param {number} [block]
      */
     push(at, kind, how = 0, site = undefined, point = -1, block = -1){
-        const { rows, sites } = this;
+        const { rows } = this;
         const row = FIX_WORDS * this.count++;
         rows.reserve(row + FIX_WORDS);
-        if (site !== undefined && sites[sites.length - 1] !== site)
-        {
-            sites.push(site);
-        }
         rows.set(row + FIX_AT, at);
         rows.set(row + FIX_KIND, kind);
         rows.set(row + FIX_HOW, how);
         rows.set(row + FIX_POINT, point);
         rows.set(row + FIX_BLOCK, block);
-        rows.set(row + FIX_SITE, site === undefined ? 0 : sites.length);
+        rows.set(row + FIX_SITE, site === undefined ? 0 : site.number + 1);
     }
 }
 
@@ -1775,6 +1809,8 @@ function bitsIn(mask){
 /** @type {LocalSet[]} */
 const NO_SETS = [];
 const NO_WORDS = new Int32Array(0);
+/** The conditions, by half their code, that a `cmp`'s operands alone answer, as bits. */
+const OPERANDS_ANSWER = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 6 | 1 << 7;
 
 /** An empty set for each of `count` blocks. @param {number} count */
 function setsFor(count){
@@ -2049,9 +2085,9 @@ export class RegionEmitter extends Reused {
          * every continuation from every proof.
          */
         /** @type {Int32Array<ArrayBufferLike>} */
-        this.stackReached = new Int32Array(0);
+        this.stackReached = NO_WORDS;
         /** @type {Int32Array<ArrayBufferLike>} */
-        this.stackOffsetOf = new Int32Array(0);
+        this.stackOffsetOf = NO_WORDS;
         if (this.frames !== null && !this.stackRebased)
         {
             this.stackRebased = !optionalTables(()=>this.boundedStack());
@@ -2064,7 +2100,7 @@ export class RegionEmitter extends Reused {
         this.formedIndex = import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.markBlocks
             ? new Map(region.blocks.map(block=>[block.start,
                 formed.blocks.findIndex(one=>one.start === guestOf(block.start))])) : null;
-        this.controls = new Controls();
+        this.controls = this.controls ?? new Controls();
         this.serial = ++serials;
         /** Where in `controls` the outermost open guard is (`openGuard`), -1 for none. */
         this.guardAt = -1;
@@ -2079,7 +2115,7 @@ export class RegionEmitter extends Reused {
         this.pending = null;
         /** The record at each emitted block's end, and the guess for this one's start.
          * @type {({ kind: number, width: number } | null)[]} */
-        this.ends = [];
+        this.ends = this.ends ?? [];
         /** The guess for this block's start once worked out (`blockHint`).
          * @type {{ kind: number, width: number } | null | undefined} */
         this.hint = undefined;
@@ -2110,9 +2146,9 @@ export class RegionEmitter extends Reused {
          * together: what a path through it leaves out of step with the state block.
          * @type {(LocalSet | undefined)[]}
          */
-        this.blockWrites = [];
-        /** The calls ending each block, one per emitted copy. @type {(CallSite | undefined)[]} */
-        this.callSites = [];
+        this.blockWrites = this.blockWrites ?? [];
+        /** The calls ending the blocks, each copy of a block its own. @type {CallSites} */
+        this.callSites = this.callSites ?? new CallSites();
         /**
          * Whether the ways out store what a way to them wrote and a call's return
          * reloads what is read after it (`planPaths`): the 32-bit translator's
@@ -2140,22 +2176,20 @@ export class RegionEmitter extends Reused {
         /** Whether some store of the record may follow a way that did not write
          * it (`planPaths`): then its fields are loaded, not left in the block. */
         this.recordMixed = false;
-        /** Every call site's record, each copy of a block its own. @type {CallSite[]} */
-        this.sites = [];
         // Only i386 uses path stores. Its registers and flags fit in the
         // low sixteen local bits, so two snapshots share a word.
-        this.points = new LastingWords();
+        this.points = this.points ?? new LastingWords();
         this.pointWords = 0;
         /** The code being emitted, as `planPaths` follows it. @type {Segment | null} */
         this.segment = null;
         /** Only exposed reads escape to a call site. The next stretch reuses the rest.
          * @type {Segment | undefined} */
-        this.segmentRow = undefined;
+        this.segmentRow = this.segmentRow ?? undefined;
         /** By block, what its code reads before writing it. @type {(LocalSet | undefined)[]} */
-        this.blockExposed = [];
+        this.blockExposed = this.blockExposed ?? [];
         /** By block, what every copy of it writes before its first way to another
          * block. @type {(LocalSet | undefined)[]} */
-        this.blockKill = [];
+        this.blockKill = this.blockKill ?? [];
         /** Whether a block's code has been emitted yet. */
         this.segmentsBegun = false;
         /** Whether a store was made outside every block's code after one: then
@@ -2391,10 +2425,10 @@ export class RegionEmitter extends Reused {
         }
         /** The x87 emission state: the tracker's states per block and the locals. */
         this.x87 = prepareX87(this, entryTop, checked, this.x87Plan);
-        this.exits = new LastingWords();
+        this.exits = this.exits ?? new LastingWords();
         this.exitWords = 0;
         this.inlineExits = false;
-        this.deferred = new Fixups();
+        this.deferred = this.deferred ?? new Fixups();
         /** What the ways out store and each kind's part of it, as bits (`planPaths`).
          * @type {Int32Array} */
         this.storedLocals = NO_WORDS;
@@ -2427,7 +2461,17 @@ export class RegionEmitter extends Reused {
             held.context = held.formed = held.sited = held.region = held.current = null;
             held.b = held.x87 = held.x87Plan = held.memoryPlan = held.sources = null;
             held.structure = held.labels = held.loopEnds = held.flags = held.use = null;
-            held.returns = held.callSites = held.sites = held.emitting = held.stackRun = null;
+            held.returns = held.emitting = held.stackRun = null;
+            // Lists each region had anew: emptied, the memory of theirs is the next one's.
+            this.controls.clear();
+            this.callSites.clear();
+            this.deferred.clear();
+            this.points.clear();
+            this.exits.clear();
+            this.ends.fill(null);
+            this.blockWrites.fill(undefined);
+            this.blockExposed.fill(undefined);
+            this.blockKill.fill(undefined);
             EMITTERS.push(this);
         }
     }
@@ -2795,16 +2839,11 @@ export class RegionEmitter extends Reused {
                 (privateLabels ??= []).push([this.entryLabel(at), guestOf(start)]);
             }
         }
-        /** @type {Set<number> | null} */
-        let cut = null;
-        for (const list of [this.x87.cut, this.unknownBlocks(), this.leaving, this.shapedBlocks(),
-            this.closed])
-        {
-            for (const at of list)
-            {
-                cut = (cut ?? new Set()).add(this.entryLabel(at));
-            }
-        }
+        let cut = this.labelsOf(this.unknownBlocks(), null);
+        cut = this.labelsOf(this.shapedBlocks(), cut);
+        cut = this.labelsOf(this.closed, cut);
+        cut = this.x87.cut.size > 0 ? this.labelsOf([...this.x87.cut], cut) : cut;
+        cut = this.leaving.size > 0 ? this.labelsOf([...this.leaving], cut) : cut;
         /** @type {Set<number> | null} */
         let closed = null;
         for (let k = 0; k < this.closed.length; k++)
@@ -2826,6 +2865,16 @@ export class RegionEmitter extends Reused {
         };
         this.giveBack();
         return made;
+    }
+
+    /** The entry labels of `blocks` added to a set, made at the first.
+     * @param {number[]} blocks @param {Set<number> | null} labels */
+    labelsOf(blocks, labels){
+        for (let k = 0; k < blocks.length; k++)
+        {
+            labels = (labels ?? new Set()).add(this.entryLabel(blocks[k]));
+        }
+        return labels;
     }
 
     /** A copy needs only the function index. Entry metadata belongs to the region. */
@@ -3588,7 +3637,7 @@ export class RegionEmitter extends Reused {
     fillDeferred(){
         const main = this.b;
         const { deferred, exits } = this;
-        const onEntry = this.pathStores || deferred.sites.length > 0 ? this.writtenOnEntry()
+        const onEntry = this.pathStores || this.callSites.count > 0 ? this.writtenOnEntry()
             : NO_SETS;
         const kinds = this.pathStores ? this.planPaths(onEntry) : 0;
         const tails = this.exitTails();
@@ -3600,7 +3649,8 @@ export class RegionEmitter extends Reused {
         b.frames = this.frames;
         b.range = this.width.range ?? -1;
         b.memory64 = this.memory64;
-        const { rows, sites } = deferred;
+        const { rows } = deferred;
+        const sites = this.callSites.kept;
         for (let k = 0; k < deferred.count; k++)
         {
             const row = k * FIX_WORDS;
@@ -4364,7 +4414,8 @@ export class RegionEmitter extends Reused {
         // A set of `stored` as bits, bit k its k-th: a way out's need
         // is one number, where a list was made for each.
         const all = 2 ** stored.length - 1;
-        const { exits, points, sites } = this;
+        const { exits, points } = this;
+        const { kept: sites, count: calls } = this.callSites;
         // Only i386 plans these paths. At most five non-carried registers,
         // five record fields and the flags word give 2048 possible masks.
         const ways = i32Table(all + 1);
@@ -4448,7 +4499,7 @@ export class RegionEmitter extends Reused {
                     points.get(point + SNAPSHOT) >>> 16);
             }
         }
-        for (let k = 0; k < sites.length; k++)
+        for (let k = 0; k < calls; k++)
         {
             const site = sites[k];
             const entered = onEntry[site.block];
@@ -4478,9 +4529,9 @@ export class RegionEmitter extends Reused {
                 {
                     continue;
                 }
-                const calls = this.callSites[i];
+                const last = this.callSites.last[i];
                 const after = this.labels.get(blocks[i].exit.next);
-                for (let site = calls; site; site = site.previous)
+                for (let site = last; site; site = site.previous)
                 {
                     const reloads = site.reloads ??= localSet();
                     if (after !== undefined)
@@ -4494,7 +4545,7 @@ export class RegionEmitter extends Reused {
                     changed = true;
                 }
                 // Past a call nothing goes on with the block's own locals: a return reloads.
-                if (calls === undefined)
+                if (last === undefined)
                 {
                     for (let k = next.first[i]; k < next.first[i + 1]; k++)
                     {
@@ -4509,7 +4560,7 @@ export class RegionEmitter extends Reused {
         if (this.storesOutside)
         {
             // A store no block's code holds: whatever any reads.
-            for (let n = 0; n < sites.length; n++)
+            for (let n = 0; n < calls; n++)
             {
                 const site = sites[n];
                 const reloads = localSet().add(Local.flags);
@@ -4593,7 +4644,7 @@ export class RegionEmitter extends Reused {
             const i = work[--left];
             queued[i] = 0;
             const written = this.blockWrites[i];
-            if (written === undefined || this.callSites[i] !== undefined
+            if (written === undefined || this.callSites.last[i] !== undefined
                 || callsOut(blocks[i], this.labels))
             {
                 continue;
@@ -5266,8 +5317,9 @@ export class RegionEmitter extends Reused {
     clearRecord(used = undefined){
         const { b } = this;
         // By type, so each zero after the first is the one before teed (`teesConstant`).
-        for (const wide of [false, true])
+        for (let turn = 0; turn < 2; turn++)
         {
+            const wide = turn === 1;
             for (let n = 0; n < this.recordFields.length; n++)
             {
                 const field = this.recordFields[n];
@@ -5289,7 +5341,7 @@ export class RegionEmitter extends Reused {
     owesTo(block){
         const last = block.instructions.at(-1);
         return block.exit.kind === 'jcc' && last?.cc !== undefined
-            && [1, 2, 3, 6, 7].includes(last.cc >> 1);
+            && (OPERANDS_ANSWER >> (last.cc >> 1) & 1) !== 0;
     }
 
     /**
@@ -6202,14 +6254,15 @@ export class RegionEmitter extends Reused {
             return;
         }
         this.closeSegment();
-        this.segmentsBegun = true;
         const exposed = after?.after ?? (this.blockExposed[index] ??= localSet());
         const segment = this.segmentRow ??= {
             block: index, exposed, must: localSet(), frozen: false, after, entry,
         };
         segment.block = index;
         segment.exposed = exposed;
-        segment.must.clear();
+        // The row may be an earlier region's, whose set is not this translation's.
+        segment.must = this.segmentsBegun ? segment.must.clear() : localSet();
+        this.segmentsBegun = true;
         segment.frozen = false;
         segment.after = after;
         segment.entry = entry;
@@ -6307,7 +6360,7 @@ export class RegionEmitter extends Reused {
         // call site, independently of other copies of its block.
         const written = !segment || segment.entry ? 0 : this.snapshot(this.b.written);
         this.points.set(at + SOURCE, !segment ? 0 : segment.after === null
-            ? segment.block + 1 : ~this.sites.lastIndexOf(segment.after));
+            ? segment.block + 1 : ~segment.after.number);
         const zeroed = emptied ? RECORD_BITS : 0;
         this.points.set(at + SNAPSHOT, (written & 0xffff)
             | (this.snapshot(segment?.must) | zeroed) << 16);

@@ -276,22 +276,18 @@ function callAndReturn(e, next, target, mechanism, site = undefined){
     // What the block wrote so far: the stores wait for the whole body, and a
     // local no way to this call wrote since the state block last held it is
     // left out (`fillDeferred`).
-    /** @type {import('./region.js').CallSite | undefined} */
     const call = e.b.written === null ? undefined
-        : { block: e.blockIndex, written: e.b.written.copy() };
+        : e.callSites.take(e.blockIndex, e.b.written.copy());
     if (call !== undefined)
     {
-        call.previous = e.callSites[e.blockIndex];
         // Without path stores no flow says which of the record's fields are read past
         // the return; that no flag is says none is, as at a way out (`exitWithKind`).
         call.emptied = !e.pathStores && (e.flagsLiveAt(next) & ARITH_FLAGS) === 0;
-        e.callSites[e.blockIndex] = call;
         if (e.pathStores)
         {
             call.must = e.segment?.must.copy() ?? localSet();
             call.exposed = e.segment?.exposed;
             call.after = localSet();
-            e.sites.push(call);
         }
     }
     e.storeMemoryState(call);
