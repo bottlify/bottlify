@@ -297,17 +297,19 @@ test('frame lines separate the current runs from backing over time', ()=>{
 });
 
 test('the line of a flat process\'s run says why it was left and how its frames lay then', ()=>{
-    const runHomes = { strays: 3, kept: 0, pieces: 0, largest: [], homeWaits: 5,
+    const runHomes = { strays: 3, kept: 0, pieces: 0, largest: [], by: {}, homeWaits: 5,
         homeWaitUs: 7300, homeWaitMostUs: 2100, wentHome: 40 };
     assert.equal(describeRun({ runHomes, runLeft: null }), 'its run kept; now 3 frames off their'
         + ' homes, 0 of them for what others have there; 40 gone home before;'
         + ' homes waited for 5 times, 7.3 ms in all, 2.1 at most');
     const line = describeRun({ runHomes, runLeft: { ...runHomes, strays: 328, kept: 167,
         pieces: 2, largest: [{ frame: 0x40, length: 118 }, { frame: 1, length: 49 }],
-        why: 'so', after: 12 } });
+        by: { emit: 19, tables: 148 }, why: 'so', after: 12 } });
     assert.match(line, /^its run left after 12 instructions: so \(then 328 frames off/);
-    assert.match(line, /167 of them .* in 2 pieces: 118 at 0x400000, 49 at 0x10000;/);
+    assert.match(line, /167 of them .* in 2 pieces: 118 at 0x400000, 49 at 0x10000; held by tables 148, emit 19;/);
     assert.match(line, /; now 3 frames off/);
+    assert.match(describeRun({ runHomes: { ...runHomes, kept: 1, by: undefined }, runLeft: null }),
+        /held by whom: not measured;/);
 });
 
 test('the line of what relinks took says how much of it was not entered lately', ()=>{

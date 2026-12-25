@@ -1038,10 +1038,15 @@ export function describeFrameAudit(audit){
  * @param {{ runHomes: any, runLeft: any }} cork
  */
 export function describeRun({ runHomes, runLeft }){
+    // A build from before the names were kept has none.
+    const holders = (/** @type {Record<string, number> | undefined} */ by)=>(by
+        ? Object.entries(by).sort(([, a], [, b])=>b - a)
+            .map(([name, pages])=>`${name} ${pages}`).join(', ') : 'whom: not measured');
     const homes = (/** @type {any} */ at)=>`${at.strays} frames off their homes,`
         + ` ${at.kept} of them for what others have there${at.kept === 0 ? ''
             : ` in ${at.pieces} pieces: ${at.largest.map((/** @type {any} */ one)=>
-                `${one.length} at 0x${(one.frame * 0x10000).toString(16)}`).join(', ')}`};`
+                `${one.length} at 0x${(one.frame * 0x10000).toString(16)}`).join(', ')};`
+                + ` held by ${holders(at.by)}`};`
         + ` ${at.wentHome}`
         + ` gone home before; homes waited for ${at.homeWaits} times,`
         + ` ${(at.homeWaitUs / 1000).toFixed(1)} ms in all,`

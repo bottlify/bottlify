@@ -2172,7 +2172,7 @@ test('a loop over a frame another keeps from its home reads the table, and finds
         const { pages } = /** @type {any} */ (run);
         const held = pages.takeHome(pages.homesAt + 0x50);
         assert.ok(held !== null);
-        pages.placed(held.page);
+        pages.placed(held.page, 1, pages.named('tables'));
         assert.ok(h.back(0x500000, 0x510000));
         h.writeU32Data(0x500000, 1);
         /** @param {number} turns @returns {Promise<number>} the times it left the code */
@@ -2200,7 +2200,8 @@ test('a loop over a frame another keeps from its home reads the table, and finds
         assert.ok(missed >= 8 && missed < 100, `${missed} times`);
         const away = h.corkDiagnostics();
         assert.deepEqual([away.framesMapped, away.runLeft, away.runHomes.strays,
-            away.runHomes.largest], [false, null, 1, [{ frame: 0x50, length: 1 }]]);
+            away.runHomes.largest, away.runHomes.by],
+        [false, null, 1, [{ frame: 0x50, length: 1 }], { tables: 1 }]);
         pages.give(held.page);
         for (let turn = 0; turn < 400 && h.corkDiagnostics().runHomes.wentHome === 0; turn++)
         {

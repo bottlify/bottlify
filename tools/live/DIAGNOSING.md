@@ -70,7 +70,7 @@ start: take two and subtract. The ones that answered most:
 | `runPlaces` | what the run's memory holds beside the programs' frames and the cache: each range (`ranges`, the longest first), its `bytes` and those `touched` (4 KiB parts not all zero), a long one's by MiB (`byMib`). A range asked for and never touched costs the tab nothing. A process's own tables (some 20 MB, and as much again for each executor more) are counted in `cache`, not listed. It reads every byte of them: tens of milliseconds |
 | `pageHolds` | stores of the program that waited on a page the graphics worker was lent: `waitedMs`, `maxWaitMs`, and by what was lent (`waitedBy`) |
 | `readSwitches` | 1 once translated reads test their pages after a fault, which every read then pays for |
-| `runHomes`, `runLeft` | how the frames of a flat process lie: `strays` are out of their place; `runLeft` is null until its code left flat addressing, then says why and when |
+| `runHomes`, `runLeft` | how the frames of a flat process lie: `strays` are out of their place, `by` says whose pages lie in theirs (`tables`, `emit`, `cache`); `runLeft` is null until its code left flat addressing, then says why and when |
 
 ## 3. Work that should not be there
 

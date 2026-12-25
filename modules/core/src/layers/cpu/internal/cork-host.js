@@ -3439,13 +3439,15 @@ export function createCorkHost(config){
     let leftFor = NOT_FOUND;
     /**
      * How the frames of the run lie to their homes: those off them, of those the ones whose
-     * homes others have, in how many pieces and the largest, whose length and place tell whose
-     * they are; and what taking homes back from the run's cache cost since the space began
-     * (Cellar's counts).
+     * homes others have, by who holds them (a place's name, or `cache`, `frames`), in how many
+     * pieces and the largest; and what taking homes back from the run's cache cost since the
+     * space began (Cellar's counts).
      */
     const homesNow = ()=>{
         /** @type {{ frame: number, length: number }[]} */
         const pieces = [];
+        /** @type {Record<string, number>} */
+        const by = {};
         let kept = 0;
         eachStray(frame=>{
             if (!spacePages?.taken(spacePages.homesAt + frame))
@@ -3453,6 +3455,9 @@ export function createCorkHost(config){
                 return;
             }
             kept++;
+            const holder = spacePages.holderOf(spacePages.homesAt + frame);
+            const whose = holder.name ?? holder.by;
+            by[whose] = (by[whose] ?? 0) + 1;
             const last = pieces.at(-1);
             if (last !== undefined && last.frame + last.length === frame)
             {
@@ -3465,7 +3470,7 @@ export function createCorkHost(config){
         const { homeWaits = 0, homeWaitUs = 0, homeWaitMostUs = 0, wentHome = 0 } =
             /** @type {Record<string, any>} */ (frames?.figures() ?? {});
         return { strays: strays(), kept, pieces: pieces.length,
-            largest: pieces.slice(0, LARGEST_KEPT),
+            largest: pieces.slice(0, LARGEST_KEPT), by,
             homeWaits, homeWaitUs, homeWaitMostUs, wentHome };
     };
     /** When its code left the run, in instructions, why, and how its frames lay then.
