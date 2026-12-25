@@ -25,7 +25,7 @@ import { EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, I64 } from './flags.js';
 import { Local, STATE_PARAMS } from './region.js';
 import { registerLocal } from './width.js';
-import { arm, belowFourGiB, leadOf, ramAt, takeFrames, unarm } from './memory.js';
+import { arm, beginBelow, finishBelow, leadOf, ramAt, takeFrames, unarm } from './memory.js';
 import { pageFlagsAt } from './bases.js';
 import { STORE_FLAGS } from '../runtime/pages.js';
 
@@ -49,6 +49,10 @@ const COPY_RUN_LIMIT = 4096;
  * @property {number} pointer  the register the loop compares: edi or esi
  * @property {number} end      the register it compares it with, which the loop does not write
  */
+
+/** The answer of `copyLoopOf`, good until it is asked again: a loop is emitted before the next
+ * is looked at. @type {CopyLoop} */
+const COPY_LOOP = { size: 0, pointer: 0, end: 0 };
 
 /**
  * A block that is the whole of a byte (or word, or doubleword) copy loop:
@@ -87,7 +91,10 @@ export function copyLoopOf(block){
     {
         return null;
     }
-    return { size: move.size, pointer, end };
+    COPY_LOOP.size = move.size;
+    COPY_LOOP.pointer = pointer;
+    COPY_LOOP.end = end;
+    return COPY_LOOP;
 }
 
 /**
@@ -182,6 +189,10 @@ export function emitCopyAtOnce(e, block, loop, doneLabel, emitCompare, profile){
  * @property {number} compare     the compare's place in the block
  */
 
+/** The answer of `indexedCopyOf`, as `COPY_LOOP`. @type {IndexedCopy} */
+const INDEXED = { source: 0, sourceDisp: 0, target: 0, targetDisp: 0, index: 0, step: 1, value: 0,
+    copy: 0, compared: 0, end: 0, compare: 0 };
+
 /**
  * A long-mode block that is the whole of a byte copy loop by an index, as an
  * x86-64 compiler makes of a freestanding memcpy or memmove: `movzx v, byte
@@ -243,9 +254,18 @@ export function indexedCopyOf(block){
     {
         return null;
     }
-    return { source, sourceDisp: /** @type {number} */ (from.disp),
-        target, targetDisp: /** @type {number} */ (to.disp), index,
-        step: step.op === 'add' ? 1 : -1, value, copy, compared, end, compare: count - 2 };
+    INDEXED.source = source;
+    INDEXED.sourceDisp = /** @type {number} */ (from.disp);
+    INDEXED.target = target;
+    INDEXED.targetDisp = /** @type {number} */ (to.disp);
+    INDEXED.index = index;
+    INDEXED.step = step.op === 'add' ? 1 : -1;
+    INDEXED.value = value;
+    INDEXED.copy = copy;
+    INDEXED.compared = compared;
+    INDEXED.end = end;
+    INDEXED.compare = count - 2;
+    return INDEXED;
 }
 
 /** @typedef {import('../decode/decoder.js').Operand} Operand */
@@ -343,18 +363,18 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
     b.i32const(e.context.shut | STORE_FLAGS).op(I32.and).op(I32.or);
     leave(e);
     // Both runs lie below 4 GiB, as tested above.
-    belowFourGiB(e, ()=>{
-        takeFrames(e, from, turns);
-        takeFrames(e, to, turns);
-        b.op(I32.or);
-        // Apart: a byte loop that meets its own writes copies otherwise than a run.
-        leadOf(e, to, from);
-        b.localGet(turns).op(I32.add).i32const(1).op(I32.sub)
-            .localGet(turns).i32const(1).op(I32.shl).i32const(1).op(I32.sub).op(I32.ltU)
-            .op(I32.or);
-        leave(e);
-        copyRun(e, to, from, turns, at, left, 1);
-    });
+    beginBelow(e);
+    takeFrames(e, from, turns);
+    takeFrames(e, to, turns);
+    b.op(I32.or);
+    // Apart: a byte loop that meets its own writes copies otherwise than a run.
+    leadOf(e, to, from);
+    b.localGet(turns).op(I32.add).i32const(1).op(I32.sub)
+        .localGet(turns).i32const(1).op(I32.shl).i32const(1).op(I32.sub).op(I32.ltU)
+        .op(I32.or);
+    leave(e);
+    copyRun(e, to, from, turns, at, left, 1);
+    finishBelow(e);
     // The registers as the last turn leaves them: the byte, the index's
     // copy at the last turn, the index past it.
     if (loop.copy !== loop.value)

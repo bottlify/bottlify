@@ -95,8 +95,22 @@ export function touch(instruction){
 /** @param {number | undefined} reg @returns {number} */
 const bitOf = reg=>(reg !== undefined && reg >= 0 && reg < 4 ? 1 << reg : 0);
 
-/** @param {import('../region.js').Block} block */
-const blockWritesLow = ({ instructions })=>instructions.some(writesLow);
+/** Whether any instruction of them writes a low byte alone.
+ * @param {import('../region.js').Block[]} blocks */
+function anyWritesLow(blocks){
+    for (let i = 0; i < blocks.length; i++)
+    {
+        const { instructions } = blocks[i];
+        for (let k = 0; k < instructions.length; k++)
+        {
+            if (writesLow(instructions[k]))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 /**
  * By block, the registers whose byte is owed as it starts: those every way into it leaves so,
@@ -108,7 +122,7 @@ const blockWritesLow = ({ instructions })=>instructions.some(writesLow);
  */
 export function owedInto(blocks, edges){
     // Most regions write no such byte, and pay for no more than this look.
-    if (!blocks.some(blockWritesLow))
+    if (!anyWritesLow(blocks))
     {
         return null;
     }

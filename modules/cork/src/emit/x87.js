@@ -2809,7 +2809,8 @@ function storeTop(cx, dst){
     noteStore(e, dst.size);
     if (e.context.precise === true)
     {
-        storeTopPrecise(cx, dst);
+        pushTop(cx);
+        storePrecise(e, dst);
         return;
     }
     if (dst.size === 10)
@@ -2823,9 +2824,6 @@ function storeTop(cx, dst){
     pushTop(cx);
     storeValue(e, dst, offset);
 }
-
-/** Of a precise module alone, its closure with it. @param {X87Context} cx @param {Operand} dst */
-const storeTopPrecise = (cx, dst)=>storePrecise(cx.e, dst, ()=>pushTop(cx));
 
 /** @param {X87Context} cx */
 function pushTop(cx){
@@ -3031,7 +3029,7 @@ function emitForm(cx){
                 b.localGet(Local.addr).localGet(x.shadow[localOf(cx, 0)]);
                 if (!cx.clear || checkNaN)
                 {
-                    b.i64const(-0x8000000000000000n);
+                    b.i64const(LEAST_QUAD);
                     pushExactHeld(cx, checkNaN);
                     b.select();
                 }
@@ -3286,7 +3284,7 @@ function emitForm(cx){
                 .i32const(0x7ff).op(I32.and).i32const(1023).op(I32.sub).op(F64.convertI32S);
             b.localGet(x.temp2).op(F64.add).localSet(x.temp2);
             // The significand: the exponent field set to 1023.
-            b.localGet(x.temp).op(I64.reinterpretF64).i64const(-0x7ff0000000000001n).op(I64.and)
+            b.localGet(x.temp).op(I64.reinterpretF64).i64const(BUT_INFINITY).op(I64.and)
                 .i64const(0x3ff0000000000000n).op(I64.or).op(F64.reinterpretI64).localSet(x.temp);
             e.close();
             b.else();
@@ -3664,7 +3662,7 @@ function emitForm(cx){
             {
                 b.localGet(a).localSet(x.base + 11);
                 b.localGet(c).localSet(x.base + 12);
-                e.fcmp = { a: x.base + 11, c: x.base + 12, double: true, recorded: !alone };
+                e.holdCompare(x.base + 11, x.base + 12, true, !alone);
             }
             else if (flagsLive && !cx.clear)
             {
@@ -4269,19 +4267,6 @@ function setStatus(cx, mask){
 }
 
 /**
- * @param {X87Context} cx
- * @param {number} slot @param {() => void} [first]
- *
- */
-function noteFirst(cx, slot, first){
-    const { e, nanAt } = cx;
-    if (nanAt >= 0)
-    {
-        noteEvent(e, slot, first);
-    }
-}
-
-/**
  * Which instruction asks the invalid-operation helper, for its record (`nanFirst`).
  *
  * @param {X87Context} cx
@@ -4324,6 +4309,11 @@ function noteMade(cx, a, c){
 
 /** Its bits: worked out where it is pushed, a negative one is a number made anew. */
 const INDEFINITE = -0x0008000000000000n;
+/** The integer indefinite of a quadword. V8 makes a negated BigInt anew at each use. */
+const LEAST_QUAD = -0x8000000000000000n;
+/** A signalling NaN's bits but the sign, and a single's in a double. */
+const BUT_INFINITY = -0x7ff0000000000001n;
+const SINGLE_BITS = -0x20000000n;
 /**
  * Pushes the QNaN indefinite.
  *
@@ -4351,14 +4341,18 @@ function clearC1(cx){
 /** Which region met a stack fault first, entered at which top, and the stack as it found it.
  * @param {X87Context} cx */
 function noteFault(cx){
-    const { e, b } = cx;
-    const at = cx.nanAt + NanRecord.FAULT_REGION;
-    noteFirst(cx, NanRecord.FAULT, ()=>{
-        atState(e.context, b).i32const(e.region.entry).storeAt('i32', at);
-        atState(e.context, b).i32const(e.entryTop).storeAt('i32', at + 4);
-        atState(e.context, b).localGet(Local.x87Empty).storeAt('i32', at + 8);
-        atState(e.context, b).localGet(Local.x87Top).storeAt('i32', at + 12);
-    });
+    const { e, b, nanAt } = cx;
+    if (nanAt < 0)
+    {
+        return;
+    }
+    const at = nanAt + NanRecord.FAULT_REGION;
+    beginEvent(e, NanRecord.FAULT);
+    atState(e.context, b).i32const(e.region.entry).storeAt('i32', at);
+    atState(e.context, b).i32const(e.entryTop).storeAt('i32', at + 4);
+    atState(e.context, b).localGet(Local.x87Empty).storeAt('i32', at + 8);
+    atState(e.context, b).localGet(Local.x87Top).storeAt('i32', at + 12);
+    b.end();
 }
 
 /**
@@ -4569,6 +4563,14 @@ function ownNaN(cx, a, c = a){
     hostNaN(cx, a, c === a ? -1 : c, true);
 }
 
+/** The bits of the double in `local`. @param {Body} b @param {number} local */
+const bitsOf = (b, local)=>b.localGet(local).op(I64.reinterpretF64);
+/** Whether the NaN in `local` is quiet. @param {Body} b @param {number} local */
+const quietOf = (b, local)=>bitsOf(b, local)
+    .i64const(0x0008000000000000n).op(I64.and).i64const(0n).op(I64.ne);
+/** Its fraction. @param {Body} b @param {number} local */
+const fractionOf = (b, local)=>bitsOf(b, local).i64const(0x000fffffffffffffn).op(I64.and);
+
 /**
  * Two NaN operands' result into `x.temp3`, chosen as the x87 chooses it --
  * a quiet one over a signalling one, then the larger significand, then the
@@ -4580,28 +4582,23 @@ function ownNaN(cx, a, c = a){
  */
 function twoNaN(cx, a, c){
     const { e, x, b } = cx;
-    const bitsOf = (/** @type {number} */ local)=>b.localGet(local).op(I64.reinterpretF64);
-    const quietOf = (/** @type {number} */ local)=>bitsOf(local)
-        .i64const(0x0008000000000000n).op(I64.and).i64const(0n).op(I64.ne);
-    const fractionOf = (/** @type {number} */ local)=>bitsOf(local)
-        .i64const(0x000fffffffffffffn).op(I64.and);
     b.localGet(a).localGet(a).op(F64.ne);
     b.localGet(c).localGet(c).op(F64.ne);
     b.op(I32.and);
     e.openGuard('twoNaN', EMPTY);
-    bitsOf(a);
-    bitsOf(c);
-    quietOf(a);
-    fractionOf(a);
-    fractionOf(c);
+    bitsOf(b, a);
+    bitsOf(b, c);
+    quietOf(b, a);
+    fractionOf(b, a);
+    fractionOf(b, c);
     b.op(I64.gtU);
-    bitsOf(a).i64const(0n).op(I64.ltS).op(I32.eqz);
-    fractionOf(a);
-    fractionOf(c);
+    bitsOf(b, a).i64const(0n).op(I64.ltS).op(I32.eqz);
+    fractionOf(b, a);
+    fractionOf(b, c);
     b.op(I64.ne);
     b.select();
-    quietOf(a);
-    quietOf(c);
+    quietOf(b, a);
+    quietOf(b, c);
     b.op(I32.ne);
     b.select();
     b.select();
@@ -4650,7 +4647,11 @@ function hostNaN(cx, a, c, invalid = false, memory = null){
     b.localSet(x.temp3);
     b.localGet(x.temp3).localGet(x.temp3).op(F64.ne);
     e.openGuard('nan', EMPTY);
-    noteFirst(cx, NanRecord.RESULT);
+    if (cx.nanAt >= 0)
+    {
+        beginEvent(e, NanRecord.RESULT);
+        b.end();
+    }
     if (choose)
     {
         twoNaN(cx, a, c);
@@ -4966,10 +4967,9 @@ function noteLoaded(e, at){
     const value = e.x87.temp3;
     b.localTee(value).localGet(value).op(F64.ne);
     b.if(EMPTY);
-    noteEvent(e, NanRecord.LOAD, ()=>{
-        atState(e.context, b).localGet(Local.addr)
-            .storeAt('i32', at + NanRecord.LOAD + 8);
-    });
+    beginEvent(e, NanRecord.LOAD);
+    atState(e.context, b).localGet(Local.addr).storeAt('i32', at + NanRecord.LOAD + 8);
+    b.end();
     b.end();
     b.localGet(value);
 }
@@ -5086,40 +5086,37 @@ function storeExtended(e){
     e.b.call(/** @type {number} */ (e.context.f64ToF80));
 }
 
-/** A NaN hunt's record of a NaN stored, and the address it went to; what pushes the value again.
- * @param {E} e @param {number} at @param {() => void} pushValue @returns {() => void} */
-function noteStored(e, at, pushValue){
+/** The value on the stack noted where it is a NaN, and left there. @param {E} e
+ * @param {number} at  the NaN hunt's record */
+function noteStored(e, at){
     const { b } = e;
     const value = e.x87.temp3;
-    pushValue();
     b.localTee(value).localGet(value).op(F64.ne);
     b.if(EMPTY);
-    noteEvent(e, NanRecord.STORE, ()=>{
-        atState(e.context, b).localGet(Local.addr).storeAt('i32', at + NanRecord.STORE + 8);
-    });
+    beginEvent(e, NanRecord.STORE);
+    atState(e.context, b).localGet(Local.addr).storeAt('i32', at + NanRecord.STORE + 8);
     b.end();
-    return ()=>b.localGet(value);
+    b.end();
+    b.localGet(value);
 }
 
-/** `storeTop` where nothing is relaxed: the exceptions a store raises, a NaN hunt's record.
- * @param {E} e @param {Operand} operand @param {() => void} pushValue */
-function storePrecise(e, operand, pushValue){
+/** The top on the stack stored where nothing is relaxed: the exceptions a store raises, a NaN
+ * hunt's record. @param {E} e @param {Operand} operand */
+function storePrecise(e, operand){
     const { b } = e;
     const at = e.layout.nanFirst ?? -1;
     if (at >= 0)
     {
-        pushValue = noteStored(e, at, pushValue);
+        noteStored(e, at);
     }
     if (operand.size === 10)
     {
-        pushValue();
         storeExtended(e);
         return;
     }
     // A signalling NaN stored to a single or a double raises IE and goes
     // out quiet (the SDM's FST); the extended format takes it as it is.
     const quieted = e.x87.temp;
-    pushValue();
     b.localSet(quieted);
     pushSignals(b, quieted);
     e.openGuard('signalling', EMPTY);
@@ -5173,7 +5170,7 @@ function roundSingle(e){
         b.localGet(Local.t64);
         b.localGet(Local.t64).localGet(Local.t64).i64const(29n).op(I64.shrU).i64const(1n)
             .op(I64.and).op(I64.add).i64const(0x0fffffffn).op(I64.add)
-            .i64const(-0x20000000n).op(I64.and);
+            .i64const(SINGLE_BITS).op(I64.and);
         b.localGet(Local.t64).i64const(0x7ff0000000000000n).op(I64.and)
             .i64const(0x7ff0000000000000n).op(I64.eq);
         b.select().op(F64.reinterpretI64);
@@ -5223,12 +5220,17 @@ function roundLocal(e, local, nearest = true){
     e.close();
 }
 
-/** Pushes whether -limit <= the local < limit; a NaN fails both compares. @param {Body} b
- * @param {number} local @param {number} limit */
-function within(b, local, limit){
-    b.localGet(local).f64const(-limit).op(F64.ge);
-    b.localGet(local).f64const(limit).op(F64.lt);
-    b.op(I32.and);
+/** Pushes whether the local lies in an integer's range, of `size` bytes and signed; a NaN fails
+ * both compares. The bounds are written out: one computed is an object made. @param {Body} b
+ * @param {number} local @param {number} size */
+function within(b, local, size){
+    b.localGet(local);
+    size === 2 ? b.f64const(-32768) : size === 4 ? b.f64const(-2147483648)
+        : b.f64const(-9223372036854775808);
+    b.op(F64.ge).localGet(local);
+    size === 2 ? b.f64const(32768) : size === 4 ? b.f64const(2147483648)
+        : b.f64const(9223372036854775808);
+    b.op(F64.lt).op(I32.and);
 }
 
 /**
@@ -5252,14 +5254,12 @@ function storeInt(e, operand, local, truncate){
     }
     b.localSet(e.x87.temp);
     const rounded = e.x87.temp;
-    const limit = operand.size === 2 ? 32768
-        : operand.size === 4 ? 2147483648 : 9223372036854775808;
     const wide = operand.size === 8;
     if (e.context.precise !== true && !wide)
     {
         // No IE: the integer indefinite chosen by a select, with no branch.
         // The integral value plus 1.5 * 2^52 is exact below 2^51 and holds
-        // the value in its low bits, and its bits lie within `limit` of the
+        // the value in its low bits, and its bits lie within the range of the
         // constant's exactly when the value is in range: anything else -- a
         // NaN, an infinity, a value of 2^51 or more either way -- has bits of
         // another exponent. Where the host's conversion of a double was a
@@ -5273,7 +5273,7 @@ function storeInt(e, operand, local, truncate){
             .localTee(Local.t64).op(I64.wrap).i32const(operand.size === 2 ? 0x8000 : -0x80000000);
         b.localGet(Local.t64)
             .i64const(operand.size === 2 ? MAGIC_LESS_16 : MAGIC_LESS_32).op(I64.sub)
-            .i64const(2 * limit).op(I64.ltU);
+            .i64const(operand.size === 2 ? 0x10000 : 0x100000000).op(I64.ltU);
         b.select();
         b.store(operand.size === 2 ? 'i32_16' : 'i32', ram(e));
         return;
@@ -5284,27 +5284,27 @@ function storeInt(e, operand, local, truncate){
         b.localGet(Local.addr).localGet(rounded);
         if (wide)
         {
-            b.op(TRUNC_SAT_I64[0]).byte(TRUNC_SAT_I64[1]).i64const(-0x8000000000000000n);
+            b.op(TRUNC_SAT_I64[0]).byte(TRUNC_SAT_I64[1]).i64const(LEAST_QUAD);
         }
         else
         {
             b.op(TRUNC_SAT_I32[0]).byte(TRUNC_SAT_I32[1])
                 .i32const(operand.size === 2 ? 0x8000 : -0x80000000);
         }
-        within(b, rounded, limit);
+        within(b, rounded, operand.size);
         b.select();
         b.store(wide ? 'i64' : operand.size === 2 ? 'i32_16' : 'i32',
             ram(e));
         return;
     }
-    within(b, rounded, limit);
+    within(b, rounded, operand.size);
     b.op(I32.eqz);
     e.openGuard('indefinite', EMPTY);
     b.localGet(Local.x87Status).i32const(Status.IE).op(I32.or).localSet(Local.x87Status);
     b.localGet(Local.addr);
     if (operand.size === 8)
     {
-        b.i64const(-0x8000000000000000n).store('i64', ram(e));
+        b.i64const(LEAST_QUAD).store('i64', ram(e));
     }
     else
     {
@@ -5414,13 +5414,12 @@ export const NanRecord = Object.freeze({
 
 /**
  * One event of a NaN hunt at the instruction being emitted: its count and,
- * the first time, its address, its place in the order, and what `first`
- * stores beside them.
+ * the first time, its address, its place in the order, and what is stored beside them between
+ * this and the end of its block.
  *
  * @param {E} e @param {number} slot  the event (`NanRecord`)
- * @param {() => void} [first]
  */
-function noteEvent(e, slot, first){
+function beginEvent(e, slot){
     const { b } = e;
     const at = /** @type {number} */ (e.layout.nanFirst);
     atState(e.context, atState(e.context, b)).loadAt('i32', at + slot + 4)
@@ -5435,8 +5434,6 @@ function noteEvent(e, slot, first){
         .storeAt('i32', at + NanRecord.ORDER);
     atState(e.context, atState(e.context, b)).loadAt('i32', at + NanRecord.ORDER)
         .storeAt('i32', at + NanRecord.orderOf[slot]);
-    first?.();
-    b.end();
 }
 
 /**
@@ -5559,7 +5556,7 @@ export function addRemainderHelper(m){
         b.localGet(significand).localGet(K).op(I64.extendU).op(I64.shl).localSet(significand);
         b.i32const(-1022).localGet(K).op(I32.sub).localSet(exponent);
         b.else();
-        b.localGet(significand).i64const(1n << 52n).op(I64.or).localSet(significand);
+        b.localGet(significand).i64const(0x10000000000000n).op(I64.or).localSet(significand);
         b.localGet(exponent).i32const(1023).op(I32.sub).localSet(exponent);
         b.end();
     }
@@ -5736,7 +5733,7 @@ export function addF80Helpers(m, layout = {}){
         // infinity or NaN: the explicit leading bit, the fraction, exponent all ones
         b.localGet(4).i32const(0x7ff).op(I32.eq);
         b.if(EMPTY);
-        b.localGet(3).i64const(11n).op(I64.shl).i64const(-0x8000000000000000n).op(I64.or)
+        b.localGet(3).i64const(11n).op(I64.shl).i64const(LEAST_QUAD).op(I64.or)
             .localSet(5);
         b.localGet(6).i32const(0x7fff).op(I32.or).localSet(6);
         b.br(1);
@@ -5756,7 +5753,7 @@ export function addF80Helpers(m, layout = {}){
         b.br(1);
         b.end();
         // normal
-        b.localGet(3).i64const(11n).op(I64.shl).i64const(-0x8000000000000000n).op(I64.or)
+        b.localGet(3).i64const(11n).op(I64.shl).i64const(LEAST_QUAD).op(I64.or)
             .localSet(5);
         b.localGet(6).localGet(4).i32const(15360).op(I32.add).op(I32.or).localSet(6);
         b.end();

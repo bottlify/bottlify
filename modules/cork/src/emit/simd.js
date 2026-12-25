@@ -241,6 +241,17 @@ export function emitSimd(e, instruction, flagsLive){
 }
 
 
+/** The opcode of a float arithmetic form, packed or of the low lane.
+ * @type {Record<string, number>} */
+const ARITHMETIC = {};
+for (const base of /** @type {('add' | 'sub' | 'mul' | 'div')[]} */ (['add', 'sub', 'mul', 'div']))
+{
+    ARITHMETIC[`${base}ps`] = PACKED_F32[base];
+    ARITHMETIC[`${base}pd`] = PACKED_F64[base];
+    ARITHMETIC[`${base}ss`] = F32[base];
+    ARITHMETIC[`${base}sd`] = F64[base];
+}
+
 /**
  * One form's lowering.
  *
@@ -468,7 +479,7 @@ function emitForm(e, instruction, flagsLive){
             prepareAddress(e, src);
             readV(e, src, 16);
             b.localSet(vecTemp(e));
-            for (const lane of [0, 1])
+            for (let lane = 0; lane < 2; lane++)
             {
                 b.localGet(vecTemp(e));
                 b.simdLane(SIMD.f64x2ExtractLane, lane);
@@ -614,18 +625,16 @@ function emitForm(e, instruction, flagsLive){
         case 'addss': case 'subss': case 'mulss': case 'divss':
         case 'addsd': case 'subsd': case 'mulsd': case 'divsd':
         {
-            const base = /** @type {'add' | 'sub' | 'mul' | 'div'} */ (op.slice(0, 3));
             const double = op.endsWith('pd') || op.endsWith('sd');
             const scalar = op.endsWith('ss') || op.endsWith('sd');
             if (scalar)
             {
-                scalarFloat(e, dst, src, double ? F64[base] : F32[base], double);
+                scalarFloat(e, dst, src, ARITHMETIC[op], double);
                 return true;
             }
-            const opcode = (double ? PACKED_F64 : PACKED_F32)[base];
-            beginBinary(e, dst, src, scalar ? (double ? 8 : 4) : 0, double ? 8 : 4);
-            b.simd(opcode);
-            finishBinary(e, dst, scalar ? (double ? 8 : 4) : 0, double ? 8 : 4);
+            beginBinary(e, dst, src, 0, double ? 8 : 4);
+            b.simd(ARITHMETIC[op]);
+            finishBinary(e, dst, 0, double ? 8 : 4);
             return true;
         }
         case 'sqrtps': case 'sqrtpd': case 'sqrtss': case 'sqrtsd':
@@ -1182,6 +1191,18 @@ function pairs(size, mm, odd){
     return PATTERN;
 }
 
+/** By `psign`'s form, its lanes' negative and compares.
+ * @type {Record<string, { neg: number, lt: number, eq: number }>} */
+const SIGNS = {
+    psignb: { neg: SIMD.i8x16Neg, lt: SIMD.i8x16LtS, eq: SIMD.i8x16Eq },
+    psignw: { neg: SIMD.i16x8Neg, lt: SIMD.i16x8LtS, eq: SIMD.i16x8Eq },
+    psignd: { neg: SIMD.i32x4Neg, lt: SIMD.i32x4LtS, eq: SIMD.i32x4Eq },
+};
+/** The bytes of the element a form's letter names. @type {Record<string, number>} */
+const LETTER_BYTES = { b: 1, w: 2, d: 4, q: 8 };
+/** The integer indefinite of a quadword. V8 makes a negated BigInt anew at each use. */
+const LEAST_QUAD = -0x8000000000000000n;
+
 /**
  * SSSE3, SSE4.1 and SSE4.2 (the three-byte maps): each the wasm SIMD the SDM's
  * operation comes to, as `ir-simd.js` models it. MMX's SSSE3 forms run in the
@@ -1250,9 +1271,7 @@ function emitExtension(e, instruction, flagsLive){
             return true;
         case 'psignb': case 'psignw': case 'psignd':
         {
-            const [neg, lt, eq] = op === 'psignb' ? [SIMD.i8x16Neg, SIMD.i8x16LtS, SIMD.i8x16Eq]
-                : op === 'psignw' ? [SIMD.i16x8Neg, SIMD.i16x8LtS, SIMD.i16x8Eq]
-                    : [SIMD.i32x4Neg, SIMD.i32x4LtS, SIMD.i32x4Eq];
+            const { neg, lt, eq } = SIGNS[op];
             beginPacked(e, dst, src, isMm);
             b.localSet(t1).localSet(t0);
             // Negated where the source is negative, zero where it is zero.
@@ -1375,9 +1394,8 @@ function emitExtension(e, instruction, flagsLive){
         case 'pmovzxwq': case 'pmovzxdq':
         {
             const signed = op[4] === 's';
-            const sizes = /** @type {Record<string, number>} */ ({ b: 1, w: 2, d: 4, q: 8 });
-            const from = sizes[op[6]];
-            const to = sizes[op[7]];
+            const from = LETTER_BYTES[op[6]];
+            const to = LETTER_BYTES[op[7]];
             beginV(e, dst);
             readV(e, src, (16 / to) * from);
             for (let width = from; width < to; width *= 2)
@@ -1669,9 +1687,10 @@ function stringCompare(e, instruction, flagsLive){
     else if (aggregation === 1)
     {
         // Ranges: b's element j within any valid pair of a's, low <= b <= high.
-        const [ge, le] = words ? (signed ? [SIMD.i16x8GeS, SIMD.i16x8LeS]
-            : [SIMD.i16x8GeU, SIMD.i16x8LeU])
-            : signed ? [SIMD.i8x16GeS, SIMD.i8x16LeS] : [SIMD.i8x16GeU, SIMD.i8x16LeU];
+        const ge = words ? (signed ? SIMD.i16x8GeS : SIMD.i16x8GeU)
+            : signed ? SIMD.i8x16GeS : SIMD.i8x16GeU;
+        const le = words ? (signed ? SIMD.i16x8LeS : SIMD.i16x8LeU)
+            : signed ? SIMD.i8x16LeS : SIMD.i8x16LeU;
         b.i32const(0).localSet(Local.t2);
         for (let k = 0; k < n; k += 2)
         {
@@ -2496,7 +2515,7 @@ function andnotMm(e, dst, src){
     const { b } = e;
     beginM(e, dst);
     readM(e, dst);
-    b.i64const(-1n).op(0x85);
+    b.i64const(-1).op(0x85);
     readM(e, src);
     b.op(0x83);
     finishM(e, dst);
@@ -2547,25 +2566,22 @@ function unpackPattern(op, mm){
     const high = op.startsWith('punpckh');
     const elements = (mm ? 8 : 16) / width;
     const half = elements / 2;
-    const bytes = [];
+    let n = 0;
     for (let i = 0; i < half; i++)
     {
         const a = (high ? half + i : i) * width;
         const b = 16 + a;
         for (let k = 0; k < width; k++)
         {
-            bytes.push(a + k);
+            PATTERN[n++] = a + k;
         }
         for (let k = 0; k < width; k++)
         {
-            bytes.push(b + k);
+            PATTERN[n++] = b + k;
         }
     }
-    while (bytes.length < 16)
-    {
-        bytes.push(0);
-    }
-    return bytes;
+    PATTERN.fill(0, n);
+    return PATTERN;
 }
 
 /**
@@ -2726,10 +2742,10 @@ function comparison(e, dst, src, double, flagsLive){
     {
         const ka = e.compareLocal(0, double), kc = e.compareLocal(1, double);
         b.localGet(a).localSet(ka).localGet(c).localSet(kc);
-        e.fcmp = { a: ka, c: kc, double, recorded: !alone };
+        e.holdCompare(ka, kc, double, !alone);
         return;
     }
-    e.fcmp = { a, c, double, recorded: !alone };
+    e.holdCompare(a, c, double, !alone);
 }
 
 /**
@@ -2744,7 +2760,7 @@ function scalarToInt(e, double){
     // trunc_sat, then the indefinite where the value is a NaN or >= 2^31 or <= -2^31 - 1.
     b.i32const(-0x80000000);
     b.localGet(local);
-    b.op(0xfc, [double ? 0x02 : 0x00]); // i32.trunc_sat_f64_s / f32_s
+    b.op(0xfc).byte(double ? 0x02 : 0x00); // i32.trunc_sat_f64_s / f32_s
     b.localGet(local).localGet(local).op(double ? 0x62 : F32.ne);
     b.localGet(local);
     if (double)
@@ -2778,9 +2794,9 @@ function scalarToInt(e, double){
 function scalarToQuad(e, double){
     const { b } = e;
     const local = double ? Local.d0 : Local.f0;
-    b.i64const(-0x8000000000000000n);
+    b.i64const(LEAST_QUAD);
     b.localGet(local);
-    b.op(0xfc, [double ? 0x06 : 0x04]); // i64.trunc_sat_f64_s / f32_s
+    b.op(0xfc).byte(double ? 0x06 : 0x04); // i64.trunc_sat_f64_s / f32_s
     b.localGet(local).localGet(local).op(double ? 0x62 : F32.ne);
     b.localGet(local);
     if (double)

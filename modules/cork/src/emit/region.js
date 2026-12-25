@@ -2087,6 +2087,8 @@ class KeptLists {
     layout = new Layout();
     use = new RegionFacts();
     x87 = new X87Analysis();
+    /** @type {import('./x87.js').FloatCompare} */
+    compare = { a: 0, c: 0, double: false, recorded: false };
     /** @type {FrameAccess | null} */
     frames = null;
     options = { entryTop: 0, checked: false, precision: /** @type {X87Precision} */ ('mixed'),
@@ -5869,6 +5871,17 @@ export class RegionEmitter extends Reused {
         this.b.i32const(kindOf(Kind.SUB, size)).localSet(Local.kind);
         this.pending = recordOf(Kind.SUB, widthCode(size));
         this.resultOwed = size;
+    }
+
+    /** A float compare's operands kept for the branch that reads them (`FloatCompare`).
+     * @param {number} a @param {number} c @param {boolean} double @param {boolean} recorded */
+    holdCompare(a, c, double, recorded){
+        const { compare } = this.kept;
+        compare.a = a;
+        compare.c = c;
+        compare.double = double;
+        compare.recorded = recorded;
+        this.fcmp = compare;
     }
 
     /**

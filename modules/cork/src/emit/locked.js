@@ -301,7 +301,7 @@ function beginInQword(e, size){
 function pushQwordAround(b, bits){
     pushQword(b).localGet(Local.t64);
     b.localGet(Local.t64).i64const(bits);
-    pushShift(b).op(I64.shl).i64const(-1n).op(I64.xor).op(I64.and);
+    pushShift(b).op(I64.shl).i64const(-1).op(I64.xor).op(I64.and);
 }
 
 /** The new value on the stack, in the qword, swapped for it; and the other way begun.
@@ -626,7 +626,7 @@ function pushNextLong(e){
             b.i64const(1n).localGet(Local.count).op(I64.extendU).op(I64.shl);
             if (next === Next.CLEARED_BIT)
             {
-                b.i64const(-1n).op(I64.xor);
+                b.i64const(-1).op(I64.xor);
             }
             b.op(opcode);
             return;

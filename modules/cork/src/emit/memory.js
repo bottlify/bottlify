@@ -4175,26 +4175,42 @@ function notClosedAlone(e, local){
 }
 
 /**
- * Emits code every address of which lies below 4 GiB, as its emitter has tested:
- * in a space, its frames are found by the address alone (`Body.space`'s `low`),
+ * What is emitted from here to `finishBelow` has every address below 4 GiB, as its emitter has
+ * tested: in a space, its frames are found by the address alone (`Body.space`'s `low`),
  * not with a whole address another access left.
+ *
+ * @param {E} e
+ */
+export function beginBelow(e){
+    if (e.space !== null)
+    {
+        e.space.low = true;
+    }
+}
+
+/** @param {E} e */
+export function finishBelow(e){
+    if (e.space !== null)
+    {
+        e.space.low = e.space.flat;
+    }
+}
+
+/**
+ * `emit` between `beginBelow` and `finishBelow`.
  *
  * @template T @param {E} e @param {() => T} emit
  * @returns {T}
  */
 export function belowFourGiB(e, emit){
-    if (e.space === null)
-    {
-        return emit();
-    }
-    e.space.low = true;
+    beginBelow(e);
     try
     {
         return emit();
     }
     finally
     {
-        e.space.low = e.space.flat;
+        finishBelow(e);
     }
 }
 
