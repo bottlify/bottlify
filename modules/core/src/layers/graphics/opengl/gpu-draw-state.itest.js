@@ -404,7 +404,6 @@ function drawsGiven(calls){
                 state[call.op] = call.rect;
                 break;
             case 'setStencilReference':
-                // One draw's own: each that uses it sets it, and no other is given one.
                 state.reference = call.reference;
                 break;
             case 'setBlendConstant':
@@ -415,7 +414,6 @@ function drawsGiven(calls){
                 const [count, instances = 1, first = 0] = call.args;
                 given.push(describe({ ...passGiven(), draw: call.args,
                     vertex: vertexGiven(first + count, instances) }));
-                state.reference = undefined;
                 break;
             }
             case 'drawIndexed':
@@ -431,7 +429,6 @@ function drawsGiven(calls){
                     index: { format: state.index.format, indices },
                     drawIndexed: [count, instances, base],
                     vertex: vertexGiven(Math.max(0, ...indices) + base + 1, instances) }));
-                state.reference = undefined;
                 break;
             }
             default:
