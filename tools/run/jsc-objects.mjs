@@ -17,6 +17,8 @@
  *     node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack,FILE.exe] [--args '...']
  *         [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2]
  *         [--seconds 1.5]
+ *     ... --program BUNDLE --memory 512 [--after 'C:\\App\\log.txt:12300'] a bottle of `bundles/`,
+ *         settled once that file of its own is so long
  */
 
 import { spawnSync } from 'node:child_process';
@@ -121,16 +123,20 @@ if (isMain(import.meta.url))
     const kinds = /** @type {string} */ (option(argv, '--kind', 'JSLexicalEnvironment')).split(',');
     const root = resolve(/** @type {string} */ (option(argv, '--root', REPO_ROOT)));
     console.log(`Bun ${version?.stdout.trim()}, the engine of ${root}`);
+    const memory = number(argv, '--memory', 0);
+    const [, after, bytes] = /^(.*):(\d+)$/.exec(option(argv, '--after') ?? '') ?? [];
+    const bottle = memory === 0 ? {} : { memory, after, bytes: Number(bytes) };
     for (const program of programs)
     {
         const own = program.endsWith('.exe');
-        if (!own && program !== 'unpack' && !ENDLESS[program])
+        if (memory === 0 && !own && program !== 'unpack' && !ENDLESS[program])
         {
             fail(`--program ${program}: an .exe, unpack, ${Object.keys(ENDLESS).join(', ')}`);
         }
         const ran = spawnSync(bun, [RUN, root, own ? resolve(program) : program,
             String(number(argv, '--settle', 2)),
-            String(number(argv, '--seconds', 1.5)), option(argv, '--args', '') ?? ''],
+            String(number(argv, '--seconds', 1.5)), option(argv, '--args', '') ?? '',
+            JSON.stringify(bottle)],
         { encoding: 'utf8', cwd: REPO_ROOT,
             maxBuffer: 1 << 28, env: { ...process.env, BUN_JSC_useGC: '0' } });
         const said = ran.stdout.trim().split('\n').pop() ?? '';
