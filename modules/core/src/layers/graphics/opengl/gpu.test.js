@@ -3913,9 +3913,10 @@ test('a context whose twin draws keeps no texture data, only its shapes', ()=>{
         'what a query asks of the level is still known');
 
     context.glBindTexture(GL.TEXTURE_2D, 1);
-    const read = context.glGetTexImage(GL.TEXTURE_2D, 0, GL.RGBA, GL.UNSIGNED_BYTE);
-    assert.deepEqual([...read.subarray(0, 4)], [0, 0, 0, 0]);
-    assert.ok(divergences.some(d=>/glGetTexImage .*read black/.test(d)), 'and says so');
+    assert.equal(context.glGetTexImage(GL.TEXTURE_2D, 0, GL.RGBA, GL.UNSIGNED_BYTE), null,
+        'the twin has the image, and answers');
+    assert.equal(context.glGetError(), GL.NO_ERROR);
+    assert.deepEqual(divergences, []);
 });
 
 test('a level let go is carried on the device when its texture is given more levels', async()=>{
