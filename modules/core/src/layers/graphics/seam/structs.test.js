@@ -373,7 +373,7 @@ test('a block is put together in a place of the run\'s memory, and written as on
     const target = recording(8 + 600 * 4);
     const fields = createFields(target);
     const { bytes } = fields.staged(4);
-    assert.equal(bytes.buffer, stagingRun.memory.buffer,
+    assert.ok(liesIn(bytes, stagingRun.memory),
         'in the run\'s memory, no buffer of its own');
     const grown = fields.staged(600);
     assert.ok(liesIn(grown.dwords, stagingRun.memory), 'placed anew where it outgrew');

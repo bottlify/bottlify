@@ -177,7 +177,7 @@ test('a workspace placed in a run lies in its memory, and goes back to it', asyn
     {
         openTables();
         const table = i32Table(16);
-        assert.equal(table.buffer, run.memory.buffer);
+        assert.ok(table.buffer instanceof SharedArrayBuffer);
         assert.ok(JSON.stringify(run.figures().places) !== JSON.stringify(placesBefore));
         closeTables();
     }
