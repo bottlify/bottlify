@@ -503,7 +503,7 @@ pub fn translate(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, ram_size: 
     out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
     let formed = match form::form(arena, code, at, entry, form::Asked::plain(), false) {
-        Ok(region) => region,
+        Ok((region, _)) => region,
         Err(why) => return why,
     };
     // A module of its own has none of the functions x87 code calls.

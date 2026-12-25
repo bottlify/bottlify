@@ -8,7 +8,7 @@
  * is given them, and the emitter's room. */
 
 import assert from 'node:assert/strict';
-import { OPTIONS, RUN_OPTIONS } from '../../../../tools/lib/emit-corpus.mjs';
+import { HOST, OPTIONS, RUN_OPTIONS } from '../../../../tools/lib/emit-corpus.mjs';
 import { PLACE_BYTES } from '../emit-rust.js';
 import { FrameFallback } from '../emit/region.js';
 import { flatLayout, inRun, ownLayout, PAGE, placedLayout, sharedLayout }
@@ -29,15 +29,19 @@ const SEVERAL = [0, FrameFallback.TABLE].map(frameFallback=>({ ...RUN_OPTIONS[2]
     processors: 3, atomic: true }));
 const WATCHED = [OPTIONS[1], ALONE[0]].map(set=>({ ...set, watchWrites: true }));
 export const RUNS = [...RUN_OPTIONS, ...ALONE, ...READS_CHECKED, ...SEVERAL, ...WATCHED];
-export const SETS = /** @type {any[]} */ ([...OPTIONS, ...RUNS]);
+/** The same on a phone's or a Mac's processor, whose page flags lie at a whole megabyte where
+ * the memory is a frame short of one: the address is then joined to the index. */
+const ARM = [OPTIONS[1], RUN_OPTIONS[0], RUN_OPTIONS[1], ALONE[0]].map(options=>({ ...options,
+    ramSize: RAM - PAGE, hostFeatures: { ...HOST, armHost: true, defaultNaNNegative: false } }));
+export const SETS = /** @type {any[]} */ ([...OPTIONS, ...RUNS, ...ARM]);
 
 /** What a set of the corpus's options is to a batch: its layout and its translator's options.
  * @param {any} set */
-export function batchOptions({ run, placed, alone, processors = 1, frameFallback = 0,
+export function batchOptions({ run, placed, alone, processors = 1, frameFallback = 0, ramSize = RAM,
     checked = true, hostFeatures, ...options })
 {
-    const own = run === undefined ? ownLayout({ ramSize: RAM, processors, ramBase: PAGE })
-        : ownLayout({ ramSize: RAM, processors, ramBase: 0, stateAt: RAM });
+    const own = run === undefined ? ownLayout({ ramSize, processors, ramBase: PAGE })
+        : ownLayout({ ramSize, processors, ramBase: 0, stateAt: ramSize });
     const flat = run === undefined ? own : flatLayout(inRun(own, run));
     const layout = placed ? placedLayout(alone ? flat : sharedLayout(flat)) : flat;
     assert.equal(layout.placed === true, placed === true);

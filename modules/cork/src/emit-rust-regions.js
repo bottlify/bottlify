@@ -55,8 +55,7 @@ function leftFor(context){
     {
         return 'leaveOut';
     }
-    const { simd, armHost } = context.features;
-    if (!simd || armHost === true || context.hash && context.callReturn !== true)
+    if (!context.features.simd || context.hash && context.callReturn !== true)
     {
         return 'host';
     }
@@ -115,8 +114,9 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
             | (context.features.defaultNaNNegative ? 0 : 2048)
             | (precision === 'narrow' && options.floats ? 4096 : 0)
             | (context.atomic === true ? 8192 : 0) | (context.features.tailCalls ? 16384 : 0)
-            | (context.checkReads === true ? 65536 : 0)
-            | (context.watchWrites === true ? 131072 : 0) | (layout.shared === true ? 262144 : 0),
+            | (context.checkReads === true ? 1 << 16 : 0)
+            | (context.watchWrites === true ? 1 << 17 : 0) | (layout.shared === true ? 1 << 18 : 0)
+            | (context.features.armHost === true ? 1 << 19 : 0),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,

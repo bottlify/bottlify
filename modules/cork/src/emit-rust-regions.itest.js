@@ -154,5 +154,5 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
         }
         assert.ok([...told.why.keys()].every(why=>why.startsWith('form: ')), [...told.why].join());
         assert.equal(told.taken.regions, X87_SEEDS - locked);
-        assert.ok(met.size >= 80, `${met.size} of the x87's operations met`);
+        assert.ok(met.size >= 84, `${met.size} of the x87's operations met`);
     });
