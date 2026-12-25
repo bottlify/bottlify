@@ -388,8 +388,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     });
     // Its host stands, its state block laid out: the process may put a thread on it.
     link.tell('executor', 'built', []);
-    // Keep clock readings across awaits without boxing them on every slice.
-    const time = { idleFrom: 0, chained: 0, fedAt: 0, sliceEnd: 0, yieldedAt: performance.now() };
+    // Keep clock readings across waits without boxing them on every slice.
+    const time = { idleFrom: 0, chained: 0, fedAt: 0, sliceEnd: 0, yieldFrom: 0,
+        yieldedAt: performance.now() };
     spent.startedAt = time.yieldedAt;
     /** The slice the process put on it, null while none. @type {Int32Array | null} */
     let run = null;
@@ -398,41 +399,76 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         run = link.takeWords();
         return run !== null || link.closed();
     };
-    for (;;)
-    {
-        time.idleFrom = performance.now();
-        run = link.takeWords();
-        for (let tries = 0; run === null && !link.closed(); tries++)
+    /** What the loop goes on with after a wait. @type {'look' | 'take' | 'chain'} */
+    let stage = 'look';
+    /** Its looks for the slice to come, that slice's budget and what its chain retired. */
+    let tries = 0;
+    let retired = 0;
+    let budget = 0;
+    /** @returns {boolean} whether a slice came or the link ended: else `goOn` is called later */
+    const found = ()=>{
+        if (tries === 0)
         {
-            if (tries === 0)
+            time.idleFrom = performance.now();
+        }
+        run ??= link.takeWords();
+        while (run === null && !link.closed())
+        {
+            if (tries++ === 0)
             {
                 // The process mostly asks again soon after a slice's end, and a
                 // wake through the event loop costs more: a short wait in place first.
                 link.idle(IDLE_MS, ready);
             }
-            // `idleAsync`: the event loop goes on meanwhile, and the
-            // translations the runtime asked for come back through it.
-            else if (await link.idleAsync(Infinity, ready) !== 'handled')
+            else
             {
-                spent.asyncWaits++;
-                time.yieldedAt = performance.now();
+                // On the event loop, which goes on meanwhile: the translations the
+                // runtime asked for come back through it.
+                const end = link.idleThen(ready, awoken, failed);
+                if (end === null)
+                {
+                    return false;
+                }
+                end !== 'handled' && waited();
             }
             run ??= link.takeWords();
         }
-        if (performance.now() - time.yieldedAt >= YIELD_MS)
+        tries = 0;
+        return true;
+    };
+    const waited = ()=>{
+        spent.asyncWaits++;
+        time.yieldedAt = performance.now();
+    };
+    const awoken = ()=>{
+        waited();
+        goOn();
+    };
+    /** After a turn of the event loop, `from` when it began: how long it was. */
+    const turned = (/** @type {number} */ from)=>{
+        link.pump();
+        time.yieldedAt = performance.now();
+        return time.yieldedAt - from;
+    };
+    const turnedBetween = ()=>{
+        spent.yieldMs += turned(time.yieldFrom);
+        goOn();
+    };
+    const turnedInChain = ()=>{
+        spent.inChainYieldMs += turned(time.sliceEnd);
+        feed();
+        goOn();
+    };
+    const feed = ()=>{
+        if (time.sliceEnd - time.fedAt >= FEED_MS)
         {
-            // Even a steady stream of requests must let translations arrive.
-            const yieldFrom = performance.now();
-            await link.bell.turn();
-            link.pump();
-            time.yieldedAt = performance.now();
-            spent.yieldMs += time.yieldedAt - yieldFrom;
+            time.fedAt = time.sliceEnd;
+            host.formPending();
         }
-        if (run === null)
-        {
-            return;
-        }
-        const budget = run[0];
+    };
+    const begin = (/** @type {Int32Array} */ slice)=>{
+        budget = slice[0];
+        run = null;
         time.chained = performance.now();
         const after = sinceUs(words.view, Word.GIVEN);
         spent.takenAfter[underUs(after)]++;
@@ -442,10 +478,13 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         // A core of the host's taken from here to the slice's end, waits for the
         // process's answers included (`lookFor`).
         bellWords.add(Bell.RUNNING, 1);
-        let retired = 0;
+        retired = 0;
         // Keep the thread while no other one waits. Yield between slices so
         // translations can land without a round trip through the process.
         time.fedAt = time.chained;
+    };
+    /** @returns {boolean} whether the chain ended: else `goOn` is called later */
+    const chain = ()=>{
         for (;;)
         {
             retired += runSlice(budget);
@@ -461,21 +500,17 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
                 spent.ends[end]++;
                 retired += end === 'released' || end === 'turned' || end === 'chained'
                     ? runOut() : 0;
-                break;
+                return true;
             }
             if (time.sliceEnd - time.yieldedAt >= YIELD_MS)
             {
-                await link.bell.turn();
-                link.pump();
-                time.yieldedAt = performance.now();
-                spent.inChainYieldMs += time.yieldedAt - time.sliceEnd;
+                link.bell.turnThen(turnedInChain);
+                return false;
             }
-            if (time.sliceEnd - time.fedAt >= FEED_MS)
-            {
-                time.fedAt = time.sliceEnd;
-                host.formPending();
-            }
+            feed();
         }
+    };
+    const finish = ()=>{
         spent.slicesMs += performance.now() - time.chained;
         const fault = host.fault();
         if (fault !== null)
@@ -495,7 +530,64 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         host.formPending();
         spent.feedMs += performance.now() - feedFrom;
         words.store(Word.EMITTED, Math.round(host.cork().translatedHere?.() ?? 0));
-    }
+    };
+    /** The loop until it waits: whether the link ended, no slice to come. */
+    const step = ()=>{
+        for (;;)
+        {
+            if (stage === 'look')
+            {
+                if (!found())
+                {
+                    return false;
+                }
+                stage = 'take';
+                const now = performance.now();
+                if (now - time.yieldedAt >= YIELD_MS)
+                {
+                    // Even a steady stream of requests must let translations arrive.
+                    time.yieldFrom = now;
+                    link.bell.turnThen(turnedBetween);
+                    return false;
+                }
+            }
+            if (stage === 'take')
+            {
+                if (run === null)
+                {
+                    return true;
+                }
+                begin(run);
+                stage = 'chain';
+            }
+            if (!chain())
+            {
+                return false;
+            }
+            finish();
+            stage = 'look';
+        }
+    };
+    /** @type {(value?: unknown) => void} */
+    let ended = ()=>{};
+    /** @type {(error: unknown) => void} */
+    let failed = ()=>{};
+    // One function goes on after every wait: an `await` makes promises and a context at each,
+    // thousands of times a second.
+    const goOn = ()=>{
+        try
+        {
+            step() && ended();
+        }
+        catch (e){
+            failed(e);
+        }
+    };
+    await new Promise((resolve, reject)=>{
+        ended = resolve;
+        failed = reject;
+        goOn();
+    });
 }
 
 /** @param {(handler: (data: any) => void) => void} listen */
