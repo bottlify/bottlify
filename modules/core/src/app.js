@@ -97,7 +97,7 @@ import { compatibilityOf } from './process/image-resources.js';
 import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
-import { IDLE_LOOK_MS } from './process/run-waits.js';
+import { IDLE_LOOK_MS, runDeadlines } from './process/run-waits.js';
 import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
@@ -412,17 +412,6 @@ export function virtualPacing({ macrotask, clock }){
         },
     };
 }
-
-/**
- * How long a machine with a device to feed may wait between looks.
- *
- * A film's next frame and a wave buffer's completion are deadlines the guest
- * owns without writing them down anywhere the loop can read, so while a
- * device is open the loop looks this often at most. Long enough to be tens of
- * looks a second rather than thousands, short against a ring that holds two
- * hundred milliseconds.
- */
-const DEVICE_LOOK_MS = 10;
 
 /**
  * Whether a library is answered from this engine's table even when the program
@@ -3527,31 +3516,11 @@ async function buildApp(options){
         }
     }
 
-    /** When a window timer comes due that a caller parked on its queue waits for, or null. */
-    const nextTimerDue = ()=>(idlers.asking === 0 ? null
-        : win32.queue?.()?.nextTimerDue?.(idlers.looked) ?? null);
-
-    /**
-     * Wall milliseconds until the guest's own next deadline: the soonest of a
-     * thread's timed wait, a queue timer, and -- while a film or a track is
-     * open -- the next look a device needs. Null when it has none.
-     */
-    const nextDeadlineMs = ()=>{
-        // Asked every turn: compared in place, and the open tracks counted
-        // rather than read off the output's report.
-        const thread = kernel.nextDeadline();
-        const timer = nextTimerDue();
-        const soonest = thread === null ? timer
-            : timer === null || thread <= timer ? thread : timer;
-        let wall = soonest === null ? null : Math.max(0, soonest - clock.virtualTime());
-        const feeding = clockSource() - filmTickedAt < FILM_ACTIVE_MS
-            || (soundOutput()?.tracks() ?? 0) > 0;
-        if (feeding && (wall === null || wall > DEVICE_LOOK_MS))
-        {
-            wall = DEVICE_LOOK_MS;
-        }
-        return wall;
-    };
+    const { nextTimerDue, nextDeadlineMs } = runDeadlines({ idlers, now: clock.virtualTime,
+        threadDue: ()=>kernel.nextDeadline(), queue: ()=>win32.queue?.() ?? null,
+        // The open tracks counted rather than read off the output's report.
+        feeding: ()=>clockSource() - filmTickedAt < FILM_ACTIVE_MS
+            || (soundOutput()?.tracks() ?? 0) > 0 });
 
     /**
      * Pausing is a gate rather than a flag polled in a loop: a paused caller

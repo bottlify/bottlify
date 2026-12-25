@@ -211,3 +211,50 @@ export function idleWait({ fetching, idlers, suspended, spun, others = false, re
  */
 const IDLE_WAITS = Object.freeze(['fetch', 'message', 'host'].flatMap(on=>[false, true]
     .map(timer=>Object.freeze({ phase: `idle-${on}${timer ? '-wait' : ''}`, timer }))));
+
+/**
+ * How long a machine with a device to feed may wait between looks.
+ *
+ * A film's next frame and a wave buffer's completion are deadlines the guest
+ * owns without writing them down anywhere the loop can read, so while a
+ * device is open the loop looks this often at most. Long enough to be tens of
+ * looks a second rather than thousands, short against a ring that holds two
+ * hundred milliseconds.
+ */
+const DEVICE_LOOK_MS = 10;
+
+/**
+ * What the machine's waits are bounded by.
+ *
+ * @param {Object} deps
+ * @param {{ asking: number, looked: Readonly<Float64Array> }} deps.idlers  the callers parked
+ *     on an empty queue: how many the turn let look, and when, in guest time
+ * @param {() => number | null} deps.threadDue  the soonest of the kernel's deadlines
+ * @param {() => { nextTimerDue?: (looked: Readonly<Float64Array>) => number | null } | null}
+ *     deps.queue  the window half's messages, where there are any
+ * @param {() => number} deps.now  guest time
+ * @param {() => boolean} deps.feeding  whether a film or a track is open
+ */
+export function runDeadlines({ idlers, threadDue, queue, now, feeding }){
+    /** When a window timer comes due that a caller parked on its queue waits for, or null. */
+    const nextTimerDue = ()=>(idlers.asking === 0 ? null
+        : queue()?.nextTimerDue?.(idlers.looked) ?? null);
+    return {
+        nextTimerDue,
+
+        /**
+         * Wall milliseconds until the guest's own next deadline: the soonest of a
+         * thread's timed wait, a window timer somebody waits for, and -- while a film
+         * or a track is open -- the next look a device needs. Null when it has none.
+         */
+        nextDeadlineMs(){
+            // Asked at every idle turn: compared in place.
+            const thread = threadDue();
+            const timer = nextTimerDue();
+            const soonest = thread === null ? timer
+                : timer === null || thread <= timer ? thread : timer;
+            const wall = soonest === null ? null : Math.max(0, soonest - now());
+            return feeding() && (wall === null || wall > DEVICE_LOOK_MS) ? DEVICE_LOOK_MS : wall;
+        },
+    };
+}
