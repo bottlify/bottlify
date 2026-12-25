@@ -28,6 +28,7 @@
     const ARRAYS = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array,
         BigInt64Array, BigUint64Array];
     // The operation on element p, by v; what the elements hold before, v, and what they hold after.
+    /** @type {Record<string, [string, number, number, number]>} */
     const OPERATIONS = {
         or: ['Atomics.or(t, p, v)', 0, 1, 1],
         and: ['Atomics.and(t, p, v)', 3, 2, 2],
@@ -97,7 +98,7 @@
                             change(p, v);
                         }
                         const want = number(after);
-                        wrong += all.every(value=>value === want) ? 0 : 1;
+                        wrong += all.every((/** @type {number | bigint} */ value)=>value === want) ? 0 : 1;
                         await pause();
                     }
                     tried++;
