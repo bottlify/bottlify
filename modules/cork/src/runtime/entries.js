@@ -154,7 +154,17 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
     // the slots fill.
     const slotCount = 2 ** (32 - shift);
     const load = slotCount * Math.min(Math.max(share, 0.1), 0.95);
-    const view = ()=>new DataView(/** @type {WebAssembly.Memory} */ (memory).buffer);
+    /** @type {DataView | null} */
+    let seenBy = null;
+    /** One view, and another only once a growth took its buffer away: the hash lies where it
+     * lay, whatever the memory grew by. */
+    const view = ()=>{
+        if (seenBy === null || seenBy.buffer.byteLength === 0)
+        {
+            seenBy = new DataView(/** @type {WebAssembly.Memory} */ (memory).buffer);
+        }
+        return seenBy;
+    };
     const clear = ()=>new Uint8Array(/** @type {WebAssembly.Memory} */ (memory).buffer)
         .fill(0, hashBase, hashBase + slotCount * Tables.HASH_SLOT);
     /** How many lived as they were released. @type {number | undefined} */
