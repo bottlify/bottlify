@@ -1206,17 +1206,28 @@ export function createPublish(state, onPublished){
         {
             publishLater(waiting, cover(coverKeys(waiting.map(({ one })=>one))));
         }
-        const unbuilt = formed.filter(one=>one.cached === null && one.first !== true);
-        const firsts = formed.filter(one=>one.first === true);
-        // Built as the region's precision and the shape tests now say, whatever
-        // they said when formed.
-        for (const one of unbuilt)
+        /** Those to be made; those a translator forms first, past them. @type {any[]} */
+        const unbuilt = [];
+        /** @type {any[]} */
+        let firsts = NONE;
+        for (let i = 0; i < formed.length; i++)
         {
-            Object.assign(one, precisionFlags(one.region, one.entryTop));
-            one.loose = rt.loose;
-            one.wrapped = !rt.readsChecked;
-            one.flat = !rt.mapped;
-            one.checked = checkedAt(one.region, one.entryTop);
+            const one = formed[i];
+            if (one.first === true)
+            {
+                (firsts = firsts === NONE ? [] : firsts).push(one);
+            }
+            else if (one.cached === null)
+            {
+                // Built as the region's precision and the shape tests now say, whatever
+                // they said when formed.
+                Object.assign(one, precisionFlags(one.region, one.entryTop));
+                one.loose = rt.loose;
+                one.wrapped = !rt.readsChecked;
+                one.flat = !rt.mapped;
+                one.checked = checkedAt(one.region, one.entryTop);
+                unbuilt.push(one);
+            }
         }
         const translator = unbuilt.length + firsts.length > 0 ? freeTranslator() : null;
         if (firsts.length > 0 && translator?.words === undefined)
@@ -1227,16 +1238,17 @@ export function createPublish(state, onPublished){
         }
         if (translator !== null)
         {
+            const metas = firsts.length === 0 ? unbuilt : [...unbuilt, ...firsts];
             // Keep the entries covered until publication, even while the worker is busy.
             /** @type {Pending} */
-            const pending = { id: ++workerRequest, metas: [...unbuilt, ...firsts], store,
+            const pending = { id: ++workerRequest, metas, store,
                 at: performance.now(),
                 ...firsts.length > 0 ? { first: rt.askOf(firsts) } : {},
                 alone: rt.postingAlone,
                 // Made anew while the program runs it.
                 ...rt.postingAlone
-                    ? { ahead: [...unbuilt, ...firsts].map((_, at)=>`r${at}`) } : {},
-                covers: cover(coverKeys([...unbuilt, ...firsts])) };
+                    ? { ahead: metas.map((_, at)=>`r${at}`) } : {},
+                covers: cover(coverKeys(metas)) };
             for (const one of unbuilt)
             {
                 one.waited = true;
@@ -1251,9 +1263,9 @@ export function createPublish(state, onPublished){
                 one.formedRegion = undefined;
                 releaseBlocks(region);
                 // By its block starts: a region a record stands for answers them unformed.
-                for (const start of one.region.entries)
+                for (let i = 0; i < starts.length; i++)
                 {
-                    noteWay(start, 'sent');
+                    noteWay(starts[i], 'sent');
                 }
             }
             const { given, transfer } = rt.pagesFor(unbuilt.map(one=>one.region.reads
