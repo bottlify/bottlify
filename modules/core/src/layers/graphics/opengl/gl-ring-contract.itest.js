@@ -2329,6 +2329,33 @@ test('a frame made again raises no doubt, however many calls of a kind it makes'
     assert.equal(doubts.runs.doubtful, 1);
 });
 
+test('what a load named and no frame asks for puts nothing of a frame in doubt', ()=>{
+    // A level's names, three times the places there are, then frames of a few hundred of them.
+    const load = Array.from({ length: 3000 }, (_, i)=>step('glBindTexture', GL.TEXTURE_2D, i + 1));
+    const random = seeded(3);
+    const used = Array.from({ length: 300 }, ()=>1 + Math.floor(random() * 3000));
+    const image = atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 1, 1, 0, GL.RGBA,
+        GL.UNSIGNED_BYTE, 0);
+    /** Ten runs, the first with every clear there is. */
+    const frame = Array.from({ length: 10 }, (_, part)=>[
+        ...(part ? [GL.DEPTH_BUFFER_BIT] : [GL.COLOR_BUFFER_BIT, GL.DEPTH_BUFFER_BIT,
+            GL.STENCIL_BUFFER_BIT, GL.DEPTH_BUFFER_BIT | GL.STENCIL_BUFFER_BIT]).map(mask=>
+            step('glClear', mask)),
+        ...used.slice(part * 30, part * 30 + 30).map(name=>
+            step('glBindTexture', GL.TEXTURE_2D, name)),
+        atHost('glFlush')]).flat();
+    const frames = (/** @type {number} */ count)=>Array.from({ length: count }, ()=>frame).flat();
+    // Images enough to fill the clears' places too, each a key they had not.
+    const before = [...load, ...Array.from({ length: 12 }, ()=>[image,
+        ...frame.slice(0, 4), atHost('glFlush')]).flat(), ...frames(6)];
+    const settled = sequence(before);
+    const after = sequence([...before, ...frames(10), image, ...frames(3)]);
+    assert.deepEqual(after.wrong, []);
+    // Of thirteen frames of ten runs, the one after the image.
+    assert.equal(after.doubts.runs.doubtful - settled.doubts.runs.doubtful, 1,
+        JSON.stringify(after.doubts.by));
+});
+
 test('buffers written again, whole and in parts, are in no doubt, whatever else is bound', ()=>{
     // A vertex cache's frame: more pairs of a vertex and an index buffer than any table holds.
     const frame = [

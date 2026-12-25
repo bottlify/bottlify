@@ -753,9 +753,10 @@ const TEXEL_EXPANSION = Object.freeze({
         return out;
     },
     [D3DFMT.A8]: (pixels, count, room)=>{
-        const out = bytesFor(room, count * 4).fill(0);
+        const out = bytesFor(room, count * 4);
         for (let index = 0; index < count; index++)
         {
+            out[index * 4] = out[index * 4 + 1] = out[index * 4 + 2] = 0;
             out[index * 4 + 3] = pixels[index];
         }
         return out;

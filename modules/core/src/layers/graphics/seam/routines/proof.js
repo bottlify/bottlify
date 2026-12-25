@@ -154,6 +154,30 @@ const storeCode = (store, base, slot)=>[
 ];
 
 /**
+ * The first of a key's places made free where none is: each kept there goes one on, and the last
+ * is let go of. What no call asks for goes out so. With one place written over, two keys that share
+ * it put each other out at every frame, once names no longer used filled the others.
+ *
+ * @param {number} probes @param {number} stride @param {number} words  of the key
+ * @returns {Part[]}
+ */
+const movedOn = (probes, stride, words)=>{
+    /** @type {Part[]} */
+    const parts = [];
+    for (let place = probes - 2; place >= 0; place--)
+    {
+        for (let word = 0; word <= words; word++)
+        {
+            const from = place * stride + word * 4;
+            parts.push(
+                [0x8b, 0x42, from],                              // mov eax, [edx+from]
+                [0x89, 0x42, from + stride]);                    // mov [edx+from+stride], eax
+        }
+    }
+    return parts;
+};
+
+/**
  * The code, with the block in ECX; EAX and EDX are its own. A call the block mirrors is the
  * host's between glBegin and glEnd (`out`), where the context refuses it and the mirror would
  * not; nothing else here decides whether the routine takes the call.
@@ -247,6 +271,11 @@ export function proofCode(proof, slot, mirrored = false){
                 ])),
                 { jcc: 0xeb, to: 'proved', near: true });        // jmp proved
         }
+        if (probes > 1)
+        {
+            parts.push({ label: 'store' }, ...movedOn(probes, stride, key.length),
+                { jcc: 0xeb, to: 'free0', near: true });         // jmp free0
+        }
         for (let probe = probes - 1; probe > 0; probe--)
         {
             parts.push(
@@ -254,9 +283,7 @@ export function proofCode(proof, slot, mirrored = false){
                 [0x83, 0xc2, stride]);                           // add edx, stride
         }
         parts.push(
-            // None free: the first is written over.
             { label: 'free0' },
-            { label: 'store' },
             ...key.flatMap((part, index)=>/** @type {Part[]} */ ([
                 ...keyAt(part),
                 [0x89, 0x42, 4 * index + 4],                     // mov [edx+4i+4], eax
