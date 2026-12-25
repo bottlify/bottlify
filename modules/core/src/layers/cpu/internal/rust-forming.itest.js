@@ -39,7 +39,7 @@ async function leaves(seed, cork){
         host.writePhysical(IMAGE + CODE, Uint8Array.from(code));
         host.writePhysical(IMAGE + DATA, Uint8Array.from(data));
         // Until then what runs hot is formed here.
-        while (cork.emitRust === true && host.corkDiagnostics().translatorsReady === 0)
+        while (cork.emitRust !== undefined && host.corkDiagnostics().translatorsReady === 0)
         {
             await new Promise(resolve=>setTimeout(resolve, 5));
         }
@@ -68,14 +68,16 @@ async function leaves(seed, cork){
     }
 }
 
-for (const seed of [1, 2, 3, 4])
+for (const [seed, emitRust] of /** @type {[number, boolean | string][]} */ ([[1, true], [2, true],
+    [3, true], [4, true], [1, 'alone'], [2, 'alone'], [5, 'alone']]))
 {
-    test(`a program whose regions the Rust forms does as interpreted (seed ${seed})`, async t=>{
+    test(`a program the Rust forms does as interpreted (seed ${seed}, ${emitRust})`, async t=>{
         const model = await leaves(seed, { translate: false, wasmInterpreter: false });
-        const { seen, emitters } = await leaves(seed, { worker: true, emitRust: true });
+        const { seen, emitters } = await leaves(seed, { worker: true, emitRust });
         assert.deepEqual(seen, model.seen);
         t.diagnostic(JSON.stringify(emitters));
         assert.ok(emitters.formed.regions >= 10, 'the Rust formed them');
+        assert.ok(emitRust !== 'alone' || emitters.left.regions === 0, 'none is left out');
         assert.deepEqual(Object.keys(emitters.why).filter(why=>why.startsWith('forming')), []);
     });
 }

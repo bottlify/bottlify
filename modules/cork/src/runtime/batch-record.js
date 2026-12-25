@@ -15,7 +15,7 @@ import { whole } from '../whole.js';
 
 /**
  * @typedef {Parameters<typeof import('./emit-built.js').relinkBatch>[0]} Request
- * @typedef {import('./emit-built.js').BuiltBatch} Batch
+ * @typedef {import('./emit-jobs.js').BuiltBatch} Batch
  * @typedef {{memory: WebAssembly.Memory, at: number, bytes: number}} Workspace
  */
 

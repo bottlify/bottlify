@@ -30,7 +30,8 @@ import { decode, MODE_64 } from './decode/decoder.js';
 import { placeWorkspace, releaseWorkspace } from './emit/workspace.js';
 import { formRegion, formShared, instructionCount, REGION_BLOCKS, releaseBlocks }
     from './region.js';
-import { emitBatch, relinkBatch, relinkJob, relinkPages } from './runtime/emit-built.js';
+import { emitBatch, relinkBatch } from './runtime/emit-built.js';
+import { relinkJob, relinkPages } from './runtime/emit-jobs.js';
 import { formBatch } from './runtime/first-batch.js';
 import { ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
 import { summaryOf, trackedAt } from './runtime/summary.js';

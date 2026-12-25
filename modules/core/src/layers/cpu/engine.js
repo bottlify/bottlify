@@ -206,9 +206,10 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [translateFirst]  Test-only: code is translated before one instruction of
  *     it is interpreted, on the calling thread and with no store, and what the translator refuses
  *     is counted by why. Default false.
- * @property {boolean | 'counted' | 'layers'} [emitRust]  Test-only: the trial emitter in Rust
- *     asked first on the translation workers (`modules/cork/src/emit-rust`), or the JavaScript
- *     counted as it is, or what is left counted by layer too. Default false.
+ * @property {boolean | 'counted' | 'layers' | 'alone'} [emitRust]  Test-only: the trial emitter in
+ *     Rust asked first on the translation workers (`modules/cork/src/emit-rust`), or the JavaScript
+ *     counted as it is, or what is left counted by layer too, or the Rust with no JavaScript
+ *     emitter loaded beside it. Default false.
  * @property {number} [hotThreshold]     Times the interpreter reaches a jump target before the
  *     address is a region candidate (the cork host's count), 128 at most: past it no count
  *     of a byte reaches it. Default 64.

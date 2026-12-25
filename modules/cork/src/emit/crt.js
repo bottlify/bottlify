@@ -28,7 +28,7 @@
 
 import { EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, I64 } from './flags.js';
-import { Exit, LIBM, Local } from './region.js';
+import { Exit, LIBM, Local } from './module.js';
 import { MADE, belowFourGiB, fixedEnd, inFrame, placedIn, takeFrame, takeFrames }
     from './memory.js';
 import { registerLocal } from './width.js';

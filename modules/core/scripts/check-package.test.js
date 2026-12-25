@@ -34,6 +34,7 @@ const core = [
     { path: 'dist/vendor/manifest.json', size: 64 },
     { path: 'dist/cork/index.js', size: 4096 },
     { path: 'dist/cork/translator.worker.js', size: 4096 },
+    { path: 'dist/cork/translator-rust.worker.js', size: 4096 },
     { path: 'package.json', size: 64 },
     { path: 'LICENSE', size: 64 },
     { path: 'THIRD-PARTY-NOTICES.md', size: 64 },

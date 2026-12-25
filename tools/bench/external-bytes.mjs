@@ -92,7 +92,7 @@ export async function countExternal(work){
  * @template T
  * @param {T[]} batches
  * @param {(batch: T, room: (length: number) => Uint8Array)
- *     => import('../../modules/cork/src/runtime/emit-built.js').BuiltBatch} emit
+ *     => import('../../modules/cork/src/runtime/emit-jobs.js').BuiltBatch} emit
  * @param {(batch: T) => number} jobsOf
  * @returns {Promise<Record<'worker' | 'inline', External & { wasm: number, modules: number }>>}
  */

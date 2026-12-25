@@ -18,7 +18,7 @@ import {
     FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, frameBits,
 } from '@bottlify/cellar';
 import { planRegion, seamStop } from '../emit/memory.js';
-import { FrameFallback, regionMark } from '../emit/region.js';
+import { FrameFallback, regionMark } from '../emit/module.js';
 import { recorded } from '../region.js';
 import { keyOf } from './entries.js';
 import { flatAddressing, frameTableOf } from './layout.js';

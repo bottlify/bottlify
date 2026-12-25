@@ -282,7 +282,8 @@ await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     inject: [HOST_GLOBALS],
     define: DIAGNOSTICS_OFF,
 }, { 'cork-engine': { page: ['index.js'] },
-    'cork-translator': { worker: ['runtime/translator.worker.js'] } });
+    'cork-translator': { worker: ['runtime/translator.worker.js'] },
+    'cork-translator-rust': { worker: ['runtime/translator-rust.worker.js'] } });
 // The worklet, built below, is a script of its own on the browser's audio thread.
 if (!readable)
 {

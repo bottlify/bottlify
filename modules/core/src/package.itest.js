@@ -240,7 +240,7 @@ test('a production bundle carries no diagnostic instrument and runs a program as
         const names = (await readdir(dist, { recursive: true })).filter(name=>name.endsWith('.js')
             && !name.endsWith('worklet.js'));
         for (const name of ['core.js', 'engine.worker.js', 'log.worker.js', 'cork/index.js',
-            'cork/translator.worker.js'])
+            'cork/translator.worker.js', 'cork/translator-rust.worker.js'])
         {
             assert.ok(names.includes(name), `the build has no ${name}`);
         }

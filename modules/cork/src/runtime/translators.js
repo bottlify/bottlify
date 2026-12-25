@@ -24,20 +24,22 @@ import { startAt, startsOf } from './summary.js';
 
 /** @typedef {import('./state.js').Pending} Pending */
 /** @typedef {import('./state.js').Translator} Translator */
-/** @typedef {import('./translator.worker.js').StoredWanted} StoredWanted */
-/** @typedef {import('./translator.worker.js').StoredMade} StoredMade */
+/** @typedef {import('./translating.js').StoredWanted} StoredWanted */
+/** @typedef {import('./translating.js').StoredMade} StoredMade */
 
 /**
  * The translation worker's file, beside this one, as a host opens it for a
  * pool of its own; null where it cannot be named (a bundler that did not carry
  * the file).
  *
+ * @param {unknown} [emitRust]  the setting: `'alone'` has a file of its own
  * @returns {string | null}
  */
-export function translatorWorkerUrl(){
+export function translatorWorkerUrl(emitRust = undefined){
     try
     {
-        return new URL('./translator.worker.js', import.meta.url).href;
+        return emitRust === 'alone' ? new URL('./translator-rust.worker.js', import.meta.url).href
+            : new URL('./translator.worker.js', import.meta.url).href;
     }
     catch {
         return null;
@@ -62,7 +64,8 @@ export function createTranslators(state){
     const workerWanted = settings.workerUrl !== undefined
         || (settings.worker ?? (settings.feed !== 'slice'
             && typeof globalThis.Worker === 'function'));
-    const workerUrl = workerWanted ? (settings.workerUrl ?? translatorWorkerUrl()) : null;
+    const workerUrl = workerWanted
+        ? (settings.workerUrl ?? translatorWorkerUrl(settings.emitRust)) : null;
     /** @type {Translator[]} */
     const translators = [];
     /** Whether the translators are a pool's to lend, none opened here, until the first is. */
@@ -365,7 +368,7 @@ export function createTranslators(state){
 
     /** A matching answer returns the workspace before publication can dispatch again.
      * @param {Translator} translator
-     * @param {{ id: number, batch: import('./emit-built.js').BuiltBatch | null,
+     * @param {{ id: number, batch: import('./emit-jobs.js').BuiltBatch | null,
      *     compiled?: WebAssembly.Module | null, compileError?: string,
      *     compiledAhead?: number, aheadError?: string, message?: string,
      *     emitters?: import('./emitters.js').EmittersTold,

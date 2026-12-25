@@ -22,7 +22,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { formRegion } from '../region.js';
 import { regionModule } from '../region-module.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
-import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
+import { emitRegion } from '../emit/region.js';
+import { finishModule, prepareModule } from '../emit/module.js';
 import { ownLayout, sharedLayout } from './layout.js';
 import { CACHE_VERSION } from './cache.js';
 

@@ -79,11 +79,11 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
         bases: undefined };
 
     /** Whether the code is as a process of 32 bits has it.
-     * @param {import('./runtime/emit-built.js').RelinkPages} ram @param {any} form */
+     * @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form */
     const reaches = (ram, form)=>ram.codeBase === 0
         && (ram.entryBytes ?? 4) === 4 && formsAs(form);
 
-    /** @param {import('./runtime/emit-built.js').RelinkPages} ram @param {any} form */
+    /** @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form */
     const begin = (ram, form)=>{
         blocks = form.maxBlocks ?? REGION_BLOCKS;
         around.length = 0;
@@ -157,7 +157,7 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
         summary: ()=>view.slice(formed[SUMMARY] >>> 2, (formed[SUMMARY] >>> 2)
             + formed[SUMMARY + 1]),
         /** Readied for a batch's first forming; whether it forms them at all.
-         * @param {import('./runtime/emit-built.js').RelinkPages} ram @param {any} form
+         * @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form
          * @param {import('./runtime/first-batch.js').Around} from */
         beginFirst(ram, form, { held, seen, stacks, stubs, switchOnce }){
             if (!reaches(ram, form))
@@ -193,8 +193,8 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
          * @type {typeof reaches} */
         reaches,
         /** Forms a region again as its job says, on those pages alone.
-         * @param {import('./runtime/emit-built.js').RelinkPages} ram @param {any} form
-         * @param {import('./runtime/emit-built.js').RelinkJob} job @param {number[]} pages */
+         * @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form
+         * @param {import('./runtime/emit-jobs.js').RelinkJob} job @param {number[]} pages */
         asSaid(ram, form, { entry, entryTop, stops, targets }, pages){
             begin(ram, form);
             around.push((pages.length | ONLY) >>> 0, ...pages, 0);

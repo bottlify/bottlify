@@ -31,7 +31,7 @@
 import { MARK_STACK, MARK_X87, anyMarked, emptyCode, helpersOf, instructionCount,
     keptRecords, lanesNumber, mixBytes, onlyRecordOf, readOf, slotsOf, startLanes }
     from '../region.js';
-import { trackRegion } from '../emit/x87.js';
+import { trackRegion } from '../emit/x87-track.js';
 import { PageSet } from '../page-set.js';
 import { BLOCKS, FORMABLE, HELPERS, NAMED, OWN, PAGES, PAGE_BITS, READ, SHARED, TABLES, WIDTHS,
     hashOfWords, pagesBy, partAt, tableAt, wordsHashTo } from './region-words.js';

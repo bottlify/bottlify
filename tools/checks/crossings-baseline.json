@@ -508,7 +508,7 @@
     "reason": "brand string leaves built for the CPUID table"
    }
   },
-  "cork/src/runtime/emit-built.js": {
+  "cork/src/runtime/emit-jobs.js": {
    "JSON.stringify": {
     "count": 1,
     "repeating": 0,
@@ -529,7 +529,7 @@
     "reason": "the worker's post (a browser's or node's, one per run): per translate request; its answer is a compiled WebAssembly.Module, which only a message carries"
    }
   },
-  "cork/src/runtime/translator.worker.js": {
+  "cork/src/runtime/translating.js": {
    "postMessage": {
     "count": 3,
     "repeating": 3,

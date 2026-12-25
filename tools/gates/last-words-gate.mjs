@@ -79,7 +79,7 @@ async function askAll(workers, throws){
 /** What each worker said. @param {'chrome' | 'webkit'} browser */
 async function lastWords(browser){
     const workers = [...readdirSync(DIST).filter(name=>name.endsWith('.worker.js')),
-        'cork/translator.worker.js'];
+        'cork/translator.worker.js', 'cork/translator-rust.worker.js'];
     const home = mkdtempSync(join(tmpdir(), 'last-words-'));
     const said = join(home, 'said');
     writeFileSync(join(home, 'index.html'), `<!doctype html><script type="module">(${askAll})(${

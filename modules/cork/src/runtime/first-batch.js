@@ -58,7 +58,7 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
  *     place?: import('./code-maps.js').BodiesPlace }} KnownImage */
 /**
  * How a region is compiled; its x87 parts are for a region that has some.
- * @typedef {Pick<import('./emit-built.js').RelinkJob, 'checked' | 'precision' | 'floats'
+ * @typedef {Pick<import('./emit-jobs.js').RelinkJob, 'checked' | 'precision' | 'floats'
  *     | 'frameFallback' | 'ownWindows'>} CompiledAs
  */
 /**
@@ -111,11 +111,11 @@ function eachStart(summary, top, each){
 /**
  * The regions of `jobs` and the callees they bring, in order; and of those formed, the jobs a
  * batch emits them by (`from`: which of `firsts` each is) and the pages it reads.
- * @param {{ jobs: FirstJob[], ram: import('./emit-built.js').RelinkPages,
+ * @param {{ jobs: FirstJob[], ram: import('./emit-jobs.js').RelinkPages,
  *     form: Parameters<typeof formRegion>[2], around: Around } & Helped} request
  * @param {(index: number) => void} [progress]
- * @returns {Formed & { jobs: import('./emit-built.js').RelinkJob[], from: number[],
- *     pages: number[], over: import('./emit-built.js').FormedOver }}
+ * @returns {Formed & { jobs: import('./emit-jobs.js').RelinkJob[], from: number[],
+ *     pages: number[], over: import('./emit-jobs.js').FormedOver }}
  */
 export function formBatch(request, progress = undefined){
     const { claimed } = request.around;
@@ -147,7 +147,7 @@ const NO_REFUSED = [];
 
 /** What is told of a region made and the job it is emitted by, in one: a batch's are the next
  * one's too, as a translator writes the first out and emits by the second before it.
- * @typedef {Extract<First, { hash: string }> & import('./emit-built.js').RelinkJob
+ * @typedef {Extract<First, { hash: string }> & import('./emit-jobs.js').RelinkJob
  *     & { formable: number[] }} Made */
 /** @returns {Made} */
 const newRecord = ()=>({ entry: 0, entryTop: 0, hash: '', x87: false, summary: NO_SUMMARY,
@@ -214,7 +214,7 @@ class Batch {
     /** What came of each. @type {First[]} */
     firsts = [];
     /** The jobs a batch emits those formed by, and which of `firsts` each is.
-     * @type {import('./emit-built.js').RelinkJob[]} */
+     * @type {import('./emit-jobs.js').RelinkJob[]} */
     made = [];
     /** @type {number[]} */
     from = [];

@@ -15,7 +15,7 @@ import { topologyOf } from './cpuid.js';
 import { RUNTIME_HELPERS, kindOfRoutine, routineKinds } from './helpers.js';
 import { Answer, WHY, createRustEmitter } from './emit-rust.js';
 import { createRustFormer } from './emit-rust-former.js';
-import { FrameFallback } from './emit/region.js';
+import { FrameFallback } from './emit/module.js';
 import { NONE_WRITTEN } from './wasm/encoder.js';
 import { Tables, mmuAt, pageFlagsAt, usedAt } from './runtime/layout.js';
 import { shutTo } from './runtime/pages.js';
@@ -383,6 +383,7 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         if (typeof made === 'string')
         {
             note(told.why, made);
+            emitter.why = made;
             return null;
         }
         told.taken.regions++;
@@ -393,6 +394,7 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
 
     /** @type {import('./emit/region.js').Emitter} */
     const emitter = {
+        why: '',
         ask: (context, region, options)=>counted(context, region, region.bytes, options),
         left(region, ms){
             told.left.regions++;

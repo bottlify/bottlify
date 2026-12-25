@@ -17,7 +17,7 @@ import { createTestMachine } from '../testing/machine.js';
 import { CORPUS, compare } from '../testing/long-machine.js';
 import { random } from '../testing/seeded-pieces.js';
 import { blockState, interpret } from '../interp.js';
-import { Exit } from './region.js';
+import { Exit } from './module.js';
 
 const CODE = 0x1000;
 const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esi', 'edi', 'eip', 'eflags'];

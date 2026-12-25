@@ -65,7 +65,7 @@ export function observedBytes(read, chunks = []){
 }
 
 /**
- * @param {import('./emit-built.js').RelinkPages} ram
+ * @param {import('./emit-jobs.js').RelinkPages} ram
  * @param {{ has(page: number): boolean } | null} given  the pages that may be read, or all
  * @param {Int16Array[]} [chunks]  runs kept from an earlier use
  */

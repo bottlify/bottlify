@@ -873,7 +873,7 @@ export function createStore(state){
      * made here, a relink's too, is packed in the room before it, not copied.
      * The store reads it where it was made (`batch-rooms.js`).
      *
-     * @param {any} store @param {import('./emit-built.js').BuiltBatch} batch
+     * @param {any} store @param {import('./emit-jobs.js').BuiltBatch} batch
      * @returns {string}
      */
     const storeModule = (store, batch)=>{

@@ -17,7 +17,8 @@ import { BATCHES, FEATURES, regionsOf } from '../testing/image-batches.js';
 import { random } from '../testing/sequences.js';
 import { heapPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { packRegion, unpackRegion } from './cache.js';
-import { emitBatch, relinkBatch, relinkJob } from './emit-built.js';
+import { emitBatch, relinkBatch } from './emit-built.js';
+import { relinkJob } from './emit-jobs.js';
 import { frame, plain, unframe } from './record-frame.js';
 import { storedFunctions } from './stored-functions.js';
 import { cacheSpace } from '../../../core/src/layers/cache/module.js';
@@ -40,7 +41,7 @@ function stored({ bits, name, place }, size, most){
     /** @type {Map<string, Uint8Array>} */
     const bodies = new Map();
     const options = { ...OPTIONS, place };
-    /** @type {{ job: import('./emit-built.js').RelinkJob, from: any }[]} */
+    /** @type {{ job: import('./emit-jobs.js').RelinkJob, from: any }[]} */
     const jobs = [];
     for (let at = 0; at < regions.length; at += size)
     {

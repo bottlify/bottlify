@@ -2308,13 +2308,15 @@
   "an empty default of emitStreamWindow",
   "an empty default of planRegion"
  ],
+ "modules/cork/src/emit/module.js": [
+  "an empty default of prepareModule",
+  "an empty default of prepareModule",
+  "finishModule"
+ ],
  "modules/cork/src/emit/region.js": [
   "an empty default of constructor",
   "an empty default of emitRegion",
-  "an empty default of prepareModule",
-  "an empty default of prepareModule",
-  "emitHoistedLoop",
-  "finishModule"
+  "emitHoistedLoop"
  ],
  "modules/cork/src/emit/width.js": [
   "an empty default of widthOf"
@@ -2349,9 +2351,9 @@
   "hotForms",
   "nanFirst"
  ],
- "modules/cork/src/runtime/emit-built.js": [
-  "an empty default of emitBatch",
-  "an empty default of relinkBatch"
+ "modules/cork/src/runtime/emit-jobs.js": [
+  "an empty default of emitBatchBy",
+  "an empty default of relinkBatchBy"
  ],
  "modules/cork/src/runtime/first-form.js": [
   "formFirst"

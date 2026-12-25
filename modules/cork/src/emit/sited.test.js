@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
 import { SITE, formRegion, guestOf, inlineReturns, sited } from '../region.js';
 import { blockState, interpret } from '../interp.js';
-import { Exit, planStructure } from './region.js';
+import { planStructure } from './region.js';
+import { Exit } from './module.js';
 import { mapOf } from '../runtime/transfer-checks.js';
 
 const CODE = 0x1000;

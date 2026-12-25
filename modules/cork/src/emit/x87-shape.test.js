@@ -19,7 +19,7 @@ import { createTestMachine } from '../testing/machine.js';
 import { blockState, interpret } from '../interp.js';
 import { createCorkRuntime } from '../runtime/runtime.js';
 import { ownLayout, pagesFor, tablesSize } from '../runtime/layout.js';
-import { Exit } from './region.js';
+import { Exit } from './module.js';
 import { SHAPE, analyseX87 } from './x87.js';
 import { formRegion } from '../region.js';
 import { closeTables, openTables } from './workspace.js';

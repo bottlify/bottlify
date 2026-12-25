@@ -14,7 +14,8 @@ import { ownLayout } from '../runtime/layout.js';
 import { okCount } from '../runtime/batch-rows.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { planInTables } from './memory.js';
-import { emitRegion, prepareModule } from './region.js';
+import { emitRegion } from './region.js';
+import { prepareModule } from './module.js';
 import { closeTables, openTables, placeWorkerWorkspace, releaseWorkspace } from './workspace.js';
 import { calls, longProgram, pairs } from '../testing/plan-limits.fixture.js';
 

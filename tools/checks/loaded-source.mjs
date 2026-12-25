@@ -34,6 +34,7 @@ export const THREADS = {
     executor: ['modules/core/src/layers/cpu/internal/executor.worker.js',
         'modules/cork/src/index.js'],
     translator: ['modules/cork/src/runtime/translator.worker.js'],
+    'translator, the Rust alone': ['modules/cork/src/runtime/translator-rust.worker.js'],
     graphics: ['modules/core/src/host/graphics.worker.js'],
     log: ['modules/core/src/host/log.worker.js'],
     unpacker: ['modules/core/src/process/unpacker.worker.js'],

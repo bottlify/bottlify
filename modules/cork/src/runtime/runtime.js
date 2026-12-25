@@ -27,7 +27,7 @@
  */
 
 import { CallStack } from '../emit/calls.js';
-import { Exit, FrameFallback, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/region.js';
+import { Exit, FrameFallback, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/module.js';
 import { RANGE, SHAPE } from '../emit/x87.js';
 import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';

@@ -28,7 +28,8 @@ import { decodeFunctions, readAfterMarksIn } from '../testing/wasm-liveness.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
 import { UNWRITTEN_MARK } from './memory.js';
-import { emitRegion, finishModule, prepareModule } from './region.js';
+import { emitRegion } from './region.js';
+import { finishModule, prepareModule } from './module.js';
 
 const IMAGE_BASE = 0x401000;
 const RAM = 16 << 20;

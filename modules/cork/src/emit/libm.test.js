@@ -10,7 +10,7 @@ import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { random } from '../testing/sequences.js';
 import { Body, EMPTY, ModuleBuilder, ValType } from '../wasm/encoder.js';
 import { I32 } from './flags.js';
-import { LIBM, mathImports } from './region.js';
+import { LIBM, mathImports } from './module.js';
 
 /** What each kind is, by the operation it is named for. @type {Record<string, (x: number, y: number) => number>} */
 const MEANT = {

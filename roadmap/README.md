@@ -11,7 +11,7 @@
 - **[`rust-emitter.md`](rust-emitter.md):** the emitter as wasm built from Rust: what a trial of the integer part
   measured, and the layers left (a plan).
 - **[`runtime-in-wasm.md`](runtime-in-wasm.md):** what of the translator's runtime on the engine's thread could follow the
-  emitter into wasm, what must stay JavaScript, and in which order (a plan).
+  emitter into wasm, what must stay JavaScript, and why it was not taken.
 - **[`code-maps.md`](code-maps.md):** regions formed by a map of the image's functions: why it is so, what was measured, what is open.
 - **[`second-executor.md`](second-executor.md):** when a program gets a second executor (a plan).
 - **[`x64.md`](x64.md):** 64-bit programs.

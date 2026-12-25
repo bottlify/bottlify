@@ -16,7 +16,8 @@ import { ModuleBuilder } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
 import { formRegion } from '../region.js';
 import { MODE_64 } from '../decode/decoder.js';
-import { emitRegion, prepareModule } from './region.js';
+import { emitRegion } from './region.js';
+import { prepareModule } from './module.js';
 import { Tables, mmuAt, nullFrameOf, ownLayout, tablesSize } from '../runtime/layout.js';
 import { FRAME_CHECK, FRAME_SEAM, mapFrame } from '@bottlify/cellar';
 

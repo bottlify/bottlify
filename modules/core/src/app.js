@@ -826,7 +826,7 @@ async function openTranslationPool(options){
         // The machine's own load of the same module says why; no pool for it.
         return null;
     }
-    const url = config.workerUrl ?? engine.translatorWorkerUrl?.() ?? null;
+    const url = config.workerUrl ?? engine.translatorWorkerUrl?.(config.emitRust) ?? null;
     if (url === null)
     {
         return null;

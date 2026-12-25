@@ -1,7 +1,10 @@
 # The translator's runtime in the emitter's wasm
 
-**Status: a plan, no code, 2026-12-25.** Made by reading `modules/cork/src/runtime` and counting;
-nothing here was measured unless it says so. Whether to do it is the owner's decision.
+**Status: not taken, measured 2026-12-25.** Step 0 below was asked of Doom 3 and System Shock, on
+Chrome 159, 4 cores, one executor (5043988b6, sampled): `publish.js`, `relink.js`, `store.js` and
+`code-writes.js` together make 8 and 9 % of the engine thread's garbage, 13 and 14 % without boxed
+numbers, and hold 6 and 10 % of its live heap. That is not most of it, which was the condition.
+Worth asking again if those shares grow. The rest was made by reading and counting.
 
 ## Why
 
