@@ -21,7 +21,7 @@ import { mmuAt, ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js
 import { PageFlag } from './pages.js';
 import { sharedCodeBytes } from './shared-code.js';
 import { baseState } from './state.js';
-import { regionOfSummary, sourcesOf, summaryOf } from './summary.js';
+import { regionOfSummary, sourcesOf, startAt, startsOf, summaryOf } from './summary.js';
 
 const CODE = 0x2000, RAM = 1 << 20;
 
@@ -143,4 +143,19 @@ test('a stamp moves when any of its pages is written, and no write takes it back
         assert.ok(now >= last);
         last = now;
     }
+});
+
+test('what a stored region covers is read from its summary, with no list made of it', ()=>{
+    const { base, ram } = based(1);
+    ram.set(piece(5, 40, 3).code, CODE);
+    const { full, summary } = recordOf(base.read);
+    const stands = /** @type {import('./summary.js').SummedRegion & { starts: any }} */ (
+        regionOfSummary(CODE, full.hash, summary, { read: base.read, formable: ()=>true,
+            form: ()=>full }));
+    const startsIn = (/** @type {import('./summary.js').SummedRegion} */ region)=>
+        Array.from({ length: startsOf(region) }, (_, i)=>startAt(region, i));
+    assert.ok(full.entries.length > 1);
+    assert.deepEqual(startsIn(stands), full.entries);
+    assert.equal(stands.starts, null, 'its list was made');
+    assert.deepEqual(startsIn(full), full.entries);
 });

@@ -68,6 +68,15 @@ export const usesX87 = region=>{
         : (summary[FLAGS] & X87) !== 0;
 };
 
+/** How many starts a region has. @param {SummedRegion} region @returns {number} */
+export const startsOf = region=>(region.summary === undefined ? region.entries.length
+    : region.summary[BLOCKS]);
+
+/** One of them, by its number, where it lies: no list is made of a stored or translated region.
+ * @param {SummedRegion} region @param {number} i @returns {number} */
+export const startAt = (region, i)=>(region.summary === undefined ? region.entries[i]
+    : region.summary[HEADER + WIDTHS[BLOCKS] * i]);
+
 /**
  * Whether a region's code reaches memory through esp alone (a push, a call,
  * an operand off esp with no index): the accesses a loose region leaves
