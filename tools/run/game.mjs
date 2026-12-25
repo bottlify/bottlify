@@ -94,7 +94,7 @@ import { describeNeed, describeWakes,
     describeMappings,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
-    liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
+    describeLongAnswers, describeReadSwitches, liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -1035,6 +1035,7 @@ function describeHeld({ held, heldOver }){
  */
 function describeCork(cork, say){
     say(`  ${describeMemoryRoad(cork, flatBytesOf)}`);
+    say(`  ${describeReadSwitches(cork)}`);
     say(`  cork: ${cork.regions} regions, ${cork.entries} entries`
         + (cork.entryLooks ? ` (${cork.entryLooks.mean.toFixed(2)} slots looked at for one,`
             + ` ${cork.entryLooks.most} at the most)` : '') + `, ${cork.modules} modules`
@@ -2186,6 +2187,10 @@ function describe(result, context, calls, symbols){
         say('');
     }
 
+    for (const line of describeLongAnswers(result.bridge?.longAnswers))
+    {
+        say(`  ${line}`);
+    }
     if ((result.bridge?.byFunction ?? []).length > 0)
     {
         say('  host functions since the start, by host time (name, calls, ms):');
