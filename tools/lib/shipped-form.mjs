@@ -28,13 +28,16 @@ import { fileURLToPath } from 'node:url';
 const SHIPPED = new RegExp('/(?:modules/(?:core|cork)|cellar[^/]*)/src/'
     + '(?!.*\\.(?:test|itest|fixture)\\.js$).*\\.js$');
 /** Changed with what `shipped-form-make.mjs` does to a text. */
-const FORM = 7;
+const FORM = 9;
+/** The loops the build leaves as they are, which a form is made by too. */
+const WALKED = readFileSync(new URL('../../modules/core/scripts/walked-loops.json',
+    import.meta.url), 'utf8');
 /** Forms made before, by what they were made of. */
 export const KEPT = join(tmpdir(), 'bottlify-shipped-form');
 
 /** Where a text's form is kept. @param {string} code @param {string} path */
 export const keptAt = (code, path)=>join(KEPT, `${createHash('sha256')
-    .update(`${FORM}\0${path}\0${code}`).digest('hex')}.json`);
+    .update(`${FORM}\0${WALKED}\0${path}\0${code}`).digest('hex')}.json`);
 
 /** @param {string} url  whether a script is loaded in its shipped form */
 export const isShipped = url=>url.startsWith('file:') && SHIPPED.test(url);
