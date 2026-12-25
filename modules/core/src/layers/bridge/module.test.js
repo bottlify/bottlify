@@ -59,6 +59,9 @@ async function bridge(record = 0){
     let running = main;
     /** @type {any[]} */
     const resumed = [];
+    /** The bridge's, which the kernel answers another executor's thread by.
+     * @type {(thread: any, reply: () => void) => void} */
+    let crossingAs = ()=>{};
     /** @type {Map<string, number>} what each registered trap pops */
     const cleanups = new Map();
 
@@ -87,6 +90,10 @@ async function bridge(record = 0){
         },
         kernel: {
             currentThread: ()=>running,
+            /** @param {any} run */
+            answerCrossingsBy: run=>{
+                crossingAs = run;
+            },
             threads: ()=>[main, worker],
             holdThread: ()=>{},
             noteHostTime: ()=>{},
@@ -147,6 +154,8 @@ async function bridge(record = 0){
             /** @type {any} */ (onTrap)(id);
         },
         cleanups,
+        /** What another executor's thread raised, answered. @param {any} on @param {() => void} reply */
+        crossing: (on, reply)=>crossingAs(on, reply),
         /** Which trap id the last `register` took. */
         lastTrap: ()=>nextTrap - 1,
     };
@@ -179,6 +188,68 @@ test('each suspended thread keeps its own call frame through the answer', async(
     assert.deepEqual(machine.resumed.map(where=>where.esp), [MAIN.top - 0xf8, WORKER.top - 0xf8]);
     assert.deepEqual(machine.api.recorded().map((/** @type {any} */ event)=>event.t),
         ['call', 'park', 'finish', 'finish']);
+});
+
+test('a caller is the last one named or in a call: another thread\'s, answered inside, has its own',
+    async()=>{
+        const machine = await bridge();
+        const { api, main, worker } = machine;
+        /** @type {string[]} */
+        const callers = [];
+        const note = ()=>void callers.push(api.callerThread()?.name);
+        api.register('TEST.dll!Inner', { argBytes: 0, handler: ()=>{
+            note();
+            return 0;
+        } });
+        const inner = machine.lastTrap();
+        api.register('TEST.dll!Outer', { argBytes: 0, handler: ()=>{
+            note();
+            // A fault of the worker's, which no call of its own stands for.
+            machine.crossing(worker, note);
+            // After a wait, a call of the worker's begun inside what goes on as the main thread.
+            api.answering(main, ()=>{
+                machine.crossing(worker, ()=>{
+                    machine.trap(inner, worker, WORKER.top - 0x100);
+                    note();
+                });
+                note();
+            });
+            note();
+            return 0;
+        } });
+        machine.trap(machine.lastTrap(), main, MAIN.top - 0x100);
+        assert.deepEqual(callers,
+            ['main', 'thread-3', 'thread-3', 'thread-3', 'main', 'main']);
+    });
+
+test('answers out of turn, one refused, each go to the call that waits for them', async()=>{
+    const machine = await bridge(4);
+    /** @type {{ resolve: (value: number) => void, reject: (error: Error) => void }[]} */
+    const asked = [];
+    const handler = ()=>new Promise((resolve, reject)=>{
+        asked.push({ resolve, reject });
+    });
+    machine.api.register('TEST.dll!Wait', { argBytes: 4, handler });
+    const id = machine.lastTrap();
+    for (let round = 0; round < 3; round++)
+    {
+        machine.trap(id, machine.main, MAIN.top - 0x100);
+        machine.trap(id, machine.worker, WORKER.top - 0x100);
+        const [first, second] = asked.splice(0);
+        second.resolve(20 + round);
+        await settle();
+        assert.equal(machine.api.waitingOnHost(), 1);
+        first.resolve(10 + round);
+        await settle();
+        assert.deepEqual(machine.resumed.splice(0).map(where=>[where.esp, where.returnValue]),
+            [[WORKER.top - 0xf8, 20 + round], [MAIN.top - 0xf8, 10 + round]]);
+    }
+    assert.equal(machine.api.failure(), null);
+    machine.trap(id, machine.main, MAIN.top - 0x100);
+    asked[0].reject(new Error('gone'));
+    await settle();
+    assert.match(String(machine.api.failure()), /gone/);
+    assert.equal(machine.resumed.length, 0);
 });
 
 test('a handler holding the processor calls back onto its own thread', async()=>{

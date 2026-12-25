@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { exportSince } from '../common/exports-since.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -298,26 +299,89 @@ const SUPPORTED_OS_NAMES = Object.freeze({
 });
 
 /**
+ * The later of a bottle's Windows and a run's; the run's where the bottle has none.
+ *
+ * @param {WindowsName | undefined} bottle @param {WindowsName | 'auto' | undefined} run
+ * @returns {WindowsName}
+ */
+export function laterWindows(bottle, run){
+    const own = run === undefined || run === 'auto' ? DEFAULT_WINDOWS : run;
+    return bottle && windowsNumber(windowsVersion(bottle)) > windowsNumber(windowsVersion(own))
+        ? bottle : own;
+}
+
+/**
+ * The Windows a bottle's program runs on where the run names none: the bottle's, as a machine
+ * has one whatever runs on it, raised where the program does not start on it - an import it has
+ * not, a 64-bit program on one before 7. `raised` is then what it was.
+ *
+ * @param {WindowsName} bottle
+ * @param {{ bits: 32 | 64 | null, imports: ImportedNames }} program
+ * @returns {{ windows: WindowsName, because: string, raised?: WindowsName }}
+ */
+export function bottleWindows(bottle, { bits, imports }){
+    const { windows, imported } = windowsHaving(imports, bottle);
+    if (imported !== null)
+    {
+        return { windows, because: `it imports ${imported}`, raised: bottle };
+    }
+    return bits === 64 && windowsNumber(windowsVersion(bottle)) < 6
+        ? { windows: 'win7', because: 'it is 64-bit', raised: bottle }
+        : { windows, because: 'the bottle is' };
+}
+
+/**
  * Libraries no Windows before 8 has: a program that imports one does not
  * start on 7 or older (the Windows Runtime's API sets, which a Unity player
  * imports; combase, which they are; Direct3D 12).
  */
 const NEWER_LIBRARIES = /^(api-ms-win-core-winrt-[a-z0-9-]+|combase|d3d12)(\.dll)?$/i;
 
-/** The first of a program's imports that keeps it from starting on a Windows before 8.
- * @param {string[]} imports */
-export const newerLibrary = imports=>imports.find(name=>NEWER_LIBRARIES.test(name));
+/** @typedef {{ dll: string, names: (string | null)[] }[]} ImportedNames */
+
+/**
+ * The Windows a program starts on for what it imports: `windows`, or the first after it here
+ * that has every library and function, with the one that asked for it.
+ *
+ * @param {ImportedNames} imports @param {WindowsName} windows
+ * @returns {{ windows: WindowsName, imported: string | null }}
+ */
+export function windowsHaving(imports, windows){
+    let since = windowsNumber(windowsVersion(windows));
+    /** @type {string | null} */
+    let imported = null;
+    for (const { dll, names } of imports)
+    {
+        if (NEWER_LIBRARIES.test(dll) && since < 6.2)
+        {
+            since = 6.2;
+            imported = dll;
+        }
+        for (const name of names)
+        {
+            const from = name === null ? 0 : exportSince(dll, name);
+            if (from > since)
+            {
+                since = from;
+                imported = `${dll}!${name}`;
+            }
+        }
+    }
+    return { windows: imported === null ? windows : since > 6.1 ? 'win10' : 'win7', imported };
+}
 
 /**
  * The Windows a program is run on when the run names none (`windows: 'auto'`):
  * the one it was made for. The newest its manifest's supportedOS elements name
  * (8 and 8.1, which are not choices here, as 10), else the operating system
  * version its PE header names (4.x and 5.x XP, 6.0 and 6.1 7, newer 10); a
- * library it imports that only 8 and later have makes it 10 whatever the rest
- * says, and a 64-bit program is given no less than 7, none of the older
- * choices being 64-bit. Said with the reason, for the run to say it.
+ * library or a function it imports that came later raises it to one that has
+ * it, as it starts on none before, and a 64-bit program is given no less than
+ * 7, none of the older choices being 64-bit. Said with the reason, for the run
+ * to say it.
  *
- * @param {{ compatibility: ProgramCompatibility, imports: string[], bits: 32 | 64 | null }} program
+ * @param {{ compatibility: ProgramCompatibility, bits: 32 | 64 | null,
+ *     imports: ImportedNames }} program
  * @returns {{ windows: WindowsName, because: string }}
  */
 export function windowsFor({ compatibility, imports, bits }){
@@ -339,10 +403,10 @@ export function windowsFor({ compatibility, imports, bits }){
             ? { windows: byVersion([image.major, image.minor]),
                 because: `its header names Windows ${image.major}.${image.minor}` }
             : { windows: DEFAULT_WINDOWS, because: 'it names no Windows' };
-    const newer = newerLibrary(imports);
-    if (newer && chosen.windows !== 'win10')
+    const having = windowsHaving(imports, chosen.windows);
+    if (having.imported !== null)
     {
-        chosen = { windows: 'win10', because: `it imports ${newer}` };
+        chosen = { windows: having.windows, because: `it imports ${having.imported}` };
     }
     if (bits === 64 && (chosen.windows === 'winxp' || chosen.windows === 'win2000'))
     {

@@ -21,10 +21,10 @@ const DOCUMENTS = [0xd0, 0x9a, 0xd3, 0xfd, 0x8f, 0x23, 0xaf, 0x46, 0xad, 0xb4, 0
     0x03, 0x69, 0xc7];
 const CSIDL_PERSONAL = 5;
 const DIRECTORY = 0x10;
-const NOT_FOUND = 0x80070002;
 
-for (const [windows, bits, low] of /** @type {['winxp' | 'win7' | 'win10', 32 | 64, boolean][]} */ ([
-    ['winxp', 32, false], ['win7', 32, true], ['win7', 64, true], ['win10', 64, true]]))
+// XP has no SHGetKnownFolderPath: no program that names it starts there.
+for (const [windows, bits] of /** @type {const} */ ([
+    ['win7', 32], ['win7', 64], ['win10', 64]]))
 {
     test(`the known folders of a new profile, ${windows}, ${bits}-bit`, async()=>{
         const program = widthProgram(bits, {
@@ -48,7 +48,7 @@ for (const [windows, bits, low] of /** @type {['winxp' | 'win7' | 'win10', 32 | 
         });
         const { code } = await run(program, /^$/, { windows,
             ...bits === 64 ? { machine: 'amd64' } : {} });
-        const expected = [low ? 0 : NOT_FOUND, low ? DIRECTORY : 0xffffffff, 0, DIRECTORY, 0, 0]
+        const expected = [0, DIRECTORY, 0, DIRECTORY, 0, 0]
             .reduce((sum, value)=>Math.imul(sum, 31) + value | 0, 0) >>> 0;
         assert.equal(code, expected);
     });

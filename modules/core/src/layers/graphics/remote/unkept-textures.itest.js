@@ -370,3 +370,51 @@ for (const recorded of [false, true])
         }
     });
 }
+
+test('an update of a texture held here, after a copy into it still on its way, stays over what the'
+    + ' copy brings', async()=>{
+    const gpu = createFakeDevice();
+    const guest = await guestMemory();
+    /** @type {string[]} */
+    const said = [];
+    const rooms = createScratches((await testCache()).space('scratch').hold);
+    const root = createDirect3D10({ holds: (/** @type {string} */ name,
+        /** @type {number} */ length)=>rooms.hold(name, length), guest: guest.storage,
+    backend: createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        presentTo: ()=>{}, now: ()=>0 }),
+    createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
+    divergence: (/** @type {string} */ _, /** @type {string} */ detail)=>void said.push(detail) });
+    const made = /** @type {any} */ ({ wantDevice: true, wantContext: true });
+    assert.equal(root.CreateDevice11(null, 1, null, 0, null, made), S_OK);
+    const { device, context } = made;
+    /** @param {number} format @param {number} usage @param {Uint8Array} [bytes] */
+    const texture = (format, usage, bytes)=>{
+        const out = /** @type {any} */ ({});
+        assert.equal(device.CreateTexture2D({ Width: 4, Height: 4, MipLevels: 1, ArraySize: 1,
+            Format: format, SampleDesc: { Count: 1, Quality: 0 }, Usage: usage,
+            BindFlags: usage === D3D10_USAGE.DEFAULT ? D3D10_BIND.SHADER_RESOURCE : 0,
+            CPUAccessFlags: usage === D3D10_USAGE.STAGING ? D3D10_CPU_ACCESS.READ : 0,
+            MiscFlags: 0 }, bytes ? [{ pSysMem: bytes, SysMemPitch: 32, SysMemSlicePitch: 0 }]
+            : null, out), S_OK);
+        return out.resource;
+    };
+    const { R16G16B16A16_UINT: whole, R16G16B16A16_UNORM: held } = DXGI_FORMAT;
+    const onGpu = texture(whole, D3D10_USAGE.DEFAULT, new Uint8Array(128).fill(1));
+    const between = texture(whole, D3D10_USAGE.STAGING);
+    const target = texture(held, D3D10_USAGE.DEFAULT, new Uint8Array(128).fill(2));
+    context.CopyResource(between, onGpu);
+    context.CopyResource(target, between);
+    const row = new Uint8Array(32).fill(3);
+    context.UpdateSubresource(target, 0, { left: 0, right: 4, top: 1, bottom: 2, front: 0,
+        back: 1 }, row, 32, 0);
+    row.fill(0xee);
+    const read = texture(held, D3D10_USAGE.STAGING);
+    context.CopyResource(read, target);
+    await read.pendingReadback?.(D3D10_MAP.READ);
+    const out = /** @type {any} */ ({});
+    assert.equal(await read.Map(0, D3D10_MAP.READ, 0, out), S_OK);
+    assert.deepEqual([0, 1, 2, 3].map(at=>[...new Set(guest.load(out.pData + at * out.rowPitch,
+        32))]), [[1], [3], [1], [1]]);
+    assert.deepEqual(said, []);
+    assert.deepEqual(gpu.errors, []);
+});

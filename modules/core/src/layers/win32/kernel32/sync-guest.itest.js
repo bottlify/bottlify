@@ -443,7 +443,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const windows = { major: 5, minor: 1, build: 2600 };
         const high = bits === 64 ? 0xffffffff : 0;
         const { code, calls } = await run(executable,
-            /!(GetCurrentProcess|GetCurrentThread|GetVersion|MulDiv)$/);
+            /!(GetCurrentProcess|GetCurrentThread|GetVersion|MulDiv)$/, { windows: 'winxp' });
         assert.equal(calls, 0);
         assert.equal(code, folded([-1, high, -2, high, 1, WAIT_TIMEOUT, -11,
             windows.major | windows.minor << 8 | windows.build << 16]));

@@ -40,7 +40,7 @@ export function moveRow({ words }, from, to){
 }
 
 /** How many rows have a region. @param {BatchRows} rows */
-function okCount(rows){
+export function okCount(rows){
     let count = 0;
     for (let row = 0; row < rows.count; row++)
     {

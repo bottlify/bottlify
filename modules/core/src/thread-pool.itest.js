@@ -78,7 +78,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
     {
         test(`work items, a timer, a wait and a work run on the pool's threads, ${bits}-bit, ${
             cores} executor${cores > 1 ? 's' : ''}`, { timeout: 120_000 }, async()=>{
-            const app = await createApp({ executable: poolProgram(bits), cpu: { cores } });
+            const app = await createApp({ windows: 'auto',
+                executable: poolProgram(bits), cpu: { cores } });
             try
             {
                 const code = await app.run({ timeoutMs: 60_000 });

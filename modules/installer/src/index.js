@@ -40,6 +40,7 @@ import { isDiscMedia } from './disc.js';
 import { packBundle } from './pack.js';
 import { bundleManifest, finish, partSink } from './upload.js';
 import { HEADER_SIZE } from '@bottlify/core/bundle';
+import { programWindows } from '@bottlify/core/windows';
 import { graphicsChoice, windowsChoice } from './windows.js';
 
 export {
@@ -143,6 +144,15 @@ function programOf(prefix, manifest){
 }
 
 /**
+ * The Windows the installed bottle is, for a manifest that names none: a setup acts on the
+ * Windows it finds, and what it left belongs on that one, or on a later one its program needs.
+ *
+ * @param {import('./prefix.js').Prefix} prefix @param {{ bytes: Uint8Array }} program
+ */
+const windowsOf = ({ windows }, program)=>
+    (windows ? programWindows(program.bytes, windows).windows : null);
+
+/**
  * Turns a finished prefix into a bottle on a server.
  *
  * Packed on the way out: the blocks are compressed here and posted a part at a
@@ -165,6 +175,7 @@ export async function publish({ prefix, endpoint, id, manifest = {}, report }){
     windowsChoice(manifest.windows);
     graphicsChoice(manifest.graphics);
     const program = programOf(prefix, manifest);
+    const windows = windowsOf(prefix, program);
 
     const sink = partSink(endpoint, id, sent=>
         report?.({ stage: 'packing', bytes: sent }));
@@ -188,6 +199,7 @@ export async function publish({ prefix, endpoint, id, manifest = {}, report }){
         // Where the installation put it, which is where it is mounted again
         // (`placementOf`): the registry it left names that place.
         root: prefix.root,
+        ...windows ? { windows } : {},
         ...manifest,
         entry: program.path,
     });
@@ -220,12 +232,14 @@ export async function saveBottle({ prefix, directory, id, manifest = {}, report 
     windowsChoice(manifest.windows);
     graphicsChoice(manifest.graphics);
     const program = programOf(prefix, manifest);
+    const windows = windowsOf(prefix, program);
 
     const folder = await directory.getDirectoryHandle(id, { create: true });
     const packed = await packInto(folder, prefix, report);
     const described = bundleManifest(packed, {
         title: id,
         root: prefix.root,
+        ...windows ? { windows } : {},
         ...manifest,
         entry: program.path,
     });

@@ -10,6 +10,7 @@ import {
     agreed, anew, decide, doubted, judge, medianOf, refuseOutside, seesWhatItMade,
     settled, shrink, whose,
 } from './check-garbage.mjs';
+import { ofKnown } from './garbage-windows.mjs';
 
 const RUN = 'runHere modules/core/src/threads.js';
 /** A thread's measure. @param {Record<string, number>} sites @param {number} [numbers] */
@@ -101,11 +102,25 @@ test('the list is written by the median of several runs, not by one low reading'
     assert.equal(shrink(once, listed).engine.sites['gone a.js'], 80);
 });
 
-test('a list made anew has what most of the runs have, at its median', ()=>{
+test('a list made anew has what most of the runs have, at the largest, and apart what few do', ()=>{
     const runs = [40, 60, 0, 50, 55].map((bytes, at)=>({ engine: thread({ [RUN]: bytes,
         ...at < 3 ? { 'seldom b.js': 9 } : {} }, 10 + at) }));
-    assert.deepEqual(anew(runs), { engine: { sites: { [RUN]: 55 }, numbers: 12 } });
-    assert.deepEqual(judge(medianOf(runs), anew(runs)), []);
+    const listed = anew(runs);
+    assert.deepEqual(listed, { engine: { sites: { [RUN]: 60 }, sometimes: { 'seldom b.js': 9 },
+        numbers: 14 } });
+    for (const run of runs)
+    {
+        assert.deepEqual(judge(run, listed), [], 'every run it was made of passes');
+        assert.deepEqual(doubted(run, listed), []);
+    }
+    assert.deepEqual(judge({ engine: thread({ [RUN]: 60, 'seldom b.js': 90 }) }, listed),
+        ['engine: seldom b.js:2034 allocates 90 bytes a step, 9 listed']);
+    // One run's burst is no site's measure: the next as wild has to be seen twice.
+    const burst = [180, 175, 3520, 181, 170].map(bytes=>({ engine: thread({ [RUN]: bytes }) }));
+    assert.equal(anew(burst).engine.sites[RUN], 180);
+    // Written after runs that have none of it, it goes; what some still have stays.
+    assert.deepEqual(shrink(medianOf(runs), listed), listed);
+    assert.equal(shrink(medianOf(runs.slice(3)), listed).engine.sometimes, undefined);
 });
 
 test('a step\'s garbage is in every window, a lump in one', ()=>{
@@ -120,11 +135,31 @@ test('a step\'s garbage is in every window, a lump in one', ()=>{
     assert.equal(found.get('late')?.steady, false);
 });
 
+/** A profile of `[size, count]` samples under the maker's name. @param {number[][]} samples */
+const madeBy = samples=>{
+    const frame = (/** @type {string} */ functionName, /** @type {string} */ url)=>
+        ({ functionName, url, lineNumber: 35, columnNumber: 0 });
+    return { head: { id: 1, callFrame: frame('(root)', ''), selfSize: 0, children: [{ id: 2,
+        callFrame: frame('knownGarbage', 'file:///x/tools/lib/garbage-scene.mjs'), selfSize: 1,
+        children: [] }] },
+    samples: samples.flatMap(([size, count])=>Array.from({ length: count },
+        (_, ordinal)=>({ nodeId: 2, size, ordinal }))) };
+};
+
 test('a window that does not find what was made in it on purpose measured nothing', ()=>{
-    assert.equal(seesWhatItMade(56_000, 1000), true);
-    assert.equal(seesWhatItMade(40_000, 1000), true, 'sampled, it is near');
-    assert.equal(seesWhatItMade(1300, 1000), false, 'its maker was inlined into its caller');
+    const sees = (/** @type {number[][]} */ samples, word = 8)=>
+        seesWhatItMade(ofKnown([madeBy(samples)], word).objects, 4096);
+    assert.equal(sees([[1120, 205]]), true, '56 bytes each, one in twenty sampled');
+    assert.equal(sees([[1080, 273]]), true, 'a memento after each: 72');
+    // Of a run that said it could not measure: 380 296 bytes for 229 376.
+    assert.equal(sees([[1080, 297], [26048, 1], [12288, 1], [9544, 1], [9096, 1], [1360, 1]]),
+        true, 'code V8 finished meanwhile is none of them');
+    assert.equal(sees([[1120, 5]]), false, 'its maker was inlined into its caller');
+    assert.equal(sees([[26048, 9]]), false, 'none of them, whatever the bytes');
+    assert.equal(sees([]), false);
     assert.equal(seesWhatItMade(0, 0), false, 'nothing was made');
+    assert.match(ofKnown([madeBy([[1120, 2], [9544, 1]])], 8).sizes,
+        /^1 of 9544 bytes, 2 of 1120 bytes$/);
 });
 
 test('a listed site is gone only where no window of either run has it', ()=>{

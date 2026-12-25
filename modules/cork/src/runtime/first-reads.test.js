@@ -14,6 +14,7 @@ import v8 from 'node:v8';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { createEntries } from './entries.js';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { baseState } from './state.js';
 
@@ -37,3 +38,13 @@ test('a byte of the guest\'s code read by code not yet optimised puts no number 
         }, { calls: 500 });
         assert.ok(made / BYTES < 2, `${(made / BYTES).toFixed(1)} bytes a byte read`);
     });
+
+test('the heat of a region\'s entries is taken with nothing made for each', async()=>{
+    const entries = createEntries();
+    const slots = Array.from({ length: 200 }, (_, i)=>entries.add(0x400000 + i * 16, ()=>0, i));
+    slots.forEach((slot, i)=>i % 2 === 0 && entries.enter(slot));
+    assert.equal(entries.takeHeat(slots), 100);
+    assert.equal(entries.takeHeat(slots), 0, 'taken once');
+    const made = await bytesPerCall(()=>entries.takeHeat(slots), { calls: 500 });
+    assert.ok(made / slots.length < 8, `${(made / slots.length).toFixed(1)} bytes an entry`);
+});

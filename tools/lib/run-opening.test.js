@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeOpening, openingOf } from './run-opening.mjs';
+import { describeLoadWindow, describeOpening, openingOf } from './run-opening.mjs';
 
 /** Seconds made of stretches, `[seconds, frames a second, files a second]` each.
  * @param {number[][]} stretches */
@@ -56,4 +56,15 @@ test('the one who runs it may name the line it opens by', ()=>{
     const opening = openingOf(run([30, 5, 100], [30, 24, 100]), { at: 30_200, line: 'map loaded' });
     assert.equal(opening?.at, 31_000);
     assert.match(opening?.by ?? '', /"map loaded"/);
+});
+
+test('a profile ended by a loading screen that looked like play is no profile of the load', ()=>{
+    const whole = run([20, 9, 100], [15, 5, 0], [40, 5, 200], [30, 24, 0]);
+    const early = openingOf(whole.slice(0, 33));
+    assert.equal(early?.at, 21_000, 'the stretch in the middle, as told while it lasted');
+    assert.match(describeLoadWindow(early?.at ?? null, openingOf(whole)),
+        /NOT THE LOAD, it ended by 21 s, and the program began to play at 76 s/);
+    const late = openingOf(whole.slice(0, 87));
+    assert.match(describeLoadWindow(late?.at ?? null, openingOf(whole)), /the whole load, to 76 s/);
+    assert.match(describeLoadWindow(null, null), /NOT THE LOAD/);
 });
