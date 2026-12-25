@@ -1130,8 +1130,10 @@ export function createReader({ ref, service, owned = false, run }){
     /**
      * The call each depth of reading reads into, and its argument lists by count: a reading
      * within a played call (a nested `read`) has its own, so the outer call's stay as read.
+     * `answers`: the lists of what a call's services answered, likewise.
      * `runs`: the lists of what a ring run's records name (`sizedList`).
-     * @type {{ call: ReadCall, lists: any[][], runs: any[][], pieces: BytePieces }[]}
+     * @type {{ call: ReadCall, lists: any[][], answers: any[][], runs: any[][],
+     *     pieces: BytePieces }[]}
      */
     const depths = [];
     let depth = 0;
@@ -1239,8 +1241,10 @@ export function createReader({ ref, service, owned = false, run }){
         }
         if (sections & SECTION.REPLIES)
         {
-            const replies = call.replies = new Array(emit32());
-            for (let index = 0; index < replies.length; index++)
+            const answers = emit32();
+            const kept = depths[depth - 1].answers;
+            const replies = call.replies = kept[answers] ??= new Array(answers);
+            for (let index = 0; index < answers; index++)
             {
                 replies[index] = value();
             }
@@ -1282,7 +1286,7 @@ export function createReader({ ref, service, owned = false, run }){
             const outerAt = at;
             const outerBase = base;
             const outerEnd = end;
-            const reading = depths[depth] ??= { call: freshCall(), lists: [], runs: [],
+            const reading = depths[depth] ??= { call: freshCall(), lists: [], answers: [], runs: [],
                 pieces: new BytePieces(NO_BYTES, NO_CUTS, NO_BYTES, 0) };
             const call = reading.call;
             depth++;
