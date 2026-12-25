@@ -355,6 +355,8 @@ const EMITTED = {
     302: '33c0b4116ae1d266',
     // A region's copies look at the x87 top before they go back into it.
     311: '4f9a2de6d64d4681',
+    // A way out in a loop stores the vector registers the loop writes after it.
+    312: '2daa6d8ea17b927b',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };
@@ -563,6 +565,15 @@ function digest(){
         ramSize: 2 << 20, run: { at: 32 << 20, bytes: 2 << 20 },
         code: [0x8b, 0x44, 0x24, 8, 0x8b, 0x4c, 0x24, 12, 0x0f, 0xa3, 0x81, 0x20, 5, 0, 0, 0xf4],
     }).wasm);
+    // A callee formed into a loop, whose ret may leave it, before the loop writes a vector
+    // register, xmm0 and mm0: call +n; paddd; dec ebx; jnz back; hlt; the callee: inc eax; ret.
+    for (const add of [[0x66, 0x0f, 0xfe, 0xc1], [0x0f, 0xfe, 0xc1]])
+    {
+        const loop = [0xe8, add.length + 4, 0, 0, 0, ...add, 0x4b];
+        hash.update('ret in a loop:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+            ramSize: 2 << 20, hash: true, callReturn: true, form: { formDepth: 2 },
+            code: [...loop, 0x75, 0xfe - loop.length, 0xf4, 0x40, 0xc3] }).wasm);
+    }
     return hash.digest('hex').slice(0, 16);
 }
 
