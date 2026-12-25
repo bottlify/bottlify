@@ -71,7 +71,7 @@ test('the constants the guest code reads are the kernel\'s', async()=>{
         SIGNALLED: EVENT_WORD.SIGNALLED, MANUAL: EVENT_WORD.MANUAL,
         RECURSION: MUTEX_WORD.RECURSION, MUTEX_HOST: MUTEX_WORD.HOST,
         OWNER_SHIFT: MUTEX_WORD.OWNER_SHIFT,
-        HOST: SEMAPHORE_WORD.HOST, COUNT: SEMAPHORE_WORD.COUNT }))
+        HOST: SEMAPHORE_WORD.HOST, COUNT_SHIFT: SEMAPHORE_WORD.COUNT_SHIFT }))
     {
         assert.equal(literal(name), value, name);
     }
@@ -113,8 +113,8 @@ test('every call in the guest answers and writes as its JavaScript, whichever th
         for (let one = 0; one < 8; one++)
         {
             const maximum = [1, 2, 100, 0x7fffffff][next() % 4];
-            const word = [0, 1, 2, 3, maximum, maximum - 1, mine(ids[who], 1), mine(ids[who], 2),
-                mine(ids[who], 0x7e), mine(ids[who], 0x7f), mine(ids[1 - who], 1),
+            const word = [0, 1, 2, 3, maximum * 2, (maximum - 1) * 2, mine(ids[who], 1),
+                mine(ids[who], 2), mine(ids[who], 0x7e), mine(ids[who], 0x7f), mine(ids[1 - who], 1),
                 next()][next() % 12];
             const kept = [0, 0, 0, EVENT_WORD.HOST, SEMAPHORE_WORD.HOST][next() % 5];
             view.setUint32(0x100 + one * 8, (word | kept) >>> 0, true);
@@ -317,14 +317,14 @@ test('a routine queued before its object is signalled is never passed over by a 
     // Another thread's two steps, the routine queued and the object signalled, put between every
     // two looks of the wait's at memory: Wine's file.c 3951-3972 reads Windows running the routine.
     /** @type {[number, number][]} */
-    const objects = [[EVENT_TAG, 1], [EVENT_TAG, 3], [SEMAPHORE_TAG, 1]];
+    const objects = [[EVENT_TAG, 1], [EVENT_TAG, 3], [SEMAPHORE_TAG, 2]];
     for (const [tag, signalled] of objects)
     {
         for (let at = 0; at < 2 * 8 * 8; at++)
         {
             const [timeout, queued, set] = [at < 64 ? 0 : FOREVER, at >> 3 & 7, at & 7];
             const words = new Map([[TABLE + (HANDLE >>> 2) * 4, WORDS | tag],
-                [WORDS, signalled & 2], [WORDS + 4, 5], [QUEUED, 0]]);
+                [WORDS, tag === EVENT_TAG ? signalled & 2 : 0], [WORDS + 4, 5], [QUEUED, 0]]);
             let step = 0;
             /** @param {number} address */
             const seen = address=>{
