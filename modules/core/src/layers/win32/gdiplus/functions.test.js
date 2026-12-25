@@ -23,6 +23,7 @@ import { crc32 } from '../../../system/hash.js';
 import { parseGuid } from '../../../system/guid.js';
 import { fontWithNames } from '../gdi32/faces.test.js';
 import { NO_ROOM, withFile } from '../kernel32/vfs.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const Ok = 0;
 const InvalidParameter = 2;
@@ -575,7 +576,7 @@ test('RotateFlip works across bands and rows wider than 64 KiB', ()=>{
     const put = guest.setBytes;
     let published = 0;
     guest.setBytes = (at, data)=>{
-        assert.equal(data.buffer, guest.run?.memory.buffer);
+        assert.ok(liesIn(data, guest.run?.memory));
         assert.ok(data.length <= 65536 && data.length % 4 === 0);
         published += data.length;
         put(at, data);
@@ -1219,7 +1220,7 @@ test('thumbnail output crosses a band inside a row without expanding a wide sour
     };
     guest.setBytes = (address, data)=>{
         assert.ok(data.length <= 65536, 'bounded output');
-        assert.equal(data.buffer, guest.run?.memory.buffer);
+        assert.ok(liesIn(data, guest.run?.memory));
         setBytes(address, data);
     };
     const fns = createGdiplusFunctions({ guest, allocate: ()=>0x10000, free: ()=>{} });

@@ -2041,6 +2041,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-buffer-identity.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Whether two views are of one memory is asked of the memory, not told by their buffers, of which a shared memory that grew has several",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-buffer-identity.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-buffer-words.mjs",
    "category": "checks",
    "kind": "check",

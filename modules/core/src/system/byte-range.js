@@ -16,7 +16,7 @@ export function roomDenied(error){
 }
 
 /** @typedef {Pick<import('@bottlify/cellar').MemoryHandle, 'place' | 'give'
- *     | 'memory'> & Partial<Pick<import('@bottlify/cellar').MemoryHandle, 'grow'>>
+ *     | 'memory'> & Partial<Pick<import('@bottlify/cellar').MemoryHandle, 'growIfRoom'>>
  *     & {scope?: ByteScope}} ByteRun */
 
 /**
@@ -41,7 +41,7 @@ class ByteScope {
 export function processBytes(run){
     const scope = new ByteScope();
     return {
-        memory: run.memory, give: run.give, grow: run.grow, scope,
+        memory: run.memory, give: run.give, growIfRoom: run.growIfRoom, scope,
         /** @param {number} size */
         place(size){
             if (scope.closed)
@@ -135,20 +135,11 @@ export class ByteRange extends ByteOwner {
         {
             throw new NoRoom('guest bytes', size, 'not-ready');
         }
-        if (run.grow && at >= 0 && size <= this.bytes.length * 4)
+        if (run.growIfRoom && at >= 0 && size <= this.bytes.length * 4
+            && run.growIfRoom(at, size) >= 0)
         {
-            try
-            {
-                run.grow(at, size);
-                this.bytes = new Uint8Array(bufferReaching(run.memory, at + size), at, size);
-                return;
-            }
-            catch (e){
-                if (!(e instanceof NoRoom))
-                {
-                    throw e;
-                }
-            }
+            this.bytes = new Uint8Array(bufferReaching(run.memory, at + size), at, size);
+            return;
         }
         const next = run.place(size);
         try

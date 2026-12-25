@@ -625,15 +625,20 @@ function show(canvas, image){
  * @param {any} app
  * @param {{ fromMs: number, toMs: number, blocks: Int16Array[] } | null} [capture]
  *     what was mixed between two moments of the run, kept to be written out
- * @param {((table: Uint8Array, sampleRate: number) => void) | undefined} [elsewhere]
+ * @param {((table: Uint8Array, ram: WebAssembly.Memory, sampleRate: number) => void)
+ *     | undefined} [elsewhere]
  *     who reads the table instead, on a thread of its own: the page, when the
  *     engine runs in a worker, as a launcher's worklet reads it off the engine's
  * @returns {string} how the sound is read
  */
 function drainSound(app, capture = null, elsewhere = undefined){
     /** @param {Uint8Array} table */
-    const drain = table=>(elsewhere ? elsewhere(table, app.audio.format().sampleRate)
-        : drainTable(table, app.audio.format().sampleRate, capture));
+    const drain = table=>{
+        const { ram } = app.soundOutput();
+        const { sampleRate } = app.audio.format();
+        return elsewhere ? elsewhere(table, ram, sampleRate)
+            : drainTable(table, ram, sampleRate, capture);
+    };
     const table = app.audio.table?.();
     if (table)
     {
@@ -1691,10 +1696,10 @@ export const showsLive = request=>request.live === true && request.fakeGpu !== t
 /**
  * @param {any} canvas   Where the last frame is shown: the page's, or an
  *     OffscreenCanvas of it inside a worker.
- * @param {{ drainElsewhere?: (table: Uint8Array, sampleRate: number) => void,
- *     presented?: Int32Array }} [how]  `drainElsewhere`: where the sound is read, when not on
- *     this thread; `presented`: a shared word the presents are counted in, for a page that has to
- *     know when this thread answers nothing
+ * @param {{ drainElsewhere?: (table: Uint8Array, ram: WebAssembly.Memory,
+ *     sampleRate: number) => void, presented?: Int32Array }} [how]  `drainElsewhere`: where the
+ *     sound is read, when not on this thread; `presented`: a shared word the presents are
+ *     counted in, for a page that has to know when this thread answers nothing
  * @returns {Harness}
  */
 export function createHarness(canvas, how = {}){

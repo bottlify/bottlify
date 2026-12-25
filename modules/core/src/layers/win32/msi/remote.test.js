@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { fieldsOf, recordFrom, runCustomAction, serveCustomAction } from './remote.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const start = { library: 'example.dll', entry: 'Install' };
 const memory = ()=>createMemory({ memory: { hot: 16 << 20 } });
@@ -63,7 +64,7 @@ test('MSI streams cross only on read, including a callback into an active reques
         fetch: ()=>fieldsOf({ fields: [null, 100, 'x', { position: 0,
             stream: { name: 'Binary.data', size, read: ()=>assert.fail('eager read') } }] }),
         readStream: (name, offset, into)=>{
-            assert.equal(into.buffer, run.memory.buffer);
+            assert.ok(liesIn(into, run.memory));
             assert.equal(name, 'Binary.data');
             assert.ok(into.length <= 65536);
             if (offset === size - 2)
@@ -98,7 +99,7 @@ test('MSI streams cross only on read, including a callback into an active reques
         /** @type {number[]} */
         const lengths = [];
         await field.stream.read(0, 131075, part=>{
-            assert.equal(part.buffer, run.memory.buffer);
+            assert.ok(liesIn(part, run.memory));
             assert.equal(part[0], 42);
             lengths.push(part.length);
         });

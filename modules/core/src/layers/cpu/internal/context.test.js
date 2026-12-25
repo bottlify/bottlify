@@ -11,6 +11,7 @@ import {
     THREAD_CONTROL_WORD, THREAD_MXCSR, captureBlockContext, contextStore, freshThreadFpu,
     releaseContext, setContextEflags, setStackOf, setThreadBase, stackOf,
 } from './context.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 /** A 32-bit state block's fields, where the engine's own layout puts them. */
 const LAYOUT = /** @type {any} */ (Object.freeze({
@@ -102,7 +103,7 @@ test('saved registers belong to the run until thread retirement or CPU teardown'
     const pending = store.prepare(host);
     const first = store.capture(host);
     assert.equal(first, pending);
-    assert.equal(first.block.buffer, run.memory.buffer);
+    assert.ok(liesIn(first.block, run.memory));
     assert.equal(first.block[18], 0x5a);
     cpu.block[18] = 77;
     const second = store.capture(host);
