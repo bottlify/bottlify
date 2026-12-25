@@ -861,8 +861,12 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          */
         async warm(list, mostMs){
             // Code is made by the state of the processor it is to run on, its stack's bounds and
-            // its x87 precision: the thread's that runs now, as if it stood there already.
-            theirBlock.set(host.block());
+            // its x87 precision: the thread's that runs now, as if it stood there already. Not over
+            // one that does run there: it has a state of its own.
+            if (!running)
+            {
+                theirBlock.set(host.block());
+            }
             return { listed: list.length / 2,
                 ...await answerOf(link.call('worker', 'warm', [list, mostMs])) };
         },

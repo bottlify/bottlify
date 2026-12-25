@@ -3534,9 +3534,16 @@ thread does not move it. Its affinity mask goes before, and so does a rate of ca
 here (`HOST_BOUND`). Two that fill one each stay as they are. On the owner's machine, two executors,
 one pair each, the first thread put there from its start: Doom 3 34 to 36 frames a second for 25 to
 27, System Shock 6.65 for 3.54. Whether another program loses by it is not measured:
-`cpu.fillerBeside: false` puts it back. Where executors open by need, as they do unless cores are
-named, its being kept waiting by its executor's other work is lost time as a ready thread's is, in
-one count: nobody else stands ready in a game of one thread. *2026-12-25.*
+`cpu.fillerBeside: false` puts it back. It stays, and comes back, while its calls into the host would
+cost it a fifth of its time there, at 0.04 ms each: Doom 3's load calls ten thousand times a second
+and stood 9 s longer for the move, play calls one thousand (levels at 32 to 33 s with the rule, 32.8
+on one executor, 41.9 without; three runs each). By the wait its calls were seen to have, less their
+answers' work, System Shock's main thread stayed here at 5 to 9 frames a second for 11 to 13: that
+wait is mostly this executor's other work. It goes once the other has its code, and one that came
+back after five seconds of few calls; the fifth and the five are chosen. Where executors open by
+need, as they do unless cores are named, its being kept waiting by its executor's other work is lost
+time as a ready thread's is, less that cost, in one count: nobody else stands ready in a game of one
+thread. *2026-12-25.*
 
 **A344. A handle is its low dword, whatever a 64-bit program put above it.** Windows takes a
 handle's 32 bits but refuses a pseudo-handle whose upper half is not its sign: (HANDLE)0xffffffff,

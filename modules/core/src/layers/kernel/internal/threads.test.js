@@ -2261,22 +2261,25 @@ test('a shared turn is counted in the same interval it contributes to the total'
 
 /**
  * A long thread and others on two executors, a virtual second of it: a ms is 800 000
- * instructions, and the long one calls the host once in 160 000 - rarely enough to be let go
- * elsewhere (`HOST_BOUND`). A call it makes on the second executor stands until this one looks.
+ * instructions, and the long one calls the host rarely enough to be let go elsewhere, once a ms
+ * (`HOST_BOUND`, `CALLS_STAY`). A call it makes on the second executor stands until this one looks.
  *
  * @typedef {{ work: number | ((visit: number) => number), wait: number, handed?: boolean,
  *     priority?: number }} Other  What it does
  *     in ms, a `wait` of 0 for one that never waits; its work may be another at each visit. One
  *     `handed` waits for the long thread, which wakes it at each of its calls into the host.
  * @param {{ others: Other[], home: number, first?: 'long' | 'others' | 'none', ms?: number,
- *     fillerBeside?: boolean, setUp?: (long: any) => void,
+ *     fillerBeside?: boolean, setUp?: (long: any) => void, calls?: (ms: number) => number,
+ *     codeAt?: number,
  *     rounds?: { work: number, wait: number }, rests?: [number, number] }} how  `rounds`: the
- *     long one waits so after each; `rests`: it waits from the one ms to the other.
+ *     long one waits so after each; `rests`: it waits from the one ms to the other. `calls`: how
+ *     many calls into the host it makes a ms at that ms, counted and no more. `codeAt`: from
+ *     which ms the second executor has the code.
  *     The long thread's home; the others' is this executor. `first`: who runs before the rest
  *     begin, the long one for a ms, the others for a tenth of the time, so their visits are known.
  */
 function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBeside, setUp,
-    rounds, rests })
+    rounds, rests, calls = ()=>1, codeAt = 0 })
 {
     const PER_MS = 800_000;
     let wall = 0;
@@ -2298,6 +2301,11 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
     /** A thread has run `ms` up to now. @param {any} thread @param {number} ms */
     const ran = (thread, ms)=>{
         did.set(thread, (did.get(thread) ?? 0) + ms);
+        if (thread === long)
+        {
+            // On the second executor each stretch's end is a call that counts itself.
+            long.crossings += (calls(wall) - (slice.thread === long ? 1 / STRETCH : 0)) * ms;
+        }
         if (thread === long && rounds !== undefined && (round += ms) >= rounds.work)
         {
             round = 0;
@@ -2379,6 +2387,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
     } };
     /** @type {any} */
     const cpu = { ...fakeCpu(Infinity), executors: ()=>[remote], executorBell: ()=>bell,
+        codeOn: ()=>wall >= codeAt,
         onExecutor: (/** @type {number} */ index, /** @type {() => void} */ run)=>run() };
     /** @type {any} */
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
@@ -2497,28 +2506,57 @@ test('a thread that fills an executor lives beside the process\'s own, the short
     assert.ok(two.long > 4500 && two.other > 4500, `${two.long} and ${two.other} ms`);
 });
 
+test('a thread that fills an executor stays where its calls are answered while it makes many, and'
+    + ' comes back for them', ()=>{
+    const others = [{ work: 0.5, wait: 5, priority: 1 }];
+    // A load makes ten thousand calls a second, play one: a load first, and one between.
+    const load = besideLong({ home: 0, ms: 20_000, others, calls: at=>(at < 10_000 ? 10 : 1) });
+    assert.deepEqual({ ...load.fills, crowd: 0 }, { thread: 'long', on: 1, moves: 1, crowd: 0 });
+    assert.ok(load.hereMs > 9000 && load.hereMs < 13_500, `${load.hereMs} ms here of ten s`);
+    const between = besideLong({ home: 0, ms: 20_000, others,
+        calls: at=>(at > 6000 && at < 14_000 ? 10 : 1) });
+    assert.equal(between.fills.moves, 3, 'there, back, and there again');
+    assert.ok(between.hereMs > 10_000 && between.hereMs < 15_500,
+        `${between.hereMs} ms here: four till it is found, the eight of its calls, three more`);
+    // Its rate stepping about what a call is worth it: it goes there once, and stays.
+    const steps = (/** @type {number} */ every, /** @type {number} */ many)=>besideLong({ home: 0,
+        ms: 30_000, others, calls: at=>(at % (2 * every) < every ? many : 1) }).fills.moves;
+    assert.equal(steps(200, 3), 1, 'by 200 ms between three thousand calls a second and one');
+    // Loads of three seconds, three apart: there, and back for good.
+    assert.equal(steps(3000, 10), 2);
+    // It waits here for its code to be there.
+    const late = besideLong({ home: 0, ms: 20_000, others, codeAt: 9000 });
+    assert.deepEqual([late.fills.on, late.fills.moves], [1, 1]);
+    assert.ok(late.hereMs > 8000 && late.hereMs < 10_500, `${late.hereMs} ms here`);
+    // One window of many calls, or one of few, moves nobody.
+    const once = besideLong({ home: 0, ms: 20_000, others,
+        calls: at=>(at > 6000 && at < 6900 ? 10 : 1) });
+    assert.equal(once.fills.moves, 1);
+});
+
 test('short threads do not take the executor of the one that fills it, nor does its rest move it',
     ()=>{
-        // It waits a moment at each of its rounds; from the 8th second to the 13th it rests, and
+        // It waits a moment at each of its rounds; from the 12th second to the 17th it rests, and
         // another works meanwhile: the executor is that one's too.
         const others = [{ work: 0.5, wait: 5, priority: 1 }, { work: 0.3, wait: 1, handed: true },
             { work: 2.5, wait: 2 }];
-        const { fills, visitsThere, long } = besideLong({ home: 0, ms: 20_000, others,
-            rounds: { work: 4, wait: 0.3 }, rests: [8000, 13_000] });
+        const { fills, visitsThere, long } = besideLong({ home: 0, ms: 24_000, others,
+            rounds: { work: 4, wait: 0.3 }, rests: [12_000, 17_000] });
         assert.deepEqual({ ...fills, crowd: 0 }, { thread: 'long', on: 1, moves: 1, crowd: 0 });
         const between = (/** @type {number} */ from, /** @type {number} */ to)=>
             visitsThere.filter(at=>at >= from && at < to).length;
-        assert.equal(between(5000, 8000), 0, 'while it works, nobody comes');
-        assert.ok(between(10_000, 13_000) > 20, `while it rests, they do: ${between(10_000,
-            13_000)}`);
-        assert.equal(between(15_500, 20_000), 0, 'and no more once it is back');
+        assert.equal(between(8000, 12_000), 0, 'while it works, nobody comes');
+        assert.ok(between(14_000, 17_000) > 20, `while it rests, they do: ${between(14_000,
+            17_000)}`);
+        assert.equal(between(19_500, 24_000), 0, 'and no more once it is back');
         assert.ok(long > 9500, `it ran ${long} ms`);
     });
 
 test('a thread alone that its executor\'s other work keeps waiting has one more opened', ()=>{
     // A game of one thread, its graphics played between its turns: nobody else stands ready.
-    for (const [plays, opens] of /** @type {[number, boolean][]} */ ([[0.4, true],
-        [0.02, false]]))
+    // One whose calls would cost it more elsewhere than it loses here has none.
+    for (const [plays, calls, opens] of /** @type {[number, number, boolean][]} */ ([
+        [0.4, 0, true], [0.4, 1, true], [0.4, 10, false], [0.02, 0, false]]))
     {
         const { cpu } = twoExecutors();
         const [remote] = cpu.executors();
@@ -2532,6 +2570,7 @@ test('a thread alone that its executor\'s other work keeps waiting has one more 
                 return index === 1;
             }, runSlice: (/** @type {number} */ max)=>{
                 wall += max / 400_000;
+                sched.current().crossings += calls * max / 400_000;
                 return max;
             } });
         remote.start = ()=>{
@@ -2545,7 +2584,8 @@ test('a thread alone that its executor\'s other work keeps waiting has one more 
             sched.runOnce();
             wall += plays;
         }
-        assert.equal(asked.length > 0, opens, `${plays} ms of its own in some 2`);
+        assert.equal(asked.length > 0, opens,
+            `${plays} ms of its own in some 2, ${calls} calls a ms`);
         if (opens)
         {
             assert.ok(wall > 3000 && wall < 20_000, `once it has cost as much: at ${wall}`);

@@ -131,6 +131,18 @@ const SOON_AGAIN_MS = 60_000;
 const FILLS = 0.6;
 const FILLS_FOR = 2;
 const RESTS_FOR = 30;
+/**
+ * What a call into the host costs a thread on another executor than the process's own, in ms, and
+ * the part of a window its calls would cost there from which it stays here. A level's load made ten
+ * thousand calls a second, and stood nine seconds later for the move; play makes one thousand, and
+ * gains a fifth of its time by it. Not by what its calls are seen to wait: that is this executor's
+ * other work, which it would wait for here too, and by it System Shock's main thread stayed here at
+ * half the frames.
+ */
+const CALL_MS = 0.04;
+const CALLS_STAY = 0.2;
+/** For how many windows they must cost less before one that came back for them goes again. */
+const CAME_BACK_FOR = 5;
 /** The part of a window a thread runs without a call into the host to be named a spinner. */
 const SPINS_SHARE = 0.9;
 /** Of how many seconds from the run's start a report has each one's share. */
@@ -1996,11 +2008,22 @@ export function createScheduler(options){
     let dweller = null;
     let dwellsOn = 0;
     let dwellerMoves = 0;
+    /** The executor it is to go to once its code is there (`codeOn`), 0 for none. */
+    let comingTo = 0;
     /** The one that may be it, and for how many windows; the windows it no longer filled.
      * @type {any} */
     let filling = null;
     let windowsFilled = 0;
     let windowsRested = 0;
+    /** The one that fills an executor and stays here for its calls (`CALLS_STAY`), whether it came
+     * back for them, and for how many windows it has been otherwise than that says.
+     * @type {any} */
+    let caller = null;
+    let cameBack = false;
+    let windowsTurned = 0;
+    /** What `thread`'s calls in this window would cost it elsewhere, in ms. @param {any} thread */
+    const callsCost = thread=>CALL_MS
+        * (thread.crossings - threadFields.numbers(thread)[WINDOW_CROSSED]);
     /**
      * Host ms `thread` ran in the window of `took` that ends at `at`, a slice still out with it.
      * @param {any} thread @param {number} at @param {number} took
@@ -2027,6 +2050,25 @@ export function createScheduler(options){
                 filled++;
             }
         }
+        const long = dweller ?? (filled === 1 ? fills : null);
+        if (long !== null)
+        {
+            const stays = callsCost(long) >= took * CALLS_STAY;
+            windowsTurned = stays === (caller === long) ? 0 : windowsTurned + 1;
+            if (windowsTurned >= (cameBack && !stays ? CAME_BACK_FOR : FILLS_FOR))
+            {
+                windowsTurned = 0;
+                caller = stays ? long : null;
+                cameBack = stays && dweller !== null;
+            }
+        }
+        if (dweller !== null && dweller === caller)
+        {
+            // Back where its calls are answered; the short threads go to the other.
+            dweller.home = 0;
+            dweller = null;
+            dwellerMoves++;
+        }
         if (dweller !== null)
         {
             windowsRested = ranInWindow(dweller, at, took) >= took * FILLS / 2 ? 0
@@ -2040,7 +2082,9 @@ export function createScheduler(options){
         }
         windowsFilled = filled === 1 && fills === filling ? windowsFilled + 1 : filled;
         filling = filled === 1 ? fills : null;
-        if (filling === null || windowsFilled < FILLS_FOR)
+        // One that is opening for it, till it is here and has its code.
+        comingTo = filling === null || filling === caller ? 0 : needOpening;
+        if (filling === null || filling === caller || windowsFilled < FILLS_FOR)
         {
             return;
         }
@@ -2048,6 +2092,12 @@ export function createScheduler(options){
         {
             if (allowedOn(filling, remotes[which].index))
             {
+                // It runs well here meanwhile: it goes once its code is there.
+                if (!cpu.codeOn(remotes[which].index))
+                {
+                    comingTo = remotes[which].index;
+                    return;
+                }
                 dweller = filling;
                 dwellsOn = remotes[which].index;
                 dweller.ranHere = false;
@@ -2059,11 +2109,12 @@ export function createScheduler(options){
     };
     /**
      * Whether executor `index` is the dweller's alone, `thread` another that may run here: a short
-     * thread there while it waits a moment has it find its executor taken, and go or stand.
+     * thread there while it waits a moment has it find its executor taken, and go or stand. Nor
+     * does one go ahead of it, while its code is taken there, to come back as it goes.
      * @param {number} index @param {any} thread
      */
-    const dwellersOwn = (index, thread)=>dweller !== null && index === dwellsOn
-        && thread !== dweller && windowsRested === 0 && allowedOn(thread, 0);
+    const dwellersOwn = (index, thread)=>(dweller === null ? index === comingTo
+        : index === dwellsOn && thread !== dweller && windowsRested === 0) && allowedOn(thread, 0);
     /** Whether another executor may take `thread` once it is free. @param {any} thread
      * @param {any[]} remotes */
     const takenElsewhere = (thread, remotes)=>{
@@ -2125,7 +2176,9 @@ export function createScheduler(options){
             if (filling !== null && dweller === null)
             {
                 const row = threadFields.numbers(filling);
-                need.crowded(row[CROWDED] - row[WINDOW_CROWDED]);
+                // Less what its calls would cost it there: that much another would not save.
+                need.crowded(Math.max(0, row[CROWDED] - row[WINDOW_CROWDED]
+                    - callsCost(filling)));
             }
             noteWindow(at - needLooked);
         }
@@ -3019,12 +3072,16 @@ export function createScheduler(options){
      * executor when its sound thread took this one's turn, and drew a fifth
      * fewer frames -- or its runs elsewhere have ended with this executor
      * calling it back (`COUPLED`), the two taking turns rather than running
-     * at once. Such threads take turns here, as on one processor.
+     * at once. Such threads take turns here, as on one processor. Nor does the one that fills
+     * this executor go in passing: it goes for good, once its code is there (`settleDweller`).
+     * Sent over a slice at a time as another opened, it stood in frames of a third of a second.
      *
      * @param {any} thread
      */
     const keptHere = thread=>allowedOn(thread, 0)
-        && (concentrated || coupledNow(thread) > COUPLED
+        && (concentrated || thread === caller
+        || thread === filling && dweller === null && options.fillerBeside !== false
+        || coupledNow(thread) > COUPLED
         || thread.crossSeen === true && threadFields.numbers(thread)[CROSS] > HOST_BOUND);
 
     /**
@@ -4611,7 +4668,7 @@ export function createScheduler(options){
                     crowd: need.crowd() },
                 executorNeed: { share: need.share(), lostMs: Math.round(need.lost()),
                     lost: needs.lost.join(' '), accounts: needs.accounts.join(' '),
-                    soonAgain: needs.soonAgain,
+                    soonAgain: needs.soonAgain, stays: caller?.name ?? null,
                     changes: needs.changes.map(({ at, index, opened, lostMs })=>
                         ({ atMs: Math.round(at - together.first * 1000), index, opened, lostMs })),
                     spun: Object.fromEntries(needs.spun) },

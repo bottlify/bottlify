@@ -389,9 +389,9 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
  * came back within a minute, and the threads that ran whole windows with no call into the host:
  * one that spins looks like one that computes, and may have had an executor for nothing.
  *
- * @param {{ soonAgain: number, changes: { atMs: number, index: number, opened: boolean,
- *     lostMs: number }[], spun: Record<string, number>, lost?: string, accounts?: string } | null
- *     | undefined} need
+ * @param {{ soonAgain: number, stays?: string | null, spun: Record<string, number>,
+ *     changes: { atMs: number, index: number, opened: boolean, lostMs: number }[],
+ *     lost?: string, accounts?: string } | null | undefined} need
  *     The scheduler's `executorNeed`.
  * @param {{ bytes: number, refused: number } | null} [room]  The cpu layer's `executorRoom`.
  * @returns {string[]}
@@ -407,9 +407,11 @@ export function describeNeed(need, room = null){
         return opened ? `${index} asked for ${at}, ${(lostMs / 1000).toFixed(1)
         } s lost for want of it` : `${index} let go ${at}`;
     });
+    const stays = need.stays ? `; ${need.stays} stays on the process's own for its calls` : '';
+    const pages = room === null ? '' : `; their pages ${Math.round(room.bytes / 1048576)
+    } MiB, none free for one ${room.refused} times`;
     return [`executors by need: ${changes.join('; ') || 'none asked for or let go'}; ${
-        need.soonAgain} back within a minute${room === null ? '' : `; their pages ${
-        Math.round(room.bytes / 1048576)} MiB, none free for one ${room.refused} times`}`,
+        need.soonAgain} back within a minute${stays}${pages}`,
     ...need.lost ? [`  lost for want of one as each second ended, in tenths of a second: ${
         need.lost}`] : [],
     ...need.accounts ? [`  each second, by executor, M instructions / per cent interpreted /`

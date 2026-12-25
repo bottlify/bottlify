@@ -134,6 +134,9 @@ const OPENINGS_KEPT = 32;
 /** How long an executor may take the program's code before a thread is put on it all the same:
  * the rest comes as that one runs. */
 const WARM_MOST_MS = 2000;
+/** And before the thread that fills the process's own moves there (`codeOn`): it runs well where it
+ * is, and each region it had to take as it met it stood in its frames. How long that holds. */
+const WARM_MOVE_MS = 10_000, CODE_HOLDS_MS = 3000;
 
 /**
  * The guest instructions slices that ran their whole budget must have retired
@@ -550,6 +553,7 @@ export function createCpuModule(){
              *          baseBlock: Uint8Array | null, baseView: DataView | null,
              *          stacks: [number, number][], backs: [boolean, number, number, string?][],
              *          lent: import('./engine.js').TranslatorPort[], remotes: any[], ready: any[],
+             *          coded: WeakMap<any, { asked: boolean, at: number }>,
              *          sinceFeed: number,
              *          openExecutor: ((index: number) => Promise<any>) | null,
              *          opening: Map<number, Promise<void>>, unopened: Set<number>,
@@ -593,6 +597,7 @@ export function createCpuModule(){
                 cork: null,
                 remotes: [],
                 ready: [],
+                coded: new WeakMap(),
                 // How an executor past the process's own is opened, those being
                 // opened, and those that failed to open: opened when a thread
                 // wants one (`wantExecutor`), not all at the start.
@@ -947,6 +952,42 @@ export function createCpuModule(){
                 remote.warm(list, WARM_MOST_MS).then(ready, (/** @type {any} */ error)=>
                     ready({ listed: list.length / 2, taken: 0, refused: 0,
                         failed: String(error?.message ?? error) }));
+            };
+            /** @param {any} remote @param {{ asked: boolean, at: number }} known */
+            const takeCode = async(remote, known)=>{
+                known.asked = true;
+                try
+                {
+                    await remote.warm(state.host.enteredLately(), WARM_MOVE_MS);
+                }
+                catch {
+                    // Its executor went: no thread goes there.
+                }
+                known.asked = false;
+                known.at = performance.now();
+            };
+            /**
+             * Whether executor `index` has the code the program runs lately, for a thread about to
+             * move there; where not known, it is asked to take it, and says so a while later.
+             * @param {number} index
+             */
+            const codeOn = index=>{
+                const remote = executorAt(state.ready, index);
+                if (!remote?.warm || state.host?.enteredLately === undefined)
+                {
+                    return true;
+                }
+                const known = state.coded.get(remote) ?? { asked: false, at: -Infinity };
+                state.coded.set(remote, known);
+                if (performance.now() - known.at < CODE_HOLDS_MS)
+                {
+                    return true;
+                }
+                if (!known.asked)
+                {
+                    takeCode(remote, known);
+                }
+                return false;
             };
             const wantExecutor = (/** @type {number} */ index)=>{
                 const open = state.openExecutor;
@@ -2027,6 +2068,7 @@ export function createCpuModule(){
                 },
                 wantExecutor: (/** @type {number} */ index)=>wantExecutor(index),
                 releaseExecutor: (/** @type {number} */ index)=>releaseExecutor(index),
+                codeOn: (/** @type {number} */ index)=>codeOn(index),
                 /** Whether they open as they are needed, not all at the start. */
                 executorsByNeed: ()=>config?.eagerExecutors !== true,
                 /** What each open executor ran so far, by its index: instructions, those of them

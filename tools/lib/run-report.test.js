@@ -61,6 +61,8 @@ test('when executors came by need and went is said with what was lost, and who s
         ['executors by need: none asked for or let go; 0 back within a minute']);
     assert.match(describeNeed({ soonAgain: 0, spun: {}, changes: [] },
         { bytes: 12 * MIB, refused: 3 })[0], /; their pages 12 MiB, none free for one 3 times$/);
+    assert.match(describeNeed({ soonAgain: 0, spun: {}, changes: [], stays: 'main' })[0],
+        /; main stays on the process's own for its calls$/);
     assert.match(describeNeed(null)[0], /not measured/);
 });
 
