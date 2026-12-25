@@ -15,6 +15,8 @@
  *   --write   keep the counts found in `region-makes.json`
  *   --list    the functions that make most, N of them (30)
  *
+ * A list that grows is counted once, however often its room is made anew (`length = 0` gives the
+ * room up): `heap-sites.mjs` shows those, under `push`.
  * Counted on the second pass, so what is made once a thread is not in it. Fails where a function
  * makes more than it is kept to, and where the whole is under what is kept: the gain is kept.
  */

@@ -37,13 +37,50 @@ export const ValType = Object.freeze({
 /** The block type of a block that leaves nothing on the stack. */
 export const EMPTY = 0x40;
 
+/**
+ * The types of a function's locals, by a function after another: emptied, it keeps its room, where
+ * a list set to no length gives it up and grows from nothing again.
+ */
+export class LocalTypes {
+    types = new Uint8Array(256);
+    length = 0;
+
+    clear(){
+        this.length = 0;
+    }
+
+    /** @param {number} type */
+    push(type){
+        if (this.length === this.types.length)
+        {
+            const { types } = this;
+            this.types = new Uint8Array(2 * types.length);
+            this.types.set(types);
+        }
+        this.types[this.length++] = type;
+    }
+
+    /** @param {number} index */
+    at(index){
+        return index < this.length ? this.types[index] : undefined;
+    }
+
+    /** @param {number} index @param {number} type */
+    set(index, type){
+        this.types[index] = type;
+    }
+}
+
+/** What a function's locals are given as: a list of their types.
+ * @typedef {{ readonly length: number, at(index: number): number | undefined }} Locals */
+
 /** Wasm declares runs of equal types. The run count precedes their lengths.
- * @param {number[]} locals */
+ * @param {Locals} locals */
 function declarations(locals){
     let runs = 0;
     for (let i = 0; i < locals.length; i++)
     {
-        if (i === 0 || locals[i] !== locals[i - 1])
+        if (i === 0 || locals.at(i) !== locals.at(i - 1))
         {
             runs++;
         }
@@ -52,11 +89,12 @@ function declarations(locals){
     for (let i = 0; i < locals.length;)
     {
         const first = i++;
-        while (i < locals.length && locals[i] === locals[first])
+        const type = /** @type {number} */ (locals.at(first));
+        while (i < locals.length && locals.at(i) === type)
         {
             i++;
         }
-        appendUnsigned(declared, i - first).push(locals[first]);
+        appendUnsigned(declared, i - first).push(type);
     }
     return declared;
 }
@@ -1711,7 +1749,7 @@ export class ModuleBuilder {
 
     /**
      * @param {number} typeIndex
-     * @param {number[]} locals  value types, one entry per local
+     * @param {Locals} locals  value types, one entry per local
      * @param {Body | Uint8Array} body  a finished body, which the module takes with its
      *     `end` and releases (`Body.release`); or a body's bytes as `Body.toBytes()` gives
      *     them, copied
