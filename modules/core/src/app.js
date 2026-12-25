@@ -3720,7 +3720,8 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
  * life: a word per drive letter, raised by every change to the drive, and the
  * sharing every open is settled against (`volume-link.js`).
  *
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     identity: import('@bottlify/cellar').Identity }} run
  * @returns {{ revisions: Int32Array, sharing: any, sharingMemory: Int32Array }}
  */
@@ -4017,7 +4018,7 @@ async function startApp(options, onFailure){
     // memory and that turn - the page's link, the pacing - is made once, for every
     // machine of the run on this thread (`onRunMemory`).
     const turnBell = openDoorbell(createDoorbell({ memory: run.memory,
-        at: run.place(doorbellBytes()) }));
+        at: run.place(doorbellBytes(), { name: 'turn' }) }));
     // Only settlement matters. Mapping the wake reason to void costs another promise per turn.
     const turn = /** @type {() => Promise<void>} */ (turnBell.turn);
     const nap = napOn(turnBell);

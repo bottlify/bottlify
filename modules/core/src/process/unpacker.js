@@ -24,7 +24,8 @@ const LOSSES = 3;
  * once idle: a browser's inflate runs on the thread that asks, and held the engine's 2 ms for
  * each block of 256 KiB.
  *
- * @param {{ memory: any, place: (bytes: number) => number, give: (at: number) => void,
+ * @param {{ memory: any,
+ *     place: (bytes: number, options?: { name?: string }) => number, give: (at: number) => void,
  *     open?: typeof openWorker, idleMs?: number }} deps  `memory`: the run's; `place`: zeroed
  *     bytes of it for the words blocks are handed over by, while a worker is open
  */

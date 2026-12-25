@@ -621,7 +621,7 @@ function queueEntry(host, source, count){
     let at;
     try
     {
-        at = run.place(count);
+        at = run.place(count, { name: 'pipe' });
     }
     catch (e){
         if (e instanceof RoomRefused || e instanceof NoRoom)
