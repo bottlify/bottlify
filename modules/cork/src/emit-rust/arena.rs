@@ -30,6 +30,29 @@ impl Arena {
         self.used = 0;
     }
 
+    /// Where the next table goes, to take back to (`back_to`) all taken after.
+    pub fn mark(&self) -> usize {
+        self.used
+    }
+
+    /// Gives back what was taken since `mark`: nothing may read it after.
+    pub fn back_to(&mut self, mark: usize) {
+        self.used = mark;
+    }
+
+    /// Gives back what a list, the last thing taken, did not fill.
+    pub fn trim<E: Copy>(&mut self, list: &mut Vek<E>) {
+        list.t = list.t.part(0, list.n);
+        self.used = list.t.p as usize + list.n * size_of::<E>() - self.at as usize;
+    }
+
+    /// The items again at the end of what is taken, from where they lie past it.
+    pub fn settle<E: Copy>(&mut self, from: T<E>) -> T<E> {
+        let to = self.room(from.len());
+        unsafe { core::ptr::copy(from.p, to.p, from.len()) };
+        to
+    }
+
     /// A table whose items hold whatever lay there.
     pub fn room<E: Copy>(&mut self, count: usize) -> T<E> {
         let align = align_of::<E>();
@@ -171,6 +194,9 @@ impl<E: Copy> Vek<E> {
     #[inline(always)]
     #[track_caller]
     pub fn push(&mut self, item: E) -> usize {
+        if self.n == self.t.len() {
+            crate::out_of_room();
+        }
         self.t[self.n] = item;
         self.n += 1;
         self.n - 1

@@ -89,6 +89,8 @@ pub enum Why {
 const ANSWER: usize = 39;
 static mut OUT: [u32; ANSWER] = [0; ANSWER];
 static mut ARENA: Arena = Arena::new();
+/// A region is being emitted: still so as the next begins where the last one was left halfway.
+static mut WITHIN: bool = false;
 
 /// What a module is emitted under, where JavaScript writes it.
 static mut CONFIG: [u32; config::WORDS] = [0; config::WORDS];
@@ -116,7 +118,12 @@ pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u
     let config = config::Config::of(unsafe { &*addr_of!(CONFIG) });
     let told = T::over(at as *mut u32, words);
     let code = T::over(unsafe { at.add(4 * words) }, bytes);
+    if unsafe { WITHIN } {
+        region::close_all();
+    }
+    unsafe { WITHIN = true };
     let (why, detail) = region::translate_formed(arena, config, told, code, copies != 0, out);
+    unsafe { WITHIN = false };
     out[0] = why as u32;
     out[1] = detail;
     out[0]

@@ -9,8 +9,9 @@
  * tell it with their batches and a runtime adds it up.
  */
 
-/** The bytes a worker's emitter lies in: its tables come to 4.5 MB at the most measured. */
-export const RUST_BYTES = 8 << 20;
+/** The bytes a worker's emitter lies in: 320 KB its own, and its tables, 1 MB for the largest
+ * region of the corpus and 166 KB for half of them. One past it is the JavaScript's. */
+export const RUST_BYTES = 2 << 20;
 
 const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
 /** By emitter its regions, their code's bytes and the time; by why, and by the layers a region

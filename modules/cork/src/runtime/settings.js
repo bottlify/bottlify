@@ -401,7 +401,7 @@ export const SETTINGS = {
     emitRust: { kind: 'test', value: /** @type {boolean | 'counted'} */ (false),
         doc: 'The trial emitter in Rust asked first for each region a translation worker emits,'
             + ' the JavaScript taking what it leaves: the same modules (`emitters` in the'
-            + ' diagnostics). Each worker takes 8 MiB of the run\'s memory for it, touched as'
+            + ' diagnostics). Each worker takes 2 MiB of the run\'s memory for it, touched as'
             + ' far as a region needs. `\'counted\'`: the JavaScript alone, counted as with it.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'

@@ -141,6 +141,11 @@ pub mod name {
 /// was there, so that between regions all are 0.
 static mut OPEN_AT: [u16; name::COUNT] = [0; name::COUNT];
 
+/// Every control closed, after a region that was left in the middle.
+pub fn close_all() {
+    unsafe { (*core::ptr::addr_of_mut!(OPEN_AT)).fill(0) }
+}
+
 // The state block's fields, from where it begins.
 const EIP: u32 = 32;
 const PREVIOUS_IP: u32 = 36;
@@ -604,7 +609,12 @@ fn emit_formed<'a>(arena: &'a mut Arena, formed: &Region, config: Config, copied
         // Under the hash the copies go back into the region: its place is taken before theirs.
         copies = Some(config.first + config.hash as u32);
         function = config.first + !config.hash as u32;
+        // Both functions read the ways the edges keep: made before what the first gives back.
+        e.layout.edges.hints(e.arena);
+        let mark = e.arena.mark();
         e.emit_function(true, None, function);
+        // The region's own takes the room its working tables had.
+        e.module.functions[0].settle(e.arena, mark);
     }
     e.emit_function(false, copies, function);
     if e.why.0 != Why::Emitted { Err(e.why) } else { Ok((e, function, copies)) }
@@ -906,10 +916,12 @@ fn record_at_end(code: &[Ins]) -> Option<Record> {
 /// so one of these stays short of it.
 const CODE_MOST: usize = 1024;
 
-/// Room in a function for the ways out, the fix-ups and the marks a region may need.
-fn rows_for(region: &Region) -> usize {
+/// What a function's tables are sized by: its instructions and blocks, eight times over where
+/// that was not enough.
+fn units_of(region: &Region, roomy: bool) -> usize {
     let code: usize = region.blocks.items().iter().map(|block| block.count as usize).sum();
-    16 * code + 16 * region.blocks.len() + 4 * region.table_entries.n + 1024
+    let units = code + 2 * region.blocks.len() + 2 * region.table_entries.n + 64;
+    if roomy { 8 * units } else { units }
 }
 
 impl<'a> Emitter<'a> {
@@ -1058,10 +1070,11 @@ impl<'a> Emitter<'a> {
     /// Readies a function's own state: the region's, or its loops' blocks' (`copies`).
     fn begin(&mut self, copies: bool) {
         let count = self.region.blocks.len();
-        let rows = rows_for(&self.region);
+        let units = units_of(&self.region, self.cfg.roomy);
+        let bytes = if self.x87.plan.is_some() { 192 } else { 64 };
         self.copy_function = copies;
-        self.b = Body::new(self.arena, 64 * rows, rows);
-        self.locals = self.arena.list(4096);
+        self.b = Body::new(self.arena, bytes * units, units);
+        self.locals = self.arena.list(256 + units / 2);
         LOCALS.iter().for_each(|&kind| { self.locals.push(kind); });
         if self.cfg.placed {
             // ebx's: its parameter carries the range.
@@ -1073,9 +1086,9 @@ impl<'a> Emitter<'a> {
         self.byte_locals = [-1; 4];
         self.controls = self.arena.list(4 * count + 64 + self.region.table_entries.n);
         self.guard_at = -1;
-        self.deferred = self.arena.list(rows);
-        self.exits = self.arena.list(rows);
-        self.fixed_frames = self.arena.list(1024);
+        self.deferred = self.arena.list(2 * units);
+        self.exits = self.arena.list(units);
+        self.fixed_frames = self.arena.list(units.min(1024));
         self.stack_delta = -1;
         self.uses_stack_delta = false;
         self.stack_proofs = self.arena.table(count, false);
@@ -1095,7 +1108,7 @@ impl<'a> Emitter<'a> {
         self.kills = self.arena.table(count, None);
         self.sites = self.arena.list(count + 1);
         self.last_site = self.arena.table(count, -1);
-        self.points = self.arena.list(rows);
+        self.points = self.arena.list(units);
         self.segment = None;
         self.segments_begun = false;
         self.stores_outside = false;
