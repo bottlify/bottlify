@@ -95,12 +95,16 @@ export function pointerWidth(size = 4){
  * the high one a 64-bit call carries beside it (the bridge's `args.high`). A
  * space's image and its data lie past 4 GiB (cork's `spaceLayout`); in a
  * 32-bit process, or a 64-bit one in 4 GiB, the high half is zero and this is
- * the low dword unsigned.
+ * the low dword unsigned, and not a sum with zero: V8 has that as a double, made anew each
+ * time it is read from where a program's handler keeps it.
  *
  * @param {number[] & { high?: number[] }} args @param {number} index
  */
-export const pointerArg = (args, index)=>(args.high?.[index] ?? 0) * 2 ** 32
-    + lowDword(args[index]);
+export const pointerArg = (args, index)=>{
+    const high = args.high?.[index];
+    const low = lowDword(args[index]);
+    return high ? high * 2 ** 32 + low : low;
+};
 
 /** The highest address a program may hold on 32-bit Windows, or one not large-address aware. */
 const LOW_USER_TOP = 0x7ffeffff;
