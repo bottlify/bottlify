@@ -3515,3 +3515,10 @@ goes before, and so does a rate of calls that keeps it here (`HOST_BOUND`). Two 
 stay as they are. On the owner's machine, two executors, one pair each, the first thread put there
 from its start: Doom 3 34 to 36 frames a second for 25 to 27, System Shock 6.65 for 3.54. Whether
 another program loses by it is not measured: `cpu.fillerBeside: false` puts it back. *2026-12-25.*
+
+**A344. A handle is its low dword, whatever a 64-bit program put above it.** Windows takes a
+handle's 32 bits but refuses a pseudo-handle whose upper half is not its sign: (HANDLE)0xffffffff,
+or that with a bit above it, is ERROR_INVALID_HANDLE where -1 is the process (Wine's kernel32
+process.c, test_Handles). Here all of them are the process. Refusing would be a test of every handle
+of every 64-bit call, on the hottest road from the program into the engine, to turn down what does no
+harm. To be taken again when a program is met that relies on the refusal. *2026-12-25.*
