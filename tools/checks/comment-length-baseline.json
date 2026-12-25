@@ -1092,7 +1092,7 @@
  "modules/cork/src/runtime/cache.js": 4,
  "modules/cork/src/runtime/code-writes.js": 3,
  "modules/cork/src/runtime/diagnostics.js": 4,
- "modules/cork/src/runtime/emit-built.js": 6,
+ "modules/cork/src/runtime/emit-built.js": 3,
  "modules/cork/src/runtime/entries.js": 1,
  "modules/cork/src/runtime/forming.js": 1,
  "modules/cork/src/runtime/layout.js": 11,

@@ -66,7 +66,7 @@ errors -- what the engine did not do:
 1 imports nothing claimed:
   mscoree.dll  (1)
 
-frames: 4 mapped (1 paged out) in 2 runs of one delta, 1 distinct deltas; the largest 4 at 0xc1710000; frames/runs by kind: own 4/2, lent 0/0, shared 0/0, unknown 0/0, past 0/0, null 65531/3; backed since open: map 3, ZERO 1, fill 1, disk 0, lend 0; placement: alternate 0, single takes 0, spaces 1
+frames: none has a home, code reads the frame table; 4 mapped (1 paged out) in 2 runs of one delta, 1 distinct deltas; the largest 4 at 0xc1710000; frames/runs by kind: own 4/2, lent 0/0, shared 0/0, unknown 0/0, past 0/0, null 65531/3; backed since open: map 3, ZERO 1, fill 1, disk 0, lend 0; placement: alternate 0, single takes 0, spaces 1
 frame audit: 0 of 3890 entries disagree with their frame
     relinked functions: 40: taken 40; held for records on the disk 1 chunks, 10 ms, longest 10 ms; 0 records not there, 0 not waited for
     module lives: instances 41 made, 0 collected, 41 alive, 31 past the 10 held; compiled 41 made, 41 alive; held by kind: batch 4 (5 regions), relinked 5 (35 regions), adopted 1 (16 regions)

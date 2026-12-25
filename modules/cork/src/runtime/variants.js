@@ -41,8 +41,8 @@ const HELD_OWN = 64;
  * half as many instructions again for good.
  */
 const HELD_SPAN = 2 ** 25;
-/** Accesses of a flat region the interpreter made in place of the run, in one span, before the
- * region reads the frame table. */
+/** Accesses of a flat region the interpreter made in place of the run before the region reads
+ * the frame table: ever, as one that misses once a frame does so for good. */
 const RUN_MISSES = 8;
 /** The pages of the low 4 GiB, all a stack lies on. */
 const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
@@ -136,7 +136,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         }
         if (going.length)
         {
-            unpublish(going);
+            unpublish(going, 'form');
         }
         return going;
     };
@@ -414,7 +414,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         }
         if (going.length > 0)
         {
-            unpublish(going);
+            unpublish(going, 'form');
         }
     };
 
@@ -479,7 +479,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
             if (i > 0)
             {
                 seamStops.set(keyOf(record.entry, record.entryTop), block.instructions[i].eip);
-                unpublish([record]);
+                unpublish([record], 'form');
                 return record;
             }
         }
@@ -515,7 +515,6 @@ export function createVariants(state, onStackChecks, onFramesMapped){
      * @returns {RegionRecord[]}  those that went, one a top it is entered at
      */
     const runMissed = (eip, mark)=>{
-        const span = Math.floor(rt.corkRetired / HELD_SPAN);
         counts.runMisses++;
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>{
             if (!record.flat || regionMark(record.entry) !== mark
@@ -524,8 +523,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
             {
                 return false;
             }
-            record.runMisses = record.runSpan === span ? (record.runMisses ?? 0) + 1 : 1;
-            record.runSpan = span;
+            record.runMisses = (record.runMisses ?? 0) + 1;
             return record.runMisses >= RUN_MISSES;
         });
         for (const record of going)
@@ -536,7 +534,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         }
         if (going.length > 0)
         {
-            unpublish(going);
+            unpublish(going, 'form');
         }
         return going;
     };
@@ -566,7 +564,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
             ownKeys.add(keyOf(record.entry, record.entryTop));
             counts.windowsOwn++;
         }
-        unpublish(going);
+        unpublish(going, 'form');
         return leaving;
     };
 
@@ -590,7 +588,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         }
         if (going.length > 0)
         {
-            unpublish(going);
+            unpublish(going, 'form');
         }
     };
     /** The shape misses by the address left at, for the diagnostics: how many, at which
@@ -645,7 +643,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         }
         checkedKeys.add(keyOf(record.entry, record.entryTop));
         counts.shapeChecked++;
-        unpublish([record]);
+        unpublish([record], 'form');
         return record;
     };
     /** Whether a formed x87 region is to be translated checked.

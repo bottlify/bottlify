@@ -223,20 +223,29 @@ export function describeHeldTwice(corks){
 
 /**
  * What a run went on making (cork's `madeLog`): a line a minute, by why, and the addresses each
- * reason met most often.
+ * reason met most often; then the wasm made and dead by the minute, and what it died of.
  *
  * @param {Pick<ReturnType<ReturnType<typeof
  *     import('../../modules/cork/src/runtime/made-log.js').createMadeLog>['report']>,
- *     'minutes' | 'again'>} made
+ *     'minutes' | 'again' | 'wasm'>} made
  * @returns {string[]}
  */
-export function describeMade({ minutes, again }){
+export function describeMade({ minutes, again, wasm }){
+    const { made, dead } = wasm;
     return [...Object.entries(minutes).map(([minute, row])=>`minute ${minute}: ${
         Object.entries(row).map(([why, { regions, guest, stored }])=>`${why} ${regions}${
             guest > 0 ? ` (${(guest / 1024).toFixed(0)} KB of code)` : ''}${
             stored > 0 ? `, ${stored} of them stored` : ''}`).join('; ')}`),
     ...Object.entries(again).filter(([, met])=>met.length > 0).map(([why, met])=>
-        `most often ${why}: ${met.map(([at, times])=>`${at} x${times}`).join(', ')}`)];
+        `most often ${why}: ${met.map(([at, times])=>`${at} x${times}`).join(', ')}`),
+    `wasm made ${mib(made)} MiB, of it alive ${mib(made - dead)}: ${
+        made > dead ? `${(made / (made - dead)).toFixed(2)} made to one alive` : 'none alive'}`,
+    ...Object.entries(wasm.minutes).map(([minute, one])=>
+        `wasm of minute ${minute}: made ${mib(one.made)} MiB, dead ${mib(one.dead)}`),
+    ...Object.entries(wasm.deaths).sort(([, a], [, b])=>b.bytes - a.bytes).map(([why, one])=>
+        `died, ${why}: ${one.regions} regions, ${mib(one.bytes)} MiB; never entered ${
+            one.never}, ${mib(one.neverBytes)} MiB; not asked for ${
+            mib(one.alongBytes)}; moved before ${mib(one.againBytes)}`)];
 }
 
 /**
@@ -994,7 +1003,7 @@ export function describeFrameAudit(audit){
  * @param {{ runHomes: any, runLeft: any }} cork
  */
 export function describeRun({ runHomes, runLeft }){
-    const homes = (/** @type {any} */ at)=>`${at.strays} frames off their homes,`
+    const homes = (/** @type {any} */ at)=>`${at.strays} frames off homes of their own,`
         + ` ${at.kept} of them for what others have there${at.kept === 0 ? ''
             : ` in ${at.pieces} pieces: ${at.largest.map((/** @type {any} */ one)=>
                 `${one.length} at 0x${(one.frame * 0x10000).toString(16)}`).join(', ')}`};`
@@ -1007,7 +1016,8 @@ export function describeRun({ runHomes, runLeft }){
 }
 
 /**
- * A run can cross kinds. Backing counts include pages since evicted.
+ * The share at home is what flat code reaches; the rest goes by the frame table. A run can
+ * cross kinds. Backing counts include pages since evicted.
  * @param {any} runs @param {any} [backing]
  */
 export function describeFrames(runs, backing){
@@ -1029,7 +1039,10 @@ export function describeFrames(runs, backing){
         ? Object.entries(/** @type {Record<string, number[]>} */ (backing.callers))
             .map(([name, counts])=>`${name} ${counts.join('/')}`).join(', ') || 'none'
         : 'not measured';
-    return `frames: ${runs.mapped} mapped (${runs.away} paged out) in`
+    const all = runs.mapped + runs.away;
+    const homes = runs.home === undefined ? 'none has a home, code reads the frame table'
+        : `at home ${all === 0 ? 'none' : `${(100 * runs.home / all).toFixed(1)} %`} of ${all}`;
+    return `frames: ${homes}; ${runs.mapped} mapped (${runs.away} paged out) in`
         + ` ${runs.runs} runs of one delta,`
         + ` ${runs.deltas} distinct deltas; the largest ${largest || 'none'};`
         + ` frames/runs by kind: ${kinds}; ${history}; host map/unmap by caller: ${callers}`;

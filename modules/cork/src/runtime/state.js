@@ -298,9 +298,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {number} [entryMisses]  held before the first instruction
  * @property {number} [heldMisses]  the times it left held in the span of instructions below
  * @property {number} [heldSpan]  the span it last left held in (`HELD_SPAN` in variants.js)
- * @property {number} [runMisses]  accesses it left for that its space's run does not have, in
- *     the span `runSpan` (`runMissed`)
- * @property {number} [runSpan]
+ * @property {number} [runMisses]  accesses it left for that its space's run does not have
  * @property {number} [floatMisses]  its float results that were not the processor's
  * @property {number} [shapeMisses]  its entries' tests that failed
  * @property {[number, number[]][]} [targets]  by indirect call, the callees formed into it
@@ -355,10 +353,11 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  */
 
 /**
- * A region a batch publishes later (`publishOn`): it, its translation and its module's instance,
+ * A region a batch publishes later (`publishOn`): it, its translation, which begins at `at` of
+ * `words` (`record-words.js`), and its module's instance,
  * or null for a store hit of a module to compile first, by its `source` (`instanceFor`). With
  * `relink`, `one` runs and moves to the instance; `keep`, one made anew goes to the store.
- * @typedef {{ one: any, built: any, instance: WebAssembly.Instance | null,
+ * @typedef {{ one: any, words: Uint32Array, at: number, instance: WebAssembly.Instance | null,
  *     source?: string | object, bytes?: StoredModule,
  *     relink?: { store: any, key: string | undefined, options?: string },
  *     keep?: { store: any, key: string | undefined, options?: string } }} Waiting
@@ -398,12 +397,12 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * keys before they were formed (`recordBefore`). `firsts`: those no store holds, which the
  * translator is to form (`first-asked.js`), null where they are formed here. Decoding replaces
  * an owned record with its metadata. A borrowed record only ever contributes metadata.
- * @typedef {Uint8Array | import('./cache.js').CachedRegion | null} Candidate
+ * @typedef {Uint8Array | import('./cache.js').StoredRegion | null} Candidate
  * @typedef {{ fetched: boolean,
- *     cached: (import('./cache.js').CachedRegion | null)[], wanted: string[] | null,
+ *     cached: (import('./cache.js').StoredRegion | null)[], wanted: string[] | null,
  *     modules: Map<string, Uint8Array | WebAssembly.Module | null>, done: boolean,
  *     keys?: string[] }} Lookup
- * @typedef {{ batch: [number, number][], next: number, formed: any[],
+ * @typedef {{ batch: number[], next: number, formed: any[],
  *     covered: Set<number>, ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
  *     known?: Map<string, Candidate>, asked?: number[], askedMode?: number,

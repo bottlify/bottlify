@@ -157,8 +157,9 @@ export function engineContractProblem(engineModule, url){
  *     low block retires its own unchecked stack translations.
  * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
  *     from then on, whichever executor of the process found that it has to.
- * @property {(labels: ArrayLike<number>) => void} [onPublished]  Told the block starts of a
- *     region that has entries from now on, each before its label. The host counts them anew:
+ * @property {(words: Uint32Array, from: number, to: number) => void} [onPublished]  Told the
+ *     block starts of a region that has entries from now on, each before its label, in
+ *     `words` from `from` to `to`, lent for the call. The host counts them anew:
  *     they are met interpreted again only at another x87 top or once the region is gone, and a
  *     count that stood at its most told of neither.
  * @property {WebAssembly.Memory} memory  The layer's memory.
@@ -246,7 +247,7 @@ export function engineContractProblem(engineModule, url){
  *     brought each copy (`copies` in the figures).
  * @property {boolean} [heldDigests]  A diagnostic: every held module and region by a digest, with
  *     its wasm bytes (`heldDigests` in the figures).
- * @property {boolean} [madeLog]  A diagnostic: the regions published by the minute and by why
+ * @property {boolean} [madeLog]  A diagnostic: the regions published and what they died of
  *     (`madeLog` in the figures).
  * @property {boolean} [regionRows]  A diagnostic: every live region, what it holds and what
  *     forming it was told (`regionRows` in the figures).
@@ -321,9 +322,9 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [translate]       Test-only: false keeps the translator off, so a run
  *     is the interpreter tier's alone. Default true.
  * @property {boolean} [crossTailCalls]  False keeps every tail call inside its instance, a
- *     transfer to another module's region entered by the runtime's loop; `withoutFaultingTailCalls`
- *     sets it, with `dispatch`, where asked, for an iPhone whose WebKit faults on one into another
- *     instance (HACK until iOS ships https://github.com/WebKit/WebKit/pull/76671).
+ *     transfer to another region entered by the runtime's loop, a guest call still a wasm call;
+ *     `withoutFaultingTailCalls` sets it, where asked, for an iPhone whose WebKit faults on one
+ *     into another instance (HACK until iOS ships https://github.com/WebKit/WebKit/pull/76671).
  * @property {number} [callDepth]  With `callReturn`, how many calls made as wasm calls may wait
  *     at once, each a region's frames on the worker's stack; a deeper call leaves for the
  *     runtime's loop and its callers return through the entry hash. Unset, measured from the

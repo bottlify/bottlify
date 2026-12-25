@@ -17,6 +17,7 @@ import { measuredCallDepth } from './stack-probe.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { threadCpuMs } from '../../../../tools/fixtures/cpu-time.mjs';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { RowWriter } from './batch-rows.js';
 
 /** Why a test of the entry hash cannot run here. */
 const NO_TAIL_CALLS = 'this host\'s wasm has no tail calls: every region leaves for the host'
@@ -3732,6 +3733,41 @@ test('without tail calls into another instance, a transfer out of the module is 
     assert.equal(inside.left, (await run({}, false)).left, 'no transfer left the module');
 });
 
+test('without tail calls into another instance a guest call is a wasm call into it all the same:'
+    + ' the loop is not gone through, and the answers are the ordinary ones', async t=>{
+    if (!probeFeatures().tailCalls)
+    {
+        t.skip(NO_TAIL_CALLS);
+        return;
+    }
+    /** @param {Record<string, unknown>} config */
+    const run = async config=>{
+        const m = machine({ leafCalls: false, mergeAfter: 0, ...config });
+        m.write(CODE, callLoop(1000));
+        m.setReg(4, 0x80000);
+        for (const entry of [CODE + 14, CODE])
+        {
+            m.runtime.noteHot(entry);
+            assert.equal(await m.runtime.translatePending(), 1, 'a module each');
+        }
+        let left = 0;
+        let exit = m.runtime.run(m.runtime.entryOf(CODE), 1_000_000);
+        for (; exit.kind === 'untranslated' && left < 10_000; left++)
+        {
+            exit = m.runtime.run(m.runtime.entryOf(m.eip()), 1_000_000);
+        }
+        assert.equal(exit.kind, 'halt');
+        return { edx: m.reg(2), ecx: m.reg(1), esp: m.reg(4), counter: m.counter(), left };
+    };
+    const ordinary = await run({});
+    assert.equal(ordinary.edx, 1000);
+    assert.equal(ordinary.left, 0);
+    assert.deepEqual(await run({ crossTailCalls: false }), ordinary);
+    assert.deepEqual(await run({ crossTailCalls: false, callDepth: 1 }), ordinary, 'one deep');
+    const deep = await run({ crossTailCalls: false, dispatch: true });
+    assert.ok(deep.left >= 1000, `a placed module has no such call: ${deep.left}`);
+});
+
 test('a placed module whose regions have all gone gives its range of the table back', async t=>{
     if (!probeFeatures().tailCalls)
     {
@@ -4221,7 +4257,8 @@ test('an indirect call whose callees are spread is sampled until it comes due, t
     // formed in would not pay for the compares the other half of the calls make
     // (`calleesWorth`). Looked at once there are eight samples for each of those.
     const loop = spreadLoop(1600);
-    const { m, run, counted } = await profiledLoop({}, loop, 1600 + 25 * 2016);
+    const { m, run, counted } = await profiledLoop({ madeLog: true }, loop,
+        1600 + 25 * 2016);
     assert.equal(await counted(), 1600, 'every call counted while the profile is on');
     // The samples by hand, every callee as often as any other: the profile's own are
     // the last calls of each run of the loop, the same few callees every time.
@@ -4247,6 +4284,9 @@ test('an indirect call whose callees are spread is sampled until it comes due, t
     const d = m.runtime.diagnostics();
     assert.equal(d.reforms, 1);
     assert.equal(d.prediction?.quiet, 1);
+    const { minutes, wasm } = /** @type {any} */ (d).madeLog;
+    assert.deepEqual([minutes[0].quieted?.regions, minutes[0].calls, wasm.deaths.quieted?.regions,
+        wasm.deaths.calls], [1, undefined, 1, undefined], 'not for callees it got');
     assert.equal(await counted(), 0, 'formed again, the call is not counted');
     for (let i = 0; i < 16; i++)
     {
@@ -5403,8 +5443,7 @@ function doubting(m, asking = ()=>{}){
             asked.push(data);
             asking(asked.length);
             queueMicrotask(()=>answer?.({ id: data.id, batch: { module: new Uint8Array(0),
-                results: data.relink.jobs.map(()=>({ ok: false, message: 'changed' })),
-                emitMs: 0, encodeMs: 0 } }));
+                rows: failedRows(data.relink.jobs.length), emitMs: 0, encodeMs: 0 } }));
         },
         onMessage: (/** @type {(data: any) => void} */ on)=>{
             answer = on;
@@ -5413,6 +5452,17 @@ function doubting(m, asking = ()=>{}){
         terminate: ()=>{},
     });
     return asked;
+}
+
+/** An answer whose every job formed another region. @param {number} count */
+function failedRows(count){
+    const writer = new RowWriter();
+    writer.begin(count);
+    for (let row = 0; row < count; row++)
+    {
+        writer.failed(row, 'changed');
+    }
+    return writer.end();
 }
 
 /** Asks for the region at an address, and waits for it. @param {ReturnType<typeof machine>} m

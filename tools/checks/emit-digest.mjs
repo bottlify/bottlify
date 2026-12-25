@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { regionModule } from '../../modules/cork/src/region-module.js';
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
-import { corpus, OPTIONS } from '../lib/emit-corpus.mjs';
+import { corpus, OPTIONS, RUN_OPTIONS } from '../lib/emit-corpus.mjs';
 
 await placeTestWorkspace();
 
@@ -63,7 +63,7 @@ for (const { name, code, at, entry } of corpus(32,
     regions === undefined ? undefined : Number(regions),
     sequences === undefined ? undefined : Number(sequences)))
 {
-    OPTIONS.forEach((options, which)=>{
+    [...OPTIONS, ...RUN_OPTIONS].forEach((options, which)=>{
         const { wasm } = regionModule({ code, at, entry, ...options });
         take(`${name}#${which}`, wasm);
     });

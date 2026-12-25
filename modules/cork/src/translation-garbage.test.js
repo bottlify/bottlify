@@ -35,6 +35,7 @@ import { formBatch } from './runtime/first-batch.js';
 import { ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
 import { summaryOf, trackedAt } from './runtime/summary.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
+import { rowOk } from './runtime/batch-rows.js';
 
 const BASE = 0x400000;
 const IMAGE_BYTES = 0x40000;
@@ -48,8 +49,8 @@ const EMITTED = 4 * BATCH;
  * time, and a twentieth (Node 24.22.3, x64).
  */
 const BOUNDS = {
-    x87: { decode: 204, first: 51, form: 328, emit: 111, relink: 139, scout: 53 },
-    x64: { decode: 210, first: 59, form: 345, emit: 132, relink: 164, scout: 58 },
+    x87: { decode: 204, first: 51, form: 328, emit: 110, relink: 135, scout: 53 },
+    x64: { decode: 210, first: 59, form: 345, emit: 126, relink: 159, scout: 58 },
 };
 
 /**
@@ -300,10 +301,13 @@ for (const variant of /** @type {const} */ (['x87', 'x64']))
         let next = 0;
         // As the emitting above, a batch collects garbage within itself.
         const bytes = await heapPerCall(()=>{
-            const { results } = relinkBatch({ jobs: jobs.slice(next * BATCH, (next + 1) * BATCH),
+            const { rows } = relinkBatch({ jobs: jobs.slice(next * BATCH, (next + 1) * BATCH),
                 pages, form }, layout, FEATURES,
             { hash: true, trapPort: 0xb077, resume: true, callReturn: true });
-            assert.ok(results.every(({ ok })=>ok));
+            for (let row = 0; row < rows.count; row++)
+            {
+                assert.ok(rowOk(rows, row));
+            }
             next = next + 1 === batches ? 0 : next + 1;
         }, { calls: batches });
         const perRelinked = bytes * batches / countOf(regions.slice(0, batches * BATCH));
@@ -404,7 +408,7 @@ const VECTORS = [0x0f, 0x28, 0xc1, 0x0f, 0x58, 0xc2, 0x0f, 0x59, 0xcb, 0x0f, 0x1
     0x66, 0x0f, 0xfe, 0xc1, 0x0f, 0xc6, 0xc0, 0x1b, 0x66, 0x0f, 0x6f, 0xd1, 0x0f, 0x57, 0xdb,
     0x66, 0x0f, 0x70, 0xe0, 0x4e, 0x66, 0x0f, 0x7e, 0xc0, 0x66, 0x0f, 0xd4, 0xc1];
 
-for (const [bits, most] of /** @type {const} */ ([[32, 256], [64, 253]]))
+for (const [bits, most] of /** @type {const} */ ([[32, 244], [64, 244]]))
 {
     test(`emitting ${bits}-bit vector code makes at most ${most} bytes an instruction`, async t=>{
         const code = [...VECTORS, ...VECTORS, ...VECTORS, ...VECTORS, 0xc3];
