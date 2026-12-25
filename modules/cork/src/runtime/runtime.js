@@ -27,7 +27,7 @@
  */
 
 import { CallStack } from '../emit/calls.js';
-import { Exit, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/region.js';
+import { Exit, FrameFallback, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/region.js';
 import { RANGE, SHAPE } from '../emit/x87.js';
 import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
@@ -405,6 +405,16 @@ export function createCorkRuntime(env){
                 && retired > 0 && entries.entryOf(view().getUint32(layout.eip, true),
                 view().getUint8(layout.x87Top)) >= 0 ? 'budget' : left;
             exits[kind]++;
+            if (kind === 'budget')
+            {
+                const ended = rt.recordOf.get(entries.entryOf(view().getUint32(layout.eip, true),
+                    view().getUint8(layout.x87Top)));
+                if (ended !== undefined)
+                {
+                    counts.sliceEnds[rt.mapped || (ended.frameFallback ?? 0) & FrameFallback.TABLE
+                        ? 'table' : 'flat']++;
+                }
+            }
             if (leftHeld >= 0 && retired === 0 && kind === 'untranslated')
             {
                 // Nothing run yet: the host's own interpreter takes the instruction.
@@ -753,6 +763,7 @@ export function createCorkRuntime(env){
                     // Which modules ran in it, for the order they go in where memory is short.
                     rt.readMarks();
                 }
+                rt.askFlat();
                 rt.evictCold();
                 const count = translateNow();
                 return count === 0 && !rt.relinkPending() ? emptyBatch : published(count);

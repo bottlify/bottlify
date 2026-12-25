@@ -284,6 +284,15 @@ export const SETTINGS = {
         doc: 'Routines told by their whole code, each a name, an operation and its bytes, and'
             + ' formed as that operation beside the dictionary: Bottlify\'s own C runtime'
             + ' routines, which the app hands it.' },
+    // Ever, and not within a while: a region that misses once a frame does so for good.
+    tableAfter: { kind: 'debug', value: 8,
+        doc: 'Accesses off the space\'s one run a flat region leaves for, before it is formed'
+            + ' again reading the frame table (0: never).' },
+    // A window of `enteredMs` at 430 million instructions a second.
+    tableWait: { kind: 'debug', value: 2 ** 33,
+        doc: 'Instructions of translated code after which a running region that went to the frame'
+            + ' table is tried flat again, its pages home by then or not; four times as many after'
+            + ' each time it went back (0: it stays).' },
     formDepth: { kind: 'debug', value: FORM_DEPTH,
         doc: 'Levels of callees formed in that may keep direct calls of their own (0: leaves'
             + ' alone); 2 and 3 measured slower.' },

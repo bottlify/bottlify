@@ -375,6 +375,59 @@ for (const [where, code] of /** @type {[string, number][]} */ ([['below 4 GiB', 
     });
 }
 
+test('a region gone to the frame table is flat again once its data is home, and is tried less'
+    + ' often each time it goes back; `tableAfter` 0 keeps every region flat', async()=>{
+    /** What a loop of accesses at `rbx` leaves counted, by laps. @param {object} cork
+     * @param {number[]} pointers  each lap's */
+    const laps = async(cork, pointers)=>{
+        const memory = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 } });
+        const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory,
+            memorySize: 2 ** 30, bits: 64, space: 2 ** 33, trapPort: PORT, entryVector: 0x7000,
+            initialStack: START, stack: /** @type {any} */ (THREAD_STACK), closedBelow: FRAME,
+            cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1,
+                worker: false, clock: 'virtual', tableWait: 100_000, ...cork } });
+        for (const at of [CODE, NEAR, ABOVE + NEAR, THREAD_STACK[0]])
+        {
+            assert.ok(h.back(at, at + FRAME));
+        }
+        // L: inc dword [rbx]; dec ecx; jnz L; hlt
+        h.writePhysical(CODE, Uint8Array.of(0xff, 0x03, 0xff, 0xc9, 0x75, 0xfa, 0xf4));
+        h.writeReg64('rsp', BigInt(THREAD_STACK[1] - 0x100));
+        const table = ()=>((h.cork().recordOf(h.cork().entryOf(CODE, 0))?.frameFallback ?? 0)
+            & FrameFallback.TABLE) !== 0;
+        const seen = [];
+        for (const pointer of pointers)
+        {
+            h.writeReg64('rbx', BigInt(pointer));
+            h.writeReg32('ecx', 20_000);
+            h.writeReg32('eip', CODE);
+            h.wake();
+            while (!h.halted())
+            {
+                h.runSlice(1000);
+                h.cork().noteHot(CODE, 0);
+                await h.cork().translatePending();
+            }
+            seen.push(table());
+        }
+        const { runMisses, flatAgain, tabled, sliceEnds } = h.corkFigures();
+        const sum = h.readU32(NEAR) + h.readU32(ABOVE + NEAR);
+        memory.close();
+        assert.equal(sum, 20_000 * pointers.length);
+        return { seen, runMisses, flatAgain, tabled, sliceEnds };
+    };
+    const away = ABOVE + NEAR;
+    const home = await laps({}, [away, NEAR, NEAR, NEAR]);
+    assert.deepEqual(home.seen, [true, false, false, false]);
+    assert.ok(home.sliceEnds.table > 0 && home.sliceEnds.flat > 0, JSON.stringify(home));
+    const never = await laps({}, Array(16).fill(away));
+    assert.ok(never.flatAgain > 1 && never.flatAgain < 5, JSON.stringify(never));
+    const stays = await laps({ tableWait: 0 }, [away, NEAR, NEAR]);
+    assert.deepEqual(stays.seen, [true, true, true]);
+    const flat = await laps({ tableAfter: 0 }, [away, away]);
+    assert.deepEqual([flat.seen, flat.tabled], [[false, false], 0]);
+});
+
 for (const [bits, home] of /** @type {const} */ ([[32, false], [64, false], [32, true],
     [64, true]]))
 {

@@ -261,6 +261,11 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [firstCallBytes]  The wasm body from which on a new region waits for a
  *     translator to compile it, rather than its first call on the engine's thread; the rest of
  *     its batch does not wait. Default 16384.
+ * @property {number} [tableAfter]  Accesses off the space's one run a flat region leaves for before
+ *     it is formed again reading the frame table; 0: never. Default 8.
+ * @property {number} [tableWait]  Instructions of translated code after which a running region gone
+ *     to the frame table is tried flat again, four times as many after each time it went back; 0:
+ *     it stays. Default 2^33.
  * @property {number} [enteredMs]  Milliseconds a window: in which of the last seven a held region
  *     was entered is known (`entered` in the figures).
  * @property {boolean} [timings]         A diagnostic: the host clock read around the translator's

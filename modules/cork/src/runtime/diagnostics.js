@@ -271,6 +271,10 @@ export function createDiagnostics(state){
         windowsOwn: 0,
         runMisses: 0,
         tabled: 0,
+        // Of those, tried flat again (`askFlat`); and the slices that ended in translated code, by
+        // how the region there finds memory: a sample of its time.
+        flatAgain: 0,
+        sliceEnds: { flat: 0, table: 0 },
         // Stores into pages of code the runtime was told of (`storedInto`).
         codeStores: 0,
         // The milliseconds of translating, by the part of a batch they are:
@@ -833,6 +837,8 @@ export function createDiagnostics(state){
             // again reading the frame table for them (`runMissed`).
             runMisses: counts.runMisses,
             tabled: counts.tabled,
+            flatAgain: counts.flatAgain,
+            sliceEnds: counts.sliceEnds,
             // Translated x87 status-word reads that may see what `precise`
             // alone keeps: where a strange result is worth a run with it.
             x87RelaxedReads: counts.x87RelaxedReads,

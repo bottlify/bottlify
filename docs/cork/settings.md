@@ -77,6 +77,8 @@ the reference arm of a differential gate.
 | `formsApart` | `true` | `false` forms every new region on the engine's thread, rather than on the translator that emits it. |
 | `helpers` | `true` | `false` makes every call to a compiler's or C runtime's function the dictionary knows as it is, rather than as what it does (`memcpy` as one `memory.copy`). |
 | `helpersAlso` | none | Routines told by their whole code, each a name, an operation and its bytes, and formed as that operation beside the dictionary: Bottlify's own C runtime routines, which the app hands it. |
+| `tableAfter` | 8 | Accesses off the space's one run a flat region leaves for, before it is formed again reading the frame table (0: never). |
+| `tableWait` | 8192 MiB | Instructions of translated code after which a running region that went to the frame table is tried flat again, its pages home by then or not; four times as many after each time it went back (0: it stays). |
 | `formDepth` | 1 | Levels of callees formed in that may keep direct calls of their own (0: leaves alone); 2 and 3 measured slower. |
 | `emptyCalls` | `true` | `false` enters a function that does nothing rather than returning from it in the transfer. |
 | `doorstep` | `true` | `false` hands a long-mode region its registers from JavaScript rather than by a wasm function that reads them. |

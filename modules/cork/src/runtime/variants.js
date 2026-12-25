@@ -41,9 +41,6 @@ const HELD_OWN = 64;
  * half as many instructions again for good.
  */
 const HELD_SPAN = 2 ** 25;
-/** Accesses of a flat region the interpreter made in place of the run before the region reads
- * the frame table: ever, as one that misses once a frame does so for good. */
-const RUN_MISSES = 8;
 /** The pages of the low 4 GiB, all a stack lies on. */
 const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 const LAST_LOW_PAGE = 0xfffff;
@@ -533,12 +530,15 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
                 return false;
             }
             record.runMisses = (record.runMisses ?? 0) + 1;
-            return record.runMisses >= RUN_MISSES;
+            return settings.tableAfter > 0 && record.runMisses >= settings.tableAfter;
         });
         for (const record of going)
         {
             const key = keyOf(record.entry, record.entryTop);
+            const times = (tabled.get(key)?.times ?? 0) + 1;
             frameFallbacks.set(key, (frameFallbacks.get(key) ?? 0) | FrameFallback.TABLE);
+            tabled.set(key, { times,
+                until: rt.corkRetired + settings.tableWait * 4 ** (times - 1) });
             counts.tabled++;
         }
         if (going.length > 0)
@@ -546,6 +546,37 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             unpublish(going, 'form');
         }
         return going;
+    };
+    /** The regions gone to the frame table: how often each did, and when it is tried flat again.
+     * @type {Map<number, { times: number, until: number }>} */
+    const tabled = new Map();
+    /** The running regions to be formed flat again, each in the place of the one that runs. */
+    const flatWanted = new Set();
+    let flatAskedAt = 0;
+    /** Asks for those that run and whose time has come, the pages they missed may be home: looked
+     * for a quarter of `tableWait` apart. */
+    const askFlat = ()=>{
+        if (tabled.size === 0 || settings.tableWait === 0 || mapped
+            || rt.corkRetired - flatAskedAt < settings.tableWait / 4)
+        {
+            return;
+        }
+        flatAskedAt = rt.corkRetired;
+        for (const record of regions)
+        {
+            if ((record.frameFallback ?? 0) & FrameFallback.TABLE && rt.entered.lately(record.entry)
+                && rt.corkRetired >= (tabled.get(keyOf(record.entry, record.entryTop))?.until
+                    ?? Infinity))
+            {
+                flatWanted.add(record);
+            }
+        }
+    };
+    /** A region is made flat from here on, until it misses again. @param {RegionRecord} record */
+    const flatAgain = record=>{
+        const key = keyOf(record.entry, record.entryTop);
+        frameFallbacks.set(key, (frameFallbacks.get(key) ?? 0) & ~FrameFallback.TABLE);
+        counts.flatAgain++;
     };
     /** A window can fail for a branch never taken, or lie over a seam of the frames that
      * none of its accesses crosses: every turn of its loop then left to the host.
@@ -688,7 +719,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         readsFaulted,
         precisionMissed,
         floatMissed,
-        heldMissed, runMissed, heldWindow, seamStops, spansSeam,
+        askFlat, flatAgain, flatWanted, heldMissed, runMissed, heldWindow, seamStops, spansSeam,
         ownKeys, frameFallbacks, frameMissed,
         shapeMissed,
         shapeTargets,
