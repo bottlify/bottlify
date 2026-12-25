@@ -2508,6 +2508,16 @@ export function x87Forget(e){
     e.x87.exactNaN = 0;
 }
 
+/** The stack as an MMX instruction or `emms` leaves it, the registers where they are: its top
+ * at zero. @param {E} e */
+export function x87TopZero(e){
+    const { current } = e.x87;
+    if (current !== null)
+    {
+        e.x87.current = unpackState(withTop(packState(current), 0));
+    }
+}
+
 /**
  * Moves the registers from the current state's locals to the target's: with
  * `floats`, for a block that takes floats in (`planFloats`), their f32 locals

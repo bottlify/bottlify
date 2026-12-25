@@ -34,7 +34,8 @@ import { Exit, LOW_ALONE, LOW_ZERO, Local, MMX_HELD, MMX_TOP, MMX_WRITTEN_SHIFT,
 import { STORE_ONLY, THROUGH, accessAddress, beginWrite, finishWrite, fixedAddress,
     prepare, readOp, writeReg } from './integer.js';
 import { alignedAlready, checkAccess, noteStore, ram, ramAt, RARE } from './memory.js';
-import { x87Forget, x87FromMmx } from './x87.js';
+import { x87Forget, x87FromMmx, x87TopZero } from './x87.js';
+import { hasMm } from './x87-stack.js';
 import { atState } from './bases.js';
 
 const F32 = Object.freeze({
@@ -71,26 +72,118 @@ const LANE0_64 = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0,
 const LOW_LANE_32 = [0, 1, 2, 3, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31];
 const LOW_LANE_64 = [0, 1, 2, 3, 4, 5, 6, 7, 24, 25, 26, 27, 28, 29, 30, 31];
 
-/** One list for them all, which the body reads before the next is asked for. */
-const SHUFFLE = new Array(16).fill(0);
-/** The shuffle that picks dwords `[a, b, c, d]` out of two operands (0..3 first, 4..7 second). @param {number[]} dwords */
-function dwordShuffle(dwords){
+const LOW_QUAD_TWICE = [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7];
+/** movlhps and movhlps: the first operand's low half with the second's, its high with its. */
+const LOW_HALVES = [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23];
+const HIGH_HALVES = [24, 25, 26, 27, 28, 29, 30, 31, 8, 9, 10, 11, 12, 13, 14, 15];
+/** The odd lanes of the second operand among the even ones of the first. */
+const ODD_LANES_32 = [0, 1, 2, 3, 20, 21, 22, 23, 8, 9, 10, 11, 28, 29, 30, 31];
+/** The low lane of the second operand over the first's. */
+const OVER_LOW_32 = [16, 17, 18, 19, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+const OVER_LOW_64 = [16, 17, 18, 19, 20, 21, 22, 23, 8, 9, 10, 11, 12, 13, 14, 15];
+/** Two narrowed halves of four bytes brought together. */
+const BYTE_HALVES = [0, 1, 2, 3, 8, 9, 10, 11, 0, 0, 0, 0, 0, 0, 0, 0];
+const EVEN_DWORDS = [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0];
+const EVEN_BYTES = [0xff, 0, 0xff, 0, 0xff, 0, 0xff, 0, 0xff, 0, 0xff, 0, 0xff, 0, 0xff, 0];
+const LEAST_WORDS = [0, 0x80, 0, 0x80, 0, 0x80, 0, 0x80, 0, 0x80, 0, 0x80, 0, 0x80, 0, 0x80];
+
+/** The sixteen bytes a pattern is worked out into, a shuffle's or a constant's: written over by
+ * the next, as the body has read it by then. */
+const PATTERN = new Array(16).fill(0);
+
+/** The packed integer forms that are one wasm operation. @type {Record<string, number>} */
+const PACKED = {
+    paddb: SIMD.i8x16Add, paddw: SIMD.i16x8Add, paddd: SIMD.i32x4Add,
+    paddq: SIMD.i64x2Add,
+    paddsb: SIMD.i8x16AddSatS, paddsw: SIMD.i16x8AddSatS,
+    paddusb: SIMD.i8x16AddSatU, paddusw: SIMD.i16x8AddSatU,
+    psubb: SIMD.i8x16Sub, psubw: SIMD.i16x8Sub, psubd: SIMD.i32x4Sub,
+    psubq: SIMD.i64x2Sub,
+    psubsb: SIMD.i8x16SubSatS, psubsw: SIMD.i16x8SubSatS,
+    psubusb: SIMD.i8x16SubSatU, psubusw: SIMD.i16x8SubSatU,
+    pcmpeqb: SIMD.i8x16Eq, pcmpeqw: SIMD.i16x8Eq, pcmpeqd: SIMD.i32x4Eq,
+    pcmpgtb: SIMD.i8x16GtS, pcmpgtw: SIMD.i16x8GtS, pcmpgtd: SIMD.i32x4GtS,
+    pmullw: SIMD.i16x8Mul, pminub: SIMD.i8x16MinU, pmaxub: SIMD.i8x16MaxU,
+    pminsw: SIMD.i16x8MinS, pmaxsw: SIMD.i16x8MaxS, pavgb: SIMD.i8x16AvgrU,
+    pavgw: SIMD.i16x8AvgrU, pmaddwd: SIMD.i32x4DotI16x8S,
+    pcmpeqq: SIMD.i64x2Eq, pcmpgtq: SIMD.i64x2GtS, packusdw: SIMD.i16x8NarrowI32x4U,
+    pminsb: SIMD.i8x16MinS, pminsd: SIMD.i32x4MinS, pminuw: SIMD.i16x8MinU,
+    pminud: SIMD.i32x4MinU, pmaxsb: SIMD.i8x16MaxS, pmaxsd: SIMD.i32x4MaxS,
+    pmaxuw: SIMD.i16x8MaxU, pmaxud: SIMD.i32x4MaxU, pmulld: SIMD.i32x4Mul,
+};
+/** The packed float ones, by their op less its width. @type {Record<string, number>} */
+const PACKED_F32 = { add: SIMD.f32x4Add, sub: SIMD.f32x4Sub, mul: SIMD.f32x4Mul,
+    div: SIMD.f32x4Div };
+/** @type {Record<string, number>} */
+const PACKED_F64 = { add: SIMD.f64x2Add, sub: SIMD.f64x2Sub, mul: SIMD.f64x2Mul,
+    div: SIMD.f64x2Div };
+
+/** The shuffle that picks four dwords out of two operands (0..3 first, 4..7 second).
+ * @param {number} a @param {number} b @param {number} c @param {number} d */
+function dwords(a, b, c, d){
+    for (let k = 0; k < 4; k++)
+    {
+        PATTERN[k] = a * 4 + k;
+        PATTERN[4 + k] = b * 4 + k;
+        PATTERN[8 + k] = c * 4 + k;
+        PATTERN[12 + k] = d * 4 + k;
+    }
+    return PATTERN;
+}
+
+/** The same for the low four words, the high ones the first operand's low.
+ * @param {number} a @param {number} b @param {number} c @param {number} d */
+function lowWords(a, b, c, d){
+    PATTERN.fill(0);
+    for (let k = 0; k < 2; k++)
+    {
+        PATTERN[k] = a * 2 + k;
+        PATTERN[2 + k] = b * 2 + k;
+        PATTERN[4 + k] = c * 2 + k;
+        PATTERN[6 + k] = d * 2 + k;
+        PATTERN[8 + k] = PATTERN[10 + k] = PATTERN[12 + k] = PATTERN[14 + k] = k;
+    }
+    return PATTERN;
+}
+
+/** Lane `at` of `size` bytes of the pattern: lane `from` of the two operands'.
+ * @param {number} size @param {number} at @param {number} from */
+function pickLane(size, at, from){
+    for (let k = 0; k < size; k++)
+    {
+        PATTERN[at * size + k] = from * size + k;
+    }
+}
+
+/** Each lane of `size` bytes, its number's bits flipped by `flip`. @param {number} size
+ * @param {number} flip */
+function flippedLanes(size, flip){
+    for (let at = 0; at < 16 / size; at++)
+    {
+        pickLane(size, at, at ^ flip);
+    }
+    return PATTERN;
+}
+
+/** All ones in each lane of `size` bytes whose bit of `bits` is set, zero in the rest.
+ * @param {number} bits @param {number} size */
+function laneMask(bits, size){
     for (let at = 0; at < 16; at++)
     {
-        SHUFFLE[at] = 4 * dwords[at >> 2] + (at & 3);
+        PATTERN[at] = (bits >> Math.floor(at / size) & 1) !== 0 ? 0xff : 0;
     }
-    return SHUFFLE;
+    return PATTERN;
 }
-/** The same for words (0..7 first, 8..15 second). @param {number[]} words */
-const wordShuffle = words=>words.flatMap(w=>[w * 2, w * 2 + 1]);
-/** A vector's words against themselves by halves, quarters and eighths (`phminposuw`). */
-const WORD_HALVINGS = [[4, 5, 6, 7, 0, 1, 2, 3], [2, 3, 0, 1, 2, 3, 0, 1],
-    [1, 0, 1, 0, 1, 0, 1, 0]].map(wordShuffle);
-/** Byte `at` of a vector in every word. @param {E['b']} b @param {number} local
- * @param {number} at */
-function splatByte(b, local, at){
-    b.localGet(local).simdLane(SIMD.i8x16ExtractLaneU, at);
-    b.simd(SIMD.i16x8Splat);
+
+/** A vector access's memarg: one record for them all, as `ramAt`'s. @type {{ guest: boolean,
+ *     offset: number, align: number, lane: number | undefined }} */
+const VECTOR = { guest: true, offset: 0, align: 0, lane: undefined };
+/** @param {E} e @param {number} align  its log2 @param {number} [lane]  of a lane's form */
+function vectorAt(e, align, lane = undefined){
+    VECTOR.offset = e.layout.ramBase;
+    VECTOR.align = align;
+    VECTOR.lane = lane;
+    return VECTOR;
 }
 
 /**
@@ -114,7 +207,14 @@ export function emitSimd(e, instruction, flagsLive){
     {
         // A form that reads or writes its registers whole: their owed lanes
         // put back before it, on the block's straight line.
-        settleOperands(e, instruction.operands);
+        for (let k = 0; k < instruction.operands.length; k++)
+        {
+            const { kind, reg } = instruction.operands[k];
+            if (kind === 'xmm')
+            {
+                e.settleLow(/** @type {number} */ (reg), true);
+            }
+        }
     }
     const done = emitForm(e, instruction, flagsLive);
     if (done && hasMm(instruction.operands))
@@ -130,10 +230,7 @@ export function emitSimd(e, instruction, flagsLive){
             x87Forget(e);
             e.b.i32const(0).localSet(Local.x87Top);
             e.b.i32const(0).localSet(Local.x87Empty);
-            if (e.x87.current !== null)
-            {
-                e.x87.current = { top: 0, slot: [...e.x87.current.slot] };
-            }
+            x87TopZero(e);
         }
         else
         {
@@ -143,29 +240,6 @@ export function emitSimd(e, instruction, flagsLive){
     return done;
 }
 
-
-/** @param {E} e @param {readonly Operand[]} operands */
-function settleOperands(e, operands){
-    for (let k = 0; k < operands.length; k++)
-    {
-        if (operands[k].kind === 'xmm')
-        {
-            e.settleLow(/** @type {number} */ (operands[k].reg), true);
-        }
-    }
-}
-
-/** @param {readonly Operand[]} operands */
-function hasMm(operands){
-    for (let k = 0; k < operands.length; k++)
-    {
-        if (operands[k].kind === 'mm')
-        {
-            return true;
-        }
-    }
-    return false;
-}
 
 /**
  * One form's lowering.
@@ -200,7 +274,7 @@ function emitForm(e, instruction, flagsLive){
             }
             beginV(e, dst);
             readV(e, src, 16);
-            endV(e, dst);
+            finishV(e, dst);
             return true;
         case 'movss': case 'movsd':
         {
@@ -228,7 +302,7 @@ function emitForm(e, instruction, flagsLive){
                     {
                         beginV(e, dst);
                         readV(e, src, width);
-                        endV(e, dst);
+                        finishV(e, dst);
                         return true;
                     }
                     prepareAddress(e, src, false, true);
@@ -262,12 +336,12 @@ function emitForm(e, instruction, flagsLive){
                 // A load clears the upper lanes.
                 beginV(e, dst);
                 readV(e, src, width);
-                endV(e, dst);
+                finishV(e, dst);
                 return true;
             }
             beginV(e, dst, width);
             readV(e, src, 16);
-            endV(e, dst, width);
+            finishV(e, dst, width);
             return true;
         }
         case 'movlps': case 'movlpd': case 'movhps': case 'movhpd':
@@ -280,7 +354,7 @@ function emitForm(e, instruction, flagsLive){
                 b.localGet(Local.addr);
                 readV(e, src, 16);
                 b.simdMem(SIMD.store64Lane,
-                    { ...ram(e), align: 3, lane: high ? 1 : 0 });
+                    vectorAt(e, 3, high ? 1 : 0));
                 return true;
             }
             if (src.kind === 'mem')
@@ -289,7 +363,7 @@ function emitForm(e, instruction, flagsLive){
                 b.localGet(Local.addr);
                 readV(e, dst, 16);
                 b.simdMem(SIMD.load64Lane,
-                    { ...ram(e), align: 3, lane: high ? 1 : 0 });
+                    vectorAt(e, 3, high ? 1 : 0));
                 writeV(e, dst);
                 return true;
             }
@@ -298,34 +372,55 @@ function emitForm(e, instruction, flagsLive){
             readV(e, src, 16);
             // movlhps: the high half from the source's low; movhlps: the low
             // half from the source's high.
-            b.shuffle(high
-                ? [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23]
-                : [24, 25, 26, 27, 28, 29, 30, 31, 8, 9, 10, 11, 12, 13, 14, 15]);
+            b.shuffle(high ? LOW_HALVES : HIGH_HALVES);
             writeV(e, dst);
             return true;
         }
         case 'movd':
-            moveDword(e, dst, src);
-            return true;
+            if (dst.size === 8 && dst.kind !== 'mm' || src.size === 8 && src.kind !== 'mm')
+            {
+                // Long mode's movq to or from a general register or a quadword of memory.
+                moveQuad(e, dst, src);
+                return true;
+            }
+            prepareAddress(e, src);
+            if (dst.kind === 'xmm')
+            {
+                b.v128const(ZERO_VECTOR);
+                readOp(e, src);
+                b.simdLane(SIMD.i32x4ReplaceLane, 0);
+                writeV(e, dst);
+                return true;
+            }
+            if (dst.kind === 'mm')
+            {
+                readOp(e, src);
+                b.op(0xad); // i64.extend_i32_u
+                writeM(e, dst);
+                return true;
+            }
+            // r/m32 <- the low dword of an xmm or mm.
+            prepareAddress(e, dst);
+            return writeLow(e, dst, src);
         case 'movntq':
             beginM(e, dst);
             readM(e, src);
-            endM(e, dst);
+            finishM(e, dst);
             return true;
         case 'movddup':
             // Both lanes from the source's low qword.
             beginV(e, dst);
             readV(e, src, src.kind === 'mem' ? 8 : 16);
             b.localTee(vecTemp(e)).localGet(vecTemp(e));
-            b.shuffle([0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7]);
-            endV(e, dst);
+            b.shuffle(LOW_QUAD_TWICE);
+            finishV(e, dst);
             return true;
         case 'movsldup': case 'movshdup':
             beginV(e, dst);
             readV(e, src, 16);
             b.localTee(vecTemp(e)).localGet(vecTemp(e));
-            b.shuffle(dwordShuffle(op === 'movsldup' ? [0, 0, 2, 2] : [1, 1, 3, 3]));
-            endV(e, dst);
+            b.shuffle(op === 'movsldup' ? dwords(0, 0, 2, 2) : dwords(1, 1, 3, 3));
+            finishV(e, dst);
             return true;
         case 'haddps': case 'hsubps': case 'haddpd': case 'hsubpd':
         {
@@ -338,9 +433,9 @@ function emitForm(e, instruction, flagsLive){
             readV(e, src, 16);
             b.localSet(vecTemp2(e));
             b.localGet(vecTemp(e)).localGet(vecTemp2(e));
-            b.shuffle(dwordShuffle(double ? [0, 1, 4, 5] : [0, 2, 4, 6]));
+            b.shuffle(double ? dwords(0, 1, 4, 5) : dwords(0, 2, 4, 6));
             b.localGet(vecTemp(e)).localGet(vecTemp2(e));
-            b.shuffle(dwordShuffle(double ? [2, 3, 6, 7] : [1, 3, 5, 7]));
+            b.shuffle(double ? dwords(2, 3, 6, 7) : dwords(1, 3, 5, 7));
             b.simd(double
                 ? (add ? SIMD.f64x2Add : SIMD.f64x2Sub)
                 : (add ? SIMD.f32x4Add : SIMD.f32x4Sub));
@@ -362,9 +457,7 @@ function emitForm(e, instruction, flagsLive){
             b.localGet(vecTemp(e)).localGet(vecTemp2(e));
             b.simd(double ? SIMD.f64x2Add : SIMD.f32x4Add).localSet(vecTemp2(e));
             b.localGet(difference).localGet(vecTemp2(e));
-            b.shuffle(double
-                ? [0, 1, 2, 3, 4, 5, 6, 7, 24, 25, 26, 27, 28, 29, 30, 31]
-                : [0, 1, 2, 3, 20, 21, 22, 23, 8, 9, 10, 11, 28, 29, 30, 31]);
+            b.shuffle(double ? LOW_LANE_64 : ODD_LANES_32);
             writeV(e, dst);
             return true;
         }
@@ -392,7 +485,7 @@ function emitForm(e, instruction, flagsLive){
             b.i64const(32n).op(0x86);      // i64.shl
             b.localGet(Local.t1).op(0xad);
             b.op(0x84);                     // i64.or
-            endM(e, dst);
+            finishM(e, dst);
             return true;
         }
         case 'stmxcsr':
@@ -413,7 +506,7 @@ function emitForm(e, instruction, flagsLive){
             {
                 beginM(e, dst);
                 readM(e, src);
-                endM(e, dst);
+                finishM(e, dst);
                 return true;
             }
             if (dst.kind === 'xmm')
@@ -430,12 +523,12 @@ function emitForm(e, instruction, flagsLive){
                 {
                     readV(e, src, 8);
                 }
-                endV(e, dst);
+                finishV(e, dst);
                 return true;
             }
             beginV(e, dst, 8);
             readV(e, src, 16);
-            endV(e, dst, 8);
+            finishV(e, dst, 8);
             return true;
         case 'movq2dq':
             beginV(e, dst);
@@ -443,7 +536,7 @@ function emitForm(e, instruction, flagsLive){
             b.simd(SIMD.i64x2Splat);
             b.v128const(LANE0_64);
             b.simd(SIMD.and);
-            endV(e, dst);
+            finishV(e, dst);
             return true;
         case 'movdq2q':
             readV(e, src, 16);
@@ -468,11 +561,11 @@ function emitForm(e, instruction, flagsLive){
             b.localGet(Local.addr);
             if (whole)
             {
-                b.simdMem(SIMD.load, { ...ram(e), align: 4 });
+                b.simdMem(SIMD.load, vectorAt(e, 4));
             }
             else
             {
-                b.simdMem(SIMD.load64Zero, { ...ram(e), align: 3 });
+                b.simdMem(SIMD.load64Zero, vectorAt(e, 3));
             }
             readV(e, src, 16);
             b.i32const(7);
@@ -480,11 +573,11 @@ function emitForm(e, instruction, flagsLive){
             b.simd(SIMD.bitselect);
             if (whole)
             {
-                b.simdMem(SIMD.store, { ...ram(e), align: 4 });
+                b.simdMem(SIMD.store, vectorAt(e, 4));
             }
             else
             {
-                b.simdMem(SIMD.store64Lane, { ...ram(e), align: 3, lane: 0 });
+                b.simdMem(SIMD.store64Lane, vectorAt(e, 3, 0));
             }
             return true;
         }
@@ -502,10 +595,7 @@ function emitForm(e, instruction, flagsLive){
                 b.i32const(0xff).localSet(Local.x87Empty);
                 b.i32const(0).localSet(Local.x87Top);
                 // The x87 after it is compiled for that top (the tracker's, `step`).
-                if (e.x87.current !== null)
-                {
-                    e.x87.current = { top: 0, slot: [...e.x87.current.slot] };
-                }
+                x87TopZero(e);
             }
             else
             {
@@ -532,14 +622,10 @@ function emitForm(e, instruction, flagsLive){
                 scalarFloat(e, dst, src, double ? F64[base] : F32[base], double);
                 return true;
             }
-            const opcode = double
-                ? { add: SIMD.f64x2Add, sub: SIMD.f64x2Sub, mul: SIMD.f64x2Mul,
-                    div: SIMD.f64x2Div }[base]
-                : { add: SIMD.f32x4Add, sub: SIMD.f32x4Sub, mul: SIMD.f32x4Mul,
-                    div: SIMD.f32x4Div }[base];
-            beginBinary(e, dst, src, 0, double ? 8 : 4);
+            const opcode = (double ? PACKED_F64 : PACKED_F32)[base];
+            beginBinary(e, dst, src, scalar ? (double ? 8 : 4) : 0, double ? 8 : 4);
             b.simd(opcode);
-            endBinary(e, dst, 0, double ? 8 : 4);
+            finishBinary(e, dst, scalar ? (double ? 8 : 4) : 0, double ? 8 : 4);
             return true;
         }
         case 'sqrtps': case 'sqrtpd': case 'sqrtss': case 'sqrtsd':
@@ -551,9 +637,9 @@ function emitForm(e, instruction, flagsLive){
                 scalarFloat(e, dst, src, double ? F64.sqrt : F32.sqrt, double, true);
                 return true;
             }
-            beginUnary(e, src, 0, double ? 8 : 4);
+            beginUnary(e, src, scalar ? (double ? 8 : 4) : 0, double ? 8 : 4);
             b.simd(double ? SIMD.f64x2Sqrt : SIMD.f32x4Sqrt);
-            endUnary(e, dst, 0, double ? 8 : 4);
+            finishUnary(e, dst, scalar ? (double ? 8 : 4) : 0, double ? 8 : 4);
             return true;
         }
         case 'rsqrtps': case 'rsqrtss': case 'rcpps': case 'rcpss':
@@ -568,7 +654,7 @@ function emitForm(e, instruction, flagsLive){
                 b.simd(SIMD.f32x4Sqrt);
             }
             b.simd(SIMD.f32x4Div);
-            endUnary(e, dst, op.endsWith('ss') ? 4 : 0, 4);
+            finishUnary(e, dst, op.endsWith('ss') ? 4 : 0, 4);
             return true;
         case 'minps': case 'maxps': case 'minss': case 'maxss':
         case 'minpd': case 'maxpd': case 'minsd': case 'maxsd':
@@ -583,7 +669,7 @@ function emitForm(e, instruction, flagsLive){
                 scalarSelect(e, dst, src, double, min);
                 return true;
             }
-            beginBinary(e, dst, src, 0);
+            beginBinary(e, dst, src, scalar ? (double ? 8 : 4) : 0);
             // stack: a b
             b.localSet(vecTemp(e));   // b
             b.localSet(vecTemp2(e));  // a
@@ -593,7 +679,7 @@ function emitForm(e, instruction, flagsLive){
                 ? (min ? SIMD.f64x2Lt : SIMD.f64x2Gt)
                 : (min ? SIMD.f32x4Lt : SIMD.f32x4Gt));
             b.simd(SIMD.bitselect);
-            endBinary(e, dst, 0);
+            finishBinary(e, dst, scalar ? (double ? 8 : 4) : 0);
             return true;
         }
         case 'andps': case 'andpd': case 'pand':
@@ -623,7 +709,7 @@ function emitForm(e, instruction, flagsLive){
             const predicate = /** @type {number} */ (imm.value) & 7;
             beginBinary(e, dst, src, scalar ? (double ? 8 : 4) : 0);
             compare(e, predicate, double);
-            endBinary(e, dst, scalar ? (double ? 8 : 4) : 0);
+            finishBinary(e, dst, scalar ? (double ? 8 : 4) : 0);
             return true;
         }
         case 'comiss': case 'ucomiss': case 'comisd': case 'ucomisd':
@@ -634,7 +720,7 @@ function emitForm(e, instruction, flagsLive){
             const s = /** @type {number} */ (imm.value);
             readV(e, dst, 16);
             readV(e, src, 16);
-            b.shuffle(dwordShuffle([s & 3, s >> 2 & 3, 4 + (s >> 4 & 3), 4 + (s >> 6 & 3)]));
+            b.shuffle(dwords(s & 3, s >> 2 & 3, 4 + (s >> 4 & 3), 4 + (s >> 6 & 3)));
             writeV(e, dst);
             return true;
         }
@@ -643,9 +729,8 @@ function emitForm(e, instruction, flagsLive){
             const s = /** @type {number} */ (imm.value);
             readV(e, dst, 16);
             readV(e, src, 16);
-            b.shuffle(dwordShuffle([
-                (s & 1) * 2, (s & 1) * 2 + 1, 4 + (s >> 1 & 1) * 2, 5 + (s >> 1 & 1) * 2,
-            ]));
+            const low = (s & 1) * 2, high = 4 + (s >> 1 & 1) * 2;
+            b.shuffle(dwords(low, low + 1, high, high + 1));
             writeV(e, dst);
             return true;
         }
@@ -657,11 +742,11 @@ function emitForm(e, instruction, flagsLive){
             readV(e, src, 16);
             if (double)
             {
-                b.shuffle(dwordShuffle(high ? [2, 3, 6, 7] : [0, 1, 4, 5]));
+                b.shuffle(high ? dwords(2, 3, 6, 7) : dwords(0, 1, 4, 5));
             }
             else
             {
-                b.shuffle(dwordShuffle(high ? [2, 6, 3, 7] : [0, 4, 1, 5]));
+                b.shuffle(high ? dwords(2, 6, 3, 7) : dwords(0, 4, 1, 5));
             }
             writeV(e, dst);
             return true;
@@ -672,7 +757,7 @@ function emitForm(e, instruction, flagsLive){
             {
                 // The two sign bits, as bits 0 and 1: move them into lanes 0 and 1.
                 b.localTee(vecTemp(e)).localGet(vecTemp(e));
-                b.shuffle(dwordShuffle([1, 3, 1, 3]));
+                b.shuffle(dwords(1, 3, 1, 3));
                 b.simd(SIMD.i32x4Bitmask);
                 b.i32const(3).op(I32.and);
             }
@@ -738,7 +823,7 @@ function emitForm(e, instruction, flagsLive){
         case 'cvtdq2ps':
             beginUnary(e, src, 0);
             b.simd(SIMD.f32x4ConvertI32x4S);
-            endUnary(e, dst, 0);
+            finishUnary(e, dst, 0);
             return true;
         case 'cvttps2dq': case 'cvtps2dq':
             beginUnary(e, src, 0);
@@ -749,17 +834,17 @@ function emitForm(e, instruction, flagsLive){
                 b.localGet(vecTemp2(e));
             }
             packedToInt(e);
-            endUnary(e, dst, 0);
+            finishUnary(e, dst, 0);
             return true;
         case 'cvtps2pd':
             beginUnary(e, src, 0);
             b.simd(SIMD.f64x2PromoteLowF32x4);
-            endUnary(e, dst, 0);
+            finishUnary(e, dst, 0);
             return true;
         case 'cvtpd2ps':
             beginUnary(e, src, 0);
             b.simd(SIMD.f32x4DemoteF64x2Zero);
-            endUnary(e, dst, 0);
+            finishUnary(e, dst, 0);
             return true;
         case 'cvtss2sd': case 'cvtsd2ss':
             if (e.controls.length === e.blockDepth)
@@ -797,7 +882,7 @@ function emitForm(e, instruction, flagsLive){
         case 'cvtdq2pd':
             beginUnary(e, src, 0);
             b.simd(SIMD.f64x2ConvertLowI32x4S);
-            endUnary(e, dst, 0);
+            finishUnary(e, dst, 0);
             return true;
         case 'cvttpd2dq': case 'cvtpd2dq':
             beginUnary(e, src, 0);
@@ -821,7 +906,7 @@ function emitForm(e, instruction, flagsLive){
             b.simd(SIMD.f64x2Le);
             b.simd(SIMD.or);
             b.v128const(ZERO_VECTOR);
-            b.shuffle(dwordShuffle([0, 2, 4, 4]));
+            b.shuffle(dwords(0, 2, 4, 4));
             b.localSet(vecTemp2(e));
             b.i32const(-0x80000000);
             b.simd(SIMD.i32x4Splat);
@@ -829,7 +914,7 @@ function emitForm(e, instruction, flagsLive){
             b.simd(SIMD.i32x4TruncSatF64x2SZero);
             b.localGet(vecTemp2(e));
             b.simd(SIMD.bitselect);
-            endUnary(e, dst, 0);
+            finishUnary(e, dst, 0);
             return true;
         case 'cvtpi2ps': case 'cvtpi2pd':
         {
@@ -873,27 +958,10 @@ function emitForm(e, instruction, flagsLive){
         case 'pmullw': case 'pminub': case 'pmaxub': case 'pminsw': case 'pmaxsw':
         case 'pavgb': case 'pavgw':
         case 'pmaddwd':
-        {
-            const opcode = /** @type {Record<string, number>} */ ({
-                paddb: SIMD.i8x16Add, paddw: SIMD.i16x8Add, paddd: SIMD.i32x4Add,
-                paddq: SIMD.i64x2Add,
-                paddsb: SIMD.i8x16AddSatS, paddsw: SIMD.i16x8AddSatS,
-                paddusb: SIMD.i8x16AddSatU, paddusw: SIMD.i16x8AddSatU,
-                psubb: SIMD.i8x16Sub, psubw: SIMD.i16x8Sub, psubd: SIMD.i32x4Sub,
-                psubq: SIMD.i64x2Sub,
-                psubsb: SIMD.i8x16SubSatS, psubsw: SIMD.i16x8SubSatS,
-                psubusb: SIMD.i8x16SubSatU, psubusw: SIMD.i16x8SubSatU,
-                pcmpeqb: SIMD.i8x16Eq, pcmpeqw: SIMD.i16x8Eq, pcmpeqd: SIMD.i32x4Eq,
-                pcmpgtb: SIMD.i8x16GtS, pcmpgtw: SIMD.i16x8GtS, pcmpgtd: SIMD.i32x4GtS,
-                pmullw: SIMD.i16x8Mul, pminub: SIMD.i8x16MinU, pmaxub: SIMD.i8x16MaxU,
-                pminsw: SIMD.i16x8MinS, pmaxsw: SIMD.i16x8MaxS, pavgb: SIMD.i8x16AvgrU,
-                pavgw: SIMD.i16x8AvgrU, pmaddwd: SIMD.i32x4DotI16x8S,
-            })[op];
             beginPacked(e, dst, src, isMm);
-            b.simd(opcode);
-            endPacked(e, dst, isMm);
+            b.simd(PACKED[op]);
+            finishPacked(e, dst, isMm);
             return true;
-        }
         case 'pmulhw': case 'pmulhuw':
             beginPacked(e, dst, src, isMm);
             // The high halves of the sixteen-bit products: widen, shift, narrow.
@@ -908,7 +976,7 @@ function emitForm(e, instruction, flagsLive){
             b.i32const(16);
             b.simd(SIMD.i32x4ShrS);
             b.simd(SIMD.i16x8NarrowI32x4S);
-            endPacked(e, dst, isMm);
+            finishPacked(e, dst, isMm);
             return true;
         case 'pmuludq':
             beginPacked(e, dst, src, isMm);
@@ -916,11 +984,11 @@ function emitForm(e, instruction, flagsLive){
             b.localSet(vecTemp(e));
             b.localSet(vecTemp2(e));
             b.localGet(vecTemp2(e)).localGet(vecTemp2(e));
-            b.shuffle(dwordShuffle([0, 2, 0, 2]));
+            b.shuffle(dwords(0, 2, 0, 2));
             b.localGet(vecTemp(e)).localGet(vecTemp(e));
-            b.shuffle(dwordShuffle([0, 2, 0, 2]));
+            b.shuffle(dwords(0, 2, 0, 2));
             b.simd(SIMD.i64x2ExtmulLowI32x4U);
-            endPacked(e, dst, isMm);
+            finishPacked(e, dst, isMm);
             return true;
         case 'psadbw':
             beginPacked(e, dst, src, isMm);
@@ -939,17 +1007,17 @@ function emitForm(e, instruction, flagsLive){
             b.localGet(vecTemp(e));
             b.localGet(vecTemp(e));
             b.v128const(ZERO_VECTOR);
-            b.shuffle(dwordShuffle([1, 4, 3, 4]));
+            b.shuffle(dwords(1, 4, 3, 4));
             b.simd(SIMD.i32x4Add);
-            b.v128const([0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0]);
+            b.v128const(EVEN_DWORDS);
             b.simd(SIMD.and);
-            endPacked(e, dst, isMm);
+            finishPacked(e, dst, isMm);
             return true;
         case 'punpcklbw': case 'punpcklwd': case 'punpckldq': case 'punpcklqdq':
         case 'punpckhbw': case 'punpckhwd': case 'punpckhdq': case 'punpckhqdq':
             beginPacked(e, dst, src, isMm);
             b.shuffle(unpackPattern(op, isMm));
-            endPacked(e, dst, isMm);
+            finishPacked(e, dst, isMm);
             return true;
         case 'packsswb': case 'packuswb': case 'packssdw':
             beginPacked(e, dst, src, isMm);
@@ -968,11 +1036,11 @@ function emitForm(e, instruction, flagsLive){
                 b.localTee(vecTemp(e)).localGet(vecTemp(e));
                 if (op === 'packssdw')
                 {
-                    b.shuffle(wordShuffle([0, 1, 4, 5, 0, 0, 0, 0]));
+                    b.shuffle(lowWords(0, 1, 4, 5));
                 }
                 else
                 {
-                    b.shuffle([0, 1, 2, 3, 8, 9, 10, 11, 0, 0, 0, 0, 0, 0, 0, 0]);
+                    b.shuffle(BYTE_HALVES);
                 }
             }
             else
@@ -980,7 +1048,7 @@ function emitForm(e, instruction, flagsLive){
                 b.simd(op === 'packsswb' ? SIMD.i8x16NarrowI16x8S
                     : op === 'packuswb' ? SIMD.i8x16NarrowI16x8U : SIMD.i16x8NarrowI32x4S);
             }
-            endPacked(e, dst, isMm);
+            finishPacked(e, dst, isMm);
             return true;
         case 'psllw': case 'pslld': case 'psllq': case 'psrlw': case 'psrld': case 'psrlq':
         case 'psraw': case 'psrad':
@@ -990,9 +1058,11 @@ function emitForm(e, instruction, flagsLive){
             const n = Math.min(/** @type {number} */ (src.value), 16);
             readV(e, dst, 16);
             b.v128const(ZERO_VECTOR);
-            b.shuffle(op === 'pslldq'
-                ? Array.from({ length: 16 }, (_, i)=>(i < n ? 16 : i - n))
-                : Array.from({ length: 16 }, (_, i)=>(i + n < 16 ? i + n : 16)));
+            for (let i = 0; i < 16; i++)
+            {
+                PATTERN[i] = op === 'pslldq' ? i < n ? 16 : i - n : i + n < 16 ? i + n : 16;
+            }
+            b.shuffle(PATTERN);
             writeV(e, dst);
             return true;
         }
@@ -1059,7 +1129,7 @@ function emitForm(e, instruction, flagsLive){
             b.simd(SIMD.i64x2Splat);
             b.localSet(vecTemp(e));
             b.localGet(vecTemp(e)).localGet(vecTemp(e));
-            b.shuffle(wordShuffle([s & 3, s >> 2 & 3, s >> 4 & 3, s >> 6 & 3, 0, 0, 0, 0]));
+            b.shuffle(lowWords(s & 3, s >> 2 & 3, s >> 4 & 3, s >> 6 & 3));
             b.simdLane(SIMD.i64x2ExtractLane, 0);
             writeM(e, dst);
             return true;
@@ -1070,7 +1140,7 @@ function emitForm(e, instruction, flagsLive){
             readV(e, src, 16);
             b.localSet(vecTemp(e));
             b.localGet(vecTemp(e)).localGet(vecTemp(e));
-            b.shuffle(dwordShuffle([s & 3, s >> 2 & 3, s >> 4 & 3, s >> 6 & 3]));
+            b.shuffle(dwords(s & 3, s >> 2 & 3, s >> 4 & 3, s >> 6 & 3));
             writeV(e, dst);
             return true;
         }
@@ -1078,15 +1148,15 @@ function emitForm(e, instruction, flagsLive){
         {
             const s = /** @type {number} */ (imm.value);
             const base = op === 'pshuflw' ? 0 : 4;
-            const words = [0, 1, 2, 3, 4, 5, 6, 7];
-            for (let i = 0; i < 4; i++)
-            {
-                words[base + i] = base + (s >> (i * 2) & 3);
-            }
             readV(e, src, 16);
             b.localSet(vecTemp(e));
             b.localGet(vecTemp(e)).localGet(vecTemp(e));
-            b.shuffle(wordShuffle(words));
+            for (let i = 0; i < 4; i++)
+            {
+                pickLane(2, base + i, base + (s >> (i * 2) & 3));
+                pickLane(2, 4 - base + i, 4 - base + i);
+            }
+            b.shuffle(PATTERN);
             writeV(e, dst);
             return true;
         }
@@ -1095,9 +1165,22 @@ function emitForm(e, instruction, flagsLive){
     }
 }
 
-/** The byte shuffle that moves lanes of `size` bytes: lane i from `pick(i)` (0.. first, n.. second). */
-const laneShuffle = (/** @type {number} */ size, /** @type {(i: number) => number} */ pick)=>
-    Array.from({ length: 16 }, (_, at)=>pick(Math.floor(at / size)) * size + at % size);
+/**
+ * phaddw's and its kin's shuffle: the destination's pairs then the source's, the first element of
+ * each, or with `odd` 1 the second.
+ *
+ * @param {number} size  an element's bytes @param {boolean} mm @param {number} odd
+ */
+function pairs(size, mm, odd){
+    const lanes = (mm ? 8 : 16) / size;
+    const second = mm ? 16 / size : lanes;
+    for (let at = 0; at < 16 / size; at++)
+    {
+        pickLane(size, at, (at < lanes / 2 ? 2 * at : second + 2 * (at - lanes / 2)) % (32 / size)
+            + odd);
+    }
+    return PATTERN;
+}
 
 /**
  * SSSE3, SSE4.1 and SSE4.2 (the three-byte maps): each the wasm SIMD the SDM's
@@ -1121,32 +1204,28 @@ function emitExtension(e, instruction, flagsLive){
             beginPacked(e, dst, src, isMm);
             // An index with its top bit set is a zero; wasm's swizzle gives one
             // for any index past 15. MMX's index takes its low three bits.
-            b.v128const(new Array(16).fill(isMm ? 0x87 : 0x8f));
+            b.v128const(PATTERN.fill(isMm ? 0x87 : 0x8f));
             b.simd(SIMD.and);
             b.simd(SIMD.swizzle);
-            endPacked(e, dst, isMm);
+            finishPacked(e, dst, isMm);
             return true;
         case 'phaddw': case 'phaddd': case 'phaddsw': case 'phsubw': case 'phsubd': case 'phsubsw':
         {
             const dword = op.endsWith('d');
             const size = dword ? 4 : 2;
-            const lanes = (isMm ? 8 : 16) / size;
-            // The destination's pairs then the source's: their first elements
-            // against their second ones.
-            const second = isMm ? 16 / size : lanes;
-            const firsts = Array.from({ length: 16 / size }, (_, i)=>(i < lanes / 2 ? 2 * i
-                : second + 2 * (i - lanes / 2)) % (32 / size));
             beginPacked(e, dst, src, isMm);
-            b.localSet(t1).localSet(t0);
-            b.localGet(t0).localGet(t1);
-            b.shuffle(laneShuffle(size, i=>firsts[i]));
-            b.localGet(t0).localGet(t1);
-            b.shuffle(laneShuffle(size, i=>firsts[i] + 1));
-            const subtract = op.startsWith('phsub');
-            b.simd(dword ? (subtract ? SIMD.i32x4Sub : SIMD.i32x4Add)
-                : op.endsWith('sw') ? (subtract ? SIMD.i16x8SubSatS : SIMD.i16x8AddSatS)
-                    : subtract ? SIMD.i16x8Sub : SIMD.i16x8Add);
-            endPacked(e, dst, isMm);
+            {
+                b.localSet(t1).localSet(t0);
+                b.localGet(t0).localGet(t1);
+                b.shuffle(pairs(size, isMm, 0));
+                b.localGet(t0).localGet(t1);
+                b.shuffle(pairs(size, isMm, 1));
+                const subtract = op.startsWith('phsub');
+                b.simd(dword ? (subtract ? SIMD.i32x4Sub : SIMD.i32x4Add)
+                    : op.endsWith('sw') ? (subtract ? SIMD.i16x8SubSatS : SIMD.i16x8AddSatS)
+                        : subtract ? SIMD.i16x8Sub : SIMD.i16x8Add);
+            }
+            finishPacked(e, dst, isMm);
             return true;
         }
         case 'pmaddubsw':
@@ -1154,7 +1233,7 @@ function emitExtension(e, instruction, flagsLive){
             // Unsigned bytes of the destination by signed bytes of the source,
             // each pair of products summed with signed saturation.
             b.localSet(t1).localSet(t0);
-            b.localGet(t0).v128const(new Array(8).fill([0xff, 0]).flat());
+            b.localGet(t0).v128const(EVEN_BYTES);
             b.simd(SIMD.and);
             b.localGet(t1).i32const(8);
             b.simd(SIMD.i16x8Shl);
@@ -1167,7 +1246,7 @@ function emitExtension(e, instruction, flagsLive){
             b.simd(SIMD.i16x8ShrS);
             b.simd(SIMD.i16x8Mul);
             b.simd(SIMD.i16x8AddSatS);
-            endPacked(e, dst, isMm);
+            finishPacked(e, dst, isMm);
             return true;
         case 'psignb': case 'psignw': case 'psignd':
         {
@@ -1186,27 +1265,24 @@ function emitExtension(e, instruction, flagsLive){
             b.localGet(t1).v128const(ZERO_VECTOR);
             b.simd(eq);
             b.simd(SIMD.andnot);
-            endPacked(e, dst, isMm);
+            finishPacked(e, dst, isMm);
             return true;
         }
         case 'pmulhrsw':
-        {
             beginPacked(e, dst, src, isMm);
             // (a * b + 0x4000) >> 15, which wasm saturates where the processor
             // does not: -32768 * -32768 is 0x8000 there, 0x7fff here.
             b.localSet(t1).localSet(t0);
             b.localGet(t0).localGet(t1);
             b.simd(SIMD.i16x8Q15mulrSatS);
-            const minimum = new Array(8).fill([0, 0x80]).flat();
-            b.localGet(t0).v128const(minimum);
+            b.localGet(t0).v128const(LEAST_WORDS);
             b.simd(SIMD.i16x8Eq);
-            b.localGet(t1).v128const(minimum);
+            b.localGet(t1).v128const(LEAST_WORDS);
             b.simd(SIMD.i16x8Eq);
             b.simd(SIMD.and);
             b.simd(SIMD.xor);
-            endPacked(e, dst, isMm);
+            finishPacked(e, dst, isMm);
             return true;
-        }
         case 'pabsb': case 'pabsw': case 'pabsd':
         {
             const opcode = op === 'pabsb' ? SIMD.i8x16Abs : op === 'pabsw' ? SIMD.i16x8Abs
@@ -1216,7 +1292,7 @@ function emitExtension(e, instruction, flagsLive){
             b.drop();
             b.localGet(t1);
             b.simd(opcode);
-            endPacked(e, dst, isMm);
+            finishPacked(e, dst, isMm);
             return true;
         }
         case 'palignr':
@@ -1227,12 +1303,19 @@ function emitExtension(e, instruction, flagsLive){
             beginPacked(e, dst, src, isMm);
             b.localSet(t1).localSet(t0);
             b.localGet(t1).localGet(t0);
-            const at = (/** @type {number} */ i)=>i + shift;
-            b.shuffle(Array.from({ length: 16 }, (_, i)=>(at(i) < width ? at(i)
-                : at(i) < 2 * width ? 16 + at(i) - width : 0)));
-            b.v128const(Array.from({ length: 16 }, (_, i)=>(at(i) < 2 * width ? 0xff : 0)));
+            for (let i = 0; i < 16; i++)
+            {
+                const at = i + shift;
+                PATTERN[i] = at < width ? at : at < 2 * width ? 16 + at - width : 0;
+            }
+            b.shuffle(PATTERN);
+            for (let i = 0; i < 16; i++)
+            {
+                PATTERN[i] = i + shift < 2 * width ? 0xff : 0;
+            }
+            b.v128const(PATTERN);
             b.simd(SIMD.and);
-            endPacked(e, dst, isMm);
+            finishPacked(e, dst, isMm);
             return true;
         }
         case 'pblendvb': case 'blendvps': case 'blendvpd':
@@ -1258,7 +1341,11 @@ function emitExtension(e, instruction, flagsLive){
             const selector = /** @type {number} */ (imm.value);
             readV(e, dst, 16);
             readV(e, src, 16);
-            b.shuffle(laneShuffle(size, i=>((selector >> i & 1) !== 0 ? 16 / size + i : i)));
+            for (let i = 0; i < 16 / size; i++)
+            {
+                pickLane(size, i, (selector >> i & 1) !== 0 ? 16 / size + i : i);
+            }
+            b.shuffle(PATTERN);
             writeV(e, dst);
             return true;
         }
@@ -1301,34 +1388,26 @@ function emitExtension(e, instruction, flagsLive){
                         : SIMD.i32x4ExtendLowI16x8U)
                         : signed ? SIMD.i64x2ExtendLowI32x4S : SIMD.i64x2ExtendLowI32x4U);
             }
-            endV(e, dst);
+            finishV(e, dst);
             return true;
         }
         case 'pmuldq':
             beginPacked(e, dst, src, false);
             b.localSet(t1).localSet(t0);
             b.localGet(t0).localGet(t0);
-            b.shuffle(dwordShuffle([0, 2, 0, 2]));
+            b.shuffle(dwords(0, 2, 0, 2));
             b.localGet(t1).localGet(t1);
-            b.shuffle(dwordShuffle([0, 2, 0, 2]));
+            b.shuffle(dwords(0, 2, 0, 2));
             b.simd(SIMD.i64x2ExtmulLowI32x4S);
-            endPacked(e, dst, false);
+            finishPacked(e, dst, false);
             return true;
         case 'pcmpeqq': case 'pcmpgtq': case 'packusdw': case 'pminsb': case 'pminsd':
         case 'pminuw': case 'pminud': case 'pmaxsb': case 'pmaxsd': case 'pmaxuw': case 'pmaxud':
         case 'pmulld':
-        {
-            const opcode = /** @type {Record<string, number>} */ ({
-                pcmpeqq: SIMD.i64x2Eq, pcmpgtq: SIMD.i64x2GtS, packusdw: SIMD.i16x8NarrowI32x4U,
-                pminsb: SIMD.i8x16MinS, pminsd: SIMD.i32x4MinS, pminuw: SIMD.i16x8MinU,
-                pminud: SIMD.i32x4MinU, pmaxsb: SIMD.i8x16MaxS, pmaxsd: SIMD.i32x4MaxS,
-                pmaxuw: SIMD.i16x8MaxU, pmaxud: SIMD.i32x4MaxU, pmulld: SIMD.i32x4Mul,
-            })[op];
             beginPacked(e, dst, src, false);
-            b.simd(opcode);
-            endPacked(e, dst, false);
+            b.simd(PACKED[op]);
+            finishPacked(e, dst, false);
             return true;
-        }
         case 'phminposuw':
             beginV(e, dst);
             // The least word by halving the vector against itself three
@@ -1336,10 +1415,14 @@ function emitExtension(e, instruction, flagsLive){
             readV(e, src, 16);
             b.localSet(t0);
             b.localGet(t0);
-            for (let k = 0; k < WORD_HALVINGS.length; k++)
+            for (let half = 4; half > 0; half >>= 1)
             {
                 b.localTee(t1).localGet(t1).localGet(t1);
-                b.shuffle(WORD_HALVINGS[k]);
+                for (let at = 0; at < 8; at++)
+                {
+                    pickLane(2, at, (at ^ half) & 2 * half - 1);
+                }
+                b.shuffle(PATTERN);
                 b.simd(SIMD.i16x8MinU);
             }
             b.simdLane(SIMD.i16x8ExtractLaneU, 0);
@@ -1352,12 +1435,12 @@ function emitExtension(e, instruction, flagsLive){
             b.i32const(16).op(I32.shl).localGet(Local.t1).op(I32.or).localSet(Local.t1);
             b.v128const(ZERO_VECTOR).localGet(Local.t1);
             b.simdLane(SIMD.i32x4ReplaceLane, 0);
-            endV(e, dst);
+            finishV(e, dst);
             return true;
         case 'movntdqa':
             beginV(e, dst);
             readV(e, src, 16);
-            endV(e, dst);
+            finishV(e, dst);
             return true;
         case 'roundps': case 'roundpd': case 'roundss': case 'roundsd':
         {
@@ -1374,7 +1457,8 @@ function emitExtension(e, instruction, flagsLive){
             else
             {
                 b.localGet(t2);
-                b.simd([ops.nearest, ops.floor, ops.ceil, ops.trunc][how & 3]);
+                b.simd((how & 3) === 0 ? ops.nearest : (how & 3) === 1 ? ops.floor
+                    : (how & 3) === 2 ? ops.ceil : ops.trunc);
                 b.localSet(t2);
             }
             if (scalar)
@@ -1382,14 +1466,13 @@ function emitExtension(e, instruction, flagsLive){
                 // The low lane rounded, the rest the destination's.
                 readV(e, dst, 16);
                 b.localGet(t2);
-                b.shuffle(double ? [16, 17, 18, 19, 20, 21, 22, 23, 8, 9, 10, 11, 12, 13, 14, 15]
-                    : [16, 17, 18, 19, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+                b.shuffle(double ? OVER_LOW_64 : OVER_LOW_32);
                 writeV(e, dst);
                 return true;
             }
             beginV(e, dst);
             b.localGet(t2);
-            endV(e, dst);
+            finishV(e, dst);
             return true;
         }
         case 'dpps': case 'dppd':
@@ -1398,9 +1481,6 @@ function emitExtension(e, instruction, flagsLive){
             const size = double ? 8 : 4;
             const how = /** @type {number} */ (imm.value);
             const lanes = 16 / size;
-            /** A mask of the lanes whose bits in `bits` are set. @param {number} bits */
-            const maskOf = bits=>Array.from({ length: 16 }, (_, at)=>
-                ((bits >> Math.floor(at / size) & 1) !== 0 ? 0xff : 0));
             beginV(e, dst);
             // The products the high bits pick, +0 elsewhere; each lane's sum its
             // own reduction, as the processor's: (p[i^1] + p[i]) + (p[i^3] +
@@ -1408,28 +1488,28 @@ function emitExtension(e, instruction, flagsLive){
             readV(e, dst, 16);
             readV(e, src, 16);
             b.simd(double ? SIMD.f64x2Mul : SIMD.f32x4Mul);
-            b.v128const(maskOf(how >> 4 & (lanes === 4 ? 0xf : 3)));
+            b.v128const(laneMask(how >> 4 & (lanes === 4 ? 0xf : 3), size));
             b.simd(SIMD.and);
             b.localSet(t0);
             if (double)
             {
                 b.localGet(t0).localGet(t0).localGet(t0);
-                b.shuffle(laneShuffle(8, i=>i ^ 1));
+                b.shuffle(flippedLanes(8, 1));
                 b.simd(SIMD.f64x2Add);
             }
             else
             {
                 b.localGet(t0).localGet(t0);
-                b.shuffle(laneShuffle(4, i=>i ^ 1));
+                b.shuffle(flippedLanes(4, 1));
                 b.localGet(t0);
                 b.simd(SIMD.f32x4Add);
                 b.localTee(t1).localGet(t1).localGet(t1);
-                b.shuffle(laneShuffle(4, i=>i ^ 2));
+                b.shuffle(flippedLanes(4, 2));
                 b.simd(SIMD.f32x4Add);
             }
-            b.v128const(maskOf(how & (lanes === 4 ? 0xf : 3)));
+            b.v128const(laneMask(how & (lanes === 4 ? 0xf : 3), size));
             b.simd(SIMD.and);
-            endV(e, dst);
+            finishV(e, dst);
             return true;
         }
         case 'mpsadbw':
@@ -1447,14 +1527,19 @@ function emitExtension(e, instruction, flagsLive){
                 // |d[from + i + j] - s[block + j]| in eight words, as max - min,
                 // summed over j.
                 b.localGet(t0).localGet(t0);
-                b.shuffle(Array.from({ length: 16 }, (_, i)=>(i < 8 ? from + i + j : 0)));
+                for (let i = 0; i < 16; i++)
+                {
+                    PATTERN[i] = i < 8 ? from + i + j : 0;
+                }
+                b.shuffle(PATTERN);
                 b.simd(SIMD.i16x8ExtendLowI8x16U);
                 b.localSet(t2);
                 b.localGet(t2);
-                splatByte(b, t1, block + j);
+                // The source's byte in every word.
+                b.localGet(t1).simdLane(SIMD.i8x16ExtractLaneU, block + j).simd(SIMD.i16x8Splat);
                 b.simd(SIMD.i16x8MaxU);
                 b.localGet(t2);
-                splatByte(b, t1, block + j);
+                b.localGet(t1).simdLane(SIMD.i8x16ExtractLaneU, block + j).simd(SIMD.i16x8Splat);
                 b.simd(SIMD.i16x8MinU);
                 b.simd(SIMD.i16x8Sub);
                 if (j > 0)
@@ -1462,7 +1547,7 @@ function emitExtension(e, instruction, flagsLive){
                     b.simd(SIMD.i16x8Add);
                 }
             }
-            endV(e, dst);
+            finishV(e, dst);
             return true;
         }
         case 'pextrb': case 'pextrw': case 'pextrd': case 'extractps':
@@ -1487,7 +1572,7 @@ function emitExtension(e, instruction, flagsLive){
             readV(e, src, 16);
             b.simdMem(size === 1 ? SIMD.store8Lane : size === 2 ? SIMD.store16Lane
                 : size === 8 ? SIMD.store64Lane : SIMD.store32Lane,
-            { ...ram(e), align: 0, lane });
+            vectorAt(e, 0, lane));
             return true;
         }
         case 'pinsrb': case 'pinsrd':
@@ -1519,8 +1604,7 @@ function emitExtension(e, instruction, flagsLive){
             b.simdLane(SIMD.i32x4ReplaceLane, how >> 4 & 3);
             if ((how & 0xf) !== 0)
             {
-                b.v128const(Array.from({ length: 16 }, (_, at)=>((how >> (at >> 2) & 1) !== 0
-                    ? 0 : 0xff)));
+                b.v128const(laneMask(~how, 4));
                 b.simd(SIMD.and);
             }
             writeV(e, dst);
@@ -1560,86 +1644,23 @@ function stringCompare(e, instruction, flagsLive){
     const right = vecTemp2(e);
     const eq = words ? SIMD.i16x8Eq : SIMD.i8x16Eq;
     const bitmask = words ? SIMD.i16x8Bitmask : SIMD.i8x16Bitmask;
-    /** Element i of the first operand in every lane. @param {number} i */
-    const spread = i=>{
-        b.localGet(left).localGet(left);
-        b.shuffle(Array.from({ length: 16 }, (_, at)=>(words ? 2 * i + (at & 1) : i)));
-    };
     readV(e, dst, 16);
     b.localSet(left);
     readV(e, src, 16);
     b.localSet(right);
-    /**
-     * An operand's valid elements, as a mask, into `into`.
-     *
-     * @param {number} vector @param {number} length  the register of its explicit length
-     * @param {number} into
-     */
-    function valid(vector, length, into){
-        if (op.startsWith('pcmpe'))
-        {
-            // |length| saturated to the element count: |INT_MIN| is past any count.
-            // In long mode the register is a quadword: its dword, or with REX.W
-            // the whole of it held to a dword's range, which saturates alike.
-            const reg = registerLocal(e, length);
-            if (e.width.bits === 64)
-            {
-                if (((instruction.prefixes.rex ?? 0) & 8) !== 0)
-                {
-                    b.localGet(reg).i64const(-(2n ** 31n)).localGet(reg).i64const(-(2n ** 31n))
-                        .op(I64.gtS).select();
-                    b.localTee(LONG_WIDE).i64const(2n ** 31n - 1n).localGet(LONG_WIDE)
-                        .i64const(2n ** 31n - 1n).op(I64.ltS).select();
-                }
-                else
-                {
-                    b.localGet(reg);
-                }
-                b.op(I64.wrap).localSet(into);
-            }
-            else
-            {
-                b.localGet(reg).localSet(into);
-            }
-            b.localGet(into).localGet(into).i32const(31).op(I32.shrS).op(I32.xor)
-                .localGet(into).i32const(31).op(I32.shrS).op(I32.sub).localSet(into);
-            b.localGet(into).i32const(n).localGet(into).i32const(n).op(0x4d) // i32.le_u
-                .select();
-            b.localSet(into);
-            b.i32const(1).localGet(into).op(I32.shl).i32const(1).op(I32.sub).localSet(into);
-            return;
-        }
-        // The elements below the first null: the lowest bit of the nulls' mask, or
-        // of n past them, less one.
-        b.localGet(vector).v128const(ZERO_VECTOR);
-        b.simd(eq);
-        b.simd(bitmask);
-        b.i32const(1 << n).op(I32.or).localTee(into);
-        b.i32const(0).localGet(into).op(I32.sub).op(I32.and).i32const(1).op(I32.sub)
-            .localSet(into);
-    }
-    valid(left, 0, Local.t0);
-    valid(right, 2, Local.t1);
-    /** Pushes the mask of b's elements equal to a's element i. @param {number} i */
-    const equalTo = i=>{
-        spread(i);
-        b.localGet(right);
-        b.simd(eq);
-        b.simd(bitmask);
-    };
-    /** Pushes a's bit i, from t0. @param {number} i */
-    const validA = i=>{
-        b.localGet(Local.t0).i32const(i).op(I32.shrU).i32const(1).op(I32.and);
-    };
+    validElements(e, instruction, words, left, 0, Local.t0);
+    validElements(e, instruction, words, right, 2, Local.t1);
     if (aggregation === 0)
     {
         // Equal any: b's element j equal to any valid element of a.
         b.i32const(0).localSet(Local.t2);
         for (let i = 0; i < n; i++)
         {
-            equalTo(i);
+            // The mask of b's elements equal to a's element i.
+            spreadElement(b, left, i, words);
+            b.localGet(right).simd(eq).simd(bitmask);
             b.i32const(0);
-            validA(i);
+            b.localGet(Local.t0).i32const(i).op(I32.shrU).i32const(1).op(I32.and); // a's bit i
             b.select();
             b.localGet(Local.t2).op(I32.or).localSet(Local.t2);
         }
@@ -1655,10 +1676,10 @@ function stringCompare(e, instruction, flagsLive){
         for (let k = 0; k < n; k += 2)
         {
             b.localGet(right);
-            spread(k);
+            spreadElement(b, left, k, words);
             b.simd(ge);
             b.localGet(right);
-            spread(k + 1);
+            spreadElement(b, left, k + 1, words);
             b.simd(le);
             b.simd(SIMD.and);
             b.simd(bitmask);
@@ -1688,14 +1709,16 @@ function stringCompare(e, instruction, flagsLive){
         b.i32const(all).localSet(Local.t2);
         for (let i = 0; i < n; i++)
         {
-            equalTo(i);
+            // The mask of b's elements equal to a's element i.
+            spreadElement(b, left, i, words);
+            b.localGet(right).simd(eq).simd(bitmask);
             b.localGet(Local.t1).op(I32.and);
             if (i > 0)
             {
                 b.i32const(i).op(I32.shrU).i32const(all & ~((1 << (n - i)) - 1)).op(I32.or);
             }
             b.i32const(all);
-            validA(i);
+            b.localGet(Local.t0).i32const(i).op(I32.shrU).i32const(1).op(I32.and); // a's bit i
             b.select();
             b.localGet(Local.t2).op(I32.and).localSet(Local.t2);
         }
@@ -1741,19 +1764,21 @@ function stringCompare(e, instruction, flagsLive){
     else if ((how & 0x40) !== 0)
     {
         // A mask of elements: each bit spread over its element.
-        const bits = words ? Array.from({ length: 8 }, (_, i)=>[1 << i, 0]).flat()
-            : Array.from({ length: 16 }, (_, i)=>1 << (i & 7));
         b.localGet(Local.t2);
         b.simd(SIMD.i16x8Splat);
         if (!words)
         {
             // Bytes 0..7 from the low byte of the mask, 8..15 from the high one.
             b.localTee(left).localGet(left);
-            b.shuffle(Array.from({ length: 16 }, (_, at)=>(at < 8 ? 0 : 1)));
+            for (let at = 0; at < 16; at++)
+            {
+                PATTERN[at] = at < 8 ? 0 : 1;
+            }
+            b.shuffle(PATTERN);
         }
-        b.v128const(bits);
+        b.v128const(elementBits(words));
         b.simd(SIMD.and);
-        b.v128const(bits);
+        b.v128const(elementBits(words));
         b.simd(words ? SIMD.i16x8Eq : SIMD.i8x16Eq);
         b.localSet(e.xmmLocal(0, true));
     }
@@ -1765,8 +1790,82 @@ function stringCompare(e, instruction, flagsLive){
     }
 }
 
+/** Element i of the vector in a local in every lane of one. @param {import('../wasm/encoder.js').Body} b
+ * @param {number} vector @param {number} i @param {boolean} words  elements of two bytes */
+function spreadElement(b, vector, i, words){
+    b.localGet(vector).localGet(vector);
+    for (let at = 0; at < 16; at++)
+    {
+        PATTERN[at] = words ? 2 * i + (at & 1) : i;
+    }
+    b.shuffle(PATTERN);
+}
+
+/** In each element the bit of its own place. @param {boolean} words */
+function elementBits(words){
+    for (let at = 0; at < 16; at++)
+    {
+        PATTERN[at] = !words ? 1 << (at & 7) : (at & 1) === 0 ? 1 << (at >> 1) : 0;
+    }
+    return PATTERN;
+}
+
+/**
+ * An operand's valid elements, as a mask, into `into`.
+ *
+ * @param {E} e @param {Instruction} instruction @param {boolean} words  as `stringCompare`'s
+ * @param {number} vector @param {number} length  the register of its explicit length
+ * @param {number} into
+ */
+function validElements(e, instruction, words, vector, length, into){
+    const { b } = e;
+    const n = words ? 8 : 16;
+    if (instruction.op.startsWith('pcmpe'))
+    {
+        // |length| saturated to the element count: |INT_MIN| is past any count.
+        // In long mode the register is a quadword: its dword, or with REX.W
+        // the whole of it held to a dword's range, which saturates alike.
+        const reg = registerLocal(e, length);
+        if (e.width.bits === 64)
+        {
+            if (((instruction.prefixes.rex ?? 0) & 8) !== 0)
+            {
+                b.localGet(reg).i64const(-(2n ** 31n)).localGet(reg).i64const(-(2n ** 31n))
+                    .op(I64.gtS).select();
+                b.localTee(LONG_WIDE).i64const(2n ** 31n - 1n).localGet(LONG_WIDE)
+                    .i64const(2n ** 31n - 1n).op(I64.ltS).select();
+            }
+            else
+            {
+                b.localGet(reg);
+            }
+            b.op(I64.wrap).localSet(into);
+        }
+        else
+        {
+            b.localGet(reg).localSet(into);
+        }
+        b.localGet(into).localGet(into).i32const(31).op(I32.shrS).op(I32.xor)
+            .localGet(into).i32const(31).op(I32.shrS).op(I32.sub).localSet(into);
+        b.localGet(into).i32const(n).localGet(into).i32const(n).op(0x4d) // i32.le_u
+            .select();
+        b.localSet(into);
+        b.i32const(1).localGet(into).op(I32.shl).i32const(1).op(I32.sub).localSet(into);
+        return;
+    }
+    // The elements below the first null: the lowest bit of the nulls' mask, or
+    // of n past them, less one.
+    b.localGet(vector).v128const(ZERO_VECTOR);
+    b.simd(words ? SIMD.i16x8Eq : SIMD.i8x16Eq);
+    b.simd(words ? SIMD.i16x8Bitmask : SIMD.i8x16Bitmask);
+    b.i32const(1 << n).op(I32.or).localTee(into);
+    b.i32const(0).localGet(into).op(I32.sub).op(I32.and).i32const(1).op(I32.sub)
+        .localSet(into);
+}
+
 // --- operand access ---
 
+const STORED = Object.freeze({ store: true }), READ = Object.freeze({ store: false });
 /** The SSE instructions whose 16-byte memory operand need not be aligned. */
 const UNALIGNED = new Set(['movups', 'movupd', 'movdqu', 'lddqu', 'pcmpestri', 'pcmpestrm',
     'pcmpistri', 'pcmpistrm']);
@@ -1785,7 +1884,8 @@ function prepareAddress(e, operand, store = false, through = false){
         && !UNALIGNED.has(e.current.op);
     // One at an address the code fixes is told now.
     const fixed = aligned ? fixedAddress(e, operand) : -1;
-    prepare(e, operand, through ? store ? STORE_ONLY : THROUGH : { store });
+    prepare(e, operand, through ? store ? STORE_ONLY : THROUGH
+        : store ? STORED : READ);
     if (aligned && !(fixed >= 0 && fixed % 16 === 0) && !alignedAlready(e, operand))
     {
         // Long mode's reference is the processor's: a legacy SSE instruction's
@@ -1822,83 +1922,46 @@ function readV(e, operand, width){
     b.localGet(Local.addr);
     if (width === 16)
     {
-        b.simdMem(SIMD.load, { ...ram(e), align: 4 });
+        b.simdMem(SIMD.load, vectorAt(e, 4));
     }
     else if (width === 8)
     {
-        b.simdMem(SIMD.load64Zero, { ...ram(e), align: 3 });
+        b.simdMem(SIMD.load64Zero, vectorAt(e, 3));
     }
     else if (width === 2)
     {
         // A word into a zero vector's first lane (pmovsxbq's and pmovzxbq's source).
         b.v128const(ZERO_VECTOR);
-        b.simdMem(SIMD.load16Lane, { ...ram(e), align: 1, lane: 0 });
+        b.simdMem(SIMD.load16Lane, vectorAt(e, 1, 0));
     }
     else
     {
-        b.simdMem(SIMD.load32Zero, { ...ram(e), align: 2 });
+        b.simdMem(SIMD.load32Zero, vectorAt(e, 2));
     }
-}
-
-/** `movd` in its forms. @param {E} e @param {Operand} dst @param {Operand} src */
-function moveDword(e, dst, src){
-    const { b } = e;
-    if (dst.size === 8 && dst.kind !== 'mm' || src.size === 8 && src.kind !== 'mm')
-    {
-        // Long mode's movq to or from a general register or a quadword of memory.
-        moveQuad(e, dst, src);
-        return;
-    }
-    prepareAddress(e, src);
-    if (dst.kind === 'xmm')
-    {
-        b.v128const(ZERO_VECTOR);
-        readOp(e, src);
-        b.simdLane(SIMD.i32x4ReplaceLane, 0);
-        writeV(e, dst);
-        return;
-    }
-    if (dst.kind === 'mm')
-    {
-        readOp(e, src);
-        b.op(0xad); // i64.extend_i32_u
-        writeM(e, dst);
-        return;
-    }
-    // r/m32 <- the low dword of an xmm or mm.
-    prepareAddress(e, dst);
-    const offset = beginWrite(e, dst);
-    if (src.kind === 'xmm')
-    {
-        readV(e, src, 16);
-        b.simdLane(SIMD.i32x4ExtractLane, 0);
-    }
-    else
-    {
-        readM(e, src);
-        b.op(0xa7); // i64.wrap
-    }
-    finishWrite(e, dst, offset);
 }
 
 /**
- * A write of an xmm register or of `width` bytes of memory: what goes between the two pushes the
- * v128. A pair, for a store's address lies under its value, and a function handed in for the
- * value was an object at every instruction.
+ * Before a v128 is pushed that `finishV` writes to an xmm operand: to memory, `width` bytes of
+ * it, its address first.
  *
  * @param {E} e @param {Operand} operand @param {number} [width]
  */
 function beginV(e, operand, width = 16){
-    if (operand.kind !== 'xmm')
+    if (operand.kind === 'xmm')
     {
-        prepareAddress(e, operand, true);
-        noteStore(e, width);
-        e.b.localGet(Local.addr);
+        return;
     }
+    prepareAddress(e, operand, true);
+    noteStore(e, width);
+    e.b.localGet(Local.addr);
 }
 
-/** @param {E} e @param {Operand} operand @param {number} [width] */
-function endV(e, operand, width = 16){
+/**
+ * Writes the v128 pushed since `beginV`.
+ *
+ * @param {E} e @param {Operand} operand @param {number} [width]
+ */
+function finishV(e, operand, width = 16){
     const { b } = e;
     if (operand.kind === 'xmm')
     {
@@ -1906,27 +1969,27 @@ function endV(e, operand, width = 16){
     }
     else if (width === 16)
     {
-        b.simdMem(SIMD.store, { ...ram(e), align: 4 });
+        b.simdMem(SIMD.store, vectorAt(e, 4));
     }
     else if (width === 8)
     {
-        b.simdMem(SIMD.store64Lane, { ...ram(e), align: 3, lane: 0 });
+        b.simdMem(SIMD.store64Lane, vectorAt(e, 3, 0));
     }
     else
     {
-        b.simdMem(SIMD.store32Lane, { ...ram(e), align: 2, lane: 0 });
+        b.simdMem(SIMD.store32Lane, vectorAt(e, 2, 0));
     }
 }
 
-/** Writes the v128 on the stack. @param {E} e @param {Operand} operand @param {number} [width] */
-function writeV(e, operand, width = 16){
+/** Writes the v128 on the stack to an xmm operand. @param {E} e @param {Operand} operand */
+function writeV(e, operand){
     if (operand.kind !== 'xmm')
     {
         e.b.localSet(vecTemp(e));
-        beginV(e, operand, width);
+        beginV(e, operand);
         e.b.localGet(vecTemp(e));
     }
-    endV(e, operand, width);
+    finishV(e, operand);
 }
 
 /** Pushes an MMX operand as an i64. @param {E} e @param {Operand} operand */
@@ -1941,11 +2004,11 @@ function readM(e, operand){
     b.localGet(Local.addr).load('i64', ram(e));
 }
 
-/** `beginV` of an MMX operand: what goes between pushes the i64.
- * @param {E} e @param {Operand} operand */
+/** Before an i64 is pushed that `finishM` writes to an MMX operand. @param {E} e @param {Operand} operand */
 function beginM(e, operand){
     if (operand.kind === 'mm')
     {
+        // Written from here on: what is pushed reads the register as it was.
         e.mmLocal(/** @type {number} */ (operand.reg), true);
         return;
     }
@@ -1954,8 +2017,8 @@ function beginM(e, operand){
     e.b.localGet(Local.addr);
 }
 
-/** @param {E} e @param {Operand} operand */
-function endM(e, operand){
+/** Writes the i64 pushed since `beginM`. @param {E} e @param {Operand} operand */
+function finishM(e, operand){
     const { b } = e;
     if (operand.kind !== 'mm')
     {
@@ -1973,7 +2036,7 @@ function endM(e, operand){
     x87FromMmx(e, physical, mm);
 }
 
-/** Writes the i64 on the stack. @param {E} e @param {Operand} operand */
+/** Writes the i64 on the stack to an MMX operand. @param {E} e @param {Operand} operand */
 function writeM(e, operand){
     if (operand.kind !== 'mm')
     {
@@ -1981,7 +2044,7 @@ function writeM(e, operand){
         beginM(e, operand);
         e.b.localGet(Local.t64);
     }
-    endM(e, operand);
+    finishM(e, operand);
 }
 
 /**
@@ -2002,6 +2065,14 @@ const vecTemp = e=>e.vecTempLocal(0);
 /** A second one. @param {E} e */
 const vecTemp2 = e=>e.vecTempLocal(1);
 
+/** @param {import('../wasm/encoder.js').Body} b @param {number} local @param {number} opcode
+ * @param {boolean} vector */
+function roundLocal(b, local, opcode, vector){
+    b.localGet(local);
+    vector ? b.simd(opcode) : b.op(opcode);
+    b.localSet(local);
+}
+
 /**
  * Rounds the value held in a local by the SSE control word's rounding
  * control: nearest, down, up or toward zero. The conversions that round
@@ -2014,34 +2085,22 @@ const vecTemp2 = e=>e.vecTempLocal(1);
  */
 function roundByMxcsr(e, local, ops, vector){
     const { b } = e;
-    const apply = (/** @type {number} */ opcode)=>{
-        b.localGet(local);
-        if (vector)
-        {
-            b.simd(opcode);
-        }
-        else
-        {
-            b.op(opcode);
-        }
-        b.localSet(local);
-    };
     // The mode in `count`, a local no conversion holds anything in.
     atState(e.context, b).loadAt('i32', e.layout.mxcsr).i32const(13).op(I32.shrU)
         .i32const(3).op(I32.and).localSet(Local.count);
     b.localGet(Local.count).op(I32.eqz);
     e.openIf('nearest', EMPTY);
-    apply(ops.nearest);
+    roundLocal(b, local, ops.nearest, vector);
     b.op(0x05);
     b.localGet(Local.count).i32const(1).op(I32.eq);
     e.openIf('down', EMPTY);
-    apply(ops.floor);
+    roundLocal(b, local, ops.floor, vector);
     b.op(0x05);
     b.localGet(Local.count).i32const(2).op(I32.eq);
     e.openIf('up', EMPTY);
-    apply(ops.ceil);
+    roundLocal(b, local, ops.ceil, vector);
     b.op(0x05);
-    apply(ops.trunc);
+    roundLocal(b, local, ops.trunc, vector);
     e.close();
     e.close();
     e.close();
@@ -2139,7 +2198,7 @@ function scalarFloat(e, dst, src, opcode, double, unaryForm = false){
         b.op(opcode);
         if (!e.context.features.defaultNaNNegative)
         {
-            scalarDefaultNaN(e, unaryForm ? [src] : [dst, src], double);
+            scalarDefaultNaN(e, unaryForm ? null : dst, src, double);
         }
         const low = e.lowLocal(reg, double);
         b.localSet(low);
@@ -2155,7 +2214,7 @@ function scalarFloat(e, dst, src, opcode, double, unaryForm = false){
     b.op(opcode);
     if (!e.context.features.defaultNaNNegative)
     {
-        scalarDefaultNaN(e, unaryForm ? [src] : [dst, src], double);
+        scalarDefaultNaN(e, unaryForm ? null : dst, src, double);
     }
     const low = e.lowLocal(/** @type {number} */ (dst.reg), double);
     b.localTee(low);
@@ -2262,7 +2321,7 @@ function setLow(e, dst, local, double){
  */
 function scalarSelect(e, dst, src, double, min){
     const { b } = e;
-    const [a, c] = double ? [Local.d0, Local.d1] : [Local.f0, Local.f1];
+    const a = double ? Local.d0 : Local.f0, c = double ? Local.d1 : Local.f1;
     b.localGet(e.xmmLocal(/** @type {number} */ (dst.reg)));
     pushLow(e, dst, double);
     b.localTee(a);
@@ -2282,24 +2341,29 @@ function scalarSelect(e, dst, src, double, min){
  * path is the result compared with itself; the operands are read again only
  * when that finds a NaN.
  *
- * @param {E} e @param {Operand[]} operands @param {boolean} double
+ * @param {E} e @param {Operand | null} dst  read by the form too, where it is no unary one
+ * @param {Operand} src @param {boolean} double
  */
-function scalarDefaultNaN(e, operands, double){
+function scalarDefaultNaN(e, dst, src, double){
     const { b } = e;
     const result = double ? Local.d0 : Local.f0;
-    const [eq, ne] = double ? [F64.eq, F64.ne] : [F32.eq, F32.ne];
+    const eq = double ? F64.eq : F32.eq, ne = double ? F64.ne : F32.ne;
     b.localSet(result);
     b.localGet(result).localGet(result).op(ne);
     e.openGuard('nan', EMPTY);
-    operands.forEach((operand, i)=>{
-        pushLow(e, operand, double, true);
-        pushLow(e, operand, double, true);
+    if (dst !== null)
+    {
+        pushLow(e, dst, double, true);
+        pushLow(e, dst, double, true);
         b.op(eq);
-        if (i > 0)
-        {
-            b.op(I32.and);
-        }
-    });
+    }
+    pushLow(e, src, double, true);
+    pushLow(e, src, double, true);
+    b.op(eq);
+    if (dst !== null)
+    {
+        b.op(I32.and);
+    }
     e.openIf('invalid', EMPTY);
     if (double)
     {
@@ -2315,12 +2379,26 @@ function scalarDefaultNaN(e, operands, double){
     b.localGet(result);
 }
 
+/** Whether a form's float result is fixed up (`defaultNaN`). @param {E} e @param {number} floatWidth */
+const fixesNaN = (e, floatWidth)=>floatWidth !== 0 && !e.context.features.defaultNaNNegative;
+
+/** The low `scalar` bytes of the result on the stack merged into dst, and written; all of it
+ * where `scalar` is 0. @param {E} e @param {Operand} dst @param {number} scalar  0, 4 or 8 */
+function writeMerged(e, dst, scalar){
+    if (scalar)
+    {
+        readV(e, dst, 16);
+        e.b.shuffle(scalar === 4 ? LOW_LANE_32 : LOW_LANE_64);
+    }
+    writeV(e, dst);
+}
+
 /**
- * dst = op(dst, src) on v128, the operation between the two: its result merged into the low
- * `scalar` bytes only when the form is scalar.
+ * dst = op(dst, src) on v128, the operation what is emitted between this and `finishBinary`.
  *
  * @param {E} e @param {Operand} dst @param {Operand} src
- * @param {number} scalar  0, 4 or 8 @param {number} [floatWidth]
+ * @param {number} scalar  0, or the bytes of a scalar form's lane, 4 or 8
+ * @param {number} [floatWidth]  4 or 8 where a NaN it makes is fixed up
  */
 function beginBinary(e, dst, src, scalar, floatWidth = 0){
     const { b } = e;
@@ -2335,32 +2413,16 @@ function beginBinary(e, dst, src, scalar, floatWidth = 0){
 }
 
 /** @param {E} e @param {Operand} dst @param {number} scalar @param {number} [floatWidth] */
-function endBinary(e, dst, scalar, floatWidth = 0){
+function finishBinary(e, dst, scalar, floatWidth = 0){
     if (fixesNaN(e, floatWidth))
     {
         defaultNaN(e, floatWidth === 8, 2);
     }
-    mergeLow(e, dst, scalar);
-}
-
-/** Whether a NaN an operation on floats makes is made the processor's (`defaultNaN`).
- * @param {E} e @param {number} floatWidth  0 for none */
-const fixesNaN = (e, floatWidth)=>floatWidth !== 0 && !e.context.features.defaultNaNNegative;
-
-/** The v128 on the stack into dst, whole or its low `scalar` bytes.
- * @param {E} e @param {Operand} dst @param {number} scalar */
-function mergeLow(e, dst, scalar){
-    if (scalar)
-    {
-        readV(e, dst, 16);
-        e.b.shuffle(scalar === 4 ? LOW_LANE_32 : LOW_LANE_64);
-    }
-    writeV(e, dst);
+    writeMerged(e, dst, scalar);
 }
 
 /**
- * dst = op(src) on v128, the operation between the two, merged into the low lane for a scalar
- * form.
+ * dst = op(src) on v128, as `beginBinary`.
  *
  * @param {E} e @param {Operand} src @param {number} scalar @param {number} [floatWidth]
  */
@@ -2373,12 +2435,12 @@ function beginUnary(e, src, scalar, floatWidth = 0){
 }
 
 /** @param {E} e @param {Operand} dst @param {number} scalar @param {number} [floatWidth] */
-function endUnary(e, dst, scalar, floatWidth = 0){
+function finishUnary(e, dst, scalar, floatWidth = 0){
     if (fixesNaN(e, floatWidth))
     {
         defaultNaN(e, floatWidth === 8, 1);
     }
-    mergeLow(e, dst, scalar);
+    writeMerged(e, dst, scalar);
 }
 
 /**
@@ -2420,7 +2482,7 @@ function bitwise(e, dst, src, mm, opcode){
         readM(e, dst);
         readM(e, src);
         b.op(opcode === SIMD.and ? 0x83 : opcode === SIMD.or ? 0x84 : 0x85);
-        endM(e, dst);
+        finishM(e, dst);
         return;
     }
     readV(e, dst, 16);
@@ -2437,38 +2499,41 @@ function andnotMm(e, dst, src){
     b.i64const(-1n).op(0x85);
     readM(e, src);
     b.op(0x83);
-    endM(e, dst);
+    finishM(e, dst);
     return true;
 }
 
 /**
- * A packed integer operation, which goes between the two: both operands as v128 (an mm operand
- * in the low lane), the result back into dst.
+ * A packed integer operation, what is emitted between this and `finishPacked`: both operands as
+ * v128 (an mm operand in the low lane), the result back into dst.
  *
  * @param {E} e @param {Operand} dst @param {Operand} src @param {boolean} mm
  */
 function beginPacked(e, dst, src, mm){
-    if (!mm)
+    readPacked(e, dst, mm);
+    readPacked(e, src, mm);
+}
+
+/** @param {E} e @param {Operand} operand @param {boolean} mm */
+function readPacked(e, operand, mm){
+    if (mm)
     {
-        readV(e, dst, 16);
-        readV(e, src, 16);
+        readM(e, operand);
+        e.b.simd(SIMD.i64x2Splat);
         return;
     }
-    readM(e, dst);
-    e.b.simd(SIMD.i64x2Splat);
-    readM(e, src);
-    e.b.simd(SIMD.i64x2Splat);
+    readV(e, operand, 16);
 }
 
 /** @param {E} e @param {Operand} dst @param {boolean} mm */
-function endPacked(e, dst, mm){
-    if (!mm)
+function finishPacked(e, dst, mm){
+    if (mm)
     {
-        writeV(e, dst);
+        e.b.simdLane(SIMD.i64x2ExtractLane, 0);
+        writeM(e, dst);
         return;
     }
-    e.b.simdLane(SIMD.i64x2ExtractLane, 0);
-    writeM(e, dst);
+    writeV(e, dst);
 }
 
 /**
@@ -2659,7 +2724,7 @@ function comparison(e, dst, src, double, flagsLive){
     }
     if (at + 2 < instructions.length)
     {
-        const [ka, kc] = [e.compareLocal(0, double), e.compareLocal(1, double)];
+        const ka = e.compareLocal(0, double), kc = e.compareLocal(1, double);
         b.localGet(a).localSet(ka).localGet(c).localSet(kc);
         e.fcmp = { a: ka, c: kc, double, recorded: !alone };
         return;
@@ -2738,6 +2803,24 @@ function scalarToQuad(e, double){
     }
     b.op(I32.or);
     b.op(0x1b); // select(indefinite, sat, bad)
+}
+
+/** The low dword of an xmm or mm register into a general one or memory. @param {E} e
+ * @param {Operand} dst @param {Operand} src */
+function writeLow(e, dst, src){
+    const offset = beginWrite(e, dst);
+    if (src.kind === 'xmm')
+    {
+        readV(e, src, 16);
+        e.b.simdLane(SIMD.i32x4ExtractLane, 0);
+    }
+    else
+    {
+        readM(e, src);
+        e.b.op(0xa7); // i64.wrap
+    }
+    finishWrite(e, dst, offset);
+    return true;
 }
 
 /**
