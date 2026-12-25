@@ -33,6 +33,7 @@ import { giveCanvas } from '../../../src/layers/graphics/remote/screen-there.js'
 import { executorsOut } from '../../../src/process/figures.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
 import { createFakeDevice } from '../../../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
+import { createLogReader } from '../../../src/layers/log/reader.js';
 import { createInputRoute } from '../../../src/layers/input/route.js';
 import { drainTable, packCapture, toBase64 } from './sound-drain.js';
 
@@ -717,6 +718,10 @@ export function listen(app, collected){
         }
     });
     app.attachLog((/** @type {number} */ stream, /** @type {string} */ text)=>{
+        if (collected.opens && !collected.openedLine && collected.opens.test(text))
+        {
+            collected.openedLine = { at: performance.now(), line: text.trim().slice(0, 80) };
+        }
         if (collected.output.length < LIMITS.output)
         {
             collected.output.push(`[${stream}] ${text}`);
@@ -929,6 +934,7 @@ export function schedulePresses(app, request, say = ()=>{}){
  * @property {number} lastPresent     `performance.now()` at the previous present, or 0.
  * @property {number} firstPresent    `performance.now()` at the first present, or 0.
  * @property {number} presents        How many frames this harness has presented, ever.
+ * @property {Int32Array} [counted]     The same count in a shared word, for the page.
  * @property {number} [sinceStall]    Frames presented since the last gap of 1.5 s or more.
  * @property {any} [steady]            The log's frame averages, taken once `sinceStall` first
  *                                    reached the request's `steadyFrames`, and the
@@ -1086,6 +1092,7 @@ function seriesRow(app, count, at){
 export function presentFrame(app, request, state, frame){
     state.presented = frame;
     state.presents++;
+    state.counted && Atomics.add(state.counted, 0, 1);
     const now = performance.now();
     if (request.steadyFrames || request.snapFrame)
     {
@@ -1684,8 +1691,10 @@ export const showsLive = request=>request.live === true && request.fakeGpu !== t
 /**
  * @param {any} canvas   Where the last frame is shown: the page's, or an
  *     OffscreenCanvas of it inside a worker.
- * @param {{ drainElsewhere?: (table: Uint8Array, sampleRate: number) => void }} [how]
- *     Where the sound is read, when not on this thread.
+ * @param {{ drainElsewhere?: (table: Uint8Array, sampleRate: number) => void,
+ *     presented?: Int32Array }} [how]  `drainElsewhere`: where the sound is read, when not on
+ *     this thread; `presented`: a shared word the presents are counted in, for a page that has to
+ *     know when this thread answers nothing
  * @returns {Harness}
  */
 export function createHarness(canvas, how = {}){
@@ -1763,6 +1772,7 @@ export function createHarness(canvas, how = {}){
     const presentState = {
         presented: null, pointerDown: false, pointerAt: { x: 0, y: 0 },
         gaps: [], times: [], lastPresent: 0, firstPresent: 0, presents: 0,
+        counted: how.presented,
     };
 
     /**
@@ -1796,7 +1806,7 @@ export function createHarness(canvas, how = {}){
      *           store?: string, prefetch?: boolean, bundleId?: string, fakeGpu?: boolean,
      *           fakeFeatures?: string[],
      *           watch?: { libraries: Record<string, number[] | null>,
-     *               strings: number[] }, record?: number, memorySize?: number,
+     *               strings: number[] }, record?: number, memorySize?: number, openedBy?: string,
      *           machineMemory?: number, watchLeft?: boolean }} request
      * @returns {Promise<any>}
      */
@@ -1867,7 +1877,8 @@ export function createHarness(canvas, how = {}){
         presentState.inputs = [];
         presentState.route = undefined;
         /** @type {any} */
-        const collected = { failures: [], missing: [], output: [], events: [], shaders: [],
+        const collected = { opens: request.openedBy ? new RegExp(request.openedBy) : null,
+            openedLine: null, failures: [], missing: [], output: [], events: [], shaders: [],
             divergences: [] };
 
         tabHeld = ()=>{
@@ -2282,6 +2293,15 @@ export function createHarness(canvas, how = {}){
                 one.diagnostics)];
         // An executor cut off in a slice by the run's time answers nothing after it. Its regions
         // are asked for shortly before the end, and in no other run: the look takes a frame's time.
+        // What tells a load from the play after it (`tools/lib/run-opening.mjs`): the frames so
+        // far, and the files opened, read where the layer publishes them.
+        /** @type {{ at: number, frames: number, files: number }[]} */
+        const seconds = [];
+        const figures = createLogReader({ memory: app.log.memory() });
+        const eachSecond = setInterval(()=>{
+            seconds.push({ at: performance.now() - started, frames: presentState.presents,
+                files: figures.counters('filesystem').opened });
+        }, 1000);
         const nearEnd = request.cork?.config?.regionRows === true && request.maxMs > ASK_BEFORE_MS
             ? setTimeout(()=>{
                 executorsAnswered(askAll, { forMs: ASK_BEFORE_MS }).catch(()=>{});
@@ -2312,7 +2332,12 @@ export function createHarness(canvas, how = {}){
             result.trace = failure.traceText ?? failure.stack;
         }
         clearTimeout(nearEnd ?? undefined);
+        clearInterval(eachSecond);
         result.elapsedMs = Math.round(performance.now() - started);
+        result.began = started;
+        result.seconds = seconds;
+        result.openedLine = collected.openedLine
+            ? { ...collected.openedLine, at: collected.openedLine.at - started } : null;
         result.stretch = stretched?.() ?? null;
         if (request.exportTranslations)
         {

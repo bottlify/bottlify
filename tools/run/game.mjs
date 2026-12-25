@@ -61,6 +61,8 @@ import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
+import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
+import { lookAtThreads, watchStands, withoutHolds } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
@@ -79,13 +81,15 @@ import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } fro
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeNeed, describeWakes,
     describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
+    describeCauses, describeHeldTwice, describeLinks, describeMade, describeModuleLives,
+    describePageFile, describeProcesses, describeRelinkTook, describeRelinkWave,
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
     describeEntryHash,
     describeWatchedLeft,
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
+    describeSpoiled, describeStoresOnCode, describeStretches, describeFootprint,
+    describeMappings,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
@@ -99,6 +103,7 @@ import { hotBytesOf, modeOf } from './play/modes.js';
 import { threadWindow } from '../lib/thread-window.mjs';
 import { rootsFromArgv } from '../lib/relay-option.mjs';
 import { flatBytesOf } from '../../modules/core/src/app.js';
+import { describeOpening, openingOf } from '../lib/run-opening.mjs';
 import { frameDrops } from '../../modules/core/src/frame-drops.js';
 import { BUNDLES_DIR } from '../lib/common.mjs';
 
@@ -204,6 +209,14 @@ function serveControl(port, page){
 const PACKAGE_DIR = join(REPO_ROOT, 'modules', 'core');
 // A checkout without bundles of its own (a worktree) names the folder that has them.
 const REPORTS_DIR = join(TOOL_ROOT, 'reports');
+
+/** What the engine says each thread of the program waits for, by the page; null where its own
+ * thread does not answer. */
+const PROGRAM_WAITS = `Promise.race([window.__bottlify__.debug('tables').then(tables=>{
+    const of = name=>tables?.find(layer=>layer.name === name)?.metrics ?? {};
+    return [...of('kernel').waiting ?? [], ...(of('bridge').suspendedCalls ?? []).map(call=>
+        call.thread + ': the call ' + call.name + ', ' + Math.round(call.forMs / 1000) + ' s')];
+}), new Promise(done=>setTimeout(done, 2000, null))])`;
 
 /** Lines per round trip when draining the call log. */
 const LOG_CHUNK = 20000;
@@ -348,6 +361,10 @@ function parse(argv){
         // address space a player's does (the system's shared page inside RAM,
         // the heap as large).
         memory: number('--memory', 2048),
+        // The program's own line that says it began to play, where its files do not tell.
+        openedBy: argv.includes('--opened-by') ? argv[argv.indexOf('--opened-by') + 1] : undefined,
+        // Seconds with no frame after which each thread's place is told; 0, never.
+        stands: number('--stands', 0),
         // The machine's memory in megabytes (`machineMemory`): every process of
         // the run together; 0, unset, bounds each process by --memory alone.
         machineMemory: number('--machine-memory', 0),
@@ -1010,7 +1027,9 @@ function describeHeld({ held, heldOver }){
  */
 function describeCork(cork, say){
     say(`  ${describeMemoryRoad(cork, flatBytesOf)}`);
-    say(`  cork: ${cork.regions} regions, ${cork.entries} entries, ${cork.modules} modules`
+    say(`  cork: ${cork.regions} regions, ${cork.entries} entries`
+        + (cork.entryLooks ? ` (${cork.entryLooks.mean.toFixed(2)} slots looked at for one,`
+            + ` ${cork.entryLooks.most} at the most)` : '') + `, ${cork.modules} modules`
         + `, ${describeShare(cork)}`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
@@ -1044,6 +1063,8 @@ function describeCork(cork, say){
     // Where a relink's functions came from: the run's cache, or emitted again and why.
     say(`    ${describeEntryHash(cork)}`);
     say(`    ${describeRelinked(cork)}`);
+    say(`    ${describeRelinkWave(cork)}`);
+    say(`    ${describeRelinkTook(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStart(cork)}`);
     say(`    ${describeCodeMarks(cork)}`);
@@ -1065,6 +1086,11 @@ function describeCork(cork, say){
             // Run here too, so held above as well; taken by a runtime from the keeping.
             + ` (${mib(cork.sharedHeld.activeBytes ?? 0)} MB of it run here), taken`
             + ` ${cork.sharedModules ?? 0} times` : 'none'}`);
+    if (cork.madeLog)
+    {
+        describeMade(cork.madeLog).forEach(line=>say(`    made, ${line}`));
+        describeCauses(cork.entered ?? {}).forEach(line=>say(`    why held, ${line}`));
+    }
     if (cork.entered)
     {
         // Of the held code, how long ago it was last entered (`enteredMs`), and what came back.
@@ -1293,6 +1319,7 @@ function describeCork(cork, say){
         // layer's staleAt, the stall a repeated sound sat through.
         say(`    stalls: ${cork.stalls.map((/** @type {any} */ s)=>`${s.what}@${s.at}+${s.ms}`).join(' ')}`);
     }
+    describeStretches(cork).forEach(line=>say(`    ${line}`));
     if (cork.staleAt?.length)
     {
         say(`    repeated sound at: ${cork.staleAt.join(' ')}`);
@@ -1382,6 +1409,10 @@ function describe(result, context, calls, symbols){
     const say = text=>lines.push(text);
 
     say(`${[context.title, context.version].filter(Boolean).join(' ')} -- ${context.entry}`);
+    for (const line of result.stands ?? [])
+    {
+        say(`  ${line}`);
+    }
     say(`  entry image: ${context.executableBytes} bytes`);
     say(`  mode: ${context.mode}`);
     for (const line of describeTogether(result.together))
@@ -1536,6 +1567,7 @@ function describe(result, context, calls, symbols){
     say(`  browser: ${result.browser ?? 'not recorded'}`);
     say(`  adapter: ${JSON.stringify(result.adapter)}`);
     say(`  ran for ${result.elapsedMs}ms, ${result.instructions} guest instructions`);
+    say(`  ${describeMachine(result.machine ?? { readings: [], stolen: null })}`);
     say(`stopped: ${result.stopped ?? result.error ?? 'no answer'}`);
     say(`  origin storage: ${typeof result.storage === 'object'
         ? `${(result.storage.usage / 1048576).toFixed(1)} MB used of a quota of ${
@@ -2146,7 +2178,10 @@ function describe(result, context, calls, symbols){
         say('');
     }
 
+    const seconds = result.seconds ?? [];
+    const opening = openingOf(seconds, result.openedLine ?? null);
     say(`  frames presented: ${result.presents ?? 0}, shown ${result.framesShown ?? 'not said'}`);
+    say(`  ${describeOpening(seconds, opening)}`);
     if ((result.inputs ?? []).length > 0)
     {
         // What the route sent and on which present, so a click that did not
@@ -2180,10 +2215,14 @@ function describe(result, context, calls, symbols){
         }
     }
     // Every frame the profiler recorded, each drop told why (frame-drops.js).
-    const evenly = frameDrops(result.frameRecords ?? []);
+    // Those of the play alone where the load is told from it.
+    const evenly = frameDrops((result.frameRecords ?? []).filter((/** @type {any} */ frame)=>
+        !opening || frame.startedAt - (result.began ?? 0) >= opening.at));
     if (evenly.frames > 0)
     {
-        say(`  how evenly ${evenly.frames} frames came: ${evenly.fps.toFixed(1)} fps on average,`
+        say(`  how evenly ${evenly.frames} frames came${opening ? ' once it played' : ''}: ${
+            opening ? `${evenly.fps.toFixed(1)} fps on average`
+                : 'no average, the load is not told from the play'},`
             + ` 1% low ${evenly.low1.toFixed(1)}, 0.1% low ${evenly.low01.toFixed(1)};`
             + ` median ${evenly.medianMs.toFixed(1)} ms,`
             + ` worst ${evenly.worstMs.map(ms=>ms.toFixed(0)).join(' ')} ms`);
@@ -2603,6 +2642,7 @@ export async function game(options){
         });
     }
     mkdirSync(REPORTS_DIR, { recursive: true });
+    const machine = watchMachine();
 
     const pageUrl = `http://127.0.0.1:${server.port}/sandbox/test/page/game/index.html`
         + (options.worker ? '?worker=1' : '');
@@ -2697,6 +2737,7 @@ export async function game(options){
             sidecarHooks,
             hooks: options.watches,
             record: options.record,
+            openedBy: options.openedBy,
             memorySize: options.memory > 0 ? options.memory * 1024 * 1024 : undefined,
             watchLeft: options.watchLeft || undefined,
             cache: options.cacheHot ? { hotMost: hotBytesOf(options.cacheHot) } : undefined,
@@ -3083,6 +3124,16 @@ export async function game(options){
         // device has finished everything queued before that read: said as it
         // happens, so a wait for the device does not read as a page that hangs.
         const startedAt = Date.now();
+        // Counted on the page, which answers when the engine's own thread does not.
+        const stands = options.worker && options.stands > 0 ? watchStands({
+            forMs: options.stands * 1000,
+            presents: async()=>(await cdp?.send('Runtime.evaluate', { returnByValue: true,
+                expression: 'window.__bottlify__?.presentsNow?.() ?? null' }, sessionId))
+                ?.result?.value ?? null,
+            look: ()=>lookAtThreads(browser.browserWs, pageUrl),
+            ask: async()=>(await cdp?.send('Runtime.evaluate', { returnByValue: true,
+                awaitPromise: true, expression: PROGRAM_WAITS }, sessionId))?.result?.value ?? null,
+            say: lines=>lines.forEach(line=>console.log(`  ${line}`)) }) : null;
         /** @type {import('../lib/device-lag.mjs').DeviceState | null} */
         let lastDevice = null;
         const deviceTimer = deviceWatched
@@ -3424,6 +3475,7 @@ the run as it stands: ${path}`;
                 clearInterval(shotsTimer);
             }
             control?.close();
+            stands?.end();
             if (framesPoll !== null)
             {
                 clearInterval(framesPoll);
@@ -3562,6 +3614,10 @@ the run as it stands: ${path}`;
             delete result.translations;
         }
 
+        result.machine = await machine.end();
+        result.stands = stands?.end();
+        // The engine's thread has the frames, by its own clock.
+        result.frameRecords &&= withoutHolds(result.frameRecords, stands?.holds('worker.js') ?? []);
         const text = describe(result, {
             title: manifest.title,
             version: manifest.version,

@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { describeThreadTime, threadTime } from './thread-time.mjs';
+
 /**
  * The browser's own sampling profiler, pointed at the threads the engine
  * runs on, and its profile folded into what a person reads: self time by
@@ -103,7 +105,7 @@ export function summarise(profile, windowMs, keep = 40, layout = []){
     }
     return {
         sampledMs: total / 1000,
-        busyShare: total / 1000 / windowMs,
+        time: threadTime(profile),
         functions: rows(byFunction, keep),
         files: rows(byFile, 16),
         modules: rows(byModule, 12),
@@ -357,8 +359,8 @@ export async function workerSnapshots(profiler, pathFor){
  */
 export function describeProfile(label, summary, windowMs){
     const lines = [];
-    lines.push(`  cpu profile of ${label}: busy ${(summary.busyShare * 100).toFixed(0)}%`
-        + ` of ${windowMs.toFixed(0)} ms (${summary.sampledMs.toFixed(0)} ms sampled)`);
+    lines.push(`  cpu profile of ${label}: ${describeThreadTime(summary.time)}; of ${
+        windowMs.toFixed(0)} ms, ${summary.sampledMs.toFixed(0)} sampled`);
     lines.push('  by file:');
     for (const row of summary.files)
     {

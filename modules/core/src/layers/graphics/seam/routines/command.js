@@ -220,6 +220,8 @@ export const RECT_BYTES = 16;
  * @property {number} [bytes]  how many bytes that is, or else
  * @property {{ arg: number, shift: number, most: number }} [count]  the argument
  *     counting its elements, `1 << shift` bytes each, at most `most` of them
+ * @property {number} [second]  another pointer, of a function: as many bytes from it, copied
+ *     after the first's. `count` counts both: an element's size is one of each
  * @property {{ type: number, fvf: number, count: number, most: number }} [fvfVertices]
  *     or the vertices a draw by pointer names -- `count` of them, a whole
  *     number of primitives of `type` -- each as wide as `fvf` is in
@@ -413,7 +415,8 @@ const touchPages = (tag, width)=>{
  * @returns {Part[]}
  */
 function touchedFirst(shape, sizes, argIndex, width){
-    const { pointer = -1, elements, indexedVertices: indexed, rects = [] } = shape;
+    const { pointer = -1, second = -1, count, elements, indexedVertices: indexed,
+        rects = [] } = shape;
     if (pointer < 0 && !elements && !indexed && rects.length === 0)
     {
         return [];
@@ -443,6 +446,20 @@ function touchedFirst(shape, sizes, argIndex, width){
             ...vertexBytesOf(indexed, EDX, argIndex, 0),         // edx = the vertices' bytes
             pointerAt(EAX, argIndex(indexed.data)),              // mov eax, [esp+data]
             ...touchPages('vertices', width));
+    }
+    else if (second >= 0 && count)
+    {
+        parts.push(...sizes);
+        for (const array of [pointer, second])
+        {
+            parts.push(
+                argAt([0x8b], EDX, argIndex(count.arg)),         // mov edx, [esp+count]
+                [0xc1, 0xe2, count.shift - 1],                   // shl edx, shift - 1
+                pointerAt(EAX, argIndex(array)),                 // mov eax, [esp+array]
+                testPointerOf(EAX),                              // test eax, eax
+                { jcc: 0x74, to: 'out' },                        // jz out
+                ...touchPages(`array${array}`, width));
+        }
     }
     else
     {
@@ -521,13 +538,17 @@ function touchedFirst(shape, sizes, argIndex, width){
  * @returns {Uint8Array}
  */
 export function commandCode(at, trap, shape, width = I386){
-    const { slot, args, pointer = -1, bytes = 0, count, choose, vertices, mirror = [],
+    const { slot, args, pointer = -1, second = -1, bytes = 0, count, choose, vertices, mirror = [],
         indexedVertices: indexed, elements, arrays = elements !== undefined,
         draws = false, thread = false, self = false, stale = false, staleDraws = false,
         nullable = false, fresh = false, rects = [] } = shape;
     if (rects.length > 0 && (pointer >= 0 || self || thread))
     {
         throw new Error('shadow: a record copies rectangles or what one pointer points at');
+    }
+    if (second >= 0 && (pointer < 0 || !count || !thread || nullable))
+    {
+        throw new Error('shadow: a second array is a function\'s, as long as its first');
     }
     if (nullable && !count)
     {
@@ -891,8 +912,14 @@ export function commandCode(at, trap, shape, width = I386){
             pointerAt(ESI, argIndex(pointer), 3),                // mov esi, [esp+pushed+4p]
             [0x8d, 0xbf, ...imm32(header)],                      // lea edi, [edi+header]
             [0x89, 0xd1],                                        // mov ecx, edx
-            [0xc1, 0xe9, 0x02],                                  // shr ecx, 2
+            [0xc1, 0xe9, second >= 0 ? 0x03 : 0x02],             // shr ecx, 2 or, of half, 3
             [0xf3, 0xa5],                                        // rep movsd
+            ...(second >= 0 ? [
+                pointerAt(ESI, argIndex(second), 3),             // mov esi, [esp+pushed+4s]
+                [0x89, 0xd1],                                    // mov ecx, edx
+                [0xc1, 0xe9, 0x03],                              // shr ecx, 3
+                [0xf3, 0xa5],                                    // rep movsd
+            ] : []),
             ...(ragged ? [
                 [0x89, 0xd1],                                    // mov ecx, edx
                 [0x83, 0xe1, 0x03],                              // and ecx, 3

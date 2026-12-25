@@ -11,6 +11,7 @@
  */
 
 import { createReader } from '@bottlify/cellar';
+import { atWorkspaceEnd } from '../emit/workspace.js';
 import { unpackRegion } from './cache.js';
 import { ModuleFunctions } from './module-functions.js';
 import { compressedLength, inflateInto, unframe } from './record-frame.js';
@@ -62,6 +63,29 @@ export function storedIn(shared){
     return storedFunctions((name, read)=>reader.with(name, read));
 }
 
+const NO_BYTES = new Uint8Array(0);
+/** The most room kept from one batch for the next. */
+const ROOM_KEPT = 1 << 20;
+/** Where this thread inflates a module, one at a time. A room of each batch's own, as long as
+ * its module, was the most a WebKit tab made of the stored records. */
+let room = NO_BYTES;
+/** Whose module lies in it. @type {ModuleFunctions | null} */
+let roomIn = null;
+atWorkspaceEnd(()=>{
+    room = NO_BYTES;
+    roomIn = null;
+});
+
+/** @param {number} size @param {ModuleFunctions} by */
+function roomFor(size, by){
+    roomIn = by;
+    if (room.length < size)
+    {
+        room = new Uint8Array(Math.max(size, 2 * room.length, 1 << 16));
+    }
+    return room;
+}
+
 /**
  * @param {<T>(name: string, read: (framed: Uint8Array) => T) => T | undefined} withBody
  *     a record as the store keeps it, lent for the call; undefined where it is not in memory
@@ -70,16 +94,14 @@ export function storedFunctions(withBody){
     // One module at a time: a relink's jobs come with a module's regions together.
     let name = '';
     const functions = new ModuleFunctions();
-    /** Its module's bytes, in `room`. @type {Uint8Array | null} */
+    /** Its module's bytes, in the thread's room (`roomFor`). @type {Uint8Array | null} */
     let wasm = null;
     /** Whether the module of that name was one. */
     let opened = false;
-    /** Where a module is inflated, for the next one too. */
-    let room = new Uint8Array(0);
     /** @param {string} wanted */
     const open = wanted=>{
         // One that was not in memory may be by now.
-        if (wanted === name && opened)
+        if (wanted === name && opened && roomIn === functions)
         {
             return true;
         }
@@ -88,11 +110,7 @@ export function storedFunctions(withBody){
         return opened = withBody(wanted, framed=>{
             const length = compressedLength(framed);
             const size = length < 0 ? framed.length - 1 : length;
-            if (room.length < size)
-            {
-                room = new Uint8Array(size);
-            }
-            const record = room.subarray(0, size);
+            const record = roomFor(size, functions).subarray(0, size);
             if (length >= 0)
             {
                 inflateInto(framed, record);
@@ -160,7 +178,9 @@ export function storedFunctions(withBody){
         release(){
             name = '';
             opened = false;
-            functions.wasm = room = new Uint8Array(0);
+            wasm = null;
+            functions.wasm = NO_BYTES;
+            room = room.length > ROOM_KEPT ? NO_BYTES : room;
         },
     };
 }
