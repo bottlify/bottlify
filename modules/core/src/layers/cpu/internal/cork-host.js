@@ -733,6 +733,12 @@ export function createCorkHost(config){
     // How long an interpreted slice may take: a test's own where it names one
     // (`EngineConfig`), so its slices are cut by instructions alone.
     const sliceMs = corkConfig?.sliceMs ?? SLICE_MS;
+    const toldOutside = corkConfig?.whileOutside ?? null;
+    /** `wait` with `whileOutside` told first. @template T @param {() => T} wait */
+    const toldBefore = wait=>()=>{
+        toldOutside?.({ host, frames, pages: spacePages, memory: framesMemory });
+        return wait();
+    };
     // The clock the host and its translator decide by (`EngineConfig.clock`): the
     // machine's, or the guest's own, the instructions it retired (`virtualNow`).
     const virtualClock = corkConfig?.clock === 'virtual';
@@ -5928,7 +5934,8 @@ export function createCorkHost(config){
          * @param {() => T} wait
          * @returns {T}
          */
-        outsideFrames: wait=>(section === null ? wait() : section.outside(wait)),
+        outsideFrames: wait=>(section === null ? wait()
+            : section.outside(toldOutside === null ? wait : toldBefore(wait))),
         /**
          * The bytes the run may still commit to programs: its limit less what they hold and what
          * the run has taken for itself by now - tables, rings, the cache's bodies that stay. Null
