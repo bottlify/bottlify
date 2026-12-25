@@ -24,6 +24,7 @@ and the JavaScript emits it.
 | `integer.rs`, `rest.rs`, `flags.rs` | the integer instructions, and those written less often |
 | `x87.rs`, `x87_plan.rs`, `x87_stack.rs` | the x87: its instructions, what is known of the stack over the region, one instruction's effect on it |
 | `mmx.rs` | MMX: its registers, the stack's state after it, the forms that are not SSE's in a half |
+| `strings.rs` | the string instructions, those done at once and a loop that copies by them |
 | `simd.rs`, `packed.rs` | SSE: the vectors and the low lanes held apart, the floats and the conversions; the packed integers and the shuffles |
 
 ## Adding a layer

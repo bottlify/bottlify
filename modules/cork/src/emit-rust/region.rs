@@ -24,6 +24,7 @@ use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed,
     Selected, Sources, Values, WindowPlan};
 use crate::shape::{guest_of, Block, Kind, Region, SITE};
 use crate::simd::SimdState;
+use crate::strings::{repeats_compare, StringLocals};
 use crate::tables::*;
 use crate::x87::{self, X87State};
 use crate::{form, sites, told, Why};
@@ -97,6 +98,8 @@ pub mod call_stack {
     pub const BUDGET: u32 = 2564;
     pub const NEXT: u32 = 2572;
     pub const SITE: u32 = 2576;
+    /// The work within instructions, counted apart from them.
+    pub const WORK: u32 = 2584;
     pub const STACK: u32 = 2592;
 }
 
@@ -127,6 +130,16 @@ pub mod name {
     pub const SWITCH_OUT: u32 = 7;
     pub const SHAPED: u32 = 8;
     pub const SWITCH_PAST: u32 = 9;
+    /// Within a string instruction: past it, its next run, a run ended, the way past the short
+    /// one, and its loops.
+    pub const STRING_DONE: u32 = 10;
+    pub const STRING_AGAIN: u32 = 11;
+    pub const STRING_RAN: u32 = 12;
+    pub const STRING_BULK: u32 = 13;
+    pub const STRING_WORDS: u32 = 14;
+    pub const STRING_STOPS: u32 = 15;
+    pub const STRING_PASS: u32 = 16;
+    pub const COPY_LOOP: u32 = 17;
     const EACH: u32 = 1024;
     pub const ENTRY: u32 = EACH;
     /// A block's code, and its entry's tests before it.
@@ -164,7 +177,7 @@ const EFLAGS: u32 = 40;
 const FLAG_RECORD: u32 = 44;
 const COUNTER: u32 = 344;
 pub const FS_BASE: u32 = 340;
-const ORIGIN: u32 = 488;
+pub const ORIGIN: u32 = 488;
 const STACK_LO: u32 = 492;
 const STACK_HI: u32 = 496;
 const STACK_SAFE: u32 = 500;
@@ -502,6 +515,7 @@ pub struct Emitter<'a> {
     pub streams: LoopPlan,
     pub x87: X87State,
     pub simd: SimdState,
+    pub strings: StringLocals,
     pub mmx: Mmx,
     /// A call out of the region is a wasm call it goes on after: under the entry hash, and with
     /// no MMX state to carry across one.
@@ -757,7 +771,7 @@ fn live_before(one: &Ins, after: u32) -> u32 {
 }
 
 fn killed_by(one: &Ins, count: i32) -> u32 {
-    if count == -1 { 0 } else { one.changed() }
+    if count == -1 || repeats_compare(one) { 0 } else { one.changed() }
 }
 
 /// The flags live into each block and after each instruction (`planFlags`).
@@ -1073,9 +1087,11 @@ impl<'a> Emitter<'a> {
             mem_plan: MemPlan::None,
             slot: 0,
             access_used: false,
-            streams: LoopPlan { slots: T::none(), streams: Vek::none(), turns: 0 },
+            streams: LoopPlan { slots: T::none(), streams: Vek::none(), turns: 0,
+                forward: false },
             x87,
             simd,
+            strings: StringLocals::NONE,
             mmx,
             comes_back,
             instructions: 0,
@@ -1107,6 +1123,7 @@ impl<'a> Emitter<'a> {
             // ebx's: its parameter carries the range.
             self.locals.push(I32);
         }
+        self.strings = StringLocals::NONE;
         self.begin_simd();
         self.begin_mmx();
         self.begin_x87(copies);
@@ -1217,7 +1234,7 @@ impl<'a> Emitter<'a> {
         self.b.block(kind);
     }
 
-    fn open_loop(&mut self, id: u32) {
+    pub fn open_loop(&mut self, id: u32) {
         if self.segment.is_some() && self.loop_at < 0 {
             self.loop_at = self.controls.n as i32;
             self.loop_points = self.points.n;
@@ -1268,9 +1285,15 @@ impl<'a> Emitter<'a> {
         self.controls.n as u32 - self.open_at[id] as u32
     }
 
-    fn branch(&mut self, id: u32) {
+    pub fn branch(&mut self, id: u32) {
         let depth = self.depth_of(id);
         self.b.br(depth);
+    }
+
+    /// The same where what is on the stack is not zero.
+    pub fn branch_if(&mut self, id: u32) {
+        let depth = self.depth_of(id);
+        self.b.br_if(depth);
     }
 
     /// Whether what is written here is on every later way through the block.
@@ -3466,6 +3489,7 @@ impl<'a> Emitter<'a> {
         let turns = self.new_local(I32);
         self.loops += 1;
         self.open(name::SELF_DONE + at, EMPTY);
+        self.copy_at_once(block, index);
         self.open_loop(name::SELF + at);
         self.emit_stream_window(many);
         self.b.op(op::EQZ);
@@ -3667,12 +3691,27 @@ impl<'a> Emitter<'a> {
 
     fn spent_test(&mut self) {
         self.b.get(local::BUDGET);
+        self.spent_limit();
+        self.b.op(op::LE_S);
+    }
+
+    /// Pushes what a budget spent is no more than: 0, or the word an interrupt is told by.
+    pub fn spent_limit(&mut self) {
         if self.cfg.interrupt != 0 {
             self.at_state(self.cfg.interrupt);
         } else {
             self.b.i32(0);
         }
-        self.b.op(op::LE_S);
+    }
+
+    /// Emits one instruction of a loop's block ahead of the loop, no plan answering for it.
+    pub fn emit_apart(&mut self, block: &Block, index: usize, at: usize) {
+        let after = self.live_after[self.sources.start_of[index] as usize + at];
+        self.current = block.first + at as u32;
+        self.flags_after = (after & !LIVE) as u32;
+        self.mem_plan = MemPlan::None;
+        self.slot = 0;
+        self.emit_instruction(after & LIVE != 0);
     }
 
     /// Takes what was run since the last charge off the budget.
@@ -4196,7 +4235,7 @@ impl<'a> Emitter<'a> {
                 let at = held.unwrap_or_else(|| self.relaxed.push([opcode, 0]));
                 self.relaxed[at][1] += 1;
             }
-            if matches!(one.shift_count(), 0 | -1) {
+            if matches!(one.shift_count(), 0 | -1) || repeats_compare(one) {
                 continue;
             }
             undefined = undefined & !(one.w as u32) | one.u as u32;

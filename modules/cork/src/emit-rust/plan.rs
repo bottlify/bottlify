@@ -9,10 +9,11 @@
 //! into windows, and a loop's accesses into streams.
 
 use crate::arena::{Arena, Vek, T};
-use crate::decode::{Ins, Operand, IMM, MEM, REG, REL, NONE};
+use crate::decode::{Ins, Operand, DF, IMM, MEM, REG, REL, NONE};
 use crate::edges::{Edges, RESET, WINDOW};
 use crate::shape::{Kind, Region};
 use crate::simd;
+use crate::strings::pointers;
 use crate::tables::*;
 use crate::x87;
 use crate::x87_stack::is_x87;
@@ -53,6 +54,27 @@ impl Values {
 
     /// What an instruction does to them.
     pub fn effect(&mut self, one: &Ins) {
+        self.effect_of(one, false);
+    }
+
+    /// The same; `forward` where the direction flag is known clear.
+    fn effect_of(&mut self, one: &Ins, forward: bool) {
+        if STRINGS.contains(&one.op) {
+            for &(pointer, _) in pointers(one.op) {
+                if forward && !one.repeats() {
+                    self.delta[pointer as usize] += one.size as i64;
+                } else {
+                    self.bump(pointer);
+                }
+            }
+            if one.repeats() {
+                self.bump(1);
+            }
+            if one.op == LODS {
+                self.bump(0);
+            }
+            return;
+        }
         let (dst, src) = (&one.ops[0], &one.ops[1]);
         let whole = one.n > 0 && dst.is_reg(4);
         match one.op {
@@ -167,7 +189,7 @@ fn access_of(one: &Ins) -> u8 {
     let Some(at) = one.ops[..one.n as usize].iter().position(|operand| operand.kind == MEM) else {
         return 0;
     };
-    if one.rep || one.lock || one.ops[at].fs {
+    if one.repeats() || one.lock || one.ops[at].fs {
         return 0;
     }
     let source = OPERAND + at as u8;
@@ -1312,6 +1334,8 @@ pub struct LoopPlan {
     pub streams: Vek<Stream>,
     /// The turns one test answers for.
     pub turns: i64,
+    /// It moves by string instructions, the direction flag clear.
+    pub forward: bool,
 }
 
 /// A loop's streams, or none where no access has a form of its own over the turns.
@@ -1319,12 +1343,21 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>) -> Option<
     let mut slots: T<u32> = arena.table(code.len(), 0);
     let mut met: Vek<Stream> = arena.list(2 * code.len());
     let mut values = Values::new();
+    let forward = code.iter().all(|one| one.w as u32 & DF == 0);
     for (i, one) in code.iter().enumerate() {
         let descriptor = descriptors[i];
-        let made = access_count(descriptor);
+        let string = pointers(one.op);
+        let streams = forward && !one.repeats() && !one.lock
+            && !one.operands().iter().any(|operand| operand.fs);
+        let made = if string.is_empty() { access_count(descriptor) }
+            else if streams { string.len() } else { 0 };
         let (mut ids, mut flags, mut found) = (0u32, 0u32, 0);
         for k in 0..made {
-            let w = place_of(one, descriptor, k);
+            let w = match string.get(k) {
+                Some(&(base, store)) => Where { base, index: -1, scale: 1, store,
+                    size: one.size as i64, disp: 0 },
+                None => place_of(one, descriptor, k),
+            };
             let root = if w.base < 0 { -1 } else { values.sym[w.base as usize] };
             let by = if w.index < 0 { -1 } else { values.sym[w.index as usize] };
             if root >= REGS as i32 || by >= REGS as i32 {
@@ -1350,7 +1383,7 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>) -> Option<
         if found == made {
             slots[i] = ids << 8 | flags;
         }
-        values.effect(one);
+        values.effect_of(one, forward);
     }
     let fixed = |r: i32| r < 0 || values.sym[r as usize] == r;
     let moved = |r: i32| if r < 0 { 0 } else { values.delta[r as usize] };
@@ -1388,5 +1421,6 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>) -> Option<
         };
     }
     let turns = if widest == 0 { 1 << 16 } else { 1 + 4096 / widest };
-    Some(LoopPlan { slots, streams, turns })
+    let strings = code.iter().any(|one| STRINGS.contains(&one.op));
+    Some(LoopPlan { slots, streams, turns, forward: forward && strings })
 }
