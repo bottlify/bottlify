@@ -54,6 +54,7 @@ export const CHECKS = [
     'tools/checks/check-control-structs.mjs',
     'tools/checks/check-cork-settings.mjs',
     'tools/checks/check-crossings.mjs',
+    'tools/checks/check-crt-names.mjs',
     'tools/checks/check-decision-numbers.mjs',
     'tools/checks/check-emit-options.mjs',
     'tools/checks/check-thread-loads.mjs',

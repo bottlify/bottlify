@@ -64,6 +64,7 @@ export const JUDGED = {
     'tools/checks/emit-density.json': 'check-emit-density.mjs --write, once the density is meant',
     'tools/checks/emit-digest.json': 'emit-digest.mjs --write, once the translation\'s change is'
         + ' meant',
+    'tools/checks/crt-names.json': 'check-crt-names.mjs --write: its absent names only shrink',
     'tools/checks/garbage-baseline.json': 'check-garbage.mjs --write, timed on a quiet machine',
     'tools/checks/garbage-chrome-baseline.json':
         'check-garbage.mjs --chrome --write, on a quiet machine: ten minutes to look at',

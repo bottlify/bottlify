@@ -1520,6 +1520,15 @@
    "read": "A line a quantum: the instructions run and what the counts came to. Then each outcome once, with a quantum that gives it: that one is run a second time, and `came out OTHERWISE` (exit code 1) says the program does not repeat, so no line above can be relied on. Here two threads share an archive with no lock, and a wrong lookup shows at three quanta of ten. One executor and one process only."
   },
   {
+   "path": "tools/lib/engine-exports.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "What the engine's own libraries export by name on a Windows and a width, for the checks that hold it against a list",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/lib/memory-road-arm.mjs",
    "category": "lib",
    "kind": "library",
@@ -1638,6 +1647,20 @@
    ],
    "parts": [
     "tools/checks/copy-inventory-baseline.json"
+   ]
+  },
+  {
+   "path": "tools/checks/check-crt-names.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Which functions of Windows' C runtimes do we not have, and has one we had been lost?",
+   "command": "node tools/checks/check-crt-names.mjs",
+   "tests": [
+    "tools/checks/check-crt-names.test.js"
+   ],
+   "parts": [
+    "tools/checks/crt-names.json"
    ]
   },
   {

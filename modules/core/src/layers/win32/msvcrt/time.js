@@ -1004,16 +1004,20 @@ export function createTimeFunctions(host){
         return Number(BigInt.asUintN(32, wide));
     };
 
+    /** A date's text in either width: a character's bytes, its writer, the shared buffer. */
+    const NARROW = { unit: 1, write: put.ansi, shared: staticText };
+    const WIDE = { unit: 2, write: put.utf16, shared: staticWide };
+
     /**
      * ctime's or asctime's text for a time a pointer names, into the buffer the
-     * two share; null for a time localtime refuses. `wide`: _wctime's,
+     * two share; null for a time localtime refuses. `WIDE`: _wctime's,
      * UTF-16 into the buffer it shares with _wasctime.
      *
      * @param {string} sig
      * @param {(pointer: number) => ReturnType<typeof localtimeOf>} timeAt
-     * @param {boolean} [wide]
+     * @param {typeof NARROW} [form]
      */
-    const textOf = (sig, timeAt, wide = false)=>({
+    const textOf = (sig, timeAt, form = NARROW)=>({
         sig,
         convention: 'cdecl',
         /** @param {number[]} args */
@@ -1025,8 +1029,8 @@ export function createTimeFunctions(host){
                 fail(EINVAL);
                 return 0;
             }
-            const buffer = wide ? staticWide() : staticText();
-            (wide ? put.utf16 : put.ansi)(buffer, text);
+            const buffer = form.shared();
+            form.write(buffer, text);
             return buffer;
         },
     });
@@ -1036,9 +1040,9 @@ export function createTimeFunctions(host){
      *
      * @param {string} sig
      * @param {(pointer: number) => ReturnType<typeof localtimeOf>} timeAt  the time it names
-     * @param {boolean} [wide]
+     * @param {typeof NARROW} [form]
      */
-    const textInto = (sig, timeAt, wide = false)=>({
+    const textInto = (sig, timeAt, form = NARROW)=>({
         sig,
         convention: 'cdecl',
         /** @param {number[]} args */
@@ -1047,7 +1051,7 @@ export function createTimeFunctions(host){
             {
                 return fail(EINVAL);
             }
-            guest.fill(wholeAddress(buffer), 0, wide ? 2 : 1);
+            guest.fill(wholeAddress(buffer), 0, form.unit);
             if (wholeAddress(pointer) === 0)
             {
                 return fail(EINVAL);
@@ -1062,7 +1066,7 @@ export function createTimeFunctions(host){
             {
                 return fail(ERANGE);
             }
-            (wide ? put.utf16 : put.ansi)(buffer, text);
+            form.write(buffer, text);
             return 0;
         },
     });
@@ -1071,9 +1075,9 @@ export function createTimeFunctions(host){
      * _strdate_s and _strtime_s: nine bytes at least, the buffer emptied and
      * ERANGE where fewer are given.
      *
-     * @param {string} sig @param {string} format @param {boolean} [wide]
+     * @param {string} sig @param {string} format @param {typeof NARROW} [form]
      */
-    const stampInto = (sig, format, wide = false)=>({
+    const stampInto = (sig, format, form = NARROW)=>({
         sig,
         convention: 'cdecl',
         /** @param {number[]} args */
@@ -1084,10 +1088,10 @@ export function createTimeFunctions(host){
             }
             if ((size >>> 0) < 9)
             {
-                guest.fill(wholeAddress(buffer), 0, wide ? 2 : 1);
+                guest.fill(wholeAddress(buffer), 0, form.unit);
                 return fail(ERANGE);
             }
-            (wide ? put.utf16 : put.ansi)(buffer, stampOf(format));
+            form.write(buffer, stampOf(format));
             return 0;
         },
     });
@@ -1320,9 +1324,9 @@ export function createTimeFunctions(host){
         ctime: textOf('char *ctime(const time_t *sourceTime)', local32),
         _ctime32: textOf('char *_ctime32(const __time32_t *sourceTime)', local32),
         _ctime64: textOf('char *_ctime64(const __time64_t *sourceTime)', local64),
-        _wctime: textOf('wchar_t *_wctime(const time_t *sourceTime)', local32, true),
-        _wctime32: textOf('wchar_t *_wctime32(const __time32_t *sourceTime)', local32, true),
-        _wctime64: textOf('wchar_t *_wctime64(const __time64_t *sourceTime)', local64, true),
+        _wctime: textOf('wchar_t *_wctime(const time_t *sourceTime)', local32, WIDE),
+        _wctime32: textOf('wchar_t *_wctime32(const __time32_t *sourceTime)', local32, WIDE),
+        _wctime64: textOf('wchar_t *_wctime64(const __time64_t *sourceTime)', local64, WIDE),
         _ctime32_s: textInto(
             'errno_t _ctime32_s(char *buffer, size_t numberOfElements, '
                 + 'const __time32_t *sourceTime)', local32),
@@ -1332,19 +1336,19 @@ export function createTimeFunctions(host){
             local64),
         _wctime32_s: textInto(
             'errno_t _wctime32_s(wchar_t *buffer, size_t numberOfElements, '
-                + 'const __time32_t *sourceTime)', local32, true),
+                + 'const __time32_t *sourceTime)', local32, WIDE),
         _wctime64_s: textInto(
             'errno_t _wctime64_s(wchar_t *buffer, size_t numberOfElements, '
-                + 'const __time64_t *sourceTime)', local64, true),
+                + 'const __time64_t *sourceTime)', local64, WIDE),
 
         /** Null and EINVAL for a struct it refuses */
         asctime: textOf('char *asctime(const struct tm *)', readTm),
-        _wasctime: textOf('wchar_t *_wasctime(const struct tm *)', readTm, true),
+        _wasctime: textOf('wchar_t *_wasctime(const struct tm *)', readTm, WIDE),
         asctime_s: textInto(
             'errno_t asctime_s(char *buffer, size_t numberOfElements, const struct tm *)', readTm),
         _wasctime_s: textInto(
             'errno_t _wasctime_s(wchar_t *buffer, size_t numberOfElements, const struct tm *)',
-            readTm, true),
+            readTm, WIDE),
 
         /**
          * A result that does not fit is not truncated: the buffer is left
@@ -1486,9 +1490,9 @@ export function createTimeFunctions(host){
             'errno_t _strtime_s(char *buffer, size_t numberOfElements)',
             '%H:%M:%S'),
         _wstrdate_s: stampInto(
-            'errno_t _wstrdate_s(wchar_t *buffer, size_t numberOfElements)', '%m/%d/%y', true),
+            'errno_t _wstrdate_s(wchar_t *buffer, size_t numberOfElements)', '%m/%d/%y', WIDE),
         _wstrtime_s: stampInto(
-            'errno_t _wstrtime_s(wchar_t *buffer, size_t numberOfElements)', '%H:%M:%S', true),
+            'errno_t _wstrtime_s(wchar_t *buffer, size_t numberOfElements)', '%H:%M:%S', WIDE),
 
         /**
          * struct _timeb is { time_t time; unsigned short millitm; short
@@ -1556,7 +1560,7 @@ export function createTimeFunctions(host){
                 time64At, localtimeOf),
             gmtime: intoStatic('struct tm *gmtime(const time_t *sourceTime)', time64At, gmtime64),
             ctime: textOf('char *ctime(const time_t *sourceTime)', local64),
-            _wctime: textOf('wchar_t *_wctime(const time_t *sourceTime)', local64, true),
+            _wctime: textOf('wchar_t *_wctime(const time_t *sourceTime)', local64, WIDE),
             _ftime: timeb('void _ftime(struct _timeb *result)', true),
             ...difftime64 ? { difftime: difftime64 } : {},
             ...host.setRegisters ? {
