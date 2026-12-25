@@ -7718,10 +7718,12 @@ export class RegionEmitter extends Reused {
      * and the runtime forms a region for them at the top the machine has.
      */
     unknownBlocks(){
-        const states = this.x87.active ? this.x87.states : NO_BLOCKS;
+        const { active, states } = this.x87;
+        // Past the region's blocks the plan holds an earlier region's.
+        const count = active ? this.region.blocks.length : 0;
         /** @type {number[] | null} */
         let out = null;
-        for (let at = 0; at < states.length; at++)
+        for (let at = 0; at < count; at++)
         {
             if (states[at] === null)
             {
@@ -7759,7 +7761,7 @@ export class RegionEmitter extends Reused {
         }
         /** @type {number[] | null} */
         let out = null;
-        for (let at = 0; at < states.length; at++)
+        for (let at = 0; at < blocks.length; at++)
         {
             const state = states[at];
             if (at !== from && state !== null && (known === null || !sameState(state, known)))
