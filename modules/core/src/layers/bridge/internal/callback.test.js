@@ -491,7 +491,7 @@ function oneThread(){
     const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackBase: 0x300000 });
     const { made } = callbacks([main]);
     made.reserve();
-    const answered = answerSoon(made);
+    const answered = answerSoon(made, ()=>false);
     return { main, made, ticksTaken: ()=>answered(main), suspend: (/** @type {string} */ name)=>made.suspended(main,
         { name, restingStack: 0x2ff800, hostReturn: 0x401000 }) };
 }
