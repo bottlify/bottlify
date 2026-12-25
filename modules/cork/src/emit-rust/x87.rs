@@ -832,17 +832,22 @@ impl Emitter<'_> {
         top
     }
 
-    /// After it: the registers are in their own locals, and the callee is to have left the top.
-    pub fn x87_after_call(&mut self, next: u64, top: i32) {
-        let Some(plan) = self.x87.plan else {
-            return;
-        };
+    /// The state was taken back from the state block: nothing known of it holds.
+    pub fn x87_reloaded(&mut self) {
         self.x87.current = NO_STATE;
         self.x87.known = UNKNOWN;
         self.x87.singles = NO_SINGLES;
         self.x87.stack = NOTHING;
         self.x87.exact = 0;
         self.x87.exact_nan = 0;
+    }
+
+    /// After a call: the registers are in their own locals, and the callee is to have left the top.
+    pub fn x87_after_call(&mut self, next: u64, top: i32) {
+        let Some(plan) = self.x87.plan else {
+            return;
+        };
+        self.x87_reloaded();
         self.b.get(local::X87_TOP).i32(top).op(op::NE);
         self.open_guard(name::ANY);
         self.exit_at(next, exit::UNTRANSLATED, 0);

@@ -113,6 +113,8 @@ pub struct Left {
     /// Formed with those stops from the start, it would have gone on elsewhere: it is to be formed
     /// again, the caps having cut it where one is or some code taken after it was left.
     pub moved: bool,
+    /// The import stubs its calls go through, an address and a length, each once in order.
+    pub stubs: Vek<[u32; 2]>,
 }
 
 struct Former {
@@ -1006,7 +1008,7 @@ impl Former {
             || self.starts.n - 1 > self.asked.blocks.min(BLOCK_LIMIT) || bytes >= self.asked.bytes;
         let cut = |block: &Forming| self.exits[block.exit].kind == Kind::Cut
             && stops.items().binary_search(&block.end).is_ok();
-        Left { stops, moved: self.late && past || full && self.blocks.items().iter().any(cut) }
+        Left { stops, stubs: self.stubs, moved: self.late && past || full && self.blocks.items().iter().any(cut) }
     }
 
     fn run(&mut self, entry: u32) -> (usize, bool) {
@@ -1241,7 +1243,6 @@ pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, asked: Asked, a
     if f.why.0 != Why::Emitted {
         return Err(f.why);
     }
-    let left = f.left(arena, bytes, full);
     let mut blocks: T<Block> = arena.room(f.sorted.n);
     for k in 0..f.sorted.n {
         let Forming { start, end, first, count, exit } = f.blocks[f.sorted[k] as usize];
@@ -1276,12 +1277,12 @@ pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, asked: Asked, a
         lanes.code(&mut f, table.address, table.address + 4 * table.count);
     }
     // Each stub once, by its address: its bytes decide the code as the region's own do.
-    let stubs = f.stubs.t.items_mut();
-    stubs[..f.stubs.n].sort_unstable();
-    let mut last = None;
-    for k in 0..f.stubs.n {
-        let [at, length] = f.stubs[k];
-        if last.replace(at) != Some(at) {
+    f.stubs.t.items_mut()[..f.stubs.n].sort_unstable();
+    let met = core::mem::replace(&mut f.stubs.n, 0);
+    for k in 0..met {
+        let [at, length] = f.stubs.t[k];
+        if f.stubs.n == 0 || f.stubs[f.stubs.n - 1][0] != at {
+            f.stubs.push([at, length]);
             lanes.byte(0x48);
             lanes.code(&mut f, at, at + length);
         }
@@ -1306,6 +1307,7 @@ pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, asked: Asked, a
             from += 1;
         }
     }
+    let left = f.left(arena, bytes, full);
     Ok((Region {
         entry,
         blocks,

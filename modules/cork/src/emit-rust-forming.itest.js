@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
 import { Answer, PLACE_BYTES, createRustEmitter } from './emit-rust.js';
 import { formRegion } from './region.js';
+import { summaryOf } from './runtime/summary.js';
 import { random } from './testing/sequences.js';
 import { integerProgram } from './testing/integer-programs.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
@@ -49,10 +50,11 @@ const wordsOf = region=>[region.entry, region.blocks.length, ...region.blocks.fl
  *     a byte per four of code, wrapping, not zero where code was jumped to */
 /** @type {Under} */
 const PLAIN = { maxBlocks: 128, maxBytes: 8192, stops: [], shut: [] };
-/** @typedef {{ name: string, code: Uint8Array, at: number, entry: number, under?: Under }} Case */
+/** @typedef {{ name: string, code: Uint8Array, at: number, entry: number, top?: number,
+ *     under?: Under }} Case */
 
 /** @param {Case} asked */
-function reference({ code, at, entry, under: { shut, marks, ...under } = PLAIN }){
+function reference({ code, at, entry, top = 0, under: { shut, marks, ...under } = PLAIN }){
     const region = formRegion(address=>code[address - at] ?? 0xf4, entry, { ...under,
         translatable: address=>!shut.includes(address >>> 12),
         ...marks && { ran: address=>marks[address >>> 2 & marks.length - 1] > 0 } });
@@ -60,6 +62,7 @@ function reference({ code, at, entry, under: { shut, marks, ...under } = PLAIN }
     const pages = (/** @type {any} */ set)=>Array.from({ length: set.size }, (_, k)=>set.at(k));
     return { words: wordsOf(region), bytes: region.bytes, full: region.full === true,
         moved: region.moved === true, stops: region.stops ?? [],
+        summary: [...summaryOf(region, top)],
         hash: region.hash, pages: pages(region.pages), reads: pages(region.reads),
         granted: pages(region.formable),
         sources: sources.flatMap(one=>[one.start, one.bytes.length]),
@@ -72,7 +75,7 @@ function answered({ words, bytes }){
         words[at], words[at + 1] * by));
     const hex = (/** @type {number} */ at)=>words[at].toString(16).padStart(8, '0');
     return { words: list(Answer.WASM), bytes: words[Answer.BYTES], full: words[Answer.FULL] !== 0,
-        moved: words[4] !== 0, stops: list(5),
+        moved: words[4] !== 0, stops: list(5), summary: list(7),
         hash: hex(Answer.HASH) + hex(Answer.HASH + 1), pages: list(Answer.PAGES),
         reads: list(Answer.READS), granted: list(Answer.GRANTED),
         sources: list(Answer.SOURCES, 2),
@@ -99,7 +102,8 @@ function compare(regions){
             ...[...callTargets ?? []].flatMap(([site, places])=>[site, places.length, ...places])];
         const at = rust.exports.input(words.length, 0);
         new Uint32Array(rust.bytes.buffer, at, words.length).set(words);
-        if (rust.exports.form_alone(CODE_AT, asked.code.length, asked.at, asked.entry, at,
+        if (rust.exports.form_alone(CODE_AT, asked.code.length, asked.at, asked.entry,
+            asked.top ?? 0, at,
             words.length) !== 0)
         {
             const why = rust.refusal().replace(/ at .*/, '');
@@ -212,7 +216,7 @@ function* conditioned(regions, seed){
         marks && starts.forEach(start=>{
             marks[start >>> 2 & MARKS - 1] = next() < share ? 1 : 0;
         });
-        yield { ...one, under: { stops: [...stops, ...cuts],
+        yield { ...one, top: pick(8), under: { stops: [...stops, ...cuts],
             shut: pick(3) === 0 && page !== one.entry >>> 12 ? [page] : [], ...caps,
             marks, callTargets } };
     }
@@ -268,6 +272,29 @@ test('callees seen at a call fill the room they have past the caps, and no more'
     const { taken, left } = compare([1, 4, 20, 128].map(maxBlocks=>({ name: `room${maxBlocks}`,
         code, at: FLOW_AT, entry: FLOW_AT, under: { ...PLAIN, maxBlocks, callTargets } })));
     assert.deepEqual([taken, left], [4, {}]);
+});
+
+test('a summary: starts that do nothing, what goes through esp, the tops calls are made at', ()=>{
+    const jumps = (/** @type {number} */ count, /** @type {number[]} */ ...end)=>
+        [...Array(count).fill([0xeb, 0]).flat(), ...end];
+    // To code of its own that no leaf is, so the call stays one out of the region.
+    const call = [0xe8, 0, 1, 0, 0, 0xc3];
+    const cases = [
+        ...[0, 1, 2, 3, 4, 5].map(count=>jumps(count, 0xc3)),
+        ...[0, 4, 248, 250, 252, 256].map(popped=>jumps(1, 0xc2, popped & 0xff, popped >> 8)),
+        [0x66, 0xc3], jumps(1, 0x66, 0xc3), [0xf3, 0xc3],
+        // Pushes with no operation of the emitter's, and what is no push.
+        ...[[0x06], [0x0e], [0x16], [0x1e], [0x0f, 0xa0], [0x0f, 0xa8], [0x60], [0x61], [0x9c],
+            [0x9d], [0xc8, 8, 0, 0], [0xc9], [0x50], [0x58], [0x8b, 0x44, 0x24, 4],
+            [0x8b, 0x04, 0x0c]].map(one=>[...one, 0xc3]),
+        // fld1, fstp st0, fxch, fninit, emms, movd mm0, eax, movd xmm0, eax and fbld before a call.
+        ...[[0xd9, 0xe8], [0xdd, 0xd8], [0xd9, 0xc9], [0xdb, 0xe3], [0xd9, 0xe8, 0x0f, 0x77],
+            [0xd9, 0xe8, 0x0f, 0x6e, 0xc0], [0x0f, 0x77, 0xd9, 0xe8],
+            [0xd9, 0xe8, 0x66, 0x0f, 0x6e, 0xc0], [0x0f, 0x77], [0xdf, 0x20]]
+            .map(one=>[...one, ...call])];
+    const { taken, left } = compare(cases.flatMap((code, at)=>[0, 3, 7].map(top=>({ top,
+        name: `summary${at}`, code: Uint8Array.from(code), at: FLOW_AT, entry: FLOW_AT }))));
+    assert.deepEqual([taken, left], [3 * cases.length, {}]);
 });
 
 test('stops, shut pages, caps, marks and calls seen: each region alike', t=>{

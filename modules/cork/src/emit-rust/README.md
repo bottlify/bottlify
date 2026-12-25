@@ -15,6 +15,7 @@ and the JavaScript emits it.
 | `config.rs` | what a module is emitted under: the options and the addresses, as words |
 | `decode.rs`, `tables.rs` | the decoder; its tables are generated from `decode/table.js` |
 | `shape.rs` | what a region is: its blocks, ways out and tables |
+| `summary.rs` | what publishing asks of a region, as the store keeps it |
 | `form.rs`, `told.rs` | a region formed here; one as words, told by JavaScript or to it |
 | `sites.rs`, `edges.rs` | copies of callees for the loops that call them, edges and loops |
 | `plan.rs`, `memory.rs` | which accesses are tested together, and an access |

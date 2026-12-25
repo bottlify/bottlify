@@ -305,9 +305,10 @@ export const HOST_PORT = 0xb077;
  * function that ends in the port's write.
  *
  * @param {number} seed @param {number} base  where it is to lie
+ * @param {number} [x87]  the share of its instructions that are the x87's
  * @returns {Uint8Array}  whole pages, the slots on the last
  */
-export function hostedProgram(seed, base){
+export function hostedProgram(seed, base, x87 = 0){
     const next = random(seed ^ 0x40577);
     /** @param {number} n */
     const below = n=>Math.floor(next() * n);
@@ -324,7 +325,7 @@ export function hostedProgram(seed, base){
     const pieces = 2 + below(4);
     for (let k = 0; k < pieces; k++)
     {
-        const piece = integerProgram(below(2 ** 31), 1 + below(12), 0, 0.3).slice(0, -1);
+        const piece = integerProgram(below(2 ** 31), 1 + below(12), x87, 0.3).slice(0, -1);
         if (piece[piece.length - 1] === 0xc3)
         {
             piece[piece.length - 1] = 0x90;
