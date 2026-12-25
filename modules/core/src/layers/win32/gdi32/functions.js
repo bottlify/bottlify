@@ -20,6 +20,7 @@
  * numbers a layout loop divides by.
  */
 
+import { onNow } from '../../cache/scratch.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { createGdiObjects } from './objects.js';
 import { AC_SRC_ALPHA, DEFAULT_PALETTE_COLORS, createDrawingFunctions } from './drawing.js';
@@ -550,7 +551,8 @@ const RASTER_FONTTYPE = 0x0001;
  *     free: (address: number) => void }} surfaces
  *           Where the bits of a DIB section come from. This layer decides how
  *           many bytes a format needs; it never decides where they live.
- * @property {(name: string, length: number) => { bytes: Uint8Array, release: () => void }} hold
+ * @property {(name: string, length: number) => Pick<import('../../cache/scratch.js').Held,
+ *           'bytes' | 'release' | 'renewed'>} hold
  *           Memory an object keeps for its life, held in the run's cache (the cache's `hold`):
  *           a device-dependent bitmap's bits and a pattern brush's copy of them, which the
  *           program has no address for. `NoRoom` where the cache has none.
@@ -2307,6 +2309,30 @@ export function createGdiFunctions(host){
         Math.floor(((width * bitCount) + 31) / 32) * 4 * Math.abs(height);
 
     /**
+     * A bitmap's pixels made anew as its hold's view is (`Held.renewed`). A context drawing into it
+     * is over the old view: bound again at its next draw.
+     *
+     * @param {ReturnType<GdiHost['hold']>} held @param {{ pixels: Uint8Array }} shape
+     * @param {number} bitmap  its handle
+     */
+    const renewsBitmap = (held, shape, bitmap)=>{
+        held.renewed = buffer=>{
+            shape.pixels = onNow(shape.pixels, buffer);
+            for (const dc of contexts.values())
+            {
+                dc.bitmap === bitmap && drawing.unbind(dc);
+            }
+        };
+    };
+    /** The same of a brush's. @param {ReturnType<GdiHost['hold']>} held
+     * @param {{ pixels?: Uint8Array }} pattern */
+    const renewsPattern = (held, pattern)=>{
+        held.renewed = buffer=>{
+            pattern.pixels &&= onNow(pattern.pixels, buffer);
+        };
+    };
+
+    /**
      * `length` bytes, zeros, an object keeps for its life, in the run's cache; null where
      * the cache has no room, which the caller answers as the failure it is.
      *
@@ -2398,6 +2424,7 @@ export function createGdiFunctions(host){
                 pixels, free: held.release };
             bitmap = isStock ? objects.defineStock('bitmap', shape)
                 : objects.create('bitmap', shape);
+            renewsBitmap(held, shape, bitmap);
             return bitmap;
         }
         finally
@@ -2537,6 +2564,7 @@ export function createGdiFunctions(host){
                 }
             }
             pattern.pixels = pixels;
+            renewsPattern(held, pattern);
             brush = objects.create('brush', { style, color: 0, hatch,
                 free: held.release, pattern });
             return brush;
