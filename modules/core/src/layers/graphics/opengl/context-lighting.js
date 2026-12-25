@@ -537,13 +537,18 @@ export function installLightingCalls(context, kernel){
          * @returns {readonly import('./lighting.js').Light[]}
          */
         enabledLights: ()=>{
-            enabled.length = 0;
+            let count = 0;
             for (let i = 0; i < lights.length; i++)
             {
                 if (record(GL.LIGHT0 + i).values[0] !== 0)
                 {
-                    enabled.push(lights[i]);
+                    enabled[count++] = lights[i];
                 }
+            }
+            // Cut after, and only where it is longer: emptied first, a list grows anew.
+            if (enabled.length !== count)
+            {
+                enabled.length = count;
             }
             return enabled;
         },

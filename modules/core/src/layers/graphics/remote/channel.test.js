@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import { markWorkerFrame, publishFigures } from '../figures.js';
 import assert from 'node:assert/strict';
-import { RoomRefused } from '@bottlify/cellar';
+import { RoomRefused, createMemory } from '@bottlify/cellar';
 import { SAID_STRINGS, createReceiver, createSender } from './channel.js';
 import { createPlayer } from './replay.js';
 import { FRAME, KIND, LAST_FRAME_COLUMNS, createRingMemory, openRingIn, openRingOut, placeRings }
@@ -120,6 +120,82 @@ function receiverOf(played, options = {}){
         hear: ()=>back.drain(),
     };
 }
+
+test('what is done of a frame shown or a value said may wait for the played side: the record is'
+    + ' not heard again, and the answer behind it is', ()=>{
+    for (const kind of [KIND.PRESENT, KIND.VALUE])
+    {
+        const replies = createRingMemory({ capacity: 4096, align: 8 });
+        const rings = { replies, calls: createRingMemory({ capacity: 4096, align: 8,
+            roomBell: replies.bell }) };
+        const back = openRingOut(replies);
+        let fences = 0;
+        const calls = openRingIn(rings.calls, ()=>{
+            back.writer.value({ type: 'fenced', serial: ++fences }, NONE);
+            back.publish(KIND.VALUE, 0);
+        });
+        let heard = 0;
+        /** @type {string[]} */
+        const losses = [];
+        const waits = ()=>{
+            assert.ok(++heard < 4, 'heard again and again');
+            made.fence();
+        };
+        const made = createSender({ rings, serve: false, later: ()=>{}, whileFull: ()=>{
+            calls.drain();
+        }, on: { presented: waits, lost: waits,
+            divergence: (_api, detail)=>losses.push(detail) } });
+        if (kind === KIND.PRESENT)
+        {
+            back.writer.u32(1);
+            back.writer.u32(0);
+        }
+        else
+        {
+            back.writer.value({ type: 'lost' }, NONE);
+        }
+        back.publish(kind, 0);
+        made.heard();
+        assert.equal(heard, 1);
+        assert.equal(fences, 1);
+        assert.deepEqual(losses, []);
+        made.close();
+        calls.close();
+    }
+});
+
+test('a batch after one the device has no room behind is read once there is', async()=>{
+    /** @type {any[]} */
+    const played = [];
+    /** @type {Promise<void> | null} */
+    let full = null;
+    let roomy = ()=>{};
+    const r = receiverOf(/** @type {any} */ ({
+        play: ()=>{},
+        read: ()=>{
+            played.push(played.length);
+        },
+        spent: (/** @type {any} */ buffer, /** @type {() => void} */ done)=>done(),
+    }), { room: ()=>full });
+    r.batch();
+    assert.equal(played.length, 1);
+    full = new Promise(resolve=>{
+        roomy = ()=>resolve(undefined);
+    });
+    r.batch();
+    assert.equal(played.length, 2, 'the batch that filled it is played');
+    r.batch();
+    r.batch();
+    assert.equal(played.length, 2, 'those after it wait');
+    const released = r.receiver.released();
+    assert.ok(released, 'and whoever drives the ring is told of it');
+    full = null;
+    roomy();
+    await released;
+    r.receiver.take();
+    assert.equal(played.length, 4);
+    r.receiver.close();
+});
 
 test('with no gap every turn that recorded something sends it', ()=>{
     const s = sender(0);
@@ -1095,6 +1171,145 @@ test('a read-back borrows its record for one synchronous write at the full guest
     assert.deepEqual([...new Set(received)], [0x56]);
 });
 
+/**
+ * A program that does not read, a full reply ring, and a bottle with no memory for the rest.
+ *
+ * @param {number} [replies]  the ring's bytes
+ */
+const stalledFull = async(replies = 256)=>{
+    const run = await trackedRun();
+    const rings = ownRings({ calls: 4096, replies });
+    /** @type {string[]} */
+    const failures = [];
+    /** @type {any[]} */
+    const heard = [];
+    let full = false;
+    const place = (/** @type {number} */ size)=>{
+        if (full)
+        {
+            throw new RoomRefused(`no page for ${size} bytes`, 'none');
+        }
+        return run.place(size);
+    };
+    const receiver = createReceiver({ rings, run: { ...run, place }, serve: false,
+        played: /** @type {any} */ ({ read(){
+            throw new Error('a call that could not be played');
+        }, spent: (/** @type {any} */ buffer, /** @type {() => void} */ done)=>done() }) });
+    const sent = createSender({ rings, run, on: { failed: why=>failures.push(why),
+        presented: n=>heard.push(n), wrote: (at, bytes)=>heard.push([at, bytes.length]),
+        divergence: (...said)=>heard.push(said) } });
+    receiver.writeBack(41, new Uint8Array(replies * 8));
+    full = true;
+    const close = ()=>new Promise(resolve=>receiver.close(()=>resolve(undefined)));
+    return { receiver, sent, failures, heard, close,
+        setFull(/** @type {boolean} */ to){ full = to; },
+        /** Turns until `done`, or enough of them. @param {() => boolean} done */
+        async until(done){
+            for (let look = 0; look < 400 && !done(); look++)
+            {
+                await new Promise(resolve=>setTimeout(resolve, 5));
+            }
+        },
+        async over(closing = /** @type {Promise<unknown> | null} */ (null)){
+            sent.close();
+            await (closing ?? close());
+            run.close();
+        } };
+};
+
+test('replies the bottle has no memory for go once the program reads, in their order, and the'
+    + ' device lives', async()=>{
+    const { receiver, failures, heard, until, over } = await stalledFull();
+    // Strings and shapes said for the first time in a record given up are said again.
+    const said = Array.from({ length: 40 }, (_, k)=>['divergence', 'graphics', `the ${k}th`]);
+    for (const [type, api, detail] of said)
+    {
+        receiver.post({ type, api, detail });
+    }
+    await until(()=>heard.length > said.length);
+    assert.deepEqual(failures, []);
+    assert.deepEqual(heard[0], [41, 2048]);
+    assert.deepEqual(heard.slice(1).map(([, detail])=>detail), said.map(([, , detail])=>detail));
+    receiver.post({ type: 'divergence', api: 'graphics', detail: 'after' });
+    await until(()=>heard.length > said.length + 1);
+    assert.equal(heard.at(-1)[1], 'after');
+    await over();
+});
+
+test('a report the bottle has no memory for is lost and said so, a longer answer waits for it',
+    async()=>{
+        const { receiver, failures, heard, until, setFull, over } = await stalledFull(2048);
+        receiver.post({ type: 'diagnostics', diagnostics: { long: 'x'.repeat(9000) } });
+        receiver.post({ type: 'divergence', api: 'graphics', detail: 'after the report' });
+        await until(()=>heard.length >= 3);
+        assert.deepEqual(failures, []);
+        assert.match(String(heard[1]), /report.*no memory|no memory.*report/);
+        assert.equal(heard[2][1], 'after the report');
+        // Read-backs keep nothing of theirs past the call, so one refused is lost.
+        receiver.writeBack(77, new Uint8Array(9000));
+        await until(()=>heard.length >= 4);
+        assert.match(String(heard[3]), /read back/);
+        receiver.post({ type: 'divergence', api: 'graphics', detail: 'y'.repeat(9000) });
+        await new Promise(resolve=>setTimeout(resolve, 60));
+        assert.equal(heard.length, 4, 'longer than the ring, it waits');
+        setFull(false);
+        await until(()=>heard.length >= 5);
+        assert.equal(heard[4][1].length, 9000);
+        assert.deepEqual(failures, []);
+        await over();
+    });
+
+test('an answer longer than the ring that never gets its memory ends the root, by that name',
+    async t=>{
+        const { receiver, failures, heard, until, over } = await stalledFull(2048);
+        receiver.post({ type: 'divergence', api: 'graphics', detail: 'z'.repeat(9000) });
+        await until(()=>heard.length > 0);
+        await new Promise(resolve=>setTimeout(resolve, 60));
+        assert.deepEqual(failures, [], 'it waits');
+        const now = performance.now.bind(performance);
+        t.mock.method(performance, 'now', ()=>now() + 11_000);
+        await until(()=>failures.length > 0);
+        t.mock.restoreAll();
+        assert.match(failures[0], /no page for \d+ bytes/);
+        await over();
+    });
+
+test('a graphics thread said gone is told apart from a ring it closed', async()=>{
+    for (const gone of [true, false])
+    {
+        const run = await createMemory({ memory: { hot: 8 << 20 } });
+        const rings = placeRings(run, { calls: 4096, replies: 4096 });
+        /** @type {string[]} */
+        const failures = [];
+        // The other thread's identity: of the same table, said gone here or closing its end.
+        const other = run.identity.identities.join();
+        const end = openRingOut(rings.replies, { identity: other });
+        const sent = createSender({ rings, run, on: { failed: why=>failures.push(why) } });
+        await turns(2);
+        gone ? run.identity.identities.gone(other.id) : end.close();
+        for (let turn = 0; turn < 200 && failures.length === 0; turn++)
+        {
+            await turns(1);
+        }
+        assert.match(failures[0] ?? 'nothing', gone ? /thread is gone/ : /closed its reply ring/);
+        sent.close();
+        run.close();
+    }
+});
+
+test('why the reading stopped is told though the ring is full and the root closes at once',
+    async()=>{
+        const { receiver, sent, failures, close, until, over } = await stalledFull();
+        sent.writer.u8(OP.CALL);
+        sent.called(WAIT.NONE, 'Draw');
+        sent.flush();
+        receiver.take();
+        const closing = close();
+        await until(()=>failures.length > 0);
+        await over(closing);
+        assert.match(failures[0], /a call that could not be played/);
+    });
+
 test('one stalled root queues only its reply suffix while another still presents', async t=>{
     const run = await trackedRun();
     /** @type {number[]} */
@@ -1158,4 +1373,31 @@ test('one stalled root queues only its reply suffix while another still presents
     fast.sent.close();
     fast.receiver.close();
     run.close();
+});
+
+test('a call that waits for the played side, made as what that side said is heard, is said at once'
+    + ' and waits for nothing: the word would lie behind the one being heard', ()=>{
+    const rings = ownRings();
+    /** @type {string[]} */
+    const said = [];
+    /** @type {number[]} */
+    const heard = [];
+    const program = createSender({ rings, serve: false, on: {
+        divergence: (_, detail, kind)=>void said.push(`${kind}: ${detail}`),
+        wrote: address=>{
+            heard.push(address);
+            assert.ok(heard.length < 50, 'the same word heard again');
+            program.fence();
+        },
+    } });
+    const receiver = createReceiver({ played: { read: ()=>assert.fail(), spent: ()=>{},
+        play: ()=>assert.fail() }, rings, serve: false });
+    receiver.writeBack(41, Uint8Array.of(1));
+    receiver.writeBack(42, Uint8Array.of(2));
+    assert.equal(program.take(), 2);
+    assert.deepEqual(heard, [41, 42]);
+    assert.equal(said.length, 2);
+    assert.match(said[0], /^loss: a call made as the graphics worker is heard/);
+    program.close();
+    receiver.close();
 });

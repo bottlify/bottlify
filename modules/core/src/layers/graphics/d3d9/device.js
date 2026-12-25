@@ -54,8 +54,11 @@ import { transformGuestRecords } from '../../../system/port.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import { TEXTURES_BY_POOL, bufferKind } from '../internal/held-by.js';
+import { createFilled } from '../internal/recorded.js';
 import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
+import { createShares } from '../internal/sharing.js';
 import { TargetPictures } from '../internal/target-pictures.js';
+import { describedShare } from '../d3d10/sharing.js';
 import {
     D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_DEVICEREMOVED, D3DERR_INVALIDCALL,
     S_PRESENT_OCCLUDED,
@@ -111,6 +114,10 @@ import {
 import {
     D3DSAMP, D3DTSS9, SAMPLER_STATE_KEY, addDirect3D9StageDefaults, isSampler,
 } from './samplerstates.js';
+import { copyFloats } from '../../../system/floats.js';
+
+/** A clip plane never set. */
+const NO_PLANE = new Float32Array(4);
 
 /** D3DUSAGE_QUERY_SRGBREAD and D3DUSAGE_QUERY_SRGBWRITE, asked of CheckDeviceFormat. */
 const USAGE_QUERY_SRGBREAD = 0x00010000;
@@ -240,6 +247,50 @@ function opaquePalette(opaque, offset, part){
     }
     return opaque;
 }
+
+/**
+ * Whether a side of a copy of blocks takes whole ones, or a part of one that ends where both
+ * surfaces do.
+ *
+ * @param {number} block @param {number} start @param {number} end @param {number} size
+ * @param {number} into @param {number} intoSize
+ */
+const blocksFit = (block, start, end, size, into, intoSize)=>start % block === 0
+    && into % block === 0 && ((end - start) % block === 0
+        || (end === size && into + end - start === intoSize));
+
+/** @param {Rect} rect @param {any} desc */
+const isWhole = (rect, desc)=>rect.left === 0 && rect.top === 0 && rect.right === desc.Width
+    && rect.bottom === desc.Height;
+
+/**
+ * @param {Promise<{ data: Uint8Array } | null>} read @param {any} destination
+ * @param {import('../../../system/port.js').Port} guest
+ */
+const pixelsInto = (read, destination, guest)=>read.then(pixels=>{
+    if (pixels)
+    {
+        writePixels(destination, pixels.data, guest);
+    }
+    return D3D_OK;
+});
+
+/**
+ * A query's count, where the program has room for it.
+ *
+ * @param {{ value?: number } | null} out @param {number} size @param {number} value
+ */
+const queryAnswered = (out, size, value)=>{
+    if (out && size > 0)
+    {
+        out.value = value;
+    }
+    return D3D_OK;
+};
+/**
+ * @param {Promise<number>} settled @param {{ value?: number } | null} out @param {number} size
+ */
+const answeredLater = (settled, out, size)=>settled.then(value=>queryAnswered(out, size, value));
 
 /**
  * The texture palettes a program sets, by number, and which one is current.
@@ -567,7 +618,8 @@ const CONVERTED = new Set(/** @type {number[]} */ ([D3DFMT.A8R8G8B8, D3DFMT.X8R8
 const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[format].depth;
 
 /**
- * @typedef {DeviceServices & { storage: ReturnType<typeof createRoom> }} HeldServices
+ * @typedef {DeviceServices & { storage: ReturnType<typeof createRoom>,
+ *     sharing: import('../internal/sharing.js').Sharing }} HeldServices
  *     `storage`: where what a root's devices make keeps its bytes.
  */
 
@@ -615,12 +667,15 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     renderer's (`createRenderer`).
  * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
  *     The renderer's (`createRenderer`).
+ * @property {import('../internal/sharing.js').Sharing} [sharing]  What the root shares with
+ *     the process's others; with none given, what its own devices share.
  * @property {(name: string) => import('../../cache/scratch.js').Scratch} [scratches]  The
  *     renderer's (`createRenderer`).
  * @property {'legacy' | 'current'} [driverRules]  The renderer's (`createRenderer`).
  * @property {boolean} [rectangleBump]  The renderer's (`createRenderer`).
  * @property {boolean} [keepConstantBlocks]  The renderer's (`createRenderer`).
  * @property {boolean} [keepSampled]  The renderer's, as well.
+ * @property {boolean} [keepStates]  The renderer's, as well.
  * @property {boolean} [verifyDynamic]  The renderer's (`createRenderer`).
  * @property {boolean} [drawsNothing]  Nothing is drawn on purpose (the graphics
  *     setting `draw: false`): an occlusion query without a renderer counts every
@@ -689,8 +744,8 @@ export function createDirect3D9(options = {}){
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
-        keepConstantBlocks, keepSampled, verifyDynamic, texelCache, scratches, holds,
-        gone, ...caps
+        keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
+        sharing = createShares().of(0, options.backend), gone, ...caps
     } = options;
     /** @type {DeviceCaps} */
     const resolved = { ...DEFAULT_CAPS, ...caps, fullscreenGamma: gamma?.applies() === true };
@@ -703,7 +758,8 @@ export function createDirect3D9(options = {}){
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
-        keepConstantBlocks, keepSampled, verifyDynamic, texelCache, scratches, holds,
+        keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
+        sharing,
         storage: createRoom({ allocate: guestMemory, free: giveBack,
             lost: detail=>divergence?.('Direct3D 9', detail, 'loss') }),
     };
@@ -715,7 +771,10 @@ export function createDirect3D9(options = {}){
     const count = createReferenceCount({ onLastRef: ()=>gone?.() });
     /** The device made last, whose figures a live view reads (`figures.js`). @type {any} */
     let made = null;
+    const filled = createFilled();
     const root = {
+        /** The sending of a recording that held its fill, once (`internal/recorded.js`). */
+        filled: filled.take,
         /** @returns {import('../figures.js').FrameFigures | null} */
         figures: ()=>made?.figures() ?? null,
         caps: resolved,
@@ -969,6 +1028,7 @@ export function createDirect3D9(options = {}){
                     DeviceType: creation.DeviceType ?? D3DDEVTYPE.HAL,
                     hFocusWindow: creation.hFocusWindow ?? 0,
                     BehaviorFlags: behaviourFlags,
+                    filled: filled.leave,
                 }, extended);
             // A device holds a reference on the object that made it, which it
             // gives back when it goes: a program may release that object at
@@ -1012,7 +1072,7 @@ export const EX_SURFACE_USAGE = D3DUSAGE.RESTRICTED_CONTENT | D3DUSAGE.RESTRICT_
  * @param {import("./validity.js").PresentParameters} parameters
  * @param {DeviceCaps} caps
  * @param {HeldServices} services
- * @param {CreationParameters & { direct3D: any }} identity
+ * @param {CreationParameters & { direct3D: any, filled?: (sent: Promise<void>) => void }} identity
  * @param {boolean} [extended]
  */
 function createDeviceObject(parameters, caps, services, identity, extended = false){
@@ -1091,6 +1151,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     let bindingVersion = 0;
     /** The bindings that were textures. */
     let textureVersion = 0;
+    /** Raised where a stream past the first may be read at another stride, or any at another
+     * frequency. */
+    let streamsVersion = 0;
 
     /** @type {Map<number, Map<number, number>>} stage -> its states, made on first touch */
     let stageStates = new Map();
@@ -1239,6 +1302,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             tookIn: services.tookIn,
             textureStorage: ()=>videoMemory.textures(),
             createSampler: services.createSampler ?? null,
+            sharing: services.sharing,
             dumpDraws: services.dumpDraws,
             dumpEvery: services.dumpEvery,
             liveDump: services.liveDump,
@@ -1254,11 +1318,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             driverRules: services.driverRules,
             rectangleBump: services.rectangleBump,
             occlusionCounted: services.occlusionCounted,
+            filled: identity.filled,
             storeCount: services.storeCount,
             verifyDynamic: services.verifyDynamic === true,
             compressedTextures: caps.compressedTextures,
             keepConstantBlocks: services.keepConstantBlocks,
             keepSampled: services.keepSampled,
+            keepStates: services.keepStates,
         })
         : null;
     // Made before the device's surfaces, which may find no room.
@@ -1901,6 +1967,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         get textureVersion(){
             return textureVersion;
         },
+        get streamsVersion(){
+            return streamsVersion;
+        },
         get material(){
             return material;
         },
@@ -2527,6 +2596,25 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
 
     /**
+     * A share is held as long as the program holds an object over it.
+     *
+     * @param {import('../internal/sharing.js').Share} share @param {any} resource
+     */
+    const heldTo = (share, resource)=>{
+        const { release } = resource;
+        let held = true;
+        resource.release = ()=>{
+            const left = release.call(resource);
+            if (left === 0 && held)
+            {
+                held = false;
+                services.sharing.letGo(share, device);
+            }
+            return left;
+        };
+    };
+
+    /**
      * What a setter does once it has set a state outside a recording. A setter writes its state
      * inline, into the recording block where one is open: handed the two ways as functions,
      * this made two closures a call.
@@ -2580,8 +2668,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         // An extended device whose application is not the active one is told
         // its window is covered, the frame made all the same.
         const answer = extended && occluded ? S_PRESENT_OCCLUDED : D3D_OK;
-        return held ? held.then(()=>answer) : answer;
+        return held ? answeredAfter(held, answer) : answer;
     };
+    /** @param {Promise<void>} held @param {number} answer */
+    const answeredAfter = (held, answer)=>held.then(()=>answer);
 
     /**
      * The back buffers' contents move one place down after a present: the
@@ -2597,6 +2687,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             backBuffers.forEach(surface=>pictures.drew(surface));
         }
     };
+
+    /** The model with another chain's back buffer as its own. @param {any} backBuffer */
+    const modelOf = backBuffer=>Object.create(model, { backBuffer: { get: ()=>backBuffer } });
 
     /**
      * A swap chain's back buffer presented: onto the display when the window
@@ -2614,8 +2707,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         }
         const own = backBuffer === backBuffers[0];
         const submitted = !shown ? renderer?.submit()
-            : renderer?.present(own ? model
-                : Object.create(model, { backBuffer: { get: ()=>backBuffer } }));
+            : renderer?.present(own ? model : modelOf(backBuffer));
         if (own)
         {
             flip();
@@ -2644,6 +2736,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         pixelConstants.clear();
         streams.clear();
         streamFrequencies.clear();
+        streamsVersion++;
         textures.clear();
         indices = rebound(indices, null);
         baseVertexIndex = 0;
@@ -2923,6 +3016,60 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 ? D3DERR_INVALIDCALL
                 : device.CreateOffscreenPlainSurface(width, height, format, pool, out, usage,
                     userMemory);
+        },
+
+        /**
+         * What Direct3D 9Ex shares: the handle of a resource just made, which every device of
+         * the process that opens it has an object of its own over (`internal/sharing.js`).
+         *
+         * @param {any} resource
+         * @param {number} [width] @param {number} [height] @param {number} [format]  of one that
+         *     another device may open here: a texture of two dimensions, or a render target
+         * @returns {number}
+         */
+        ShareResource(resource, width = 0, height = 0, format = 0){
+            const { sharing } = services;
+            const levels = resource.levels ?? 1;
+            const share = sharing.share(resource, { format, size: { width, height, levels },
+                desc: describedShare(width, height, levels, format) });
+            if (format !== 0)
+            {
+                renderer?.share(resource, share);
+            }
+            heldTo(share, resource);
+            return share.key;
+        },
+
+        /**
+         * A texture over what another device made shared, or a render target: of its size and
+         * format, or refused.
+         *
+         * @param {number} key @param {number} width @param {number} height
+         * @param {number} levels @param {number} usage @param {number} format
+         * @param {{ texture?: any, surface?: any }} out @param {boolean} [target]
+         * @returns {number}
+         */
+        OpenSharedResource(key, width, height, levels, usage, format, out, target = false){
+            const { sharing } = services;
+            const share = sharing.find(key);
+            if (!share || share.nt || share.format !== format
+                || share.size.width !== width || share.size.height !== height
+                || share.size.levels !== (levels || fullMipCount(width, height)))
+            {
+                services.divergence?.('Direct3D 9', 'a shared handle is opened as a resource it is'
+                    + ' not of, or of a kind only its own device has: refused');
+                return D3DERR_INVALIDCALL;
+            }
+            const hr = target ? device.CreateRenderTarget(width, height, format, false, out)
+                : device.CreateTexture(width, height, levels, usage, format, D3DPOOL.DEFAULT, out);
+            if (hr === D3D_OK)
+            {
+                const made = target ? out.surface : out.texture;
+                sharing.hold(share);
+                renderer?.share(made, share);
+                heldTo(share, made);
+            }
+            return hr;
         },
 
         /**
@@ -3438,7 +3585,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         GetTransform(type, out){
             // A seam consumes the read-only matrix before returning to the program.
             const matrix = transforms.get(type) ?? IDENTITY;
-            out.matrix = out.borrow ? matrix : Float32Array.from(matrix);
+            out.matrix = out.borrow ? matrix : new Float32Array(matrix);
             return D3D_OK;
         },
 
@@ -3505,10 +3652,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const at = clipPlaneAt(index);
             if (recording)
             {
-                recording.clipPlanes.set(at, Float32Array.from(plane));
+                recording.clipPlanes.set(at, new Float32Array(plane));
                 return D3D_OK;
             }
-            clipPlanes.set(at, Float32Array.from(plane));
+            clipPlanes.set(at, new Float32Array(plane));
             return stateChanged(false);
         },
 
@@ -3521,7 +3668,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            out.plane = Float32Array.from(clipPlanes.get(clipPlaneAt(index)) ?? [0, 0, 0, 0]);
+            out.plane = new Float32Array(clipPlanes.get(clipPlaneAt(index)) ?? NO_PLANE);
             return D3D_OK;
         },
 
@@ -4239,8 +4386,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             // Another buffer at the stride the stream had is a binding: a
-            // preparation reads the stride, never the buffer.
-            const sameStride = !buffer || bound.stride === stride;
+            // preparation reads the stride, never the buffer. A stream with
+            // none is read at a stride of zero, but for the first, whose
+            // stride each draw names.
+            const sameStride = index === 0 ? !buffer || bound.stride === stride
+                : (bound.buffer ? bound.stride : 0) === (buffer ? stride : 0);
+            streamsVersion += sameStride || index === 0 ? 0 : 1;
             bound.buffer = rebound(bound.buffer, buffer ?? null);
             if (buffer)
             {
@@ -4292,6 +4443,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             streamFrequencies.set(index, frequency >>> 0);
+            streamsVersion++;
             return stateChanged(false);
         },
 
@@ -4807,20 +4959,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 // Whole blocks, or a part of one that ends where both surfaces
                 // end (Wine's d3d9 update_surface_test: a 2x2 level into a
                 // 4x4 one is refused, into a 2x2 one taken).
-                const fits = (/** @type {number} */ start, /** @type {number} */ end,
-                    /** @type {number} */ size, /** @type {number} */ into,
-                    /** @type {number} */ intoSize)=>start % block === 0 && into % block === 0
-                    && ((end - start) % block === 0
-                        || (end === size && into + end - start === intoSize));
-                if (!fits(rect.left, rect.right, from.Width, at.x, to.Width)
-                    || !fits(rect.top, rect.bottom, from.Height, at.y, to.Height))
+                if (!blocksFit(block, rect.left, rect.right, from.Width, at.x, to.Width)
+                    || !blocksFit(block, rect.top, rect.bottom, from.Height, at.y, to.Height))
                 {
                     return D3DERR_INVALIDCALL;
                 }
             }
             pictures.drew(destination);
             deliverMoves([rectMove(source, rect, destination, at)], out);
-            renderer?.markDirty?.(destination);
+            renderer?.takeUp?.(destination, { left: at.x, top: at.y,
+                right: at.x + rect.right - rect.left, bottom: at.y + rect.bottom - rect.top });
             return D3D_OK;
         },
 
@@ -4866,7 +5014,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 deliverMoves(update.moves, out);
                 for (const volume of update.written)
                 {
-                    renderer?.markDirty?.(volume);
+                    renderer?.takeUp?.(volume);
                 }
                 return D3D_OK;
             }
@@ -4930,7 +5078,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             const faces = source.cube ? 6 : 1;
             let overlapped = false;
-            /** @type {{ one: any, other: any, level: number, face: number }[]} */
+            /** @type {{ one: any, other: any, level: number, face: number, rect?: any }[]} */
             const pairs = [];
             for (let face = 0; face < faces; face++)
             {
@@ -4962,19 +5110,20 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             /** @type {SurfaceMove[]} */
             const moves = [];
             const carried = sameBytes ? pairs.filter(pair=>regions[pair.face] !== null) : [];
-            for (const { one, other, level, face } of carried)
+            for (const pair of carried)
             {
+                const { one, other, level, face } = pair;
                 const desc = describe(one);
                 const into = describe(other);
-                const rect = regionAtLevel(regions[face], level, Math.min(desc.Width, into.Width),
-                    Math.min(desc.Height, into.Height));
+                const rect = pair.rect = regionAtLevel(regions[face], level,
+                    Math.min(desc.Width, into.Width), Math.min(desc.Height, into.Height));
                 moves.push(rectMove(one, rect, other, { x: rect.left, y: rect.top }));
             }
             deliverMoves(moves, out);
-            for (const { other } of carried)
+            for (const { other, rect } of carried)
             {
                 pictures.drew(other);
-                renderer?.markDirty?.(other);
+                renderer?.takeUp?.(other, rect);
             }
             return D3D_OK;
         },
@@ -5007,14 +5156,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const { guest } = services;
             if (renderer?.readSurface && guest)
             {
-                return renderer.readSurface(target).then(
-                    (/** @type {{ data: Uint8Array } | null} */ pixels)=>{
-                        if (pixels)
-                        {
-                            writePixels(destination, pixels.data, guest);
-                        }
-                        return D3D_OK;
-                    });
+                return pixelsInto(renderer.readSurface(target), destination, guest);
             }
             report('readback', 'GetRenderTargetData copies a target\'s guest bytes, which the'
                 + ' rendered pixels are never read back into');
@@ -5175,9 +5317,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 // Depth goes whole surface to whole surface of its size, or
                 // not at all (Wine's d3d9 depth_blit_test).
-                const whole = (/** @type {Rect} */ r, /** @type {any} */ d)=>r.left === 0
-                    && r.top === 0 && r.right === d.Width && r.bottom === d.Height;
-                if (stretched || !whole(rect, from) || !whole(target, to))
+                if (stretched || !isWhole(rect, from) || !isWhole(target, to))
                 {
                     return refuse('depth',
                         'a depth surface copies only whole, into one of its size');
@@ -5243,7 +5383,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     { x: target.left, y: target.top }))
                 {
                     out.moves = [];
-                    renderer?.markDirty?.(destination);
+                    renderer?.takeUp?.(destination, target);
                     return D3D_OK;
                 }
                 return refuse('convert', 'a conversion between these formats is not made here');
@@ -5255,7 +5395,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             deliverMoves([rectMove(source, rect, destination, { x: target.left, y: target.top })],
                 out);
-            renderer?.markDirty?.(destination);
+            renderer?.takeUp?.(destination, target);
             return D3D_OK;
         },
 
@@ -5300,7 +5440,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     return D3DERR_INVALIDCALL;
                 }
                 fillBlocks(surface, area, block);
-                renderer?.markDirty?.(surface);
+                renderer?.takeUp?.(surface, area);
                 return D3D_OK;
             }
             if ((desc.Usage & D3DUSAGE.RENDERTARGET) !== 0 && !renderer
@@ -5329,7 +5469,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             else
             {
                 fillBytes(surface, area, colour >>> 0);
-                renderer?.markDirty?.(surface);
+                renderer?.takeUp?.(surface, area);
             }
             return D3D_OK;
         },
@@ -5498,8 +5638,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const at = register * width;
             if (which === 'floats')
             {
-                map.set(start + register, Float32Array.from(
-                    { length: 4 }, (_, i)=>values[at + i]));
+                const floats = new Float32Array(4);
+                copyFloats(floats, 0, values, at, 4);
+                map.set(start + register, floats);
             }
             else if (which === 'ints')
             {
@@ -5564,6 +5705,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             applyRecord(record, view);
             drawStateVersion++;
+            streamsVersion++;
             return D3D_OK;
         },
     });
@@ -5674,23 +5816,15 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 {
                     return S_FALSE;
                 }
-                /** @param {number} value */
-                const answer = value=>{
-                    if (out && size > 0)
-                    {
-                        out.value = value;
-                    }
-                    return D3D_OK;
-                };
                 if (!occlusion)
                 {
-                    return answer(1);
+                    return queryAnswered(out, size, 1);
                 }
                 // Never issued, the count is the runtime's fill (Wine's
                 // test_occlusion_query: 0xdddddddd, S_OK).
                 if (!ended)
                 {
-                    return answer(0xdddddddd);
+                    return queryAnswered(out, size, 0xdddddddd);
                 }
                 if (!counted)
                 {
@@ -5700,17 +5834,17 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     }
                     const target = services.drawsNothing === true ? model.renderTarget : null;
                     const desc = target ? describe(target) : null;
-                    return answer(desc ? desc.Width * desc.Height : 0);
+                    return queryAnswered(out, size, desc ? desc.Width * desc.Height : 0);
                 }
                 const result = renderer.occlusionResult(counted,
                     (flags & D3DGETDATA_FLUSH) !== 0);
                 switch (result.state)
                 {
                     case 'done':
-                        return answer(result.value);
+                        return queryAnswered(out, size, result.value);
                     case 'pending':
                         return (flags & D3DGETDATA_FLUSH) !== 0
-                            ? result.settled.then(answer)
+                            ? answeredLater(result.settled, out, size)
                             : S_FALSE;
                     case 'building':
                         return S_FALSE;

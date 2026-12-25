@@ -2482,6 +2482,47 @@ test('an Ex device keeps a system-memory surface in the program\'s own memory', 
     }
 });
 
+test('an Ex device makes what is asked to be shared, and writes its handle', ()=>{
+    // Wine's d3d9ex test_shared_handle, whose handles start at null.
+    const h = seamed();
+    assert.equal(h.seam.publishRootEx(h.root, 0x2200), D3D_OK);
+    const { device } = h.createDevice(h.box.memory.readU32(0x2200));
+    const [out, handle] = [0x3000, 0x3100];
+    const { DEFAULT } = D3DPOOL;
+    const handles = new Set();
+    for (const [name, args] of /** @type {[string, number[]][]} */ ([
+        ['CreateTexture', [128, 128, 1, 0, D3DFMT.A8R8G8B8, DEFAULT, out, handle]],
+        ['CreateOffscreenPlainSurface', [128, 128, D3DFMT.A8R8G8B8, DEFAULT, out, handle]],
+        ['CreateVertexBuffer', [16, 0, 0, DEFAULT, out, handle]],
+        ['CreateCubeTexture', [8, 0, 0, D3DFMT.A8R8G8B8, DEFAULT, out, handle]],
+        ['CreateVolumeTexture', [4, 4, 4, 0, 0, D3DFMT.A8R8G8B8, DEFAULT, out, handle]],
+        ['CreateRenderTarget', [128, 128, D3DFMT.A8R8G8B8, 0, 0, 1, out, handle]],
+        ['CreateDepthStencilSurface', [128, 128, D3DFMT.D24X8, 0, 0, 1, out, handle]],
+    ]))
+    {
+        h.box.memory.writeU32(handle, 0);
+        assert.equal(h.device(device, name, args), D3D_OK, name);
+        handles.add(h.box.memory.readU32(handle));
+        assert.equal(h.release(h.box.memory.readU32(out)), 0);
+    }
+    assert.equal(handles.size, 7, 'each its own');
+    assert.ok([...handles].every(one=>one >>> 30 === 3));
+    h.box.memory.writeU32(handle, 0);
+    assert.equal(h.device(device, 'CreateIndexBuffer', [16, 0, 101, DEFAULT, out, handle]),
+        D3DERR_INVALIDCALL, 'but an index buffer');
+    // The handle of a texture there is opens it; one that is gone, or was never, does not.
+    h.box.memory.writeU32(handle, 0);
+    const texture = [128, 128, 1, 0, D3DFMT.A8R8G8B8, DEFAULT, out, handle];
+    assert.equal(h.device(device, 'CreateTexture', texture), D3D_OK);
+    const first = h.box.memory.readU32(out);
+    assert.equal(h.device(device, 'CreateTexture', texture), D3D_OK);
+    assert.notEqual(h.box.memory.readU32(out), first);
+    assert.equal(h.release(h.box.memory.readU32(out)), 0);
+    assert.equal(h.release(first), 0);
+    assert.equal(h.device(device, 'CreateTexture', texture), D3DERR_INVALIDCALL);
+    assert.equal(h.box.memory.readU32(out), 0);
+});
+
 test('a device of the plain interface answers any shared handle with E_NOTIMPL', ()=>{
     // Wine's test_shared_handle: before anything else is looked at.
     const h = seamed();
