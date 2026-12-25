@@ -2259,6 +2259,44 @@ test('a loop over memory past the run goes to the frame table on an executor tha
         }
     });
 
+test('an access over the end of a frame whose neighbour lies apart is the wasm interpreter\'s,'
+    + ' as is what runs after it to the next entry', async()=>{
+    const run = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
+    const h = spaceHost({ run, clock: 'virtual', cork: { flatSpace: false } });
+    assert.ok(h.back(0x20000, 0x30000));
+    backDisjoint(h, 0x410000);
+    // L: add eax, [ebx]; add [ebx], ecx; rol eax, 1; dec ecx; jnz L; hlt
+    h.writePhysical(0x20000, Uint8Array.of(0x03, 0x03, 0x01, 0x0b, 0xd1, 0xc0, 0x49, 0x75, 0xf7,
+        0xf4));
+    const TURNS = 20_000;
+    /** @param {number} ebx */
+    const turns = async ebx=>{
+        h.writeU32Data(ebx, 0x12345678);
+        for (const [name, value] of Object.entries({ eax: 0, ebx, ecx: TURNS, eip: 0x20000 }))
+        {
+            h.writeReg32(/** @type {'eax'} */ (name), value);
+        }
+        const before = h.corkDiagnostics();
+        while (h.readReg32('ecx') !== 0)
+        {
+            h.runSlice(10_000);
+            h.cork().noteHot(0x20000, 0);
+            await h.cork().translatePending();
+        }
+        const after = h.corkDiagnostics();
+        return { eax: h.readReg32('eax'), sum: String(h.readPhysical(ebx, 4)),
+            held: after.untranslatedBy.held - before.untranslatedBy.held,
+            script: after.interpretedByScript - before.interpretedByScript };
+    };
+    const whole = await turns(0x400100);
+    // The tier is started by then: what comes before is the JavaScript interpreter's.
+    await turns(0x40fffe);
+    const over = await turns(0x40fffe);
+    assert.deepEqual([over.eax, over.sum], [whole.eax, whole.sum]);
+    assert.ok(over.held > TURNS / 2, `${over.held} leaves: the case is no longer met here`);
+    assert.ok(over.script < 200, `${over.script} instructions by script`);
+});
+
 test('a report counts the frames at home, those past the last home not among them', async()=>{
     const { h } = await flatHost(READ);
     const { mapped, home } = h.corkDiagnostics().frameRuns;
@@ -5285,7 +5323,8 @@ test('only a slice that reaches the stall threshold needs a description', ()=>{
 });
 
 test('forced steps share the register reader and see the latest registers', ()=>{
-    const h = host();
+    // An instruction a step: the wasm tier finds entries in the table, not by this `entryOf`.
+    const h = host({ cork: { wasmInterpreter: false } });
     load(h, 0x11000, [0x40, 0x40]);
     h.writeReg32('eax', 7);
     const runtime = h.cork();
