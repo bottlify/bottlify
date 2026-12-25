@@ -776,6 +776,9 @@ function readsStencilReference(face){
  *     x: number, y: number, z: number }} CopiedImage
  */
 
+/** What a program asked a texture to be, for the ledger. @param {any} image  its base level */
+const askedOf = image=>`gl ${hex(image.internalFormat)}${image.compressed ? ' in blocks' : ''}`;
+
 /**
  * @param {GpuServices} services
  */
@@ -2464,6 +2467,7 @@ export function createGpuRenderer(services){
             const gpu = backend.createSurface({
                 width: base.width, height, format, mipLevelCount: levels, layers,
                 depth: volume, dimension, label: `gl-texture:${texture.name}`,
+                asked: askedOf(base),
                 usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST
                     | TextureUsage.COPY_SRC
                     | (storage.renderable && !blocks && !solid
@@ -3111,6 +3115,7 @@ export function createGpuRenderer(services){
                     layers: cube ? 6 : 1,
                     dimension: cube ? 'cube' : undefined,
                     label: `gl-texture:${texture.name}`,
+                    asked: askedOf(base),
                     // A target too: a program copies its framebuffer into a
                     // level, and that copy is a draw into it -- except a BC
                     // surface, which WebGPU refuses a render attachment usage
@@ -6472,7 +6477,7 @@ export function createGpuRenderer(services){
             own = {
                 gpu: backend.createSurface({ width: image.width, height: rows, format,
                     layers, dimension: layers > 1 ? '2d-array' : undefined,
-                    label: `gl-texture:${texture.name}:own:${key}`,
+                    label: `gl-texture:${texture.name}:own:${key}`, asked: askedOf(image),
                     usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST
                         | TextureUsage.COPY_SRC | TextureUsage.RENDER_ATTACHMENT }),
                 users: 0, fitsAt: -1, standalone: true,
@@ -6683,9 +6688,26 @@ export function createGpuRenderer(services){
         }
         return null;
     };
+    /** The kept ranges with a buffer here. @type {Set<import('./kept-ranges.js').KeptRange>} */
+    const keptHeld = new Set();
+    /** The kept ranges by the frames since one was drawn, their buffers' bytes; and the spares. */
+    const keptByAge = ()=>{
+        const ages = { drawnLast: { count: 0, bytes: 0 }, within60: { count: 0, bytes: 0 },
+            older: { count: 0, bytes: 0 }, spares: { count: keptSpares.length,
+                bytes: keptSpareBytes } };
+        for (const { buffer, drawnIn } of keptHeld)
+        {
+            const frames = backend.frames.presents - drawnIn;
+            const age = frames <= 1 ? ages.drawnLast : frames <= 60 ? ages.within60 : ages.older;
+            age.count++;
+            age.bytes += buffer.size;
+        }
+        return ages;
+    };
     /** @param {import('./kept-ranges.js').KeptRange} entry */
     const letGoOfKept = entry=>{
         const buffer = entry.buffer;
+        keptHeld.delete(entry);
         keptSpares.push(buffer);
         keptSpareBytes += buffer.size;
         while (keptSpareBytes > KEPT_SPARE_BYTES)
@@ -6716,6 +6738,7 @@ export function createGpuRenderer(services){
                     label: 'gl-kept-client-range', keep: false, gpuOnly: true });
                 entry.buffer = buffer;
                 entry.drop = letGoOfKept;
+                keptHeld.add(entry);
             }
             try
             {
@@ -6737,6 +6760,7 @@ export function createGpuRenderer(services){
             return false;
         }
         entry.buffer.markRead();
+        entry.drawnIn = backend.frames.presents;
         bound.gpu = entry.buffer.gpu;
         bound.offset = 0;
         return true;
@@ -9306,6 +9330,7 @@ export function createGpuRenderer(services){
             texelsHeld: texelStore.line(),
             resident: pipelines.size,
             samplers: samplers.size,
+            keptRanges: keptByAge(),
             unflushed,
             waiting: { ...waiting },
             failures: [...failures],
