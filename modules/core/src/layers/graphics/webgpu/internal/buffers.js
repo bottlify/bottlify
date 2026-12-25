@@ -21,7 +21,7 @@
  */
 
 import { verifyGuestRange } from '../../../../system/port.js';
-import { GuestSpan, byteOf } from '../../../../system/byte-source.js';
+import { GuestSpan, byteOf, putBytes } from '../../../../system/byte-source.js';
 import { onNow } from '../../../cache/scratch.js';
 import { refusedRoom } from '../../internal/lost-rooms.js';
 import { visitRecordRanges } from '../../internal/guest-records.js';
@@ -524,12 +524,14 @@ class DynamicBuffer {
     }
 
     /**
-     * Whether `bytes` at `offset` are others than a draw not submitted yet reads there.
+     * Whether the `length` bytes of `bytes` from `from` are others than a draw not submitted
+     * yet reads at `offset`.
      *
-     * @param {number} offset @param {Uint8Array} bytes
+     * @param {number} offset @param {Uint8Array} bytes @param {number} from
+     * @param {number} length
      */
-    #changesRead(offset, bytes){
-        const end = offset + bytes.length;
+    #changesRead(offset, bytes, from, length){
+        const end = offset + length;
         for (let at = 0; at < this.#readCount && this.#reads[at].start < end; at++)
         {
             if (this.#reads[at].frame < this.#frames.submits)
@@ -540,7 +542,7 @@ class DynamicBuffer {
             const to = Math.min(this.#reads[at].end, end);
             for (let k = Math.max(this.#reads[at].start, offset); k < to; k++)
             {
-                if (now[k] !== bytes[k - offset])
+                if (now[k] !== bytes[from + k - offset])
                 {
                     return true;
                 }
@@ -903,24 +905,25 @@ class DynamicBuffer {
      * that read other bytes there keeps its own, the backing renamed under it.
      *
      * @param {number} offset @param {Uint8Array} bytes
+     * @param {number} [from] @param {number} [length]  the part of them, no view of it made
      */
-    rewrite(offset, bytes){
+    rewrite(offset, bytes, from = 0, length = bytes.length - from){
         if (this.#options.source)
         {
             throw new Error(`"${this.label}" reads its bytes from its source`);
         }
-        if (this.#readCount > 0 && this.#changesRead(offset, bytes))
+        if (this.#readCount > 0 && this.#changesRead(offset, bytes, from, length))
         {
             this.#overwrites++;
             this.#rename();
         }
-        else if (this.#copied && this.#readUnsubmitted(offset, offset + bytes.length))
+        else if (this.#copied && this.#readUnsubmitted(offset, offset + length))
         {
             this.#copied.sameOver++;
-            this.#copied.sameOverBytes += bytes.length;
+            this.#copied.sameOverBytes += length;
         }
-        this.#shadowed().set(bytes, offset);
-        this.#rewritten(offset, bytes.length);
+        putBytes(this.#shadowed(), offset, bytes, from, length);
+        this.#rewritten(offset, length);
     }
 
     /**
