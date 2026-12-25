@@ -27,6 +27,17 @@ read buffer at each read, a message's buffer handed over, a view asked for its `
 collections sooner, and nothing lies there. A place under 0.15 %
 of its thread is left out.
 
+**What a form of code costs there.** Bun 1.5.0, collector off, `heapStats` around a loop, the same
+with the optimising compiler off (77a21f6a3, 37bcf252c):
+
+- a Set or Map whose keys come and go: its table made anew every few deletes, a quarter of a table
+  a delete at small sizes
+- a Map walked by its entries: an iterator, and an array an entry
+- an options object, given or defaulted (`{ a } = {}`): an object a call
+- `[a, b] = [b, a]`: an array; `f(...list)`: the list copied
+- an arrow made at a call: a function and a scope
+- nothing for `for...of` over an array, nor for `([a, b]) =>`
+
 ## engine: 2023.9 MB made in 238 s; 60 to 95 s 605.4 MB, 180 to 235 s 77.8 MB (1.42 MB/s); of these 405.3 and in the load 181.4 are a count alone
 MB/s by 20 s: 26.1 8.8 18.7 20.1 12.9 3.1 2.7 2.5 2.3 2.6 1.2 0.1
 
