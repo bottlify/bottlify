@@ -122,6 +122,9 @@ static int embedded(void)
     return 0;
 }
 
+/* What a process does in its apartment before it serves or asks for anything, if set. */
+static void (*prepare)(void);
+
 /* Serves a class until something posts WM_QUIT: the last object's release. */
 static int serve(const GUID *clsid, long (*create)(const GUID *iid, void **out))
 {
@@ -129,6 +132,10 @@ static int serve(const GUID *clsid, long (*create)(const GUID *iid, void **out))
     unsigned cookie = 0;
     MSG message;
     CoInitialize(0);
+    if (prepare)
+    {
+        prepare();
+    }
     check("server: class object registered", CoRegisterClassObject(clsid, &factory,
         CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE, &cookie) == S_OK);
     while (GetMessageA(&message, 0, 0, 0) > 0)
@@ -145,6 +152,10 @@ static int serve(const GUID *clsid, long (*create)(const GUID *iid, void **out))
 static int client(void (*use)(void))
 {
     CoInitialize(0);
+    if (prepare)
+    {
+        prepare();
+    }
     use();
     CoUninitialize();
     return failures;

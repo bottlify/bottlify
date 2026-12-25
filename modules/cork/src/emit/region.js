@@ -2391,12 +2391,16 @@ export class RegionEmitter extends Reused {
         keepSet(this.mmWritten);
         if (EMITTERS.length < SPARE_EMITTERS)
         {
-            // Not with the region and the module it was for, held until the next one.
+            // With nothing it was for, held until the next one: neither the region and the module
+            // nor a table, which is a view of the run's memory and would keep all of it.
             const held = /** @type {any} */ (this);
-            held.context = held.formed = held.sited = held.region = held.current = null;
-            held.b = held.x87 = held.x87Plan = held.memoryPlan = held.sources = null;
-            held.structure = held.labels = held.loopEnds = held.flags = held.use = null;
-            held.returns = held.callSites = held.sites = held.emitting = held.stackRun = null;
+            for (const field in held)
+            {
+                if (typeof held[field] === 'object')
+                {
+                    held[field] = null;
+                }
+            }
             EMITTERS.push(this);
         }
     }

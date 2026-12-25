@@ -14,6 +14,7 @@ import { LONG_RSP, longMachine as machine64 } from './long-machine.fixture.js';
 import { WRITER_COLUMNS, WRITER_COUNTS, createWriterAccount } from '../../memory/internal/writers.js';
 import { RoomRefused, createTableMemory, openTable } from '@bottlify/cellar';
 import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
+import { heapGrownBy } from '../../../system/heap-grown.fixture.js';
 
 /**
  * A CPU and an address space stood in for, so these tests are about marshalling
@@ -32,10 +33,12 @@ import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
  *     account, where a test is about attribution.
  * @param {any} [options.journal]  Where a hook's crossings are written.
  * @param {() => number} [options.now]  The clock call rates are measured by.
+ * @param {(ms: number) => void} [options.timed]
  */
 function machine(options = {}){
     const {
         esp = 0x3000, args = [], profiler, callPhases = false, lastError, ecx = 0, journal, now,
+        timed,
     } = options;
     /** @type {Map<number, number>} */
     const cells = new Map([[esp, 0x401234]]);
@@ -110,7 +113,7 @@ function machine(options = {}){
 
     const parking = createParking({ kernel });
     const dispatcher = createDispatcher({
-        cpu, memory, parking, profiler, callPhases, lastError, journal, now,
+        cpu, memory, parking, profiler, callPhases, lastError, journal, now, timed,
         suspend: ()=>{},
     });
     return { cpu, memory, registers, parking, dispatcher, parkedThreads, current };
@@ -728,6 +731,29 @@ test('which crossing is timed does not follow the program\'s own sequence of cal
     const heavy = timed.filter(name=>name === 'heavy').length / timed.length;
     assert.ok(heavy > 0.08 && heavy < 0.17,
         `the heavy call is an eighth of the timed ones, as of the calls (${heavy.toFixed(3)})`);
+});
+
+test('the host time of all calls is told from the timed ones alone', ()=>{
+    let now = 0;
+    let reads = 0;
+    let told = 0;
+    const built = machine({ now: ()=>{
+        reads++;
+        return now;
+    }, timed: (/** @type {number} */ ms)=>{
+        told += ms;
+    } });
+    built.dispatcher.register(1, { name: 'TEST.dll!Call', convention: 'stdcall', argBytes: 0,
+        handler: ()=>{
+            now += 0.5;
+            return 0;
+        } });
+    for (let call = 0; call < 40_000; call++)
+    {
+        built.dispatcher.dispatch(1);
+    }
+    assert.ok(Math.abs(told / now - 1) < 0.1, `${told} ms told of ${now}`);
+    assert.ok(reads < 40_000 / 8, `${reads} clock reads for 40000 calls`);
 });
 
 test('the detail ring hands out copies, and its records are written over, not remade', ()=>{
@@ -2405,6 +2431,62 @@ test('a function is checked when it is registered and its record made at its fir
         /** @type {any} */ (dispatcher).functions.at(1));
     assert.equal(made?.calls, 1, 'made, and counting');
     assert.equal(dispatcher.diagnostics().implemented, 1);
+});
+
+test('an export placed is called, looked up and named as one registered', ()=>{
+    const { dispatcher } = longMachine({ rcx: 3n, r11: 4n });
+    /** @type {number[][]} */
+    const seen = [];
+    const spec = { sig: 'int Add(int a, int b)',
+        /** @param {number[]} args */
+        handler: args=>(seen.push(args.slice()), 0) };
+    dispatcher.place(1, 0x30010, 'X', 'Add', spec);
+    const { name, argBytes, convention, lastError } = /** @type {any} */ (dispatcher.lookup(1));
+    assert.deepEqual([name, argBytes, convention, lastError], ['X!Add', 8, 'stdcall', true]);
+    assert.equal(dispatcher.symbolize(0x30010), 'X!Add');
+    assert.equal(dispatcher.symbolize(0x30020), null);
+    assert.deepEqual(dispatcher.skipInRing(['Add']), ['X!Add'], 'before its first call');
+    dispatcher.place(5, 0x30050, '', '<job>', { ...spec, sig: undefined, argBytes: 0 });
+    assert.equal(dispatcher.lookup(5)?.name, '<job>', 'a name that is whole of itself');
+    assert.equal(dispatcher.symbolize(0x30050), '<job>');
+    assert.throws(()=>dispatcher.place(1, 0x30010, 'X', 'Again', spec), /already implemented by X!Add/);
+    assert.throws(()=>dispatcher.place(2, 0x30020, 'X', 'Bad', { ...spec, quadwords: [1] }),
+        /quadwords/, 'what is named by hand is refused at once');
+    dispatcher.dispatch(1);
+    assert.deepEqual(seen, [[3, 4]]);
+    assert.equal(dispatcher.symbolize(0x30010), 'X!Add', 'and after it');
+    assert.deepEqual(dispatcher.skipInRing(['Add']), ['X!Add']);
+    assert.equal(dispatcher.diagnostics().implemented, 2);
+});
+
+test('an export whose layout is named by hand is kept as any other placed', ()=>{
+    const { dispatcher } = longMachine({ rcx: 0x1_0000_0002n });
+    /** @type {number[][]} */
+    const seen = [];
+    const spec = { argBytes: 8, quadwords: [0], lastError: false,
+        /** @param {number[]} args */
+        handler: args=>(seen.push(args.slice()), 0) };
+    dispatcher.place(1, 0x30010, 'X', 'Wide', spec);
+    const { name, lastError, spec: held } = /** @type {any} */ (dispatcher.lookup(1));
+    assert.deepEqual([name, lastError], ['X!Wide', false]);
+    assert.equal(held, spec, 'its own spec, not a record made of one');
+    dispatcher.dispatch(1);
+    assert.deepEqual(seen, [[2, 1]]);
+});
+
+test('an export placed and not called keeps a few words beside its spec and its name', ()=>{
+    const { dispatcher } = longMachine({});
+    const COUNT = 20_000;
+    const spec = { sig: 'int Add(int a, int b)', handler: ()=>0 };
+    const names = Array.from({ length: COUNT + 1 }, (_, id)=>`Add${id}`);
+    const kept = heapGrownBy(()=>{
+        for (let id = 1; id <= COUNT; id++)
+        {
+            dispatcher.place(id, 0x30000 + id * 16, 'X', names[id], spec);
+        }
+    }) / COUNT;
+    assert.ok(kept < 40, `${kept.toFixed(1)} bytes each`);
+    assert.equal(dispatcher.symbolize(0x30000 + COUNT * 16), `X!${names[COUNT]}`);
 });
 
 test('an address in a span named by asking is named when a report asks, and only then', ()=>{

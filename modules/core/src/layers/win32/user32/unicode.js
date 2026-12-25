@@ -171,11 +171,28 @@ const andThen = (value, then)=>(typeof value?.then === 'function'
  * @returns {number | Promise<number>}
  */
 export function translated(memory, message, toUnicode, call, style = undefined){
-    const fromUnicode = message.unicode === true;
-    if (fromUnicode === toUnicode)
-    {
-        return call(message);
-    }
+    return crossesAsItCame(message, toUnicode) ? call(message)
+        : converting(memory, message, toUnicode, call, style);
+}
+
+/**
+ * Whether a message is in the encoding of the procedure called, and so is handed on itself.
+ *
+ * @param {{ unicode?: boolean }} message @param {boolean} toUnicode
+ */
+export const crossesAsItCame = (message, toUnicode)=>(message.unicode === true) === toUnicode;
+
+/**
+ * `translated` for a message in the other encoding: apart, since what the conversions keep is
+ * made on entry, for a message with none too.
+ *
+ * @template {TextMessage} M
+ * @param {TextMemory} memory @param {M} message @param {boolean} toUnicode
+ * @param {(message: M) => number | Promise<number>} call @param {number} [style]
+ * @returns {number | Promise<number>}
+ */
+function converting(memory, message, toUnicode, call, style){
+    const fromUnicode = !toUnicode;
     /** @type {M} */
     const converted = { ...message, unicode: toUnicode };
     const source = messageAddress(message);
@@ -324,18 +341,25 @@ const HELD_TEXT = new Set([WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH, ...ITEM_STR
     ...ITEM_STRING_OUT.keys(), ...ITEM_STRING_OUT.values()]);
 
 /**
- * A message to a procedure on this side: converted to the ANSI page, but for those of text it
- * holds. It holds UTF-16 and takes and answers those by `message.unicode`, so that a wide
+ * The encoding a procedure on this side takes a message in: the ANSI page, but for those of text
+ * it holds. It holds UTF-16 and takes and answers those by `message.unicode`, so that a wide
  * caller loses nothing to the page.
+ *
+ * @param {{ message: number, unicode?: boolean }} message
+ */
+export const oursReads = message=>message.unicode === true
+    && HELD_TEXT.has(message.message);
+
+/**
+ * A message to a procedure on this side, in the encoding it takes it in (`oursReads`).
  *
  * @template {TextMessage} M
  * @param {TextMemory} memory @param {M} message
  * @param {(message: M) => number | Promise<number>} call @param {number} [style]
  * @returns {number | Promise<number>}
  */
-export const toOurs = (memory, message, call, style = undefined)=>(
-    HELD_TEXT.has(message.message) ? call(message)
-        : translated(memory, message, false, call, style));
+export const toOurs = (memory, message, call, style = undefined)=>
+    translated(memory, message, oursReads(message), call, style);
 
 /**
  * @template {TextMessage} M

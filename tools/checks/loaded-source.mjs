@@ -36,6 +36,7 @@ export const THREADS = {
     translator: ['modules/cork/src/runtime/translator.worker.js'],
     graphics: ['modules/core/src/host/graphics.worker.js'],
     log: ['modules/core/src/host/log.worker.js'],
+    unpacker: ['modules/core/src/process/unpacker.worker.js'],
 };
 
 /**

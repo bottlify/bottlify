@@ -132,6 +132,9 @@ export function processController(deps){
                         decoded: blocks()?.decoded?.().blocks ?? 0,
                         decodedBytes: blocks()?.decoded?.().bytes ?? 0,
                         decodeMs: Math.round(blocks()?.decoded?.().ms ?? 0),
+                        // Compressed blocks a thread of their own unpacked, how often
+                        // it was opened, and lost (`unpacker.js`).
+                        unpacked: blocks()?.unpacked?.() ?? null,
                         // What was read of the session laid under C:, where
                         // there is one (`session-source.js`); the pieces it
                         // keeps are the run's cache's (`spaces.session`).
@@ -1028,6 +1031,12 @@ export function processController(deps){
              * @param {number} address @param {number} length
              */
             read: (address, length)=>memory.readBytes(address >>> 0, length),
+            /**
+             * Lets go every translated module of a paused program, which comes back from the
+             * store as it runs on: what they cost is what a collection then gives back.
+             * Answers how many went.
+             */
+            letGoModules: ()=>core.api('cpu').letGoModules(),
             /**
              * A program of the volume started beside this one, as its
              * CreateProcess would start it: the child's process id, or null.

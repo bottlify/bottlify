@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { guestFields } from '../../../system/port.js';
 import { linkedAt } from '../../../system/x86.js';
 import { CRITICAL_SECTION, sectionCode } from './lock-code.js';
 import { INTERLOCKED, INTERLOCKED_64 } from './interlocked.js';
@@ -13,7 +12,7 @@ import { createSListFunctions } from './slist.js';
 import { FILE_OBJECT_KINDS, isStandardHandle, untagged } from './handle-tags.js';
 import { createChangeNotifications } from './changes.js';
 import { SELECTORS } from './seh.js';
-import { MAXIMUM_PROCESSORS } from './processor.js';
+import { maximumProcessors } from './processor.js';
 import { createThreadInfoFunctions } from './thread-info.js';
 import { createUmsFunctions } from './ums.js';
 import { createProcessPolicyFunctions } from './process-policy.js';
@@ -21,8 +20,12 @@ import { askChild, threadArg, threadEnd } from './cross-process.js';
 import { mergeContextGroups } from './debug-events.js';
 import { SYNCHRONIZE, allows } from './access.js';
 import { restoreFloatGroups, writeFloatGroups } from './fpu-context.js';
-import { CONTEXT_DEBUG_REGISTERS, debugGroupOf, setDebugRegisters, writeDebugGroup }
+import { debugGroupOf, namesOnlyDebug, setDebugRegisters, writeDebugGroup }
     from './debug-registers.js';
+import {
+    CONTEXT64, CONTEXT_BYTES, RSP_INDEX, createOwnContext, longGroupsOver, namedRegisters,
+    writeLongGroups, writeNamedRegisters,
+} from './own-context.js';
 import { wholeAddress } from '../common/pointers.js';
 import { partsOf } from '../../../system/signature.js';
 import { guestExport } from '../msvcrt/guest-code.js';
@@ -100,39 +103,13 @@ const ERROR_SIGNAL_REFUSED = 156;
 const ERROR_ACCESS_DENIED = 5;
 /** NTSTATUS of a native call on a child that cannot be asked. */
 const STATUS_ACCESS_DENIED = 0xc0000022;
+/** NtContinue's answer to no context. */
+const STATUS_ACCESS_VIOLATION = 0xc0000005;
 /** What GetThreadContext answers for a thread that has ended. */
 const ERROR_GEN_FAILURE = 31;
 /** What GetThreadSelectorEntry answers for a selector it holds nothing for. */
 const ERROR_NOACCESS = 998;
 const ERROR_INVALID_THREAD_ID = 1444;
-
-/** The CONTEXT groups GetThreadContext fills, and the size of the record. */
-const CONTEXT_CONTROL = 0x10001;
-const CONTEXT_INTEGER = 0x10002;
-const CONTEXT_SEGMENTS = 0x10004;
-const CONTEXT_BYTES = 0x2cc;
-/** The 32-bit CONTEXT's integer and control registers, by winnt.h's offsets. */
-const CONTEXT_INTEGERS = /** @type {const} */ ([['edi', 0x9c], ['esi', 0xa0], ['ebx', 0xa4],
-    ['edx', 0xa8], ['ecx', 0xac], ['eax', 0xb0]]);
-const CONTEXT_CONTROLS = /** @type {const} */ ([['ebp', 0xb4], ['eip', 0xb8], ['eflags', 0xc0],
-    ['esp', 0xc4]]);
-/**
- * The 64-bit CONTEXT (winnt.h's CONTEXT_AMD64 groups): its flags, MXCSR, the
- * flags word, the sixteen general registers from RAX in the encoding's order,
- * RIP, and XMM0 onward. Control is RSP, RIP and the flags; integer the other
- * fifteen; floating point the XMM registers and MXCSR.
- */
-const CONTEXT64 = Object.freeze({ FLAGS: 0x30, MXCSR: 0x34, EFLAGS: 0x44, RAX: 0x78, RIP: 0xf8,
-    XMM0: 0x1a0, SIZE: 0x4d0 });
-const CONTEXT64_CONTROL = 0x100001;
-const CONTEXT64_INTEGER = 0x100002;
-const CONTEXT64_FLOATING_POINT = 0x100008;
-/** RSP's index among the sixteen general registers. */
-const RSP_INDEX = 4;
-/** The bits of ContextFlags that name a part of the context, the machine's bit aside. */
-const CONTEXT_PARTS = 0x3f;
-/** The 32-bit CONTEXT's head: its flags, then Dr0-Dr3, Dr6 and Dr7. */
-const CONTEXT_DEBUG_BYTES = 0x1c;
 
 /** Milliseconds from the FILETIME epoch (1601) to the Unix one, for thread times. */
 const FILETIME_EPOCH_MS = 11644473600000;
@@ -155,8 +132,6 @@ const FILETIME_EPOCH_MS = 11644473600000;
  * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
  *           A dword swapped only if it holds `expected`, indivisible against the
  *           guest's threads on the process's other executors; answers what it held.
- * @property {(address: number, expected: bigint, value: bigint) => bigint} [compareExchangeU64]
- *           The same for a quadword, as `lock cmpxchg8b` takes one.
  * @property {() => any} currentThread
  * @property {(thread?: any) => any} park        Stops a thread; returns the parked token.
  * @property {(thread: any) => { eip: number, esp: number, registers: any } | null} [goesOnAt]
@@ -177,8 +152,10 @@ const FILETIME_EPOCH_MS = 11644473600000;
  * @property {import('./fpu-context.js').FloatState | null} [float]  the processor's
  *           images of a thread's x87 and SSE state
  * @property {() => Record<string, number>} [registers]  the running thread's
- * @property {(values: Record<string, number>) => void} [setRegisters]  the running
- *           thread's, where it goes on from (NtContinue)
+ * @property {import('./own-context.js').OwnContextHost['longRegisters']} [longRegisters]
+ * @property {import('./own-context.js').OwnContextHost['continueAt']} [continueAt]
+ * @property {() => Promise<any> | null} [testAlert]  The APCs queued to the calling thread run
+ *     now; null where none is.
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {import('./changes.js').WatchedVolume} [volume]
  *           The volume, for the directories a change notification watches;
@@ -447,38 +424,19 @@ export function createSyncFunctions(host){
      * @param {number} at @param {any} thread
      */
     const writeLongContext = (at, thread)=>{
-        const flags = guest.u32(at + CONTEXT64.FLAGS);
         const { block, layout, eip } = thread.context;
         const saved = savedView(block);
         const next = goesOnAt(thread);
         const pending = next?.registers;
-        /** @param {number} index */
-        const put = index=>guest.set64(at + CONTEXT64.RAX + index * 8,
-            registerAt(thread, next, saved, index));
-        if ((flags & CONTEXT64_INTEGER) === CONTEXT64_INTEGER)
-        {
-            for (let index = 0; index < 16; index++)
-            {
-                if (index !== RSP_INDEX)
-                {
-                    put(index);
-                }
-            }
-        }
-        if ((flags & CONTEXT64_CONTROL) === CONTEXT64_CONTROL)
-        {
-            put(RSP_INDEX);
-            guest.set64(at + CONTEXT64.RIP, wholeAddress(next?.eip ?? eip));
-            guest.set32(at + CONTEXT64.EFLAGS, pending?.eflags
-                ?? saved.getUint32(layout.eflags, true));
-        }
-        if ((flags & CONTEXT64_FLOATING_POINT) === CONTEXT64_FLOATING_POINT)
-        {
-            const long = pending?.long;
-            guest.setBytes(at + CONTEXT64.XMM0, long?.xmm?.subarray(0, 256)
-                ?? block.subarray(layout.xmm, layout.xmm + 256));
-            guest.set32(at + CONTEXT64.MXCSR, long?.mxcsr ?? saved.getUint32(layout.mxcsr, true));
-        }
+        writeLongGroups(guest, at, {
+            gpr: index=>registerAt(thread, next, saved, index),
+            rip: wholeAddress(next?.eip ?? eip),
+            eflags: pending?.eflags ?? saved.getUint32(layout.eflags, true),
+            xmm: pending?.long?.xmm?.subarray(0, 256)
+                ?? block.subarray(layout.xmm, layout.xmm + 256),
+            mxcsr: pending?.long?.mxcsr ?? saved.getUint32(layout.mxcsr, true),
+            extended: host.float?.images(thread.context)?.extended ?? null,
+        }, thread);
     };
 
     /**
@@ -495,17 +453,8 @@ export function createSyncFunctions(host){
         const values = {};
         if (handleSize === 4)
         {
-            const view = guestFields(guest, at, CONTEXT_BYTES);
-            const flags = view.getUint32(0, true);
-            for (const [group, fields] of /** @type {const} */ ([
-                [CONTEXT_INTEGER, CONTEXT_INTEGERS], [CONTEXT_CONTROL, CONTEXT_CONTROLS]]))
-            {
-                for (const [name, offset] of (flags & group) === group ? fields : [])
-                {
-                    values[name] = view.getUint32(offset, true);
-                }
-            }
-            if (!restoreFloatGroups(guest, at, flags, host.float, thread.context))
+            Object.assign(values, namedRegisters(guest, at));
+            if (!restoreFloatGroups(guest, at, guest.u32(at), host.float, thread.context))
             {
                 host.divergence?.('SetThreadContext',
                     'the floating-point registers of a context are not put back');
@@ -513,43 +462,28 @@ export function createSyncFunctions(host){
         }
         else
         {
-            const view = guestFields(guest, at, CONTEXT64.SIZE);
-            const flags = view.getUint32(CONTEXT64.FLAGS, true);
-            const replaceXmm = (flags & CONTEXT64_FLOATING_POINT) === CONTEXT64_FLOATING_POINT;
             const { block, layout } = thread.context;
             const saved = savedView(block);
+            // The thread owns its pending image. An update before resume
+            // can reuse it without changing the saved processor state.
             const pending = next?.registers?.long;
-            const integer = (flags & CONTEXT64_INTEGER) === CONTEXT64_INTEGER;
-            const control = (flags & CONTEXT64_CONTROL) === CONTEXT64_CONTROL;
-            const gpr = Array.from({ length: 16 }, (_, index)=>
-                (index === RSP_INDEX ? control : integer)
-                    ? view.getBigUint64(CONTEXT64.RAX + index * 8, true)
-                    : registerAt(thread, next, saved, index));
-            if (control)
+            const { long, rip, eflags } = longGroupsOver(guest, at, {
+                gpr: index=>registerAt(thread, next, saved, index),
+                xmm: ()=>pending?.xmm ?? block.slice(layout.xmm, layout.xmm + 256),
+                mxcsr: ()=>pending?.mxcsr ?? saved.getUint32(layout.mxcsr, true),
+            }, host.float, thread.context);
+            if (rip !== undefined)
             {
-                values.esp = Number(gpr[RSP_INDEX]);
-                values.eip = Number(view.getBigUint64(CONTEXT64.RIP, true));
-                values.eflags = view.getUint32(CONTEXT64.EFLAGS, true);
+                values.esp = Number(long.gpr[RSP_INDEX]);
+                values.eip = rip;
+                values.eflags = eflags;
             }
             // The stack it goes on with is said once (`resumeStack`): an APC that ends its wait
             // moves that, and a second record read then would find the stack of the first.
-            delete gpr[RSP_INDEX];
-            // The thread owns its pending image. An update before resume
-            // can reuse it without changing the saved processor state.
-            const xmm = pending?.xmm ?? (replaceXmm ? new Uint8Array(256)
-                : block.slice(layout.xmm, layout.xmm + 256));
-            if (replaceXmm)
-            {
-                guest.snapshot(at + CONTEXT64.XMM0, 256, xmm);
-            }
-            values.long = {
-                gpr,
-                mxcsr: replaceXmm ? view.getUint32(CONTEXT64.MXCSR, true)
-                    : pending?.mxcsr ?? saved.getUint32(layout.mxcsr, true),
-                xmm,
-            };
+            delete long.gpr[RSP_INDEX];
+            values.long = long;
             // RAX whole goes with the rest; its low dword is what the resume answers.
-            values.eax = Number(BigInt.asUintN(32, gpr[0]));
+            values.eax = Number(BigInt.asUintN(32, long.gpr[0]));
         }
         const { eip, esp, ...registers } = values;
         const merged = { ...next?.registers, ...registers };
@@ -597,34 +531,16 @@ export function createSyncFunctions(host){
      */
     const writeThreadContext = (at, registers, thread, context)=>{
         const flags = guest.u32(at);
-        /** @param {number} offset @param {number | undefined} value */
-        const put = (offset, value)=>guest.set32(at + offset, value ?? 0);
         writeDebugGroup(thread, guest, at, flags);
-        if ((flags & CONTEXT_SEGMENTS) === CONTEXT_SEGMENTS)
-        {
-            put(0x8c, SELECTORS.GS);
-            put(0x90, SELECTORS.FS);
-            put(0x94, SELECTORS.DATA);
-            put(0x98, SELECTORS.DATA);
-        }
-        if ((flags & CONTEXT_INTEGER) === CONTEXT_INTEGER)
-        {
-            [['edi', 0x9c], ['esi', 0xa0], ['ebx', 0xa4], ['edx', 0xa8], ['ecx', 0xac],
-                ['eax', 0xb0]].forEach(([name, offset])=>
-                put(Number(offset), registers[String(name)]));
-        }
-        if ((flags & CONTEXT_CONTROL) === CONTEXT_CONTROL)
-        {
-            put(0xb4, registers.ebp);
-            put(0xb8, registers.eip);
-            put(0xbc, SELECTORS.CODE);
-            put(0xc0, registers.eflags ?? 0x202);
-            put(0xc4, registers.esp);
-            put(0xc8, SELECTORS.DATA);
-        }
+        writeNamedRegisters(guest, at, registers);
         // The calling thread's own as they stand, another's from where it stopped.
         writeFloatGroups(host.float?.images(context) ?? null, guest, at, flags);
     };
+
+    const own = createOwnContext({ guest, pointerSize: host.pointerSize,
+        currentThread: host.currentThread, registers: host.registers,
+        longRegisters: host.longRegisters, float: host.float, continueAt: host.continueAt,
+        divergence: host.divergence });
 
     /**
      * The four FILETIMEs GetThreadTimes and GetProcessTimes write, a slot of
@@ -672,7 +588,8 @@ export function createSyncFunctions(host){
         }
         // Only a call crossing processes needs an independent context.
         const read = name === 'GetThreadContext';
-        const bytes = address === undefined ? null : guest.snapshot(address, CONTEXT_BYTES);
+        const bytes = address === undefined ? null : guest.snapshot(address,
+            handleSize === 8 ? CONTEXT64.SIZE : CONTEXT_BYTES);
         const asked = host.setLastErrorFor ? askChild({ askChild: host.askChild,
             guest, currentThread: host.currentThread,
             setLastErrorFor: host.setLastErrorFor }, child.process,
@@ -912,8 +829,6 @@ export function createSyncFunctions(host){
             setLastError: host.setLastError,
             currentThread: host.currentThread,
             registers: host.registers,
-            setRegisters: host.setRegisters,
-            float: host.float,
             divergence: host.divergence,
             pointerSize: host.pointerSize,
             processId: host.processId,
@@ -1292,7 +1207,7 @@ export function createSyncFunctions(host){
                 }
                 const previous = thread.idealProcessor ?? 0;
                 const asked = wholeAddress(ideal);
-                if (asked === MAXIMUM_PROCESSORS)
+                if (asked === maximumProcessors(guest.pointerSize))
                 {
                     return previous;
                 }
@@ -1333,24 +1248,25 @@ export function createSyncFunctions(host){
                     host.setLastError?.(ERROR_GEN_FAILURE);
                     return 0;
                 }
-                const own = thread === host.currentThread();
+                const mine = thread === host.currentThread();
                 // A thread stopped at a debug event for an exception goes on
                 // from the context its exception carries: that is its context.
-                if (!own && handleSize === 4 && thread.debugStop)
+                if (!mine && handleSize === 4 && thread.debugStop)
                 {
                     mergeContextGroups(guest, wholeAddress(out), wholeAddress(thread.debugStop),
                         wholeAddress(out));
                     return 1;
                 }
                 const answer = ()=>{
-                    if (handleSize === 8 && !own)
+                    if (handleSize === 8)
                     {
-                        writeLongContext(wholeAddress(out), thread);
+                        mine ? own.writeLong(wholeAddress(out))
+                            : writeLongContext(wholeAddress(out), thread);
                         return 1;
                     }
                     writeThreadContext(wholeAddress(out),
-                        own ? host.registers?.() ?? {} : stoppedRegisters(thread), thread,
-                        own ? undefined : thread.context);
+                        mine ? host.registers?.() ?? {} : stoppedRegisters(thread), thread,
+                        mine ? undefined : thread.context);
                     return 1;
                 };
                 // Windows answers for a suspended thread once it has stopped:
@@ -1360,7 +1276,7 @@ export function createSyncFunctions(host){
                 // parked: answered from where it was last placed, the registers
                 // name a stack the thread is still writing, which a collector
                 // that walks a suspended thread's stack reads as its frames.
-                if (!own && kernel.settleThread(thread) === false)
+                if (!mine && kernel.settleThread(thread) === false)
                 {
                     return kernel.settledThread(thread).then(answer);
                 }
@@ -1384,8 +1300,32 @@ export function createSyncFunctions(host){
          */
         SetThreadContext: {
             sig: 'BOOL SetThreadContext(HANDLE hThread, const CONTEXT *lpContext)',
-            /** @param {number[]} args */
-            handler: ([handle, context])=>{
+            natives: {
+                /**
+                 * The thread goes on from the context, as a handler's continue does. A runtime
+                 * that unwinds by itself (Mono's) captures a context, unwinds to it and
+                 * continues here.
+                 */
+                NtContinue: {
+                    sig: 'NTSTATUS NtContinue(PCONTEXT ContextRecord, BOOLEAN TestAlert)',
+                    /** @param {number[]} args  `alert`: the APCs that wait run first */
+                    handler: ([context, alert])=>{
+                        const at = wholeAddress(context);
+                        if (at === 0 || !own.able())
+                        {
+                            return STATUS_ACCESS_VIOLATION;
+                        }
+                        const run = (alert & 0xff) !== 0 ? host.testAlert?.() : null;
+                        return run ? run.then(()=>own.goOn(at, 'NtContinue'))
+                            : own.goOn(at, 'NtContinue');
+                    },
+                },
+            },
+            /**
+             * @param {number[]} args  `done`: what the caller's own thread is answered as it
+             *     goes on, ntdll's status where ntdll asks
+             */
+            handler: ([handle, context, done = 1])=>{
                 const child = onChildThread(handle, 'SetThreadContext', wholeAddress(context));
                 if (child !== null)
                 {
@@ -1408,13 +1348,11 @@ export function createSyncFunctions(host){
                 // The debug registers are the thread's to keep, its own
                 // included (`debug-registers.js`); a record that names nothing
                 // else is done once they are kept.
-                const head = handleSize === 4
-                    ? guestFields(guest, wholeAddress(context), CONTEXT_DEBUG_BYTES) : null;
-                const headFlags = head?.getUint32(0, true) ?? 0;
-                const debug = head === null ? null : debugGroupOf(head, headFlags);
-                if (debug !== null && (headFlags & CONTEXT_PARTS & ~CONTEXT_DEBUG_REGISTERS) === 0)
+                const at = wholeAddress(context);
+                if (namesOnlyDebug(guest, at))
                 {
-                    setDebugRegisters(thread, debug, host.divergence, 'SetThreadContext');
+                    setDebugRegisters(thread, /** @type {any} */ (debugGroupOf(guest, at)),
+                        host.divergence, 'SetThreadContext');
                     return 1;
                 }
                 if (kernel.ThreadState && thread.state === kernel.ThreadState.TERMINATED)
@@ -1422,16 +1360,13 @@ export function createSyncFunctions(host){
                     host.setLastError?.(ERROR_GEN_FAILURE);
                     return 0;
                 }
-                if (thread === host.currentThread() || !kernel.scheduleResume)
+                if (thread === host.currentThread())
                 {
-                    host.divergence?.('SetThreadContext',
-                        'the calling thread\'s own registers are not replaced');
-                    host.setLastError?.(ERROR_ACCESS_DENIED);
-                    return 0;
+                    return own.goOn(at, 'SetThreadContext', done);
                 }
-                const at = wholeAddress(context);
                 const apply = ()=>{
                     replaceContext(thread, at);
+                    const debug = debugGroupOf(guest, at);
                     if (debug !== null)
                     {
                         setDebugRegisters(thread, debug, host.divergence, 'SetThreadContext');

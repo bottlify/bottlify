@@ -15,6 +15,7 @@ import { FRAME, KIND, LAST_FRAME_COLUMNS, createRingMemory, openRingIn, openRing
 import { OP, WAIT, createReader } from './wire.js';
 import { ownRings } from './ring-fixtures.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { createBorrower } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 
 /** What a value said back is read with: nothing in it is a device's object. */
@@ -769,6 +770,67 @@ test('a sender closes its lender before its rings', async()=>{
     assert.equal(lender.diagnostics().withdrawn, 1, 'the lend not begun withdrawn');
     assert.throws(()=>lender.lend(0x1000, 0x4000), 'closed');
 });
+
+// A device's Reset frees its surfaces and makes new ones in one record.
+test('a heap that asks inside a record waits for the blocks whose lends are sent, no other',
+    async t=>{
+        const rings = ownRings();
+        const { run, ram, lending, borrowing, placed } = await lendingOver();
+        let ms = 0;
+        // The clock stands, so that a record stays unsent; then each look at it is a second on,
+        // and a wait shows as time gone.
+        let step = 0;
+        const sent = createSender({ rings, serve: false, later: ()=>{}, now: ()=>ms += step,
+            lending: { lending, identity: run.identity,
+                ramAt: ram.byteOffset, ramBytes: ram.length } });
+        const lender = /** @type {import('./lending.js').Lender} */ (sent.lender);
+        const borrower = createBorrower(lending, placed, borrowing);
+        t.after(()=>{
+            sent.close();
+            borrower.close();
+            run.close();
+        });
+        /** @type {string[]} */
+        const given = [];
+        /** @param {number} address */
+        const unlocked = address=>{
+            sent.writing();
+            const lend = lender.lend(address, 0x1000, 'texels', true);
+            assert.ok(lend >= 0);
+            sent.writer.u8(1);
+            sent.called(WAIT.NONE, 'Unlock');
+            return lend;
+        };
+        // The first batch goes at once; what follows it waits for the gap between two.
+        unlocked(0x8000);
+        assert.equal(lender.unsent(), false);
+        const first = unlocked(0x1000);
+        sent.writing();
+        lender.whenRead(0x1000, 0x1000, ()=>given.push('unsent'));
+        assert.equal(lender.unsent(), true);
+        step = 1000;
+        assert.equal(sent.takeBack(), false, 'what is not sent cannot be read');
+        assert.ok(ms <= 2000, `answered at once, not ${ms} ms on`);
+        assert.equal(given.length, 0);
+        step = 0;
+        sent.writer.u8(1);
+        sent.called(WAIT.NONE, 'Reset');
+
+        // The next record's opening sends what the block waits for.
+        const second = unlocked(0x3000);
+        assert.equal(lender.unsent(), true);
+        sent.writing();
+        assert.equal(lender.unsent(), false);
+        lender.whenRead(0x3000, 0x1000, ()=>given.push('sent'));
+        borrower.lends.copyInto(second, new Uint8Array(0x1000));
+        assert.equal(sent.takeBack(), true);
+        assert.deepEqual(given, ['sent']);
+        borrower.lends.copyInto(first, new Uint8Array(0x1000));
+        assert.equal(sent.takeBack(), true);
+        assert.deepEqual(given, ['sent', 'unsent']);
+        sent.writer.u8(1);
+        sent.called(WAIT.NONE, 'Reset');
+    });
 
 test('a process that ends waits until its last batch is played, and no longer than its limit',
     async()=>{

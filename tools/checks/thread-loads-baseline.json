@@ -17,6 +17,7 @@
   "core/src/layers/cpu/internal/translation-store.js",
   "core/src/layers/cpu/machine.js",
   "core/src/layers/filesystem/internal/bundle/cache.js",
+  "core/src/layers/filesystem/internal/bundle/codec.js",
   "core/src/layers/filesystem/internal/bundle/format.js",
   "core/src/layers/filesystem/internal/bundle/saved.js",
   "core/src/layers/filesystem/internal/bundle/source.js",
@@ -169,6 +170,7 @@
   "core/src/layers/win32/programs/runonce.js",
   "core/src/layers/win32/programs/table.js",
   "core/src/layers/win32/programs/winver.js",
+  "core/src/layers/win32/rpcrt4/layouts.js",
   "core/src/layers/win32/run-registry.js",
   "core/src/layers/win32/shlwapi/text.js",
   "core/src/layers/win32/steamclient/client.js",
@@ -277,6 +279,7 @@
   "core/src/layers/graphics/d3d9/constants.js",
   "core/src/layers/graphics/internal/guest-records.js",
   "core/src/layers/graphics/internal/guest-span.js",
+  "core/src/layers/graphics/internal/lost-rooms.js",
   "core/src/layers/graphics/internal/number-list.js",
   "core/src/layers/graphics/internal/sized-list.js",
   "core/src/layers/graphics/remote/apis.js",
@@ -364,6 +367,7 @@
   "cork/src/image.js",
   "cork/src/ir-x87.js",
   "cork/src/nan-bits.js",
+  "cork/src/page-set.js",
   "cork/src/region-switch64.js",
   "cork/src/region.js",
   "cork/src/runtime/address-set.js",
@@ -403,6 +407,7 @@
   "cork/src/wasm/calls.js",
   "cork/src/wasm/encoder.js",
   "cork/src/wasm/local-set.js",
-  "cork/src/wasm/simd.js"
+  "cork/src/wasm/simd.js",
+  "cork/src/whole.js"
  ]
 }

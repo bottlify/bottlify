@@ -7,6 +7,7 @@
 - [Menus a person can use](menus.md) - plan: a window's menu bar drawn, popup menus shown and tracked, by one layout, one painter and one loop.
 - [The frame is shown where it is drawn](frame-shown-where-drawn.md) - plan: the canvas and the screen on the graphics thread, one presenter in two halves, in five steps.
 - **[`cork-plan.md`](cork-plan.md):** cork's speed taken back, then direct calls, function regions and tiers (a plan).
+- **[`translator-tables.md`](translator-tables.md):** the translator's stages over tables of words, so that translating leaves no garbage (a plan).
 - **[`code-maps.md`](code-maps.md):** regions formed by a map of the image's functions: why it is so, what was measured, what is open.
 - **[`second-executor.md`](second-executor.md):** when a program gets a second executor (a plan).
 - **[`x64.md`](x64.md):** 64-bit programs.

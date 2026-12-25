@@ -26,11 +26,13 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { allocationPerCall, bytesPerCall, heapPerCall } from '../../../tools/fixtures/allocation.mjs';
-import { DecodeWorkspace, decode, MODE_64 } from './decode/decoder.js';
+import { decode, MODE_64 } from './decode/decoder.js';
 import { formRegion, formShared, instructionCount, REGION_BLOCKS, releaseBlocks }
     from './region.js';
-import { emitBatch, relinkBatch, relinkJob } from './runtime/emit-built.js';
-import { ownLayout } from './runtime/layout.js';
+import { emitBatch, relinkBatch, relinkJob, relinkPages } from './runtime/emit-built.js';
+import { formBatch } from './runtime/first-batch.js';
+import { ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
+import { summaryOf } from './runtime/summary.js';
 
 const BASE = 0x400000;
 const IMAGE_BYTES = 0x40000;
@@ -44,8 +46,8 @@ const EMITTED = 4 * BATCH;
  * time, and a twentieth (Node 24.22.3, x64).
  */
 const BOUNDS = {
-    x87: { decode: 260, first: 64, form: 395, emit: 206, relink: 249, scout: 66 },
-    x64: { decode: 265, first: 74, form: 405, emit: 263, relink: 269, scout: 81 },
+    x87: { decode: 260, first: 51, form: 345, emit: 206, relink: 243, scout: 53 },
+    x64: { decode: 265, first: 59, form: 360, emit: 263, relink: 269, scout: 58 },
 };
 
 /**
@@ -99,6 +101,43 @@ function imageOf(variant){
 const countOf = regions=>regions.reduce((sum, { blocks })=>sum
     + blocks.reduce((more, { instructions })=>more + instructions.length, 0), 0);
 
+/** Whether the code at an address ran, for the tests. @param {number} address */
+const didRun = address=>(Math.imul(address >>> 2, 0x9e3779b1) >>> 8) % 5 > 1;
+
+/**
+ * An image in a guest's memory, asked for by the batch as the engine asks a translator.
+ * @param {(address: number) => number} read @param {boolean} wide
+ * @param {import('./region.js').Region[]} regions
+ */
+function batchesOf(read, wide, regions){
+    const layout = ownLayout({ ramSize: 16 << 20, hashSlots: 1 << 12,
+        ...wide ? { ramBase: 0, bits: 64 } : {} });
+    const count = pagesFor(layout, tablesSize(layout));
+    const memory = new WebAssembly.Memory({ initial: count, maximum: count, shared: true });
+    const bytes = new Uint8Array(memory.buffer);
+    for (let at = 0; at < IMAGE_BYTES; at++)
+    {
+        bytes[layout.ramBase + BASE + at] = read(BASE + at);
+    }
+    const seen = new Uint8Array(new SharedArrayBuffer(1 << 20));
+    for (let at = 0; at < seen.length; at++)
+    {
+        seen[at] = didRun(BASE + at * 4) ? 1 : 0;
+    }
+    const entries = regions.map(({ entry })=>entry);
+    const ram = relinkPages(memory.buffer, layout, []);
+    const ask = (/** @type {number} */ from)=>formBatch({ ram,
+        jobs: entries.slice(from, from + BATCH).map(entry=>({ entry, entryTop: 0, checked: false,
+            precision: undefined, floats: undefined, frameFallback: undefined,
+            ownWindows: false })),
+        form: { maxBlocks: REGION_BLOCKS, ...wide ? { mode: MODE_64 } : {} },
+        around: { buffer: seen.buffer, seen: { at: 0, mask: (1 << 20) - 1 }, stacks: null,
+            claimed: null, held: null, stubs: [], most: BATCH,
+            fresh: { checked: false, precision: undefined, floats: undefined,
+                frameFallback: undefined, ownWindows: false } } });
+    return { ask, entries };
+}
+
 for (const variant of /** @type {const} */ (['x87', 'x64']))
 {
     const { read, translatable, mode, wide, regions, instructions } = imageOf(variant);
@@ -120,29 +159,54 @@ for (const variant of /** @type {const} */ (['x87', 'x64']))
             assert.ok(bytes < bound.decode, `${bytes.toFixed(0)} bytes an instruction`);
         });
 
-    test(`forming the ${variant} image's regions first, told what ran, makes at most `
+    test(`forming the ${variant} image's regions first, as a translator does, makes at most `
         + `${bound.first} bytes an instruction`, async t=>{
-        // As a translator forms new code: into its workspace, with no records, a block that
-        // never ran left out.
-        const workspace = new DecodeWorkspace();
-        const ran = (/** @type {number} */ address)=>(Math.imul(address, 0x9e3779b1) >>> 8) % 5 > 1;
-        const form = (/** @type {number} */ entry)=>formRegion(read, entry,
-            { translatable, mode, records: false, workspace, ran });
+        // Whole batches over the guest's memory, told what ran, with their summaries and jobs.
+        const { ask, entries } = batchesOf(read, wide, regions);
         let made = 0;
-        for (const { entry } of regions)
+        for (let at = 0; at < entries.length; at += BATCH)
         {
-            const region = form(entry);
-            made += region.blocks.reduce((sum, block)=>sum + instructionCount(block), 0);
-            releaseBlocks(region);
+            for (const first of ask(at).firsts)
+            {
+                made += 'none' in first ? 0 : formRegion(read, first.entry, { translatable, mode,
+                    ran: didRun, stops: first.stops, records: false }).blocks
+                    .reduce((sum, block)=>sum + instructionCount(block), 0);
+            }
         }
+        const batches = Math.ceil(entries.length / BATCH);
         let next = 0;
-        const bytes = await bytesPerCall(()=>{
-            releaseBlocks(form(regions[next].entry));
-            next = next + 1 === regions.length ? 0 : next + 1;
-        }, { calls: regions.length });
-        const each = bytes * regions.length / made;
+        const bytes = await heapPerCall(()=>{
+            ask(next * BATCH);
+            next = next + 1 === batches ? 0 : next + 1;
+        }, { calls: batches });
+        const each = bytes * batches / made;
         t.diagnostic(`${each.toFixed(0)} bytes an instruction`);
         assert.ok(each < bound.first, `${each.toFixed(0)} bytes an instruction`);
+    });
+
+    test(`a region of the ${variant} image read before the next is formed is as one kept`, ()=>{
+        const lists = (/** @type {import('./region.js').Region} */ one)=>({
+            entry: one.entry, hash: one.hash, bytes: one.bytes, full: one.full, moved: one.moved,
+            entries: [...one.entries], stops: one.stops && [...one.stops], bases: one.bases,
+            pages: [...one.pages], reads: [...one.reads ?? []], formable: [...one.formable ?? []],
+            refused: [...one.refused], tables: one.tables,
+            read: one.spans === undefined
+                ? one.sources?.map(({ start, bytes })=>[start, bytes.length])
+                : Array.from({ length: one.spans.count / 2 }, (_, i)=>[
+                    /** @type {any} */ (one.spans).words[2 * i] >>> 0,
+                    /** @type {any} */ (one.spans).words[2 * i + 1]]),
+            summary: [...summaryOf(one, 0)],
+            blocks: one.blocks.map(({ start, end, exit, first, count })=>
+                ({ start, end, exit: { ...exit, targets: [...exit.targets] }, first, count })) });
+        for (const { entry } of regions)
+        {
+            for (const ran of [undefined, didRun])
+            {
+                const options = { translatable, mode, ran, records: false };
+                const kept = lists(formRegion(read, entry, options));
+                assert.deepEqual(lists(formRegion(read, entry, { ...options, once: true })), kept);
+            }
+        }
     });
 
     test(`forming the ${variant} image's regions makes at most ${bound.form} bytes an `
@@ -262,15 +326,16 @@ test('an emitter kept for the next region holds nothing of the last', async()=>{
     const code = [0xb9, 5, 0, 0, 0, 0x49, 0x75, 0xfd, 0xc3];
     const emitted = ()=>{
         const region = formRegion(address=>code[address - 0x1000] ?? 0, 0x1000, {});
-        emitBatch([{ region, entryTop: 0 }], ownLayout({ ramSize: 1 << 20 }), FEATURES,
-            { hash: true });
-        return new WeakRef(region);
+        const layout = ownLayout({ ramSize: 1 << 20 });
+        emitBatch([{ region, entryTop: 0 }], layout, FEATURES, { hash: true });
+        return [new WeakRef(region), new WeakRef(layout)];
     };
-    const region = emitted();
-    for (let round = 0; round < 10 && region.deref() !== undefined; round++)
+    const held = emitted();
+    const left = ()=>held.filter(one=>one.deref() !== undefined).length;
+    for (let round = 0; round < 10 && left() > 0; round++)
     {
         await new Promise(resolve=>setTimeout(resolve, 1));
         collect();
     }
-    assert.equal(region.deref(), undefined);
+    assert.equal(left(), 0);
 });
