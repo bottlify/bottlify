@@ -54,7 +54,7 @@ export class BlockEdges {
     /**
      * The edges of a region, over those of the one before.
      * @param {import('../region.js').Block[]} blocks
-     * @param {Map<number, number[]>} returns
+     * @param {import('../region.js').ReturnsBy} returns
      * @param {boolean} callReturn
      */
     over(blocks, returns, callReturn){

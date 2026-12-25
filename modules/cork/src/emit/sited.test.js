@@ -35,19 +35,24 @@ const LOOP = CODE + 10;
 /** @param {number[]} bytes */
 const reader = bytes=>(/** @type {number} */ address)=>bytes[address - CODE] ?? 0;
 
+/** By each block that goes back to callers, its start and where to.
+ * @param {import('../region.js').Region} region */
+const returnsOf = region=>region.blocks.map(({ start })=>
+    [start, inlineReturns(region).get(start)]).filter(([, to])=>to !== undefined);
+
 test('a callee formed in is copied for each call of it past the first, each copy returning to'
     + ' its own call', ()=>{
     const region = formRegion(reader(TWICE), CODE, {});
     assert.deepEqual(region.blocks.map(block=>block.start),
         [CODE, LOOP, CODE + 15, CODE + 18, F]);
     // Formed in once, the callee's ret goes to both return addresses.
-    assert.deepEqual(inlineReturns(region), new Map([[F, [LOOP, CODE + 15]]]));
+    assert.deepEqual(returnsOf(region), [[F, [LOOP, CODE + 15]]]);
     const with2 = sited(region);
     assert.deepEqual(with2.blocks.map(block=>block.start),
         [CODE, LOOP, CODE + 15, CODE + 18, F, F + SITE]);
     assert.deepEqual(with2.blocks.map(block=>block.exit.targets),
         [[F], [F + SITE], [LOOP, CODE + 18], [], [], []]);
-    assert.deepEqual(inlineReturns(with2), new Map([[F, [LOOP]], [F + SITE, [CODE + 15]]]));
+    assert.deepEqual(returnsOf(with2), [[F, [LOOP]], [F + SITE, [CODE + 15]]]);
     assert.equal(guestOf(F + SITE), F);
     assert.equal(with2.blocks[5].instructions, region.blocks[4].instructions);
     // The region as formed is not written.

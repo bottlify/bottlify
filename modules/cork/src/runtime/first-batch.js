@@ -23,7 +23,7 @@ import { withCodeMap } from './code-maps.js';
 import { NO_FACTS } from './region-facts.js';
 import { KeySet } from './key-set.js';
 import { atWorkspaceEnd } from '../emit/workspace.js';
-import { KeptList, ListsByLength } from '../kept-list.js';
+import { KeptList, ListsByLength, Records } from '../kept-list.js';
 import { keyOf, ANY_TOP } from './entries.js';
 import { formAgain, formFirst } from './first-form.js';
 import { createHeldReader } from './held-reader.js';
@@ -159,23 +159,6 @@ const RECORDS = [];
 
 const NO_BYTES = new Uint8Array(0);
 
-/** @template T A list of records written again for each batch, made as they are first needed. */
-class Records {
-    /** @type {T[]} */
-    made = [];
-    count = 0;
-
-    /** @param {() => T} make */
-    constructor(make){
-        this.make = make;
-    }
-
-    next(){
-        const at = this.count++;
-        return this.made[at] ??= this.make();
-    }
-}
-
 /** What of a batch had no region, and the callees added to it. */
 const WITHOUT = new Records(()=>({ entry: 0, entryTop: 0,
     none: /** @type {'covered' | 'nothing' | 'unformed'} */ ('covered'),
@@ -200,7 +183,7 @@ function without(entry, entryTop, none, missed = undefined){
  * @template T @param {KeptList<T>} list @param {ListsByLength<T>} lists */
 function arrayOf(list, lists){
     lists.clear();
-    const array = lists.of(list.length);
+    const array = lists.take(list.length);
     for (let i = 0; i < array.length; i++)
     {
         array[i] = list.items[i];
@@ -497,7 +480,8 @@ class Batch {
         one.bases = bases;
         one.missed = missed;
         one.targets = job.again?.targets;
-        one.formable = one.pages.of(formable.size);
+        one.pages.clear();
+        one.formable = one.pages.take(formable.size);
         for (let i = 0; i < formable.size; i++)
         {
             one.formable[i] = formable.at(i);

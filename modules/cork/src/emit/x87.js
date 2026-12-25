@@ -1452,7 +1452,8 @@ export function analyseX87(region, leaveOut, entryTop, checked, callReturn = fal
  *
  * @param {import('../region.js').Region} region  in its emitting order
  * @param {NonNullable<X87Analysis>} analysis
- * @param {Map<number, number[]>} returns  by `ret` block, the return addresses it jumps to
+ * @param {import('../region.js').ReturnsBy} returns
+ *     by `ret` block, the return addresses it jumps to
  * @returns {{ held: number, numeric: number }[]}
  */
 function planFloats(region, analysis, returns){
