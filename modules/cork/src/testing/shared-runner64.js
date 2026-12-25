@@ -24,7 +24,7 @@ import {
 } from '../emit/region.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { translatesLong } from '../emit/integer.js';
-import { pageFlagsAt } from '../runtime/layout.js';
+import { pageFlagsAt, writeStackBounds } from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
 import { interpret64 } from '../interp64.js';
 import { mapOf } from '../runtime/transfer-checks.js';
@@ -42,6 +42,8 @@ export function createSharedRunner64({ memory, layout, precise = true, leafCalls
     looseStacks = false, callTargets = undefined, inside = false })
 {
     const found = features();
+    // Its RAM is a thread's stack, as the runtime names one.
+    writeStackBounds(new DataView(memory.buffer), layout, 0, layout.ramSize);
     const flagsAt = pageFlagsAt(layout);
     const helpers = new WebAssembly.Instance(new WebAssembly.Module(
         /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout))),
@@ -72,12 +74,7 @@ export function createSharedRunner64({ memory, layout, precise = true, leafCalls
         }
         const m = new ModuleBuilder();
         const context = prepareModule(m, layout, found, {}, { precise, looseStacks });
-        // This fixture has no allocated stack run. Use the same variant the runtime
-        // selects when the stack bounds are empty.
-        const frameFallback = layout.stackHi !== undefined
-            && view().getUint32(layout.stackHi, true) === 0 ? 1 : 0;
-        const translation = emitRegion(context, region, { entryTop: 0, checked: true,
-            frameFallback });
+        const translation = emitRegion(context, region, { entryTop: 0, checked: true });
         finishModule(context, [translation.functionIndex]);
         m.exportFunction('region', translation.functionIndex);
         const built = m.toBytes();
