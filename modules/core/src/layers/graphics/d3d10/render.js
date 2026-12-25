@@ -88,6 +88,7 @@ import { createDrawState, createPipelineKeys, keptState } from './pipeline-key.j
 import { LockFlags } from '../webgpu/internal/buffers.js';
 import { textureBreach } from '../webgpu/features.js';
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
+import { createWordTable } from '../webgpu/internal/word-table.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from './sm4.js';
 import { SYSTEM_VALUE } from './dxbc.js';
 
@@ -3444,19 +3445,13 @@ export function createRenderer(services){
         {
             return '';
         }
-        // Lists are made for what there is to say: at nearly every draw, nothing.
-        /** @type {(number | string)[] | undefined} */
-        let multisampled;
-        /** @type {(number | string)[] | undefined} */
-        let depth;
-        /** @type {(number | string)[] | undefined} */
-        let stencil;
-        /** @type {(number | string)[] | undefined} */
-        let biases;
-        /** @type {(number | string)[] | undefined} */
-        let sizes;
-        for (const texture of translationOf(stage.shader).textures)
+        // By index throughout: asked twice a draw, and a walk by `of` makes an iterator.
+        variantLength = 0;
+        const declares = translationOf(stage.shader);
+        const { textures, uavs, constantBuffers } = declares;
+        for (let index = 0; index < textures.length; index++)
         {
+            const texture = textures[index];
             const view = stage.shaderResources[texture.slot];
             const gpu = view ? viewOf(view) : null;
             if (!gpu)
@@ -3465,53 +3460,89 @@ export function createRenderer(services){
             }
             if (texture.dimension === RESOURCE_DIMENSION.TEXTURE2DMS && gpu.multisampled)
             {
-                (multisampled ??= []).push(texture.slot);
+                varies(VARIES.MULTISAMPLED, texture.slot, 0);
             }
             else if (gpu.sampleType === 'depth' && !gpu.multisampled && !depthFloats
                 && texture.returnType !== RETURN_TYPE.UINT
                 && texture.returnType !== RETURN_TYPE.SINT
                 && DEPTH_DIMENSIONS.has(texture.dimension))
             {
-                (depth ??= []).push(texture.slot);
+                varies(VARIES.DEPTH, texture.slot, 0);
             }
             else if (gpu.stencil)
             {
-                (stencil ??= []).push(texture.slot);
+                varies(VARIES.STENCIL, texture.slot, 0);
             }
         }
         // A sampler with a MipLODBias: WebGPU's have none, so the shader adds it.
-        for (const sampler of translationOf(stage.shader).samplers)
+        for (let index = 0; index < declares.samplers.length; index++)
         {
-            const state = stage.samplers[sampler.slot];
+            const state = stage.samplers[declares.samplers[index].slot];
             const bias = state ? stateDesc(state).MipLODBias ?? 0 : 0;
             if (bias)
             {
-                (biases ??= []).push(`${sampler.slot}:${Math.fround(bias)}`);
+                variantFloat[0] = bias;
+                varies(VARIES.BIAS, declares.samplers[index].slot, variantFloatWord[0]);
             }
         }
         // The formats of the views a pixel shader writes through, which its
         // storage textures are declared as.
-        const stored = translationOf(stage.shader).uavs.length > 0
-            ? Object.entries(uavFormatsOf(written)).map(([slot, format])=>`${slot}:${format}`)
-            : undefined;
+        for (let slot = 0; uavs.length > 0 && slot < written.length; slot++)
+        {
+            const format = storageFormatOf(written[slot]);
+            if (format !== null)
+            {
+                let number = storedFormats.indexOf(format);
+                number = number < 0 ? storedFormats.push(format) - 1 : number;
+                varies(VARIES.STORED, slot, number);
+            }
+        }
         // A constant buffer read at a computed register reaches as far as
         // the buffer bound, past what the shader declares (test_cb_relative_addressing).
-        for (const declared of translationOf(stage.shader).constantBuffers)
+        for (let index = 0; index < constantBuffers.length; index++)
         {
+            const declared = constantBuffers[index];
             const buffer = declared.indexed ? stage.constantBuffers[declared.slot] : null;
             const { first, count } = stage.constantWindows;
             const registers = buffer ? Math.min(MAX_CONSTANTS, count[declared.slot],
                 Math.ceil(buffer.desc.ByteWidth / 16) - first[declared.slot]) : 0;
             if (registers > declared.size)
             {
-                (sizes ??= []).push(`${declared.slot}:${registers}`);
+                varies(VARIES.SIZE, declared.slot, registers);
             }
         }
-        return multisampled || depth || biases || stored?.length || stencil || sizes
-            ? [multisampled, depth, biases, stored, stencil, sizes]
-                .map(list=>list?.join(',') ?? '').join('|')
-            : '';
+        return variantLength === 0 ? '' : variantNamed(variantWords, variantLength);
     };
+
+    /** What a variant's word says of a slot, in the order its key lists them. */
+    const VARIES = { MULTISAMPLED: 0, DEPTH: 1, BIAS: 2, STORED: 3, STENCIL: 4, SIZE: 5 };
+    /** Two words for each thing a stage may say: its textures, samplers, views and buffers. */
+    const variantWords = new Int32Array(2 * (128 + 16 + 64 + 14));
+    let variantLength = 0;
+    const variantFloat = new Float32Array(1);
+    const variantFloatWord = new Int32Array(variantFloat.buffer);
+    /** The storage formats variants have named, each by its place. @type {string[]} */
+    const storedFormats = [];
+    /** @param {number} what  `VARIES` @param {number} slot @param {number} value */
+    const varies = (what, slot, value)=>{
+        variantWords[variantLength++] = what << 16 | slot;
+        variantWords[variantLength++] = value;
+    };
+    /** A variant's key of its words, made for those not met before. */
+    const variantNamed = createWordTable((words, length)=>{
+        /** @type {(number | string)[][]} */
+        const lists = [[], [], [], [], [], []];
+        for (let at = 0; at < length; at += 2)
+        {
+            const what = words[at] >>> 16;
+            const slot = words[at] & 0xffff;
+            variantFloatWord[0] = words[at + 1];
+            lists[what].push(what === VARIES.BIAS ? `${slot}:${variantFloat[0]}`
+                : what === VARIES.STORED ? `${slot}:${storedFormats[words[at + 1]]}`
+                    : what === VARIES.SIZE ? `${slot}:${words[at + 1]}` : slot);
+        }
+        return lists.map(list=>list.join(',')).join('|');
+    });
 
     /** @param {import('./wgsl.js').BindGroupLayoutEntry[]} entries @param {string} label */
     const layoutFor = (entries, label)=>{
@@ -5643,6 +5674,18 @@ export function createRenderer(services){
         return null;
     };
 
+    /** The counters open are of this recording too, once each. */
+    const countsHere = ()=>{
+        for (const counter of occluding)
+        {
+            if (!recordingCounters.has(counter))
+            {
+                recordingCounters.add(counter);
+                counter.outstanding++;
+            }
+        }
+    };
+
     /**
      * The stand-ins of a draw's targets, as large as its depth buffer.
      *
@@ -5881,13 +5924,9 @@ export function createRenderer(services){
             ? { gpu: argumentBuffer.gpu.gpu, offset: /** @type {any} */ (draw.indirect).offset }
             : null;
         counters.draws++;
-        for (const counter of occluding.size > 0 ? occluding : NO_VIEWS)
+        if (occluding.size > 0)
         {
-            if (!recordingCounters.has(counter))
-            {
-                recordingCounters.add(counter);
-                counter.outstanding++;
-            }
+            countsHere();
         }
         const copiedOut = standIns ? standInsIn(colour, standIns,
             /** @type {any} */ (depth)) : null;
@@ -6054,8 +6093,36 @@ export function createRenderer(services){
     };
 
     /**
-     * The storage format each typed view over a texture writes in, by slot:
-     * what a compute shader's translation declares its storage textures as.
+     * The storage format a typed view over a texture writes in; null for a view of a buffer, for
+     * none, and, said, where WebGPU has none.
+     *
+     * @param {any} view
+     * @returns {string | null}
+     */
+    const storageFormatOf = view=>{
+        if (!view || view.dimensionName === 'BUFFER')
+        {
+            return null;
+        }
+        const dxgi = stateDesc(view).Format;
+        const format = /** @type {Record<number, string>} */ (STORAGE_TEXTURE_FORMAT)[dxgi]
+            || packedFormatOf(view, dxgi);
+        if (!format)
+        {
+            // Which format, so the loss the translation then reports
+            // names what a shader wrote into.
+            diverge(`a typed unordered-access view of ${dxgiNameOf(dxgi)} has no WebGPU storage`
+                + ' format');
+        }
+        return format;
+    };
+    /** @param {number} dxgi */
+    const dxgiNameOf = dxgi=>Object.keys(DXGI_FORMAT).find(
+        name=>/** @type {Record<string, number>} */ (DXGI_FORMAT)[name] === dxgi) ?? dxgi;
+
+    /**
+     * `storageFormatOf` each view bound, by slot: what a compute shader's translation declares
+     * its storage textures as.
      *
      * @param {readonly any[]} bound
      * @returns {Record<number, string>}
@@ -6064,23 +6131,10 @@ export function createRenderer(services){
         /** @type {Record<number, string>} */
         const formats = {};
         bound.forEach((view, slot)=>{
-            if (view && view.dimensionName !== 'BUFFER')
+            const format = storageFormatOf(view);
+            if (format !== null)
             {
-                const dxgi = stateDesc(view).Format;
-                const format = /** @type {Record<number, string>} */ (STORAGE_TEXTURE_FORMAT)[dxgi];
-                const packed = format ? null : packedFormatOf(view, dxgi);
-                if (format || packed)
-                {
-                    formats[slot] = /** @type {string} */ (format ?? packed);
-                }
-                else
-                {
-                    // Which format, so the loss the translation then reports
-                    // names what a shader wrote into.
-                    diverge(`a typed unordered-access view of ${Object.keys(DXGI_FORMAT).find(
-                        name=>/** @type {Record<string, number>} */ (DXGI_FORMAT)[name] === dxgi)
-                        ?? dxgi} has no WebGPU storage format`);
-                }
+                formats[slot] = format;
             }
         });
         return formats;
