@@ -1,0 +1,4 @@
+#!/bin/bash
+# $1 folder: the page's process read at four moments, standing still.
+S=/tmp/claude-0/s/428450346633/scratchpad; export PATH=/opt/node24/bin:$PATH; O=$1; id=$(readelf -n /usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-6.0.so.1 | sed -n 's/.*Build ID: //p'); D=$S/mal/symbols/usr/lib/debug/.build-id/${id:0:2}/${id:2}.debug; until P=$(ps -eo pid,rss,comm --sort=-rss | awk '$3 ~ /WebKitWebProces/ && $2 > 300000 {print $1; exit}') && [ -n "$P" ]; do sleep 0.3; done
+T0=$(date +%s); T0=$((T0-3)); for t in ${2:-110 170 230 290}; do while [ $(( $(date +%s)-T0 )) -lt $t ]; do sleep 0.2; done; kill -STOP $P; cat /proc/$P/smaps > $O/smaps-$t; cat /proc/$P/status > $O/status-$t; (cd /home/user/bottlify; timeout 40 node /tmp/claude-0/s/428450346633/scratchpad/gap/heaps.mjs --pid $P --symbols $D > $O/heaps-$t.txt 2>&1); kill -CONT $P; echo "$t read, stood $(( $(date +%s)-T0-t )) s"; done

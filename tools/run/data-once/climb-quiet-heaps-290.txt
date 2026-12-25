@@ -1,0 +1,52 @@
+heap 7f7be96f1000  3960 blocks, 61.8 MB resident; alive: objects 35.6, their fields 4.9; not marked: objects 12.1; blocks with nothing told 0.7
+   9.0 MB   22487  JSCellButterfly
+   8.2 MB  103406  JSFinalObject
+   3.7 MB   29936  FunctionExecutable
+   2.9 MB   32105  UnlinkedFunctionExecutable
+   2.2 MB   10466  UnlinkedFunctionCodeBlock
+   1.6 MB    7536  FunctionCodeBlock
+   1.4 MB   31485  Structure
+   1.4 MB   45040  JSArrowFunction
+   1.3 MB   22560  JSLexicalEnvironment
+   0.7 MB   22017  JSString
+   0.5 MB    4459  WebAssemblyFunction
+   0.4 MB    6541  SymbolTable
+heap 7f7b6e9ac000  3281 blocks, 51.2 MB resident; alive: objects 18.0, their fields 2.1; not marked: objects 26.7; blocks with nothing told 0.3
+   7.8 MB  106820  JSFinalObject
+   4.1 MB    9972  JSCellButterfly
+   0.9 MB   14183  JSLexicalEnvironment
+   0.7 MB    5786  FunctionExecutable
+   0.7 MB   21657  JSArrowFunction
+   0.6 MB   18735  JSStrictFunction
+   0.6 MB    2585  FunctionCodeBlock
+   0.6 MB    6031  UnlinkedFunctionExecutable
+   0.5 MB    2233  UnlinkedFunctionCodeBlock
+   0.4 MB   13280  JSString
+   0.4 MB    8703  Structure
+   0.3 MB    9731  JSMap
+heap 7f7be9400000  123 blocks, 1.9 MB resident; alive: objects 0.8, their fields 0.1; not marked: objects 0.4; blocks with nothing told 0.0
+   0.2 MB    1888  FunctionExecutable
+   0.1 MB    1579  UnlinkedFunctionExecutable
+   0.1 MB    1290  Structure
+   0.1 MB     251  FunctionCodeBlock
+   0.1 MB     241  UnlinkedFunctionCodeBlock
+   0.0 MB     538  NativeExecutable
+   0.0 MB    1226  JSArrowFunction
+   0.0 MB     260  JSCellButterfly
+   0.0 MB     911  JSStrictFunction
+   0.0 MB     348  JSFinalObject
+   0.0 MB     153  JSLexicalEnvironment
+   0.0 MB     451  DOMAttributeGetterSetter
+heap 7f7be9711000  77 blocks, 1.1 MB resident; alive: objects 0.4, their fields 0.0; not marked: objects 0.2; blocks with nothing told 0.1
+   0.1 MB    1033  FunctionExecutable
+   0.1 MB     928  UnlinkedFunctionExecutable
+   0.0 MB     806  Structure
+   0.0 MB     365  NativeExecutable
+   0.0 MB      84  FunctionCodeBlock
+   0.0 MB      76  UnlinkedFunctionCodeBlock
+   0.0 MB      30  JSCellButterfly
+   0.0 MB     419  JSStrictFunction
+   0.0 MB     372  JSFunction
+   0.0 MB     331  JSArrowFunction
+   0.0 MB     141  SymbolTable
+   0.0 MB     161  PropertyTable
