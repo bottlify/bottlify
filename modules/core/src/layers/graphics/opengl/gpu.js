@@ -3398,6 +3398,13 @@ export function createGpuRenderer(services){
                 {
                     continue;
                 }
+                if (blocks && !blocksGo)
+                {
+                    // Gone up decoded: the program's blocks are nowhere else, and it may ask for
+                    // them. They wait in the run's cache, where what is idle goes to the disk.
+                    spillLevel.call(texture, image);
+                    continue;
+                }
                 if (texels)
                 {
                     stats.letGo += texels;
@@ -3414,9 +3421,8 @@ export function createGpuRenderer(services){
                     stats.blocksLetGo += blocks;
                     // As BC the device holds the very blocks: the level stays
                     // compressed, its bytes there alone.
-                    levelSpill.replace(image, 'compressed',
-                        blocksGo && image.compressedFormat !== undefined
-                            ? blocksOnDevice(image.compressedFormat) : null);
+                    levelSpill.replace(image, 'compressed', blocksOnDevice(
+                        /** @type {number} */ (image.compressedFormat)));
                 }
                 settle(image, record, level, (key - level) / FACE_STRIDE);
             }

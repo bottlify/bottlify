@@ -123,7 +123,8 @@ test('a load the cache has no room for goes to the device as it is given: nothin
     const { store, held } = keptOf(traffic.diagnostics);
     assert.ok(LOAD > 4 * STAGED, 'the load is far over the limit');
     // Each texture went up once the program went on to the next (`levelsGiven`).
-    assert.equal(store.offered, 0, 'no undrawn level waited for the cache');
+    // The blocks of the eight the device has only decoded are offered after, and stay.
+    assert.equal(store.offered, 8, 'no undrawn level waited for the cache');
     assert.ok(store.peakInFlightBytes <= STAGED, `${store.peakInFlightBytes} bytes in flight`);
     assert.ok(store.peakPlainBytes <= STAGED, `${store.peakPlainBytes} plain bytes in the store`);
     assert.equal(store.declined, store.offered, 'every refused offer went back to its level');

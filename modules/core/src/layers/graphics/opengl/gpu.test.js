@@ -9,6 +9,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL } from './constants.js';
+import { ownBytes } from './objects.js';
+import { decodeS3tc } from './texture.js';
 import { FRAGMENT_PROGRAM_BINDING, VERTEX_PROGRAM_BINDING } from './arb-wgsl.js';
 import { createGlContext } from './context.js';
 import { STILL_FRAMES, createGpuRenderer, describeSnapshot } from './gpu.js';
@@ -73,7 +75,7 @@ function rig(services = {}, kept = false, fake = {}){
     const renderer = createGpuRenderer({
         backend,
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
-        texelCache: roomy.api.owner('texels'),
+        texelCache: roomy.api.owner('texels'), holds: roomy.api.hold,
         divergence: detail=>divergences.push(detail),
         ...services,
     });
@@ -1227,7 +1229,8 @@ test('a DXT5 level reaches the upload decoded, its alpha per texel intact', asyn
     context.glEnd();
     await r.swap();
 
-    assert.equal(level.compressed, null, 'the blocks let go once the device holds their texels');
+    assert.deepEqual([...level.compressed.bytes], [...block],
+        'the blocks kept, which the device has only decoded');
     const upload = r.gpu.of('writeTexture').find(w=>w.destination.origin.z === 0
         && w.destination.origin.x === 0);
     assert.ok(upload, 'the level was uploaded');
@@ -3886,8 +3889,10 @@ test('on a device a DXT level is decoded for each read and a sub-image on it is 
     context.glEnable(GL.TEXTURE_2D);
     drawUnswapped(context);
     await r.swap();
-    assert.deepEqual([level.texels, level.compressed], [null, null],
-        'once on the device, neither texels nor blocks are held here');
+    assert.equal(ownBytes(level, 'texels') instanceof Uint8Array, false,
+        'once on the device, no texels are held here');
+    assert.deepEqual([...level.compressed.bytes], [...new Uint8Array(16).fill(7)],
+        'and the blocks are, which it has only decoded');
 
     context.glTexSubImage2D(GL.TEXTURE_2D, 0, 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE,
         Uint8Array.from([1, 2, 3, 4]));
@@ -3897,8 +3902,12 @@ test('on a device a DXT level is decoded for each read and a sub-image on it is 
     drawUnswapped(context);
     await r.swap();
     const sent = r.gpu.of('writeTexture').slice(uploads);
-    assert.deepEqual(sent.map(rowsOf), [[1, 2, 3, 4], [5, 6, 7, 8]],
-        'the written texels alone reach the device, over the decoded blocks it holds');
+    const written = /** @type {Uint8Array} */ (decodeS3tc(new Uint8Array(16).fill(7),
+        GL.COMPRESSED_RGBA_S3TC_DXT5_EXT, 4, 4));
+    written.set([1, 2, 3, 4], 0);
+    written.set([5, 6, 7, 8], 60);
+    assert.deepEqual(sent.map(rowsOf), [[...written]],
+        'the texels written reach the device, what lies between them as the blocks have it');
     assert.deepEqual(r.divergences.filter(d=>/let go|lost/.test(d)), []);
 });
 

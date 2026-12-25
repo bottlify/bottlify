@@ -41,6 +41,7 @@ function rig(gpu = createFakeDevice()){
         backend,
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         divergence: detail=>divergences.push(detail),
+        texelCache: roomy.api.owner('texels'), holds: roomy.api.hold,
     });
     /** @type {any} */
     const context = createGlContext({ run: glRun, holds: roomy.api.hold,
@@ -160,7 +161,7 @@ test('a sized level the device drew into and holds converted is read from this s
     assert.equal(r.losses().length, 1, 'and said: the device holds it converted');
 });
 
-test('glGetCompressedTexImage answers an S3TC level\'s blocks while they are held', async()=>{
+test('glGetCompressedTexImage answers an S3TC level\'s blocks, drawn with or not', async()=>{
     const r = rig();
     const blocks = Uint8Array.from([0x00, 0xf8, 0x1f, 0x00, 0xe4, 0xe4, 0xe4, 0xe4]);
     r.context.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, GL.COMPRESSED_RGB_S3TC_DXT1_EXT, 4, 4,
@@ -170,8 +171,7 @@ test('glGetCompressedTexImage answers an S3TC level\'s blocks while they are hel
         'as they were given');
     assert.equal(r.context.glGetError(), GL.NO_ERROR);
     const decoded = r.context.glGetTexImage(GL.TEXTURE_2D, 0, GL.RGBA, GL.UNSIGNED_BYTE);
-    // Drawn on a device that decodes them, the blocks go: the decoding is
-    // read back from it, the blocks are not there to hand back.
+    // A device that takes no blocks has them only decoded.
     r.context.glEnable(GL.TEXTURE_2D);
     r.context.glBegin(GL.TRIANGLES);
     r.context.glVertex2f(0, 0);
@@ -182,10 +182,10 @@ test('glGetCompressedTexImage answers an S3TC level\'s blocks while they are hel
     await r.renderer.settled();
     assert.deepEqual([...await r.context.glGetTexImage(GL.TEXTURE_2D, 0, GL.RGBA,
         GL.UNSIGNED_BYTE)], [...decoded], 'the device\'s decoding');
-    assert.equal(r.context.glGetCompressedTexImageARB(GL.TEXTURE_2D, 0), null);
-    assert.equal(r.context.glGetError(), GL.INVALID_OPERATION);
-    assert.equal(r.divergences.filter(d=>/glGetCompressedTexImage .*let go/.test(d)).length, 1,
-        'refused, a loss said');
+    assert.deepEqual([...r.context.glGetCompressedTexImageARB(GL.TEXTURE_2D, 0)], [...blocks],
+        'as they were given, drawn with');
+    assert.equal(r.context.glGetError(), GL.NO_ERROR);
+    assert.deepEqual(r.divergences, []);
 });
 
 test('a read before the level is drawn answers at once from this side', ()=>{
