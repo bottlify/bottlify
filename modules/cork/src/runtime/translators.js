@@ -489,15 +489,16 @@ export function createTranslators(state){
         && readerOf(store) !== undefined;
     /**
      * A stored batch's regions cut out, or all of it, as a module with the functions named
-     * compiled, made on a translator (`StoredWanted`); null where none can or the record is not
-     * in memory.
+     * compiled, made on a translator (`StoredWanted`); null where none is free or the record is
+     * not in memory.
      *
      * @param {any} store @param {StoredWanted} from
      * @returns {Promise<StoredMade | null>}
      */
     const makeStored = (store, from)=>new Promise(resolve=>{
         const translator = readerOf(store);
-        if (translator === undefined)
+        // One with a batch would make it after that batch: made here, it is there before.
+        if (translator === undefined || translator.pending !== null)
         {
             resolve(null);
             return;
@@ -521,7 +522,7 @@ export function createTranslators(state){
      * @param {import('./translator.js').WorkerAdapter} adapter @param {boolean} [own]
      */
     const attachTranslator = (adapter, own = false)=>{
-        if (workerClosed)
+        if (workerClosed || settings.translateFirst)
         {
             adapter.terminate();
             return;

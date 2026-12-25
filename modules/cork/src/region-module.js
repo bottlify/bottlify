@@ -20,7 +20,8 @@ import { formRegion } from './region.js';
 import { ModuleBuilder } from './wasm/encoder.js';
 import { features } from './wasm/features.js';
 import { emitRegion, finishModule, prepareModule } from './emit/region.js';
-import { flatLayout, inRun, ownLayout, PAGE } from './runtime/layout.js';
+import { flatLayout, inRun, ownLayout, PAGE, placedLayout, sharedLayout }
+    from './runtime/layout.js';
 import { MODE_64 } from './decode/decoder.js';
 
 /**
@@ -31,7 +32,7 @@ import { MODE_64 } from './decode/decoder.js';
  *     checked?: boolean, processors?: number, markBlocks?: boolean, ramBase?: number,
  *     hostFeatures?: Partial<import('./wasm/features.js').Features>,
  *     form?: Parameters<typeof formRegion>[2], bits?: 32 | 64, space?: number,
- *     run?: { at: number, bytes: number }, frameFallback?: number }} what
+ *     run?: { at: number, bytes: number }, frameFallback?: number, placed?: boolean }} what
  *     the bytes and the guest address they lie at; `entry` where the region starts (`at` by
  *     default); `precise`, `atomic`, `hash`, `callReturn`, `looseStacks`:
  *     as the translator's configuration has them; `expansion` told each
@@ -48,13 +49,15 @@ import { MODE_64 } from './decode/decoder.js';
  *     options: `formDepth`, the leaves' limits); `bits` 64 the code long mode's, formed and
  *     emitted as the long-mode runtime has it; `space` a space's bytes past 4 GiB (long
  *     mode's, `spaceLayout`); `run` the code flat over a space's frames in one run (`inRun`);
- *     `frameFallback` what of the region reads the frame table there (`FrameFallback`)
+ *     `frameFallback` what of the region reads the frame table there (`FrameFallback`);
+ *     `placed` with `run`, for any executor of a process wherever its range lies, as a
+ *     process's code is made (`sharedLayout`, `placedLayout`)
  */
 export function regionModule({ code, at, entry = at, precise = false, atomic = false,
     ramSize = 16 << 20, hash = false, callReturn = false, looseStacks = false,
     expansion = null, wide = false, checked = true, processors = 1,
     markBlocks = false, ramBase = PAGE, hostFeatures = {}, form = {}, bits = 32,
-    space, run, frameFallback = 0 })
+    space, run, frameFallback = 0, placed = false })
 {
     const bytes = Uint8Array.from(code);
     // Bytes past the code read as `hlt`, so a region never runs off into them.
@@ -68,7 +71,8 @@ export function regionModule({ code, at, entry = at, precise = false, atomic = f
         ...run === undefined ? {} : { stateAt: ramSize } })
         : run !== undefined ? ownLayout({ ramSize, processors, ramBase: 0, stateAt: ramSize })
             : ownLayout({ ramSize, processors, ramBase, ...bits === 64 ? { bits: 64 } : {} });
-    const layout = run === undefined ? own : flatLayout(inRun(own, run));
+    const flat = run === undefined ? own : flatLayout(inRun(own, run));
+    const layout = placed ? placedLayout(sharedLayout(flat)) : flat;
     const context = prepareModule(m, layout, { ...features(), ...hostFeatures }, {},
         { precise, atomic, hash, callReturn: hash && callReturn, looseStacks,
             expansion, wide, markBlocks, flat: run !== undefined });

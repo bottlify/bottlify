@@ -34,7 +34,7 @@ page or the core's `EngineConfig` parts from it.
 | `cacheVersion` | the translator's | A version above the translator's own: every record of another version misses. |
 | `feed` | `'frame'` | When candidates are formed: once a frame, and at a slice's end once the program has run a frame's worth with none presented, or after every slice (`'slice'`; `createMachine`'s). |
 | `cacheBytes` | 256 MiB | The wasm bytes of the modules running regions are in, past which those gone longest without running are let go (0: no ceiling); the core sets a ceiling only where `crossTailCalls` is off, the iOS path below. |
-| `coldMs` | 10000 | Milliseconds of the runtime's own work (its translated instructions, a million a millisecond) with none of a module's functions entered (by the host's loop or a tail call from another module) before it is let go to the store, brought back from it if asked for again (0: never). A runtime left idle ages nothing. |
+| `coldMs` | 10000 | Milliseconds of the runtime's own work (its translated instructions, a million a millisecond) with none of a module's functions entered (by the host's loop or a tail call from another module) before it is let go to the store, brought back from it if asked for again (0: never), then twice as long for each time. A runtime left idle ages nothing. |
 | `charge` | none | Where a host bounds what its runtimes hold together: `{ take(bytes), overdraw(bytes), give(bytes) }`. Each module held is taken by its wasm bytes and given back as it is let go; one it has no room for lets those gone longest without running go until there is, and where none is left it is taken past the bound (`overdraw`, which the host counts and says; `overdrawnBytes` in the diagnostics). |
 | `sharedCharge` | none | What the modules kept for the runtimes sharing a store (`sharedModuleBytes`) are taken from, by the first runtime of the thread to keep one: `{ take(bytes), give(bytes) }`, as `charge`. A kept module is paid for there and by no runtime running it; one it has no room for lets the kept used longest ago go until it fits, and is not kept where none is left. |
 | `onLoss` | none | Told once of code the runtime leaves to the interpreter for a fault of its own: a region its own record forms otherwise. |
@@ -108,8 +108,10 @@ default is the product's.
 | Setting | Default | What it moves |
 | --- | --- | --- |
 | `firstCallBytes` | 16384 | The wasm body from which on a new region waits for a translator to compile it, rather than its first call on the engine's thread; the rest of its batch does not wait. |
+| `translateFirst` | `false` | Code is translated before one instruction of it is interpreted, on the calling thread and however slow, with no store and its reads tested (`checkReads`): a short program judges the translator. What it refuses is interpreted an instruction at a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in it, not only what ran. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
 | `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |
+| `cutStored` | `true` | Regions are cut out of a stored batch while that is less than the batch; `false` takes each batch whole. |
 | `sharedWholeBytes` | 10 MiB | The largest stored module taken whole for a few of its regions because another executor of the process runs it so: the code is then one for both, where regions cut out of it are a copy. Its bytes are walked again on the thread that takes it, some 0.5 ms a megabyte; a larger one is cut as if nobody ran it, and 0 cuts all. |
 | `sharedModulePart` | 3 | An executor running a stored module whole that another pays for is charged this part of it (a third): its instance and the records of its regions. |
 | `hotDecay` | 2^27 | Instructions a host retires between two halvings of every hot count, which makes a count a rate (0: counts only grow). |
@@ -134,7 +136,7 @@ default is the product's.
 | `deadShare` | 0.25 | The share of a gathered module's functions no region has any more from which on its other regions are gathered anew without them, the program quiet (0: never). |
 | `relinkRegions` | 512 | Regions in each gathered module. |
 | `relinkCold` | 128 | Regions in each module a relink builds of those no entry reached lately. |
-| `relinkUnrun` | `true` | `true` has a relink take along regions no entry ever reached; else they are let go to the store, which gives them back if one is asked for. |
+| `relinkUnrun` | `false` | `true` has a relink take along regions no entry ever reached; else they are let go to the store, which gives them back if one is asked for. |
 | `summaries` | `true` | A stored region is taken by its record's summary, without forming it (`summary.js`); false: formed as its record says, then compared. |
 | `mergeAfter` | 2^16 | Transfers between two modules before they are merged on the translation worker (0: never). |
 | `absorb` | `true` | A region with every entry of a running one takes them, and that one goes. |

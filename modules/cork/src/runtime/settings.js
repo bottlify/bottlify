@@ -117,7 +117,8 @@ export const SETTINGS = {
         doc: 'Milliseconds of the runtime\'s own work (its translated instructions, a million a'
             + ' millisecond) with none of a module\'s functions entered (by the host\'s loop or a'
             + ' tail call from another module) before it is let go to the store, brought back'
-            + ' from it if asked for again (0: never). A runtime left idle ages nothing.' },
+            + ' from it if asked for again (0: never), then twice as long for each time. A'
+            + ' runtime left idle ages nothing.' },
     // A module the bound has no room for lets those gone longest without running
     // go until there is (`take` answers false where there is none).
     charge: { kind: 'host',
@@ -380,6 +381,12 @@ export const SETTINGS = {
             + ' with it.' },
 
     // --- For tests ---
+    translateFirst: { kind: 'test', value: false,
+        doc: 'Code is translated before one instruction of it is interpreted, on the calling thread'
+            + ' and however slow, with no store and its reads tested (`checkReads`): a short'
+            + ' program judges the translator. What it refuses is interpreted an instruction at'
+            + ' a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in'
+            + ' it, not only what ran.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
             + ' of a byte reaches it.' },
@@ -387,6 +394,9 @@ export const SETTINGS = {
         doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
             + ' a stored batch until the cuts, each with this, have cost its wasm; then the'
             + ' batch is taken whole.' },
+    cutStored: { kind: 'test', value: true,
+        doc: 'Regions are cut out of a stored batch while that is less than the batch; `false`'
+            + ' takes each batch whole.' },
     sharedWholeBytes: { kind: 'test', value: 10 << 20, shown: '10 MiB',
         doc: 'The largest stored module taken whole for a few of its regions because another'
             + ' executor of the process runs it so: the code is then one for both, where regions'
@@ -487,10 +497,9 @@ export const SETTINGS = {
     // module of cold ones held them all.
     relinkCold: { kind: 'test', value: 128,
         doc: 'Regions in each module a relink builds of those no entry reached lately.' },
-    // Let go, they came back: of 11.8 MiB in Doom 3 the program had asked for 9.3 itself. And as
-    // a relink's first chunk goes out next, alone, what is entered then for the first time is
-    // interpreted till it is back.
-    relinkUnrun: { kind: 'test', value: true,
+    // Regions made ahead of a call that never came were moved from module to module by each
+    // relink: a third of the wasm CoD4 held in a fight, a tenth of Doom 3's.
+    relinkUnrun: { kind: 'test', value: false,
         doc: '`true` has a relink take along regions no entry ever reached; else they are let go'
             + ' to the store, which gives them back if one is asked for.' },
     summaries: { kind: 'test', value: true,
@@ -562,5 +571,9 @@ export function runtimeSettings(config){
     // A replacement for memcpy would hide the store's instruction.
     return { ...DEFAULTS, ...BY_ENGINE[config.engine ?? ''], ...config,
         ...(config.watchWrites?.length ? { helpers: false, looseStacks: false } : {}),
+        ...(config.translateFirst === true
+            // A read is untested until the interpreter meets a closed page: here it meets none.
+            ? { worker: false, workerUrl: undefined, store: null,
+                checkReads: config.checkReads ?? true } : {}),
         callDepth: config.callDepth ?? measuredCallDepth() };
 }

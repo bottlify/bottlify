@@ -251,6 +251,8 @@ export function createDiagnostics(state){
         heldEntries: 0,
         // Batches the store answered in the call that formed them, and a turn later.
         lookedUpNow: 0, lookedUpLater: 0, lookedUpInPart: 0,
+        // Regions taken from the store with no translator free (`takeStored`).
+        takenBeside: 0,
         // Asks of a store that answers a turn later for records not yet formed (`askBefore`).
         askedBefore: 0,
         // Calls that formed part of a batch and left the rest to a later one
@@ -455,6 +457,15 @@ export function createDiagnostics(state){
                 ? 'closed, copied' : 'closed';
         }
         return 'unknown';
+    };
+
+    /** With `translateFirst`, the instructions left to the interpreter, by why.
+     * @type {Record<string, number>} */
+    const interpretedFirst = {};
+    /** @param {number} address @param {number} count
+     * @param {string} [why]  where a region stands there and left */
+    const refusedFirst = (address, count, why = missReason(address))=>{
+        interpretedFirst[why] = (interpretedFirst[why] ?? 0) + count;
     };
 
     /** The last `hotForms` answer and when it was taken. @type {{ at: number, forms: any } | null} */
@@ -734,6 +745,7 @@ export function createDiagnostics(state){
             moduleBytes: counts.moduleBytes,
             modules: counts.modules,
             translatedShare: translatedShare(),
+            ...settings.translateFirst ? { interpretedFirst: { ...interpretedFirst } } : {},
             retired: rt.corkRetired,
             // All there were here, the interpreter's too.
             allRetired: rt.allRetired(),
@@ -760,6 +772,7 @@ export function createDiagnostics(state){
             // compiled already, and what the shared modules hold.
             sharedModules: counts.sharedModules,
             lookedUpNow: counts.lookedUpNow,
+            takenBeside: counts.takenBeside,
             lookedUpLater: counts.lookedUpLater,
             lookedUpInPart: counts.lookedUpInPart,
             askedBefore: counts.askedBefore,
@@ -1043,6 +1056,7 @@ export function createDiagnostics(state){
         trace,
         interpretedAt,
         forcedStep,
+        refusedFirst,
         counters,
         figures,
         diagnostics,

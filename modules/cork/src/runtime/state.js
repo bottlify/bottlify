@@ -245,13 +245,14 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * bytes, those regions, the translated instructions (`corkRetired`) and the
  * time (`ranAt`) when one of its functions was last seen entered (its
  * `entered`, read by `readMarks`), and until when one brought back after an
- * eviction is kept whatever that says; `charged`, its bytes taken from the
+ * eviction is kept whatever that says; `wentTimes`, the most times one of its regions had been
+ * let go as it came; `charged`, its bytes taken from the
  * host's bound (`charge`); `functions`, the region functions it exports; `taken`, whether
  * it was read from the store or another runtime (`noteTaken`).
  *
  * @typedef {{ instance: WebAssembly.Instance, bytes: number, functions: number,
  *     records: Set<RegionRecord>, ran: number, ranAt: number,
- *     keepUntil: number, charged: number, sharedKey?: string, wholeKey?: string,
+ *     keepUntil: number, wentTimes: number, charged: number, sharedKey?: string, wholeKey?: string,
  *     elsewhere: boolean,
  *     taken: boolean,
  *     entered: WebAssembly.Global }} Held
@@ -396,8 +397,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * `lookup`: the store's answers so far (`lookUpOn`), null once the store
  * cannot answer at once. `known`: what the store answered for the batch's
  * keys before they were formed (`recordBefore`). `firsts`: those no store holds, which the
- * translator is to form (`first-asked.js`), null where they are formed here. Decoding replaces
- * an owned record with its metadata. A borrowed record only ever contributes metadata.
+ * translator is to form (`first-asked.js`), null where they are formed here. `stored`: only
+ * what the store holds goes, and so many of the batch were asked for (`takeStored`). Decoding
+ * replaces an owned record with its metadata. A borrowed record only ever contributes metadata.
  * @typedef {Uint8Array | import('./cache.js').StoredRegion | null} Candidate
  * @typedef {{ fetched: boolean,
  *     cached: (import('./cache.js').StoredRegion | null)[], wanted: string[] | null,
@@ -407,7 +409,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     covered: Set<number>, ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
  *     known?: Map<string, Candidate>, asked?: number[], askedMode?: number,
- *     asking?: boolean, firsts?: any[] | null }} Forming
+ *     asking?: boolean, firsts?: any[] | null, stored?: number }} Forming
  */
 
 /**

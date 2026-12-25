@@ -203,12 +203,17 @@ export function engineContractProblem(engineModule, url){
  * The engine's own configuration, the `cork` object of the cpu layer's.
  *
  * @typedef {Object} EngineConfig
+ * @property {boolean} [translateFirst]  Test-only: code is translated before one instruction of
+ *     it is interpreted, on the calling thread and with no store, and what the translator refuses
+ *     is counted by why. Default false.
  * @property {number} [hotThreshold]     Times the interpreter reaches a jump target before the
  *     address is a region candidate (the cork host's count), 128 at most: past it no count
  *     of a byte reaches it. Default 64.
  * @property {number} [moduleBytes]  What the process keeps for a wasm module beside its bytes:
  *     regions are cut out of a stored batch until the cuts, each with this, have cost its wasm;
  *     then the batch is taken whole. Default 16384.
+ * @property {boolean} [cutStored]  Regions are cut out of a stored batch while that is less than
+ *     the batch; false takes each batch whole. Default true.
  * @property {number} [sharedWholeBytes]  The largest stored module taken whole for a few of its
  *     regions because another executor runs it so; 0 cuts all. Default 10 MiB.
  * @property {number} [sharedModulePart]  The part of such a module an executor is charged where
@@ -369,7 +374,7 @@ export function engineContractProblem(engineModule, url){
  *     more from which on the others are gathered anew without them, 0 for never.
  *     Default 0.25.
  * @property {boolean} [relinkUnrun]  A relink takes along regions no entry ever reached, else
- *     they are let go to the store. Default true.
+ *     they are let go to the store. Default false.
  * @property {boolean} [summaries]  A stored region is taken by its record's summary, without
  *     forming it; false: formed as its record says, then compared.
  * @property {boolean} [dispatch]  Each module placed in a range of the table, a transfer inside
@@ -755,6 +760,7 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [toStoredRegion]  Candidates at a block of a region the store holds, formed
  *     as that region instead.
  * @property {number} [lookedUpNow]    Batches the store answered without a turn of the event loop.
+ * @property {number} [takenBeside]    Regions taken from the store with no translator free.
  * @property {number} [lookedUpLater]  Batches it answered a turn of the event loop later.
  * @property {number} [lookedUpInPart]  Calls that left a batch's answers half read (`holdMs`).
  * @property {number} [readSwitches]  1 once translated reads test their pages after a fault.
@@ -918,6 +924,10 @@ export function engineContractProblem(engineModule, url){
  * @property {(eip: number, x87Top?: number, hotness?: number) => void} noteHot
  *     A candidate from the layer's
  *     sampler, with the x87 top a region there is compiled for.
+ * @property {(eip: number, x87Top: number) => number} translateAt  The entry there, its code
+ *     translated in the call where it has none (`translateFirst`); -1 where there is to be none.
+ * @property {(eip: number, count: number, why?: string) => void} refusedFirst  Instructions
+ *     interpreted there for that, or for what its region left by.
  * @property {() => void} [readsFaulted]  The program faulted on a page it cannot reach: translated
  *     reads test their pages from now on (`checkReads` left unset).
  * @property {() => void} [runWhole]  Every frame mapped in the space's run has its memory and
