@@ -1780,6 +1780,30 @@ test('VirtualQuery on a gap outside the arena answers the whole run up to the ne
     assert.equal(view.getUint32(buffer + MBI.Type, true), MEM_PRIVATE);
 });
 
+test('a walk of the space by RegionSize goes on past a region of a few bytes', ()=>{
+    // A crash handler's: a Unity game that faulted asked after the page at 0x7000 for ever.
+    const host = regionHost([{ base: 0x7000, size: 8 }, { base: 0x10000, size: 0x1234 },
+        { base: 0x20000, size: 0x1000 }]);
+    const fns = createHeapFunctions(host);
+    const buffer = host.arena.base;
+    const view = new DataView(host.bytes.buffer);
+    const sizeAt = (/** @type {number} */ address)=>{
+        assert.equal(fns.VirtualQuery.handler([address, buffer, MBI.SIZE]), MBI.SIZE);
+        assert.equal(view.getUint32(buffer + MBI.BaseAddress, true), address & ~0xfff);
+        return view.getUint32(buffer + MBI.RegionSize, true);
+    };
+    const met = [];
+    for (let at = 0x5000; at < 0x21000; at += sizeAt(at))
+    {
+        met.push(at);
+        assert.ok(met.length < 20, `standing at 0x${at.toString(16)}`);
+    }
+    assert.deepEqual(met, [0x5000, 0x7000, 0x8000, 0x10000, 0x12000, 0x20000]);
+    // Past its bytes, the page is the region's all the same.
+    assert.equal(sizeAt(0x7010), 0x1000);
+    assert.equal(view.getUint32(buffer + MBI.State, true), 0x1000, 'committed');
+});
+
 test('VirtualQuery on a mapped image answers MEM_IMAGE from the image base', ()=>{
     // The CRT's __except_handler3 validates a frame's scope table this way: a
     // table not in MEM_IMAGE is not trusted, the frame's filter is never run,

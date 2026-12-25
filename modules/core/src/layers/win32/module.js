@@ -43,7 +43,7 @@ import * as kernel32InGuest from './kernel32/inguest.js';
 import { COMPILED as KERNEL32_COMPILED } from './kernel32/inguest.calls.js';
 import {
     ENVIRONMENT_NOW, EXPAND_ENVIRONMENT, createEnvironmentFunctions, createUserenvFunctions,
-    defaultEnvironment, machineArchitecture, sessionEnvironment,
+    defaultEnvironment, sessionEnvironment, variablesOfWidth,
 } from './kernel32/environment.js';
 import { createThreadPool } from './kernel32/pool.js';
 import { DEBUG_ATTACH, DEBUG_BREAK, loadedModules, serveCall } from './kernel32/cross-process.js';
@@ -95,8 +95,8 @@ import { createMessageQueue } from './user32/messages.js';
 import { KEY_OF_HANDLE, createRegistryFunctions } from './advapi32/functions.js';
 import { KEY_SECURITY, RECORD_SECURITY } from './advapi32/named-security.js';
 import {
-    ADMINISTRATORS_SID, DESCRIPTOR_RIGHTS, PRIVILEGE_STATE, USER_SID_TEXT, RECORD_OBJECT_SECURITY,
-    accountNamed, createTokenFunctions, isTokenMember,
+    ADMINISTRATORS_SID, DESCRIPTOR_RIGHTS, PRIVILEGE_STATE, RECORD_OBJECT_SECURITY, accountNamed,
+    createTokenFunctions, isTokenMember,
 } from './advapi32/tokens.js';
 import { SERVICE_BY_NAME, SERVICE_SECURITY, createServiceFunctions } from './advapi32/services.js';
 import { userLayouts, writeWindowClass } from './user32/structs.js';
@@ -117,9 +117,7 @@ import { createWaveNotifier } from './winmm/notify.js';
 import { createNoticeThread } from './winmm/thread.js';
 import { createCallLater } from './common/call-later.js';
 import { createTimerService } from './winmm/timers.js';
-import { COMCTL32_ORDINALS, commonControlsFaces } from './comctl32/functions.js';
-import { createCommonControls } from './comctl32/controls.js';
-import { createImageLists } from './comctl32/imagelist.js';
+import { COMMON_CONTROL_CLASSES } from './comctl32/classes.js';
 import { registerShellLinkClasses } from './shell32/shelllink.js';
 import { registerDragDropHelperClass } from './shell32/dragdrop.js';
 import { ITEMS_OF_PATHS } from './shell32/shellitem.js';
@@ -584,28 +582,31 @@ export function createWin32Module(){
             // system folder, unless the calling thread turned that off. The
             // installer's own work is the 64-bit Windows Installer service's
             // and is never redirected (`unredirected`).
-            /** @type {WeakSet<object>} */
-            const redirectionOff = new WeakSet();
-            /** @param {boolean} off */
-            const setRedirectionOff = off=>{
-                const thread = kernel.currentThread();
-                if (thread)
-                {
-                    (off ? redirectionOff.add(thread) : redirectionOff.delete(thread));
-                }
-            };
+            /**
+             * The word each thread turned it off by; none where it is on.
+             *
+             * @type {WeakMap<object, number>}
+             */
+            const redirectionOff = new WeakMap();
             const fsRedirection = {
                 disabled: ()=>{
                     const thread = kernel.currentThread();
-                    return Boolean(thread) && redirectionOff.has(thread);
+                    return thread ? redirectionOff.get(thread) ?? 0 : 0;
                 },
-                set: setRedirectionOff,
+                /** @param {number} off */
+                set: off=>{
+                    const thread = kernel.currentThread();
+                    if (thread)
+                    {
+                        redirectionOff.set(thread, off);
+                    }
+                },
             };
             if (machine64 && pointerSize === 4)
             {
                 const view = wow64View(folders.Windows);
                 filesystem.redirect((/** @type {string} */ drive,
-                    /** @type {string[]} */ components)=>(fsRedirection.disabled() ? null
+                    /** @type {string[]} */ components)=>(fsRedirection.disabled() !== 0 ? null
                     : view(drive, components)));
             }
             /**
@@ -743,7 +744,7 @@ export function createWin32Module(){
                     environmentValues(HKEY_LOCAL_MACHINE, MACHINE_ENVIRONMENT),
                     environmentValues(HKEY_CURRENT_USER, 'Environment')),
                 ...config?.steam?.appId ? steamLaunchEnvironment(config.steam.appId) : {} }
-                : says64 ? machineArchitecture(config.environment, ownWidth)
+                : says64 ? variablesOfWidth(config.environment, ownWidth)
                     : config.environment);
 
             // What the run's processes share, as one Windows does: handed in
@@ -3659,23 +3660,6 @@ export function createWin32Module(){
                 },
             };
 
-            // comctl32's image lists, drawn with gdi32's own calls: its exports,
-            // and what its tab control draws from.
-            const imageLists = createImageLists({
-                guest, divergence: config?.divergence,
-                // A list is the IImageList its handle points at.
-                vtables: comVtables,
-                gdi32: name=>libraries['GDI32.dll']?.[name],
-                user32: name=>libraries['USER32.dll']?.[name],
-                bitmapSize: bitmap=>gdi.bitmapSize(bitmap),
-                // A list's image is a DIB section at its depth, described to
-                // gdi32 in guest memory.
-                allocate: bytes=>heap.allocate(bytes),
-                release: address=>heap.free(address),
-                // comctl32's own module, whose standard strips a list loads.
-                ownInstance: ()=>/** @type {any} */ (modules.find('comctl32.dll'))?.base ?? 0,
-            });
-
             /** The runtime's heap: HeapCreate's, the first time malloc needs it. */
             let crtHeapHandle = 0;
             const crtHeap = ()=>{
@@ -3839,38 +3823,118 @@ export function createWin32Module(){
                 }
             };
 
-            // The common controls, one implementation and the two libraries it is:
-            // system32's 5.82 and Common Controls 6 (`commonControlsFaces`).
-            const commonControls = commonControlsFaces({
-                guest, divergence: config?.divergence, imageLists,
-                // What _TrackMouseEvent is documented to call where the
-                // system has it; looked up when called, as user32 is built
-                // beside it.
-                trackMouseEvent: request=>
-                    libraries['USER32.dll'].TrackMouseEvent.handler([request]),
-                // A property sheet is a dialog made with user32's own calls,
-                // as a program would make one, around a dialog procedure the
-                // bridge gives an address.
-                user32: name=>libraries['USER32.dll'][name],
-                // CreateMappedBitmap reads and writes a bitmap's bits
-                // through gdi32's own calls, looked up when called.
-                gdi32: name=>libraries['GDI32.dll']?.[name],
-                // The arrays and the allocator take their memory through
-                // kernel32's heaps, looked up when called.
-                kernel32: name=>libraries['KERNEL32.dll']?.[name]?.handler,
-                allocate: bytes=>heap.allocate(bytes),
-                release: address=>heap.free(address),
-                call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                callerThread: ()=>bridge.callerThread(),
-                procedure: (name, handler)=>bridge.register(`<${name}>`,
-                    { argBytes: 16, handler }),
-                findResource: (instance, type, name)=>
-                    modules.findResource?.(instance, type, name) ?? null,
-                moduleBase: instance=>modules.moduleBase?.(instance) ?? 0,
-                loadString: (instance, id)=>modules.loadString?.(instance, id) ?? null,
-                // A modal sheet's own loop, which user32 lends it.
-                modal: (hwnd, options)=>windowService.modalLoop(hwnd, options),
-            });
+            /**
+             * comctl32, made of its code when that is here (`comctl32/library.js`): its image
+             * lists, the two libraries a program can be given and its classes' procedures.
+             *
+             * @type {{ imageLists: any, system: Record<string, any>,
+             *     assembly: Record<string, any>, procedures: Record<string, any> } | null}
+             */
+            let commonControls = null;
+            /** What user32 lends comctl32's controls, once it is made. @type {any} */
+            let controlKit = null;
+            /** @param {import('./library-code.js').CodeOf<'COMCTL32.dll'>} code */
+            const makeCommonControls = ({ commonControlsFaces, createCommonControls,
+                createImageLists })=>{
+                // comctl32's image lists, drawn with gdi32's own calls: its exports,
+                // and what its tab control draws from.
+                const imageLists = createImageLists({
+                    guest, divergence: config?.divergence,
+                    // A list is the IImageList its handle points at.
+                    vtables: comVtables,
+                    gdi32: name=>libraries['GDI32.dll']?.[name],
+                    user32: name=>libraries['USER32.dll']?.[name],
+                    bitmapSize: bitmap=>gdi.bitmapSize(bitmap),
+                    // A list's image is a DIB section at its depth, described to
+                    // gdi32 in guest memory.
+                    allocate: bytes=>heap.allocate(bytes),
+                    release: address=>heap.free(address),
+                    // comctl32's own module, whose standard strips a list loads.
+                    ownInstance: ()=>/** @type {any} */ (modules.find('comctl32.dll'))?.base ?? 0,
+                });
+                // The common controls, one implementation and the two libraries it is:
+                // system32's 5.82 and Common Controls 6 (`commonControlsFaces`).
+                const made = commonControlsFaces({
+                    guest, divergence: config?.divergence, imageLists,
+                    // What _TrackMouseEvent is documented to call where the
+                    // system has it; looked up when called, as user32 is built
+                    // beside it.
+                    trackMouseEvent: request=>
+                        libraries['USER32.dll'].TrackMouseEvent.handler([request]),
+                    // A property sheet is a dialog made with user32's own calls,
+                    // as a program would make one, around a dialog procedure the
+                    // bridge gives an address.
+                    user32: name=>libraries['USER32.dll'][name],
+                    // CreateMappedBitmap reads and writes a bitmap's bits
+                    // through gdi32's own calls, looked up when called.
+                    gdi32: name=>libraries['GDI32.dll']?.[name],
+                    // The arrays and the allocator take their memory through
+                    // kernel32's heaps, looked up when called.
+                    kernel32: name=>libraries['KERNEL32.dll']?.[name]?.handler,
+                    allocate: bytes=>heap.allocate(bytes),
+                    release: address=>heap.free(address),
+                    call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                    callerThread: ()=>bridge.callerThread(),
+                    procedure: (name, handler)=>bridge.register(`<${name}>`,
+                        { argBytes: 16, handler }),
+                    findResource: (instance, type, name)=>
+                        modules.findResource?.(instance, type, name) ?? null,
+                    moduleBase: instance=>modules.moduleBase?.(instance) ?? 0,
+                    loadString: (instance, id)=>modules.loadString?.(instance, id) ?? null,
+                    // A modal sheet's own loop, which user32 lends it.
+                    modal: (hwnd, options)=>windowService.modalLoop(hwnd, options),
+                });
+                // It registers a class of its own on user32's asking from Vista on;
+                // XP's library has no such entry.
+                if (windows.major < 6)
+                {
+                    delete made.system.RegisterClassNameW;
+                    delete made.assembly.RegisterClassNameW;
+                }
+                void libraries['USER32.dll'];
+                const { controlHost, toolkit } = controlKit;
+                const controls = createCommonControls(controlHost, toolkit, imageLists, {
+                    loadBitmap: (instance, id)=>libraries['USER32.dll']
+                        ?.LoadBitmapA?.handler([instance, id]) ?? 0,
+                    // A tooltip's text may be a string resource of
+                    // the instance its tool names.
+                    loadString: (instance, id)=>modules.loadString?.(instance, id)
+                            ?? null,
+                    setBkMode: (hdc, mode)=>libraries['GDI32.dll']?.SetBkMode
+                        ?.handler([hdc, mode]) ?? 0,
+                    // A month calendar's today is GetLocalTime's
+                    // clock, its names and first day the user's
+                    // locale's, as GetLocaleInfoW answers them.
+                    localTime: ()=>kernel.clock.wallClock(),
+                    localeText: type=>{
+                        const length = 128;
+                        const at = heap.allocate(length * 2);
+                        try
+                        {
+                            const written = libraries['KERNEL32.dll']?.GetLocaleInfoW
+                                ?.handler([LOCALE_USER_DEFAULT, type, at, length]) ?? 0;
+                            return written > 1
+                                ? guest.text(at, true, (written - 1) * 2, true) : null;
+                        }
+                        finally
+                        {
+                            heap.free(at);
+                        }
+                    },
+                    // A control that subclasses another window -- an
+                    // up-down control its buddy -- does it with
+                    // comctl32's own SetWindowSubclass.
+                    subclassing: {
+                        procedure: (name, handler)=>bridge.register(`<${name}>`,
+                            { argBytes: 24, handler }),
+                        call: (name, args)=>libraries['COMCTL32.dll']?.[name]
+                            ?.handler(args) ?? 0,
+                        callerThread: ()=>bridge.callerThread(),
+                    },
+                });
+                return { imageLists, ...made, procedures: Object.fromEntries(
+                    controls.map(({ name, procedure })=>[name, procedure])) };
+            };
             // The debugger's side of debugging a child: the events a child
             // started with DEBUG_PROCESS reports, each stopping its thread until
             // continued (`debug-events.js`).
@@ -4988,7 +5052,7 @@ export function createWin32Module(){
                 // system32's 5.82; Common Controls 6, the other face of the
                 // same controls, is bound where a context asks for it
                 // (`faces` below).
-                'COMCTL32.dll': ()=>commonControls.system,
+                'COMCTL32.dll': code=>(commonControls = makeCommonControls(code)).system,
 
                 'SHELL32.dll': ({ createShellFunctions })=>createShellFunctions({
                     guest,
@@ -5668,7 +5732,7 @@ export function createWin32Module(){
 
                 // The Windows Installer: packages read where they lie and
                 // installed from their own tables, in this process.
-                'MSI.dll': ({ createMsiFunctions })=>createMsiFunctions({
+                'MSI.dll': ({ createMsiFunctions, engineMachine })=>createMsiFunctions({
                     guest,
                     /** @param {number} bytes */
                     allocate: bytes=>heap.allocate(bytes),
@@ -5724,17 +5788,11 @@ export function createWin32Module(){
                         close: thread=>libraries['KERNEL32.dll'].CloseHandle.handler([thread]),
                     },
                     machine: ()=>({
-                        windows,
-                        amd64: machine64,
-                        computerName: COMPUTER_NAME,
-                        userName: USER_NAME,
-                        userSid: USER_SID_TEXT,
-                        language: 0x0409,
-                        screenWidth: config?.screen?.width ?? 1024,
-                        screenHeight: config?.screen?.height ?? 768,
-                        colorBits: config?.screen?.bitsPerPixel ?? 32,
+                        ...engineMachine(windows, machine64),
+                        ...config?.screen ? { screenWidth: config.screen.width,
+                            screenHeight: config.screen.height,
+                            colorBits: config.screen.bitsPerPixel ?? 32 } : {},
                         memoryMegabytes: Math.floor(lowArena.size / (1024 * 1024)),
-                        tempFolder: 'C:\\WINDOWS\\TEMP\\',
                         environment: (/** @type {string} */ name)=>{
                             const variables = startingEnvironment();
                             const key = Object.keys(variables)
@@ -6312,53 +6370,31 @@ export function createWin32Module(){
                     // A class's module is told apart by its handle: the
                     // program's own, user32's and any other loaded one.
                     moduleHandle: name=>/** @type {any} */ (modules.find(name))?.base ?? 0,
-                    // A version 6 button's image list, by comctl32's measure.
-                    imageListSize: himl=>imageLists.sizeOf(himl),
+                    // A version 6 button's image list, by comctl32's measure:
+                    // there is none before that library.
+                    imageListSize: himl=>commonControls?.imageLists.sizeOf(himl) ?? null,
                     // The common controls are built-in classes of the window
                     // manager, built from the same host and drawing helpers its
                     // own system classes use: comctl32 owns their behaviour, not
                     // their registration.
                     registerControls: (controlHost, toolkit, register)=>{
+                        controlKit = { controlHost, toolkit };
+                        /**
+                         * @param {string} name @param {any} record @param {any} message
+                         * @param {unknown} [thread]
+                         */
+                        const controlled = (name, record, message, thread)=>
+                            /** @type {any} */ (commonControls).procedures[name](record, message,
+                                thread);
                         for (const definition of [
-                            ...createCommonControls(controlHost, toolkit, imageLists, {
-                                loadBitmap: (instance, id)=>libraries['USER32.dll']
-                                    ?.LoadBitmapA?.handler([instance, id]) ?? 0,
-                                // A tooltip's text may be a string resource of
-                                // the instance its tool names.
-                                loadString: (instance, id)=>modules.loadString?.(instance, id)
-                                    ?? null,
-                                setBkMode: (hdc, mode)=>libraries['GDI32.dll']?.SetBkMode
-                                    ?.handler([hdc, mode]) ?? 0,
-                                // A month calendar's today is GetLocalTime's
-                                // clock, its names and first day the user's
-                                // locale's, as GetLocaleInfoW answers them.
-                                localTime: ()=>kernel.clock.wallClock(),
-                                localeText: type=>{
-                                    const length = 128;
-                                    const at = heap.allocate(length * 2);
-                                    try
-                                    {
-                                        const written = libraries['KERNEL32.dll']?.GetLocaleInfoW
-                                            ?.handler([LOCALE_USER_DEFAULT, type, at, length]) ?? 0;
-                                        return written > 1
-                                            ? guest.text(at, true, (written - 1) * 2, true) : null;
-                                    }
-                                    finally
-                                    {
-                                        heap.free(at);
-                                    }
-                                },
-                                // A control that subclasses another window -- an
-                                // up-down control its buddy -- does it with
-                                // comctl32's own SetWindowSubclass.
-                                subclassing: {
-                                    procedure: (name, handler)=>bridge.register(`<${name}>`,
-                                        { argBytes: 24, handler }),
-                                    call: (name, args)=>libraries['COMCTL32.dll']?.[name]
-                                        ?.handler(args) ?? 0,
-                                    callerThread: ()=>bridge.callerThread(),
-                                },
-                            }),
+                            // Their code comes with the library, or with the first
+                            // message of a window made without it.
+                            ...COMMON_CONTROL_CLASSES.map(known=>({ ...known,
+                                /** @param {any} record @param {any} message @param {unknown} thread */
+                                procedure: (record, message, thread)=>(commonControls
+                                    ? controlled(known.name, record, message, thread)
+                                    : arrived('COMCTL32.dll', ()=>
+                                        controlled(known.name, record, message, thread))) })),
                             ...createRichEditControls(controlHost, toolkit),
                             ...browserClasses(controlHost,
                                 (hwnd, thread)=>ieframe.navigated(hwnd, thread))])
@@ -6875,6 +6911,7 @@ export function createWin32Module(){
                 /** @param {number} address */
                 free: address=>heap.free(address),
                 guest,
+                machine64,
                 /** @param {string} layer */
                 need: layer=>config?.onLayerNeeded?.(layer),
                 // Only the server started by the installation can join its link once.
@@ -6915,16 +6952,6 @@ export function createWin32Module(){
                 shell32.SHGetInstanceExplorer = processReference.GetProcessReference;
                 shell32.SHSetInstanceExplorer = processReference.SetProcessReference;
             });
-
-            // comctl32 registers a class of its own on user32's asking from
-            // Vista on; XP's library has no such entry.
-            if (windows.major < 6)
-            {
-                lazyLibraries.patch('COMCTL32.dll', comctl32=>{
-                    delete comctl32.RegisterClassNameW;
-                });
-                delete commonControls.assembly.RegisterClassNameW;
-            }
 
             // The shell's core came with Windows 8.1, and took over shlwapi's
             // strings, registry, streams, thread references and COM helpers
@@ -7330,8 +7357,11 @@ export function createWin32Module(){
             // what is newer than it (VirtualAlloc2): a program that loads it
             // by name and asks it for a function -- an allocator looking for
             // VirtualAlloc2 -- finds kernel32's entries, one implementation
-            // under the two names.
-            lazyLibraries.define('KERNELBASE.dll', ()=>libraries['KERNEL32.dll']);
+            // under the two names. It came with Windows 7.
+            if (windowsNumber(windows) >= 6.1)
+            {
+                lazyLibraries.define('KERNELBASE.dll', ()=>libraries['KERNEL32.dll']);
+            }
 
             // advapi32 exports the walk over the registry's time zones, which
             // Windows keeps beside the zone rules in kernelbase: one entry.
@@ -7569,7 +7599,7 @@ export function createWin32Module(){
                  * Common Controls 6's comctl32. The loader binds one where an
                  * activation context puts the name in that assembly.
                  *
-                 * @returns {Record<string, Record<string, any>>}
+                 * @returns {Record<string, () => Record<string, any>>}
                  */
                 /**
                  * The C runtime's heap, made now if it is not yet: at the same
@@ -7595,7 +7625,8 @@ export function createWin32Module(){
                         placingDepth--;
                     }
                 },
-                faces: ()=>({ 'COMCTL32.dll': commonControls.assembly }),
+                faces: ()=>({ 'COMCTL32.dll': lazyLibraries.face('COMCTL32.dll',
+                    ()=>/** @type {any} */ (commonControls).assembly) }),
 
                 /**
                  * Which ordinal is which export, for the libraries that have them.
@@ -7609,9 +7640,6 @@ export function createWin32Module(){
                  * @returns {Record<string, Record<number, string>>}
                  */
                 ordinals: ()=>withOwnOrdinals({
-                    // The one common-controls entry point the header exports by
-                    // number: a framework's start-up calls it and nothing else.
-                    'COMCTL32.dll': COMCTL32_ORDINALS,
                     'WINMM.dll': WINMM_ORDINALS,
                 }),
 

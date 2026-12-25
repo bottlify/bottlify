@@ -254,7 +254,7 @@ test('a batch takes only pages free now, a share of them: no frame of the progra
         assert.equal(here.length, PAGE_BYTES);
         assert.deepEqual(figures(), before);
         rooms.answered(ranges, 32, undefined);
-        return { here: here.buffer === run.memory.buffer,
+        return { here: here.buffer instanceof SharedArrayBuffer,
             pages: ranges.reduce((sum, { length })=>sum + length / PAGE_BYTES, 0) };
     };
     assert.equal(run.pages.free(), 0);

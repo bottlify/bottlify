@@ -12,7 +12,7 @@ import { createSession } from './session.js';
 import { packageDatabase } from './install.fixture.js';
 import { windowsVersion } from '../kernel32/versions.js';
 
-/** @type {import('./session.js').Machine} */
+/** @type {import('./machine.js').Machine} */
 const MACHINE = {
     windows: windowsVersion(), computerName: 'PC', userName: 'User', userSid: 'S-1-5-21-1',
     language: 0x409, screenWidth: 1024, screenHeight: 768, colorBits: 32,

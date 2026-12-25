@@ -8,7 +8,7 @@ import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
 import { reportedBufferTotals } from './buffer-totals.js';
 import { trackDevice } from './webgpu/ledger.js';
-import { deviceLoss } from './webgpu/loss.js';
+import { deviceLoss, lossOf } from './webgpu/loss.js';
 import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
 import { markWorkerFrame, publishFigures } from './figures.js';
 import { ringTrace } from './d3d8/ring-trace.js';
@@ -349,37 +349,6 @@ export const bytesHeldOf = (own, worker)=>{
  * same canvas replaces it rather than stacking another on top.
  */
 const DISPLAY_RAMP = 'display';
-
-/**
- * Who hears that a GPU device went away, by device. The device is the run's
- * and every machine of the run is built on it, but a reaction on its `lost`
- * promise can never be taken back: one made in a machine's own scope held
- * that machine - its memory with it - for as long as the device lived, every
- * process the run had ever started (an installer's, 560 MB each). So each
- * device is listened to once, from here, and a machine joins and leaves.
- *
- * @type {WeakMap<object, ReturnType<typeof deviceLoss>>}
- */
-const deviceLosses = new WeakMap();
-
-/** @param {any} gpu  a GPUDevice @returns {ReturnType<typeof deviceLoss>} */
-function lossOf(gpu){
-    let loss = deviceLosses.get(gpu);
-    if (!loss)
-    {
-        const made = deviceLoss();
-        loss = made;
-        deviceLosses.set(gpu, made);
-        gpu.lost?.then?.((/** @type {{ reason?: string }} */ info)=>{
-            // A device the host destroyed is the run ending, not the GPU failing.
-            if (info?.reason !== 'destroyed')
-            {
-                made.lose();
-            }
-        });
-    }
-    return loss;
-}
 
 /**
  * Host memory a machine's graphics keep - a blit's rooms, a level decoded on
@@ -1199,6 +1168,8 @@ export function createGraphicsModule(){
                             device: device.device,
                             queue: device.queue,
                             presentTo: device.presentTo,
+                            late: (/** @type {string} */ detail)=>
+                                config?.divergence?.('graphics', detail),
                             run: config?.run,
                             scratches,
                         });

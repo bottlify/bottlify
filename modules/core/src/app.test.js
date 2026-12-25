@@ -2702,6 +2702,19 @@ test('an engine that pays for a memory\'s length has a small bottle unasked,'
     assert.equal(flatBytesOf(512 * MIB, false), 2 ** 31);
 });
 
+test('in Safari a bottle of 512 MiB has one run where `flatSpace` is named, else none', async t=>{
+    const own = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    t.after(()=>own ? Object.defineProperty(globalThis, 'navigator', own)
+        : Reflect.deleteProperty(globalThis, 'navigator'));
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+        userAgent: 'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/26.0 Safari/605.1.15' } });
+    const windowOf = async(/** @type {any} */ config)=>(await runMemoryOf({
+        executable: new Uint8Array(0), memorySize: 512 << 20, cork: { config } })).window;
+    assert.equal(await windowOf({}), null);
+    assert.equal(await windowOf({ flatSpace: false }), null);
+    assert.notEqual(await windowOf({ flatSpace: true }), null);
+});
+
 test('film audio lends the accepted prefix and queues only its owned tail until played', async()=>{
     const memory = await trackedRun();
     let room = 5;

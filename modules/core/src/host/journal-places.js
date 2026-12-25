@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { bufferNow } from '../system/buffer-now.js';
 
 /**
@@ -36,7 +37,9 @@ export function journalPlaces(value, memory){
             }
             else
             {
-                out[key] = item === 'shared' ? bufferNow(memory) : memory;
+                out[key] = item !== 'shared' ? memory : typeof value.bytes === 'number'
+                    ? bufferReaching(/** @type {WebAssembly.Memory} */ (memory),
+                        value.at + value.bytes) : bufferNow(memory);
             }
         }
         else

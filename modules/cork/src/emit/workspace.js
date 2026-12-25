@@ -601,8 +601,11 @@ export function leaveWorkspace(run){
 function takeFromRun(){
     const run = /** @type {WorkspaceRun} */ (placedIn);
     const offset = run.place(placedBytes);
-    placeWorkspace(run.memory.buffer, offset, placedBytes,
-        wanted=>({ offset: run.place(wanted), buffer: run.memory.buffer, bytes: wanted }),
+    placeWorkspace(bufferReaching(run.memory, offset + placedBytes), offset, placedBytes,
+        wanted=>{
+            const at = run.place(wanted);
+            return { offset: at, buffer: bufferReaching(run.memory, at + wanted), bytes: wanted };
+        },
         at=>run.give(at));
     placedIn = run;
 }

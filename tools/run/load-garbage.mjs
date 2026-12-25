@@ -40,14 +40,48 @@ function halfPacked(length){
     return bytes;
 }
 
+/** The longest a load is waited for whose routines are to be compiled. */
+const REGIONS_WAIT_MS = 90_000;
+
+/**
+ * Until the translator has compiled so many regions of a program that goes on, whatever the
+ * machine's load; an error past the limit, or where the program ended first.
+ *
+ * @param {any} app @param {Promise<number>} ran @param {number} regions
+ */
+async function compiledIn(app, ran, regions){
+    const until = performance.now() + REGIONS_WAIT_MS;
+    let ended = '';
+    ran.then(code=>{
+        ended = `the program exited ${code}`;
+    }, error=>{
+        ended = String(error?.message ?? error);
+    });
+    for (;;)
+    {
+        const compiled = app.diagnostics('cpu')[0].metrics.cork?.regions ?? 0;
+        if (compiled >= regions)
+        {
+            return;
+        }
+        if (ended !== '' || performance.now() > until)
+        {
+            throw new Error(`not measured: ${compiled} regions of the ${regions} asked for,`
+                + ` ${ended || `in ${REGIONS_WAIT_MS / 1000} s`}`);
+        }
+        await new Promise(done=>setTimeout(done, 20));
+    }
+}
+
 /**
  * One load, counted.
  *
- * @param {{ megabytes: number, interval: number }} how
+ * @param {{ megabytes: number, interval: number, regions?: number }} how  `regions`: so many
+ *     are waited for, the program's routines called on after its load, which ends otherwise
  * @returns {Promise<{ seconds: number, read: number, compiled: any,
  *     threads: { name: string, total: number, sites: import('../lib/heap-sites.mjs').Site[] }[] }>}
  */
-async function loadGarbage({ megabytes, interval }){
+async function loadGarbage({ megabytes, interval, regions = 0 }){
     const heaps = await sampleHeaps({ interval, answerMs: 60_000 });
     const files = await countedBundle({ [FILES.level]: halfPacked(megabytes * MB),
         [FILES.textures]: halfPacked(megabytes * MB) }, { local: false, store: false });
@@ -59,14 +93,15 @@ async function loadGarbage({ megabytes, interval }){
     {
         await heaps.begin();
         const began = performance.now();
-        const app = await createApp({ executable: loadProgram({ megabytes }),
+        const app = await createApp({ executable: loadProgram({ megabytes, stays: regions > 0 }),
             imagePath: 'C:\\load.exe', bundle: files.bundle, memorySize: 256 * MB,
             cork: { config: { workerUrl: new URL(
                 '../../modules/cork/src/runtime/translator.worker.js', import.meta.url).href } },
             device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
                 adapter: { vendor: 'fake', architecture: '', description: 'stand-in' },
                 openWorker: graphicsThread({ frames: 'none' }).openWorker } });
-        const code = await app.run();
+        const ran = app.run();
+        const code = regions > 0 ? await compiledIn(app, ran, regions).then(()=>0) : await ran;
         const seconds = (performance.now() - began) / 1000;
         if (code !== 0)
         {
@@ -113,10 +148,12 @@ export function apart(short, long){
 }
 
 /** A load in a process of its own, nothing compiled or kept by one before it.
- * @param {number} megabytes @param {number} interval @returns {Load} */
-export function alone(megabytes, interval){
+ * @param {number} megabytes @param {number} interval
+ * @param {number} [regions]  waited for (`loadGarbage`) @returns {Load} */
+export function alone(megabytes, interval, regions = 0){
     const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--one',
-        '--megabytes', String(megabytes), '--interval', String(interval)],
+        '--megabytes', String(megabytes), '--interval', String(interval),
+        '--regions', String(regions)],
     { encoding: 'utf8', maxBuffer: 1 << 28 });
     if (run.status !== 0)
     {
@@ -131,7 +168,8 @@ async function main(argv){
     const interval = number(argv, '--interval', 8192);
     if (argv.includes('--one'))
     {
-        console.log(JSON.stringify({ megabytes, ...await loadGarbage({ megabytes, interval }) }));
+        console.log(JSON.stringify({ megabytes, ...await loadGarbage({ megabytes, interval,
+            regions: number(argv, '--regions', 0) }) }));
         return 0;
     }
     const short = alone(Math.max(1, Math.floor(megabytes / 4)), interval);

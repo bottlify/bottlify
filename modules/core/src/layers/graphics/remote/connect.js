@@ -322,10 +322,10 @@ export async function lendBackend(worker, cache){
  * @property {() => boolean} drew   whether a root of its plays on the worker
  * @property {(data: any, timing?: ReturnType<import('./shown.js').Shown['timing']>)
  *     => void} frame
- * @property {(reason?: string, message?: string, recent?: string[]) => void} lost
- *     the device gone, with the last things it was asked to make
+ * @property {(reason?: string, message?: string, recent?: string[]) => void} lost  the device
  * @property {(message: string, seen: number) => void} refused  GPU rejected a frame
  * @property {(message: string) => void} unshown  a frame the worker made is not shown
+ * @property {(message: string) => void} late  the GPU has owed an answer for long
  */
 
 /**
@@ -339,9 +339,6 @@ export async function lendBackend(worker, cache){
  *     link: WorkerLink }>}
  */
 const onWorker = new WeakMap();
-
-/** The roots made on this thread, over every connection: the number each is named by. */
-let rootsMade = 0;
 
 /**
  * Who shows a frame: the newest connection that draws there -- a child that
@@ -485,6 +482,8 @@ function join(worker, connection, run, link){
             },
             /** @param {string} message */
             unshown: message=>showing(connections)?.unshown(message),
+            /** @param {string} message */
+            late: message=>showing(connections)?.late(message),
             // One GPU, told once, by whichever connection shows it.
             /** @param {string} message @param {number} seen */
             refused: (message, seen)=>showing(connections)?.refused(message, seen),
@@ -504,6 +503,9 @@ function join(worker, connection, run, link){
                     break;
                 case 'unshown':
                     showing(connections)?.unshown(data.message);
+                    break;
+                case 'late':
+                    showing(connections)?.late(data.message);
                     break;
                 case 'refused':
                     // One GPU, told once, by whichever connection shows it.
@@ -574,7 +576,7 @@ function join(worker, connection, run, link){
  *     root lends from it, its lending placed there too (`lending.js`)
  * @param {(listener: () => void) => void} [options.memoryGrown]  told each time the
  *     guest's memory grows (the memory layer's `onGrow`): a root that lends from it is
- *     sent the longer view, ahead of any batch that may lend from what it gained
+ *     told where it lies now, ahead of any batch that may lend from what it gained
  * @param {import('./read-back.js').OpenWrite} [options.openWrite]
  * @param {(address: number, length: number) => void} [options.adoptMemory]
  *     told where the worker wrote the shared RAM, which this thread takes as its own write
@@ -664,28 +666,23 @@ export function connectGraphicsWorker(options){
         }
     };
     /**
-     * The roots that lend: the number the worker knows each by, and the growths it was told.
+     * The roots that lend, told of each growth.
      *
-     * @type {Map<ReturnType<typeof createSender>, { id: number, grown: number }>}
+     * @type {Set<ReturnType<typeof createSender>>}
      */
-    const lentTo = new Map();
+    const lentTo = new Set();
     memoryGrown?.(()=>{
         const now = sharedMemory?.() ?? null;
         if (now === null)
         {
             return;
         }
-        for (const [sender, one] of lentTo)
+        for (const sender of lentTo)
         {
             if (!sender.closed())
             {
-                one.grown++;
-                // A lending root's RAM lies in the run's memory (`lendable`): on the
-                // link it goes as its place there. As a view it would span the link's
-                // own stash, which the link copies rather than names.
-                link.link.tell('graphics', 'memory', [one.id, now.byteOffset, now.byteLength,
-                    one.grown]);
-                sender.grew(one.grown);
+                // A lending root's RAM lies in the run's memory (`lendable`).
+                sender.grew(now.byteOffset, now.byteLength);
             }
         }
     });
@@ -757,6 +754,7 @@ export function connectGraphicsWorker(options){
             lost?.();
         },
         unshown: message=>divergence?.('graphics', message, 'loss'),
+        late: message=>divergence?.('graphics', message),
         refused: (message, seen)=>divergence?.('graphics', `the GPU refused a frame: ${message}`
             + (seen > 1 ? ` (x${seen})` : ''), 'loss'),
     };
@@ -776,7 +774,6 @@ export function connectGraphicsWorker(options){
         root(api, factory, services, cache){
             // Numbered across every connection on this thread's worker, as
             // its messages name the root.
-            const id = ++rootsMade;
             roots++;
             // Joined to the run's cache, its one memory handed on by message. The
             // root is the owner of its names, let go of when it goes.
@@ -794,7 +791,7 @@ export function connectGraphicsWorker(options){
             // The worker returns the rings and permission word as the root ends there.
             const { places, ...rings } = placeRings(run, { write: !!lending && !!openWrite });
             const plain = { ...plainOf(services), pointerSize };
-            const root = { id, api, options: plain, places, source, frameLatency: maxFrameLatency };
+            const root = { api, options: plain, places, source, frameLatency: maxFrameLatency };
             link.link.tell('graphics', 'root', [{ ...root,
                 memory: lending && memory ? { at: memory.byteOffset, length: memory.byteLength }
                     : null,
@@ -833,7 +830,7 @@ export function connectGraphicsWorker(options){
             });
             if (lending)
             {
-                lentTo.set(sender, { id, grown: 0 });
+                lentTo.add(sender);
             }
             senders.push(sender);
             const letGo = ()=>void ending.set(sender, end(sender));

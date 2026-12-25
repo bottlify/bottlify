@@ -26,6 +26,7 @@ import { stopKinds } from './block-profile.js';
 import { formFirst } from './first-form.js';
 import { ownSpan } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
+import { turning } from '@bottlify/cellar/advanced';
 import { Cut, cutWorth } from './cut-module.js';
 import { same } from './stored-functions.js';
 import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion,
@@ -985,7 +986,8 @@ export function createStore(state){
                 const bytes = here instanceof Cut ? here.bytes : here;
                 making.length = bytes.length;
                 making.ahead = false;
-                return WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes));
+                return turning(WebAssembly.compile(
+                    /** @type {Uint8Array<ArrayBuffer>} */ (bytes)));
             }
             store.touch?.(key);
             noteCut(key, names.size, made.cut ? made.length : null, made.bytes);
@@ -1011,7 +1013,8 @@ export function createStore(state){
                 const compiling = await store.withRecord(key, (/** @type {Uint8Array} */ record)=>{
                     const bytes = moduleIn(record);
                     return bytes === null ? null
-                        : WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes));
+                        : turning(WebAssembly.compile(
+                            /** @type {Uint8Array<ArrayBuffer>} */ (bytes)));
                 });
                 if (compiling === null)
                 {
