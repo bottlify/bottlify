@@ -9,6 +9,7 @@ import test from 'node:test';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { GPU_HOLDERS, holderOf, textureBytes, trackDevice } from './ledger.js';
 
 /** Buffers and textures that keep nothing but how they were made. */
@@ -267,4 +268,27 @@ test('what has no destroy() is counted as made, and as alive until the collector
         assert.equal(now()['bind group'].alive, 5);
         assert.equal(now().view.alive, 5);
         assert.equal(kept.length, 5);
+    });
+
+test('a ledger that names nothing keeps the bytes and the counts, and makes nothing for an object',
+    async()=>{
+        const shared = { size: 64, usage: 0x8, label: 'one' };
+        const fake = { createBuffer: ()=>({ destroy(){} }), createTexture: ()=>({ destroy(){} }) };
+        const { device, held, diagnostics } = trackDevice(fake, false);
+        const buffer = device.createBuffer(shared);
+        const texture = device.createTexture({ size: [4, 4], format: 'rgba8unorm', usage: 4 });
+        assert.deepEqual([...held], [64, 64]);
+        buffer.destroy();
+        buffer.destroy();
+        assert.deepEqual([...held], [0, 64], 'destroyed twice, taken off once');
+        texture.destroy();
+        assert.deepEqual([...held], [0, 0]);
+        const said = diagnostics();
+        assert.match(said.names, /not measured/);
+        assert.deepEqual([said.buffers, said.textures, said.made.buffers],
+            [{ count: 0, bytes: 0 }, { count: 0, bytes: 0 }, 1]);
+        const plain = { createBuffer: ()=>({ destroy(){} }), createTexture: ()=>({}) };
+        const own = await bytesPerCall(()=>plain.createBuffer().destroy());
+        const counted = await bytesPerCall(()=>device.createBuffer(shared).destroy());
+        assert.ok(counted - own < 80, `${counted - own} bytes an object beside its own`);
     });

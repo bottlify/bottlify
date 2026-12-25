@@ -458,15 +458,15 @@ class DynamicBuffer {
                     + ' bytes');
             }
             this.#shadow = this.#options.room.bytes(this.#capacity, true);
-            this.#renews(this.#options.room);
+            this.#options.room.renewed = this.#renewal();
         }
         return this.#shadow;
     }
 
-    /** Apart, or every look at the copy made what the closure closes over.
-     * @param {import('../../../cache/scratch.js').Scratch} room */
-    #renews(room){
-        room.renewed = buffer=>{
+    /** What a room is to tell. Apart, or every look at the copy made what the closure closes over.
+     * @returns {(buffer: ArrayBufferLike) => void} */
+    #renewal(){
+        return buffer=>{
             this.#shadow = onNow(this.#shadow, buffer);
             this.#held && this.#lease?.over(this.#shadow);
         };

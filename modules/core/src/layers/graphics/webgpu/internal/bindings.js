@@ -315,8 +315,8 @@ const PAGE_BYTES = 1 << 20;
  * browser's collector alone.
  */
 const PAGES_A_BUFFER = 4;
-/** @param {number} size */
-const alignTo = size=>Math.ceil(size / UNIFORM_ALIGNMENT) * UNIFORM_ALIGNMENT;
+/** A whole number throughout: rounded as a fraction it was one on the heap. @param {number} size */
+const alignTo = size=>(size + UNIFORM_ALIGNMENT - 1) & -UNIFORM_ALIGNMENT;
 
 /**
  * @typedef {ReturnType<ReturnType<typeof createUniformPool>['recording']>} UniformRecording
@@ -590,6 +590,8 @@ export function createUniformPool(options){
     /** Those given back, for the recordings to come: one a frame, and its list, were garbage.
      * @type {Recorded[]} */
     const spareRecorded = [];
+    /** How many of them wait: the list is never shortened, or it makes its store anew each time. */
+    let spareCount = 0;
     /** The uniforms of one recording, whose pages are held until it is replayed. */
     class Recorded {
         /** Whether it is a recording's; given back, it is another's to come. */
@@ -658,7 +660,7 @@ export function createUniformPool(options){
             {
                 this.open = false;
                 this.bytes = 0;
-                spareRecorded.push(this);
+                spareRecorded[spareCount++] = this;
             }
         }
     }
@@ -690,7 +692,7 @@ export function createUniformPool(options){
         },
 
         recording(){
-            const made = spareRecorded.pop() ?? new Recorded();
+            const made = spareCount > 0 ? spareRecorded[--spareCount] : new Recorded();
             made.open = true;
             return made;
         },
