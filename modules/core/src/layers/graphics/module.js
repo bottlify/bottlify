@@ -648,6 +648,10 @@ export function createGraphicsModule(){
                     holdPages: (/** @type {number} */ address, /** @type {number} */ length,
                         /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway)=>
                         memory.holdPages(address, length, reader, anyway) ?? null,
+                    // Whoever waits for the worker lets the program's frames go meanwhile,
+                    // but those it is to read: it may be waiting for one to go itself.
+                    outsideFrames: wait=>memory.outsideFrames(wait),
+                    keepFrames: (address, length)=>memory.keepFrames(address, length),
                     // The bound the run's presenter holds a device here to, for
                     // the devices that draw there.
                     maxFrameLatency: config?.maxFrameLatency,
@@ -816,6 +820,7 @@ export function createGraphicsModule(){
                  * @param {number} address @param {number} length */
                 unpinRun: (address, length)=>memory.unpinRun(address, length),
                 pumpMemory: kernel.pumpMemory,
+                outsideFrames: (/** @type {() => any} */ wait)=>memory.outsideFrames(wait),
                 /**
                  * Watches a range for writes: what a draw from a dynamic buffer
                  * compares is the pages written since its last look.

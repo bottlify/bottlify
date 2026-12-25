@@ -167,6 +167,11 @@ export const CALLS_BYTES = 2 << 20;
 /** The bytes of a root's ring back: answers, presents and diagnostics, a few a frame. */
 export const REPLIES_BYTES = 256 << 10;
 
+const NO_BYTES = new Uint8Array(0);
+
+/** A wait for room in a ring this long is counted apart: the other side stood. */
+const LONG_WAIT_MS = 1000;
+
 /** A record's tail: its kind, its number, its time. */
 const TAIL = 16;
 
@@ -211,11 +216,14 @@ const closingOf = (side, after)=>()=>side.close(after);
  * Only worker replies can defer an unfinished record in the run.
  * @param {import('@bottlify/cellar').RingMemory} memory
  * @param {{ strings?: number, whileFull?: (() => void) | null, now?: () => number,
- *     identity?: import('@bottlify/cellar').Identity, replies?: GatherRun | null }} [options]
- *     `whileFull` services calls during a wait and requires a room bell.
+ *     identity?: import('@bottlify/cellar').Identity, replies?: GatherRun | null,
+ *     outside?: import('./read-back.js').Outside }} [options]
+ *     `whileFull` services calls during a wait and requires a room bell. `outside`: how a wait
+ *     for room is made. What is written then is never a view of the program's memory: that goes
+ *     by its address (`GuestSpan`), read once there is room.
  */
 export function openRingOut(memory, { strings = Infinity, whileFull = null, identity,
-    now = ()=>performance.now(), replies = null } = {})
+    now = ()=>performance.now(), replies = null, outside = wait=>wait() } = {})
 {
     const ring = openRing(memory, identity && { side: 'writer', identity });
     checkAlign(ring);
@@ -224,11 +232,18 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
     /** What a wait for room serves, made once. */
     const serving = whileFull ? { serve: whileFull } : undefined;
     let closed = false;
+    /** What a wait for room is of, which makes no closure of a write. */
+    let wanted = 0;
+    /** @type {Uint8Array} */
+    let left = NO_BYTES;
+    const reserving = ()=>record.reserveWaiting(wanted, Infinity, record.maxField, serving);
+    const writing = ()=>record.writeWaiting(left, Infinity, serving);
     /**
-     * Records published and those that went in more than one part, the waits for room and
-     * their milliseconds.
+     * Records published and those that went in more than one part, the waits for room, their
+     * milliseconds in all and of the longest, and those past `LONG_WAIT_MS`.
      */
-    const figures = { records: 0, parts: 0, waited: 0, waitedMs: 0 };
+    const figures = { records: 0, parts: 0, waited: 0, waitedMs: 0, waitedMost: 0,
+        waitedLong: 0 };
 
     /**
      * The ring found closed - by the played side, or by the run for a played side that
@@ -259,8 +274,11 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
     };
     /** @param {number} started */
     const waited = started=>{
+        const ms = now() - started;
         figures.waited++;
-        figures.waitedMs += now() - started;
+        figures.waitedMs += ms;
+        figures.waitedMost = Math.max(figures.waitedMost, ms);
+        figures.waitedLong += ms > LONG_WAIT_MS ? 1 : 0;
     };
     // A reply may have already published several parts. Continue that very
     // record before starting the next one, preserving the writer's dictionary.
@@ -349,7 +367,8 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
                         return defer(length);
                     }
                     const started = now();
-                    at = record.reserveWaiting(length, Infinity, record.maxField, serving);
+                    wanted = length;
+                    at = outside(reserving);
                     waited(started);
                     if (at < 0)
                     {
@@ -381,7 +400,9 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
                         return;
                     }
                     const started = now();
-                    const sent = record.writeWaiting(rest, Infinity, serving);
+                    left = rest;
+                    const sent = outside(writing);
+                    left = NO_BYTES;
                     waited(started);
                     if (!sent)
                     {

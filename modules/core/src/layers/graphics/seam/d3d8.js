@@ -3070,6 +3070,7 @@ export function createDirect3D8Seam(
                     shared: memory.sharedMemory, placedRun: memory.placedRun,
                     unpinRun: memory.unpinRun,
                     pumpMemory: memory.pumpMemory,
+                    outsideFrames: memory.outsideFrames,
                     device: held.device,
                     divergence,
                     phases,
