@@ -60,9 +60,8 @@ export const GRAPHICS_CHOICES = Object.freeze({
 const MOST_VIDEO_MEMORY = 4095;
 
 /**
- * Which card a bottle's video adapter is shown as, for every layer that answers for it to make
- * its record from (`win32/devices.js` `videoCard`). Its memory is a quarter of the bottle's RAM,
- * whichever card it is: a game keeps textures to what it is told, and they lie in the tab.
+ * Which card a bottle's video adapter is shown as (`win32/devices.js` `videoCard`). Its memory
+ * is a quarter of the bottle's RAM: a game's textures fill what it is told, and lie in the tab.
  *
  * @param {{ gpuProfile?: string, graphicsApi?: GraphicsChoice,
  *     graphics?: { videoMemory?: number } | null,
