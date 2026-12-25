@@ -135,6 +135,30 @@ const USAGE_QUERY_POSTPIXELSHADER_BLENDING = 0x00080000;
 const STREAM_ZERO = Object.freeze([0]);
 /** No elements, and no streams past the first, without a list made for each draw. */
 const NO_ELEMENTS = Object.freeze(/** @type {any[]} */ ([]));
+
+/** What a device holds with no vertex layout set. @type {{ declaration: any, fvf: number }} */
+const NOT_DECLARED = Object.freeze({ declaration: null, fvf: 0 });
+/** What it holds with each declaration set. @type {WeakMap<object, { declaration: any, fvf: number }>} */
+const boundWith = new WeakMap();
+/**
+ * One for each declaration, not each time it is set: a big game sets another before most of its
+ * draws, 8 MB a minute on each side of the ring.
+ *
+ * @param {any} declaration
+ */
+const boundAs = declaration=>{
+    if (declaration === null)
+    {
+        return NOT_DECLARED;
+    }
+    let bound = boundWith.get(declaration);
+    if (bound === undefined)
+    {
+        bound = Object.freeze({ declaration, fvf: declaration.fvf ?? 0 });
+        boundWith.set(declaration, bound);
+    }
+    return bound;
+};
 const NO_STREAMS = Object.freeze(/** @type {number[]} */ ([]));
 
 /** The three states a device is ever in, as far as a program can tell. */
@@ -1210,7 +1234,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      *
      * @type {{ declaration: any, fvf: number }}
      */
-    let vertexDeclaration = { declaration: null, fvf: 0 };
+    let vertexDeclaration = NOT_DECLARED;
     /**
      * What `stageProcessing` last answered, and the bindings it answered for:
      * the shader objects and the declaration record, each replaced, never
@@ -2730,7 +2754,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         materialVersion++;
         clipPlanes = new Map();
         nPatchMode = 0;
-        vertexDeclaration = { declaration: null, fvf: 0 };
+        vertexDeclaration = NOT_DECLARED;
         vertexShader = null;
         pixelShader = null;
         vertexConstants.clear();
@@ -3880,7 +3904,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
-            const next = { declaration, fvf };
+            const next = boundAs(declaration);
             if (recording)
             {
                 recording.vertexDeclaration = next;
@@ -3929,7 +3953,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
-            const next = { declaration: declaration ?? null, fvf: declaration?.fvf ?? 0 };
+            const next = boundAs(declaration ?? null);
             if (recording)
             {
                 recording.vertexDeclaration = next;

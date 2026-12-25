@@ -26,6 +26,7 @@ import { D3DCLEAR, D3DFMT_INDEX, D3DPT, D3DTS } from '../d3d8/constants.js';
 import {
     D3DCREATE, D3DISSUE, D3DQUERYTYPE, DEVICE_STATE, createDirect3D9,
 } from './device.js';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
 import { END_TOKEN, SHADER_KIND, versionToken } from './shader.js';
 import { D3DSAMP } from './samplerstates.js';
@@ -233,6 +234,27 @@ test('setting a format makes a declaration, the same one each time, that reports
     second.declaration.release();
     assert.equal(device.release(), 0);
 });
+
+test('declarations and formats set by turns, as before most draws of a big game, make nothing',
+    async()=>{
+        const { device } = make();
+        const [one, other] = [12, 16].map(offset=>{
+            /** @type {{ declaration?: any }} */
+            const made = {};
+            assert.equal(device.CreateVertexDeclaration([
+                element(D3DDECLUSAGE.POSITION, D3DDECLTYPE.FLOAT3, 0),
+                element(D3DDECLUSAGE.COLOR, D3DDECLTYPE.D3DCOLOR, offset),
+            ], made), D3D_OK);
+            return made.declaration;
+        });
+        const made = await bytesPerCall(()=>{
+            device.SetVertexDeclaration(one);
+            device.SetVertexDeclaration(other);
+            device.SetFVF(FVF_XYZ_DIFFUSE);
+            device.SetVertexDeclaration(null);
+        });
+        assert.ok(made < 1, `${made} bytes four sets`);
+    });
 
 test('a declaration the program made reports no format, even when it describes one', ()=>{
     const { device } = make();
