@@ -328,6 +328,7 @@ function isTransformType(type){
  * @property {boolean} [nanProbe]
  * @property {boolean} [keepConstantBlocks]  The renderer's (`createRenderer`).
  * @property {boolean} [keepSampled]  The renderer's, as well.
+ * @property {boolean} [keepStates]  The renderer's, as well.
  * @property {boolean} [verifyDynamic]  The renderer's (`createRenderer`).
  * @property {'legacy' | 'current'} [driverRules]  The renderer's (`createRenderer`).
  * @property {boolean} [rectangleBump]  The renderer's (`createRenderer`).
@@ -483,7 +484,7 @@ export function createDirect3D8(options = {}){
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         drawReads, playedFirst, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn,
-        verifyDynamic, keepConstantBlocks, keepSampled, texelCache,
+        verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
         scratches, holds,
         gone, ...caps
     } = options;
@@ -496,7 +497,7 @@ export function createDirect3D8(options = {}){
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         drawReads, playedFirst, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn,
-        verifyDynamic, keepConstantBlocks, keepSampled, texelCache,
+        verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
         scratches, holds,
         storage: createRoom({ allocate: guestMemory, free: giveBack,
             lost: detail=>divergence?.('Direct3D 8', detail, 'loss') }),
@@ -763,6 +764,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      * raised, the difference would say that nothing changed.
      */
     let textureBindingVersion = 0;
+    /** Raised where a stream past the first may be read at another stride. */
+    let streamsVersion = 0;
 
     /** @type {Map<number, Map<number, number>>} stage -> its states, made on first touch */
     let stageStates = new Map();
@@ -936,6 +939,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             verifyDynamic: services.verifyDynamic === true,
             keepConstantBlocks: services.keepConstantBlocks,
             keepSampled: services.keepSampled,
+            keepStates: services.keepStates,
             driverRules: services.driverRules,
             rectangleBump: services.rectangleBump,
             occlusionCounted: services.occlusionCounted,
@@ -1617,6 +1621,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         get textureVersion(){
             return textureBindingVersion;
         },
+        get streamsVersion(){
+            return streamsVersion;
+        },
         get material(){
             return material;
         },
@@ -1680,6 +1687,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         }
         streams.clear();
         streamRecords.length = 0;
+        streamsVersion++;
         unbindIndices();
         boundVertexShader = 0;
         boundPixelShader = 0;
@@ -2811,6 +2819,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             applyBlock(block, stateView);
             drawStateVersion++;
+            streamsVersion++;
             lightsVersion++;
             return D3D_OK;
         },
@@ -3000,6 +3009,12 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 return D3D_OK;
             }
             const record = stream(index);
+            // A stream with no buffer is read at a stride of zero; the first's each draw names.
+            if (index > 0 && (record.buffer ? record.stride : 0) !== (buffer ? stride : 0))
+            {
+                streamsVersion++;
+                drawStateVersion++;
+            }
             buffer?.hold?.();
             record.buffer?.letGo?.();
             record.buffer = buffer ?? null;
