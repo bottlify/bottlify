@@ -66,7 +66,8 @@ import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
 import { lookAtThreads, watchStands, withoutHolds } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
-import { serveStatic, shippedScript } from '../lib/server.mjs';
+import { serveStatic } from '../lib/server.mjs';
+import { shippedScript } from '../lib/shipped-script.mjs';
 import { commitHere } from '../lib/commit.mjs';
 import { heapSites, siteLines } from '../lib/heap-sites.mjs';
 import { toPng } from '../lib/png.mjs';
@@ -1146,6 +1147,8 @@ function describeCork(cork, say){
                         + ' instructions'});`
             + (cork.noRunFor ? ` one run asked for and not had: ${cork.noRunFor};` : '')
             + (cork.runHomes ? ` ${describeRun(cork)};` : '')
+            + (cork.stacksNamed ? ` ${cork.stacksNamed.apart} of ${cork.stacksNamed.all} thread`
+                + ' stacks not in one row;' : '')
             + ` reads ${cork.readSwitches ? 'tested' : 'untested'};`
             + ` stores through esp ${cork.looseStacks ? 'untested' : 'tested'}${
                 cork.stacksTestedFor ? `: ${cork.stacksTestedFor}` : ''}`);

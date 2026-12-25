@@ -78,16 +78,6 @@ export function libraries(){
 }
 
 /**
- * A source of ours as a shipped bundle has it: its diagnostic instruments folded away, as
- * `modules/core/scripts/build.mjs` does. A harness runs the sources, which keep them, and a
- * count of what they make is then the instruments' for a good part.
- *
- * @param {string} _pathname @param {string} code
- */
-export const shippedScript = (_pathname, code)=>
-    code.replaceAll('import.meta.BOTTLIFY_DIAGNOSTICS', 'false');
-
-/**
  * `code` with every import of a library by its name pointed at the library's
  * served entry.
  *

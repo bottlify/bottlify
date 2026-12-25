@@ -128,11 +128,14 @@ export function createTransferChecks(state){
         const path = paths[kind];
         checked[path]++;
         const v = view();
+        const asked = top;
         if (top < 0)
         {
             top = v.getUint8(layout.x87Top);
         }
-        const predicted = kind === TransferPath.predicted;
+        // Neither looks at the hash: the label is one of the caller's own.
+        const back = kind === TransferPath.back;
+        const predicted = kind === TransferPath.predicted || back;
         const home = slotOf(eip, layout.hashShift);
         const found = probe(v, base, count, home, eip, top);
         const full = found < 0 ? null : readSlot(v, base + found * Tables.HASH_SLOT, found);
@@ -144,7 +147,7 @@ export function createTransferChecks(state){
         const owner = rt.recordOf.get(index);
         const chosen = predicted ? full?.table : Number(word & 0xffffffffn);
         const fn = chosen !== undefined && chosen < table.length ? table.get(chosen) : undefined;
-        const label = predicted ? Number(word) : Number(word >> 32n & 0xffffn);
+        const label = predicted ? Number(word & 0xffffffffn) : Number(word >> 32n & 0xffffn);
         const reasons = [];
         if (full && (!entry || !owner || entry.slot !== found || entry.table !== full.table
             || entry.label !== full.label || entry.top !== full.top || entry.empty !== full.empty))
@@ -182,7 +185,8 @@ export function createTransferChecks(state){
             target = undefined;
             for (const record of rt.heldModules.get(instance)?.records ?? [])
             {
-                if (record.entry !== caller)
+                if (record.entry !== caller || back && asked >= 0
+                    && record.entryTop !== Number(word >> 32n))
                 {
                     continue;
                 }
@@ -197,6 +201,10 @@ export function createTransferChecks(state){
             if (address !== eip || !target)
             {
                 reasons.push('wrong prediction');
+            }
+            if (back && asked >= 0 && Number(word >> 32n) !== asked)
+            {
+                reasons.push('another x87 top');
             }
         }
         const pages = target && pagesOf(target);

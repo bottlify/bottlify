@@ -610,9 +610,9 @@ function bltIntoBlocks(request){
         windowMemory: (at, length)=>(at >= DECODED_AT
             ? texels.subarray(at - DECODED_AT, at - DECODED_AT + length)
             : memory.windowMemory(at, length)),
-        writeMemory: (at, bytes)=>(at >= DECODED_AT
-            ? texels.set(bytes, at - DECODED_AT)
-            : memory.writeMemory(at, bytes)),
+        writeMemory: (at, bytes, from, length)=>(at >= DECODED_AT
+            ? putBytes(texels, at - DECODED_AT, bytes, from, length)
+            : memory.writeMemory(at, bytes, from, length)),
     };
     const decoded = { ...DECODED, buffer: DECODED_AT, pitch: dest.width * 4, width: dest.width,
         height: dest.height };

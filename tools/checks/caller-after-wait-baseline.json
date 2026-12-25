@@ -63,7 +63,6 @@
  "modules/core/src/layers/win32/user32/windows.js nearPress handler": 1,
  "modules/core/src/layers/win32/user32/windows.js asClick handler": 1,
  "modules/core/src/layers/win32/uxtheme/functions.js gdi32 handler": 1,
- "modules/core/src/layers/win32/winmm/functions.js tell currentThread": 1,
  "modules/core/src/layers/win32/wsock32/functions.js setError currentThread": 1,
  "modules/core/src/process/library-loader.js loadLibraryAtRuntime callerThread": 1
 }

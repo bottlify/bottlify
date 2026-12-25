@@ -115,11 +115,11 @@ const TextureUsage = {
  */
 const OPAQUE_BLACK = { r: 0, g: 0, b: 0, a: 1 };
 
-/** A group bound with no dynamic offsets. @type {number[]} */
 /** What the report says of long passes while there was none. */
 const NOT_ASKED = 'not asked: no pass was so long';
 /** The most draws by index a pass with a stencil reference has where the browser forgets it. */
 const SHORT_PASS = 480;
+/** A group bound with no dynamic offsets. @type {number[]} */
 const NO_OFFSETS = /** @type {any} */ (Object.freeze([]));
 
 /**
@@ -842,6 +842,7 @@ export function createBackend(options){
         depthStencilAttachment: undefined, occlusionQuerySet: undefined,
         timestampWrites: undefined };
 
+    /** What a pass begun again is given, written over each time: its blend colour and its time. */
     const BLEND_AGAIN = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
     const TIME_AGAIN = { querySet: /** @type {any} */ (null), endOfPassWriteIndex: 1 };
     /** The depth attachment of a pass begun again: what the part before it left. */

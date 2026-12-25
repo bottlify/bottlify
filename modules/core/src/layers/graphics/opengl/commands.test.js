@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createOpengl, declarationOf } from './exports.js';
-import { GL_COMMANDS, PASSED, RING_HANDED, playRing } from './commands.js';
+import { GL_COMMANDS, PASSED, RING_HANDED, RING_KEPT, playPieces, playRing } from './commands.js';
 import { GL } from './constants.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -795,4 +795,64 @@ test('selection and feedback record nothing, so a draw under them is passed on a
         context.glDrawArrays(GL.TRIANGLES, 0, 3);
     }
     assert.equal(context.glRenderMode(GL.RENDER), 0, 'no hit was recorded');
+});
+
+test('a run with a long draw named by its address makes every call after it, however its records'
+    + ' are lent: a view of them, a span of the program\'s memory, and one read by its place in the'
+    + ' ring\'s', ()=>{
+    const bytes = new Uint8Array(0x8000);
+    const guest = portOver(bytes);
+    const RING_AT = 0x1000;
+    // Read before what the span has: a run is seldom the ring's first.
+    const PLACE = 0x340;
+    const indices = Array.from({ length: 600 }, (_, k)=>k % 7);
+    /** @param {string} name @param {number[]} args @param {number[]} [copied] */
+    const record = (name, args, copied = [])=>[GL_COMMANDS.commandSlot(name),
+        (2 + args.length + copied.length) * 4, ...args, ...copied];
+    const before = record('glBindBufferARB', [GL.ARRAY_BUFFER, 3]);
+    const draw = record('glDrawElements', [GL.TRIANGLES, 600, GL.UNSIGNED_INT, 0x4000], indices);
+    const words = [...before, ...draw, ...record('glBindBufferARB', [GL.ARRAY_BUFFER, 4]),
+        ...record('glDrawElements', [GL.TRIANGLES, 600, GL.UNSIGNED_INT, 0x5000], indices),
+        ...record('glBindBufferARB', [GL.ARRAY_BUFFER, 5])];
+    new Uint32Array(bytes.buffer, RING_AT + PLACE, words.length).set(words);
+    const second = before.length + draw.length + before.length;
+    const ring = bytes.subarray(RING_AT);
+    const lent = {
+        'a view': ()=>ring.subarray(PLACE, PLACE + words.length * 4),
+        'a span': ()=>new GuestSpan(guest, RING_AT + PLACE, words.length * 4),
+        'a span by its place': ()=>new GuestSpan(guest, RING_AT + PLACE, words.length * 4, ring,
+            PLACE),
+    };
+    for (const how of [RING_KEPT, RING_HANDED])
+    {
+        for (const byAddress of [true, false])
+        {
+            for (const [name, records] of Object.entries(lent))
+            {
+                /** @type {any[]} */
+                const log = [];
+                /** @type {string[]} */
+                const refused = [];
+                const context = /** @type {any} */ ({
+                    ringMarks: ()=>({ draws: [before.length, how, second, how], count: 4,
+                        written: 0, writes: 0 }),
+                    leaves: ()=>{},
+                    passedOn: ()=>false,
+                    ringIndices: ()=>0,
+                    ringByAddress: ()=>byAddress,
+                    keepRing: ()=>null,
+                    glBindBufferARB: (/** @type {number[]} */ ...args)=>void log.push(args),
+                    glDrawElements: (/** @type {number[]} */ ...args)=>void log.push(
+                        ['draw', ...args.slice(0, 3)]),
+                    commands: (/** @type {any} */ pieces, /** @type {any} */ copies)=>playPieces(
+                        context, pieces, copies, call=>void refused.push(call)),
+                });
+                const made = playRing(context, records(), 0, { kept: 0, handed: 0, written: 0 });
+                const drawn = ['draw', GL.TRIANGLES, 600, GL.UNSIGNED_INT];
+                assert.deepEqual([made, refused, log], [5, [], [[GL.ARRAY_BUFFER, 3],
+                    drawn, [GL.ARRAY_BUFFER, 4], drawn,
+                    [GL.ARRAY_BUFFER, 5]]], `${name}, ${how === RING_KEPT ? 'kept' : 'handed'}`);
+            }
+        }
+    }
 });

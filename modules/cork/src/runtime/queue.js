@@ -17,6 +17,7 @@
 
 import { createHotWaits } from './hot-waits.js';
 import { ANY_TOP, keyOf } from './entries.js';
+import { PageFlag } from './pages.js';
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
@@ -24,7 +25,7 @@ import { ANY_TOP, keyOf } from './entries.js';
  */
 export function createQueue(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { settings } = /** @type {import('./state.js').Base} */ (state);
+    const { codePages, settings } = /** @type {import('./state.js').Base} */ (state);
     const { counts } = rt;
     /** @type {Map<number, number>} candidates not yet formed: key(eip, top) -> eip */
     const queue = new Map();
@@ -147,8 +148,14 @@ export function createQueue(state){
     /** Why each barren key is: read by the diagnostics alone.
      * @type {Map<number, string>} */
     const barrenWhy = new Map();
-    /** @param {number} eip @param {number} top @param {string} why */
+    /** Not of an address whose page is shut now, held for a reader or closed: that says nothing
+     * of its code, and nobody writes the page as it is opened, which alone has it asked for again.
+     * @param {number} eip @param {number} top @param {string} why */
     const barrenAdd = (eip, top, why)=>{
+        if ((codePages.get(eip >>> 12) & (PageFlag.INACCESSIBLE | PageFlag.NO_EXECUTE)) !== 0)
+        {
+            return;
+        }
         if (top === ANY_TOP)
         {
             // A region indifferent to the stack is empty for every top.
