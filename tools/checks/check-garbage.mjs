@@ -46,7 +46,7 @@
  * run is accused of has to stand in a second one.
  *
  * `--chrome` holds the same scenes on a page of a headless browser to a list of its own
- * (`garbage-chrome-baseline.json`), by hand and before main: 12 minutes. It says
+ * (`garbage-chrome-baseline.json`), by hand and before main: 10 minutes. It says
  * of each site it accuses whether node makes it too or it is Chrome's alone.
  *
  *     node tools/checks/check-garbage.mjs [scenario...] [--chrome] [--write | --anew] [--list]

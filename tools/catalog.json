@@ -2032,7 +2032,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, files, sound, OpenGL, Direct3D 8, 9 and 11? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list. `--chrome` (`npm run cdp:garbage`, by hand and before main, 12 minutes): the same in a headless browser, whose V8 boxes every number past 2^30, and whether a site is Chrome's alone",
+   "question": "Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, files, sound, OpenGL, Direct3D 8, 9 and 11? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list. `--chrome` (`npm run cdp:garbage`, by hand and before main, 10 minutes): the same in a headless browser, whose V8 boxes every number past 2^30, and whether a site is Chrome's alone",
    "command": "node tools/checks/check-garbage.mjs [scenario...] [--chrome] [--write | --anew] [--list]",
    "tests": [
     "tools/checks/check-garbage.test.js"
