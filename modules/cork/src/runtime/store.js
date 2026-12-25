@@ -701,8 +701,6 @@ export function createStore(state){
     })();
     /** The blocks of a send, as they are gathered. */
     const blockRows = new WordPage();
-    /** The regions whose blocks are in the store's map already, sent by this runtime. */
-    const sentBlocks = new WeakSet();
     /**
      * Appends to the store's map the blocks of the regions published since the last call,
      * those it does not name with the same region already (a region the store gave this
@@ -712,11 +710,11 @@ export function createStore(state){
      */
     const sendBlocks = store=>{
         blockRows.next = 0;
-        /** @type {object[]} */
+        /** @type {import('./state.js').RegionRecord[]} */
         const sent = [];
         for (const record of regions)
         {
-            if (sentBlocks.has(record))
+            if (record.blocksSent)
             {
                 continue;
             }
@@ -736,7 +734,7 @@ export function createStore(state){
         const marked = ()=>{
             for (const record of sent)
             {
-                sentBlocks.add(record);
+                record.blocksSent = true;
             }
         };
         if (blockRows.next === 0)
@@ -744,13 +742,14 @@ export function createStore(state){
             marked();
             return Promise.resolve();
         }
-        return store.append(blocksKey(), StoredBlocks.fromRows(blockRows).bytes())
+        // Rows in any order: they are sorted with the map as it is read.
+        return store.append(blocksKey(), blockRows.bytes.slice(0, blockRows.next * 4))
             .then(marked, ()=>{});
     };
     /**
      * `sendBlocks` every `BLOCKS_EVERY_MS`, where the store appends; on the virtual clock
      * at the flush alone: what a timer put in a full cache, another body went for.
-     * ponytail: walks every published region each time (a WeakSet check apiece); a list of
+     * ponytail: walks every published region each time (a look apiece); a list of
      * the regions published since, if a run of hundreds of thousands shows it.
      * @param {any} store
      */

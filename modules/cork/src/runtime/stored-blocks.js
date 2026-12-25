@@ -22,6 +22,45 @@ const WORDS = 3;
 /** @param {Uint32Array} words @param {number} at  the entry's index */
 const blockAt = (words, at)=>keyOf(words[at * WORDS], words[at * WORDS + 2] >>> 4);
 
+/** Whether the block at `a` is not past the one at `b`. By words: `keyOf` of an address is past a
+ * small integer, a number on the heap wherever it is handed on.
+ * @param {Uint32Array} words @param {number} a @param {number} b */
+const notPast = (words, a, b)=>words[a * WORDS] < words[b * WORDS]
+    || words[a * WORDS] === words[b * WORDS]
+        && words[a * WORDS + 2] >>> 4 <= words[b * WORDS + 2] >>> 4;
+
+/**
+ * The indices of `size` blocks in the blocks' order, those of one block as they lie: runs merged,
+ * twice as long each time, between two arrays. `sort` with a comparator copied them all into
+ * objects first.
+ *
+ * @param {Uint32Array} words @param {number} size
+ */
+function sortedOrder(words, size){
+    let order = new Uint32Array(size), other = new Uint32Array(size);
+    for (let at = 0; at < size; at++)
+    {
+        order[at] = at;
+    }
+    for (let run = 1; run < size; run *= 2)
+    {
+        for (let from = 0; from < size; from += 2 * run)
+        {
+            const middle = Math.min(from + run, size), end = Math.min(from + 2 * run, size);
+            for (let to = from, left = from, right = middle; to < end; to++)
+            {
+                other[to] = right === end
+                    || left < middle && notPast(words, order[left], order[right])
+                    ? order[left++] : order[right++];
+            }
+        }
+        const merged = other;
+        other = order;
+        order = merged;
+    }
+    return order;
+}
+
 export class StoredBlocks {
     /**
      * @param {Uint32Array} words  `WORDS` a block, sorted by `keyOf` of the block
@@ -62,19 +101,13 @@ export class StoredBlocks {
         return blocks.sorted() ? blocks : blocks.sortedCopy();
     }
 
-    /** A block put after the rows of others, as `fromRows` reads them.
+    /** A block put after the rows of others, in any order: the last of a block's stands.
      * @param {import('./record-words.js').WordPage} rows @param {number} eip
      * @param {number} top @param {number} owner  its region's entry @param {number} ownerTop */
     static putRow(rows, eip, top, owner, ownerTop){
         rows.put(eip);
         rows.put(owner);
         rows.put(top << 4 | ownerTop);
-    }
-
-    /** Rows in any order, the last of a block's standing. The page stays the caller's.
-     * @param {import('./record-words.js').WordPage} rows */
-    static fromRows(rows){
-        return new StoredBlocks(rows.words.subarray(0, rows.next)).sortedCopy();
     }
 
     /** Whether each block is past the one before it. */
@@ -92,12 +125,7 @@ export class StoredBlocks {
     /** The same blocks sorted, the last of a block kept where it came twice. */
     sortedCopy(){
         const from = this.words;
-        const order = new Uint32Array(this.size);
-        for (let at = 0; at < order.length; at++)
-        {
-            order[at] = at;
-        }
-        order.sort((a, b)=>blockAt(from, a) - blockAt(from, b) || a - b);
+        const order = sortedOrder(from, this.size);
         const words = new Uint32Array(from.length);
         let kept = 0;
         for (let index = 0; index < order.length; index++)
