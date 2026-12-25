@@ -4658,6 +4658,7 @@ export function createFileFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: ([handle, event, apc, context, block, buffer, length, offset])=>{
+            const thread = host.currentThread?.() ?? null;
             const status = (/** @type {number} */ answer)=>{
                 // Done, with its data or a warning (part of a message), or at
                 // the end of the file: the event and the APC say so.
@@ -4670,7 +4671,7 @@ export function createFileFunctions(host){
                     }
                     if ((apc >>> 0) !== 0)
                     {
-                        host.queueApc?.(host.currentThread?.() ?? null, apc,
+                        host.queueApc?.(thread, apc,
                             [wholeAddress(context), wholeAddress(block), 0]);
                     }
                 }

@@ -141,6 +141,8 @@ const SHLWAPI_VERSION = /** @type {[number, number, number, number]} */ ([6, 0, 
 
 /**
  * @typedef {Object} ShlwapiHost
+ * @property {() => any} [callerThread]
+ * @property {<T>(thread: any, work: () => T) => T} [answering]  The bridge's (`afterWait`).
  * @property {import('../common/guest.js').Guest} guest
  * @property {4 | 8} [pointerSize]  8 in a 64-bit process: its STATSTG is wider.
  * @property {{ stat(path: string): { exists: boolean, isDirectory: boolean } | null,

@@ -69,6 +69,7 @@ import { createCrtSeh } from './msvcrt/seh.js';
 import { createCxxExceptions, TRANSLATOR_OF, UNIVERSAL_EH } from './msvcrt/eh.js';
 import { createCxxExceptions64 } from './msvcrt/eh64.js';
 import { createApcs } from './kernel32/apc.js';
+import { afterWait, asCaller } from './after-wait.js';
 import { createResourceFunctions } from './kernel32/resources.js';
 import { createProfileFunctions } from './kernel32/profile.js';
 import { createDriveFunctions } from './kernel32/drives.js';
@@ -2365,6 +2366,8 @@ export function createWin32Module(){
             /** @param {typeof import('./wsock32/functions.js')} code */
             const winsockOf = code=>(winsock ??= code.createWinsockFunctions({
                 guest,
+                callerThread,
+                answering: (thread, fn)=>bridge.answering(thread, fn),
                 // The WSA events are kernel32's events, and TransmitFile reads
                 // its file through ReadFile: kernel32's own exports, looked up
                 // when called, as the table is built below.
@@ -2990,8 +2993,8 @@ export function createWin32Module(){
                                 const done = own(message);
                                 if (typeof done !== 'number')
                                 {
-                                    return done.then(()=>user32.DefWindowProcA.handler(
-                                        [hwnd, message, wParam, lParam]));
+                                    return afterWait(bridge)(done, ()=>user32.DefWindowProcA
+                                        .handler([hwnd, message, wParam, lParam]));
                                 }
                             }
                             return user32.DefWindowProcA.handler([hwnd, message, wParam, lParam]);
@@ -3224,20 +3227,22 @@ export function createWin32Module(){
 
             // Media Foundation: its objects, and its reader's class factory,
             // which a program reaches through COM as well as through exports.
-            /** @param {string} name @param {number[]} args @returns {Promise<number>} */
-            const kernel32Call = async(name, args)=>
-                (await libraries['KERNEL32.dll'][name].handler(args)) >>> 0;
+            /** @param {ReturnType<typeof asCaller>} as @param {string} name
+             * @param {number[]} args @returns {Promise<number>} */
+            const kernel32Call = async(as, name, args)=>
+                (await as(()=>libraries['KERNEL32.dll'][name].handler(args))) >>> 0;
             /** @returns {import('./mfplat/bytestream.js').FileCalls} */
             const mfFiles = ()=>({
                 open: async(path, access, share, disposition, flags)=>{
+                    const as = asCaller(bridge);
                     const name = heap.allocate((path.length + 1) * 2);
                     guest.writeWide(name, path);
                     try
                     {
-                        const handle = await kernel32Call('CreateFileW',
+                        const handle = await kernel32Call(as, 'CreateFileW',
                             [name, access, share, 0, disposition, flags | 0x80, 0]);
                         return handle === 0xffffffff
-                            ? { error: await kernel32Call('GetLastError', []) } : { handle };
+                            ? { error: await kernel32Call(as, 'GetLastError', []) } : { handle };
                     }
                     finally
                     {
@@ -3245,15 +3250,16 @@ export function createWin32Module(){
                     }
                 },
                 transfer: async(handle, position, buffer, length, write)=>{
+                    const as = asCaller(bridge);
                     const done = heap.allocate(4);
                     try
                     {
-                        await kernel32Call('SetFilePointerEx', [handle,
+                        await kernel32Call(as, 'SetFilePointerEx', [handle,
                             Number(position & 0xffffffffn), Number(position >> 32n), 0, 0]);
-                        const ok = await kernel32Call(write ? 'WriteFile' : 'ReadFile',
+                        const ok = await kernel32Call(as, write ? 'WriteFile' : 'ReadFile',
                             [handle, buffer, length, done, 0]);
                         return ok ? { done: memory.readU32(done) }
-                            : { error: await kernel32Call('GetLastError', []) };
+                            : { error: await kernel32Call(as, 'GetLastError', []) };
                     }
                     finally
                     {
@@ -3261,10 +3267,11 @@ export function createWin32Module(){
                     }
                 },
                 size: async handle=>{
+                    const as = asCaller(bridge);
                     const out = heap.allocate(8);
                     try
                     {
-                        await kernel32Call('GetFileSizeEx', [handle, out]);
+                        await kernel32Call(as, 'GetFileSizeEx', [handle, out]);
                         return BigInt(memory.readU32(out)) | BigInt(memory.readU32(out + 4)) << 32n;
                     }
                     finally
@@ -3273,17 +3280,20 @@ export function createWin32Module(){
                     }
                 },
                 setSize: async(handle, size)=>{
-                    await kernel32Call('SetFilePointerEx', [handle, Number(size & 0xffffffffn),
+                    const as = asCaller(bridge);
+                    await kernel32Call(as, 'SetFilePointerEx', [handle, Number(size & 0xffffffffn),
                         Number(size >> 32n), 0, 0]);
-                    return (await kernel32Call('SetEndOfFile', [handle])) !== 0;
+                    return (await kernel32Call(as, 'SetEndOfFile', [handle])) !== 0;
                 },
-                flush: async handle=>(await kernel32Call('FlushFileBuffers', [handle])) !== 0,
+                flush: async handle=>(await kernel32Call(asCaller(bridge),
+                    'FlushFileBuffers', [handle])) !== 0,
                 modified: async handle=>{
+                    const as = asCaller(bridge);
                     const out = heap.allocate(8);
                     try
                     {
                         guest.fill(out, 0, 8);
-                        await kernel32Call('GetFileTime', [handle, 0, 0, out]);
+                        await kernel32Call(as, 'GetFileTime', [handle, 0, 0, out]);
                         return guest.snapshot(out, 8);
                     }
                     finally
@@ -3310,7 +3320,8 @@ export function createWin32Module(){
                     const buffer = heap.allocate(520);
                     try
                     {
-                        const length = await kernel32Call('GetTempPathW', [260, buffer]);
+                        const length = await kernel32Call(asCaller(bridge),
+                            'GetTempPathW', [260, buffer]);
                         return guest.wstr(buffer, (length >>> 0) * 2);
                     }
                     finally
@@ -3504,6 +3515,8 @@ export function createWin32Module(){
             // the waits themselves are the ordinary ones, looked up when called.
             const apcs = createApcs({
                 kernel,
+                callerThread,
+                answering: (thread, fn)=>bridge.answering(thread, fn),
                 register: (name, fn)=>bridge.register(name, fn),
                 /** @param {any} call */
                 callGuest: call=>bridge.callGuest(call),
@@ -3705,6 +3718,8 @@ export function createWin32Module(){
             // the modules, answered from guest memory (`actctx.js`).
             const activation = createActivationContexts({
                 guest,
+                callerThread,
+                answering: (thread, fn)=>bridge.answering(thread, fn),
                 pointerSize,
                 setLastError: setError,
                 allocate: bytes=>heap.allocate(bytes),
@@ -4018,6 +4033,7 @@ export function createWin32Module(){
              */
             const compiler = ()=>(d3dCompile ??= (async()=>{
                 const kernel32 = libraries['KERNEL32.dll'];
+                const as = asCaller(bridge);
                 const name = heap.allocate(32);
                 const routine = heap.allocate(16);
                 guest.writeAnsi(name, 'd3dcompiler_43.dll');
@@ -4026,7 +4042,8 @@ export function createWin32Module(){
                 {
                     const module = (await kernel32.LoadLibraryA.handler([name])) >>> 0;
                     return module === 0 ? 0
-                        : (await kernel32.GetProcAddress.handler([module, routine])) >>> 0;
+                        : (await as(
+                            ()=>kernel32.GetProcAddress.handler([module, routine]))) >>> 0;
                 }
                 finally
                 {
@@ -4052,6 +4069,8 @@ export function createWin32Module(){
             defineAll({
                 'KERNEL32.dll': ()=>({
                     ...createConsoleFunctions({
+                        callerThread,
+                        answering: (thread, fn)=>bridge.answering(thread, fn),
                         write: (handle, text)=>sink(handle, text),
                         exit: code=>{
                             exitCode = code;
@@ -5061,6 +5080,8 @@ export function createWin32Module(){
 
                 'SHELL32.dll': ({ createShellFunctions })=>createShellFunctions({
                     guest,
+                    callerThread,
+                    answering: (thread, fn)=>bridge.answering(thread, fn),
                     /** @param {number} address */
                     free: address=>heap.free(address),
                     // Read when called: the table is still being built here.
@@ -5200,6 +5221,8 @@ export function createWin32Module(){
                 'SHLWAPI.dll': ({ createShlwapiFunctions, createUnknownFunctions })=>
                     ({ ...createShlwapiFunctions({
                         guest,
+                        callerThread,
+                        answering: (thread, fn)=>bridge.answering(thread, fn),
                         regionAt: address=>memory.find(address) ?? null,
                         // The COM helpers call methods of the program's own objects.
                         drive: steps=>bridge.drive(steps),
@@ -5510,15 +5533,16 @@ export function createWin32Module(){
                     // library, and its DriverProc found by name.
                     loadDriver: async file=>{
                         const kernel32 = libraries['KERNEL32.dll'];
+                        const as = asCaller(bridge);
                         const names = encodeAnsi(`${file}\0DriverProc\0`);
                         const at = wholeAddress(kernel32.GlobalAlloc.handler([0x40, names.length]));
                         guest.setBytes(at, names);
                         const module = await kernel32.LoadLibraryA.handler([at]) >>> 0;
                         const proc = module
-                            ? await kernel32.GetProcAddress
-                                .handler([module, at + file.length + 1]) >>> 0
+                            ? await as(()=>kernel32.GetProcAddress
+                                .handler([module, at + file.length + 1])) >>> 0
                             : 0;
-                        kernel32.GlobalFree.handler([at]);
+                        as(()=>kernel32.GlobalFree.handler([at]));
                         return proc;
                     },
                     // system.ini's [drivers32], read as GetPrivateProfileString reads it.
@@ -5928,13 +5952,14 @@ export function createWin32Module(){
                     },
                     byteArrayFrom: byteVector,
                     fileTimeToDate: async fileTime=>{
+                        const as = asCaller(bridge);
                         const scratch = heap.allocate(16 + 8);
                         try
                         {
                             const made = await libraries['KERNEL32.dll'].FileTimeToSystemTime
                                 .handler([fileTime, scratch]);
-                            if (made === 0 || await libraries['OLEAUT32.dll']
-                                .SystemTimeToVariantTime.handler([scratch, scratch + 16]) === 0)
+                            if (made === 0 || await as(()=>libraries['OLEAUT32.dll']
+                                .SystemTimeToVariantTime.handler([scratch, scratch + 16])) === 0)
                             {
                                 return null;
                             }
@@ -7189,6 +7214,8 @@ export function createWin32Module(){
             lazyLibraries.define('ucrtbase.dll', ()=>createUcrtbaseFunctions(
                 libraries['MSVCR80.dll'], {
                     guest,
+                    callerThread,
+                    answering: (thread, fn)=>bridge.answering(thread, fn),
                     commandLine: {
                         narrow: ()=>libraries['KERNEL32.dll'].GetCommandLineA.handler([]),
                         wide: ()=>libraries['KERNEL32.dll'].GetCommandLineW.handler([]),
@@ -7230,6 +7257,8 @@ export function createWin32Module(){
             // C runtime, and of its C++ library what the headers do not hold.
             lazyLibraries.define('MSVCR120.dll', ()=>createMsvcr120Functions(
                 libraries['msvcrt.dll'], { guest, setRegisters, ...maths,
+                    callerThread,
+                    answering: (thread, fn)=>bridge.answering(thread, fn),
                     kernel32: ()=>libraries['KERNEL32.dll'],
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: callerThread }));

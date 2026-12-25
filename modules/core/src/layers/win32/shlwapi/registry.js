@@ -14,6 +14,7 @@
  */
 
 import { u32Of } from './text.js';
+import { asCaller } from '../after-wait.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
@@ -65,6 +66,8 @@ const BOOL_VALUE_LIMIT = 0x100;
 
 /**
  * @typedef {Object} RegistryHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `asCaller`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {() => Record<string, { handler: (args: number[]) => any }>} [advapi32]
  * @property {(bytes: number) => number} [allocate]
@@ -285,16 +288,16 @@ export function createRegistryHelpers(host){
     });
 
     /**
-     * SHQueryValueEx for either spelling: RegQueryValueEx, but a REG_EXPAND_SZ
-     * value is answered expanded, as REG_SZ, and counted as the larger of
-     * what it is stored as and what it expands to (Wine's test_SHQueryValueEx).
+     * SHQueryValueEx for either spelling: RegQueryValueEx, a REG_EXPAND_SZ value answered expanded,
+     * as REG_SZ, and counted as the larger of the two (Wine's test_SHQueryValueEx).
      *
-     * @param {'A' | 'W'} width @param {number[]} args
+     * @param {'A' | 'W'} width @param {number[]} given @param {ReturnType<typeof asCaller>} [as]
      */
-    const queryValue = async(width, [key, value, , typeOut, data, sizeOut])=>{
+    const queryValue = async(width, given, as = asCaller(host))=>{
+        const [key, value, , typeOut, data, sizeOut] = given;
         const unit = width === 'W' ? 2 : 1;
         const call = async(/** @type {string} */ name, /** @type {number[]} */ args)=>
-            /** @type {number} */ (await host.advapi32?.()[name].handler(args)) >>> 0;
+            /** @type {number} */ (await as(()=>host.advapi32?.()[name].handler(args))) >>> 0;
         if (!host.allocate)
         {
             return ERROR_CALL_NOT_IMPLEMENTED;
@@ -331,7 +334,8 @@ export function createRegistryHelpers(host){
                     scratch + 4]);
                 const expand = host.library?.('KERNEL32.dll')?.[`ExpandEnvironmentStrings${width}`];
                 const length = status === ERROR_SUCCESS && expand
-                    ? /** @type {number} */ (await expand.handler([raw, expanded, EXPAND_ROOM]))
+                    ? /** @type {number} */ (await as(
+                        ()=>expand.handler([raw, expanded, EXPAND_ROOM])))
                         >>> 0
                     : 0;
                 if (length === 0)
@@ -448,6 +452,7 @@ export function createRegistryHelpers(host){
             }
             try
             {
+                const as = asCaller(host);
                 const open = host.advapi32()[`RegOpenKeyEx${width}`];
                 const status = /** @type {number} */ (await open.handler([key, subKey, 0,
                     KEY_READ, out])) >>> 0;
@@ -458,11 +463,12 @@ export function createRegistryHelpers(host){
                 const handle = guest.u32(out);
                 try
                 {
-                    return await queryValue(width, [handle, value, 0, typeOut, data, sizeOut]);
+                    return await queryValue(width, [handle, value, 0, typeOut, data, sizeOut],
+                        as);
                 }
                 finally
                 {
-                    await host.advapi32().RegCloseKey.handler([handle]);
+                    await as(()=>host.advapi32?.().RegCloseKey.handler([handle]));
                 }
             }
             finally

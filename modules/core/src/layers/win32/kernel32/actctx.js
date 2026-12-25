@@ -34,6 +34,7 @@ import {
     compareVersions, encodeIdentity, identityMatches, parseManifest,
 } from './manifest.js';
 import { x65599Step } from '../../../system/hash.js';
+import { afterWait } from '../after-wait.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { struct } from '../../../system/layout.js';
@@ -285,6 +286,8 @@ const CONTEXT_MAGIC = 0xc07e3e11;
 /**
  * @typedef {Object} ActCtxHost
  * @property {import('../common/guest.js').Guest} guest
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {(code: number) => void} setLastError
  * @property {4 | 8} [pointerSize]  8 in a 64-bit process, whose ACTCTX and answers are
  *           laid out with quadword pointers.
@@ -604,6 +607,7 @@ const storeDirectoryName = identity=>{
  */
 export function createActivationContexts(host){
     const { guest } = host;
+    const andThen = afterWait(host);
     /** @type {Map<number, Context>} */
     const contexts = new Map();
     /** @type {Context | null} */
@@ -1867,7 +1871,7 @@ export function createActivationContexts(host){
             {
                 return fail(request.error, INVALID_HANDLE_VALUE);
             }
-            return create(request).then(made=>('error' in made
+            return andThen(create(request), made=>('error' in made
                 ? fail(made.error, INVALID_HANDLE_VALUE) : made.context.handle));
         },
     });

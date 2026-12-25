@@ -18,6 +18,7 @@
 import { encodeAnsi } from '../kernel32/locale.js';
 import { GUID_NULL, parseGuid } from '../../../system/guid.js';
 import { dwordBytes } from './text.js';
+import { asCaller } from '../after-wait.js';
 import { wholeAddress } from '../common/pointers.js';
 import { DISPPARAMS, VARIANT } from '../common/variant.js';
 import { utf16z } from '../common/utf16.js';
@@ -186,7 +187,11 @@ const ACCEPT_LANGUAGE_KEY = 'Software\\Microsoft\\Internet Explorer\\Internation
 /**
  * @typedef {Record<string, { handler: (args: number[]) => any }>} Exports
  *
+ * @typedef {ReturnType<typeof asCaller>} Caller  Whose call a step goes on with.
+ *
  * @typedef {Object} OrdinalHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} [allocate]
  * @property {(address: number) => void} [free]
@@ -209,22 +214,22 @@ export function createOrdinalFunctions(host){
      * Another library's function, called with the arguments a program would
      * pass; what it answers, which an asynchronous one answers later.
      *
-     * @param {string} library @param {string} name @param {number[]} args
+     * @param {Caller} as @param {string} library @param {string} name @param {number[]} args
      */
-    const call = async(library, name, args)=>{
+    const call = async(as, library, name, args)=>{
         const target = host.library?.(library)?.[name];
         if (!target)
         {
             throw new Error(`shlwapi: ${library}!${name} is not there to build on`);
         }
-        return /** @type {number} */ (await target.handler(args)) | 0;
+        return /** @type {number} */ (await as(()=>target.handler(args))) | 0;
     };
-    /** @param {string} name @param {number[]} args */
-    const kernel32 = (name, args)=>call('KERNEL32.dll', name, args);
-    /** @param {string} name @param {number[]} args */
-    const user32 = (name, args)=>call('USER32.dll', name, args);
-    /** @param {string} name @param {number[]} args */
-    const advapi32 = async(name, args)=>(await call('ADVAPI32.dll', name, args)) >>> 0;
+    /** @param {Caller} as @param {string} name @param {number[]} args */
+    const kernel32 = (as, name, args)=>call(as, 'KERNEL32.dll', name, args);
+    /** @param {Caller} as @param {string} name @param {number[]} args */
+    const user32 = (as, name, args)=>call(as, 'USER32.dll', name, args);
+    /** @param {Caller} as @param {string} name @param {number[]} args */
+    const advapi32 = async(as, name, args)=>(await call(as, 'ADVAPI32.dll', name, args)) >>> 0;
 
     /**
      * A block of guest memory for the length of `body`, holding `bytes`
@@ -257,14 +262,15 @@ export function createOrdinalFunctions(host){
      * A handle of another process brought into this one, or this one's own
      * handle when the process is this one.
      *
-     * @param {number} handle @param {number} from @param {number} to @param {number} access
+     * @param {Caller} as @param {number} handle @param {number} from
+     * @param {number} to @param {number} access
      * @param {number} options
      */
-    const duplicate = async(handle, from, to, access, options)=>{
-        const self = (await kernel32('GetCurrentProcessId', [])) >>> 0;
+    const duplicate = async(as, handle, from, to, access, options)=>{
+        const self = (await kernel32(as, 'GetCurrentProcessId', [])) >>> 0;
         /** @param {number} id */
-        const open = async id=>((id >>> 0) === self ? kernel32('GetCurrentProcess', [])
-            : kernel32('OpenProcess', [PROCESS_DUP_HANDLE, 0, id]));
+        const open = async id=>((id >>> 0) === self ? kernel32(as, 'GetCurrentProcess', [])
+            : kernel32(as, 'OpenProcess', [PROCESS_DUP_HANDLE, 0, id]));
         const source = await open(from);
         const target = await open(to);
         try
@@ -273,8 +279,9 @@ export function createOrdinalFunctions(host){
             {
                 return 0;
             }
-            return await scratch(4, async out=>((await kernel32('DuplicateHandle', [source, handle,
-                target, out, access, 0, options | (access === 0 ? DUPLICATE_SAME_ACCESS : 0)]))
+            return await scratch(4, async out=>((await kernel32(as, 'DuplicateHandle', [source,
+                handle, target, out, access, 0,
+                options | (access === 0 ? DUPLICATE_SAME_ACCESS : 0)]))
                 ? guest.u32(out) : 0));
         }
         finally
@@ -283,14 +290,14 @@ export function createOrdinalFunctions(host){
             {
                 if ((id >>> 0) !== self && handleOf)
                 {
-                    await kernel32('CloseHandle', [handleOf]);
+                    await kernel32(as, 'CloseHandle', [handleOf]);
                 }
             }
         }
     };
-    /** @param {number} process */
-    const isSelf = async process=>
-        (process >>> 0) === (await kernel32('GetCurrentProcessId', [])) >>> 0;
+    /** @param {Caller} as @param {number} process */
+    const isSelf = async(as, process)=>
+        (process >>> 0) === (await kernel32(as, 'GetCurrentProcessId', [])) >>> 0;
 
     /**
      * An item's place in an FDSA, and its bytes there.
@@ -310,10 +317,10 @@ export function createOrdinalFunctions(host){
      * A shell key: the root the flags name, the key under it, and the subkey
      * the caller names under that; null for no root or no such key.
      *
-     * @param {number} flags @param {number} subKey  A wide string, or null.
+     * @param {Caller} as @param {number} flags @param {number} subKey  A wide string, or null.
      * @param {boolean} create
      */
-    const shellKey = async(flags, subKey, create)=>{
+    const shellKey = async(as, flags, subKey, create)=>{
         const root = (flags & 0xf) === SHKEY_Root_HKCU ? HKEY_CURRENT_USER
             : (flags & 0xf) === SHKEY_Root_HKLM ? HKEY_LOCAL_MACHINE : 0;
         const base = SHELL_KEYS[/** @type {0 | 16 | 32 | 48} */ (flags & 0xf0)];
@@ -326,12 +333,12 @@ export function createOrdinalFunctions(host){
         return scratch(utf16z(path).length + 4, async at=>{
             guest.writeWide(at + 4, path);
             const status = create
-                ? await advapi32('RegCreateKeyExW',
+                ? await advapi32(as, 'RegCreateKeyExW',
                     [root, at + 4, 0, 0, 0, KEY_ALL_ACCESS, 0, at, 0])
-                : await advapi32('RegOpenKeyExW', [root, at + 4, 0, KEY_ALL_ACCESS, at]);
+                : await advapi32(as, 'RegOpenKeyExW', [root, at + 4, 0, KEY_ALL_ACCESS, at]);
             if (status !== ERROR_SUCCESS)
             {
-                host.setLastError?.(status);
+                as(()=>host.setLastError?.(status));
                 return 0;
             }
             return guest.u32(at);
@@ -344,13 +351,13 @@ export function createOrdinalFunctions(host){
      * A date and time as Explorer prints them: the local date the flags ask
      * for, then the time, a space between (Wine's test_SHFormatDateTimeA).
      *
-     * @param {number} fileTime @param {number} flagsAt
+     * @param {Caller} as @param {number} fileTime @param {number} flagsAt
      */
-    const formatDateTime = async(fileTime, flagsAt)=>{
+    const formatDateTime = async(as, fileTime, flagsAt)=>{
         const flags = (flagsAt >>> 0) === 0 ? FDTF_DEFAULT : guest.u32(flagsAt);
         return scratch(8 + 16 + 2 * 128, async at=>{
-            if (!await kernel32('FileTimeToLocalFileTime', [fileTime, at])
-                || !await kernel32('FileTimeToSystemTime', [at, at + 8]))
+            if (!await kernel32(as, 'FileTimeToLocalFileTime', [fileTime, at])
+                || !await kernel32(as, 'FileTimeToSystemTime', [at, at + 8]))
             {
                 return null;
             }
@@ -358,14 +365,15 @@ export function createOrdinalFunctions(host){
             const parts = [];
             const dateFlags = (flags & FDTF_LONGDATE) !== 0 ? DATE_LONGDATE
                 : (flags & FDTF_SHORTDATE) !== 0 ? DATE_SHORTDATE : 0;
-            if (dateFlags !== 0 && await kernel32('GetDateFormatW',
+            if (dateFlags !== 0 && await kernel32(as, 'GetDateFormatW',
                 [LOCALE_USER_DEFAULT, dateFlags, at + 8, 0, text, 128]))
             {
                 parts.push(guest.optionalText(text, true, 0x10000) ?? '');
             }
-            if ((flags & (FDTF_LONGTIME | FDTF_SHORTTIME)) !== 0 && await kernel32('GetTimeFormatW',
-                [LOCALE_USER_DEFAULT, (flags & FDTF_LONGTIME) !== 0 ? 0 : TIME_NOSECONDS, at + 8, 0,
-                    text, 128]))
+            if ((flags & (FDTF_LONGTIME | FDTF_SHORTTIME)) !== 0
+                && await kernel32(as, 'GetTimeFormatW',
+                    [LOCALE_USER_DEFAULT, (flags & FDTF_LONGTIME) !== 0 ? 0 : TIME_NOSECONDS,
+                        at + 8, 0, text, 128]))
             {
                 parts.push(guest.optionalText(text, true, 0x10000) ?? '');
             }
@@ -376,11 +384,12 @@ export function createOrdinalFunctions(host){
     const shFormatDateTime = wide=>({
         /** @param {number[]} args */
         handler: async([fileTime, flags, buffer, room])=>{
+            const as = asCaller(host);
             if ((buffer >>> 0) === 0 || (room | 0) <= 0 || (fileTime >>> 0) === 0)
             {
                 return 0;
             }
-            const text = await formatDateTime(fileTime, flags);
+            const text = await formatDateTime(as, fileTime, flags);
             if (text === null)
             {
                 return 0;
@@ -391,11 +400,12 @@ export function createOrdinalFunctions(host){
         },
     });
 
-    /** The language the user's locale names, as an Accept-Language entry: "en-US". */
-    const defaultLanguage = ()=>scratch(32, async at=>{
-        const language = await kernel32('GetLocaleInfoA',
+    /** The language the user's locale names, as an Accept-Language entry: "en-US".
+     * @param {Caller} as */
+    const defaultLanguage = as=>scratch(32, async at=>{
+        const language = await kernel32(as, 'GetLocaleInfoA',
             [LOCALE_USER_DEFAULT, LOCALE_SISO639LANGNAME, at, 16]);
-        const country = await kernel32('GetLocaleInfoA',
+        const country = await kernel32(as, 'GetLocaleInfoA',
             [LOCALE_USER_DEFAULT, LOCALE_SISO3166CTRYNAME, at + 16, 16]);
         return language ? guest.cstr(at, 16) + (country ? `-${guest.cstr(at + 16, 16)}`
             : '') : 'en';
@@ -413,6 +423,7 @@ export function createOrdinalFunctions(host){
     const getAcceptLanguages = wide=>({
         /** @param {number[]} args */
         handler: async([buffer, countAt])=>{
+            const as = asCaller(host);
             if ((countAt >>> 0) === 0)
             {
                 return E_INVALIDARG;
@@ -425,7 +436,8 @@ export function createOrdinalFunctions(host){
             const stored = await scratch(2 * ACCEPT_LANGUAGE_KEY.length + 8 + 0x400, async at=>{
                 const key = encodeAnsi(`${ACCEPT_LANGUAGE_KEY}\0`);
                 guest.setBytes(at + 8, key);
-                if (await advapi32('RegOpenKeyExA', [HKEY_CURRENT_USER, at + 8, 0, KEY_READ, at])
+                if (await advapi32(as, 'RegOpenKeyExA',
+                    [HKEY_CURRENT_USER, at + 8, 0, KEY_READ, at])
                     !== ERROR_SUCCESS)
                 {
                     return null;
@@ -435,12 +447,12 @@ export function createOrdinalFunctions(host){
                 guest.setBytes(name, encodeAnsi('AcceptLanguage\0'));
                 const data = name + 16;
                 guest.set32(at + 4, 0x3f0);
-                const status = await advapi32('RegQueryValueExA',
+                const status = await advapi32(as, 'RegQueryValueExA',
                     [handle, name, 0, 0, data, at + 4]);
-                await advapi32('RegCloseKey', [handle]);
+                await advapi32(as, 'RegCloseKey', [handle]);
                 return status === ERROR_SUCCESS ? guest.cstr(data, 0x3f0) : null;
             });
-            const text = stored ?? await defaultLanguage();
+            const text = stored ?? await defaultLanguage(as);
             if ((buffer >>> 0) === 0)
             {
                 guest.set32(countAt, text.length);
@@ -787,7 +799,8 @@ export function createOrdinalFunctions(host){
             sig: 'HANDLE SHAllocShared(LPCVOID lpvData, DWORD dwSize, DWORD dwProcId)',
             /** @param {number[]} args */
             handler: async([data, size, process])=>{
-                const mapping = await kernel32('CreateFileMappingA',
+                const as = asCaller(host);
+                const mapping = await kernel32(as, 'CreateFileMappingA',
                     [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, Math.max(size >>> 0, 1), 0]);
                 if (!mapping)
                 {
@@ -795,20 +808,21 @@ export function createOrdinalFunctions(host){
                 }
                 if (wholeAddress(data) !== 0 && (size >>> 0) !== 0)
                 {
-                    const view = (await kernel32('MapViewOfFile',
+                    const view = (await kernel32(as, 'MapViewOfFile',
                         [mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0])) >>> 0;
                     if (view)
                     {
                         guest.copy(view, wholeAddress(data), size >>> 0);
-                        await kernel32('UnmapViewOfFile', [view]);
+                        await kernel32(as, 'UnmapViewOfFile', [view]);
                     }
                 }
-                if (await isSelf(process))
+                if (await isSelf(as, process))
                 {
                     return wholeAddress(mapping);
                 }
-                const self = await kernel32('GetCurrentProcessId', []);
-                return (await duplicate(mapping, self, process, 0, DUPLICATE_CLOSE_SOURCE)) >>> 0;
+                const self = await kernel32(as, 'GetCurrentProcessId', []);
+                return (await duplicate(as, mapping, self, process, 0,
+                    DUPLICATE_CLOSE_SOURCE)) >>> 0;
             },
         },
 
@@ -817,23 +831,26 @@ export function createOrdinalFunctions(host){
             sig: 'PVOID SHLockShared(HANDLE hShared, DWORD dwProcId)',
             /** @param {number[]} args */
             handler: async([shared, process])=>{
+                const as = asCaller(host);
                 if ((shared >>> 0) === 0)
                 {
                     return 0;
                 }
-                if (await isSelf(process))
+                if (await isSelf(as, process))
                 {
-                    return (await kernel32('MapViewOfFile', [shared, FILE_MAP_ALL_ACCESS, 0, 0, 0]))
+                    return (await kernel32(as, 'MapViewOfFile',
+                        [shared, FILE_MAP_ALL_ACCESS, 0, 0, 0]))
                         >>> 0;
                 }
-                const self = await kernel32('GetCurrentProcessId', []);
-                const local = await duplicate(shared, process, self, 0, 0);
+                const self = await kernel32(as, 'GetCurrentProcessId', []);
+                const local = await duplicate(as, shared, process, self, 0, 0);
                 if (!local)
                 {
                     return 0;
                 }
-                const view = await kernel32('MapViewOfFile', [local, FILE_MAP_ALL_ACCESS, 0, 0, 0]);
-                await kernel32('CloseHandle', [local]);
+                const view = await kernel32(as, 'MapViewOfFile',
+                    [local, FILE_MAP_ALL_ACCESS, 0, 0, 0]);
+                await kernel32(as, 'CloseHandle', [local]);
                 return wholeAddress(view);
             },
         },
@@ -841,7 +858,8 @@ export function createOrdinalFunctions(host){
         SHUnlockShared: {
             sig: 'BOOL SHUnlockShared(LPVOID lpView)',
             /** @param {number[]} args */
-            handler: async([view])=>((await kernel32('UnmapViewOfFile', [view])) ? 1 : 0),
+            handler: async([view])=>((await kernel32(asCaller(host), 'UnmapViewOfFile', [view]))
+                ? 1 : 0),
         },
 
         /**
@@ -852,17 +870,18 @@ export function createOrdinalFunctions(host){
             sig: 'BOOL SHFreeShared(HANDLE hShared, DWORD dwProcId)',
             /** @param {number[]} args */
             handler: async([shared, process])=>{
+                const as = asCaller(host);
                 if ((shared >>> 0) === 0)
                 {
                     return 1;
                 }
-                if (await isSelf(process))
+                if (await isSelf(as, process))
                 {
-                    return (await kernel32('CloseHandle', [shared])) ? 1 : 0;
+                    return (await kernel32(as, 'CloseHandle', [shared])) ? 1 : 0;
                 }
-                const self = await kernel32('GetCurrentProcessId', []);
-                const local = await duplicate(shared, process, self, 0, DUPLICATE_CLOSE_SOURCE);
-                return local && await kernel32('CloseHandle', [local]) ? 1 : 0;
+                const self = await kernel32(as, 'GetCurrentProcessId', []);
+                const local = await duplicate(as, shared, process, self, 0, DUPLICATE_CLOSE_SOURCE);
+                return local && await kernel32(as, 'CloseHandle', [local]) ? 1 : 0;
             },
         },
 
@@ -871,7 +890,8 @@ export function createOrdinalFunctions(host){
                 + 'DWORD dwAccess, DWORD dwOptions)',
             /** @param {number[]} args */
             handler: async([shared, from, to, access, options])=>((shared >>> 0) === 0 ? 0
-                : (await duplicate(shared, from, to, access >>> 0, options >>> 0)) >>> 0),
+                : (await duplicate(asCaller(host), shared, from, to, access >>> 0,
+                    options >>> 0)) >>> 0),
         },
 
         GetAcceptLanguagesA: signed(
@@ -891,11 +911,12 @@ export function createOrdinalFunctions(host){
             sig: 'LONG SHSetWindowBits(HWND hwnd, INT offset, UINT mask, UINT flags)',
             /** @param {number[]} args */
             handler: async([hwnd, offset, mask, flags])=>{
-                const old = (await user32('GetWindowLongA', [hwnd, offset])) >>> 0;
+                const as = asCaller(host);
+                const old = (await user32(as, 'GetWindowLongA', [hwnd, offset])) >>> 0;
                 const next = ((old & ~mask) | (flags & mask)) >>> 0;
                 if (next !== old)
                 {
-                    await user32('SetWindowLongA', [hwnd, offset, next]);
+                    await user32(as, 'SetWindowLongA', [hwnd, offset, next]);
                 }
                 return old;
             },
@@ -911,30 +932,31 @@ export function createOrdinalFunctions(host){
             sig: 'HWND SHSetParentHwnd(HWND hWnd, HWND hWndParent)',
             /** @param {number[]} args */
             handler: async([hwnd, parent])=>{
+                const as = asCaller(host);
                 if ((hwnd >>> 0) === 0)
                 {
                     return 0;
                 }
-                const style = (await user32('GetWindowLongA', [hwnd, GWL_STYLE])) >>> 0;
+                const style = (await user32(as, 'GetWindowLongA', [hwnd, GWL_STYLE])) >>> 0;
                 const kind = style & (WS_CHILD | WS_POPUP);
                 if ((parent >>> 0) === 0)
                 {
                     if ((style & WS_CHILD) !== 0)
                     {
-                        await user32('SetWindowLongA', [hwnd, GWL_STYLE,
+                        await user32(as, 'SetWindowLongA', [hwnd, GWL_STYLE,
                             ((style & ~(WS_CHILD | WS_POPUP)) | WS_POPUP) >>> 0]);
                     }
-                    await user32('SetParent', [hwnd, 0]);
+                    await user32(as, 'SetParent', [hwnd, 0]);
                     return 0;
                 }
                 if (kind !== WS_CHILD)
                 {
-                    await user32('SetWindowLongA', [hwnd, GWL_STYLE,
+                    await user32(as, 'SetWindowLongA', [hwnd, GWL_STYLE,
                         ((style & ~(WS_CHILD | WS_POPUP)) | WS_CHILD) >>> 0]);
-                    await user32('SetParent', [hwnd, parent]);
+                    await user32(as, 'SetParent', [hwnd, parent]);
                     return 0;
                 }
-                return (await user32('SetParent', [hwnd, parent])) >>> 0;
+                return (await user32(as, 'SetParent', [hwnd, parent])) >>> 0;
             },
         },
 
@@ -989,10 +1011,11 @@ export function createOrdinalFunctions(host){
             sig: 'BOOL FDSA_Destroy(FDSA_info *info)',
             /** @param {number[]} args */
             handler: async([info])=>{
+                const as = asCaller(host);
                 const state = fdsa(info);
                 if ((state.flags & FDSA_FLAG_OWN) !== 0)
                 {
-                    await kernel32('LocalFree', [state.mem]);
+                    await kernel32(as, 'LocalFree', [state.mem]);
                     return 0;
                 }
                 return 1;
@@ -1008,13 +1031,15 @@ export function createOrdinalFunctions(host){
             sig: 'DWORD FDSA_InsertItem(FDSA_info *info, DWORD where, const void *block)',
             /** @param {number[]} args */
             handler: async([info, where, block])=>{
+                const as = asCaller(host);
                 const state = fdsa(info);
                 const at = Math.min(where >>> 0, state.count);
                 let mem = state.mem;
                 if (state.count >= state.room)
                 {
                     const room = state.room + state.inc;
-                    const grown = (await kernel32('LocalAlloc', [LMEM_ZEROINIT, room * state.size]))
+                    const grown = (await kernel32(as, 'LocalAlloc',
+                        [LMEM_ZEROINIT, room * state.size]))
                         >>> 0;
                     if (!grown)
                     {
@@ -1023,7 +1048,7 @@ export function createOrdinalFunctions(host){
                     guest.copy(grown, mem, state.count * state.size);
                     if ((state.flags & FDSA_FLAG_OWN) !== 0)
                     {
-                        await kernel32('LocalFree', [mem]);
+                        await kernel32(as, 'LocalFree', [mem]);
                     }
                     mem = grown;
                     guest.set32(info + FDSA.mem, mem);
@@ -1065,25 +1090,26 @@ export function createOrdinalFunctions(host){
             sig: 'HWND SHCreateWorkerWindowA(WNDPROC wndProc, HWND hWndParent, DWORD dwExStyle, '
                 + 'DWORD dwStyle, HMENU hMenu, LONG_PTR wnd_extra)',
             /** @param {number[]} args */
-            handler: ([procedure, parent, exStyle, style, menu, extra])=>
-                scratch(64, async at=>{
+            handler: ([procedure, parent, exStyle, style, menu, extra])=>{
+                const as = asCaller(host);
+                return scratch(64, async at=>{
                     guest.setBytes(at + 40, encodeAnsi('WorkerA\0'));
                     guest.setBytes(at + 48, encodeAnsi('shlwapi.dll\0'));
-                    const instance = await kernel32('GetModuleHandleA', [at + 48]);
-                    if (!await user32('GetClassInfoA', [instance, at + 40, at]))
+                    const instance = await kernel32(as, 'GetModuleHandleA', [at + 48]);
+                    if (!await user32(as, 'GetClassInfoA', [instance, at + 40, at]))
                     {
                         // The class's procedure is user32's own export, as the
                         // program's GetProcAddress finds it.
                         guest.setBytes(at, encodeAnsi('user32.dll\0'));
                         guest.setBytes(at + 16, encodeAnsi('DefWindowProcA\0'));
-                        const procedureAddress = await kernel32('GetProcAddress',
-                            [await kernel32('GetModuleHandleA', [at]), at + 16]);
+                        const procedureAddress = await kernel32(as, 'GetProcAddress',
+                            [await kernel32(as, 'GetModuleHandleA', [at]), at + 16]);
                         const fields = new Uint8Array(40);
                         const view = new DataView(fields.buffer);
                         view.setUint32(4, procedureAddress >>> 0, true);
                         view.setUint32(12, 4, true);
                         view.setUint32(16, instance >>> 0, true);
-                        const cursor = await user32('LoadCursorA', [0, IDC_ARROW]);
+                        const cursor = await user32(as, 'LoadCursorA', [0, IDC_ARROW]);
                         view.setUint32(24, cursor >>> 0, true);
                         view.setUint32(36, at + 40, true);
                         guest.setBytes(at, fields);
@@ -1091,20 +1117,21 @@ export function createOrdinalFunctions(host){
                         {
                             return 0;
                         }
-                        await user32('RegisterClassA', [at]);
+                        await user32(as, 'RegisterClassA', [at]);
                     }
-                    const hwnd = (await user32('CreateWindowExA', [exStyle | WS_EX_WINDOWEDGE,
+                    const hwnd = (await user32(as, 'CreateWindowExA', [exStyle | WS_EX_WINDOWEDGE,
                         at + 40, 0, style, 0, 0, 0, 0, parent, menu, instance, 0])) >>> 0;
                     if (hwnd)
                     {
-                        await user32('SetWindowLongA', [hwnd, 0, extra]);
+                        await user32(as, 'SetWindowLongA', [hwnd, 0, extra]);
                         if (wholeAddress(procedure) !== 0)
                         {
-                            await user32('SetWindowLongA', [hwnd, GWLP_WNDPROC, procedure]);
+                            await user32(as, 'SetWindowLongA', [hwnd, GWLP_WNDPROC, procedure]);
                         }
                     }
                     return hwnd;
-                }),
+                });
+            },
         },
 
         GUIDFromStringA: {
@@ -1192,8 +1219,10 @@ export function createOrdinalFunctions(host){
                 {
                     return 0;
                 }
+                const as = asCaller(host);
                 return scratch(2, async empty=>{
-                    await kernel32('GetPrivateProfileStringW', [app, key, empty, out, room, file]);
+                    await kernel32(as, 'GetPrivateProfileStringW',
+                        [app, key, empty, out, room, file]);
                     return (guest.optionalText(out, true, 0x10000) ?? '').length;
                 });
             },
@@ -1204,7 +1233,8 @@ export function createOrdinalFunctions(host){
                 + 'LPCWSTR filename)',
             /** @param {number[]} args */
             handler: async([app, key, value, file])=>
-                ((await kernel32('WritePrivateProfileStringW', [app, key, value, file])) ? 1 : 0),
+                ((await kernel32(asCaller(host), 'WritePrivateProfileStringW',
+                    [app, key, value, file])) ? 1 : 0),
         },
 
         SHFormatDateTimeA: signed(
@@ -1224,6 +1254,7 @@ export function createOrdinalFunctions(host){
             sig: 'DWORD SHGetObjectCompatFlags(IUnknown *pUnk, const CLSID *clsid)',
             /** @param {number[]} args */
             handler: async([, clsid])=>{
+                const as = asCaller(host);
                 if (wholeAddress(clsid) === 0)
                 {
                     return 0;
@@ -1232,7 +1263,7 @@ export function createOrdinalFunctions(host){
                 const path = encodeAnsi(`${COMPAT_OBJECTS}\\${name}\0`);
                 return scratch(path.length + 80, async at=>{
                     guest.setBytes(at + 80, path);
-                    if (await advapi32('RegOpenKeyExA',
+                    if (await advapi32(as, 'RegOpenKeyExA',
                         [HKEY_LOCAL_MACHINE, at + 80, 0, KEY_READ, at])
                         !== ERROR_SUCCESS)
                     {
@@ -1243,7 +1274,7 @@ export function createOrdinalFunctions(host){
                     for (let index = 0; ; index++)
                     {
                         guest.set32(at + 4, 64);
-                        if (await advapi32('RegEnumValueA',
+                        if (await advapi32(as, 'RegEnumValueA',
                             [key, index, at + 8, at + 4, 0, 0, 0, 0])
                             !== ERROR_SUCCESS)
                         {
@@ -1252,7 +1283,7 @@ export function createOrdinalFunctions(host){
                         flags |= COMPAT_FLAGS[/** @type {keyof typeof COMPAT_FLAGS} */ (
                             guest.cstr(at + 8, 64))] ?? 0;
                     }
-                    await advapi32('RegCloseKey', [key]);
+                    await advapi32(as, 'RegCloseKey', [key]);
                     return flags >>> 0;
                 });
             },
@@ -1265,8 +1296,8 @@ export function createOrdinalFunctions(host){
         SHGetShellKey: {
             sig: 'HKEY SHGetShellKey(DWORD flags, LPCWSTR sub_key, BOOL create)',
             /** @param {number[]} args */
-            handler: async([flags, subKey, create])=>(await shellKey(flags, subKey, create !== 0))
-                >>> 0,
+            handler: async([flags, subKey, create])=>(await shellKey(asCaller(host), flags, subKey,
+                create !== 0)) >>> 0,
         },
 
         SKGetValueW: {
@@ -1274,14 +1305,15 @@ export function createOrdinalFunctions(host){
                 + 'void *data, DWORD *count)',
             /** @param {number[]} args */
             handler: async([flags, subKey, value, type, data, count])=>{
-                const key = await shellKey(flags, subKey, false);
+                const as = asCaller(host);
+                const key = await shellKey(as, flags, subKey, false);
                 if (!key)
                 {
                     return fromWin32(2);
                 }
-                const status = await advapi32('RegQueryValueExW',
+                const status = await advapi32(as, 'RegQueryValueExW',
                     [key, value, 0, type, data, count]);
-                await advapi32('RegCloseKey', [key]);
+                await advapi32(as, 'RegCloseKey', [key]);
                 return fromWin32(status);
             },
         },
@@ -1291,13 +1323,15 @@ export function createOrdinalFunctions(host){
                 + 'void *data, DWORD count)',
             /** @param {number[]} args */
             handler: async([flags, subKey, value, type, data, count])=>{
-                const key = await shellKey(flags, subKey, true);
+                const as = asCaller(host);
+                const key = await shellKey(as, flags, subKey, true);
                 if (!key)
                 {
                     return E_FAIL;
                 }
-                const status = await advapi32('RegSetValueExW', [key, value, 0, type, data, count]);
-                await advapi32('RegCloseKey', [key]);
+                const status = await advapi32(as, 'RegSetValueExW',
+                    [key, value, 0, type, data, count]);
+                await advapi32(as, 'RegCloseKey', [key]);
                 return fromWin32(status);
             },
         },
@@ -1306,13 +1340,14 @@ export function createOrdinalFunctions(host){
             sig: 'HRESULT SKDeleteValueW(DWORD flags, LPCWSTR subkey, LPCWSTR value)',
             /** @param {number[]} args */
             handler: async([flags, subKey, value])=>{
-                const key = await shellKey(flags, subKey, false);
+                const as = asCaller(host);
+                const key = await shellKey(as, flags, subKey, false);
                 if (!key)
                 {
                     return fromWin32(2);
                 }
-                const status = await advapi32('RegDeleteValueW', [key, value]);
-                await advapi32('RegCloseKey', [key]);
+                const status = await advapi32(as, 'RegDeleteValueW', [key, value]);
+                await advapi32(as, 'RegCloseKey', [key]);
                 return fromWin32(status);
             },
         },
@@ -1323,11 +1358,12 @@ export function createOrdinalFunctions(host){
                 + 'void **data, DWORD *count)',
             /** @param {number[]} args */
             handler: async([flags, subKey, value, type, dataOut, count])=>{
+                const as = asCaller(host);
                 if (wholeAddress(dataOut) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const key = await shellKey(flags, subKey, false);
+                const key = await shellKey(as, flags, subKey, false);
                 if (!key)
                 {
                     return fromWin32(2);
@@ -1335,24 +1371,24 @@ export function createOrdinalFunctions(host){
                 try
                 {
                     return await scratch(4, async size=>{
-                        let status = await advapi32('RegQueryValueExW',
+                        let status = await advapi32(as, 'RegQueryValueExW',
                             [key, value, 0, type, 0, size]);
                         if (status !== ERROR_SUCCESS)
                         {
                             return fromWin32(status);
                         }
                         const length = guest.u32(size);
-                        const block = (await kernel32('LocalAlloc',
+                        const block = (await kernel32(as, 'LocalAlloc',
                             [LMEM_ZEROINIT, length + 2])) >>> 0;
                         if (!block)
                         {
                             return E_OUTOFMEMORY;
                         }
-                        status = await advapi32('RegQueryValueExW',
+                        status = await advapi32(as, 'RegQueryValueExW',
                             [key, value, 0, type, block, size]);
                         if (status !== ERROR_SUCCESS)
                         {
-                            await kernel32('LocalFree', [block]);
+                            await kernel32(as, 'LocalFree', [block]);
                             return fromWin32(status);
                         }
                         guest.setPtr(dataOut, block);
@@ -1365,7 +1401,7 @@ export function createOrdinalFunctions(host){
                 }
                 finally
                 {
-                    await advapi32('RegCloseKey', [key]);
+                    await advapi32(as, 'RegCloseKey', [key]);
                 }
             },
         },

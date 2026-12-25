@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { asCaller } from '../after-wait.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 
 /**
@@ -75,6 +76,8 @@ const CURRENT_PROCESS = 0xffffffff;
  *           guest can be sent to: the stub a woken thread returns through.
  * @property {(call: { entry: number, args: number[], thread: any }) => Promise<number>} callGuest
  * @property {() => any} currentThread
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {(api: string, detail: string) => void} [divergence]
@@ -140,6 +143,7 @@ export function createApcs(host){
      * @param {any} thread
      */
     const deliver = async thread=>{
+        const resumed = asCaller(host);
         const queue = queueOf(thread);
         // What the wait the routines ended answers, where it is not
         // WAIT_IO_COMPLETION itself (`waitWith`'s `answer`).
@@ -154,7 +158,7 @@ export function createApcs(host){
             // A bigint among them is a 64-bit caller's parameter, whole: the bridge widens it.
             await host.callGuest({ entry: routine, args: /** @type {number[]} */ (args), thread });
         }
-        return answer ? answer() : WAIT_IO_COMPLETION;
+        return answer ? resumed(answer) : WAIT_IO_COMPLETION;
     };
 
     /** @type {number} */
