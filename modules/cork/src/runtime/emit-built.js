@@ -19,6 +19,7 @@
  */
 
 import { digestOfText } from '../hash.js';
+import { sameHash } from '../region-hash.js';
 import { emitRegionTo, finishModule, prepareModule } from '../emit/region.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
@@ -229,7 +230,7 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
             return;
         }
         const { entryTop, checked, copies, precision, floats, ownWindows, frameFallback } = job;
-        const { entry, hash } = 'region' in job ? job.region : job;
+        const { entry } = 'region' in job ? job.region : job;
         try
         {
             const found = replay?.take?.(index, under, m);
@@ -245,7 +246,7 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
             else
             {
                 const region = 'region' in job ? job.region : replay?.form(index);
-                if (!region || region.hash !== hash)
+                if (!region || !sameHash(region, 'region' in job ? job.region : job))
                 {
                     changed(index);
                     return;
@@ -322,7 +323,8 @@ export function relinkPages(buffer, layout, pages){
 }
 
 /**
- * @typedef {{entry: number, entryTop: number, hash: string, checked?: boolean,
+ * @typedef {{entry: number, entryTop: number, readonly hash: string, hashHigh?: number,
+ *     hashLow?: number, checked?: boolean,
  *     frameFallback?: number, ownWindows?: boolean, copies?: boolean,
  *     precision?: import('../emit/region.js').X87Precision, floats?: boolean,
  *     targets?: [number, number[]][], stops?: number[], bases?: [number, number][],

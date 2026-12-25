@@ -13,7 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
-import { formRegion, hashRegion, laneText, lanesAre, lanesNumber, mixLanes, startLanes }
+import { formRegion, hashRegion, lanesText, lanesAre, lanesNumber, mixLanes, startLanes }
     from '../region.js';
 import { machine, piece, random } from '../testing/seeded-pieces.js';
 import { createCodeWrites } from './code-writes.js';
@@ -257,7 +257,7 @@ test('a hash is told from its lanes as from its text, a look\'s number moves wit
     const mixed = bytes=>{
         startLanes();
         bytes.forEach(mixLanes);
-        return laneText(2) + laneText(0);
+        return lanesText();
     };
     const seen = new Set();
     for (let round = 0; round < 300; round++)

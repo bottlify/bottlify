@@ -11,6 +11,7 @@
  * its count and what is in it, a list that can be absent its count plus one.
  */
 
+import { hashText, highOf, lowOf } from '../region-hash.js';
 import { WordPage } from './record-words.js';
 
 /** @typedef {import('./first-batch.js').FirstJob} FirstJob */
@@ -230,7 +231,8 @@ export function writeFirsts(firsts){
         {
             continue;
         }
-        page.put(text.push(first.hash) - 1);
+        page.put(highOf(first));
+        page.put(lowOf(first));
         page.put(first.x87 ? 1 : 0);
         putAddresses(first.stops);
         putBases(first.bases);
@@ -287,7 +289,7 @@ export class FirstReader {
         {
             return;
         }
-        this.hash = text[row.take()];
+        this.hash = hashText(row.take(), row.take());
         this.x87 = row.take() !== 0;
         this.stops = row.addresses();
         this.bases = row.bases();

@@ -26,6 +26,7 @@
  */
 
 import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from '../hash.js';
+import { hashText, hexWord } from '../region-hash.js';
 import { BASES, CLOSED, CUT, ENTRY_TOP, EXPORT, FALLBACK, FLAGS, FROM, HASH, HEADER, INSTRUCTIONS,
     KEY, LABELS, LINKED, OPTIONS, PRIVATE, SHAPED, STOPS, TARGETS, VERSION, WORDS, WordPage,
     exportNameOf, lengthOf, numbersOf, pairsOf, placeOf } from './record-words.js';
@@ -269,18 +270,6 @@ function finish(key, options, shape, module, inPlace){
     return out;
 }
 
-/** Eight hexadecimal digits of a string as a word, 0 for none there. @param {string} digits
- * @param {number} from */
-function hexWord(digits, from){
-    let word = 0;
-    for (let i = from; i < from + 8 && i < digits.length; i++)
-    {
-        const code = digits.charCodeAt(i) | 0x20;
-        word = word << 4 | (code > 0x39 ? code - 0x57 : code - 0x30);
-    }
-    return word;
-}
-
 /** @param {number} at @param {string} hash  sixteen digits, or none */
 function putHash(at, hash){
     page.words[at] = hexWord(hash, 0);
@@ -288,8 +277,7 @@ function putHash(at, hash){
 }
 
 /** @param {Uint32Array} words @param {number} at */
-const hashAt = (words, at)=>words[at].toString(16).padStart(8, '0')
-    + words[at + 1].toString(16).padStart(8, '0');
+const hashAt = (words, at)=>hashText(words[at], words[at + 1]);
 
 /** @param {RegionShape} shape */
 function putShape(shape){
