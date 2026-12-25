@@ -305,6 +305,32 @@ export function serveGraphics(scope, deps){
     /** @type {import('../../cache/scratch.js').Hold} */
     const holdBackend = (key, length, asked)=>(backendCache
         ? backendCache.space.hold(key, length, asked) : hold?.(key, length, asked) ?? null);
+    /**
+     * HUNT (Doom 3's load hung in Chrome on a Mac, a629631c8): every five seconds the console has
+     * what a root stands on, and a root that read nothing since the last look reads its ring here:
+     * records it then takes had come with no wake.
+     *
+     * @param {any} receiver @param {string} api @param {any} backend
+     * @param {any} latency
+     */
+    const hunt = (receiver, api, backend, latency)=>{
+        let last = -1;
+        const timer = setInterval(()=>{
+            if (receiver.closed())
+            {
+                clearInterval(timer);
+                return;
+            }
+            const at = receiver.standing(false);
+            const still = at.batches === last;
+            const said = still ? receiver.standing(true) : at;
+            last = said.batches;
+            console.warn(`HUNT ${api} ${JSON.stringify({ ...said, still,
+                uploads: backend.uploadsNow?.(), latency: latency.diagnostics(),
+                rooms: backendRooms.figures().refused, reserve: reserve.line() })}`);
+        }, Number(/** @type {any} */ (globalThis).process?.env.HUNT_MS ?? 5000));
+        /** @type {any} */ (timer).unref?.();
+    };
     /** What every root and the backend fall back on where a frame's room is refused. */
     const reserve = createReserve(holdBackend);
     const backendRooms = createScratches(holdBackend, reserve);
@@ -1201,6 +1227,7 @@ export function serveGraphics(scope, deps){
         };
         group.ends.add(end);
         receivers.set(receiver, end);
+        hunt(receiver, api, backend, latency);
         // Driven, a root's rings are read by `take`, its close found there.
         receiver.served().then(()=>(driven ? undefined : end()), ()=>{
             group.order.broke();
