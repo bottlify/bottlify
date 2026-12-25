@@ -1526,6 +1526,25 @@ export function createCorkHost(config){
         return /** @type {NonNullable<typeof section>} */ (section).outside(ask);
     };
     /**
+     * Pins the space's frames of a range, brought back where they are out as an access has them:
+     * null, or why they are not. `later` is another thread at one of them, or no page ready yet:
+     * asked again with room made. Taken for a refusal, a range on its way out was lent to no one
+     * and the graphics worker read zeros for it.
+     *
+     * @param {number} from @param {number} bytes
+     */
+    const pinRefused = (from, bytes)=>{
+        const first = /** @type {NonNullable<typeof frames>} */ (frames).pin(from, bytes);
+        return first === 'ok' ? null : first === 'later' ? pinLater(from, bytes) : first;
+    };
+    /** `pinRefused` asked again, apart as its closure is: a hold asks for each page of a draw.
+     * @param {number} from @param {number} bytes */
+    const pinLater = (from, bytes)=>{
+        const answer = roomFor(Math.ceil(bytes / 0x10000),
+            ()=>/** @type {NonNullable<typeof frames>} */ (frames).pin(from, bytes));
+        return answer === 'ok' ? null : typeof answer === 'string' ? answer : answer.refused;
+    };
+    /**
      * What Cellar answers a call that waits for the threads inside a section, asked outside
      * this one's where only the call is in it: where it changes how a space's run is read
      * this thread knows, as the call ends its turn (`followRun`).
@@ -5527,7 +5546,7 @@ export function createCorkHost(config){
                 {
                     continue;
                 }
-                if (frames && frames.pin(page * 4096, 4096) !== 'ok')
+                if (frames && pinRefused(page * 4096, 4096) !== null)
                 {
                     success = false;
                     break;
@@ -5840,14 +5859,10 @@ export function createCorkHost(config){
                 return true;
             }
             const [asked, bytes] = [start, endFrame - start];
-            const pin = ()=>frames.pin(asked, bytes);
-            // Its frames may be out: brought back, with room made for them, as an access has them.
-            const first = pin();
-            const answer = first === 'later' ? roomFor(bytes / 0x10000, pin) : first;
-            if (answer !== 'ok')
+            const refused = pinRefused(asked, bytes);
+            if (refused !== null)
             {
-                lose(`the range at 0x${low.toString(16)} could not be pinned (${
-                    typeof answer === 'string' ? answer : answer.refused})`);
+                lose(`the range at 0x${low.toString(16)} could not be pinned (${refused})`);
                 return false;
             }
             // Keep disjoint intervals with one pin per frame. Pin the new
