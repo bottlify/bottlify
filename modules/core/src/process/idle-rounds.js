@@ -111,13 +111,19 @@ export function idleRounds({ now = ()=>performance.now() } = {}){
             }
         },
 
-        /** Every round by its reason, and the longest row that never waited. */
+        /**
+         * Every round by its reason, and of the longest row that never waited its rounds, its
+         * milliseconds and its reasons (`row due`). Numbers alone, one deep: what prints a
+         * layer's figures leaves out what lies deeper.
+         *
+         * @returns {Record<string, number>}
+         */
         report(){
-            /** @param {number} from */
-            const named = from=>Object.fromEntries(NAMES.map((name, at)=>[name, all[from + at]])
-                .filter(([, count])=>count !== 0));
-            return { rounds: named(0),
-                longest: { rounds: most, ms: Math.round(times[2]), by: named(longest) } };
+            /** @param {number} from @param {string} before */
+            const named = (from, before)=>NAMES.map((name, at)=>[`${before}${name}`,
+                all[from + at]]).filter(([, count])=>count !== 0);
+            return Object.fromEntries([...named(0, ''), ['row', most],
+                ['row ms', Math.round(times[2])], ...named(longest, 'row ')]);
         },
     };
 }
