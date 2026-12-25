@@ -1086,7 +1086,7 @@
  "modules/cork/src/machine.js": 3,
  "modules/cork/src/region-module.js": 2,
  "modules/cork/src/region-switch64.js": 2,
- "modules/cork/src/region.js": 16,
+ "modules/cork/src/region.js": 15,
  "modules/cork/src/runtime/block-profile.js": 1,
  "modules/cork/src/runtime/cache.js": 4,
  "modules/cork/src/runtime/code-writes.js": 3,

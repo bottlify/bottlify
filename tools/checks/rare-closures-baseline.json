@@ -2033,9 +2033,6 @@
   "layRecord",
   "shapeOfWords"
  ],
- "modules/cork/src/runtime/code-writes.js": [
-  "formableFrom"
- ],
  "modules/cork/src/runtime/copies.js": [
   "(anonymous)"
  ],
@@ -2050,7 +2047,6 @@
   "formFirst"
  ],
  "modules/cork/src/runtime/forming.js": [
-  "(anonymous)",
   "formOn"
  ],
  "modules/cork/src/runtime/gone-regions.js": [
@@ -2090,7 +2086,6 @@
   "compileStored",
   "lookUpOn",
   "recordMissing",
-  "regionOfRecord",
   "storedModule",
   "summaryKept"
  ],
