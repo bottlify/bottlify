@@ -24,6 +24,7 @@ import { atWorkspaceEnd, openTables, closeTables, i32Room, i32Table, lastingI32T
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
 import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
 import { decode, decodeScratch, isX87Opcode } from './decode/decoder.js';
+import { whole } from './whole.js';
 import { switchTable64 } from './region-switch64.js';
 import { translatesLong } from './emit/long-ops.js';
 import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
@@ -2943,10 +2944,10 @@ function newForming(){
 
     /**
      * @param {(address: number) => number} given  `read`
-     * @param {number} entry @param {Parameters<typeof formRegion>[2]} options
+     * @param {number} asks  the entry @param {Parameters<typeof formRegion>[2]} options
      * @returns {Region}
      */
-    const run = (given, entry, { maxBlocks = REGION_BLOCKS, maxBytes = REGION_BYTES,
+    const run = (given, asks, { maxBlocks = REGION_BLOCKS, maxBytes = REGION_BYTES,
         translatable: answers = ALWAYS, leafCalls = true, callTargets: hotTargets, shared,
         helpers = true, leafBlocks = LEAF_BLOCKS, leafBytes = LEAF_BYTES,
         formDepth = FORM_DEPTH, predictedRoom = PREDICTED_ROOM,
@@ -2955,6 +2956,7 @@ function newForming(){
         translates: emitted, baseOf: base, slotHelpers = true, coldReach: reach = COLD_REACH,
         stops, ran: hasRun, records: recording = true, workspace: borrowed } = {})=>
     {
+        const entry = whole(asks);
         source = given;
         asked = answers;
         mode = decoding;
@@ -3019,7 +3021,7 @@ function newForming(){
         const tables = [];
 
         do {
-            const start = candidate;
+            const start = whole(candidate);
             /** @type {List | number[] | undefined} */
             let leaf;
             if (calling)
@@ -3845,11 +3847,11 @@ function exitRecord(probe, kind, next, target, fallthrough){
     targets.length = fallthrough !== undefined ? 2 : target !== undefined ? 1 : 0;
     if (target !== undefined)
     {
-        targets[0] = target;
+        targets[0] = whole(target);
     }
     if (fallthrough !== undefined)
     {
-        targets[1] = fallthrough;
+        targets[1] = whole(fallthrough);
     }
     return exit;
 }
