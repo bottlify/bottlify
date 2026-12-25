@@ -97,8 +97,11 @@ export function watchDraws({ device }){
     const drawn = at=>{
         /** @type {Map<string, string>} */
         const textures = new Map();
+        /** @type {string[]} */
         const samplers = [];
+        /** @type {(string | number)[]} */
         const uniforms = [];
+        /** @type {(string | number)[]} */
         const others = [];
         at.groups.forEach((/** @type {any} */ bound, /** @type {number} */ index)=>{
             const layout = bound.group?.descriptor?.layout?.descriptor?.entries ?? [];
