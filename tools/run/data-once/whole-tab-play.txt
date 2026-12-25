@@ -1,0 +1,119 @@
+# Doom 3's tab whole, over a minute into the level, after two full collections of every heap: cloud/zero eef5c24fa as shipped, Cellar a35864f, WebKitGTK 2.52.6, 512 MB, one run
+# Rows of the first part add up to the process (up to 20 MB of overlap at a page); h0 the engine's thread, h1 graphics', h2 the translator's, h3 the page's, h4 the log's. Made by owners.mjs of 11401550c.
+the process  1311.8 MB
+  593.1  pieces given out
+  319.9  THE BOTTLE
+  160.6  MACHINE CODE
+  144.3  files, read only
+   80.8  empty beside them on their pages, and pages all empty
+   23.3  libpas's own tables
+    7.6  nameless, not libpas's: smaller
+    7.5    (of it pages all empty)
+    1.1  written pages of libraries
+    1.1  written pages of [heap]
+    0.1  written pages of [stack]
+    0.0  rest of large pieces' pages
+ 1331.9  the rows together
+
+HEAPS h0(4104) h1(1953) h2(637) h3(124) h4(78)
+
+PIECES GIVEN OUT, by group and thread (MB resident, pieces)
+  116.9     7517 1 cells of JavaScript (16 KB blocks) | h0(4104) 67.5, h1(1953) 31.6, h2(637) 11.1, h3(124) 4.2
+  108.4   368687 2 records of FTL code | h2(637) 55.6, h0(4104) 38.3, h1(1953) 14.4, none 0.1
+   34.3   144745 3 records of DFG code | h0(4104) 20.7, h2(637) 7.7, h1(1953) 5.3, h4(78) 0.4
+  116.1   526901 4 records of baseline code, inline caches, metadata | h2(637) 46.5, h0(4104) 42.9, h1(1953) 20.8, h3(124) 4.2
+  100.5   711064 5 bytecode, source and its tables | h0(4104) 74.8, h1(1953) 14.4, h2(637) 8.6, h3(124) 1.8
+   62.6   110133 6 wasm: modules, callees, instances | h0(4104) 58.7, h1(1953) 2.0, h2(637) 1.8, h3(124) 0.0
+   13.7     4286 7 typed arrays and buffers | h1(1953) 7.5, h0(4104) 4.1, h2(637) 2.0, h3(124) 0.0
+   27.4    66346 8 storage of large objects, arrays, maps | h0(4104) 20.1, h1(1953) 5.2, h2(637) 1.1, h3(124) 0.8
+    8.8    16290 9 the rest of the engine and the page | h3(124) 5.8, h0(4104) 1.5, h1(1953) 1.0, h2(637) 0.2
+    4.6    54816 99 untold | none 4.6
+blocks no collection has met 621
+two could claim   136.3
+
+BY OWNER
+  116.9     7517 JavaScript cells: blocks | h0(4104) 67.5, h1(1953) 31.6, h2(637) 11.1, h3(124) 4.2
+  105.8   351224 FTL::JITCode | h2(637) 54.5, h0(4104) 37.2, h1(1953) 14.1, none 0.1
+   96.0   452056 cell FunctionCodeBlock | h2(637) 43.2, h0(4104) 30.2, h1(1953) 17.7, h3(124) 3.6
+   44.7   473266 cell UnlinkedFunctionCodeBlock | h0(4104) 30.7, h1(1953) 7.3, h2(637) 6.4, h3(124) 0.2
+   43.2    65829 cell WebAssemblyFunction | h0(4104) 40.1, h1(1953) 1.7, h2(637) 1.4, h3(124) 0.0
+   34.3   144677 DFG::JITCode | h0(4104) 20.7, h2(637) 7.7, h1(1953) 5.3, h4(78) 0.4
+   25.6    59650 cell WebAssemblyModuleRecord | h0(4104) 24.3, h2(637) 0.6, h1(1953) 0.5, h3(124) 0.1
+   21.1    27884 cell Structure | h0(4104) 16.3, h1(1953) 3.6, h3(124) 0.7, h2(637) 0.3
+   19.3    43648 cell JSWebAssemblyModule | h0(4104) 18.6, h2(637) 0.4, h1(1953) 0.3, h3(124) 0.0
+   13.2    54571 BaselineJITCode | h0(4104) 7.6, h2(637) 3.3, h1(1953) 2.2, h3(124) 0.1
+   11.3    10395 cell FunctionExecutable | h0(4104) 7.8, h1(1953) 2.3, h2(637) 0.9, h4(78) 0.3
+    9.9      900 cell JSGenericTypedArrayView<JSC::Uint8Adaptor> | h1(1953) 7.1, h2(637) 1.4, h0(4104) 1.3, h3(124) 0.0
+    9.2    83181 cell SymbolTable | h0(4104) 5.3, h1(1953) 3.2, h3(124) 0.3, h2(637) 0.2
+    7.2     9904 IsoSubspace | h3(124) 5.7, h0(4104) 0.7, h1(1953) 0.5, h2(637) 0.2
+    5.8    10054 cell UnlinkedModuleProgramCodeBlock | h0(4104) 4.9, h1(1953) 0.8, h3(124) 0.0, h4(78) 0.0
+    4.5    66058 cell UnlinkedFunctionExecutable | h0(4104) 3.2, h1(1953) 0.7, h3(124) 0.3, h2(637) 0.3
+    3.8    54813 UNTOLD | none 3.8
+    2.4    24175 cell JSString | h0(4104) 1.3, h1(1953) 0.8, h2(637) 0.1, h3(124) 0.0
+    2.3    14712 B3::DataSection | h2(637) 1.0, h0(4104) 1.0, h1(1953) 0.3, h3(124) 0.0
+    2.1     1338 cell JSModuleRecord | h0(4104) 1.8, h4(78) 0.1, h3(124) 0.1, h1(1953) 0.1
+    1.9    10883 cell PropertyTable | h0(4104) 1.4, h1(1953) 0.3, h2(637) 0.1, h3(124) 0.1
+    1.5     1839 cell SparseArrayValueMap | h0(4104) 0.7, h2(637) 0.6, h1(1953) 0.1, h3(124) 0.0
+    1.1     1260 cell JSGenericTypedArrayView<JSC::Int32Adaptor> | h0(4104) 0.6, h2(637) 0.4, h1(1953) 0.1, h3(124) 0.0
+    1.0     1112 cell JSArrayBuffer | h0(4104) 0.8, h1(1953) 0.1, h2(637) 0.1, h3(124) 0.0
+    1.0      684 cell JSGenericTypedArrayView<JSC::Float64Adaptor> | h0(4104) 0.8, h2(637) 0.2, h1(1953) 0.0, h3(124) 0.0
+    0.8     8324 cell NativeExecutable | h0(4104) 0.6, h1(1953) 0.1, h2(637) 0.0, h3(124) 0.0
+    0.8     2667 WeakGCMap<StructureTransitionTable::Hash::Key, Structure, StructureTransitionTab | h0(4104) 0.5, h1(1953) 0.1, h2(637) 0.0, h3(124) 0.0
+    0.7        3 UNTOLD over 64 KB | none 0.7
+    0.6      684 cell JSSourceCode | h0(4104) 0.6, h1(1953) 0.0, h3(124) 0.0
+    0.5      158 SlotVisitor | h1(1953) 0.3, h0(4104) 0.1, h4(78) 0.0, h3(124) 0.0
+    0.4     1415 StringSourceProvider | h0(4104) 0.3, h1(1953) 0.0, h2(637) 0.0, h3(124) 0.0
+    0.4     2044 cell ModuleProgramCodeBlock | h3(124) 0.3, h4(78) 0.1
+    0.4      127 cell JSGenericTypedArrayView<JSC::Uint32Adaptor> | h0(4104) 0.4, h2(637) 0.0, h1(1953) 0.0
+    0.4      192 cell JSWeakMap | h1(1953) 0.3, h0(4104) 0.1, h3(124) 0.0, h2(637) 0.0
+    0.3     2438 dead cell SymbolTable | h3(124) 0.3, h4(78) 0.0, h1(1953) 0.0, h0(4104) 0.0
+    0.3     1743 cell RegExp | h2(637) 0.2, h0(4104) 0.1, h1(1953) 0.0
+    0.2      368 dead cell JSModuleRecord | h3(124) 0.2
+    0.2      613 JITThunks | h0(4104) 0.1, h1(1953) 0.0, h3(124) 0.0, h4(78) 0.0
+    0.2     1738 dead cell UnlinkedModuleProgramCodeBlock | h3(124) 0.2
+    0.2      675 dead cell FunctionCodeBlock | h4(78) 0.1, h0(4104) 0.0, h1(1953) 0.0, h3(124) 0.0
+    0.2       54 cell JSGenericTypedArrayView<JSC::Float32Adaptor> | h0(4104) 0.1, h1(1953) 0.1
+    0.2      662 cell JSModuleNamespaceObject | h0(4104) 0.2
+    0.2       22 cell JSGenericTypedArrayView<JSC::Int16Adaptor> | h0(4104) 0.1, h1(1953) 0.1, h2(637) 0.0
+    0.1     4756 NativeJITCode | h0(4104) 0.0, h3(124) 0.0, h1(1953) 0.0, h2(637) 0.0
+    0.1     1217 dead cell UnlinkedFunctionCodeBlock | h4(78) 0.1, h3(124) 0.1, h1(1953) 0.0
+    0.1      132 RegExpCache | h4(78) 0.1, h0(4104) 0.0, h1(1953) 0.0, h3(124) 0.0
+    0.1      743 SharedTaskFunctor<void (CCallHelpers&, FTL::LazySlowPath::GenerationParams&), FT | h0(4104) 0.1, h2(637) 0.0, h1(1953) 0.0
+    0.1      413 dead cell PropertyTable | h3(124) 0.0, h0(4104) 0.0, h4(78) 0.0, h2(637) 0.0
+    0.1      898 SharedTaskFunctor<void (CCallHelpers&, FTL::LazySlowPath::GenerationParams&), FT | h0(4104) 0.0, h1(1953) 0.0, h2(637) 0.0, h3(124) 0.0
+    0.1       15 cell JSWeakSet | h0(4104) 0.1, h1(1953) 0.0
+    0.1      954 ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSet> | h0(4104) 0.0, h4(78) 0.0, h1(1953) 0.0, h2(637) 0.0
+    0.1        8 FunctionParameters | h0(4104) 0.1
+    0.1      598 FastMallocAlignedMemoryAllocator | h3(124) 0.0, h0(4104) 0.0, h1(1953) 0.0, h4(78) 0.0
+    0.0      209 ScopeNode | h0(4104) 0.0, h3(124) 0.0, h1(1953) 0.0
+    0.0      342 SharedTaskFunctor<void (CCallHelpers&, FTL::LazySlowPath::GenerationParams&), FT | h0(4104) 0.0, h1(1953) 0.0, h2(637) 0.0, h3(124) 0.0
+    0.0      486 cell JSWebAssemblyGlobal | h0(4104) 0.0
+    0.0      480 SharedTaskFunctor<void (CCallHelpers&, FTL::LazySlowPath::GenerationParams&), FT | h0(4104) 0.0, h2(637) 0.0, h1(1953) 0.0, h3(124) 0.0
+    0.0       67 DFG::SlowPathGenerator | h0(4104) 0.0, h1(1953) 0.0, h2(637) 0.0
+    0.0      407 dead cell JSString | h3(124) 0.0, h1(1953) 0.0, h0(4104) 0.0, h4(78) 0.0
+    0.0      191 PreciseSubspace | h0(4104) 0.0
+
+OWNED BY DEAD CELLS
+    0.3     2438 dead cell SymbolTable small | h3(124) 0.3, h4(78) 0.0, h1(1953) 0.0, h0(4104) 0.0
+    0.2      368 dead cell JSModuleRecord small | h3(124) 0.2
+    0.2     1738 dead cell UnlinkedModuleProgramCodeBlock small | h3(124) 0.2
+    0.2      675 dead cell FunctionCodeBlock small | h4(78) 0.1, h0(4104) 0.0, h1(1953) 0.0, h3(124) 0.0
+    0.1     1217 dead cell UnlinkedFunctionCodeBlock small | h4(78) 0.1, h3(124) 0.1, h1(1953) 0.0
+    0.1      413 dead cell PropertyTable small | h3(124) 0.0, h0(4104) 0.0, h4(78) 0.0, h2(637) 0.0
+    0.0      407 dead cell JSString small | h3(124) 0.0, h1(1953) 0.0, h0(4104) 0.0, h4(78) 0.0
+    0.0      376 dead cell JSFinalObject small | h0(4104) 0.0, h1(1953) 0.0, h2(637) 0.0, h3(124) 0.0
+    0.0      168 dead cell UnlinkedFunctionExecutable small | h3(124) 0.0, h4(78) 0.0
+    0.0        9 dead cell JSGenericTypedArrayView<JSC::Uint8Adaptor> small | h3(124) 0.0, h2(637) 0.0, h0(4104) 0.0
+    0.0       10 dead cell JSGenericTypedArrayView<JSC::Int32Adaptor> small | h2(637) 0.0, h0(4104) 0.0
+    0.0       17 dead cell JSCellButterfly small | h0(4104) 0.0, h1(1953) 0.0
+    0.0       14 dead cell JSWeakMap small | h3(124) 0.0, h4(78) 0.0
+    0.0        8 dead cell NativeExecutable small | h3(124) 0.0, h4(78) 0.0
+    0.0        1 dead cell SparseArrayValueMap small | h3(124) 0.0
+    0.0        6 dead cell JSDataViewPrototype small | h0(4104) 0.0, h3(124) 0.0, h1(1953) 0.0
+    0.0        3 dead cell Structure small | h3(124) 0.0, h4(78) 0.0
+    0.0        3 dead cell JSSet small | h0(4104) 0.0, h1(1953) 0.0
+    0.0        2 dead cell WebAssemblyMemoryPrototype small | h3(124) 0.0
+    0.0        2 dead cell JSWebAssemblyMemory small | h3(124) 0.0
+    0.0        1 dead cell JSGenericTypedArrayView<JSC::Uint16Adaptor> small | h0(4104) 0.0
+    0.0        1 dead cell NumberConstructor small | h1(1953) 0.0
+    0.0        1 dead cell DatePrototype small | h0(4104) 0.0
