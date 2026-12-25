@@ -60,8 +60,9 @@ import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
+    forgetAligned,
     fixedFrameMiss, isStackPointer, leftUnwritten,
-    pastRun, planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
+    planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
     registersChanged, registerValues,
     stackWindow,
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd,
@@ -87,7 +88,6 @@ const I64_ADD = 0x7c;
 const I64_EXTEND_U = 0xad;
 const I64_LT_U = 0x54;
 const I64_EQ = 0x51;
-const I64_SUB = 0x7d;
 const I64_NE = 0x52;
 const I64_SHR_U = 0x88;
 const I64_WRAP = 0xa7;
@@ -330,7 +330,7 @@ const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
     fixedBits: 20, frameMiss: 21, frameWhy: 22, pageLow: 23, pageHigh: 24, openPage: 25,
     pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30, runTop: 31,
-    switchIndex: 32 };
+    switchIndex: 32, stackWas: 33 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -1307,6 +1307,20 @@ function emptyReturn(context, b, slotAt, code){
 }
 
 /**
+ * Whether the esp pushed lies off the thread's stack as `writeStackBounds` names it, its top
+ * still on it, in its place.
+ *
+ * @param {Body} b @param {import('./bases.js').Bases} bases
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ */
+function offStack(b, bases, layout){
+    const stackLo = /** @type {number} */ (layout.stackLo);
+    atState(bases, b).loadAt('i32', stackLo).op(I32.sub);
+    atState(bases, b).loadAt('i32', /** @type {number} */ (layout.stackHi));
+    atState(bases, b).loadAt('i32', stackLo).op(I32.sub).op(I32.gtU);
+}
+
+/**
  * The function a module's transfer tail-calls on a miss of the hash, with the
  * budget left, the state written back into the block: it runs the interpreter
  * tier in wasm in place of leaving, through the table's `TIER_SLOT` -- the flag
@@ -1363,13 +1377,16 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
         .localGet(left).i32const(0).op(I32.gtS).op(I32.and);
     if (inRun)
     {
-        // The tier may have moved esp where a region's plain accesses do not reach.
-        const long = width.bits === 64;
-        atState(bases, b).loadAt(value, layout.regs + 4 * width.slot);
-        long ? b.i64const(NULL_RANGE).op(I64_SUB) : b.i32const(NULL_RANGE).op(I32.sub);
-        atState(bases, b).loadAt('i32', /** @type {number} */ (layout.runTop));
-        long ? b.op(I64_EXTEND_U).op(I64_LT_U) : b.op(I32.ltU);
-        b.op(I32.and);
+        // The tier may have moved esp off the thread's stack, where a region's plain stores
+        // are not to go.
+        const esp = layout.regs + 4 * width.slot;
+        atState(bases, b).loadAt('i32', esp);
+        offStack(b, bases, layout);
+        if (width.bits === 64)
+        {
+            atState(bases, b).loadAt('i32', esp + 4).op(I32.or);
+        }
+        b.op(I32.eqz).op(I32.and);
     }
     if (layout.space !== undefined)
     {
@@ -1541,6 +1558,23 @@ function movesStackAnywhere(instruction){
     const { kind, value = 0 } = operands[1] ?? {};
     return kind !== 'imm' || !(op === 'and' ? value >> 16 === -1
         : (op === 'add' || op === 'sub') && Math.abs(value | 0) < NULL_RANGE);
+}
+
+/**
+ * Whether an instruction that moves esp anywhere takes it from ebp, as a function lets its
+ * frame go: `leave`, `mov esp, ebp`, `lea esp, [ebp - 12]`.
+ *
+ * @param {import('../decode/decoder.js').Instruction} instruction
+ */
+function letsFrameGo({ op, operands }){
+    if (op === 'leave')
+    {
+        return true;
+    }
+    const [to, from] = operands;
+    return from !== undefined && to.kind === 'reg' && to.size !== 2 && (op === 'mov'
+        ? from.kind === 'reg' && from.reg === 5
+        : op === 'lea' && from.kind === 'mem' && from.base === 5 && (from.index ?? -1) < 0);
 }
 
 /**
@@ -2205,11 +2239,17 @@ export class RegionEmitter extends Reused {
         this.stackNext = false;
         /** The next access's address where the code fixes it, else -1 (`armFixed`). */
         this.fixedNext = -1;
+        /**
+         * The operand prepared last, where its accesses go off its registers' sum (`sharesBase`
+         * in integer.js): one whose address an instruction computes itself is not it.
+         * @type {import('../decode/decoder.js').Operand | null}
+         */
+        this.shared = null;
         /** By frame, the delta local of a frame the code addresses fixed (`fixedFrameDelta`). @type {Map<number, number>} */
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = spareMap();
-        this.lazyLocals = wordTable(LOCAL_USES.switchIndex + 1, -1);
+        this.lazyLocals = wordTable(LOCAL_USES.stackWas + 1, -1);
         /** Flat over a run, the end of what the code reads at addresses of its own, looked
          * at once as the function is entered (`reaches`): 0 where it looks at each. */
         this.fixedReach = 0;
@@ -4000,6 +4040,33 @@ export class RegionEmitter extends Reused {
             b.i32const(offset).op(I32.sub);
         }
         b.localGet(this.lazyLocal(type, 'stackRoom')).op(wide ? I64.gtU : I32.gtU);
+    }
+
+    /** The local that keeps esp as it was before an instruction lets a frame go. */
+    stackWas(){
+        return this.lazyLocal(this.width.bits === 64 ? ValType.i64 : ValType.i32, 'stackWas');
+    }
+
+    /** Pushes whether esp may lie off the thread's stack, the whole of rsp.
+     * @param {boolean} frameGone  it was moved off ebp (`letsFrameGo`): up by less than 64 KiB it
+     *     is where an `add esp` of a constant brings it, which nothing looks at; past that the
+     *     host looks, a frame so large being rare */
+    offStack(frameGone){
+        const { b } = this;
+        if (frameGone)
+        {
+            const wide = this.width.bits === 64;
+            b.localGet(registerLocal(this, 4)).localGet(this.stackWas())
+                .op(wide ? I64.sub : I32.sub);
+            wide ? b.i64const(NULL_RANGE).op(I64.geU) : b.i32const(NULL_RANGE).op(I32.geU);
+            return;
+        }
+        this.pushStackLow();
+        offStack(b, this.context, this.layout);
+        if (this.width.bits === 64)
+        {
+            b.localGet(registerLocal(this, 4)).i64const(32n).op(I64.shrU).op(I64.wrap).op(I32.or);
+        }
     }
 
     /** Pushes esp's low half. */
@@ -6540,6 +6607,7 @@ export class RegionEmitter extends Reused {
         this.blockIndex = index;
         this.startBytes(index);
         this.at = -1;
+        forgetAligned();
         // Until the next block starts, what is written is this block's: its
         // instructions and its ways out.
         this.b.written = this.blockWrites[index] ??= localSet();
@@ -7211,6 +7279,13 @@ export class RegionEmitter extends Reused {
                 this.owedBytes = 0;
             }
             keepSwitchIndex(this, instruction);
+            const looseMove = movesStackAnywhere(instruction)
+                && looseInRun(this.context, this.frames !== null);
+            const frameGone = looseMove && letsFrameGo(instruction);
+            if (frameGone)
+            {
+                this.b.localGet(registerLocal(this, 4)).localSet(this.stackWas());
+            }
             const done = emitInstruction(this, instruction, flagsLive);
             if (this.owing)
             {
@@ -7276,12 +7351,11 @@ export class RegionEmitter extends Reused {
                 this.staleCheck = false;
                 emitStaleExit(this, instruction.eip + instruction.length);
             }
-            if (looseInRun(this.context, this.frames !== null)
-                && movesStackAnywhere(instruction))
+            if (looseMove)
             {
-                // Accesses through esp are plain ones, which trap past what the run's memory
-                // reaches, and at 64 bits read its low half. A stack there is the host's to find.
-                pastRun(this, WIDEST, registerLocal(this, 4));
+                // Stores through esp are plain ones, seen neither by a closed page nor by the
+                // code they write over: off the thread's stack the host has them tested.
+                this.offStack(frameGone);
                 this.openGuard('stackFar', EMPTY);
                 this.exitAt(instruction.eip + instruction.length, Exit.UNTRANSLATED, RARE);
                 this.close();

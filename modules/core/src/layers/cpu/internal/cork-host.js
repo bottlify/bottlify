@@ -180,7 +180,7 @@ const UNTIERED_KEPT = 16;
  */
 const WASM_AFTER = 8192;
 
-/** Instructions interpreted with esp off the run and no memory under it (`stackPastRun`) before
+/** Instructions interpreted with esp off its stack and no memory under it (`stackLeft`) before
  * the process's stacks are tested instead: a program that counts in esp is no slower for it. */
 const ESP_ASTRAY = 2 ** 16;
 /**
@@ -519,6 +519,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     process made: where its head lies, and its own range, `pages` pages from `page`
  * @property {(detail: string) => void} [onStands]  Told where an access of the program's has
  *     waited a second for a page of the run (`roomLater`)
+ * @property {(detail: string) => void} [onStacksTested]  Told once why stores through esp are
+ *     tested from then on (`looseStacks`), which costs translated code some speed
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
  *     the frame table from then on, all of it (`flatSpace`): one region that misses the run
  *     goes to the table alone and is not told
@@ -3100,31 +3102,41 @@ export function createCorkHost(config){
     /** How many bytes of the space's one run its memory reaches, as last seen. */
     const runEnd = ()=>(topWord === null ? /** @type {NonNullable<typeof spaceRun>} */ (spaceRun)
         .bytes : topSeen * 0x10000);
-    /** Instructions interpreted while esp was a number off the run (`stackPastRun`). */
+    /** Instructions interpreted while esp was a number off its stack (`stackLeft`). */
     let espAstray = 0;
-    /** Whether esp lies in what the run's memory reaches, by the top last looked at. */
-    const espInRun = ()=>(!long || blockView.getUint32(inBlock.regs + 4 * 8 + 4, true) === 0)
-        && engine.runReaches(blockView.getUint32(inBlock.regs + 4 * (long ? 8 : 4), true),
-            runEnd());
+    /** Whether esp lies on the thread's stack, as `writeStackBounds` names it - or, with none
+     * named, in what the run's memory reaches, by the top last looked at. */
+    const espOnStack = ()=>{
+        if (long && blockView.getUint32(inBlock.regs + 4 * 8 + 4, true) !== 0)
+        {
+            return false;
+        }
+        const esp = blockView.getUint32(inBlock.regs + 4 * (long ? 8 : 4), true);
+        const { stackLo, stackHi } = inBlock;
+        const high = stackHi === undefined ? 0 : blockView.getUint32(stackHi, true);
+        return high === 0 || stackLo === undefined ? engine.runReaches(esp, runEnd())
+            : esp >= blockView.getUint32(stackLo, true) && esp <= high;
+    };
     /**
-     * What to do where esp lies off the space's one run, whose code makes plain accesses
-     * through it: 0, nothing, it does not or they are tested by now. 2, they are from here on:
-     * memory of the program's lies there, so it is a stack of its own. 1, interpret: no memory
-     * does, so it is a number for a while, or for so long that it is taken for a stack.
+     * What to do where esp lies off the thread's stack while a run's code makes plain accesses
+     * through it, which see neither a closed page nor the code they write over: 0, nothing, it
+     * does not or they are tested by now. 2, they are from here on: memory of the program's
+     * lies there. 1, interpret: no memory does, so it is a number for a while, or for so long
+     * that it is taken for a pointer.
      *
      * @returns {0 | 1 | 2}
      */
-    const stackPastRun = ()=>{
+    const stackLeft = ()=>{
         if (spaceRun === null || runLeft !== null || runSeen !== RUN_WHOLE)
         {
             return 0;
         }
-        if (espInRun())
+        if (espOnStack())
         {
             return 0;
         }
         followTop();
-        if (espInRun() || !runtime.stacksLoose())
+        if (espOnStack() || !runtime.stacksLoose())
         {
             return 0;
         }
@@ -3138,7 +3150,10 @@ export function createCorkHost(config){
         {
             return 1;
         }
-        runtime.stackOffRun();
+        const named = [inBlock.stackLo, inBlock.stackHi].map(field=>
+            `0x${(field === undefined ? 0 : blockView.getUint32(field, true)).toString(16)}`);
+        runtime.stackOff(`esp 0x${esp.toString(16)} off its thread's stack, ${named.join('..')},`
+            + ` at 0x${eip().toString(16)}`);
         return 2;
     };
 
@@ -3166,7 +3181,7 @@ export function createCorkHost(config){
         // A call that changed how the run is read ends the turn: the code that made it, and
         // its callers waiting in wasm, read as it was. So does one that comes back on a stack
         // past the run, and one whose thread is to be stepped from here (TF).
-        const off = stackPastRun() !== 0;
+        const off = stackLeft() !== 0;
         return followRun() || off || halted || stopped || trapFlag() ? 2 : eip() !== at ? 1 : 0;
     };
 
@@ -3362,6 +3377,9 @@ export function createCorkHost(config){
      * one below 4 GiB of a space (`lowLayout`) with its own layout. */
     const engineEnv = {
         writeWatch: trace?.report,
+        // Slower code from here on, by one word in the process's life: a slow title says why.
+        onStackChecks: (/** @type {string} */ _why, /** @type {string} */ said)=>
+            config.onStacksTested?.(`every store through esp is tested from now on: ${said}`),
         memory,
         layout: spaceRun === null ? layout : engine.inRun(layout, spaceRun),
         ...(features === undefined ? {} : { features }),
@@ -4447,7 +4465,7 @@ export function createCorkHost(config){
                 }
                 continue;
             }
-            const astray = stackPastRun() === 1;
+            const astray = stackLeft() === 1;
             const entry = exact ? -1 : runtime.entryOf(at, x87Top());
             if (entry >= 0 && astray)
             {
@@ -5886,6 +5904,9 @@ export function createCorkHost(config){
             }
             return runs.length > 0;
         },
+        /** Names the stack the running thread is on from here, as a switched context does its
+         * own (`writeStackBounds`). @param {number} low @param {number} high */
+        nameStack: (low, high)=>engine.writeStackBounds?.(blockView, inBlock, low, high),
         /**
          * Pins a stack or engine block [low, high) until its frames are unbacked
          * (`rangePins`); nothing where the memory is no space. False where the frames
@@ -6316,9 +6337,10 @@ function twoBlockRuntime(image, low){
         missAt: byRip('missAt'),
         runMissed: byRip('runMissed'),
         stacksLoose: ()=>image.stacksLoose() || low.stacksLoose(),
-        stackOffRun: ()=>{
-            image.stackOffRun();
-            low.stackOffRun();
+        /** @param {string} said */
+        stackOff: said=>{
+            image.stackOff(said);
+            low.stackOff(said);
         },
         storesTested,
         untestedFrom,

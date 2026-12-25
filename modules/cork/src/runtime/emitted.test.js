@@ -320,6 +320,13 @@ const EMITTED = {
     273: '7c0b93d7eff5d06f',
     // The two together: 269's code, with 273's look.
     274: 'a5c8b2fe1475b8a6',
+    // At 64 bits a block tests a pointer's alignment once; flat, accesses off one sum of registers
+    // take their displacement in the instruction.
+    275: '9aa13d57947d0bd1',
+    // A module imports the functions it calls and no other.
+    276: '77859eddab2783c2',
+    // Flat code holds esp to its thread's stack where it moves it, not to the run.
+    277: '176ceb2f97bee55d',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -516,6 +523,16 @@ function digest(){
             code: [0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xfe, 0xd9, 0xf0, 0xd9, 0xf3, 0xd9,
                 0xf1, 0xd9, 0xfd, 0xd9, 0xf4, 0xd9, 0xf2, 0xf4] }).wasm);
     }
+    // Two operands off one pointer, 16 bytes apart: movaps xmm0, [rbx]; movaps [rbx+16], xmm0; hlt.
+    hash.update('aligned:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        ramSize: 2 << 20, bits: 64, space: 2 ** 33,
+        code: [0x0f, 0x28, 0x03, 0x0f, 0x29, 0x43, 0x10, 0xf4] }).wasm);
+    // An address the instruction computes itself, after one off its registers' sum:
+    // mov eax, [esp+8]; mov ecx, [esp+12]; bt [ecx+0x520], eax; hlt.
+    hash.update('own address:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        ramSize: 2 << 20, run: { at: 32 << 20, bytes: 2 << 20 },
+        code: [0x8b, 0x44, 0x24, 8, 0x8b, 0x4c, 0x24, 12, 0x0f, 0xa3, 0x81, 0x20, 5, 0, 0, 0xf4],
+    }).wasm);
     return hash.digest('hex').slice(0, 16);
 }
 

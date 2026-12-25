@@ -42,7 +42,7 @@ import {
     stackLow, windowAddress, placedPointer, takeFrame, inFrame, placedIn, leadOf, fixedEnd,
     isMm, isXmm, wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
-import { Mechanism } from '../runtime/layout.js';
+import { Mechanism, NULL_RANGE } from '../runtime/layout.js';
 import { STORE_FLAGS } from '../runtime/pages.js';
 import { emitSimd } from './simd.js';
 import { SIMD } from '../wasm/simd.js';
@@ -2002,7 +2002,7 @@ function swapQuad(e, reg){
  *
  * @param {E} e @param {Operand} operand
  */
-function fixedAddress(e, operand){
+export function fixedAddress(e, operand){
     if ((operand.base ?? -1) >= 0 || (operand.index ?? -1) >= 0 || operand.addressSize === 16
         || operand.segment === 4 || operand.segment === 5)
     {
@@ -2020,7 +2020,7 @@ function fixedAddress(e, operand){
  * Computes a memory operand's address into the `addr` local, once. Only the call knows
  * whether the code after it asks for that local: `through` where it does not, every
  * access going by `accessAddress`, and then an address off esp that no test asks for
- * either (`addressUnasked`) is not computed.
+ * either (`addressUnasked`), or off a sum of registers it shares (`sharesBase`), is not computed.
  *
  * @param {E} e @param {Operand} operand
  * @param {{ store?: boolean, through?: boolean }} [options]  `store` when the operand is
@@ -2035,6 +2035,14 @@ export function prepare(e, operand, options){
             && operand.segment !== 4 && operand.segment !== 5
             && operand.addressSize !== (isLong(e) ? 32 : 16);
         e.fixedNext = fixedAddress(e, operand);
+        const shared = options?.through === true && sharesBase(e, operand);
+        e.shared = shared ? operand : null;
+        if (shared && addressUnasked(e, operand.size, options?.store === true))
+        {
+            leftUnwritten(e, Local.addr);
+            checkAccess(e, operand.size, options);
+            return;
+        }
         if (!isLong(e))
         {
             if (options?.through !== true || stackOffset(e, operand) === null
@@ -2075,13 +2083,66 @@ const HELD_ACCESS = { store: false, window: false, whole: false };
  */
 export function accessAddress(e, operand){
     const disp = stackOffset(e, operand);
-    if (disp === null)
+    if (disp !== null)
+    {
+        e.b.localGet(registerLocal(e, 4));
+        return e.layout.ramBase + disp;
+    }
+    if (e.shared !== operand)
     {
         e.b.localGet(Local.addr);
         return e.layout.ramBase;
     }
-    e.b.localGet(registerLocal(e, 4));
-    return e.layout.ramBase + disp;
+    const { base = -1, index = -1, scale = 1, disp: own = 0 } = operand;
+    const near = own >= 0 && own < NULL_RANGE ? 0 : Math.floor(own / SHARED_REACH) * SHARED_REACH;
+    pushSum(e, base, index, scale, near);
+    return e.layout.ramBase + own - near;
+}
+
+/** How far apart the accesses may lie that go off one sum of their registers and a distance. */
+const SHARED_REACH = 4096;
+
+/**
+ * Whether an access goes off its registers' sum with its displacement in the instruction, as
+ * the others off the same registers do: a flat process's, taken by a group whose look has
+ * passed. Its address is then past the null range and inside the run, so what lies up to that
+ * range below it is the sum unwrapped, and the sum's low 32 bits are the whole of it. An access
+ * with a look of its own has its address in `addr` for it, and goes by that.
+ *
+ * @param {E} e @param {Operand} operand
+ */
+function sharesBase(e, operand){
+    const { base = -1, index = -1, segment = -1, addressSize, size, disp = 0 } = operand;
+    return operand.kind === 'mem' && e.frames === null && e.layout.runBase !== undefined
+        && e.memPlan?.access != null && size <= 8 && (base >= 0 || index >= 0)
+        && segment !== 4 && segment !== 5 && addressSize !== (isLong(e) ? 32 : 16)
+        // Off rsp alone a loose module looks nowhere: as `stackOffset`, no thread's stack
+        // lies where the sum would wrap.
+        && (base !== 4 || index >= 0 || disp >= 0 && disp < NULL_RANGE);
+}
+
+/**
+ * Pushes the low 32 bits of an address's registers and a distance.
+ *
+ * @param {E} e @param {number} base @param {number} index @param {number} scale
+ * @param {number} by
+ */
+function pushSum(e, base, index, scale, by){
+    const { b } = e;
+    const long = isLong(e);
+    if (base >= 0)
+    {
+        b.localGet(registerLocal(e, base));
+        long && b.op(I64.wrap);
+    }
+    if (index >= 0)
+    {
+        b.localGet(registerLocal(e, index));
+        long && b.op(I64.wrap);
+        scale > 1 && b.i32const(Math.log2(scale)).op(I32.shl);
+        base >= 0 && b.op(I32.add);
+    }
+    by !== 0 && b.i32const(by | 0).op(I32.add);
 }
 
 /**
@@ -2360,7 +2421,7 @@ export function readOp(e, operand){
         case 'mem':
             if (operand.size === 8)
             {
-                b.localGet(Local.addr).load('i64', ram(e));
+                b.load('i64', ramAt(accessAddress(e, operand)));
                 return;
             }
             b.load(loadKind(operand.size), ramAt(accessAddress(e, operand)));
@@ -2422,11 +2483,6 @@ export function beginWrite(e, operand){
         return 0;
     }
     noteStore(e, operand.size);
-    if (operand.size === 8)
-    {
-        e.b.localGet(Local.addr);
-        return e.layout.ramBase;
-    }
     return accessAddress(e, operand);
 }
 

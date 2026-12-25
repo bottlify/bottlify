@@ -1241,6 +1241,7 @@ export function createCpuModule(){
                         // an image mapped from a file is read where it lies there.
                         pageFile: cache.pageFile, onLoss: loss,
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
+                        onStacksTested: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
                         cacheSpace: (/** @type {string} */ name, /** @type {any} */ options)=>
@@ -2399,6 +2400,13 @@ export function createCpuModule(){
                     state.engine.writeStackBounds?.(
                         new DataView(block.buffer, block.byteOffset, block.byteLength),
                         layout, low, high);
+                    state.host?.pinRange?.(low, high);
+                },
+
+                /** The running thread's own, where it moves to another: a fiber's.
+                 * @param {number} low @param {number} high */
+                nameStack(low, high){
+                    state.host?.nameStack?.(low, high);
                     state.host?.pinRange?.(low, high);
                 },
 

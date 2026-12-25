@@ -7,10 +7,11 @@
 
 /**
  * The tests JavaScriptCore, Safari's engine, may answer otherwise than V8, run on it under Bun:
- * every test of the tree whose name says it keeps a NaN's bits (`NAMED`), each in a process of
- * its own. JavaScriptCore loses a NaN's bits in a JavaScript number only until it has compiled
- * the code, some hundreds of calls, so what is run here is run cold: nothing else of the file
- * runs before it.
+ * every test of the tree whose name says it keeps a NaN's bits, or holds on Safari's engine too
+ * (`NAMED`), each in a process of its own. JavaScriptCore loses a NaN's bits in a JavaScript
+ * number only until it has compiled the code, some hundreds of calls, so what is run here is run
+ * cold: nothing else of the file runs before it. What it loses once compiled, the test itself
+ * runs hot.
  *
  *     node tools/run/test-jsc.mjs [<test file> ...]
  *
@@ -23,8 +24,8 @@ import { readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
 
-/** What a test's name says to be run here. */
-export const NAMED = 'keeps a NaN\'s bits';
+/** What a test's name says to be run here: either. */
+export const NAMED = ['keeps a NaN\'s bits', 'on Safari\'s engine too'];
 const WORKSPACE = join(REPO_ROOT, 'modules/cork/src/testing/workspace.preload.js');
 const AS_NODE = join(REPO_ROOT, 'tools/run/jsc.preload.mjs');
 const LIMIT_MS = 120_000;
@@ -36,7 +37,7 @@ const LIMIT_MS = 120_000;
  */
 export function namedTests(source){
     return [...source.matchAll(/^test\((['"])((?:\\.|(?!\1).)*)\1/gm)]
-        .map(match=>match[2].replace(/\\(.)/g, '$1')).filter(name=>name.includes(NAMED));
+        .map(match=>match[2].replace(/\\(.)/g, '$1')).filter(name=>NAMED.some(words=>name.includes(words)));
 }
 
 /**
