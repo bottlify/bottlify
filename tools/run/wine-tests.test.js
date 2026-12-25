@@ -12,7 +12,8 @@ import { join } from 'node:path';
 import { buildExe } from '../fixtures/make-pe.mjs';
 import {
     WINETEST, baselineWidth, checkNode, checkPackage, classify, createTranscript, extractTest,
-    holdEngine, markdown, onEngine, parseArgs, parseOutput, regressions, runInChild, summarise,
+    holdEngine, markdown, notTranslated, onEngine, parseArgs, parseOutput, regressions, runInChild,
+    summarise,
     translatedOn, widthOf, windowsOf,
 } from './wine-tests.mjs';
 
@@ -381,4 +382,22 @@ test('--engine starts the child on that engine under Safari\'s name, and holds i
     assert.throws(()=>parseArgs(['--engine', 'jsc', '--browser']), /not with --browser/);
     assert.equal(translatedOn([{ translated: null }, { translated: 0 }]), false);
     assert.equal(translatedOn([{ translated: 0 }, { translated: 0.99 }]), true);
+});
+
+test('--translate-first is one of two arms, and a test not run translated is named', ()=>{
+    assert.deepEqual(parseArgs(['--translate-first', 'tested', 'msvcrt']).corkConfig,
+        { translateFirst: true });
+    const played = parseArgs(['--translate-first', 'played', 'msvcrt']);
+    assert.deepEqual([played.corkConfig, played.specs, played.translateFirst],
+        [{ translateFirst: true, checkReads: null }, ['msvcrt'], true]);
+    assert.equal(parseArgs(['msvcrt']).translateFirst, false);
+    assert.throws(()=>parseArgs(['--translate-first', 'msvcrt']), /tested or played/);
+    const one = { module: 'a', test: 'b', error: null, died: null, translated: 0.995,
+        interpreted: { fault: 3 } };
+    assert.deepEqual(notTranslated([one, { ...one, translated: null, interpreted: null },
+        { ...one, translated: 0, died: 'child exited 1' }]), []);
+    assert.deepEqual(notTranslated([{ ...one, translated: 0.2,
+        interpreted: { fault: 3, size: 900 } }, { ...one, interpreted: null }]),
+    ['a:b ran 20.0 % translated, interpreted 900 for size, 3 for fault',
+        'a:b ran 99.5 % translated, and the engine does not know translateFirst']);
 });

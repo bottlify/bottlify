@@ -56,6 +56,11 @@
  *                         a runtime the tests need that is not part of the engine
  *                         (the .NET Framework, for the tests of its libraries)
  *     --cork-config <json>  the translator's settings, over the ones used here
+ *     --translate-first <reads>  every block translated before it is run, or a test that runs
+ *                         each instruction once judges the interpreter alone. tested: reads
+ *                         tested from the start; played: from the first fault on, as a game
+ *                         runs. A test run translated for less than TRANSLATED_LEAST fails
+ *                         the run, and what was interpreted is told by why
  *     --windows <name>    the Windows the machine is for every test (win2000,
  *                         winxp, win7, win10), over WINDOWS_OF: by default each
  *                         library runs on the Windows its tests are written for
@@ -374,6 +379,8 @@ export function createTranscript(spins){
  * @property {string[]} missing
  * @property {string[]} unresolved
  * @property {number | null} [translated]  the share of its instructions run translated
+ * @property {Record<string, number> | null} [interpreted]  with --translate-first: instructions
+ *     the translator refused, by why
  */
 
 /** The exit codes of a process the system refused to start (0xC0000135, 0xC0150002). */
@@ -472,6 +479,7 @@ export function classify(result, parsed){
  * @property {string[]} divergences
  * @property {string[]} missing
  * @property {number | null} translated  the share of its instructions run translated
+ * @property {Record<string, number> | null} interpreted  what the translator refused, by why
  * @property {string} tail       the last lines the program printed
  * @property {string} [windows]  the Windows the machine was
  */
@@ -505,6 +513,7 @@ export function summarise(module, test, result, mainProcess = MAIN_PROCESS){
         divergences: result.divergences,
         missing: result.missing,
         translated: result.translated ?? null,
+        interpreted: result.interpreted ?? null,
         tail: result.output.split('\n').slice(-12).join('\n'),
     };
 }
@@ -720,6 +729,8 @@ async function runChild(exePath, test, settings){
     tell(transcript.end());
     // Waited for: the process exits next, and a message still in the channel
     // when it does is lost.
+    const cork = app?.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'cpu')
+        ?.metrics?.cork;
     await send({
         type: 'done',
         exitCode,
@@ -729,8 +740,8 @@ async function runChild(exePath, test, settings){
         divergences: [...divergences],
         missing: [...missing],
         unresolved: app?.image?.unresolved ?? [],
-        translated: app?.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'cpu')
-            ?.metrics?.cork?.translatedShare ?? null,
+        translated: cork?.translatedShare ?? null,
+        interpreted: cork?.interpretedFirst ?? null,
     });
     try
     {
@@ -770,6 +781,31 @@ export function holdEngine(engine, safari){
 /** Whether translated code ran in any: on the interpreter alone an engine's own are not seen.
  * @param {{ translated: number | null }[]} tests */
 export const translatedOn = tests=>tests.some(({ translated })=>(translated ?? 0) > 0.5);
+
+/**
+ * The least share of a test's instructions run translated that judges the translator: of 94 tests
+ * of five libraries the least had 99.90 %, where without the arm msvcrt:printf had none.
+ */
+export const TRANSLATED_LEAST = 0.99;
+
+/**
+ * The tests asked to be run translated from the first block that were not: `interpreted` is null
+ * where the engine does not know the setting. A test that said nothing of itself is not of them,
+ * its own status says so.
+ *
+ * @param {Pick<TestReport, 'module' | 'test' | 'translated' | 'interpreted' | 'error'
+ *     | 'died'>[]} tests
+ * @returns {string[]}
+ */
+export const notTranslated = tests=>tests
+    .filter(({ translated, died })=>translated !== null && died === null)
+    .filter(({ translated, interpreted })=>interpreted === null
+        || /** @type {number} */ (translated) < TRANSLATED_LEAST)
+    .map(({ module, test, translated, interpreted })=>`${module}:${test} ran ${
+        (100 * /** @type {number} */ (translated)).toFixed(1)} % translated, ${
+        interpreted === null ? 'and the engine does not know translateFirst'
+            : `interpreted ${Object.entries(interpreted).sort((a, b)=>b[1] - a[1]).slice(0, 3)
+                .map(([why, count])=>`${count} for ${why}`).join(', ')}`}`);
 
 /**
  * Runs one test program in a child process and waits for its result.
@@ -831,6 +867,7 @@ export function runInChild(exePath, test, settings){
                 missing: done?.missing ?? [],
                 unresolved: done?.unresolved ?? [],
                 translated: done?.translated ?? null,
+                interpreted: done?.interpreted ?? null,
             });
         });
     });
@@ -946,7 +983,7 @@ export function parseArgs(argv){
     };
     const flags = new Set(['--winetest', '--preset', '--timeout', '--jobs', '--failures', '--out',
         '--baseline', '--cork-config', '--winetest-url', '--gpu-adapter', '--graphics-config',
-        '--volume', '--windows', '--raw', '--engine']);
+        '--volume', '--windows', '--raw', '--engine', '--translate-first']);
     /** @type {string[]} */
     const specs = [];
     for (let i = 0; i < argv.length; i++)
@@ -967,6 +1004,12 @@ export function parseArgs(argv){
     {
         throw new Error('--engine is jsc or v8, and not with --browser, which has its own');
     }
+    const reads = value('--translate-first');
+    if (argv.includes('--translate-first') && (!['tested', 'played'].includes(reads ?? '')
+        || argv.includes('--browser')))
+    {
+        throw new Error('--translate-first is tested or played, and not with --browser');
+    }
     return {
         build,
         winetest: value('--winetest', fileURLToPath(new URL(build.file, LOCAL))),
@@ -984,7 +1027,10 @@ export function parseArgs(argv){
         raw: value('--raw'),
         baseline: value('--baseline'),
         gate: argv.includes('--gate'),
-        corkConfig: JSON.parse(value('--cork-config', '{}') ?? '{}'),
+        translateFirst: reads !== undefined,
+        corkConfig: { ...reads === undefined ? {} : { translateFirst: true,
+            ...reads === 'played' ? { checkReads: null } : {} },
+        ...JSON.parse(value('--cork-config', '{}') ?? '{}') },
         volume: value('--volume'),
         windows: value('--windows'),
         graphicsConfig: value('--graphics-config')
@@ -1456,6 +1502,14 @@ async function main(){
     {
         console.error(`--engine ${options.engine}: NOT MEASURED, no test ran translated code`);
         process.exitCode = 1;
+    }
+    if (options.translateFirst)
+    {
+        const not = notTranslated(report.tests);
+        console.log(not.length > 0 ? `--translate-first: NOT MEASURED in ${not.length} of ${
+            report.tests.length}\n${not.join('\n')}` : '--translate-first: each test that ended'
+            + ` ran ${100 * TRANSLATED_LEAST} % translated or more`);
+        process.exitCode = not.length === 0 ? process.exitCode : 1;
     }
     if (options.gate)
     {
