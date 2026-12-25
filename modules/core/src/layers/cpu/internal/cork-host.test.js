@@ -1608,6 +1608,69 @@ for (const spaced of [false, true])
     });
 }
 
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    // Memory short, a frame put out comes back beside its home, and a hold brings it back. Held
+    // there it was known for held no more: shut for good, its frame pinned, and the next block
+    // laid on it faulted at the program's first store.
+    test('a page whose frame a hold brings back to another place than its home is not held, and'
+        + ` takes the program's stores: ${bits}-bit`, async()=>{
+        const at = 0x500000;
+        const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM,
+            window: bits === 64 ? 2 ** 34 : 2 ** 31 } });
+        const h = spaceHost({ run, pageFile: testPageFile(), cork: { flatSpace: true },
+            ...bits === 64 ? { bits: 64, space: SPACE_64 } : {} });
+        const frames = h.frames();
+        const { pages } = /** @type {any} */ (run);
+        const takeHome = (/** @type {number} */ address)=>{
+            const home = pages.takeHome(pages.homesAt + address / 0x10000);
+            assert.ok(home !== null, 'its home went to another');
+            pages.placed(home.page);
+        };
+        // One frame away from its home: from here on others may go out.
+        takeHome(0x600000);
+        assert.ok(h.back(0x600000, 0x610000) && h.back(0x20000, 0x30000)
+            && h.back(at, at + 0x20000));
+        // mov [ebx], eax; hlt - [rbx] at 64 bits
+        h.writePhysical(0x20000, Uint8Array.of(0x89, 0x03, 0xf4));
+        h.writePhysical(at, Uint8Array.of(7));
+        h.runSlice(1);
+        for (let turn = 0; turn < 400 && frames.evictNow(at, 0x10000) === 0; turn++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 1));
+        }
+        frames.settle();
+        takeHome(at);
+        // The frame beside it is at home: held before the first is met, it is let go of.
+        const held = h.holdPages(at + 0xf000, 0x2000, true);
+        assert.equal(h.corkDiagnostics().runHomes.strays, 2, 'it came back beside its home');
+        assert.equal(held, false);
+        assert.equal(h.holdPages(at + 0x10000, 0x1000, true), true);
+        assert.equal(h.holdPages(at + 0xf000, 0x2000, true), false);
+        h.holdPages(at + 0xf000, 0x2000, false);
+        assert.equal(frames.figures().pinsNow, 0, 'no pin left');
+        assert.deepEqual([...h.readPhysical(at, 1)], [7]);
+        /** @type {number[]} */
+        const faults = [];
+        h.onFault((/** @type {{ address: number }} */ fault)=>{
+            faults.push(fault.address);
+            return true;
+        });
+        const stored = ()=>{
+            h.writeReg32('eax', 0x1234);
+            h.writeReg32('ebx', at + 0xf008);
+            h.writeReg32('eip', 0x20000);
+            h.runSlice(100);
+            return h.readU32(at + 0xf008);
+        };
+        assert.deepEqual([stored(), faults], [0x1234, []]);
+        h.unback(at, at + 0x20000);
+        assert.ok(h.back(at, at + 0x20000));
+        assert.deepEqual([h.readU32(at + 0xf008), stored(), faults], [0, 0x1234, []],
+            'given back and taken again');
+    });
+}
+
 /** A space in one run of its memory (`flatSpace`), a program at 0x20000 that is translated.
  * @param {number[]} code @param {object} [cork]  settings of its own */
 async function flatHost(code, cork = {}){
