@@ -32,7 +32,8 @@ for (const fixed of [false, true])
         fixed ? ', its image past 4 GiB' : ''}`,
     { timeout: 120000 }, async t=>{
         const bytes = new Uint8Array(await readFile(FIXTURE));
-        const app = await createApp({ executable: fixed ? fixedPastFourGiB(bytes) : bytes,
+        const app = await createApp({ windows: 'auto',
+            executable: fixed ? fixedPastFourGiB(bytes) : bytes,
             commandLine: '"C:\\win64.exe" one two' });
         t.after(()=>app.dispose());
         /** @type {string[]} */

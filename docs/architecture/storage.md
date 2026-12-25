@@ -91,12 +91,13 @@ flowchart TD
   a response's or a file's byte stream read into one buffer of the request's own and copied
   from there (a stream of another kind chunk by chunk), a file on a host's disk read into each
   room. No array of the range is made. A compressed block's packed bytes are held in the cache until
-  a thread of the bundle's own has unpacked them into the block's room ([threads](threads.md)); one
+  a thread of the bundle's own has checked them and unpacked them into the block's room, and a
+  stored block is checked there where it lies ([threads](threads.md)); one
   unpacked on the engine's thread is an array of its own where it is deflated, as the platform's
   inflate takes no view of shared memory. A block fetched ahead that has no room is not asked for at either end of its request, and a block a read
   waits on is given its room before those fetched ahead of it. A range that fails, short or
-  damaged, is asked for again into the same rooms, and nothing is committed before its
-  checksums pass. A room is one request's: a block on
+  damaged, is asked for again into the same rooms. A block is committed once its own checksum
+  passes, and those that came whole beside a damaged one stay. A room is one request's: a block on
   its way is waited for, and a read of a bottle on this device that wants one waits for that
   request's commit of that block alone (Cellar's `waitForAsync`, woken by the commit), not for the
   wider read behind it; where that request ends without it, the read fetches it itself.
@@ -104,6 +105,9 @@ flowchart TD
   What is hot is under the keeper's budget; the rest is on the disk, or fetched again.
 - **Synchronous handles** (`createSyncAccessHandle`) exist only in a worker. In return, a read from
   OPFS waits for nothing, and `ReadFile` on a block already fetched answers at once.
+- **A bottle's Windows** is kept with the session's registry, and a user's folders are on the
+  volume under both Windows' names, the files where they were first written
+  ([`process/profile-links.js`](../../modules/core/src/process/profile-links.js), A347).
 - **The session** is read and written asynchronously (`getFile`, `createWritable`).
 - **One writer:** every store above writes through one module, which says once how: a
   synchronous handle is taken in one place; a write the disk takes in part is a failure, as a

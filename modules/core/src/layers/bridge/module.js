@@ -133,6 +133,26 @@ export function createBridgeModule(){
 
             /** The thread `answering` names while its function runs, or null. @type {any} */
             let answeringFor = null;
+            /** How many calls were in flight as it was named: one begun inside has its own. */
+            let answeringAt = 0;
+            /** The thread named, unless a call has begun since. */
+            const namedThread = ()=>(answeringFor !== null && state.parking.depth === answeringAt
+                ? answeringFor : null);
+            /** @template T @param {any} thread @param {() => T} fn @returns {T} */
+            const answering = (thread, fn)=>{
+                const [before, at] = [answeringFor, answeringAt];
+                answeringFor = thread;
+                answeringAt = state.parking?.depth ?? 0;
+                try
+                {
+                    return fn();
+                }
+                finally
+                {
+                    answeringFor = before;
+                    answeringAt = at;
+                }
+            };
 
             /**
              * Everything this instance owns, and whether it is still open.
@@ -182,6 +202,7 @@ export function createBridgeModule(){
                 }
             };
 
+            kernel.answerCrossingsBy(answering);
             state.parking = createParking({
                 kernel,
                 onBegin: record === undefined
@@ -972,7 +993,7 @@ export function createBridgeModule(){
                     // silent where it happened and fatal much later, so a caller in
                     // that position is made to say whose call it is answering
                     // rather than being given a plausible wrong answer.
-                    const runOn = thread ?? answeringFor ?? frame?.thread ?? null;
+                    const runOn = thread ?? namedThread() ?? frame?.thread ?? null;
                     if (!runOn)
                     {
                         throw new Error('bridge: a guest callback made after an await must name'
@@ -1236,7 +1257,7 @@ export function createBridgeModule(){
                  * there to take.
                  */
                 callerThread: ()=>live()
-                    ? (answeringFor ?? state.parking.current()?.thread ?? kernel.currentThread())
+                    ? (namedThread() ?? state.parking.current()?.thread ?? kernel.currentThread())
                     : null,
 
                 /**
@@ -1252,18 +1273,7 @@ export function createBridgeModule(){
                  * @param {any} thread @param {() => T} fn
                  * @returns {T}
                  */
-                answering(thread, fn){
-                    const before = answeringFor;
-                    answeringFor = thread;
-                    try
-                    {
-                        return fn();
-                    }
-                    finally
-                    {
-                        answeringFor = before;
-                    }
-                },
+                answering,
 
                 /** Where the guest was last sent by us, newest last. */
                 recentlyStarted: ()=>live() ? state.callbacks.recentlyStarted() : [],

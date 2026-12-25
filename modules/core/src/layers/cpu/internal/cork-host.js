@@ -3477,8 +3477,12 @@ export function createCorkHost(config){
     let runLeft = null;
     /** What every runtime of this host is made with: the image's code block's, and the
      * one below 4 GiB of a space (`lowLayout`) with its own layout. */
+    const { does, goesOn: doesAgain } = config;
     const engineEnv = {
         writeWatch: trace?.report,
+        // Making code holds this thread however it was asked for: at a turn, by a timer of the
+        // translator's or as a worker's answer came.
+        ...does && doesAgain ? { work: { begins: ()=>does(Doing.FORM), ends: doesAgain } } : {},
         memory,
         layout: spaceRun === null ? layout : engine.inRun(layout, spaceRun),
         ...(features === undefined ? {} : { features }),

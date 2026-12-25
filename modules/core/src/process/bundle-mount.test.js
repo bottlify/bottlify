@@ -99,10 +99,11 @@ async function containerOf(codecs, blockSize = BLOCK){
  *
  * @param {import('../bundle-fetch.js').BundleFetch} fetch
  * @param {{ budget?: number, local?: boolean, retry?: any, home?: any,
- *     framesOf?: () => Promise<typeof recordFrames | null> }} [options]
+ *     framesOf?: () => Promise<typeof recordFrames | null>,
+ *     work?: { begins: () => number, ends: (was: number) => void } }} [options]
  */
 async function mounted(fetch, { budget = 4 << 20, local = false, retry = QUICK, home,
-    framesOf = async()=>recordFrames } = {})
+    framesOf = async()=>recordFrames, work } = {})
 {
     const run = home ?? await openRunCache({ budget });
     const events = createEvents();
@@ -117,7 +118,7 @@ async function mounted(fetch, { budget = 4 << 20, local = false, retry = QUICK, 
     events.on('divergence', (/** @type {any} */ payload)=>divergences.push(payload));
     const bundle = /** @type {any} */ (await mountBundle({ options: { bundle: {
         fetch, store: null, prefetch: false, prefix: '', local, retry } }, events, home: run,
-    framesOf }));
+    framesOf, work }));
     return { run, bundle, retries, losses, divergences, close(){
         bundle.stop();
         run.close();
@@ -185,8 +186,9 @@ test('a stored block is fetched into its room in the run\'s cache, no array of t
             assert.ok(views.every(view=>view.length === BLOCK));
             for (const part of read)
             {
-                assert.ok(views.some(view=>view.buffer === part.buffer
-                    && view.byteOffset === part.byteOffset),
+                // By place: the run's memory grown meanwhile, its buffer is another object.
+                assert.ok(part.buffer instanceof SharedArrayBuffer
+                    && views.some(view=>view.byteOffset === part.byteOffset),
                 'what a read finds is where the source wrote it');
             }
         }
@@ -197,7 +199,7 @@ test('a stored block is fetched into its room in the run\'s cache, no array of t
     });
 
 test('a block that lands damaged is asked for again, checked where it landed; one that never '
-    + 'lands whole leaves nothing reserved', async()=>{
+    + 'lands whole leaves nothing reserved, and those that came whole beside it stay', async()=>{
     const { file, container } = await containerOf('SDZS');
     const fetch = fromBytes(container);
     let damage = 1;
@@ -229,12 +231,58 @@ test('a block that lands damaged is asked for again, checked where it landed; on
     {
         await assert.rejects(readOf(broken.bundle, 0, file.length), /did not arrive in 2 attempts/);
         const held = broken.run.under('blocks/');
-        assert.deepEqual([held.bodies, held.bytes], [0, 0],
-            'no room or packed bytes left reserved');
+        assert.deepEqual([held.bodies, held.bytes], [3, 3 * BLOCK],
+            'no room or packed bytes left reserved for it');
     }
     finally
     {
         broken.close();
+    }
+});
+
+test('blocks are checked on the unpacker\'s thread once it is there: the engine\'s is not held by '
+    + 'them, damage found or not', async()=>{
+    // Two halves, the second past what a read of the first asks ahead.
+    const size = READ_AHEAD_BYTES / 4;
+    const { file, container } = await containerOf('SDZSSSSSSSSSSDZS', size);
+    const fetch = fromBytes(container);
+    let damage = 0;
+    /** Told of each place as it is filled, as a fetch that streams tells.
+     * @type {import('../bundle-fetch.js').BundleFetch} */
+    const streamed = async(offset, places, /** @type {any} */ watch)=>{
+        const into = [...places];
+        await fetch(offset, places);
+        for (const [place, view] of into.entries())
+        {
+            if (view instanceof Uint8Array && inBlocks(offset, container))
+            {
+                view[view.length - 1] ^= damage-- > 0 ? 0xff : 0;
+                watch?.filled?.(place);
+            }
+        }
+    };
+    let checks = 0;
+    const run = await mounted(streamed, { budget: 64 << 20,
+        work: { begins: ()=>checks++, ends: ()=>{} } });
+    try
+    {
+        const far = size * 12;
+        assert.ok(Buffer.from(file.buffer, 0, size).equals(await readOf(run.bundle, 0, size)));
+        while (run.bundle.unpacked().blocks === 0)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 5));
+        }
+        checks = 0;
+        damage = 1;
+        assert.ok(Buffer.from(file.buffer, far).equals(
+            await readOf(run.bundle, far, file.length - far)));
+        assert.equal(run.retries.length, 1);
+        assert.match(run.retries[0].reason, /arrived damaged/);
+        assert.equal(checks, 0, 'none on the engine\'s thread');
+    }
+    finally
+    {
+        run.close();
     }
 });
 

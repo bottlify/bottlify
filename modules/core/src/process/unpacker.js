@@ -5,7 +5,7 @@
  */
 
 import { openWorker } from '../system/open-worker.js';
-import { DESK_BYTES, SLOTS, openDesk } from './unpacker-desk.js';
+import { DESK_BYTES, NOT_MADE, SLOTS, openDesk } from './unpacker-desk.js';
 
 /** How long with nothing to unpack before the worker is closed. */
 const IDLE_MS = 10_000;
@@ -14,15 +14,17 @@ const LOSSES = 3;
 
 /**
  * A block to unpack: `from`, its packed bytes, and `into`, its room, both in the run's memory;
- * `wanted`: whether a read waits for it.
+ * a stored block's the same; `crc`: what the packed bytes' checksum is to be, null for one not
+ * checked; `wanted`: whether a read waits for it.
  *
- * @typedef {{ codec: number, from: Uint8Array, into: Uint8Array, wanted: boolean }} Packed
+ * @typedef {{ codec: number, from: Uint8Array, into: Uint8Array, crc: number | null,
+ *     wanted: boolean }} Packed
  */
 
 /**
- * Unpacks a bundle's blocks on a thread of their own, opened with the first of them and closed
- * once idle: a browser's inflate runs on the thread that asks, and held the engine's 2 ms for
- * each block of 256 KiB.
+ * Checks and unpacks a bundle's blocks on a thread of their own, opened with the first of them
+ * and closed once idle: a checksum or a browser's inflate on the engine's thread held it for
+ * milliseconds a block, and with it every executor that waited for an answer.
  *
  * @param {{ memory: any,
  *     place: (bytes: number, options?: { name?: string }) => number, give: (at: number) => void,
@@ -59,7 +61,8 @@ export function createUnpacker({ memory, place, give, open = openWorker, idleMs 
                 const [job] = queue.splice(at, 1);
                 out.set(slot, job);
                 worker.desk.give(slot, { codec: job.codec, from: job.from.byteOffset,
-                    packed: job.from.length, to: job.into.byteOffset, length: job.into.length });
+                    packed: job.from.length, to: job.into.byteOffset, length: job.into.length,
+                    crc: job.crc });
             }
         }
         clearTimeout(idle);
@@ -85,7 +88,7 @@ export function createUnpacker({ memory, place, give, open = openWorker, idleMs 
                     out.delete(slot);
                     counts.blocks++;
                     counts.bytes += Math.max(0, made);
-                    job.done(made < 0 ? null : made);
+                    job.done(made === NOT_MADE ? null : made);
                 }
             }
             hand();
@@ -171,8 +174,9 @@ export function createUnpacker({ memory, place, give, open = openWorker, idleMs 
     return {
         takes,
         /**
-         * The length `packed` unpacked to in its room, or null where it was not unpacked, or
-         * has to be anew: by the caller then (`takes`).
+         * The length `packed` unpacked to in its room, `DAMAGED` where its bytes are not what
+         * they should be, or null where it was not looked at, or has to be anew: by the caller
+         * then (`takes`).
          *
          * @param {Packed} packed @returns {Promise<number | null>}
          */

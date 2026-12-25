@@ -31,7 +31,7 @@ import { foldName } from '../../../system/text.js';
 import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_NAME, processorCount,
 } from '../kernel32/processor.js';
-import { windowsNumber, windowsVersion } from '../kernel32/versions.js';
+import { WINDOWS_VERSIONS, windowsNumber, windowsVersion } from '../kernel32/versions.js';
 import { DOCUMENT_CLASSES } from '../msxml/dom.js';
 import { folderValues, shellFolders } from '../common/known-folders.js';
 import { PROXIED_INTERFACES } from '../oleaut32/proxied.js';
@@ -283,6 +283,27 @@ const profileKeys = (windows, folders)=>{
                 State: 0 } },
     ];
 };
+
+/** Where a Windows says its version. */
+const VERSION_KEY = 'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion';
+
+/**
+ * The Windows a saved hive (`toJSON`) says it is of: the one the bottle last ran on.
+ *
+ * @param {any} stored
+ * @returns {import('../kernel32/versions.js').WindowsName | null}
+ */
+export function savedWindows(stored){
+    let key = stored?.roots?.find((/** @type {any} */ root)=>root.id >>> 0 === HKEY_LOCAL_MACHINE)
+        ?.key;
+    for (const part of VERSION_KEY.split('\\'))
+    {
+        key = key?.keys?.find((/** @type {any} */ child)=>foldName(child.name) === foldName(part));
+    }
+    const build = key?.values?.find((/** @type {any} */ { name })=>name === 'CurrentBuildNumber');
+    const text = String.fromCharCode(...build?.data ?? []).replace(/\0/g, '');
+    return Object.values(WINDOWS_VERSIONS).find(one=>String(one.build) === text)?.name ?? null;
+}
 
 /** What NT 4, 2000 and XP keep in CurrentBuild; Vista put the build number there. */
 const OBSOLETE_BUILD = '1.511.1 () (Obsolete data - do not use)';

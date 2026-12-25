@@ -218,9 +218,6 @@ export function createSessionSource(files, options){
             }));
         },
 
-        /** What it holds of the heap itself: nothing, every piece is the run cache's. */
-        held: ()=>({}),
-
         /** What it read of the session: fetches, pieces and their bytes. */
         reads: ()=>({ ...counts }),
     };

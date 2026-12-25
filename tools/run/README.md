@@ -431,7 +431,8 @@ Reading it:
   brought back, or an ask of the process by its method (`room`: pages of the run's) - and how
   far apart the last 32 began: a steady beat among them is a timer's. Under it, what the
   process's executor was at as they were asked, which is who kept them waiting: a host call of
-  its own thread, code being made, the program's code (a routine no ask is let into:
+  its own thread, code being made (whoever asked: a turn, a timer, a worker's answer), the
+  bundle's bytes checked as they came, the program's code (a routine no ask is let into:
   `asksPutOff` in the kernel's line), its event loop, asleep.
 
 ### Finding a writer

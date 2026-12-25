@@ -56,7 +56,7 @@ const DIVERGENCES_KEPT = 128;
 
 /**
  * @param {Record<string, any>} deps  the process's parts it reads, by the names `app.js`
- *     gives them; `blocks`, `fetched`, `fetching`, `mainModule`, `mountedBlocks` and
+ *     gives them; `blocks`, `fetched`, `fetching`, `mainModule` and
  *     `paused` asked for, since they are set as the process runs
  * @returns {any}  the AppController
  */
@@ -73,7 +73,7 @@ export function processController(deps){
         wasDisposed, watches, win32, windowsLibraries, machine,
     } = deps;
     // Asked for: set after this controller is made.
-    const { blocks, fetched, fetching, mainModule, mountedBlocks, paused } = deps;
+    const { blocks, fetched, fetching, mainModule, paused } = deps;
     /** The run cache's channels answered between turns (`run-cache.js` answerAsked). */
     const cacheAsked = options.cache?.answerAsked ?? null;
     /** The graphics layer's rings played between turns, where the build has the layer. */
@@ -177,14 +177,9 @@ export function processController(deps){
                     // The run loop's rounds that ran nothing, by why (`idle-rounds.js`).
                     idleRounds: rounds.report(),
                     idleRow: rounds.longest(),
-                    // What the program holds of its RAM, and the bundle's pools
-                    // where this process mounted it (a bundle the run's system
-                    // mounted is the system's to report). The run's cache is a
-                    // kind of the run's account, counted there once.
-                    bytesHeld: {
-                        guest: guestHeld(),
-                        heaps: mountedBlocks() ? blocks()?.held?.() ?? {} : {},
-                    },
+                    // What the program holds of its RAM. The run's cache, the bundle's
+                    // blocks in it, is a kind of the run's account, counted there once.
+                    bytesHeld: { guest: guestHeld() },
                 },
             }] : []];
         // The buffers of a megabyte or more (`system/buffers.js`), this

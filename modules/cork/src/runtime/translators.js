@@ -577,11 +577,19 @@ export function createTranslators(state){
                 }
                 return;
             }
-            onWorkerResults(translator, data);
-            // A translator free beside others still out takes the next batch
-            // now rather than at the host's next ask.
-            rt.sendNext();
-            imageScans.step();
+            const was = rt.work.begins();
+            try
+            {
+                onWorkerResults(translator, data);
+                // A translator free beside others still out takes the next batch
+                // now rather than at the host's next ask.
+                rt.sendNext();
+                imageScans.step();
+            }
+            finally
+            {
+                rt.work.ends(was);
+            }
         });
         adapter.onLost(reason=>{
             // A worker that cannot load or has died answers nothing again:
