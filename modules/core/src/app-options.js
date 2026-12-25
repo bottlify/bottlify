@@ -255,7 +255,7 @@
  * @property {{ cores?: number, eager?: boolean, placement?: 'spread' | 'concentrate',
  *           executorNeed?: Partial<
  *               import('./layers/kernel/internal/executor-need.js').NeedRule>,
- *           executorsAfterMs?: number,
+ *           executorsAfterMs?: number, fillerBeside?: boolean,
  *           stretch?: boolean,
  *           outlived?: { space: (at: number, page: number, pages: number) => void,
  *               thread: (id: number) => void },

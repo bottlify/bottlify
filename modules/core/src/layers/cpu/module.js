@@ -528,6 +528,7 @@ export function createCpuModule(){
              *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
              *          unbroken: ReturnType<typeof unbrokenTable> | null,
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
+             *          afterTrap: (() => void) | null,
              *          awaited: (() => boolean) | null,
              *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
              *          remoteAnswered: Map<number, number>,
@@ -588,6 +589,7 @@ export function createCpuModule(){
                 // placed once the process has others.
                 unbroken: null,
                 beforeTrap: null,
+                afterTrap: null,
                 // Whether another executor waits for this one's answer (`awaitedBy`).
                 awaited: null,
                 // The other executors' translator figures, as each last answered.
@@ -1073,6 +1075,42 @@ export function createCpuModule(){
                     started().traceWrite(at, length, name, store),
             } : null;
             current = state;
+            /**
+             * The clock of the program's writes over one machine. Apart from `watchWrites`, which
+             * every draw asks: JavaScriptCore makes the scope of a closure at each call.
+             *
+             * @param {any} host
+             */
+            const writeClockOf = host=>{
+                /** @type {number[]} */
+                const epochCounts = [];
+                return createWriteClock({
+                    // Every page, where the engine cannot say which.
+                    take(from, bytes, out){
+                        const count = host.takeWrites(from, bytes, out);
+                        if (count !== null)
+                        {
+                            return count;
+                        }
+                        for (let at = 0; at < bytes / 4096; at++)
+                        {
+                            out[at] = from / 4096 + at;
+                        }
+                        return bytes / 4096;
+                    },
+                    // One list, filled again: the clock reads it at once.
+                    epochs: ()=>{
+                        // An executor gone counts none, as one never there.
+                        epochCounts.fill(0);
+                        for (const remote of state.remotes)
+                        {
+                            epochCounts[remote.index] = remote.epoch?.() ?? 0;
+                        }
+                        return epochCounts;
+                    },
+                }, forLife);
+            };
+
             return {
                 ...(trace ? { writeTrace: trace } : {}),
                 layout: {
@@ -1345,10 +1383,16 @@ export function createCpuModule(){
                     // slice (`interruptProcess`): answered as at a crossing,
                     // and no crossing of this one's thread -- or put off to
                     // the next back edge where the scheduler says so.
-                    state.host.onInterrupt?.(()=>state.beforeTrap?.(false));
+                    state.host.onInterrupt?.(()=>{
+                        const answered = state.beforeTrap?.(false);
+                        state.afterTrap?.();
+                        return answered;
+                    });
                     state.host.onTrap((/** @type {number} */ id)=>{
                         state.beforeTrap?.(true);
-                        return dispatch(id);
+                        const answer = dispatch(id);
+                        state.afterTrap?.();
+                        return answer;
                     });
                     // Cork's tiers build a processor exception's record themselves
                     // and offer it here.
@@ -1977,9 +2021,11 @@ export function createCpuModule(){
                  * back edge.
                  *
                  * @param {((crossing: boolean) => boolean | void) | null} handler
+                 * @param {(() => void) | null} [after]  told once either is answered
                  */
-                beforeTrap(handler){
+                beforeTrap(handler, after = null){
                     state.beforeTrap = handler;
+                    state.afterTrap = after;
                 },
 
                 /**
@@ -2401,33 +2447,7 @@ export function createCpuModule(){
                     let writes = state.writes;
                     if (writes === null || writes.host !== host)
                     {
-                        /** @type {number[]} */
-                        const epochCounts = [];
-                        writes = state.writes = { host, clock: createWriteClock({
-                            // Every page, where the engine cannot say which.
-                            take(from, bytes, out){
-                                const count = host.takeWrites(from, bytes, out);
-                                if (count !== null)
-                                {
-                                    return count;
-                                }
-                                for (let at = 0; at < bytes / 4096; at++)
-                                {
-                                    out[at] = from / 4096 + at;
-                                }
-                                return bytes / 4096;
-                            },
-                            // One list, filled again: the clock reads it at once.
-                            epochs: ()=>{
-                                // An executor gone counts none, as one never there.
-                                epochCounts.fill(0);
-                                for (const remote of state.remotes)
-                                {
-                                    epochCounts[remote.index] = remote.epoch?.() ?? 0;
-                                }
-                                return epochCounts;
-                            },
-                        }, forLife) };
+                        writes = state.writes = { host, clock: writeClockOf(host) };
                     }
                     return whole ? writes.clock.lastWrite(address, length)
                         : writes.clock.watch(address, length);
