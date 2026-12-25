@@ -96,6 +96,10 @@ const OWN_CODE = {
     'combase.dll': {
         code: ()=>import('./combase/functions.js'),
     },
+    'COMCTL32.dll': {
+        code: ()=>import('./comctl32/library.js'),
+        ordinals: (/** @type {any} */ code)=>code.COMCTL32_ORDINALS,
+    },
     'COMDLG32.dll': {
         code: ()=>import('./comdlg32/functions.js'),
     },
