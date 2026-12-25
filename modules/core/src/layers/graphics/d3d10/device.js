@@ -163,6 +163,8 @@ const PREDICATE_QUERIES = new Set([
  * @property {() => number} [now]  Milliseconds, for a timestamp query.
  * @property {boolean} [compressedTextures]  Whether the GPU samples BC blocks as they are;
  *     without it a block-compressed texture is decoded on the processor.
+ * @property {boolean} [astcTextures]  Whether it samples ASTC and not BC: BC1 to BC3 are kept as
+ *     ASTC's blocks (`webgpu/internal/astc.js`).
  * @property {boolean} [depthClipControl]  Whether the GPU device can leave depth
  *     unclipped, as a rasterizer state with DepthClipEnable FALSE asks.
  * @property {boolean} [formatsTier1]  Whether the GPU has texture-formats-tier1: the
@@ -818,6 +820,7 @@ function createDevice(options = {}){
         divergence: options.divergence,
         occlusionCounted: options.occlusionCounted,
         compressedTextures: textureOptions.compressed,
+        astcTextures: options.astcTextures,
         depthClipControl: options.depthClipControl ?? false,
         formatsTier1: options.formatsTier1,
         rg11b10Renderable: options.rg11b10Renderable,
