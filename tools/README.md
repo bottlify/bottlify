@@ -370,6 +370,20 @@ From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a run
 Needs the shared browser, a GPU or a phone: no sample yet from this
 machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or simd-locals.html from the launcher on the phone; the last two open as files too` and put what it prints here.
 
+### Is the guest's code more than 4 % faster or slower with one tree than with another, in a game, on a machine whose own speed drifts (a cloud one)? Less than that, the engine's own part of a frame and the card's time it does not tell.
+
+[`run/speed-pair.mjs`](run/speed-pair.mjs): `node tools/run/speed-pair.mjs <bundle-id> --a TREE --b TREE [--rounds 1] [--from 150] [--for 120] [--b-cork JSON] [--json] [-- game.mjs flags]`
+
+```
+guest time an instruction, quickest tenth of frames, B against A: +5 %
+the same, quickest quarter, B against A: +4 %
+median frame, B against A: not told apart
+instructions of the median frame, B against A: not told apart
+B's CODE IS SLOWER, +5 % an instruction
+```
+
+From `node tools/run/speed-pair.mjs doom3 --b-cork '{"looseStacks":false}' -- --memory 512 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground', Doom 3's demo over dev 60891ccfb, one round, Chrome 159 headless on a 4-core cloud VM (Xeon 2.10 GHz), 2026-12-25`. The last line is the answer; a difference it cannot tell has no number, and is not to be read as none. Six rounds of one tree against itself gave at most 1.1 % in the quickest tenth and 2.7 % in the quarter, where six runs apart gave 12 and more; crossTailCalls false read +100 %, looseStacks false +5 %, checkReads true and callTargets false nothing. The median frame is on the edge (5 % of one tree against itself) and never the answer alone.
+
 ### At which quantum does a race between a program's threads show - every time, so it can be hunted?
 
 [`run/quantum-sweep.mjs`](run/quantum-sweep.mjs): `node tools/run/quantum-sweep.mjs <program.exe> [--args S] [--file HOST=GUEST]... | --game <bundle-id> --count REGEX [-- game.mjs flags]  [--quanta N,N,...] [--count REGEX]... [--jobs N]`
@@ -1561,6 +1575,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/endless-programs.mjs`](lib/endless-programs.mjs) - Programs that run one path of the engine and never end, for a measure of a settled run
 - [`lib/heap-paths.mjs`](lib/heap-paths.mjs) - The shortest way from the roots of a heap snapshot to each object of a name (`heap-held.mjs --path`, the player's gate)
 - [`lib/heap-snapshot.fixture.mjs`](lib/heap-snapshot.fixture.mjs) - A heap snapshot in V8's layout, of a list of nodes and edges, for the tests of what reads one
+- [`lib/machine-speed.mjs`](lib/machine-speed.mjs) - How fast the machine itself was while a run went on, a line in the reports of `game.mjs` and `webkit.mjs`: the same work each ten seconds beside it, loud where it did not cost the same, and the time stolen by other machines of the host.
 - [`lib/heap-sites.mjs`](lib/heap-sites.mjs) - V8's sampling heap profile summed by the JS function that allocated, a built-in's bytes its caller's, over a window or between two readings, as rows and as a report's lines
 - [`lib/jsc-places.mjs`](lib/jsc-places.mjs) - Where JavaScriptCore makes objects in a source, and the source with a counter at every function and block
 - [`lib/node-heaps.mjs`](lib/node-heaps.mjs) - V8's sampling heap profiler on this thread and every worker of a node run, read while they run

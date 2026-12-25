@@ -1432,6 +1432,20 @@
    ]
   },
   {
+   "path": "tools/run/speed-pair.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": true,
+   "question": "Is the guest's code more than 4 % faster or slower with one tree than with another, in a game, on a machine whose own speed drifts (a cloud one)? Less than that, the engine's own part of a frame and the card's time it does not tell.",
+   "command": "node tools/run/speed-pair.mjs <bundle-id> --a TREE --b TREE [--rounds 1] [--from 150] [--for 120] [--b-cork JSON] [--json] [-- game.mjs flags]",
+   "tests": [
+    "tools/run/speed-pair.test.js"
+   ],
+   "sample": "guest time an instruction, quickest tenth of frames, B against A: +5 %\nthe same, quickest quarter, B against A: +4 %\nmedian frame, B against A: not told apart\ninstructions of the median frame, B against A: not told apart\nB's CODE IS SLOWER, +5 % an instruction",
+   "source": "node tools/run/speed-pair.mjs doom3 --b-cork '{\"looseStacks\":false}' -- --memory 512 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground', Doom 3's demo over dev 60891ccfb, one round, Chrome 159 headless on a 4-core cloud VM (Xeon 2.10 GHz), 2026-12-25",
+   "read": "The last line is the answer; a difference it cannot tell has no number, and is not to be read as none. Six rounds of one tree against itself gave at most 1.1 % in the quickest tenth and 2.7 % in the quarter, where six runs apart gave 12 and more; crossTailCalls false read +100 %, looseStacks false +5 %, checkReads true and callTargets false nothing. The median frame is on the edge (5 % of one tree against itself) and never the answer alone."
+  },
+  {
    "path": "tools/run/quantum-sweep.mjs",
    "category": "run",
    "kind": "instrument",
@@ -2325,6 +2339,16 @@
    "question": "A heap snapshot in V8's layout, of a list of nodes and edges, for the tests of what reads one",
    "command": "",
    "tests": []
+  },
+  {
+   "path": "tools/lib/machine-speed.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "How fast the machine itself was while a run went on, a line in the reports of `game.mjs` and `webkit.mjs`: the same work each ten seconds beside it, loud where it did not cost the same, and the time stolen by other machines of the host.",
+   "tests": [
+    "tools/lib/machine-speed.test.js"
+   ]
   },
   {
    "path": "tools/lib/heap-sites.mjs",
