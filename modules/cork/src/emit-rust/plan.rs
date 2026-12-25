@@ -567,6 +567,8 @@ pub struct Asked<'a> {
     pub heads: T<i32>,
     /// A read's pages are tested as a store's are.
     pub check_reads: bool,
+    /// No access is tested with another.
+    pub alone: bool,
 }
 
 /// A group of accesses open in the walk: the symbols its address is of, the block it began in,
@@ -1171,6 +1173,9 @@ impl Planner<'_> {
 pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowPlan {
     let count = region.blocks.len();
     let mut plan = WindowPlan::new(arena, asked.sources.start_of);
+    if asked.alone {
+        return plan;
+    }
     let into = match asked.edges {
         Some(edges) if count > 1 =>
             Some(inheritance(arena, region, edges, asked.heads, &mut plan.inherit)),

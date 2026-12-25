@@ -17,6 +17,7 @@ use crate::Why;
 const STORE_FLAGS: i32 = 2 | 4;
 const HAS_CODE: i32 = 2;
 const WATCH: i32 = 4;
+const WRITTEN: i32 = 64;
 /// A frame entry's bits under its delta.
 const FRAME_ENTRY_BITS: i32 = 0xffff;
 const FRAME_CHECK: i32 = 1;
@@ -320,7 +321,8 @@ impl Emitter<'_> {
             }
             return;
         }
-        let bits = self.cfg.shut | if store { STORE_FLAGS } else { 0 };
+        let watch = if self.cfg.watch_writes { WATCH } else { 0 };
+        let bits = self.cfg.shut | watch | if store { STORE_FLAGS } else { 0 };
         self.page_index(0);
         self.page_flags(if size > 1 { LOAD_16U } else { LOAD_8U });
         self.b.tee(local::PFLAGS).i32(if size > 1 { four(bits) } else { bits }).op(op::AND);
@@ -336,6 +338,13 @@ impl Emitter<'_> {
         self.open_guard(name::ANY);
         self.fault_here();
         self.close();
+        if self.cfg.watch_writes {
+            const ARMED: i32 = WATCH | WRITTEN;
+            self.b.get(local::PFLAGS).i32(ARMED).op(op::AND).i32(ARMED).op(op::EQ);
+            self.open_guard(name::ANY);
+            self.leave_before(exit::WATCH, 0);
+            self.close();
+        }
         if store {
             self.b.get(local::PFLAGS).i32(STORE_FLAGS).op(op::AND);
             self.open_guard(name::ANY);
@@ -351,8 +360,13 @@ impl Emitter<'_> {
 
     fn fault_here(&mut self) {
         let vector = self.miss_vector(13);
+        self.leave_before(exit::FAULT, vector);
+    }
+
+    /// Leaves before the instruction, which is not counted.
+    fn leave_before(&mut self, kind: u32, vector: u32) {
         self.block_retired -= 1;
-        self.exit_at(self.current().eip as u64, exit::FAULT, vector);
+        self.exit_at(self.current().eip as u64, kind, vector);
         self.block_retired += 1;
     }
 

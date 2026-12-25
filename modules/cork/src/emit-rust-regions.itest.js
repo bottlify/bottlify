@@ -69,8 +69,8 @@ SETS.forEach((set, which)=>{
                 assert.deepEqual(batch.rows, wanted[k].rows, `batch ${k}: the rows`);
                 assert.deepEqual(batch.bodies, wanted[k].bodies, `batch ${k}: the bodies`);
             });
-            // What it has no code for whole: exact x87 state, and an interrupt word.
-            const none = set.precise === true || (set.processors ?? 1) > 1;
+            // What it has no code for whole: exact x87 state.
+            const none = set.precise === true;
             const taken = told.taken.regions;
             assert.ok(none ? taken === 0 : taken >= LEAST * regions.length,
                 `${taken} of ${regions.length} taken`);
@@ -108,11 +108,12 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
 
 test('seeded x87 programs, entered at any top under each precision: every one taken, the same',
     ()=>{
-        // Exact x87 state and an interrupt word are the JavaScript's alone.
-        const sets = SETS.filter(({ precise, processors = 1 })=>!precise && processors === 1)
-            .map(batchOptions);
+        // Exact x87 state is the JavaScript's alone.
+        const sets = SETS.filter(({ precise })=>!precise).map(batchOptions);
         const precisions = /** @type {const} */ (['mixed', 'wide', 'narrow', 'narrow', undefined]);
         const met = new Set();
+        // A locked instruction among several executors is the JavaScript's alone.
+        let locked = 0;
         const asked = Array.from({ length: X87_SEEDS }, (_, seed)=>{
             const code = integerProgram(seed + 1, undefined, 0.3 + seed % 7 * 0.1,
                 seed % 3 * 0.1);
@@ -120,6 +121,9 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
             region.blocks.forEach(({ instructions })=>instructions.forEach(({ op })=>
                 op[0] === 'f' && met.add(op)));
             const { layout, features, options, job } = sets[seed % sets.length];
+            locked += Number(options.atomic === true && region.blocks.some(({ instructions })=>
+                instructions.some(({ op, prefixes, operands })=>operands.some(({ kind })=>
+                    kind === 'mem') && (prefixes.lock || op === 'xchg'))));
             return (floats = seed % 4 > 0)=>{
                 const { module, rows, bodies } = emitBatch([{ region, ...job,
                     copies: seed % 2 === 0, entryTop: (seed >> 1) % 8, checked: seed % 3 === 0,
@@ -148,7 +152,7 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
         {
             emitFirstBy(null);
         }
-        assert.deepEqual([...told.why], []);
-        assert.equal(told.taken.regions, X87_SEEDS);
+        assert.ok([...told.why.keys()].every(why=>why.startsWith('form: ')), [...told.why].join());
+        assert.equal(told.taken.regions, X87_SEEDS - locked);
         assert.ok(met.size >= 80, `${met.size} of the x87's operations met`);
     });
