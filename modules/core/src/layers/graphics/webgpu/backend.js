@@ -727,6 +727,8 @@ export function createBackend(options){
                     | TextureUsage.COPY_SRC
                 : descriptor.usage,
             ...(descriptor.viewFormats?.length ? { viewFormats: descriptor.viewFormats } : {}),
+            // For the ledger alone; WebGPU reads no such member.
+            ...(descriptor.asked ? { asked: descriptor.asked } : {}),
         });
         return surfaceOver(texture, descriptor);
     };

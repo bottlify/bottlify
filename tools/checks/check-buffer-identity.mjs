@@ -24,7 +24,7 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 /** Two buffers of views compared, on one line. */
 const COMPARED = /[\w)\]]\??\.buffer\s*[!=]==\s*[\w.()[\]$]*[\w)\]]\.buffer\b/;
 
-/** How many places a file may have, and why each is right.
+/** How many places a file may have, one where not said, and why each is right.
  * @type {Record<string, { places: number, why: string }>} */
 const ALLOWED = Object.fromEntries(/** @type {[string, string, number?][]} */ ([
     ['modules/core/src/system/port.js',

@@ -92,6 +92,7 @@ const CONSTANT_DIVISOR = 0xffffffff;
  * @typedef {Object} DrawLayout
  * @property {DrawSlot[]} slots
  * @property {DrawAttribute[]} attributes
+ * @property {number} [made]  a planner's: another once it is not the slots alone that moved
  */
 
 /**
@@ -244,8 +245,8 @@ export function createLayoutPlanner(counts = { kept: 0, made: 0 }){
     const placed = [];
     /** @type {DrawAttribute[]} */
     const made = [];
-    /** @type {DrawLayout} */
-    const layout = { slots: [], attributes: NO_ATTRIBUTES };
+    /** @type {DrawLayout & { made: number }} */
+    const layout = { slots: [], attributes: NO_ATTRIBUTES, made: 0 };
     /**
      * The attribute lists handed out last, the newest first: a frame's draws take turns
      * between a few (a light's passes and a shadow's), each taken again rather than made.
@@ -286,6 +287,7 @@ export function createLayoutPlanner(counts = { kept: 0, made: 0 }){
         layout.slots = slotLists[count] ??= /** @type {any} */ (Object.freeze(
             slots.slice(0, count)));
         layout.attributes = attributes;
+        layout.made = layout.made + 1 | 0;
         kept = shape;
         return layout;
     };
@@ -511,8 +513,7 @@ function layOut(arrays, slots, placed, made = placed, from = null, sizes = null)
  */
 export const CANONICAL_STRIDE = 4 * (4 + 4 + 4 + 3 + 1 + 4 * 8);
 
-/** @type {DrawLayout} */
-export const CANONICAL_LAYOUT = Object.freeze({
+export const CANONICAL_LAYOUT = Object.freeze(/** @type {DrawLayout} */ ({
     slots: [{ buffer: 0, base: 0, stride: CANONICAL_STRIDE, divisor: 0 }],
     attributes: [
         { name: 'position', slot: 0, offset: 0, format: 'float32x4', components: 4, scalar: 'f32' },
@@ -538,7 +539,7 @@ export const CANONICAL_LAYOUT = Object.freeze({
         { name: 'texCoord7', slot: 0, offset: 176, format: 'float32x4', components: 4,
             scalar: 'f32' },
     ],
-});
+}));
 
 /**
  * @param {readonly import('./pipeline.js').PipelineVertex[]} vertices

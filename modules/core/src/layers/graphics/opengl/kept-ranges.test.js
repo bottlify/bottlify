@@ -8,7 +8,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-    KEPT_BYTES, WATCHED_RANGES, createKeptRanges, keptLooks, localKeep, playedKeep, recordedKeep,
+    KEPT_BYTES, KEPT_FRAMES, WATCHED_RANGES, createKeptRanges, keptLooks, localKeep, playedKeep,
+    recordedKeep,
 } from './kept-ranges.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -383,4 +384,74 @@ test('a whole range takes a write tick through the ring and notices a later stor
     tick++;
     assert.equal(keep.stillAt('i', AT, LENGTH, keptLooks()), 'written');
     assert.equal(keep.stillAt('i', AT, LENGTH, keptLooks()), 'handed');
+});
+
+test('a range not drawn for so many frames goes, one drawn within them stays', ()=>{
+    const keep = createKeptRanges(port, ()=>false);
+    /** @type {number[]} */
+    const dropped = [];
+    const draw = (/** @type {number} */ address)=>{
+        const entry = keep('v', address, LENGTH);
+        entry.drop = range=>dropped.push(range.address);
+        return entry;
+    };
+    draw(0);
+    const often = draw(0x1000);
+    for (let frame = 1; frame < KEPT_FRAMES; frame++)
+    {
+        keep.frame();
+        assert.equal(draw(0x1000), often);
+    }
+    assert.deepEqual(dropped, []);
+    assert.deepEqual(keep.figures(), { ranges: 2, bytes: 2 * LENGTH, aged: 0, agedBytes: 0 });
+    keep.frame();
+    assert.deepEqual(dropped, [0]);
+    assert.deepEqual(keep.figures(), { ranges: 1, bytes: LENGTH, aged: 1, agedBytes: LENGTH });
+    assert.equal(draw(0x1000), often);
+});
+
+test('both sides keep the same ranges whatever is drawn, by age and by bytes', ()=>{
+    let seed = 11;
+    const next = (/** @type {number} */ below)=>{
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        return (seed >>> 16) % below;
+    };
+    /** @type {Set<number>} */
+    const written = new Set();
+    /** @type {string[]} */
+    let lent = [];
+    const recorded = recordedKeep(port,
+        address=>({ take: ()=>(written.delete(address) ? [1] : []) }),
+        (address, length)=>lent.push(`${address} ${length}`));
+    const played = playedKeep(port, (address, length)=>lent.includes(`${address} ${length}`));
+    /** What the played side has a copy of. @type {Set<any>} */
+    const copies = new Set();
+    let bound = 0;
+    for (let frame = 0; frame < 2000; frame++)
+    {
+        // The ranges drawn drift, so that some rest for longer than they are kept.
+        for (let draws = next(12); draws > 0; draws--)
+        {
+            const at = (next(40) + (frame >> 5) % 60) * 0x1000;
+            const length = (1 + at / 0x1000 % 7) << (frame % 500 < 60 ? 20 : 8);
+            if (next(8) === 0)
+            {
+                written.add(at);
+            }
+            lent = [];
+            recorded('v', at, length);
+            const range = played('v', at, length);
+            if (range.bytes)
+            {
+                copies.add(range);
+                range.drop = gone=>copies.delete(gone);
+            }
+            bound += range.bytes ? 0 : 1;
+            assert.ok(copies.has(range), `frame ${frame}: a range named and not there`);
+        }
+        recorded.frame();
+        played.frame();
+        assert.deepEqual(recorded.figures(), played.figures(), `frame ${frame}`);
+    }
+    assert.ok(bound > 1000 && played.figures().aged > 100, `${bound} bound`);
 });

@@ -1085,6 +1085,7 @@ export function createGraphicsModule(){
                     // On the configuration rather than the device handle: it
                     // concerns the build that has no device.
                     raster: drawing ? config?.raster : false,
+                    keepDraws: config?.keepDraws,
                     // With a graphics worker, contexts keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote
