@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createParking, isParkedCall } from './parking.js';
 
 /** @param {string} name */
@@ -121,4 +122,20 @@ test('every machine\'s calls in flight begin and end through one set of function
         assert.equal(first[name], second[name], `${name} is one function for both`);
         assert.equal(Object.hasOwn(first, name), false, `${name} is not the instance's own`);
     }
+});
+
+test('the call that calls the guest back is named without a list of all in flight', async()=>{
+    const { made } = parking(thread('main'));
+    assert.equal(made.innermost(), null);
+    made.beginCall(frame('USER32.dll!DispatchMessageA', 0x2ff000));
+    made.beginCall(frame('GDI32.dll!LineDDA', 0x2fe000));
+    assert.equal(made.innermost(), 'GDI32.dll!LineDDA');
+    assert.equal(made.innermost(), made.chain().at(-1), 'the last of the chain');
+    let named = 0;
+    const bytes = await bytesPerCall(()=>{
+        named += made.innermost() === null ? 0 : 1;
+    }, { calls: 10_000 });
+    assert.ok(named > 0 && bytes < 4, `${bytes} bytes a name`);
+    made.endCall();
+    assert.equal(made.innermost(), 'USER32.dll!DispatchMessageA');
 });

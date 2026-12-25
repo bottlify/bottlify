@@ -2048,6 +2048,7 @@ test('a thread of higher priority woken by the running one takes the processor a
     assert.equal(cpu.stops, 1);
     assert.equal(sched.runOnce().ran, worker, 'and the worker has the next turn');
     assert.equal(sched.diagnostics().preemptions, 1);
+    assert.deepEqual(sched.diagnostics().recentWakes, ['worker by main (running) preempting']);
 });
 
 test('a thread woken at the same priority or lower waits for the slice to end', ()=>{

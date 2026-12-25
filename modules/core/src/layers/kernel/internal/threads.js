@@ -514,11 +514,9 @@ export function createScheduler(options){
     /**
      * The last wakes of a thread that outranks the one that woke it, newest
      * last, and whether the waker gave way: what a hand-over between threads
-     * of different priority is read by.
-     *
-     * @type {string[]}
+     * of different priority is read by. Its text is made when it is read.
      */
-    const recentWakes = [];
+    const recentWakes = noteRing(32);
     const RUNS_AFTER = 'runs after';
     const RUNS_ON = 'runs on executor';
     /** A step of `note` as text. @param {string} step @param {string} who @param {number} count */
@@ -4094,14 +4092,9 @@ export function createScheduler(options){
             }
             if (outranks)
             {
-                recentWakes.push(`${thread.name} by ${current.name} (${current.state})`
-                    + `${preempts ? ' preempting' : ''}`
-                    + `${thread.awaitingHost ? ' awaitingHost' : ''}`
-                    + `${thread.suspendCount > 0 ? ' suspended' : ''}`);
-                if (recentWakes.length > 32)
-                {
-                    recentWakes.shift();
-                }
+                recentWakes.note(thread.name, current.name, preempts ? 1 : 0,
+                    thread.awaitingHost ? 1 : 0, thread.suspendCount,
+                    THREAD_STATES.indexOf(current.state));
             }
             return true;
         },
@@ -4591,7 +4584,10 @@ export function createScheduler(options){
                     (_, index)=>playedBy(index)).join(',')} after ${trades}`,
                 // The other executors' asks met inside an unbroken routine here.
                 asksPutOff: putOff,
-                recentWakes: recentWakes.slice(),
+                recentWakes: recentWakes.read((roused, by, preempts, held, suspended, state)=>
+                    `${roused} by ${by} (${THREAD_STATES[state]})`
+                    + `${preempts ? ' preempting' : ''}${held ? ' awaitingHost' : ''}`
+                    + `${suspended > 0 ? ' suspended' : ''}`),
                 // Each thread's waits another thread ended, by how long they
                 // lasted: counts below 0.02, 0.05, ... 20 ms and past it.
                 blockedFor: threads.filter(thread=>thread.blockedFor !== undefined)
