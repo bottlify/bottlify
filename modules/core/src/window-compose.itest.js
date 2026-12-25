@@ -24,6 +24,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
+import { endsWithoutLoss } from './loss.fixture.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 /**
@@ -67,7 +68,7 @@ for (const concurrency of /** @type {const} */ ([1, 2, 4]))
                 files: [{ path: 'C:\\App\\overlap.exe', bytes: program }],
             }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {string[]} */
         const output = [];
         app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>

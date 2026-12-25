@@ -113,6 +113,9 @@ const KINDS = {
     pipe: FILE_RIGHTS,
 };
 
+/** @type {readonly [number, number][]} */
+const NONE = Object.freeze([]);
+
 /** The *_ALL_ACCESS of a kind not in `KINDS`, or without a right to be waited on (winnt.h). */
 const WHOLE = Object.freeze({
     keyedevent: STANDARD_RIGHTS_REQUIRED | KEYEDEVENT_WAIT | KEYEDEVENT_WAKE,
@@ -157,23 +160,26 @@ export function mappedAccess(kind, desired){
         | ((asked & GENERIC_READ) ? rights.read : 0)
         | ((asked & GENERIC_WRITE) ? rights.write : 0)
         | ((asked & GENERIC_EXECUTE) ? rights.execute : 0);
-    for (const [right, lesser] of rights.implied ?? [])
+    for (const [right, lesser] of rights.implied ?? NONE)
     {
         granted |= (granted & right) !== 0 ? lesser : 0;
     }
     return (granted >>> 0) === all ? null : granted >>> 0;
 }
 
+/** Whether an open asks for every right it may have. @param {number} desired */
+export const asksMaximum = desired=>(desired & MAXIMUM_ALLOWED) !== 0;
+
 /**
  * The rights MAXIMUM_ALLOWED stands for in an open of a file: every one, of a file that may
  * not be written all but its data's writing. Any other access as it is.
  *
- * @param {number} desired @param {() => boolean} readOnly
+ * @param {number} desired @param {boolean} readOnly  read where the maximum is asked for alone
  */
 export function fileRights(desired, readOnly){
     const asked = wholeAddress(desired);
     return (asked & MAXIMUM_ALLOWED) === 0 ? asked
-        : ((asked & ~MAXIMUM_ALLOWED) | (readOnly()
+        : ((asked & ~MAXIMUM_ALLOWED) | (readOnly
             ? (STANDARD_RIGHTS_ALL | FILE_RIGHTS.own) & ~FILE_DATA_WRITING : GENERIC_ALL)) >>> 0;
 }
 

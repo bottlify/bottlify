@@ -193,9 +193,10 @@
  *     Windows 10 tells a program whose manifest does not declare it 6.2, as
  *     the real one does. `auto`: the Windows the program was made for, chosen
  *     once for the whole run from its image (`windowsFor`): the newest its
- *     manifest names, else its PE header's, 10 for one importing a library
- *     only 8 and later have, at least 7 for a 64-bit one; a `windows` event
- *     says which and why. Default `winxp`; any other name is refused.
+ *     manifest names, else its PE header's, raised to one that has all it
+ *     imports, XP for one that asks for nothing later, at least 7 for a 64-bit
+ *     one; a `windows` event and the report say which and why. Default `auto`;
+ *     any other name is refused.
  * @property {'x86' | 'amd64'} [machine]
  *     Whether the machine is a 32-bit or a 64-bit Windows. On a 64-bit one a
  *     32-bit process runs under WOW64 (IsWow64Process, GetNativeSystemInfo,

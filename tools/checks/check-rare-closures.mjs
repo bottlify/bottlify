@@ -26,9 +26,11 @@ import * as espree from 'espree';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
 
 const BASELINE = new URL('./rare-closures-baseline.json', import.meta.url);
-/** Where a function may be called for every call, draw or block of the program's. */
+/** Where a function may be called for every call, draw, block or turn of the program's. */
 const HOT = ['modules/core/src/layers/{memory,cpu,bridge,kernel,filesystem,graphics,audio}',
     'modules/core/src/layers/win32/{common,kernel32,ntdll,msvcrt,gdi32,user32}',
+    // The engine's own loop, its waits and what it is fed by.
+    'modules/core/src/app.js', 'modules/core/src/{process,host}',
     'modules/core/src/system', 'modules/cork/src/emit', 'modules/cork/src/runtime',
     'modules/cork/src/wasm'];
 const ADVICE = 'a scope made at every call for a closure made only sometimes, or a list to change'

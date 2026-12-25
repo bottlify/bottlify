@@ -30,6 +30,7 @@
  * carried too; the engine's own answers that name there all the same.
  */
 
+import { savedWindows } from '@bottlify/core/windows';
 import { launcherPlan } from './is5stub.js';
 import { windowsChoice } from './windows.js';
 import { atPath, sizeOf } from './chunks.js';
@@ -127,6 +128,8 @@ export function placementOf(manifest){
  * @property {string[]} [directories]  The empty directories the install made, relative
  *                                  to the root, which a list of files cannot carry.
  * @property {string | null} entry  Best guess at the program to start.
+ * @property {import('@bottlify/core/windows').WindowsName | null} [windows]  The Windows the
+ *                                  setup ran on, as its registry names it.
  */
 
 /** @param {string} path */
@@ -250,5 +253,6 @@ export function collect({ files, directories = [], registry, seeded = [] }){
     }
     const empty = directories.filter(path=>carried(`${path}\\`))
         .map(path=>path.slice(DRIVE_ROOT.length));
-    return { root: DRIVE_ROOT, files: inside, directories: empty, outside, entry };
+    return { root: DRIVE_ROOT, files: inside, directories: empty, outside, entry,
+        windows: savedWindows(registry) };
 }

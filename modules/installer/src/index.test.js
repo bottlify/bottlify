@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import { fakeDirectory } from './directory.fixture.js';
 import { collectFrom, placementOf, publish, saveBottle, saveLayer } from './index.js';
 import { collect } from './prefix.js';
+import { createRunRegistry } from '../../core/src/layers/win32/run-registry.js';
+import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
 /** A prefix with one installed file, which is the least a bottle is made of. */
 const PREFIX = {
@@ -37,6 +39,24 @@ test('a bottle\'s Windows travels in its manifest', async()=>{
     const finished = sent.find(request=>request.url.endsWith('/finish'));
     assert.equal(JSON.parse(finished?.body).manifest.windows, 'win7');
 });
+
+test('a bottle whose manifest names no Windows is the one its setup ran on, or its program needs',
+    async()=>{
+        const registry = (/** @type {string} */ windows)=>
+            createRunRegistry(/** @type {any} */ ({ windows, machine: 'x86' })).toJSON();
+        const needing = buildExe({ imports: { 'KERNEL32.dll': ['GetTickCount64'] },
+            code: ()=>[0xc3] });
+        for (const [ran, program, windows] of /** @type {const} */ ([
+            ['winxp', PREFIX.files[0].bytes, 'winxp'], ['win7', PREFIX.files[0].bytes, 'win7'],
+            ['winxp', needing, 'win7']]))
+        {
+            const prefix = collect({ registry: registry(ran),
+                files: [{ path: 'C:\\Game\\game.exe', bytes: program }] });
+            const { manifest } = await saveBottle({ prefix, directory: /** @type {any} */ (
+                fakeDirectory()), id: 'a-title' });
+            assert.equal(manifest.windows, windows);
+        }
+    });
 
 test('a Windows that is not one of the four is refused before anything is sent', async()=>{
     // The engine would refuse it when the bottle first started, which is the

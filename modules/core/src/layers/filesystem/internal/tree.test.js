@@ -144,6 +144,20 @@ test('a read comes from the source until a write moves the file up', ()=>{
     assert.equal(writable.stat('Game\\Data')?.directory, true);
 });
 
+test('a source\'s file is as long as it was listed, the source not asked again', ()=>{
+    const { source, writable } = mounted();
+    const tree = createOverlay({ writable, source: { ...source,
+        stat: ()=>assert.fail('asked again') } });
+    const config = ['Game', 'Data', 'Config.WTF'];
+    assert.equal(tree.stat(config)?.size, 6);
+    assert.equal(tree.stat(['game', 'data'])?.size, 0);
+    tree.truncate(config, 4);
+    assert.equal(text(tree.read(config, 0, 9)), 'sour');
+    assert.equal(tree.stat(config)?.size, 4, 'and one written over, as long as it is now');
+    tree.moveFile(['Readme.TXT'], ['Game', 'Moved.TXT']);
+    assert.equal(tree.stat(['Game', 'Moved.TXT'])?.size, 7);
+});
+
 test('a write past the end extends the file and zero-fills the gap', ()=>{
     const { tree } = mounted();
     const at = ['Readme.TXT'];
