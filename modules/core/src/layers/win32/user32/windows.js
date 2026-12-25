@@ -517,41 +517,47 @@ export function endEllipsis(text, room, width){
  */
 export function watchDispatch(host, message, answer){
     const open = host.dispatching;
-    if (!open)
+    // A procedure that answered without suspending has already returned; only a
+    // promise leaves the call open.
+    if (!open || typeof (/** @type {any} */ (answer))?.then !== 'function')
     {
         return answer;
     }
-    const handed = {
-        hwnd: message.hwnd >>> 0, message: message.message >>> 0,
-        at: import.meta.BOTTLIFY_DIAGNOSTICS !== false ? Date.now() : 0,
-    };
+    const handed = spareCalls.pop() ?? openCall();
+    handed.hwnd = message.hwnd >>> 0;
+    handed.message = message.message >>> 0;
+    handed.at = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? Date.now() : 0;
+    handed.open = open;
     open.push(handed);
-    // A procedure that answered without suspending has already returned; only a
-    // promise leaves the call open.
-    if (typeof (/** @type {any} */ (answer))?.then === 'function')
-    {
-        leftOnceAnswered(open, handed, /** @type {any} */ (answer));
-    }
-    else
-    {
-        callOver(open, handed);
-    }
+    /** @type {any} */ (answer).then(handed.over, handed.over);
     return answer;
 }
 
-/** A dispatched call is over. @param {any[]} open @param {any} handed */
-function callOver(open, handed){
-    const at = open.indexOf(handed);
-    if (at !== -1)
-    {
-        open.splice(at, 1);
-    }
-}
+/**
+ * A dispatched call that waits, and what takes it away: kept for the next one that does.
+ *
+ * @typedef {{ hwnd: number, message: number, at: number, open: any[],
+ *     over: () => void }} OpenCall
+ */
+/** @type {OpenCall[]} */
+const spareCalls = [];
+/** @type {any[]} */
+const NONE_OPEN = [];
 
-/** @param {any[]} open @param {any} handed @param {Promise<any>} answer */
-function leftOnceAnswered(open, handed, answer){
-    const done = ()=>callOver(open, handed);
-    answer.then(done, done);
+/** @returns {OpenCall} */
+function openCall(){
+    const handed = { hwnd: 0, message: 0, at: 0, open: NONE_OPEN, over: ()=>{
+        const { open } = handed;
+        // Moved down by hand: `splice` answers a list of what it took.
+        for (let at = open.indexOf(handed); at < open.length - 1; at++)
+        {
+            open[at] = open[at + 1];
+        }
+        open.length--;
+        handed.open = NONE_OPEN;
+        spareCalls.push(handed);
+    } };
+    return handed;
 }
 
 /** The one style bit that changes what a window is rather than how it looks. */
@@ -6745,11 +6751,21 @@ export function createWindowFunctions(host){
         });
     };
 
+    /** What ends each window's default paint, made once a window.
+     * @type {WeakMap<object, (started: { hdc: number }) => number>} */
+    const paintEnds = new WeakMap();
+    /** @param {any} record */
+    const paintEndOf = record=>{
+        const end = (/** @type {{ hdc: number }} */ { hdc })=>{
+            paint.endPaint(record, hdc);
+            return 0;
+        };
+        paintEnds.set(record, end);
+        return end;
+    };
     /** WM_PAINT's. @param {any} record */
-    const validated = record=>andThen(paint.beginPaint(record), ({ hdc })=>{
-        paint.endPaint(record, hdc);
-        return 0;
-    });
+    const validated = record=>
+        andThen(paint.beginPaint(record), paintEnds.get(record) ?? paintEndOf(record));
 
     /**
      * WM_SETCURSOR's.
