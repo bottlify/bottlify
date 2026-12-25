@@ -2969,7 +2969,7 @@ const CONSTANT_FACTORS = new Set([14, 15]);
  * carries none, and the pass keeps whatever the last one set.
  *
  * @param {any} model
- * @returns {{ blendConstant?: number }}
+ * @returns {{ blendConstant?: { r: number, g: number, b: number, a: number } }}
  */
 function blendConstantOf(model){
     const rs = (/** @type {number} */ state)=>model.renderStates.get(state) ?? 0;
@@ -2980,9 +2980,14 @@ function blendConstantOf(model){
     const separate = rs(D3DRS9.SEPARATEALPHABLENDENABLE) !== 0;
     const factors = [rs(D3DRS.SRCBLEND), rs(D3DRS.DESTBLEND),
         ...(separate ? [rs(D3DRS9.SRCBLENDALPHA), rs(D3DRS9.DESTBLENDALPHA)] : [])];
-    return factors.some(factor=>CONSTANT_FACTORS.has(factor))
-        ? { blendConstant: (model.renderStates.get(D3DRS9.BLENDFACTOR) ?? 0xffffffff) >>> 0 }
-        : {};
+    if (!factors.some(factor=>CONSTANT_FACTORS.has(factor)))
+    {
+        return {};
+    }
+    // As WebGPU takes it: 32 bits read out of a state at every draw are an object each time.
+    const argb = model.renderStates.get(D3DRS9.BLENDFACTOR) ?? 0xffffffff;
+    return { blendConstant: { r: (argb >>> 16 & 0xff) / 255, g: (argb >>> 8 & 0xff) / 255,
+        b: (argb & 0xff) / 255, a: (argb >>> 24) / 255 } };
 }
 
 /** The stencil render states, the same numbers in Direct3D 8 and 9. */
@@ -3560,7 +3565,7 @@ export function createRenderer(options){
      *     watch: { take: (address: number, length: number) => number[] },
      *     dirty: import('../webgpu/internal/changed.js').PageMarks,
      *     stale: import('../webgpu/internal/changed.js').PageMarks,
-     *     parts: Map<number, number[]> | undefined, storages: any[] }>}
+     *     parts: import('../webgpu/internal/changed.js').SentParts | undefined, storages: any[] }>}
      */
     const writtenPages = new WeakMap();
     /** @type {number[]} */
@@ -3656,7 +3661,7 @@ export function createRenderer(options){
             dirty: pageMarksOf(base, buffer.length, !moved),
             // A device told what its calls bring is brought these too (`replay.js` `sentTo`).
             stale: pageMarksOf(base, buffer.length, moved && !watch.brought),
-            /** @type {Map<number, number[]> | undefined} */
+            /** @type {import('../webgpu/internal/changed.js').SentParts | undefined} */
             parts: undefined,
             /** What was made of each storage of the buffer, the newest last. @type {any[]} */
             storages: moved ? known.storages : [] };
@@ -7861,7 +7866,7 @@ export function createRenderer(options){
         }
         else
         {
-            samplerBindings = samplerBindingsOf(model, pieces, samplerPlan);
+            samplerBindings = samplerBindingsOf(model, samplerPlan);
             drawSampled.keepList(samplerBindings, samplerPlan, srgbHonoured.value, lodOf);
         }
         const arena = ensureFrame().arena;
@@ -7941,15 +7946,13 @@ export function createRenderer(options){
     };
 
     /**
-     * The textures, views and samplers a shader draw binds, as the list its
-     * pieces handed out last when every one of them is the same -- a draw's
-     * command keeps the list, and the list is never written into -- or a new
-     * one.
+     * The textures, views and samplers a shader draw binds, in the list every such draw of as
+     * many fills again: `record` copies them into its command.
      *
-     * @param {RenderModel} model @param {any} pieces @param {any[]} samplerPlan
+     * @param {RenderModel} model @param {any[]} samplerPlan
      * @returns {any[]}
      */
-    const samplerBindingsOf = (model, pieces, samplerPlan)=>{
+    const samplerBindingsOf = (model, samplerPlan)=>{
         for (let index = 0; index < samplerPlan.length; index++)
         {
             const planned = samplerPlan[index];
@@ -7977,89 +7980,41 @@ export function createRenderer(options){
             boundViews[index] = view;
             boundSamplers[index] = sampler;
         }
-        return boundBindings(pieces, samplerPlan);
+        return boundBindings(programBindings, samplerPlan);
     };
 
     /**
-     * `boundTextures`, `boundViews` and `boundSamplers` as the bindings of a plan: the list its
-     * pieces handed out last where it is the same, one of the plan's last, or a new one.
+     * `boundTextures`, `boundViews` and `boundSamplers` as the bindings of a plan.
      *
-     * @param {any} pieces @param {any[]} samplerPlan
+     * @param {any[][]} lists  the lists written over, one of each length
+     * @param {any[]} samplerPlan
      * @returns {any[]}
      */
-    const boundBindings = (pieces, samplerPlan)=>{
-        const last = pieces.samplerBindings;
-        let same = last !== null && last.length === samplerPlan.length;
-        for (let index = 0; same && index < samplerPlan.length; index++)
+    const boundBindings = (lists, samplerPlan)=>{
+        const bindings = bindingListOf(lists, samplerPlan.length);
+        for (let index = 0; index < bindings.length; index++)
         {
-            same = last[index].texture === boundTextures[index]
-                && last[index].view === boundViews[index]
-                && last[index].sampler === boundSamplers[index];
+            const planned = samplerPlan[index];
+            const texture = boundTextures[index];
+            const bound = bindings[index];
+            bound.stage = planned.stage;
+            bound.binding = planned.binding;
+            bound.texture = texture;
+            bound.record = texture ? textures.get(texture) : null;
+            bound.view = boundViews[index];
+            bound.sampler = boundSamplers[index];
+            bound.placeholder = !texture;
         }
-        if (same)
-        {
-            return last;
-        }
-        // A list these bindings were given lately, under this plan: a scene's draws move
-        // among a few textures, and a list made at each change was a draw's garbage.
-        let recent = madeBindings.get(samplerPlan);
-        if (recent === undefined)
-        {
-            recent = { lists: [], next: 0 };
-            madeBindings.set(samplerPlan, recent);
-        }
-        let made = keptBindingsOf(recent.lists, samplerPlan.length);
-        if (made === undefined)
-        {
-            made = samplerPlan.map((/** @type {any} */ planned, /** @type {number} */ index)=>({
-                stage: planned.stage,
-                binding: planned.binding,
-                texture: boundTextures[index],
-                record: boundTextures[index] ? textures.get(boundTextures[index]) : null,
-                view: boundViews[index],
-                sampler: boundSamplers[index],
-                placeholder: !boundTextures[index],
-            }));
-            recent.lists[recent.next] = made;
-            recent.next = (recent.next + 1) % BINDING_LISTS_KEPT;
-        }
-        pieces.samplerBindings = made;
-        return made;
+        return bindings;
     };
     /**
-     * The last lists `samplerBindingsOf` made under each plan, at most
-     * `BINDING_LISTS_KEPT`, the oldest replaced first: a list for every set of
-     * textures met would grow with the scene's textures to the power of its
-     * samplers.
-     *
-     * @type {WeakMap<object, { lists: any[][], next: number }>}
+     * The last shader draw's bindings, and those of the last through one shader and the fixed
+     * function: apart, as `drawSampled` answers with the first's while nothing changed.
+     * @type {any[][]}
      */
-    const madeBindings = new WeakMap();
-    const BINDING_LISTS_KEPT = 16;
-    /**
-     * The kept list whose first `count` bindings are `boundTextures`,
-     * `boundViews` and `boundSamplers`, if one is.
-     *
-     * @param {any[][]} lists @param {number} count @returns {any[] | undefined}
-     */
-    const keptBindingsOf = (lists, count)=>{
-        for (let at = 0; at < lists.length; at++)
-        {
-            const list = lists[at];
-            let index = 0;
-            while (index < count && list[index].texture === boundTextures[index]
-                && list[index].view === boundViews[index]
-                && list[index].sampler === boundSamplers[index])
-            {
-                index++;
-            }
-            if (index === count)
-            {
-                return list;
-            }
-        }
-        return undefined;
-    };
+    const programBindings = [];
+    /** @type {any[][]} */
+    const mixedBindings = [];
     /**
      * The constants the last draw laid, each stage's and the fixed function's block, which a
      * draw of the same bits reads again; off, every draw takes blocks of its own.
@@ -8243,9 +8198,10 @@ export function createRenderer(options){
      * @type {any[]}
      */
     const NO_TEXTURES = /** @type {any[]} */ (/** @type {unknown} */ (Object.freeze([])));
-    /** @returns {{ source: any, vertexBlocks: UniformBlock[], pixelBlocks: UniformBlock[], samplerBindings: any[], held: any }} */
+    /** @returns {{ source: any, vertexBlocks: UniformBlock[], pixelBlocks: UniformBlock[],
+     *     samplerBindings: any[], held: any, bindingLists: any[][] }} */
     const blankProgram = ()=>({ source: null, vertexBlocks: [], pixelBlocks: [],
-        samplerBindings: [], held: null });
+        samplerBindings: [], held: null, bindingLists: [] });
     /** @type {PreparedDraw} */
     const throughShaders = { version: undefined, contentVersion: 0, stride: 0, topology: '',
         state: /** @type {any} */ (null), uniforms: EMPTY_BLOCK, template: null,
@@ -8531,10 +8487,8 @@ export function createRenderer(options){
             // The bytecode itself, for a frame dump to name what a draw ran.
             tokens: { vertex: /** @type {any} */ (program.vertexShader)?.tokens ?? null,
                 pixel: /** @type {any} */ (pixelShader)?.tokens ?? null },
-            // The bindings handed out last, and the recording and index of the
-            // pipeline in it: kept with the pieces, where a draw's own
-            // preparation is made for it alone.
-            samplerBindings: null,
+            // The recording the pipeline was asked for in, and its index there: kept with the
+            // pieces, where a draw's own preparation is made for it alone.
             pipelineKey: null,
             usedAt: 0,
             recordedIn: 0,
@@ -8625,7 +8579,7 @@ export function createRenderer(options){
             boundViews[index] = texture ? stageViewOf(texture, model, index) : placeholderView();
             boundSamplers[index] = plan[index].sampler;
         }
-        const samplerBindings = boundBindings(pieces, plan);
+        const samplerBindings = boundBindings(mixedBindings, plan);
         const arena = ensureFrame().arena;
         formVertexConstants(model, program, pieces.vertex);
         const vertexBlocks = layConstants(program.vertexConstants, pieces.vertex, keptVertex,
@@ -8743,8 +8697,7 @@ export function createRenderer(options){
             sampling: cascade.textures.map(texture=>texture !== null),
             // The textures the draw being prepared samples, by stage.
             sampled: [],
-            samplerBindings: null,
-            plan: cascade.stages.map((stage, index)=>({ stage: index, binding: undefined,
+            plan: cascade.stages.map((stage, index)=>({ stage: index, binding: index * 2,
                 sampler: stage.dimension === 'shadow'
                     ? comparisonSamplerFor(model.stageStates(index))
                     : samplerFor(model.stageStates(index)) })),
@@ -9606,8 +9559,9 @@ export function createRenderer(options){
             program.source = from.source;
             copyList(program.vertexBlocks, from.vertexBlocks);
             copyList(program.pixelBlocks, from.pixelBlocks);
-            // The same list its stages bind.
-            program.samplerBindings = bindings;
+            // The command's own, the list prepared being the next draw's too.
+            program.samplerBindings = command.stageBindings
+                = keptBindings(program.bindingLists, bindings);
             program.held = from.held;
         }
         // Copied into the command's own bindings: the geometry's are the
@@ -9757,6 +9711,37 @@ export function createRenderer(options){
         ownIndices: { gpu: /** @type {any} */ (null), offset: 0, format: '' },
         ownProgram: blankProgram(),
     });
+    /**
+     * The list of `count` bindings among `lists`, made the first time and written over from
+     * then on.
+     *
+     * @param {any[][]} lists @param {number} count
+     */
+    const bindingListOf = (lists, count)=>{
+        while (lists.length <= count)
+        {
+            lists.push(Array.from({ length: lists.length }, ()=>({ stage: 0, binding: 0,
+                texture: null, record: null, view: null, sampler: null, placeholder: false })));
+        }
+        return lists[count];
+    };
+    /** @param {any[][]} lists  a command's @param {readonly any[]} from */
+    const keptBindings = (lists, from)=>{
+        const into = bindingListOf(lists, from.length);
+        for (let index = 0; index < from.length; index++)
+        {
+            const own = into[index];
+            const bound = from[index];
+            own.stage = bound.stage;
+            own.binding = bound.binding;
+            own.texture = bound.texture;
+            own.record = bound.record;
+            own.view = bound.view;
+            own.sampler = bound.sampler;
+            own.placeholder = bound.placeholder;
+        }
+        return into;
+    };
     /** @template T @param {T[]} into @param {readonly T[]} from */
     const copyList = (into, from)=>{
         if (into.length !== from.length)
@@ -10017,33 +10002,32 @@ export function createRenderer(options){
     const fixedUniformSlot = { buffer: null, offset: 0, size: 0, dynamicOffset: 0 };
 
     /**
-     * A shader draw's samplers as the entries of its group, made once for each
-     * list of bindings, which a draw that binds what the one before bound
-     * shares with it. They are kept on the list itself (`groupEntries`), as a
-     * fixed-function draw's are: a WeakMap beside the lists cost a lookup a
-     * draw and an entry for each new list, which the collector then had to
-     * clear.
+     * A shader draw's samplers as the entries of its group: one list per length, written for
+     * each draw, as the group is looked up and made from them at once.
      *
-     * @param {{ view: any, sampler: any, binding?: number }[]} samplerBindings
+     * @param {{ view: any, sampler: any, binding: number }[]} samplerBindings
      */
     const samplerEntriesOf = samplerBindings=>{
-        const held = /** @type {{ groupEntries?: { binding: number, resource: any }[] }} */ (
-            /** @type {unknown} */ (samplerBindings));
-        let entries = held.groupEntries;
-        if (entries === undefined)
+        while (samplerEntryLists.length <= samplerBindings.length)
         {
-            entries = [];
-            for (let index = 0; index < samplerBindings.length; index++)
-            {
-                const bound = samplerBindings[index];
-                const binding = bound.binding ?? index * 2;
-                entries.push({ binding, resource: bound.view },
-                    { binding: binding + 1, resource: bound.sampler });
-            }
-            held.groupEntries = entries;
+            samplerEntryLists.push(Array.from({ length: samplerEntryLists.length * 2 },
+                ()=>({ binding: 0, resource: null })));
+        }
+        const entries = samplerEntryLists[samplerBindings.length];
+        for (let index = 0; index < samplerBindings.length; index++)
+        {
+            const bound = samplerBindings[index];
+            const view = entries[index * 2];
+            const sampler = entries[index * 2 + 1];
+            view.binding = bound.binding;
+            view.resource = bound.view;
+            sampler.binding = bound.binding + 1;
+            sampler.resource = bound.sampler;
         }
         return entries;
     };
+    /** @type {{ binding: number, resource: any }[][]} */
+    const samplerEntryLists = [];
 
     /** @type {WeakMap<object, number>} */
     const surfaceIds = new WeakMap();
@@ -13198,10 +13182,9 @@ export function createRenderer(options){
         {
             pass.setStencilReference(stencil.ref);
         }
-        const constant = command.state?.blendConstant;
-        if (constant !== undefined)
+        if (command.state?.blendConstant !== undefined)
         {
-            pass.setBlendColour(constant);
+            pass.setBlendConstant(command.state.blendConstant);
         }
     }
 

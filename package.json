@@ -34,6 +34,7 @@
     "cdp:triangle": "node tools/gates/triangle.mjs",
     "cdp:arb": "node tools/gates/arb-frames-gate.mjs",
     "cdp:player": "node tools/gates/player-gate.mjs",
+    "cdp:words": "node tools/gates/last-words-gate.mjs",
     "cdp:sound": "node tools/gates/sound-gate.mjs",
     "cdp:garbage": "node tools/checks/check-garbage.mjs --chrome",
     "cdp:high": "node tools/gates/high-address-gate.mjs",

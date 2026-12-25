@@ -30,6 +30,7 @@ import {
 } from './internal/samples.js';
 import { fileNameOf } from './internal/translation-store.js';
 import { readWaited } from '../../system/waited.js';
+import { hostFailure, isStackSpent } from '../../system/host-stack.js';
 
 /**
  * The translator's zone of the tab's memory: its modules and their compiled
@@ -2119,39 +2120,11 @@ export function createCpuModule(){
                         const eip = machine.eip();
                         // The engine's own limit, not the program's: the wasm frames
                         // that held the registers are gone, so it cannot go on, but
-                        // it is reported as the loss it is, naming the setting.
-                        if (/call stack|too much recursion/i.test(e.message))
-                        {
-                            state.lastFault ??= hostFault({
-                                vector: 8,
-                                name: 'host stack exhausted',
-                                errorCode: 0,
-                                eip,
-                                detail: 'host stack exhausted at '
-                                    + `0x${eip.toString(16).padStart(8, '0')}`
-                                    + `: translated code's nested calls (callDepth) overran this`
-                                    + ` thread's native stack (${e.name}: ${e.message}); the`
-                                    + ` engine measures callDepth at start, a run may name`
-                                    + ` a lower one`,
-                            });
-                        }
-                        else
-                        {
-                            state.lastFault ??= hostFault({
-                                vector: 8,
-                                name: 'double fault',
-                                errorCode: 0,
-                                eip,
-                                detail: `double fault at 0x${eip.toString(16).padStart(8, '0')}`
-                                    // Memory refused, say: the error's own name and
-                                    // message go first (JavaScriptCore's stack carries
-                                    // no message).
-                                    + `: the host said: ${e.name}: ${e.message} at `
-                                    + String(/** @type {any} */ (e).stack ?? '')
-                                        .split('\n').filter(line=>!line.startsWith(e.name))
-                                        .slice(0, 8).join(' '),
-                            });
-                        }
+                        // it is reported as the loss it is, with whose it was.
+                        const name = isStackSpent(e) ? 'host stack exhausted' : 'double fault';
+                        state.lastFault ??= hostFault({ vector: 8, name, errorCode: 0, eip,
+                            detail: `${name} at 0x${eip.toString(16).padStart(8, '0')}: ${
+                                hostFailure(e)}` });
                         // Nothing more may run: the next slice would only walk
                         // into the same error.
                         machine.halt();
@@ -2424,14 +2397,13 @@ export function createCpuModule(){
                  */
                 setContextStack(context, low, high){
                     const { block, layout } = context;
-                    if (!(block instanceof Uint8Array) || state.engine === null)
+                    if (!(block instanceof Uint8Array))
                     {
                         return;
                     }
-                    state.engine.writeStackBounds?.(
+                    state.host?.nameStack?.(
                         new DataView(block.buffer, block.byteOffset, block.byteLength),
                         layout, low, high);
-                    state.host?.pinRange?.(low, high);
                 },
 
                 /**
