@@ -9,8 +9,7 @@ import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
-import { runWords } from './placed-words.js';
-import { tableViews, wholeViews } from './whole-views.js';
+import { wholeViews } from './whole-views.js';
 
 test('a buffer has one view of a kind, whichever was asked of last, as far as it is read',
     async()=>{
@@ -54,31 +53,4 @@ test('a view goes with its buffer: of eighty a memory grew by, those unread are 
     assert.equal(views[0](read[0].buffer).length, 42 * 16384);
     read.length = 0;
     assert.ok(await alive() <= 3, 'the memory\'s own');
-});
-
-const F = 65536;
-
-test('a memory has one set of views, made again only for a place past their end', ()=>{
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: 8, shared: true });
-    const views = tableViews(memory);
-    assert.equal(tableViews(memory), views);
-    views.reach(F);
-    const { doubles, signed } = views;
-    doubles[8191] = 2.5;
-    signed[3] = -7;
-    memory.grow(2);
-    views.reach(F);
-    assert.equal(views.doubles, doubles, 'they reach: nothing is made');
-    views.reach(3 * F);
-    assert.notEqual(views.doubles, doubles);
-    assert.deepEqual([views.doubles[8191], views.signed[3]], [2.5, -7], 'the same bytes');
-    views.doubles[3 * 8192 - 1] = 1;
-    assert.equal(new Float64Array(memory.buffer)[3 * 8192 - 1], 1);
-    assert.equal(views.signed.buffer, views.doubles.buffer, 'one buffer for all of them');
-    assert.equal(views.words.buffer, views.doubles.buffer);
-    assert.equal(runWords({ memory })(5), views.words, 'the words of a run are these');
-    assert.throws(()=>views.reach(4 * F), RangeError);
-    assert.equal(views.doubles[3 * 8192 - 1], 1, 'a refusal leaves them as they were');
-    const other = new WebAssembly.Memory({ initial: 1, maximum: 8, shared: true });
-    assert.notEqual(tableViews(other), views);
 });

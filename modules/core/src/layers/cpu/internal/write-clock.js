@@ -29,8 +29,8 @@
  *   between its slices or in a call into the host.
  */
 
+import { viewsTo } from '@bottlify/cellar/advanced';
 import { wholeAddress } from '../../../system/address.js';
-import { tableViews } from '../../../system/whole-views.js';
 
 const PAGE = 4096;
 
@@ -103,8 +103,8 @@ export function createWriteClock({ take, epochs }, run){
     /** By the number of its first page over `BLOCK_PAGES`; null where there was no room. @type {Map<number, Block | null>} */
     const blocks = new Map();
     let unsettledCount = 0;
-    /** What every block is read through, by its place. */
-    const views = tableViews(run.memory);
+    /** What every block is read through, by its place: read anew of this object each time. */
+    const views = viewsTo(run.memory, 0);
     /** @param {Block} block @param {number} index @param {number} place  a snapshot's, or -1: settled */
     const unsettle = (block, index, place)=>{
         const change = (place >= 0 ? 1 : 0) - (views.signed[block.placesAt + index] >= 0 ? 1 : 0);
@@ -137,7 +137,7 @@ export function createWriteClock({ take, epochs }, run){
             blocks.set(number, null);
             return null;
         }
-        views.reach(at + BLOCK_BYTES);
+        viewsTo(run.memory, at + BLOCK_BYTES);
         const block = new Block(at);
         views.signed.fill(-1, block.placesAt, block.placesAt + BLOCK_PAGES);
         blocks.set(number, block);
@@ -350,7 +350,7 @@ class Watch {
     /**
      * @param {{ look: (first: number, last: number) => number,
      *     blocks: Map<number, Block | null>, pages: number[],
-     *     views: ReturnType<typeof tableViews> }} clock
+     *     views: ReturnType<typeof viewsTo> }} clock
      * @param {number} first @param {number} last  pages
      * @param {number} at  the tick of the look it began with
      */

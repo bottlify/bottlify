@@ -12,7 +12,7 @@
  */
 
 import { bufferReaching, wordsBytes } from '@bottlify/cellar';
-import { tableViews } from './whole-views.js';
+import { viewsTo } from '@bottlify/cellar/advanced';
 
 /**
  * A place of `count` words, zeros, the placing thread's until `run.give(at)`: Cellar's
@@ -42,17 +42,9 @@ export function wordsAt({ memory, at, count }){
 
 /**
  * The run's memory as words, for those each named by its index from the memory's start: a view
- * that reaches `index`, the thread's one (`tableViews`).
+ * that reaches `index`, the thread's one (Cellar's `viewsTo`).
  *
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer }} run
  * @returns {(index: number) => Int32Array}
  */
-export function runWords({ memory }){
-    if (!(memory instanceof WebAssembly.Memory))
-    {
-        const words = new Int32Array(memory);
-        return ()=>words;
-    }
-    const views = tableViews(memory);
-    return index=>views.reach((index + 1) * 4).words;
-}
+export const runWords = ({ memory })=>index=>viewsTo(memory, (index + 1) * 4).ints;
