@@ -7,7 +7,8 @@
 /**
  * What a run goes on making, for a run under observation (`madeLog`): every region published, by
  * why and by the minute, and the addresses met most often under each reason. In a level that no
- * longer changes, anything but nothing is a rule that does not come to rest.
+ * longer changes, anything but nothing is a rule that does not come to rest. And what became of
+ * the wasm made for them: a region's part of its module's bytes, dead as the region leaves it.
  */
 
 import { keyOf } from './entries.js';
@@ -25,11 +26,26 @@ const TOLD = 12, REMEMBERED = 1 << 16;
  *     | 'relinked'} Why
  */
 
+/**
+ * Why a region left its module. `calls`, `copies` and `quieted`: formed again, as it is published;
+ * `absorbed`: a larger region had its entries; `moved`: a relink or a merge built it into another
+ * module; `written`: its code was; `form`: it is to be compiled otherwise; `unrun`: a relink let
+ * go what no entry reached; `cold`: its module was let go, unused for long or for room.
+ * @typedef {'calls' | 'copies' | 'quieted' | 'absorbed' | 'moved' | 'written' | 'form' | 'unrun'
+ *     | 'cold'} Death
+ */
+
+/** @typedef {{ held?: { bytes: number, functions: number }, entry: number }} Placed */
+
 /** @typedef {{ entry: number, entryTop: number, hash: string, form: string, copying?: boolean,
  *     calls?: boolean, again: boolean, returned: boolean, guest: number, stored: boolean }} Made */
 
-/** @param {() => number} nowMs */
-export function createMadeLog(nowMs){
+/** A region's part of the bytes of the module it is in. @param {Placed} record */
+const partOf = ({ held })=>(held === undefined ? 0 : held.bytes / Math.max(1, held.functions));
+
+/** @param {() => number} nowMs @param {(entry: number) => boolean} [ran]  whether the region there
+ *     was ever entered */
+export function createMadeLog(nowMs, ran = ()=>true){
     const bornAt = nowMs();
     /** By minute, by reason. @type {Map<number, Record<string, { regions: number, guest: number,
      *     stored: number }>>} */
@@ -44,6 +60,22 @@ export function createMadeLog(nowMs){
     const askedFor = new Set();
     /** By address, why its region was published last, and what for. @type {Map<number, string>} */
     const causes = new Map();
+
+    /** Wasm bytes: made, by minute; dead, by why and by minute. */
+    const bytes = { made: 0, dead: 0 };
+    /** @type {Map<number, { made: number, dead: number }>} */
+    const bytesByMinute = new Map();
+    /** @type {Record<string, { regions: number, bytes: number, never: number,
+     *     neverBytes: number }>} */
+    const deaths = {};
+    /** @param {'made' | 'dead'} what @param {number} size */
+    const weigh = (what, size)=>{
+        const minute = Math.floor((nowMs() - bornAt) / 60_000);
+        const row = bytesByMinute.get(minute) ?? { made: 0, dead: 0 };
+        bytesByMinute.set(minute, row);
+        row[what] += size;
+        bytes[what] += size;
+    };
 
     /** @param {Why} why @param {number} entry @param {number} guest @param {boolean} stored */
     const add = (why, entry, guest, stored)=>{
@@ -87,6 +119,24 @@ export function createMadeLog(nowMs){
                 last.set(keyOf(entry, entryTop), `${hash} ${form}`);
             }
         },
+        /** The region is in a module from now on. @param {Placed} record */
+        placed: record=>weigh('made', partOf(record)),
+        /** It leaves the module it is in, whose bytes for it stay with the rest of the module.
+         * @param {Placed} record @param {Death} why */
+        died(record, why){
+            if (record.held === undefined)
+            {
+                return;
+            }
+            const part = partOf(record);
+            const never = !ran(record.entry);
+            const one = deaths[why] ??= { regions: 0, bytes: 0, never: 0, neverBytes: 0 };
+            one.regions++;
+            one.bytes += part;
+            one.never += never ? 1 : 0;
+            one.neverBytes += never ? part : 0;
+            weigh('dead', part);
+        },
         /** @param {number} entry @param {number} guest */
         relinked: (entry, guest)=>add('relinked', entry, guest, false),
         /** @param {number} entry */
@@ -100,6 +150,7 @@ export function createMadeLog(nowMs){
          * the program asked for it or a region calling it took it along. @param {number} entry */
         causeOf: entry=>causes.get(entry) ?? 'not known',
         report: ()=>({ minutes: Object.fromEntries(minutes),
+            wasm: { ...bytes, minutes: Object.fromEntries(bytesByMinute), deaths },
             // Those met more than once.
             again: Object.fromEntries([...met].map(([why, times])=>[why, [...times]
                 .filter(([, count])=>count > 1).sort((a, b)=>b[1] - a[1]).slice(0, TOLD)
