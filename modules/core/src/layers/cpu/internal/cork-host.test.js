@@ -4056,6 +4056,39 @@ test('pages held and let go make nothing, wherever in the space they lie', async
     assert.equal(h.frames().figures().pinsNow, 0);
 });
 
+test('a wait for a page makes no objects of its own, nor one inside another', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.ok(h.back(0x40000000, 0x40020000));
+    const frames = h.frames();
+    const { pinFrames } = frames;
+    let nested = false;
+    let looks = 0;
+    // Each pin finds its page on the way once, and is asked again in a wait: the outer page's
+    // look holds another page, which waits as well.
+    frames.pinFrames = (/** @type {number} */ frame, /** @type {number} */ count)=>{
+        if (++looks % 2 === 1)
+        {
+            return 'later';
+        }
+        if (!nested)
+        {
+            nested = true;
+            h.holdPages(0x40010, 1, true);
+            h.holdPages(0x40010, 1, false);
+            nested = false;
+        }
+        return pinFrames(frame, count);
+    };
+    const bytes = await bytesPerCall(()=>{
+        h.holdPages(0x40000, 1, true);
+        h.holdPages(0x40000, 1, false);
+    });
+    // The clock's readings, four numbers of 16 bytes, are all that is left.
+    assert.ok(bytes < 128, `${bytes} bytes for two waits`);
+    assert.equal(frames.figures().pinsNow, 0);
+    frames.pinFrames = pinFrames;
+});
+
 test('a late pin refusal rolls back new spans without releasing old readers', async()=>{
     const h = spaceHost({ run: await spaceRun() });
     const at = 0x40000000;
