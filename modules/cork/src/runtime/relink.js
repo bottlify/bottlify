@@ -1494,6 +1494,8 @@ export function createRelink(state){
      */
     const againStep = (store, hot)=>{
         const formed = [];
+        const paused = pausing();
+        let slower = false;
         const apart = rt.asksFirst();
         // As a batch's forming is (`holdMs`): those not reached wait for the next step.
         const until = !apart && rt.holding() ? performance.now() + rt.creditNow() : Infinity;
@@ -1505,7 +1507,7 @@ export function createRelink(state){
             }
             /** @type {RegionRecord | undefined} */
             const record = copiesWanted.values().next().value ?? rt.flatWanted.values().next().value
-                ?? (hot ? undefined : rt.nextSlower());
+                ?? (hot || paused ? undefined : rt.nextSlower());
             if (record === undefined)
             {
                 break;
@@ -1533,6 +1535,7 @@ export function createRelink(state){
             if (one !== null)
             {
                 counts.untestedAgain += copies || flat ? 0 : 1;
+                slower ||= !copies && !flat;
                 formed.push(one);
             }
             if (formed.length >= settings.batchRegions)
@@ -1543,6 +1546,10 @@ export function createRelink(state){
         if (formed.length === 0)
         {
             return false;
+        }
+        if (slower)
+        {
+            relinkApplied();
         }
         finishBatch(formed, store);
         return true;
@@ -1602,6 +1609,7 @@ export function createRelink(state){
         relinkStep,
         relinkEnded,
         relinkApplied,
+        pausing,
         relinkPending: ()=>claimed || rt.relinkPuts.length > 0,
         readModules,
         profileAt,
