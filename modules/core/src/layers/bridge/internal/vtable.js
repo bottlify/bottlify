@@ -688,8 +688,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 const owed = object.refCount === 1 && object.lastRelease
                     ? object.lastRelease()
                     : undefined;
-                return typeof owed?.then === 'function'
-                    ? owed.then(()=>release(object, interfaceId))
+                return typeof owed?.then === 'function' ? releaseAfter(owed, object, interfaceId)
                     : release(object, interfaceId);
             }
             default:
@@ -719,8 +718,14 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         // What the objects that went owe the program -- their own calls into
         // it -- is made before it hears the answer.
         const owed = object.afterRelease?.();
-        return typeof owed?.then === 'function' ? owed.then(()=>left) : left;
+        return typeof owed?.then === 'function' ? answerAfter(owed, left) : left;
     }
+
+    /** `release` once the calls it owes are made. @param {Promise<any>} owed @param {any} object @param {string} interfaceId */
+    const releaseAfter = (owed, object, interfaceId)=>owed.then(()=>release(object, interfaceId));
+
+    /** An answer once what it waits for is done. @param {Promise<any>} owed @param {number} answer */
+    const answerAfter = (owed, answer)=>owed.then(()=>answer);
 
     /** @param {any} answer */
     const waiting = answer=>typeof answer?.then === 'function' || isDriven(answer);

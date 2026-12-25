@@ -13,8 +13,7 @@
   "runWindows",
   "send",
   "serveHere.launch",
-  "showVideoFrame: a closure given",
-  "wait"
+  "showVideoFrame: a closure given"
  ],
  "modules/core/src/host/create.js": [
   "whenDetached"
@@ -89,8 +88,6 @@
   "(anonymous) in methods"
  ],
  "modules/core/src/layers/bridge/internal/vtable.js": [
-  "dispatch",
-  "release",
   "sharedTable"
  ],
  "modules/core/src/layers/bridge/module.js": [
@@ -178,7 +175,6 @@
   "mount",
   "namesOf",
   "notify: a closure given",
-  "onDrive: a regular expression",
   "open: a default made",
   "rename",
   "resolve: a list or an object spread"
