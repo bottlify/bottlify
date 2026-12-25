@@ -85,13 +85,13 @@ test('call positions follow a draft through inserted exits and index widths', ()
     }
 });
 
-test('where a module says its functions\' calls are written is where a walk of them finds them', t=>{
+test('a module notes its functions\' calls where a walk of their code finds them', t=>{
     const { toBytes } = ModuleBuilder.prototype;
     /** @type {number[]} */
     const found = [];
     let calls = 0;
-    t.mock.method(ModuleBuilder.prototype, 'toBytes', /** @this {ModuleBuilder} */ function(
-        /** @type {number} */ before){
+    /** @this {ModuleBuilder} @param {number} before */
+    function compared(before){
         for (const { body, calls: from, called } of this.functions)
         {
             const count = functionReferences(body, found);
@@ -100,7 +100,8 @@ test('where a module says its functions\' calls are written is where a walk of t
             calls += called;
         }
         return toBytes.call(this, before);
-    });
+    }
+    t.mock.method(ModuleBuilder.prototype, 'toBytes', compared);
     for (const { bits, name, place } of BATCHES)
     {
         batchOf(bits, name, place);
