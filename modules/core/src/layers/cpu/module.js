@@ -322,6 +322,13 @@ CPU_COUNTERS.push('executorReports', 'executorReportsRefused');
  * index are estimated by walking them (`diagnostics`), too dear to keep as they
  * change, and another executor's state is in its worker, so each says not measured.
  */
+/** What `remote` ran by its last run of guest code, known while a slice is out on it.
+ * @param {any} remote */
+const ranSoFar = remote=>{
+    const [ran, interpreted, regions] = remote.accountInto?.(new Float64Array(3), 0) ?? [];
+    return { ran, interpreted, regions };
+};
+
 export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
 
 /**
@@ -383,6 +390,7 @@ export function executorRow(instance, remote, whole = false){
     const said = remote.waits?.() ?? null;
     return figures ? {
         index: remote.index,
+        soFar: ranSoFar(remote),
         instructions,
         retired: figures.retired,
         translatedShare: figures.translatedShare,
@@ -416,7 +424,8 @@ export function executorRow(instance, remote, whole = false){
             : Math.round(performance.now() - answered),
         waiting: unanswered === null && (asked !== undefined || answered === undefined),
         unanswered: unanswered ?? (asked === undefined ? null : out),
-    } : { index: remote.index, instructions, said, waiting: unanswered === null,
+    } : { index: remote.index,
+        soFar: ranSoFar(remote), instructions, said, waiting: unanswered === null,
         answer: unanswered ?? out };
 }
 
