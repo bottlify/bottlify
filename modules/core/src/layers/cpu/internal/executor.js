@@ -19,7 +19,7 @@
  * stacks need no carrying.
  */
 
-import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, framesPrefix, lookFor,
+import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, clockUs, framesPrefix, lookFor,
     signalStopped } from './executor-channel.js';
 import { frameName, openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
@@ -54,6 +54,9 @@ const settledOnce = ()=>{
         done: ()=>done };
 };
 
+/** The `code` of an opening refused as there are no pages for it now: asked again, it may open. */
+export const NO_EXECUTOR_ROOM = 'NO_EXECUTOR_ROOM';
+
 /** How long a worker whose loop has ended is given to let go of the run. Chosen, generously. */
 const LEAVE_MS = 2000;
 /** A pump of an executor's closed side that reads only why it failed (`failed`). */
@@ -73,9 +76,9 @@ const DIRECT = reply=>reply();
  * @typedef {Object} RemoteSlice
  * @property {number} instructions  retired
  * @property {boolean} halted
+ * @property {boolean} [stopped]  an answer to one of its calls halted or stopped it
  * @property {any | null} fault  a fault no handler took, as the executor's host recorded it
- * @property {string} [lost]  why its worker went in the middle of the slice: the thread's
- *     state is what its block held then, the instructions what the slice had counted
+ * @property {string} [lost]  why its worker went in the slice, which has what was held then
  */
 
 /**
@@ -213,11 +216,11 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     bell = createBell(run), unbroken = undefined, store = null, cache = null, account,
     storeFailed })
 {
-    // Its pages zeroed first where a gone process left its engine's state there.
-    if (host.makeRoomFor?.(index) === false)
+    const room = host.makeRoomFor?.(index) ?? null;
+    if (room === null && host.makeRoomFor !== undefined)
     {
-        throw new Error(`executor ${index}: the machine's or the tab's memory has no room for`
-            + ' its pages');
+        throw Object.assign(new Error(`executor ${index}: the machine's or the tab's memory has`
+            + ' no room for its pages'), { code: NO_EXECUTOR_ROOM });
     }
     const memory = host.wasmMemory();
     if (typeof SharedArrayBuffer !== 'function' || !(memory.buffer instanceof SharedArrayBuffer))
@@ -225,9 +228,22 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         throw new Error('executor: another executor needs the process\'s memory shared');
     }
     // Its words in the run's memory for its life (`Word`), given back once it is closed.
-    const statePlaced = placeWords(run, STATE_WORDS);
+    /** @type {ReturnType<typeof placeWords> | null} */
+    let words = null;
+    /** @type {Awaited<ReturnType<typeof openWorker>>} */
+    let worker;
+    try
+    {
+        words = placeWords(run, STATE_WORDS);
+        worker = await open(workerUrl, `executor e${index}`);
+    }
+    catch (e){
+        words && run.give(words.at);
+        host.giveRoomOf?.(index);
+        throw e;
+    }
+    const statePlaced = words;
     const state = openWords(statePlaced);
-    const worker = await open(workerUrl, `executor e${index}`);
     /** @type {string | null} */
     let failed = null;
     /**
@@ -396,7 +412,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     /** What the slices taken so far retired, together. */
     const taken = { retired: 0 };
     /** The scheduler reads a slice before it starts another. @type {RemoteSlice} */
-    const slice = { instructions: 0, halted: false, fault: null };
+    const slice = { instructions: 0, halted: false, stopped: false, fault: null };
     /** What `step` runs its answers in, while it pumps the link. @type {(reply: () => void) => void} */
     let around = DIRECT;
     /** What an answer threw, thrown again from `step` once the executor is told. @type {unknown} */
@@ -538,11 +554,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 interpreter,
                 store: store !== null, cache: joined === null ? null : { shared: joined.shared },
                 records: sharedRecords(store, joined),
-                // In a space, where its process's own range lies (`slotAt`): a run of frames
-                // the process's first executor took.
+                // Where its pages lie, and in a space its process's own range.
                 // Its own opening of the run's memory is the one it joins with.
-                config: { ...config, run: undefined, executor: index,
-                    ...host.slotAt?.() >= 0 ? { slotAt: host.slotAt() } : {} } },
+                config: { ...config, run: undefined, executor: index, ...room } },
             link: { capacity: LINK_BYTES, words: 2, bellA: bell.memory },
             handlers: side.handlers,
             calls: { words: (request, reply)=>{
@@ -586,6 +600,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     catch (e){
         await endWorker(!ready);
         run.give(statePlaced.at);
+        host.giveRoomOf?.(index);
         throw new Error(`executor ${index}: ${failed ?? /** @type {any} */ (e)?.message ?? e}`,
             { cause: e });
     }
@@ -645,6 +660,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             running = true;
             state.store(Word.RETIRED, 0);
             link.request[0] = budget;
+            state.store(Word.GIVEN, clockUs());
             try
             {
                 link.sendWords();
@@ -726,6 +742,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 return isLost() ? executor.step() : null;
             }
             running = false;
+            slice.stopped = ending;
             ending = false;
             const instructions = link.answer[0] >>> 0;
             const flags = link.answer[1];
@@ -873,6 +890,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                     await (workerEnded === null && !detachedDuringClose ? leave()
                         : endWorker(detachedDuringClose));
                     run.give(statePlaced.at);
+                    host.giveRoomOf?.(index);
                 })();
             }
             return closed;

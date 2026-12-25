@@ -4204,6 +4204,7 @@ async function startApp(options, onFailure){
         // Opened only where the origin's store is not the cache's disk.
         runFolder: ()=>openRunFolderOf(options, events),
         account: options.memoryBudget?.machine,
+        hotMost: options.cache?.hotMost,
         onLoss: detail=>events.emit('loss', { api: 'cache', detail }),
         ...options.watchLeft ? { watchLeft: write=>console.error('cache: a room of'
             + ` ${write.name} was written after it was given back, ${write.ms} ms before at the`

@@ -118,11 +118,14 @@ export function runProgram(schedule, draw, { executors, ends, timed, turns = 400
             make();
         }
     };
-    /** Told of each call into the host, as the scheduler asked to be (`beforeTrap`). */
+    /** Told of each call into the host, as the scheduler asked to be (`beforeTrap`), and once it
+     * is answered. */
     let crossing = /** @type {(() => void) | null} */ (null);
+    let crossed = /** @type {(() => void) | null} */ (null);
     const slice = { stopped: false };
-    const noteCrossing = (/** @type {() => void} */ told)=>{
+    const noteCrossing = (/** @type {() => void} */ told, /** @type {() => void} */ after)=>{
         crossing = told;
+        crossed = after;
     };
     const stop = ()=>{
         slice.stopped = true;
@@ -142,11 +145,13 @@ export function runProgram(schedule, draw, { executors, ends, timed, turns = 400
             {
                 wall += 1 / 512;
                 crossing?.();
+                crossed?.();
             }
             wall += 0.125 * (1 + below(16));
             for (let acts = below(4); acts > 0 && sched.current() === self; acts--)
             {
                 act(self);
+                crossed?.();
             }
             return 1 + below(asked);
         },

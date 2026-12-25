@@ -14,6 +14,7 @@
 
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { UPTIME_MS } from '../../modules/core/src/system/guest-time.js';
 import { REPO_ROOT } from '../lib/common.mjs';
 
 const given = process.argv.indexOf('--root');
@@ -21,7 +22,8 @@ const root = given < 0 ? REPO_ROOT : resolve(process.argv[given + 1]);
 /** A module of that checkout's scheduler. @param {string} name */
 const from = name=>import(pathToFileURL(
     join(root, 'modules/core/src/layers/kernel/internal', name)).href);
-const { oneExecutorCpu, scheduled } = await from('cpu.fixture.js');
+const { oneExecutorCpu, schedulerTables } = await from('cpu.fixture.js');
+const { createScheduler } = await from('threads.js');
 const { createSwitcher } = await from('switch.js');
 
 /** @param {number} count @param {number} executors */
@@ -33,9 +35,15 @@ function turnOf(count, executors){
     const cpu = { ...oneExecutorCpu, processors: ()=>executors, executors: ()=>remotes,
         executorBell: ()=>bell, captureContext: ()=>null, restoreContext(){},
         newContext: ()=>null, runSlice: (/** @type {number} */ asked)=>asked };
-    let ms = 1000;
-    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), turnMs: 0.3, quantumMs: 3,
-        leadMs: 5, boostMs: 62.5, now: ()=>ms, wall: ()=>(ms += 0.01), readyChanged(){} });
+    // The clocks as a run hands them, two arrays, and as functions for a checkout before those:
+    // a test's stand-in, a getter called at every look, cost more than what was measured.
+    const guest = new Float64Array(3).fill(1000);
+    const host = { at: new Float64Array([performance.now()]), machine: true, look(){
+        host.at[0] = performance.now();
+    } };
+    const sched = createScheduler({ ...schedulerTables(), host, guest, cpu,
+        switcher: createSwitcher({ cpu }), turnMs: 0.3, quantumMs: 3, leadMs: 5, boostMs: 62.5,
+        now: ()=>guest[UPTIME_MS], wall: ()=>performance.now(), readyChanged(){} });
     const threads = Array.from({ length: count }, ()=>sched.create(
         { entry: 1, stackTop: 2, tebAddress: 0xa000 }));
     for (let at = 2; at < count; at++)
@@ -53,6 +61,7 @@ function turnOf(count, executors){
         const began = performance.now();
         for (let turn = 0; turn < turns; turn++)
         {
+            guest[UPTIME_MS] += 0.01;
             sched.runOnce();
         }
         return (performance.now() - began) * 1000 / turns;

@@ -14,15 +14,17 @@
 import { GL_DOUBT } from '../seam/block.js';
 import { GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
-import { ASKS, ASKS_BY_ENUM, HARMLESS } from './proofs.js';
+import { ASKS, ASKS_BY_ENUM, HARMLESS, IMAGES } from './proofs.js';
 
 /**
  * A context's ring as this needs it. `epoch`: `GL_DOUBT.EPOCH` as last written; `proved`: keys
  * may have been kept under it; `unsure`: a run since the last glGetError was in doubt or
- * raised an error; `wrong`: the block's words may not be the context's (`wordsSettled`).
+ * raised an error; `wrong`: the block's words may not be the context's (`wordsSettled`);
+ * `failed`: the first error since the program last asked, taken off the context so that a
+ * later one is told from it.
  *
  * @typedef {{ block: number, reader: { raised: () => number }, epoch: number, wrong: boolean,
- *     proved: boolean, unsure: boolean }} Doubted
+ *     proved: boolean, unsure: boolean, failed: number }} Doubted
  */
 
 /** The calls' names by their records' slot. */
@@ -53,8 +55,10 @@ export function createDoubts({ guest, divergence }){
     /** Runs in doubt by the first call that raised it, tables emptied by the host's call. */
     const by = /** @type {Record<string, number>} */ ({});
     const emptied = /** @type {Record<string, number>} */ ({});
-    /** What glGetError was asked with nothing in doubt, and all in all. */
-    const errors = { asked: 0, sure: 0 };
+    /** What glGetError was asked with nothing in doubt, and with the ring left as it was. */
+    const errors = { asked: 0, sure: 0, unread: 0 };
+    /** The errors by what raised them: a host's call, or a run by its first call in doubt. */
+    const failed = /** @type {Record<string, number>} */ ({});
     /** @type {Map<string, { count: number, ms: number }>} */
     const asked = new Map();
 
@@ -73,10 +77,10 @@ export function createDoubts({ guest, divergence }){
          * Settles the doubt of the calling thread's ring, played whole just now. A routine that
          * left its call to the host after it kept the arguments raised one with no run.
          *
-         * @param {Doubted} ring @param {number} before  the context's error before the run
-         * @param {number} after @param {boolean} made  whether the ring held a call
+         * @param {Doubted} ring @param {number} error  the run's own, taken off the context
+         * @param {boolean} made  whether the ring held a call
          */
-        settle(ring, before, after, made){
+        settle(ring, error, made){
             runs.played += made ? 1 : 0;
             const slot = ring.reader.raised();
             if (slot !== 0)
@@ -86,20 +90,34 @@ export function createDoubts({ guest, divergence }){
                 ring.proved = true;
                 ring.unsure = true;
             }
-            if (after === GL.NO_ERROR)
+            if (error === GL.NO_ERROR)
             {
                 return;
             }
-            // A refused call is kept in the block's words, which the context left as they were.
-            ring.wrong = true;
-            // The first error is kept: with one there, a run's own cannot be told.
-            empty(ring, 'an error');
-            ring.unsure = true;
-            if (slot === 0 && before === GL.NO_ERROR)
+            this.failure(ring, error, slot === 0 ? 'a run in no doubt'
+                : `a run doubted at ${NAMES[slot] ?? slot}`);
+            if (slot === 0)
             {
                 divergence?.('OpenGL', 'a run of the command ring whose routines had seen every'
-                    + ` call of it raised the error 0x${after.toString(16)}`);
+                    + ` call of it raised the error 0x${error.toString(16)}`);
             }
+        },
+
+        /**
+         * An error of a run or of a call of the host's: the first is the program's to ask for,
+         * and what was kept with it is proved no more.
+         *
+         * @param {Doubted} ring @param {number} error @param {string} what
+         */
+        failure(ring, error, what){
+            count(failed, `${what} 0x${error.toString(16)}`);
+            ring.failed ||= error;
+            // A refused call is kept in the block's words, which the context left as they were.
+            ring.wrong = true;
+            // Found before its run's doubt is settled, where it was played between turns.
+            ring.proved = true;
+            empty(ring, 'an error');
+            ring.unsure = true;
         },
 
         /** Empties the table for what else than a call changed. */
@@ -135,18 +153,31 @@ export function createDoubts({ guest, divergence }){
          */
         wordsStand: name=>(HARMLESS.has(name) || ASKS.test(name)) && !KEPT.has(name),
 
-        /** glGetError is asked. @param {Doubted} ring */
-        errorAsked(ring){
+        /** Whether a call of the host's changes images alone (`IMAGES`). @param {string} name */
+        images: name=>IMAGES.test(name),
+
+        /**
+         * glGetError is asked: the error kept, which is asked for no more.
+         *
+         * @param {Doubted} ring @param {boolean} unread  whether the ring was left as it was
+         * @returns {number}
+         */
+        errorAsked(ring, unread){
+            errors.unread += unread ? 1 : 0;
             errors.asked++;
             if (!ring.unsure)
             {
                 errors.sure++;
             }
             ring.unsure = false;
+            const error = ring.failed;
+            ring.failed = GL.NO_ERROR;
+            return error;
         },
 
         report: ()=>({
             runs: { ...runs }, by: { ...by }, emptied: { ...emptied }, errors: { ...errors },
+            failed: { ...failed },
             asked: Object.fromEntries([...asked].sort((a, b)=>b[1].ms - a[1].ms)
                 .map(([name, { count: times, ms }])=>[name,
                     { count: times, ms: Math.round(ms * 100) / 100 }])),

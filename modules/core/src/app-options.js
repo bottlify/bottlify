@@ -253,7 +253,9 @@
  * @property {number} [quantum]  Guest instructions per scheduler turn. Lowering
  *           it is what makes `sample` a profile rather than a rumour.
  * @property {{ cores?: number, eager?: boolean, placement?: 'spread' | 'concentrate',
- *           executorIdleMs?: number, executorsAfterMs?: number,
+ *           executorNeed?: Partial<
+ *               import('./layers/kernel/internal/executor-need.js').NeedRule>,
+ *           executorsAfterMs?: number, fillerBeside?: boolean,
  *           stretch?: boolean,
  *           outlived?: { space: (at: number, page: number, pages: number) => void,
  *               thread: (id: number) => void },
@@ -269,11 +271,10 @@
  *           them, one. On a page that cannot share memory the program runs on one and
  *           is told of one.
  *           Named, they all open before the program starts; automatic, each opens
- *           when a thread wants it, some tens of milliseconds before it runs one, so
- *           a program of one thread pays for none. `eager` says which outright.
- *           Either way an executor that runs no thread for `executorIdleMs` (10 s) is
- *           closed, and opened again when a thread wants it; the processors the
- *           program is told of stay `cores`.
+ *           once its threads have waited long enough for one (`executorNeed`, the
+ *           kernel's rule unless given), or at once for a thread bound to it.
+ *           `eager` says which outright. Either way one long spare is closed and may
+ *           open again; the processors the program is told of stay `cores`.
  *           `executorsAfterMs`, a debugging switch: none past the process's own opens
  *           sooner after the start, for a run that measures what opening one costs.
  *           `stretch`: a stretch of the run can be recorded (`debug.stretch`), for a
@@ -319,7 +320,8 @@
  * @property {any} [system]  The run's system half -- registry, volume, windows, ids, named
  *           objects -- for a process that joins another run's rather than making one: a
  *           process in a worker of its own is handed it across a link (`system-link.js`).
- * @property {{ budget?: number, reader?: any, figures?: () => any,
+ * @property {{ budget?: number, hotMost?: Record<string, number>, reader?: any,
+ *           figures?: () => any,
  *           join?: ((post: (message: any) => void) => any) | null,
  *           serve?: import('./layers/cache/module.js').Serve | null,
  *           own?: import('./layers/cache/module.js').Own | null,
@@ -330,6 +332,8 @@
  *           }} [cache]  The run's
  *           cache (Cellar): `budget`, the bytes of shared memory it holds bodies in at most,
  *           its kind's ceiling in the run's account (`RUN_CACHE_BYTES` by default);
+ *           `hotMost`, a space's bytes in memory at most, by its name (`blocks`, `texels`,
+ *           `translations`): what is past it goes to the disk, where the run has one;
  *           `reader`, the reader a process reads it through,
  *           `figures`, its keeper's, where the keeper is on the process's thread, and `join`,
  *           how the process's other threads (its executors) are given readers of their own,

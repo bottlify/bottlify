@@ -333,6 +333,38 @@ export function createMemoryModule(){
                 return /** @type {any} */ (cpu).lockHeld(swap);
             };
             /**
+             * The dword across two quadwords: apart from the swap every lock makes, whose
+             * arguments a closure of its own would keep on the heap at each call.
+             *
+             * @param {number} address @param {number} expected @param {number} value
+             */
+            const swapSplit32 = (address, expected, value)=>inSteps(address, 4, ()=>{
+                const was = state.accessors.readU32(address);
+                if (was === expected >>> 0)
+                {
+                    state.accessors.writeU32(address, value);
+                }
+                return was;
+            });
+            /** The same of a quadword. @param {number} address @param {bigint} expected @param {bigint} value */
+            const swapSplit64 = (address, expected, value)=>inSteps(address, 8, ()=>{
+                const was = BigInt(state.accessors.readU32(address))
+                    | BigInt(state.accessors.readU32(address + 4)) << 32n;
+                if (was === BigInt.asUintN(64, expected))
+                {
+                    // An unaligned word can straddle two unrelated frames.
+                    state.accessors.writeInto(address, 8, (/** @type {Uint8Array} */ part,
+                        /** @type {number} */ offset)=>
+                    {
+                        for (let i = 0; i < part.length; i++)
+                        {
+                            part[i] = Number((value >> BigInt((offset + i) * 8)) & 255n);
+                        }
+                    });
+                }
+                return was;
+            });
+            /**
              * An unaligned dword swapped with the aligned quadword it lies in.
              *
              * @param {number} address @param {number} inside  its bytes into the quadword
@@ -1036,14 +1068,7 @@ export function createMemoryModule(){
                     {
                         return swapInside(address, within8, expected >>> 0, value >>> 0);
                     }
-                    return inSteps(address, 4, ()=>{
-                        const was = state.accessors.readU32(address);
-                        if (was === expected >>> 0)
-                        {
-                            state.accessors.writeU32(address, value);
-                        }
-                        return was;
-                    });
+                    return swapSplit32(address, expected, value);
                 },
                 /**
                  * The same for a quadword, as `lock cmpxchg8b` takes one: a
@@ -1073,23 +1098,7 @@ export function createMemoryModule(){
                         }
                         return was;
                     }
-                    return inSteps(address, 8, ()=>{
-                        const was = BigInt(state.accessors.readU32(address))
-                            | BigInt(state.accessors.readU32(address + 4)) << 32n;
-                        if (was === BigInt.asUintN(64, expected))
-                        {
-                            // An unaligned word can straddle two unrelated frames.
-                            state.accessors.writeInto(address, 8, (/** @type {Uint8Array} */ part,
-                                /** @type {number} */ offset)=>
-                            {
-                                for (let i = 0; i < part.length; i++)
-                                {
-                                    part[i] = Number((value >> BigInt((offset + i) * 8)) & 255n);
-                                }
-                            });
-                        }
-                        return was;
-                    });
+                    return swapSplit64(address, expected, value);
                 },
                 /**
                  * A pointer of `bytes` bytes - 4 in a 32-bit process, 8 in a

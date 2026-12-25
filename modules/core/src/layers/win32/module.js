@@ -5,7 +5,7 @@
  */
 
 import { openedRights } from './kernel32/access.js';
-import { compileSpace } from './d3dx9/compile-cache.js';
+import { compileSpace } from './d3dx9/compile-space.js';
 import { createConsoleFunctions } from './kernel32/console.js';
 import { processInformationLayout, startupInfoLayout } from './kernel32/startup-info.js';
 import { createThreadingFunctions, listProcesses } from './kernel32/threading.js';
