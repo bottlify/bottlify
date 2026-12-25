@@ -150,10 +150,38 @@ export const LEAF_BYTES = 512;
 export const FORM_DEPTH = 1;
 /** How large a callee formed into its caller may be, unless forming says otherwise. */
 const LEAF_LIMITS = Object.freeze({ blocks: LEAF_BLOCKS, bytes: LEAF_BYTES });
+/**
+ * How a block ends (`Block`'s `exit`), every field there from its making: one added later gave
+ * the exits as many shapes as orders, and one deleted for the next region made its object a
+ * dictionary, looked up by name at each read and grown at each write.
+ */
+class Exit {
+    /** @param {number} next */
+    constructor(next){
+        /** @type {ExitKind} */
+        this.kind = 'cut';
+        /** @type {number[]} */
+        this.targets = [];
+        this.next = next;
+        this.backEdge = false;
+        /** @type {import('./decode/decoder.js').Refusal | undefined} */
+        this.refusal = undefined;
+        /** @type {SwitchTable | undefined} */
+        this.table = undefined;
+        /** @type {boolean | undefined} */
+        this.predicted = undefined;
+        /** @type {Apart | undefined} */
+        this.apart = undefined;
+        /** @type {boolean | undefined} */
+        this.quiet = undefined;
+        /** @type {number[] | undefined} */
+        this.cold = undefined;
+    }
+}
+
 /** A block's exit while its instructions are decoded: every way its decoding ends sets
  * one of its own. */
-const DECODING = /** @type {Block['exit']} */ (Object.freeze({ kind: 'cut', targets: [],
-    next: 0, backEdge: false }));
+const DECODING = Object.freeze(new Exit(0));
 /** Past the caps, for the callees the runtime predicted: thirty-two of the largest leaves,
  * as many as a call may have formed in (`PREDICT_CALLEES` in runtime/relink.js). At four,
  * a loop whose three virtual calls each went to two dozen small methods took a third of
@@ -1566,8 +1594,7 @@ class FormScratch {
     work = new List(LEAF_BLOCKS + 1);
     seen = new List(LEAF_BLOCKS);
     far = new List(4 * LEAF_BLOCKS);
-    /** @type {Block['exit']} */
-    exit = { kind: 'cut', targets: [], next: 0, backEdge: false };
+    exit = new Exit(0);
     starts = NO_ROWS;
     marks = NO_MARKS;
     spans = NO_ROWS;
@@ -1829,20 +1856,10 @@ function reusableExit(block){
     return block.exit === DECODING ? undefined : block.exit;
 }
 
-/** @param {Block['exit']} exit */
+/** An exit for the next block, but for where it goes. @param {Block['exit']} exit */
 function resetExit(exit){
     exit.backEdge = false;
-    if (exit.table !== undefined || exit.refusal !== undefined
-        || exit.apart !== undefined || exit.predicted !== undefined
-        || exit.quiet !== undefined || exit.cold !== undefined)
-    {
-        delete exit.table;
-        delete exit.refusal;
-        delete exit.apart;
-        delete exit.predicted;
-        delete exit.quiet;
-        delete exit.cold;
-    }
+    exit.refusal = exit.table = exit.predicted = exit.apart = exit.quiet = exit.cold = undefined;
 }
 
 /**
@@ -2785,7 +2802,7 @@ function newForming(){
             else
             {
                 block = { start, end: start, instructions: [],
-                    exit: { kind: 'cut', targets: [], next: start, backEdge: false },
+                    exit: new Exit(start),
                     x87Stack: IDENTITY, x87Reset: -1, x87Reads: false };
                 if (slots && index < BLOCK_LIMIT)
                 {
@@ -3821,15 +3838,11 @@ function exitOf(instruction, next, probe){
 /** @param {Block['exit'] | undefined} probe @param {ExitKind} kind @param {number} next
  * @param {number} [target] @param {number} [fallthrough] @returns {Block['exit']} */
 function exitRecord(probe, kind, next, target, fallthrough){
-    const count = fallthrough !== undefined ? 2 : target !== undefined ? 1 : 0;
-    /** @type {number[]} */
-    const targets = probe?.targets ?? new Array(count);
-    if (probe)
-    {
-        probe.kind = kind;
-        probe.next = next;
-        targets.length = count;
-    }
+    const exit = probe ?? new Exit(next);
+    const { targets } = exit;
+    exit.kind = kind;
+    exit.next = next;
+    targets.length = fallthrough !== undefined ? 2 : target !== undefined ? 1 : 0;
     if (target !== undefined)
     {
         targets[0] = target;
@@ -3838,5 +3851,5 @@ function exitRecord(probe, kind, next, target, fallthrough){
     {
         targets[1] = fallthrough;
     }
-    return probe ?? { kind, targets, next, backEdge: false };
+    return exit;
 }
