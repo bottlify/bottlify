@@ -1064,7 +1064,7 @@
  "modules/cork/src/emit/crt.js": 4,
  "modules/cork/src/emit/flags.js": 6,
  "modules/cork/src/emit/helpers.js": 2,
- "modules/cork/src/emit/integer.js": 12,
+ "modules/cork/src/emit/integer.js": 14,
  "modules/cork/src/emit/locked.js": 1,
  "modules/cork/src/emit/memory.js": 13,
  "modules/cork/src/emit/region.js": 32,
