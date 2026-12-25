@@ -543,6 +543,18 @@ export function inlineReturns(region, index){
  */
 const RETURNS_KEPT = [null, [], null, null, [], null];
 
+/** An array of blocks given to another region (`Lent`): with its blocks used again as well, what
+ * was kept of the last one would answer for it. @param {readonly Block[]} blocks */
+function forgetReturns(blocks){
+    for (let k = 0; k < RETURNS_KEPT.length; k += 3)
+    {
+        if (RETURNS_KEPT[k] === blocks)
+        {
+            RETURNS_KEPT[k] = null;
+        }
+    }
+}
+
 /** Whether an array holds the blocks it held. @param {readonly Block[]} blocks @param {Block[]} held */
 function sameBlocks(blocks, held){
     if (blocks.length !== held.length)
@@ -3156,6 +3168,7 @@ function newForming(){
         {
             touched.clear();
             granted.clear();
+            forgetReturns(lent.blocks);
         }
         noting = null;
         spanCount = 0;
