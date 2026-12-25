@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { ALWAYS_LOADED, createApp } from './app.js';
 import { libraryPlaces } from './process/library-layout.js';
+import { WINDOWS_VERSIONS } from './layers/win32/kernel32/versions.js';
 import { buildLibrarySizes } from '../scripts/build-library-sizes.mjs';
 
 test('the libraries\' sizes are what making each of them needs, no less and no more',
@@ -54,8 +55,10 @@ function fixedBytes(image){
  * Every library's image in a process that makes them in an order of its own.
  *
  * @param {32 | 64} bits @param {(names: any[]) => any[]} order
+ * @param {string} [windows]
+ * @param {boolean} [whole]  each with its functions, and not by the build's list of them
  */
-async function images(bits, order){
+async function images(bits, order, windows = undefined, whole = false){
     /** @type {Map<string, string>} */
     let made = new Map();
     /** @param {any[]} all @param {any} memory */
@@ -75,13 +78,28 @@ async function images(bits, order){
     const app = await createApp(/** @type {any} */ ({
         executable: new Uint8Array(await readFile(new URL(
             `../test/fixtures/${bits === 64 ? 'hello64' : 'hello'}.exe`, import.meta.url))),
-        libraryPlaces: { ...libraryPlaces(bits), measure },
+        windows, libraryPlaces: { ...libraryPlaces(bits), measure, made: whole ? ()=>{} : null },
     }));
     const { leftOutAt64 } = app.diagnostics()
         .find((/** @type {any} */ layer)=>layer.name === 'app').metrics;
     await app.dispose();
     return { made, leftOutAt64 };
 }
+
+test('a library laid out by the build\'s list is the one its functions make, on every machine',
+    { timeout: 240_000 }, async()=>{
+        for (const windows of Object.keys(WINDOWS_VERSIONS))
+        {
+            for (const bits of /** @type {const} */ ([32, 64]))
+            {
+                const { made: listed } = await images(bits, all=>all, windows);
+                const { made: whole } = await images(bits, all=>all, windows, true);
+                assert.ok(whole.size > 150, `${whole.size} libraries`);
+                assert.deepEqual([...whole].filter(([name, hash])=>listed.get(name) !== hash)
+                    .map(([name])=>name), [], `${windows}, ${bits} bits`);
+            }
+        }
+    });
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {

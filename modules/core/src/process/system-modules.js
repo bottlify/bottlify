@@ -14,6 +14,7 @@
  */
 
 import { imagePlacementOf, installedHeaders } from '../layers/loader/internal/synth.js';
+import { exportsIn } from './library-exports-text.js';
 import { libraryPlaces } from './library-layout.js';
 
 /**
@@ -42,8 +43,10 @@ import { libraryPlaces } from './library-layout.js';
  *     the stubs registered taken from a library's own slots (`cpu`)
  * @property {<T>(place: () => T) => T} [placing]  runs a module's exports made, what
  *     they allocate for themselves taken from the engine's span
+ * @property {(region: string) => string | null} [listed]  what the build listed of a
+ *     library's exports (`library-exports.js`), null where it must be made to be known
  * @property {ReturnType<typeof libraryPlaces>} [places]  each library's places; the
- *     build that measures them is told what each took (`took`)
+ *     build that measures them is told what each took and is made of (`took`, `made`)
  */
 
 /** What a library's place in the window and in the engine's span is counted in. */
@@ -169,6 +172,35 @@ export function createSystemModules(host){
         }));
     };
 
+    /** The export a library starts by, where it has one. @param {{ name: string }[]} exports */
+    const entryPointOf = exports=>(exports.some(({ name })=>name === 'DllMain') ? 'DllMain'
+        : undefined);
+
+    /**
+     * The same exports by the build's list, the library's functions made at the first call of
+     * any: a program calls a few of the hundreds a library has, and none of most libraries
+     * that come with another.
+     *
+     * @param {string} name @param {import('./library-exports-text.js').ListedExport[]} listed
+     * @param {() => Record<string, any>} tableOf
+     */
+    const listedExports = (name, listed, tableOf)=>{
+        /** @type {Record<string, any> | null} */
+        let table = null;
+        /** @param {string} exported */
+        const specOf = exported=>{
+            table ??= tableOf();
+            if (!table[exported])
+            {
+                throw new Error(`system modules: ${name}!${exported} is listed and not made:`
+                    + ' process/library-exports.js is stale (npm run build)');
+            }
+            return table[exported];
+        };
+        return listed.map(({ name: exported, popBytes, ordinal })=>({ name: exported, ordinal,
+            target: bridge.registerListed(exported, popBytes, name, specOf) }));
+    };
+
     /**
      * What a module's exports do once its bytes are written: an export whose
      * code writes what another thread's entry into the host reads, and never
@@ -283,18 +315,27 @@ export function createSystemModules(host){
             (own.granules[1] - own.granules[0]) * GRANULE, installed);
         /** @type {import('../layers/win32/kernel32/routine-faults.js').Routine[]} */
         const routines = [];
-        const held = loader.hold({ name, base, size, long, region, exportsAt: ()=>{
+        const madeWhole = ()=>{
             const table = tableOf();
             const { made: exports, taken } = inPlace(region, own, ()=>
                 exportsOf(name, table, qualified=>leftOutAt64.push(qualified)));
-            return { exports, entryPoint: 'DllMain' in table ? 'DllMain' : undefined,
+            places.made?.(region, table, exports);
+            return { exports, entryPoint: entryPointOf(exports),
                 headers: installed ? installedHeaders(installed, base) ?? undefined : undefined,
                 written: (/** @type {any} */ module)=>{
                     unbroken(table, exports, module.addressOf);
                     routines.push(...routinesOf(exports, module.addressOf));
                     places.took?.(region, { ...taken, granules: Math.ceil(module.size / GRANULE) });
                 } };
-        } });
+        };
+        const listed = installed ? null : host.listed?.(region) ?? null;
+        const byList = ()=>{
+            const { made: exports } = inPlace(region, own, ()=>
+                listedExports(name, exportsIn(/** @type {string} */ (listed)), tableOf));
+            return { exports, entryPoint: entryPointOf(exports) };
+        };
+        const held = loader.hold({ name, base, size, long, region,
+            exportsAt: listed === null ? madeWhole : byList });
         return recordOf(name, base, size, held, routines);
     };
 

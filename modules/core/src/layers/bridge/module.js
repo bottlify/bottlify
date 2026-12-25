@@ -708,6 +708,26 @@ export function createBridgeModule(){
                 },
 
                 /**
+                 * An export of a library whose functions are not made yet, known by what the
+                 * build listed of it (`process/library-exports.js`).
+                 *
+                 * @param {string} name @param {number} popBytes  what its return takes off
+                 * @param {string} library @param {(name: string) => any} specOf  asked at its
+                 *     first call
+                 * @returns {number} the guest address that calls it
+                 */
+                registerListed(name, popBytes, library, specOf){
+                    if (!live())
+                    {
+                        return 0;
+                    }
+                    state.callbacks.reserve();
+                    const { id, address } = cpu.registerTrap(name, popBytes);
+                    state.dispatcher.place(id, address, library, name, specOf);
+                    return address;
+                },
+
+                /**
                  * The high half of a quadword the handler running now answers:
                  * EDX for a 32-bit caller, RAX's upper half for a 64-bit one,
                  * where the handler cannot reach it itself -- the bridge writes
