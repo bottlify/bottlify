@@ -3076,20 +3076,40 @@ test('an instanced draw starts its per-instance streams at the first instance as
         assert.ok(!diverged(h, 'instance zero'));
     });
 
-test('the stencil reference reaches the pass, once per change', async()=>{
-    const h = harness();
-    const { device } = h;
-    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
-    device.OMSetDepthStencilState(null, 5);
-    device.Draw(3, 0);
-    device.Draw(3, 0);
-    device.OMSetDepthStencilState(null, 0);
-    device.Draw(3, 0);
-    await h.present();
-    assert.deepEqual(h.gpu.of('setStencilReference').map((/** @type {any} */ call)=>
-        call.reference), [5, 0]);
-    assert.ok(!diverged(h, 'stencil reference'));
-});
+test('each draw that tests the stencil is given its reference, though the last had the same',
+    async()=>{
+        const h = harness();
+        const { device } = h;
+        bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+        /** @type {{ resource?: any }} */
+        const depth = {};
+        assert.equal(device.CreateTexture2D({ ...TEXTURE_2X2,
+            Format: DXGI_FORMAT.D24_UNORM_S8_UINT, BindFlags: D3D10_BIND.DEPTH_STENCIL,
+        }, null, depth), S_OK);
+        /** @type {{ view?: any }} */
+        const view = {};
+        assert.equal(device.CreateDepthStencilView(depth.resource, null, view), S_OK);
+        device.OMSetRenderTargets([h.renderTargetView], view.view);
+        /** @type {{ state?: any }} */
+        const tested = {};
+        const face = { StencilFailOp: 1, StencilDepthFailOp: 1, StencilPassOp: 1, StencilFunc: 7 };
+        assert.equal(device.CreateDepthStencilState({ DepthEnable: true, DepthWriteMask: 1,
+            DepthFunc: 2, StencilEnable: true, StencilReadMask: 0xff, StencilWriteMask: 0xff,
+            FrontFace: face, BackFace: face }, tested), S_OK);
+        for (const [state, reference] of [[tested.state, 5], [tested.state, 5], [null, 5],
+            [tested.state, 0]])
+        {
+            device.OMSetDepthStencilState(state, reference);
+            device.Draw(3, 0);
+        }
+        await h.present();
+        const calls = h.gpu.calls.filter((/** @type {any} */ { op })=>
+            op === 'setStencilReference' || op === 'draw');
+        assert.deepEqual(calls.map((/** @type {any} */ { op, reference })=>reference ?? op),
+            [5, 'draw', 5, 'draw', 'draw', 0, 'draw']);
+        assert.ok(!diverged(h, 'stencil reference'));
+        assert.deepEqual(h.gpu.errors, []);
+    });
 
 test('a blend by the constant factor blends by the device\'s factor, set on the pass',
     async()=>{

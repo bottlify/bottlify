@@ -8319,7 +8319,6 @@ export function createGpuRenderer(services){
             let viewport = null;
             /** @type {any} */
             let scissor = null;
-            let stencilReference = -1;
             /** @type {any} */
             let blendConstant = null;
             for (let at = 0; at < recording.commands.length; at++)
@@ -8448,7 +8447,6 @@ export function createGpuRenderer(services){
                     pass = frame.beginPass(DRAWS_PASS);
                     viewport = null;
                     scissor = null;
-                    stencilReference = -1;
                     blendConstant = null;
                 }
                 pass.setPipeline(pipeline.gpu);
@@ -8469,11 +8467,7 @@ export function createGpuRenderer(services){
                     scissor = command.scissor;
                     pass.setScissor(scissor);
                 }
-                if (stencilReference !== command.stencilReference)
-                {
-                    stencilReference = command.stencilReference;
-                    pass.setStencilReference(stencilReference);
-                }
+                pass.setStencilReference(command.stencilReference);
                 let used = 0;
                 used = bindEntry(used, 0, pass.uniforms(command.uniforms, uniformsInto[0]));
                 for (let k = 0; k < command.textures.length; k++)

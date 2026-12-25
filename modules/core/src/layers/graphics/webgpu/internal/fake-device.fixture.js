@@ -682,8 +682,10 @@ export function createFakeDevice(options = {}){
             scissor = rect;
             record('setScissorRect', { rect });
         };
-        pass.setStencilReference = (/** @type {number} */ reference)=>
+        pass.setStencilReference = (/** @type {number} */ reference)=>{
+            rules.reference();
             record('setStencilReference', { reference });
+        };
         pass.setBlendConstant = (/** @type {any} */ color)=>
             record('setBlendConstant', { color: { ...color } });
         pass.beginOcclusionQuery = (/** @type {number} */ index)=>
@@ -821,7 +823,7 @@ export function createFakeDevice(options = {}){
             // engine's garbage over this device sees none of the device's.
             pass.setViewport = ()=>{};
             pass.setScissorRect = ()=>{};
-            pass.setStencilReference = ()=>{};
+            pass.setStencilReference = ()=>rules.reference();
             pass.setBlendConstant = ()=>{};
             pass.setVertexBuffer = (/** @type {number} */ slot)=>{
                 rules.vertexBuffer(slot);

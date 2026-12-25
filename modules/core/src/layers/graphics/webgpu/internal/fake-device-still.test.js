@@ -64,7 +64,8 @@ function frame(gpu, next){
                 ()=>opened.setBindGroup(0, { entries: [{ binding: 0,
                     resource: of([{ buffer: buffers[0] }, viewOf(of([...colour, ...depths])),
                         depthView]) }] }),
-                ()=>opened.draw(3), ()=>opened.setScissorRect(0, 0, 8, 8)])();
+                ()=>opened.draw(3), ()=>opened.setScissorRect(0, 0, 8, 8),
+                ()=>opened.setStencilReference(1)])();
         }
         opened.end();
         of([()=>encoder.copyBufferToBuffer(buffers[0], 0, buffers[1], 0, of([16, 16, 18])),
@@ -91,7 +92,7 @@ test('the device that holds nothing refuses what the recording one does, word fo
         assert.deepEqual([still.stats.draws, still.stats.bindGroups, still.stats.submits],
             [records.stats.draws, records.stats.bindGroups, records.stats.submits]);
     }
-    assert.equal(kinds.size, 11, `each rule was met: ${[...kinds].join('; ')}`);
+    assert.equal(kinds.size, 12, `each rule was met: ${[...kinds].join('; ')}`);
 });
 
 test('a standing frame makes nothing in it', async()=>{

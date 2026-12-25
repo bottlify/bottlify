@@ -22,6 +22,7 @@ import { createUploads } from './internal/uploads.js';
 import { Cuts, scopeOf } from './internal/scope.js';
 import {
     DEPTH_WRITE_SHADER, depthHasStencil, depthReadGrid, depthReadShader, depthReadValues,
+    refersToStencil,
 } from './internal/depth.js';
 
 /**
@@ -161,9 +162,18 @@ export function createBackend(options){
     const answers = createDeviceAnswers({ device, say: options.late,
         after: options.answersLateAfter });
     const shaders = createShaderCache({ device, answers });
+    /** The pipelines that compare with the stencil reference or write it. */
+    const referring = new WeakSet();
     /** @param {any} descriptor @returns {Promise<any>} */
-    const renderPipeline = descriptor=>answers.of(device.createRenderPipelineAsync(descriptor),
-        `the pipeline ${descriptor.label ?? ''}`);
+    const renderPipeline = descriptor=>{
+        const made = answers.of(device.createRenderPipelineAsync(descriptor),
+            `the pipeline ${descriptor.label ?? ''}`);
+        return refersToStencil(descriptor.depthStencil)
+            ? made.then((/** @type {any} */ pipeline)=>{
+                referring.add(pipeline);
+                return pipeline;
+            }) : made;
+    };
     /** @param {any} descriptor @returns {Promise<any>} */
     const computePipeline = descriptor=>answers.of(
         /** @type {any} */ (device).createComputePipelineAsync(descriptor),
@@ -834,6 +844,9 @@ export function createBackend(options){
             this.x = this.y = this.width = this.height = this.minDepth = this.maxDepth = 0;
             /** @type {any} */
             this.pipeline = null;
+            /** Whether that one uses the stencil reference, and the reference. */
+            this.refers = false;
+            this.reference = 0;
             /** @type {any[]} */
             this.vertexBound = [];
             /** @type {number[]} */
@@ -863,6 +876,8 @@ export function createBackend(options){
             this.occlusion = occlusion;
             this.viewportNow = null;
             this.blendColour = null;
+            this.refers = false;
+            this.reference = 0;
             return this;
         }
 
@@ -928,7 +943,19 @@ export function createBackend(options){
          * @param {number} reference
          */
         setStencilReference(reference){
-            this.raw.setStencilReference(reference);
+            this.reference = reference;
+        }
+
+        /**
+         * Before each draw that uses the reference, and not once for all of them: Safari 26
+         * forgets it at some draw of a long pass, and the draws after it compared with 0
+         * (`roadmap/decisions.md`, A361).
+         */
+        refer(){
+            if (this.refers)
+            {
+                this.raw.setStencilReference(this.reference);
+            }
         }
 
         /**
@@ -995,6 +1022,7 @@ export function createBackend(options){
                 return;
             }
             this.pipeline = next;
+            this.refers = referring.has(next);
             this.raw.setPipeline(next);
         }
 
@@ -1091,6 +1119,7 @@ export function createBackend(options){
          */
         draw(count, instances, first, firstInstance){
             profiler.countDraw();
+            this.refer();
             if (firstInstance !== undefined)
             {
                 this.raw.draw(count, instances, first, firstInstance);
@@ -1117,6 +1146,7 @@ export function createBackend(options){
          */
         drawIndexed(count, instances, first, baseVertex, firstInstance){
             profiler.countDraw();
+            this.refer();
             if (firstInstance !== undefined)
             {
                 this.raw.drawIndexed(count, instances, first, baseVertex, firstInstance);
@@ -1147,6 +1177,7 @@ export function createBackend(options){
          */
         drawIndirect(buffer, offset, indexed){
             profiler.countDraw();
+            this.refer();
             if (indexed)
             {
                 this.raw.drawIndexedIndirect(buffer, offset);
@@ -1743,10 +1774,11 @@ export function createBackend(options){
             pass.draw(3, 1, 0, 0);
             if (built.write.bits.length > 0)
             {
-                pass.setStencilReference(0xff);
                 for (const pipeline of built.write.bits)
                 {
                     pass.setPipeline(pipeline);
+                    // Before each draw, as `Pass.refer` says why.
+                    pass.setStencilReference(0xff);
                     pass.draw(3, 1, 0, 0);
                 }
             }
