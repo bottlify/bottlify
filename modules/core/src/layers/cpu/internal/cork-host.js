@@ -224,6 +224,18 @@ const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
  */
 const spacesHere = new WeakMap();
 
+/** @param {import('@bottlify/cellar').Frames} space */
+const settleSpace = space=>{
+    space.settle();
+};
+/** What the calls that may wait for room are made of (`roomFor`), each a function of what it is
+ * given: a page brought back made four closures.
+ * @param {import('@bottlify/cellar').Frames} opened @param {number} frame */
+const faultFrame = (opened, frame)=>opened.fault(frame);
+/** @param {import('@bottlify/cellar').Frames} opened @param {number} from @param {number} bytes */
+const pinBytes = (opened, from, bytes)=>opened.pin(from, bytes);
+/** @param {import('@bottlify/cellar').Frames} opened @param {number} first @param {number} end */
+const mapRun = (opened, first, end)=>opened.map(first * 0x10000, (end - first) * 0x10000);
 /**
  * One ask of `call` (a `map`, `source` or `fault` of a space's frames) for Cellar's
  * `withRoom`: every space of this thread settled first, so each gives for the demand
@@ -233,10 +245,7 @@ const spacesHere = new WeakMap();
  * @param {() => Answer} call @param {Set<import('@bottlify/cellar').Frames>} here
  */
 const askRoom = (call, here)=>{
-    for (const space of here)
-    {
-        space.settle();
-    }
+    here.forEach(settleSpace);
     const answer = call();
     return answer === 'later' ? null : answer;
 };
@@ -1532,13 +1541,13 @@ export function createCorkHost(config){
      * `call` of the space's frames, its `later` told apart: `filling` where a source answered
      * a fill `later` in it, `later` where it is room.
      *
-     * @template {string} Answer
-     * @param {() => Answer} call
+     * @template {string} Answer @template A, B, C
+     * @param {(a: A, b: B, c: C) => Answer} call @param {A} a @param {B} b @param {C} c
      * @returns {Answer | 'filling'}
      */
-    const askedOf = call=>{
+    const askedOf = (call, a, b, c)=>{
         const fills = fillsLater;
-        const answer = call();
+        const answer = call(a, b, c);
         return answer === 'later' && fillsLater !== fills ? 'filling' : answer;
     };
     /**
@@ -1549,52 +1558,84 @@ export function createCorkHost(config){
     /**
      * `askedOf` at a look of a wait: where no frame may go but for reads that are out, one may.
      *
-     * @template {string} Answer
-     * @param {() => Answer} call
+     * @param {RoomWait} wait
      */
-    const askedAnew = call=>{
+    const askedAnew = ({ call, a, b, c })=>{
         const out = readsOut();
-        const answer = askedOf(call);
-        return out && answer === 'failed' ? /** @type {Answer} */ ('later') : answer;
+        const answer = askedOf(call, a, b, c);
+        return out && answer === 'failed' ? 'later' : answer;
     };
     /**
-     * `call` of the space's frames, `later` for want of pages, asked again through the run's one
-     * way to room (Cellar's `withRoom`), outside the section: its answer, or the refusal's words
-     * where no page came. `filling` ends the wait at once: no page brings a source's bytes, and
-     * those that come through this thread's event loop never come while it waits.
+     * A wait for room: what it asks for, and its own two functions, made once. A wait may stand
+     * inside another, so there is one at each depth ever come to.
      *
-     * @template {string} Answer
-     * @param {number} wanted  pages @param {() => Answer} call
+     * @typedef {{ wanted: number, call: (a: any, b: any, c: any) => string, a: any, b: any,
+     *     c: any, anew: () => string, ask: () => string | { refused: string } }} RoomWait
+     * @type {RoomWait[]}
+     */
+    const waits = [];
+    let waiting = 0;
+    /** This one's space alone: what an executor's thread, which lists none, settles. */
+    const ownSpace = new Set(frames === null ? [] : [frames]);
+    const spacesNow = ()=>spacesHere.get(framesMemory) ?? ownSpace;
+    /** @returns {RoomWait} */
+    const makeWait = ()=>{
+        /** @type {RoomWait} */
+        const wait = { wanted: 0, call: ()=>'ok', a: null, b: null, c: null,
+            anew: ()=>askedAnew(wait),
+            ask: ()=>{
+                const from = performance.now();
+                try
+                {
+                    return /** @type {string} */ (/** @type {NonNullable<typeof spacePages>} */ (
+                        spacePages).withRoom(wait.wanted, askRoom, roomRefused, wait.anew,
+                        spacesNow()));
+                }
+                catch (e){
+                    if (/** @type {any} */ (e)?.name !== 'RoomRefused')
+                    {
+                        throw e;
+                    }
+                    roomsRefused++;
+                    return { refused: /** @type {Error} */ (e).message };
+                }
+                finally
+                {
+                    const ms = performance.now() - from;
+                    roomWaits.count++;
+                    roomWaits.ms += ms;
+                    roomWaits.most = Math.max(roomWaits.most, ms);
+                }
+            } };
+        return wait;
+    };
+    /**
+     * `call(a, b, c)` of the space's frames, `later` for want of pages, asked again through the
+     * run's one way to room (Cellar's `withRoom`), outside the section: its answer, or the
+     * refusal's words. `filling` ends the wait, as no page brings a source's bytes.
+     *
+     * @template {string} Answer @template A, B, C
+     * @param {number} wanted  pages @param {(a: A, b: B, c: C) => Answer} call
+     * @param {A} [a] @param {B} [b] @param {C} [c]
      * @returns {Answer | 'filling' | { refused: string }}
      */
-    const roomFor = (wanted, call)=>{
-        const opened = /** @type {NonNullable<typeof frames>} */ (frames);
-        const here = spacesHere.get(framesMemory) ?? new Set([opened]);
-        const ask = ()=>{
-            const from = performance.now();
-            try
-            {
-                return /** @type {Answer | 'filling'} */ (
-                    /** @type {NonNullable<typeof spacePages>} */ (spacePages).withRoom(wanted,
-                        askRoom, roomRefused, ()=>askedAnew(call), here));
-            }
-            catch (e){
-                if (/** @type {any} */ (e)?.name !== 'RoomRefused')
-                {
-                    throw e;
-                }
-                roomsRefused++;
-                return { refused: /** @type {Error} */ (e).message };
-            }
-            finally
-            {
-                const ms = performance.now() - from;
-                roomWaits.count++;
-                roomWaits.ms += ms;
-                roomWaits.most = Math.max(roomWaits.most, ms);
-            }
-        };
-        return /** @type {NonNullable<typeof section>} */ (section).outside(ask);
+    const roomFor = (wanted, call, a, b, c)=>{
+        const wait = waits[waiting] ??= makeWait();
+        waiting++;
+        wait.wanted = wanted;
+        wait.call = call;
+        wait.a = a;
+        wait.b = b;
+        wait.c = c;
+        try
+        {
+            return /** @type {any} */ (section).outside(wait.ask);
+        }
+        finally
+        {
+            waiting--;
+            wait.a = wait.b = wait.c = null;
+        }
     };
     /**
      * Pins the space's frames of a range, brought back where they are out as an access has them:
@@ -1611,8 +1652,8 @@ export function createCorkHost(config){
     /** `pinRefused` asked again, apart as its closure is: a hold asks for each page of a draw.
      * @param {number} from @param {number} bytes */
     const pinLater = (from, bytes)=>{
-        const answer = roomFor(Math.ceil(bytes / 0x10000),
-            ()=>/** @type {NonNullable<typeof frames>} */ (frames).pin(from, bytes));
+        const answer = roomFor(Math.ceil(bytes / 0x10000), pinBytes,
+            /** @type {NonNullable<typeof frames>} */ (frames), from, bytes);
         return answer === 'ok' ? null : typeof answer === 'string' ? answer : answer.refused;
     };
     /**
@@ -1800,7 +1841,7 @@ export function createCorkHost(config){
             let answer = faultOf(opened, frame);
             if (answer === 'later' || (answer === 'failed' && readsOut()))
             {
-                const room = !slice || asksRoom(frame) ? roomFor(1, ()=>faultOf(opened, frame))
+                const room = !slice || asksRoom(frame) ? roomFor(1, faultFrame, opened, frame)
                     : { refused: 'none yet' };
                 if (typeof room === 'object')
                 {
@@ -1910,7 +1951,7 @@ export function createCorkHost(config){
     };
     /** `fault(frame)` of the space's frames, `filling` told from `later` (`askedOf`).
      * @param {import('@bottlify/cellar').Frames} opened @param {number} frame */
-    const faultOf = (opened, frame)=>askedOf(()=>opened.fault(frame));
+    const faultOf = (opened, frame)=>askedOf(faultFrame, opened, frame, null);
     /**
      * The ranges of frames backed by a source (`sourceRange`), by their first frame:
      * the source supplies bytes on demand. Cellar owns the frame state; `clean` at
@@ -2036,8 +2077,8 @@ export function createCorkHost(config){
     /** `map` of frames asked for again as room is made (`roomFor`).
      * @param {NonNullable<typeof frames>} opened @param {number} first @param {number} end
      * @param {number} wanted */
-    const mapLater = (opened, first, end, wanted)=>roomFor(wanted,
-        ()=>opened.map(first * 0x10000, (end - first) * 0x10000));
+    const mapLater = (opened, first, end, wanted)=>roomFor(wanted, mapRun, opened,
+        first, end);
     /**
      * Backs the space's frames of [from, to) with zeroed pages where they have none, a
      * range one run of the RAM where it can be, so a region read across its frames'
@@ -2145,10 +2186,10 @@ export function createCorkHost(config){
             for (let brought = 0; ; brought++)
             {
                 /** @type {ReturnType<typeof roomFor>} */
-                let answer = late ? askOutside(()=>ask(true)) : askedOf(()=>ask(false));
+                let answer = late ? askOutside(()=>ask(true)) : askedOf(ask, false, null, null);
                 if (answer === 'later')
                 {
-                    answer = roomFor(1, ()=>ask(late));
+                    answer = roomFor(1, ask, late);
                 }
                 // A block that goes again as the next comes is no reason to go on for ever.
                 if (answer !== 'filling' || late || brought > end - first

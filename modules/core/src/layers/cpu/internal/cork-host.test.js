@@ -4251,6 +4251,39 @@ test('backing disjoint gaps charges each new frame once and keeps existing holds
     assert.equal(h.ramGiven().given, before - existing.length * F);
 });
 
+test('a wait for a page makes no objects of its own, nor one inside another', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.ok(h.back(0x40000000, 0x40020000));
+    const frames = h.frames();
+    const { pin } = frames;
+    let nested = false;
+    let looks = 0;
+    // Each pin finds its page on the way once, and is asked again in a wait: the outer page's
+    // look holds another page, which waits as well.
+    frames.pin = (/** @type {number} */ from, /** @type {number} */ bytes)=>{
+        if (++looks % 2 === 1)
+        {
+            return 'later';
+        }
+        if (!nested)
+        {
+            nested = true;
+            h.holdPages(0x40010000, 4096, true);
+            h.holdPages(0x40010000, 4096, false);
+            nested = false;
+        }
+        return pin(from, bytes);
+    };
+    const made = await bytesPerCall(()=>{
+        h.holdPages(0x40000000, 4096, true);
+        h.holdPages(0x40000000, 4096, false);
+    });
+    // The clock's readings, four numbers of 16 bytes, are all that is left.
+    assert.ok(made < 128, `${made} bytes for two waits`);
+    assert.equal(frames.figures().pinsNow, 0);
+    frames.pin = pin;
+});
+
 test('a late pin refusal rolls back new spans without releasing old readers', async()=>{
     const h = spaceHost({ run: await spaceRun() });
     const at = 0x40000000;
