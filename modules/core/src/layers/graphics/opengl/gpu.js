@@ -625,7 +625,12 @@ class CommandList {
         this.items[this.length++] = command;
     }
 
+    /** The last taken off, null where there is none. */
     pop(){
+        if (this.length === 0)
+        {
+            return null;
+        }
         const command = this.items[--this.length];
         this.items[this.length] = null;
         return command;
@@ -1042,16 +1047,16 @@ export function createGpuRenderer(services){
      * @property {number} cut  the number of its cut, had since it was opened
      * @property {number} aside  the backend's count of what was let go of, as it was opened
      */
-    /** Those open, the one begun first ahead: a context's at most one. A list, as a map
-     * emptied at every frame's end is made anew each time. @type {Recording[]} */
-    const recordings = [];
+    /** Those open, the one begun first ahead: a context's at most one. Counted, as a map or an
+     * array emptied at every frame's end makes its storage anew each time. */
+    const recordings = new CommandList();
     /** @param {object} context @returns {Recording | null}  what it recorded and is not cut off */
     const openOf = context=>{
         for (let k = 0; k < recordings.length; k++)
         {
-            if (recordings[k].context === context)
+            if (recordings.items[k].context === context)
             {
-                return recordings[k];
+                return recordings.items[k];
             }
         }
         return null;
@@ -3605,10 +3610,10 @@ export function createGpuRenderer(services){
         releaseBindings(recording.draws[recording.drawn]);
     };
     /** Recordings replayed, their lists and draw commands with them, for the next to fill.
-     * @type {Recording[]} */
-    const spareRecordings = [];
-    /** Copies of replayed recordings, for the next copies to fill. @type {any[]} */
-    const spareCopies = [];
+     */
+    const spareRecordings = new CommandList();
+    /** Copies of replayed recordings, for the next copies to fill. */
+    const spareCopies = new CommandList();
     /** The pipeline that copies into each format. @type {Map<string, Promise<any>>} */
     const copyPipelines = new Map();
     /**
@@ -3655,7 +3660,7 @@ export function createGpuRenderer(services){
 
     /** @param {object} context */
     const recordingOf = context=>{
-        let recording = openOf(context);
+        let recording = /** @type {Recording} */ (openOf(context));
         if (!recording)
         {
             recording = spareRecordings.pop() ?? /** @type {Recording} */ (
@@ -8921,7 +8926,7 @@ export function createGpuRenderer(services){
     const sendLongOpen = ()=>{
         for (let k = 0; k < recordings.length; k++)
         {
-            const { context, cut } = recordings[k];
+            const { context, cut } = recordings.items[k];
             const surfaces = drawables.get(context);
             if (surfaces && cut < openSince)
             {
@@ -8944,9 +8949,9 @@ export function createGpuRenderer(services){
      */
     const cutOff = context=>{
         const recording = recordingOf(context);
-        for (let k = recordings.indexOf(recording) + 1; k < recordings.length; k++)
+        for (let k = recordings.items.indexOf(recording) + 1; k < recordings.length; k++)
         {
-            recordings[k - 1] = recordings[k];
+            recordings.items[k - 1] = recordings.items[k];
         }
         recordings.pop();
         recording.held = heldBy(recording);

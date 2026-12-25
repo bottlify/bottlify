@@ -61,17 +61,24 @@ function rig(){
     return { gl, counts, shown };
 }
 
-// Set a few times a frame, it is long run as V8 first compiles it, where a list taken apart
-// makes an iterator and its answers.
-test('a polygon mode set makes nothing, before its code is optimised', async t=>{
-    const { gl } = rig();
-    const CALLS = 3000;
+/**
+ * What runs a few times a frame is long run as V8 first compiles it, where a list taken apart
+ * makes an iterator and its answers, and an array emptied by `pop` lets its storage go.
+ * @param {import('node:test').TestContext} t
+ */
+function unoptimised(t){
     setFlagsFromString('--no-opt');
     setFlagsFromString('--no-maglev');
     t.after(()=>{
         setFlagsFromString('--opt');
         setFlagsFromString('--maglev');
     });
+}
+
+test('a polygon mode set makes nothing, before its code is optimised', async t=>{
+    const { gl } = rig();
+    const CALLS = 3000;
+    unoptimised(t);
     const made = await bytesMadeIn('/opengl/', ()=>{
         for (let turn = 0; turn < CALLS; turn++)
         {
@@ -110,6 +117,20 @@ test('a program put in use makes nothing', async()=>{
     });
     assert.equal(gl.glGetError(), GL.NO_ERROR);
     assert.ok(made / 3000 < 8, `${made / 3000} bytes a call`);
+});
+
+test('a frame opened, cut off and replayed makes no list of its own', async t=>{
+    const { gl, shown } = rig();
+    const FRAMES = 300;
+    unoptimised(t);
+    const made = await bytesMadeIn('/opengl/gpu.js', async()=>{
+        for (let frame = 0; frame < FRAMES; frame++)
+        {
+            gl.glDrawArrays(GL.TRIANGLES, 0, 3);
+            await shown();
+        }
+    }, { named: ['recordingOf', 'cutOff', 'freeRecording'] });
+    assert.ok(made / FRAMES < 24, `${made / FRAMES} bytes a frame`);
 });
 
 test('a copy of the frame into a texture makes no record of what it reads', async()=>{
