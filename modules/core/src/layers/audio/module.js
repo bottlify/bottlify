@@ -9,7 +9,7 @@ import { createDirectSound } from './dsound/seam.js';
 import { registerStandardEffects } from './dsound/effects.js';
 import { registerDirectMusic } from './dmusic/classes.js';
 import { createGuest } from '../win32/common/guest.js';
-import { DSBSTATUS_PLAYING } from './dsound/buffers.js';
+import { DSBSTATUS_LOOPING, DSBSTATUS_PLAYING } from './dsound/buffers.js';
 import { createMixer, outputFormat, outputMemory } from './output/mixer.js';
 import { createMp3Provider } from './asi/provider.js';
 
@@ -452,11 +452,13 @@ export function createAudioModule(){
                     buffer.detachDevice()?.close();
                 }
                 // A device that stands still plays no voice: the program's clock does.
-                if (buffer.device && mixer?.standing())
+                const still = mixer && ((buffer.status() & DSBSTATUS_LOOPING) !== 0
+                    ? mixer.holdsStreams() : mixer.standing());
+                if (buffer.device && still)
                 {
                     buffer.detachDevice()?.close();
                 }
-                if (sounding && !buffer.device && !mixer?.standing())
+                if (sounding && !buffer.device && !still)
                 {
                     attachVoice(buffer);
                 }

@@ -85,12 +85,10 @@ The order matters in three places.
   skips it. An install
   that registers no COM server itself leaves `regsvr32 /s` there (`roadmap/decisions.md` A261).
 
-With processes at once (`concurrency` 2 or 4), the engine thread builds the run's system instead,
-without loading the layers only a process's machine has ([`layers/machine.js`](../../modules/core/src/layers/machine.js);
-`tools/checks/check-thread-loads.mjs` holds the list of what it does load):
-it mounts the bundle, lays the session and the page's files on the volume, makes the registry and
-opens the journal (`buildSystemHost` in [`core/src/app.js`](../../modules/core/src/app.js)). The steps from
-the layers to the program's first instruction run in the program's process thread.
+With processes at once (`concurrency` 2 or 4) the first program starts the same way, on the engine
+thread. A child's worker takes these steps from the layers on, over the run's volume, registry and
+bundle, which it reaches across its link; `tools/checks/check-thread-loads.mjs` holds the list of
+what each thread loads.
 
 Where to look in the code: `ui/src/engine/session.js` (what the launcher passes),
 [`core/src/host/create.js`](../../modules/core/src/host/create.js) and `remote.js` (the page side), `serve.js` (the engine side),
@@ -100,7 +98,7 @@ libraries made modules, where `library-layout.js` puts them; `library-loader.js`
 `libraries.js`: the names a load is tried under, the directories searched, where a library is placed,
 and a library's file read by offset where it lies (`openImageFile`), never whole into a host array
 (a block it misses waited for across the link where the run's thread fetches the bundle);
-`system-host.js`: what a run's processes share, built once; `controller.js`: the object a process is
+`system-host.js`: the engine's modules by their place, a program's image read, the run's events in its journal; `controller.js`: the object a process is
 to whoever started it; `beside.js`: the processes a run starts beside its first, each in
 a worker of its own or in this thread; `memories.js`: each process's part of the machine's and the tab's accounts, held
 apart and given back when it is gone; `sound.js`: the sound output each process plays into; `servers.js`: the

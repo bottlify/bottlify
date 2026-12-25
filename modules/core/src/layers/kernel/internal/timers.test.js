@@ -50,7 +50,7 @@ function harness(){
         skipTo: deadline=>{
             const jump = Math.max(0, deadline - clock);
             clock = deadline;
-            return jump;
+            return jump > 0;
         },
     });
     const sync = createSyncObjects({ scheduler: sched });
@@ -97,7 +97,7 @@ test('a synchronisation timer releases one waiter and resets', ()=>{
     assert.equal(a.waitResult, 0, 'the first waiter took the signal');
     assert.equal(b.state, 'blocked', 'the second is still waiting');
     assert.equal(timer.signalled, false, 'and the wait that took it reset the timer');
-    assert.equal(timer.waiters.length, 1);
+    assert.equal(timer.waiters.count, 1);
 });
 
 test('a periodic timer re-signals a period on, with nothing waiting in between', ()=>{
@@ -128,7 +128,7 @@ test('a timed wait shorter than the due time times out and leaves the timer queu
     h.sched.runOnce();
 
     assert.equal(a.waitResult, 0x102, 'the wait ended on its own deadline');
-    assert.equal(timer.waiters.length, 0, 'and it is not left in the timer queue');
+    assert.equal(timer.waiters.count, 0, 'and it is not left in the timer queue');
     assert.equal(h.sched.nextDeadline(), 1016, 'the timer is still armed for its due time');
 });
 
@@ -215,7 +215,7 @@ test('a thread that stops waiting leaves every queue, so the object goes to some
     h.sync.setEvent(event);
 
     assert.equal(b.state, 'ready', 'the waiter still in the queue took it');
-    assert.equal(event.waiters.length, 0);
+    assert.equal(event.waiters.count, 0);
 });
 
 test('the soonest deadline is named by what waits on it', ()=>{

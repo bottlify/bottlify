@@ -6,12 +6,18 @@
 
 /**
  * The worker the engine runs in. A page creates it as a module worker and
- * talks to it through `createRemoteApp`.
+ * talks to it through `createRemoteApp`. The run's first program runs in it: the layers of a
+ * process's machine are fetched with it, not a wait for the network later.
  */
 
+import '../system/last-words.js';
+import { haveMachine } from '../layers/index.js';
+import * as machine from '../layers/machine.js';
 import { createApp } from '../app.js';
 import { serveEngine } from './serve.js';
 import { traceOpfsRejections } from './opfs-trace.js';
+
+haveMachine(machine);
 
 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
 {

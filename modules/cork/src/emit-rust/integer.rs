@@ -180,6 +180,7 @@ impl Emitter<'_> {
             }
             op if X87.contains(&op) => self.emit_x87(live),
             op if SIMD.contains(&op) || MMX.contains(&op) => self.emit_simd(live),
+            op if STRINGS.contains(&op) => self.string(&one),
             other if other == IMUL || REST.contains(&other) => self.rest(&one, live),
             other => self.nope(crate::Why::Operation, other as u32),
         }
@@ -411,7 +412,7 @@ impl Emitter<'_> {
             }
             let over = matches!(one.op, MOV | ADD | SUB | AND | OR | XOR | CMP | TEST | INC | DEC
                 | NOT | NEG | SHL | SHR | SAR | LEA | MOVZX | MOVSX | IMUL);
-            if !over || one.rep || names(one, reg) {
+            if !over || one.repeats() || names(one, reg) {
                 return false;
             }
         }

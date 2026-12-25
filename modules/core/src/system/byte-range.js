@@ -10,6 +10,9 @@ import { writeRange } from './port.js';
 /** How often room that others were first to is made again for one write. */
 export const ROOM_TRIES = 16;
 
+/** What a process's own bytes are called among the run's places. */
+const NAMED = { name: 'bytes' };
+
 /** @param {unknown} error */
 export function roomDenied(error){
     return error instanceof NoRoom || error instanceof RoomRefused;
@@ -48,7 +51,7 @@ export function processBytes(run){
             {
                 throw new NoRoom('ended process', size, 'not-ready');
             }
-            return run.place(size);
+            return run.place(size, NAMED);
         },
     };
 }
@@ -141,7 +144,7 @@ export class ByteRange extends ByteOwner {
             this.bytes = new Uint8Array(bufferReaching(run.memory, at + size), at, size);
             return;
         }
-        const next = run.place(size);
+        const next = run.place(size, NAMED);
         try
         {
             const bytes = new Uint8Array(bufferReaching(run.memory, next + size), next, size);

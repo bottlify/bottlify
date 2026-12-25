@@ -37,12 +37,15 @@ const FLAGS = [SOFTWARE, [...SOFTWARE, '--disable-vulkan-surface']];
 /** The way compared with, and the player's. */
 const WAYS = /** @type {const} */ (['pixels', 'canvas']);
 
-/** The engine's worker, which plays one program after another: with the program's process in it,
- * or with each process in a worker of its own. */
-const ENGINES = ['program.engine.worker.js', 'engine.worker.js'];
+/** The engine's worker, which plays one program after another. */
+const ENGINE = 'engine.worker.js';
 
-/** What a program's pictures are of, by `picturesOf`. */
+/** What a program's pictures are of, by `picturesOf`: as it stands, and the next program's. */
 const MOMENTS = ['', ' in the next program'];
+/** The same of one that draws while its page is hidden (`later`). */
+const HIDDEN_MOMENTS = ['', ' once hidden and shown again', ' after a frame drawn while hidden'];
+/** How long a page stays hidden with nothing drawn meanwhile. */
+const HIDDEN_FOR = 1500;
 
 /** @param {number} ms */
 const pause = ms=>new Promise(done=>setTimeout(done, ms));
@@ -122,13 +125,15 @@ export async function packBottle(folder, name, program){
 
 /**
  * The page's canvas once it stands still, and where the program `ends` again with the next in the
- * same canvas: the browser's screenshots of it, as PNG in base64.
+ * same canvas: the browser's screenshots of it, as PNG in base64. One that draws `later` has its
+ * page hidden and shown twice: with no frame meanwhile, and for the frame.
  *
  * @param {CdpEndpoint} cdp @param {string} url @param {boolean} ends @param {number} seconds
  * @param {boolean} kept  its graphics worker lives on past the run as the engine's does, and is
  *     to hold none of it
+ * @param {boolean} later
  */
-async function picturesOf(cdp, url, ends, seconds, kept){
+async function picturesOf(cdp, url, ends, seconds, kept, later){
     const { targetId, sessionId } = await openPage(cdp, url);
     let crashed = false;
     const off = cdp.on('Inspector.targetCrashed', (_params, from)=>{
@@ -153,7 +158,6 @@ async function picturesOf(cdp, url, ends, seconds, kept){
             workers[file] = worker;
         }
     });
-    const engine = ()=>ENGINES.find(file=>workers[file]) ?? ENGINES[0];
     /** What that worker asked of the browser's GPU. @param {string} file */
     const askedOf = async file=>{
         const { result } = await cdp.send('Runtime.evaluate', { returnByValue: true,
@@ -267,7 +271,7 @@ async function picturesOf(cdp, url, ends, seconds, kept){
             pictures.push(await play());
             // It says it exited before its app is disposed of, and the worker out of the run.
             const runs = ends ? 0 : 1;
-            for (const file of [engine(), ...kept ? ['graphics.worker.js'] : []])
+            for (const file of [ENGINE, ...kept ? ['graphics.worker.js'] : []])
             {
                 let held = -1;
                 await until(`${file} with the memory of ${runs} runs`, async()=>{
@@ -278,12 +282,50 @@ async function picturesOf(cdp, url, ends, seconds, kept){
                 });
             }
         }
+        const presentedNow = async()=>(await ask('window.bottlify.presented()')).count;
+        /**
+         * The page behind another tab while `meanwhile` goes on.
+         *
+         * @param {() => Promise<any>} meanwhile
+         */
+        const hidden = async meanwhile=>{
+            const seen = (/** @type {string} */ state)=>until(`the page ${state}`,
+                ()=>ask(`document.visibilityState === '${state}'`));
+            const { targetId: over } = await cdp.send('Target.createTarget',
+                { url: 'about:blank' });
+            try
+            {
+                await cdp.send('Target.activateTarget', { targetId: over });
+                await seen('hidden');
+                await meanwhile();
+            }
+            finally
+            {
+                await cdp.send('Target.activateTarget', { targetId });
+                await cdp.send('Target.closeTarget', { targetId: over });
+            }
+            await seen('visible');
+        };
+        if (later)
+        {
+            const before = await presentedNow();
+            await hidden(()=>pause(HIDDEN_FOR));
+            pictures.push(await still());
+            await hidden(async()=>{
+                if (await presentedNow() !== before)
+                {
+                    throw new Error('not measured: the program drew before its page was hidden');
+                }
+                await until('a frame drawn while hidden', async()=>await presentedNow() > before);
+            });
+            pictures.push(await still());
+        }
         // A program that ended answers nothing more: its worker was asked above.
         const { count, notRecorded } = ends
             ? { count: 'its frames', notRecorded: kept || undefined }
             : await ask('window.bottlify.presented()');
         return { pictures, count, inWorker: notRecorded !== undefined,
-            engineAsked: await askedOf(engine()) };
+            engineAsked: await askedOf(ENGINE) };
     }
     finally
     {
@@ -451,7 +493,7 @@ export async function playerGate({ only, seconds = 40, headed = false } = {}){
         for (const name of names)
         {
             const { samples, ends = false, ownDevice = false, concurrency = 1,
-                executors = 1 }
+                executors = 1, later = null }
                 = STILL[name];
             try
             {
@@ -463,7 +505,7 @@ export async function playerGate({ only, seconds = 40, headed = false } = {}){
                 {
                     shown.push(await picturesOf(cdp, `${base}?bottle=${name}&graphics=${way}`
                         + `&concurrency=${concurrency}&cores=${executors}`,
-                    ends, seconds, way === 'canvas').catch(e=>{
+                    ends, seconds, way === 'canvas', later !== null).catch(e=>{
                         throw new Error(`${way}: ${e.message}`);
                     }));
                     const left = await devicesLeft(cdp, sessionId);
@@ -482,10 +524,12 @@ export async function playerGate({ only, seconds = 40, headed = false } = {}){
                         : [`${WAYS[i]}: the engine asked for ${adapters} adapters and ${devices}`
                             + ` devices, not ${wanted}`]);
                 }
-                for (const [at, when] of MOMENTS.slice(0, ends ? 2 : 1).entries())
+                for (const [at, when] of (later ? HIDDEN_MOMENTS : MOMENTS.slice(0, ends ? 2 : 1))
+                    .entries())
                 {
                     const { sizes, differing, first, wrong } = await compare(cdp, sessionId,
-                        shown.map(({ pictures })=>pictures[at]), samples);
+                        shown.map(({ pictures })=>pictures[at]),
+                        later && at === 2 ? later : samples);
                     faults.push(
                         ...sizes[0] === sizes[1] ? []
                             : [`the sizes differ${when}: ${sizes.join(' and ')}`],

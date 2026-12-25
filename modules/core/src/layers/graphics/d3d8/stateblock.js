@@ -325,7 +325,7 @@ export function applyBlock(block, view){
     }
     for (const [type, matrix] of block.transforms)
     {
-        view.transforms.set(type, Float32Array.from(matrix));
+        view.transforms.set(type, new Float32Array(matrix));
     }
     for (const [stage, texture] of block.textures)
     {
@@ -358,7 +358,7 @@ export function applyBlock(block, view){
     }
     for (const [index, plane] of block.clipPlanes)
     {
-        view.clipPlanes.set(index, Float32Array.from(plane));
+        view.clipPlanes.set(index, new Float32Array(plane));
     }
     for (const [constants, file] of constantFiles(block, view))
     {

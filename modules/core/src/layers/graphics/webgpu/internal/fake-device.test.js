@@ -106,8 +106,9 @@ test('a queue write needs only its log snapshot, and quiet writes need none', ()
     for (const quiet of [false, true])
     {
         const gpu = createFakeDevice({ quiet });
-        const buffer = gpu.device.createBuffer({ size: 8 });
-        const texture = gpu.device.createTexture({ size: [1, 1], format: 'rgba8unorm' });
+        const buffer = gpu.device.createBuffer({ size: 8, usage: 8 });
+        const texture = gpu.device.createTexture({ size: [1, 1], format: 'rgba8unorm',
+            usage: 2 });
         memory.set([9, 8, 7, 6], 8);
         let copies = 0;
         /** @this {Uint8Array} @param {number} [start] @param {number} [end] */
@@ -144,24 +145,24 @@ test('an empty device takes what a real one takes and holds no bytes but a mappe
     const { device, queue, errors } = createFakeDevice({ quiet: true, empty: true,
         features: ['texture-compression-bc'] });
     const size = { width: 4, height: 4 };
-    const filled = device.createBuffer({ size: 64, usage: 4, mappedAtCreation: true });
+    const filled = device.createBuffer({ size: 64, usage: 0xc, mappedAtCreation: true });
     assert.equal(filled.getMappedRange().byteLength, 64);
     filled.unmap();
-    const read = device.createBuffer({ size: 64, usage: 1 });
-    const colour = device.createTexture({ size, format: 'rgba8unorm' });
-    const blocks = device.createTexture({ size, format: 'bc1-rgba-unorm' });
+    const read = device.createBuffer({ size: 1024, usage: 9 });
+    const colour = device.createTexture({ size, format: 'rgba8unorm', usage: 3 });
+    const blocks = device.createTexture({ size, format: 'bc1-rgba-unorm', usage: 2 });
     queue.writeBuffer(filled, 0, new Uint8Array(64).fill(7));
     queue.writeTexture({ texture: colour }, new Uint8Array(64).fill(7), { bytesPerRow: 16 }, size);
     queue.writeTexture({ texture: blocks }, new Uint8Array(8).fill(7), { bytesPerRow: 8 }, size);
     const encoder = device.createCommandEncoder();
     encoder.copyBufferToBuffer(filled, 0, read, 0, 64);
-    encoder.copyTextureToBuffer({ texture: colour }, { buffer: read, bytesPerRow: 16 }, size);
+    encoder.copyTextureToBuffer({ texture: colour }, { buffer: read, bytesPerRow: 256 }, size);
     queue.submit([encoder.finish()]);
     assert.deepEqual(errors, []);
     assert.equal(filled.bytes, null);
     assert.equal(colour.bytes, undefined);
     assert.equal(blocks.blocks.size, 0);
-    assert.deepEqual(new Uint8Array(read.getMappedRange()), new Uint8Array(64));
+    assert.deepEqual(new Uint8Array(read.getMappedRange()), new Uint8Array(1024));
     filled.destroy();
     const late = device.createCommandEncoder();
     late.copyBufferToBuffer(filled, 0, read, 0, 64);

@@ -1490,7 +1490,7 @@ keeps its own cursor (its write cursor 30 ms ahead).
 
 ### A0 (ONE2). The bottle is the RAM, and the commit limit is the RAM and the page file
 
-A program is given what `GlobalMemoryStatusEx` tells it: the bottle's RAM (`memorySize`) and the run's page file, and a gift past both is refused as Windows refuses one (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll). The RAM is the hard limit of what is held in memory, the size of the tab; what is asked past it lies on the disk. The run account limits at that commit limit, or at `machineMemory` where it is named. Until 2026-12-25 both limits were the RAM alone while the program was told of a page file twice as large, so it was refused what it had been promised: a program of 260 MiB in a bottle of 256 got nothing, and Doom 3 there had 241 MB as it ended by an access violation. The price: in node 24, 330 MiB read scattered in 256 took 3.9 s for 2.0 in 1 GiB (one run each, other tests beside). The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
+A program is given what `GlobalMemoryStatusEx` tells it: the bottle's RAM (`memorySize`) and the run's page file, and a gift past both is refused as Windows refuses one (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll). The RAM is the hard limit of what is held in memory, the size of the tab; what is asked past it lies on the disk. The run account limits at that commit limit, or at `machineMemory` where it is named. Until 2026-12-25 both limits were the RAM alone while the program was told of a page file twice as large, so it was refused what it had been promised: a program of 260 MiB in a bottle of 256 got nothing, and Doom 3 there had 241 MB as it ended by an access violation. The price: in node 24, 330 MiB read scattered in 256 took 3.9 s for 2.0 in 1 GiB (one run each, other tests beside). With a page file the run's cache keeps a floor of the RAM, a 64th and 4 MiB at most (2026-12-25), counted from the commit limit: Doom 3 at 256 MB has 1.3 to 1.5 MB of translations live, and a program that filled its bottle left no room to keep one. The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
 
 A0 clarification, *2026-12-17*: the engine's code span (4 MiB) and process startup span (1 MiB) are reserved address ranges whose blocks are backed as the engine hands them out (`asTaken`), not charged to the RAM whole; charging them whole kept a program that only calls `ExitProcess` from starting in a 32 MiB bottle.
 
@@ -1884,7 +1884,9 @@ adds it, where looking each up was a quarter to a half of the table's cost: stac
 thread touches - tens of threads by 2 MiB, against the gigabytes the MMU exists to save - and the
 run is pinned (never compacted or paged out). The thread's state holds the run's committed bounds;
 a region's prologue uses the delta only where the stack's window of accesses lies inside them, and
-a larger stack, a fiber's or a program's own runs a variant of the region without it. Revisit if a
+a larger stack, a fiber's or a program's own runs a variant of the region without it. Where no
+run is free for the whole reserve, the bounds are those of the row the stack's top lies in
+(2026-12-25: until then the whole was named as if it lay in one). Revisit if a
 title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.* Over a
 space's one run a store through esp goes untested while pages of the run are away too, as none of
 those is a stack's: a page pinned stays where it lies, and each stack is looked at as it is named
@@ -2027,7 +2029,7 @@ whichever way the library is reached. *2026-10-11.*
 
 **The machine has one card, one record that everyone who is asked reads.** `win32/devices.js`
 (`VIDEO_CARDS`) holds a known card a shader model - PCI vendor, device, subsystem and revision, the
-driver's version and date, the memory, the shader versions - and DirectDraw, Direct3D 8 to 11,
+driver's version and date, the shader versions - and DirectDraw, Direct3D 8 to 11,
 DXGI, the driver's file, EnumDisplayDevices, SetupAPI and the registry, WMI and DxDiag answer from
 it (`video-card.itest.js` asks each, at both widths). A program that picks its render path from a
 card database knows the cards of its years and takes its weakest path on one it does not: shown
@@ -2037,9 +2039,12 @@ Bottlify's everywhere, the driver's file too, whose version is the card's.
 The ids are pci.ids'; subsystem, revision, driver version and date are what DxDiag wrote on one
 machine each, as posted: a GeForce4 Ti 4600 (matrixgames.com, t=69238), a Radeon 9800 Pro
 (matrixgames.com, t=71727), a GeForce 7800 GTX (doom9.org, t-111073), a GeForce 8800 GTX
-(vistax64.com, 99499) and a GeForce GTX 480 (community.telltalegames.com, 508676). The memory is the board's: 128 MB for the first two (the same reports), 256,
-768 and 1536 (Wikipedia's lists of the series). A driver is the card's whatever Windows the bottle has,
-so an 8800 on XP names a Vista driver. `graphics.videoMemory` stands above the card's memory.
+(vistax64.com, 99499) and a GeForce GTX 480 (community.telltalegames.com, 508676). A driver is the
+card's whatever Windows the bottle has, so an 8800 on XP names a Vista driver.
+The card's memory is a quarter of the bottle's RAM, whichever card it is, and not the board's own
+(the owner's word, 2026-12-25): a game sizes its textures by it, and here they lie in the tab, which
+the player chose the size of with the bottle. A bottle of 512 MiB so tells of 128 MB, where a game
+may start at a lower quality than its card would; `graphics.videoMemory` says another number.
 A bottle that names no card (`gpuProfile`) is shown one of its graphics' years: the GeForce4 for
 DirectX 7 and 8, the 8800 for 10, the GTX 480 for 11. DirectX 9 and no choice keep the browser's
 card until games have been run with each (`choice.js` `DIRECTX9_CARD`), and so does OpenGL.
@@ -3456,6 +3461,14 @@ Duty 4's 879 against 605 and 621, Crysis 665 against 505; frames level or better
 the picture the same by eye. Eleven minutes of Call of Duty 4, 23 908 frames, met no device error.
 Other hardware is not tried: `graphics.compressedTextures: false` is the way back. *2026-12-24.*
 
+**A348. Texels a program asks its driver to compress are compressed, and lose what blocks lose.**
+`glTexImage2D` with an S3TC format and plain texels lay on the GPU as RGBA, four to eight times the
+memory the program asked for. The GPU makes the blocks now, by the encoder D3DX uses here; another
+driver's would be other blocks of the same picture. The generic formats are ours to choose: DXT1
+for RGB, DXT5 for RGBA. A texture written in part or drawn into after that goes back to texels and
+stays there: compressing it again at each write would lose more of the picture every time.
+*2026-12-25.*
+
 **A328. An executor is opened by need and let go by the lack of it, not by a thread's first wish.**
 One was asked for as soon as two threads were ready at once, or as the last run had them, and went
 only after ten seconds without one slice: a thread of a millisecond a second held a worker, its
@@ -3597,3 +3610,37 @@ session reads it whole, over the network it may be, and stopped half way parts a
 two; and a run on XP still finds them. A folder inside another linked one has no link of its own,
 so a walk of either tree meets a file once; one of the whole disk that does not skip reparse
 points meets it twice. `GetFinalPathNameByHandle` answers the old name. *2026-12-25.*
+
+**A361. Temporary: a pass of more than 480 draws by index is ended and begun again where the browser
+forgets its stencil reference.** Safari 26.6.2 (M1) begins such a pass anew by itself, near its 511th
+draw by indices just written, and gives the reference to neither that draw nor those after it, even
+one set right before it (`tools/run/webkit-probe/stencil-reference.html`: 300 frames of 300). One lamp
+of Doom 3 stood dark by it. The backend's pass does it first and carries all its state over
+(`Pass.beginAgain`); a reference of 0 is what a new pass has, so a pass without a stencil is left
+whole. Draws by indices that stand are counted too: Safari turned at them in one frame of 300, and
+which it has seen before is not ours to know. No browser is named: the first such pass asks the device
+(`internal/long-pass.js`), passes are short until it has answered, and the report says what it said. A
+pass that throws its depth away is left whole the first time, and stored after. To be removed, with
+the question, once no Safari we support answers `forgotten`. *2026-12-25.*
+
+**A362. DXT1, DXT3 and DXT5 are kept as ASTC 4x4 on a card with no BC, though alpha loses by it.**
+Such a card, an iPhone's, had DXT3 and DXT5 as RGBA8, and Direct3D DXT1 as well: 293 MB of textures
+in Doom 3's level against 98 on a Mac, reckoned from the texels by format, and a tab there is ended
+at 1.7 GB; as ASTC 132. A DXT5 block has no bit to spare for ASTC's header, so nothing keeps it all:
+colour stays within two steps of 255 where a block has one alpha and six elsewhere, alpha has four
+steps in place of eight. Made pictures against BC3's own decode: colour 44 to 54 dB, a smooth alpha
+45, one cut out exact, a normal kept in green and alpha 0.9 degrees further off on the mean (BC3
+itself is 0.4 off its source). Doom 3's frames on SwiftShader, seven of one recording, 640x480,
+against BC: 41 to 46 dB, the worst 32x32 part 30 to 36, side by side alike by eye; decoded to RGBA8
+they were 48 to 53. What a texture holds is not guessed at: all go one way. DXT1's
+fourth colour has no place in ASTC, and a texture with it is RGBA8. Direct3D 10 and 11 decode still.
+Not seen on a phone. *2026-12-25.*
+
+**A349. The run's first program runs on the engine's thread at any concurrency.** With room for more
+than one process (`concurrency` 2 or 4) every process had a worker, the first too, and the engine's
+thread ran no program and was the system alone. A game that starts nothing then paid for a second
+engine: loaded, compiled and kept beside the first for a child that never came. Now a worker comes
+with the second process, and a run of one is the same threads and modules at 1, 2 and 4. Doom 3's
+peak in Chrome, by turns, three runs and two: 784, 792 and 816 MiB at 1, 772 and 784 at 2. What it
+gives up: beside a child the first program shares its thread with what the child asks of the run's
+system, as with 1. A process is not moved once it runs. *2026-12-25.*

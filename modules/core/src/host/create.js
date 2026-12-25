@@ -138,16 +138,13 @@ export function whenDetached(canvas, gone, { wait = DETACHED_MS } = {}){
 /**
  * @param {'worker' | 'thread'} mode
  * @param {string | URL | undefined} workerUrl
- * @param {boolean} [program]  whether the run's program runs in it
  * @returns {Host}
  */
-function openHost(mode, workerUrl, program = false){
+function openHost(mode, workerUrl){
     if (mode === 'worker')
     {
-        const worker = new Worker(workerUrl ?? (program
-            ? new URL('./program.engine.worker.js', import.meta.url)
-            : new URL('./engine.worker.js', import.meta.url)),
-        { type: 'module' });
+        const worker = new Worker(workerUrl ?? new URL('./engine.worker.js', import.meta.url),
+            { type: 'module' });
         return { worker, close: ()=>worker.terminate() };
     }
     // The local engine can receive the start arguments directly. Only an
@@ -235,7 +232,7 @@ export async function createApp(options){
     {
         throw new Error('this canvas is already running a program');
     }
-    const opened = kept ?? openHost(mode, workerUrl, (start.concurrency ?? 1) <= 1);
+    const opened = kept ?? openHost(mode, workerUrl);
     if (viewport && !kept)
     {
         hosts.set(viewport, opened);

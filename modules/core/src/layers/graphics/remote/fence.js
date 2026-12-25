@@ -27,6 +27,13 @@ import { NumberList } from '../internal/number-list.js';
  */
 
 /**
+ * The longest range copied as it is lent where its pages cannot be held: the copies of a longer one
+ * would take the room the program's own pages want, and its call waits for the reader.
+ */
+const COPIED_MOST = 1 << 20;
+const PAST_COPIED = 'pages not held, past 1 MiB';
+
+/**
  * The lending side.
  *
  * @param {Object} options
@@ -43,17 +50,19 @@ import { NumberList } from '../internal/number-list.js';
  *     each lend's address, length and slot put on the caller's list, and the bytes lent
  *     answered; a piece missing where it cannot be lent or held, which the caller's call
  *     is fenced for
+ * @property {() => string} why  why the last piece missing was, in a report's words
  */
 export function createLocker({ lender, pages }){
     /** The runs of the range `lendWhole` lends, kept from call to call. */
     const runs = new NumberList();
+    let why = '';
     /**
      * The lend's slot, or -1 where it cannot be lent or held.
      *
      * @param {number} address @param {number} length @param {string | undefined} kind
-     * @param {boolean} ahead
+     * @param {boolean} ahead @param {boolean} copied  where it cannot be held
      */
-    const lendOne = (address, length, kind, ahead)=>{
+    const lendOne = (address, length, kind, ahead, copied)=>{
         const first = Math.floor(address / 4096) * 4096;
         const end = Math.ceil((address + length) / 4096) * 4096;
         // Held first: a store between the lend and the hold would change what is lent.
@@ -68,14 +77,16 @@ export function createLocker({ lender, pages }){
             // No room for its copy now: held, as any other.
             hold = pages.hold(first, end - first, lender.reader, true);
         }
-        if (hold === null)
+        if (hold === null && !copied)
         {
+            why = PAST_COPIED;
             return -1;
         }
-        if (hold.untested)
+        if (hold === null || hold.untested)
         {
-            // No hold would stop the program's next store there: the lend is stashed at
-            // once, the copy a store's claim would have made.
+            // No hold stops the program's next store there: the lend is stashed at once, the copy
+            // a store's claim would have made. Fenced instead, the program waited for the other
+            // thread at every draw from a page away from its home.
             return lender.lend(address, length, kind, ahead, true);
         }
         const slot = lender.lend(address, length, kind, ahead);
@@ -93,11 +104,12 @@ export function createLocker({ lender, pages }){
                 return 0;
             }
             let bytes = 0;
+            why = '';
             lender.pieces(address, length, runs);
             for (let at = 0; at < runs.length; at += 2)
             {
                 const run = runs.at(at + 1);
-                const slot = lendOne(runs.at(at), run, kind, ahead);
+                const slot = lendOne(runs.at(at), run, kind, ahead, length <= COPIED_MOST);
                 if (slot >= 0)
                 {
                     into.push(runs.at(at));
@@ -105,8 +117,13 @@ export function createLocker({ lender, pages }){
                     into.push(slot);
                     bytes += run;
                 }
+                else if (why === '')
+                {
+                    why = lender.whyRefused();
+                }
             }
             return bytes;
         },
+        why: ()=>why,
     };
 }

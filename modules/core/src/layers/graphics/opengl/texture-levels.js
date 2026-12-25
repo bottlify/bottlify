@@ -20,7 +20,7 @@ import { convertTexels } from '../d3d10/blocks.js';
 import { putBytes } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { SIZED_FORMATS, TEX, componentTypeOf, modelTexelBytes } from './formats.js';
-import { decodeStorage, encodeStorage, storedDepth, storedStencil } from './texture-transfer.js';
+import { eachDecoded, encodeStorage, storedDepth, storedStencil } from './texture-transfer.js';
 import { toHalf } from '../../../system/floats.js';
 
 /**
@@ -84,12 +84,17 @@ export function blankStorage(sized, width, height, depth){
     {
         return new Uint8Array(storageBytes(sized, width, height, depth));
     }
-    const texels = new Float64Array(width * height * depth * 4);
-    for (let at = 3; at < texels.length; at += 4)
+    const out = new Uint8Array(storageBytes(sized, width, height, depth));
+    const texel = encodeStorage(new Float64Array([0, 0, 0, 1]), sized);
+    for (let at = 0; at < texel.length && at < out.length; at++)
     {
-        texels[at] = 1;
+        out[at] = texel[at];
     }
-    return encodeStorage(texels, sized);
+    for (let done = texel.length; done < out.length; done *= 2)
+    {
+        out.copyWithin(done, 0, Math.min(done, out.length - done));
+    }
+    return out;
 }
 
 /**
@@ -150,11 +155,31 @@ export function rgbaOf(data, sized, width, height, depth){
             height * depth) : null;
         return decoded ? decodedToRgba(decoded, conversion, width * height * depth) : null;
     }
-    const values = decodeStorage(data, sized);
-    const out = new Uint8Array(values.length);
+    return texelsToRgba(data, sized, width * height * depth);
+}
+
+/**
+ * `rgbaOf` of a format of texels.
+ *
+ * @param {Uint8Array} data @param {SizedFormat} sized @param {number} count
+ */
+function texelsToRgba(data, sized, count){
+    const out = new Uint8Array(count * 4);
+    eachDecoded(data, sized, (values, texels, first)=>
+        putRgba(values, texels, sized, out, first * 4));
+    return out;
+}
+
+/**
+ * Decoded texels as RGBA bytes (`rgbaOf`).
+ *
+ * @param {Float64Array} values @param {number} texels  how many of them
+ * @param {SizedFormat} sized @param {Uint8Array} out @param {number} to
+ */
+function putRgba(values, texels, sized, out, to){
     const integer = sized.kind === 'int' || sized.kind === 'uint';
     const depthLike = sized.kind === 'depth' || sized.kind === 'stencil';
-    for (let at = 0; at < values.length; at += 4)
+    for (let at = 0; at < texels * 4; at += 4)
     {
         for (let k = 0; k < 4; k++)
         {
@@ -164,11 +189,10 @@ export function rgbaOf(data, sized, width, height, depth){
             {
                 v /= 255;
             }
-            out[at + k] = integer && k < 3 ? Math.min(255, Math.max(0, v))
+            out[to + at + k] = integer && k < 3 ? Math.min(255, Math.max(0, v))
                 : Math.round(Math.min(1, Math.max(0, Number.isNaN(v) ? 0 : v)) * 255);
         }
     }
-    return out;
 }
 
 /**

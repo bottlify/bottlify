@@ -46,6 +46,7 @@ const LAYERS = {
     rest: ['setcc', 'cmovcc', 'cdq', 'cwde', 'leave', 'mul', 'div', 'idiv', 'rol', 'ror', 'shld',
         'shrd', 'bsf', 'bsr', 'bt', 'bts', 'btr', 'btc', 'bswap', 'xchg', 'cmpxchg', 'xadd', 'cld',
         'std', 'rdtsc', 'cmpxchg8b'],
+    strings: ['movs', 'cmps', 'stos', 'lods', 'scas'],
     x87: ['fld', 'fild', 'fld1', 'fldz', 'fldpi', 'fldl2e', 'fldln2', 'fldlg2', 'fldl2t', 'fst',
         'fstp', 'fist', 'fistp', 'fisttp', 'fbstp', 'fbld', 'fxch', 'ffree', 'ffreep', 'fincstp',
         'fdecstp', 'fchs', 'fabs', 'fsqrt', 'frndint', 'fscale', 'fxtract', 'fsin', 'fcos',
@@ -102,8 +103,8 @@ const FIXED = ['AL', 'CL', 'AX', 'DX', 'eAX', 'EAX', 'ECX', 'EDX'];
 const CLASSES = { E: 1, M: 2, G: 3, Z: 4, O: 7, V: 0xa, P: 0xa, W: 0xb, Q: 0xb, U: 0xc, N: 0xc,
     S: 0xd, X: 0xf, Y: 0xf };
 
-/** MMX's forms, by the bit past the size. */
-const MMX_FORM = /^[PQN]/;
+/** MMX's forms, and a string's destination apart from its source, by the bit past the size. */
+const OTHER_FORM = /^[PQNY]/;
 
 /** An operand form as a byte: its class above, its size or place below. @param {string} form */
 function formCode(form){
@@ -155,7 +156,7 @@ function formCode(form){
     {
         throw new Error(`build-emit-rust: no code for the operand form ${form}`);
     }
-    return kind << 4 | (MMX_FORM.test(form) ? 8 : 0) | width;
+    return kind << 4 | (OTHER_FORM.test(form) ? 8 : 0) | width;
 }
 
 /** @param {any} entry */

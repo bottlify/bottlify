@@ -977,10 +977,11 @@ export function engineContractProblem(engineModule, url){
  * @property {(address: number, x87Top?: number, held?: boolean) => void} missAt  One
  *     untranslated exit to an address at an x87 top; it becomes a candidate once enough land
  *     there at that top -- unless the region left it to the host on purpose (`held`).
- * @property {(at?: number, top?: number, why?: string, registers?: () => number[]) => void}
- *     forcedStep  Records one turn
+ * @property {(at?: number, top?: number, why?: string, registers?: () => number[],
+ *     vector?: number) => void} forcedStep  Records one turn
  *     the host forced an interpreted instruction through, for the progress guarantee's
- *     `forcedSteps`, where, at what x87 top and why (`forcedAt`).
+ *     `forcedSteps`, where, at what x87 top and why (`forcedAt`): `why` is the kind of a
+ *     region's exit where its `vector` is given, else the reason itself.
  * @property {() => number} work  The work charged to turns past the instructions they
  *     retired - a repeated string instruction is one, whatever it moves - wrapping at 32 bits.
  * @property {(units: number) => void} addWork  As much more of it, the JavaScript interpreter's.
