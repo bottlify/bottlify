@@ -13,7 +13,7 @@ import {
     IID_IWBEM_LOCATOR, IID_IWBEM_SERVICES, WBEM_SCHEMAS, machineClasses, registerWbemClasses,
 } from './wbem.js';
 import { WINDOWS_VERSIONS } from '../kernel32/versions.js';
-import { VIDEO_CARDS, videoDeviceId } from '../devices.js';
+import { videoCard, videoDeviceId } from '../devices.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 function setup(){
@@ -50,7 +50,7 @@ function setup(){
         } },
         physicalMemory: 512 << 20,
         windows: WINDOWS_VERSIONS.winxp,
-        card: VIDEO_CARDS.sm4,
+        card: videoCard({ profile: 'sm4', memory: 768 }),
         guest: guestOver(bytes),
         divergence: (api, detail)=>reported.push(`${api}: ${detail}`),
     });
@@ -158,7 +158,7 @@ test('a program reads the video controller\'s AdapterRAM the way it asks for it'
     assert.equal(host.call(instance, 'Get', [host.wide('PNPDeviceID'), 0, variant, 0, 0]), 0);
     assert.equal(host.view.getUint16(variant, true), 8, 'VT_BSTR');
     const id = host.view.getUint32(variant + 8, true);
-    const wanted = videoDeviceId(VIDEO_CARDS.sm4);
+    const wanted = videoDeviceId(videoCard({ profile: 'sm4' }));
     assert.equal(host.view.getUint32(id - 4, true), 2 * wanted.length);
     assert.equal(String.fromCharCode(...Array.from({ length: wanted.length },
         (_, i)=>host.view.getUint16(id + 2 * i, true))), wanted);

@@ -691,10 +691,18 @@ test('the roots of a thread read the memory through one view, that of the root t
         assert.ok(byteLength > buffer.byteLength);
         const longer = busy.memory(byteLength);
         assert.equal(longer.byteLength, byteLength);
+        assert.ok(idle.past(16).buffer === longer.buffer, 'one that asked for none is off the old');
         assert.ok(idle.memory(16) === longer && longer !== whole, 'the idle one\'s is it too');
         const further = busy.past(byteLength - from);
-        assert.ok(idle.past(16) === further && further !== past);
+        assert.ok(idle.past(16) === further && further.buffer !== past.buffer);
         assert.ok(further.buffer === longer.buffer, 'one buffer for both');
         idle.close();
+        assert.throws(()=>idle.close(), /closed/);
+        assert.ok(busy.memory(16) === longer && busy.past(16) === further, 'the other reads on');
         busy.close();
+        // Nobody reads: the next begins with a view of its own.
+        const third = placeLending(run, STASH_BYTES);
+        const later = createBorrower(third, placed, borrowing, unexpected, from);
+        assert.ok(later.memory(16) !== longer && later.past(16) !== further);
+        later.close();
     });

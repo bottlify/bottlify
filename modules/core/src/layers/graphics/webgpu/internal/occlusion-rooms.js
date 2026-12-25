@@ -32,9 +32,6 @@ export function createOcclusionRooms({ device, usage, answers, most }){
     const spare = [];
     let closed = false;
 
-    /** @param {string} label @param {number} holds @param {number} used */
-    const made = (label, holds, used)=>({ holds,
-        buffer: device.createBuffer({ label, size: holds * 8, usage: used }) });
     /** @param {number} count */
     const roomFor = count=>{
         let holds = LEAST;
@@ -54,8 +51,8 @@ export function createOcclusionRooms({ device, usage, answers, most }){
         }
         // Those too small for this frame are for the next too.
         spare.pop()?.buffer.destroy();
-        return { ...made('occlusion', holds, usage.MAP_READ | usage.COPY_DST), count: 0,
-            values: [] };
+        return { holds, count: 0, values: [], buffer: device.createBuffer({ label: 'occlusion',
+            size: holds * 8, usage: usage.MAP_READ | usage.COPY_DST }) };
     };
 
     return {
@@ -74,8 +71,9 @@ export function createOcclusionRooms({ device, usage, answers, most }){
             if (!resolved || resolved.holds < room.holds)
             {
                 resolved?.buffer.destroy();
-                resolved = made('occlusion-resolve', room.holds,
-                    usage.QUERY_RESOLVE | usage.COPY_SRC);
+                resolved = { holds: room.holds, buffer: device.createBuffer({
+                    label: 'occlusion-resolve', size: room.holds * 8,
+                    usage: usage.QUERY_RESOLVE | usage.COPY_SRC }) };
             }
             encoder.resolveQuerySet(set, 0, count, resolved.buffer, 0);
             encoder.copyBufferToBuffer(resolved.buffer, 0, room.buffer, 0, count * 8);

@@ -1164,8 +1164,9 @@ test('a turn that calls the host in a loop ends once it has held the processor t
     const ended = turn({ turnMs: 0.25 });
     assert.ok(ended >= 0.25 && ended < 0.25 + 0.13, `ended by the clock (${ended} ms)`);
     assert.ok(turn({ turnMs: 0.25, readied: true }) < 0.6, 'and for one made ready during it');
-    assert.ok(turn({ turnMs: 0.25, priority: -1 }) > 4.9,
-        'not for a lower thread, which the next turn would pass over');
+    const alone = turn({ turnMs: 0.25, priority: -1 });
+    assert.ok(alone >= 4 && alone < 4.13, 'not for a lower thread, which the next turn would pass'
+        + ` over: that one ends as the host is due its look (${alone} ms)`);
     assert.ok(turn({ turnMs: 0.25, priority: -1, starvation: 1 }) < 1.2,
         'until that one has starved');
 });

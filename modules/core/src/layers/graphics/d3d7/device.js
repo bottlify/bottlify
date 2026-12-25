@@ -114,6 +114,7 @@ const FILTER_NUMBERING = Object.freeze({
  *     Told the range of the program's memory the renderer has copied and reads no more
  *     during this call (`remote/in-place.js`).
  * @property {(descriptor: any) => any} [createSampler]
+ * @property {boolean} [astcTextures]  The same as ASTC's, on a GPU with no BC
  * @property {boolean} [compressedTextures]  A DXT surface's blocks stay blocks on the GPU,
  *     as Direct3D 8 and 9 keep them; granted by the drawing device (`blockTexturesOn`).
  * @property {{ claim: (buffer: number, show: () => void) => void,
@@ -397,6 +398,7 @@ export function createDirect3D7(ddraw, services = {}){
             holds: services.holds,
             texelCache: services.texelCache ?? null,
             compressedTextures: services.compressedTextures === true,
+            astcTextures: services.astcTextures === true,
             divergence: services.divergence,
             filled: filled.leave,
         })
