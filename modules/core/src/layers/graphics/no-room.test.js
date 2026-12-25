@@ -24,6 +24,7 @@ import {
     DDSCL_NORMAL, DDSCL_EXCLUSIVE, DDSCL_FULLSCREEN, DDSD_BACKBUFFERCOUNT, DDSD_CAPS, DDSD_HEIGHT,
     DDSD_MIPMAPCOUNT, DDSD_PIXELFORMAT, DDSD_WIDTH,
 } from './ddraw/constants.js';
+import { D3DERR_TOOMANYVERTICES } from './d3d7/constants.js';
 import { playedAtOnce, playedDirect3D, recordedDirect3D } from './remote/direct3d.js';
 import { sharedGuest } from './remote/lending.fixture.js';
 import { createBackend } from './webgpu/backend.js';
@@ -264,14 +265,17 @@ test('DirectDraw and Direct3D 7: what the heap has no room for is refused, and n
         const buffers = (/** @type {number} */ numVertices)=>
             d3d.createVertexBuffer({ caps: 0, fvf: FVF.XYZ | FVF.DIFFUSE, numVertices });
         refusedAtEach('a vertex buffer', heap, ()=>buffers(100).hr, references);
-        // Past 4 GiB, and the most a description can name (ddraw7 of Wine's asks for 64 GiB).
+        // More than an index reaches is refused as that, and the heap is not asked: past 4 GiB,
+        // and the most a description can name (ddraw7 of Wine's asks for 64 GiB).
+        const { asked } = heap;
         for (const count of [2 ** 28 + 1, 2 ** 32 - 1])
         {
             const before = references();
             const { hr, buffer } = buffers(count);
-            assert.deepEqual([hr >>> 0, buffer], [E_OUTOFMEMORY, null], `${count} vertices`);
+            assert.deepEqual([hr, buffer], [D3DERR_TOOMANYVERTICES, null], `${count} of them`);
             assert.equal(references(), before);
         }
+        assert.equal(heap.asked, asked);
         /** @type {{ data?: number, size?: number }} */
         const lock = {};
         assert.equal(buffers(100).buffer.Lock(0, lock), D3D_OK, 'and a smaller one is made');
