@@ -288,6 +288,24 @@ test('a lend is read where the frame table puts it, a range over frames apart no
         assert.equal(lender.diagnostics().stashed, 1);
     });
 
+test('a page away from its home that lies before the RAM\'s first is lent from there', async()=>{
+    // The RAM's first frame is the memory's second; the program's first page lies before it.
+    const FIRST = 0x10000;
+    const { run, ram, lending, frames, placed, borrowing } = await lendingOver(0x70000, 0x30000);
+    tableIn(ram)[1] = -FIRST;
+    const lender = createLender({ lending, run, ramAt: ram.byteOffset + FIRST,
+        base: FIRST, frames, lost: unexpected });
+    const borrower = createBorrower(lending, placed, borrowing);
+    ram.fill(7, 0x40, 0x50);
+    const slot = lender.lend(FIRST + 0x40, 16);
+    assert.ok(slot >= 0, JSON.stringify(lender.diagnostics()));
+    lender.claim(FIRST + 0x40, 16);
+    ram.fill(0, 0x40, 0x50);
+    const bytes = new Uint8Array(16);
+    assert.ok(borrower.lends.copyInto(slot, bytes));
+    assert.deepEqual([...bytes], new Array(16).fill(7), 'as lent');
+});
+
 // An entry's reasons say whether its delta still places it (Cellar's `frame-table.js`): one
 // with a page closed lies where it did, one out or trimmed does not, one not mapped has none.
 test('a range beside a closed page is lent where it lies; none in a frame not mapped, out or'
