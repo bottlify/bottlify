@@ -3539,4 +3539,7 @@ releases are learn.microsoft.com's, a function at a time (`common/exports-since.
 often names Vista for what XP had (GetScrollInfo), so a Vista date is taken only where nothing says
 otherwise, and what is unsure or not looked up is given to every Windows and counted by
 `check-export-releases.mjs`: a name found too early sends a program down a road we have, one
-withheld wrongly stops it. The Wow64 calls stay on XP, whose 64-bit edition had them. *2026-12-25.*
+withheld wrongly stops it. The Wow64 calls stay on XP, whose 64-bit edition had them. No regression: run as XP, five of Wine's
+tests end earlier than before, as they would there - advapi32:registry, iphlpapi:iphlpapi and
+shlwapi:string import Vista's functions by name, kernel32:process and kernel32:locale call what
+GetProcAddress did not find. *2026-12-25.*
