@@ -658,15 +658,18 @@ test('a stretch not translated is told with what came before it, and none is sai
 
 test('an executor\'s long waits are told by what was asked, the beat of the last with them', ()=>{
     const row = (/** @type {string} */ what, count = 1, ms = 6)=>({ what, count, ms, most: 6 });
-    const recent = [0, 60, 122, 185].map(at=>({ at, ms: 6, what: 'KERNEL32.dll!Sleep' }));
-    const [all, beat] = describeLongAnswers({ rows: [row('KERNEL32.dll!Sleep', 40, 250),
+    const recent = [0, 60, 122, 185].map(at=>({ at, ms: 6, what: 'KERNEL32.dll!Sleep',
+        during: 'making code' }));
+    const during = [row('making code', 42, 262)];
+    const [all, at, beat] = describeLongAnswers({ during, rows: [row('KERNEL32.dll!Sleep', 40, 250),
         row('a held page', 2, 12)], recent });
     assert.match(all, /: 42 asks, 262 ms: KERNEL32\.dll!Sleep x40 250 ms, 6\.0 at most; a held page x2/);
+    assert.match(at, /was then at: making code x42 262 ms, 6\.0 at most$/);
     assert.match(beat, /^the last 4 of them began 62 ms apart, the middle half 60 to 62: /);
     const [many] = describeLongAnswers({ rows: Array.from({ length: 10 }, (_, k)=>row(`F${k}`)),
-        recent: [] });
+        during: [], recent: [] });
     assert.match(many, /F7 x1 [^;]*; 2 more kinds x2 12 ms$/);
-    assert.deepEqual(describeLongAnswers({ rows: [], recent: [] }),
+    assert.deepEqual(describeLongAnswers({ rows: [], during: [], recent: [] }),
         ['waited longer than 5 ms for: nothing']);
     assert.deepEqual(describeLongAnswers(null), ['waited long for: not measured']);
 });

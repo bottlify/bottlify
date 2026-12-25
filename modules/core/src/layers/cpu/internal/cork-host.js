@@ -30,6 +30,7 @@
 import { entrySlotsOf } from './entry-slots.js';
 import { liesIn } from '../../../system/buffer-now.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
+import { Doing } from '../../../system/doing.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
     framesBytes, isUnmapped, mapFrame,
@@ -483,6 +484,9 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     `translation`. A grow the machine cannot cover, once its keeper let cold bodies go for
  *     it (`memoryRoom`), is refused as one past the ceiling is, and said (`onMemoryRefused`).
  *     A test's: `testAccount` (`cpu/testing.fixture.js`).
+ * @property {(kind: number) => number} [does]  The process's own: says to the other executors what
+ *     this thread is at (`Doing`), and answers what it was.
+ * @property {(was: number) => void} [goesOn]  Says it is at that again.
  * @property {((bytes: number) => boolean) | null} [memoryRoom]  Room made in the machine's
  *     account for `bytes` more (the run's cache's keeper, here or across the link; an executor's,
  *     across its link to the process)
@@ -3580,8 +3584,11 @@ export function createCorkHost(config){
     /** An idle translator returns the same promise. One handler sees its answer.
      * @type {Promise<number> | undefined} */
     let observed;
+    const { does = ()=>0, goesOn: doesAgain = ()=>{} } = config;
     const formPending = ()=>{
+        const was = does(Doing.FORM);
         const batch = runtime.translatePending();
+        doesAgain(was);
         if (batch !== observed)
         {
             batch.catch(formingFailed);
