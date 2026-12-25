@@ -541,7 +541,8 @@ const DEFAULTS = valuesOf(SETTINGS);
  * weighs on it as code that does, and past 1,536 MB of the tab it throws all compiled JavaScript
  * away each 30 s. Doom 3, WebKitGTK 2.52.6, 512 MB with a disk, 300 s: of nine marks of the tab
  * 5 to 7 were over that with regions of 32 blocks and 1 with 16, the peak 1,631 to 1,719 MB
- * against 1,602 to 1,635.
+ * against 1,602 to 1,635. Frames in 300 s: 3,189 on the average with 32 and 3,158 with 16, six
+ * runs each, 2,597 to 3,958.
  * @type {Record<string, { maxRegionBlocks?: number }>}
  */
 const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16 } };
