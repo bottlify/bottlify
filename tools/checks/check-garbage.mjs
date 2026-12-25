@@ -22,7 +22,7 @@
  * Node sees less than a browser makes: Chrome's V8 keeps an integer without an object in 31 bits,
  * node's in 32. An address, a counter or a hash from 2^30 up is a number made in Chrome wherever
  * it is passed to a function not inlined, kept in a field or handed to `Atomics.store`, and none
- * here: a site is judged by a game's own run too (`run/thread-heaps.mjs`).
+ * here: that is what `--chrome` is for, and a game's own run (`run/thread-heaps.mjs`).
  *
  * How often the engine's loop waits in a step is the machine's, and which part of a wait makes
  * its garbage is how it was woken: its sites are held as one sum, to twice the listed, and that
@@ -45,7 +45,11 @@
  * The amounts are held loosely, as the turns a machine idles through a step vary, and what a
  * run is accused of has to stand in a second one.
  *
- *     node tools/checks/check-garbage.mjs [scenario...] [--write | --anew] [--list]
+ * `--chrome` holds the same scenes on a page of a headless browser to a list of its own
+ * (`garbage-chrome-baseline.json`), by hand and before main: 10 minutes. It says
+ * of each site it accuses whether node makes it too or it is Chrome's alone.
+ *
+ *     node tools/checks/check-garbage.mjs [scenario...] [--chrome] [--write | --anew] [--list]
  */
 
 import { execFile } from 'node:child_process';
@@ -53,11 +57,18 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { launch, shutdown } from '../lib/browser.mjs';
 import { commitHere } from '../lib/commit.mjs';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
 
-const BASELINE = new URL('./garbage-baseline.json', import.meta.url);
-const RUN = fileURLToPath(new URL('./garbage-run.mjs', import.meta.url));
+/** Where a scene runs, and the list it is held to. */
+const PLACES = {
+    node: { run: './garbage-run.mjs', list: './garbage-baseline.json' },
+    chrome: { run: './garbage-page.mjs', list: './garbage-chrome-baseline.json' },
+};
+/** @typedef {keyof typeof PLACES} Place */
+/** Sites named of a thread whose boxed numbers grew, the largest first. */
+const NAMED_BOXES = 5;
 
 /**
  * How far past its listed bytes a site may read before it has grown: some read two to three
@@ -109,8 +120,8 @@ const GONE = 100;
 /** What an accusation of boxed numbers calls them, and that of a listed site not there. */
 const NUMBERS = 'bytes of boxed numbers';
 const GONE_SAID = 'take it off (--write)';
-/** Bytes of one of the objects a run makes on purpose: three words of its own and four fields. */
-const KNOWN_BYTES = 56;
+/** Words of one of the objects a run makes on purpose: three of its own and four fields. */
+const KNOWN_WORDS = 7;
 /** The windows of a run. */
 export const WINDOWS = 3;
 /** Bytes between two samples, at which a boxed number is told from an object. */
@@ -120,9 +131,10 @@ export const INTERVAL = 1064;
  * Whether a window found what was made in it on purpose, to within a half: read under another
  * name - its maker inlined - or not at all, no site of the window can be trusted.
  * @param {number} seen  bytes under the maker's name @param {number} made  objects
+ * @param {number} [word]  bytes of V8's: four in a browser, whose pointers are compressed
  */
-export const seesWhatItMade = (seen, made)=>made > 0
-    && Math.abs(seen / (made * KNOWN_BYTES) - 1) < 0.5;
+export const seesWhatItMade = (seen, made, word = 8)=>made > 0
+    && Math.abs(seen / (made * KNOWN_WORDS * word) - 1) < 0.5;
 
 /**
  * @typedef {{ sites: Record<string, number>, numbers: number, waits?: number,
@@ -132,7 +144,8 @@ export const seesWhatItMade = (seen, made)=>made > 0
  *     often?: boolean, samples?: number }} Made  `everywhere`: in every window, in however few
  *     samples, `often`: in most; `steady`: in enough of them; `samples`: of all the windows
  * @typedef {{ sites: Map<string, Made>, numbers: number, grain: number, waits?: number,
- *     numbersWaits?: number }} Measured  `grain`: the bytes a step one sample stands for over
+ *     numbersWaits?: number, boxes?: Map<string, Made> }} Measured  `boxes`: the numbers by
+ *     site, named where their sum has grown; `grain`: the bytes a step one sample stands for over
  *     the whole run; `waits` a step, of the pass that names objects and of that of numbers
  * @typedef {{ steps: number, waits?: number,
  *     sites: { site: string, bytes: number, samples: number }[] }} Window
@@ -281,11 +294,11 @@ const least = (name, one, other)=>(one === undefined || other === undefined ? {}
  */
 export const agreed = (one, other)=>Object.fromEntries(Object.entries(one)
     .filter(([thread])=>other[thread])
-    .map(([thread, { sites, numbers, grain, waits, numbersWaits }])=>{
+    .map(([thread, { sites, boxes, numbers, grain, waits, numbersWaits }])=>{
         const there = other[thread];
         return [thread, { ...least('waits', waits, there.waits),
             ...least('numbersWaits', numbersWaits, there.numbersWaits),
-            numbers: Math.min(numbers, there.numbers),
+            numbers: Math.min(numbers, there.numbers), ...boxes ? { boxes } : {},
             // One sample of both together: a run more adds its own steps, no more.
             grain: 1 / (1 / grain + 1 / there.grain), sites: new Map([...there.sites, ...sites].map(([site, made])=>{
                 const [a, b] = [sites.get(site), there.sites.get(site)];
@@ -481,28 +494,31 @@ const NAMED = ['--no-turbo-inlining', '--no-maglev-inlining', '--invocation-coun
 /**
  * One pass of a scenario, in a node of its own: each thread's windows.
  * @param {string} scenario @param {'objects' | 'numbers'} what
- * @param {number} [longer]  how many times longer the windows are
+ * @param {Place} place @param {number} [longer]  how many times longer the windows are
  * @returns {Promise<Record<string, Window[]>>}
  */
-async function runOf(scenario, what, longer = 1){
+async function runOf(scenario, what, place, longer = 1){
+    const run = [fileURLToPath(new URL(PLACES[place].run, import.meta.url)), scenario, what,
+        String(longer)];
+    const flags = what === 'objects' ? NAMED : [];
     return JSON.parse((await promisify(execFile)(process.execPath,
-        [...what === 'objects' ? NAMED : [], RUN, scenario, what, String(longer)],
+        place === 'chrome' ? [...run, ...flags] : [...flags, ...run],
         { cwd: REPO_ROOT, maxBuffer: 1 << 28 })).stdout);
 }
 
 /**
  * A scenario measured, both passes, one after the other: they time nothing but would take
  * the processor from each other's executors.
- * @param {string} scenario @returns {Promise<Record<string, Measured>>}
+ * @param {string} scenario @param {Place} [place] @returns {Promise<Record<string, Measured>>}
  */
-export async function measure(scenario){
-    const objects = await runOf(scenario, 'objects');
-    const numbers = await runOf(scenario, 'numbers');
+export async function measure(scenario, place = 'node'){
+    const objects = await runOf(scenario, 'objects', place);
+    const numbers = await runOf(scenario, 'numbers', place);
     const waits = (/** @type {Window[] | undefined} */ windows)=>windows?.[0]?.waits === undefined
         ? undefined : windows.map(one=>one.waits ?? 0).sort((a, b)=>a - b)[windows.length >> 1];
     return Object.fromEntries(Object.keys(objects).map(thread=>[thread, {
         waits: waits(objects[thread]), numbersWaits: waits(numbers[thread]),
-        sites: settled(objects[thread]),
+        sites: settled(objects[thread]), boxes: settled(numbers[thread] ?? []),
         grain: INTERVAL / objects[thread]
             .reduce((/** @type {number} */ sum, /** @type {Window} */ one)=>sum + one.steps, 0),
         numbers: [...settled(numbers[thread] ?? []).values()]
@@ -512,64 +528,103 @@ export async function measure(scenario){
 /**
  * A scenario held to its list: measured, and where that accuses it, measured once more; what is
  * in doubt after that, by longer windows.
- * @param {string} scenario @param {Record<string, Listed>} listed
+ * @param {string} scenario @param {Record<string, Listed>} listed @param {Place} [place]
  */
-export async function check(scenario, listed){
-    const { measured, found } = await accused(scenario, listed);
+export async function check(scenario, listed, place = 'node'){
+    const { measured, found } = await accused(scenario, listed, place);
     const decided = await decide(doubted(measured, listed), async longer=>
-        Object.fromEntries(Object.entries(await runOf(scenario, 'objects', longer))
+        Object.fromEntries(Object.entries(await runOf(scenario, 'objects', place, longer))
             .map(([thread, windows])=>[thread, settled(windows)])));
-    return { measured, found: [...found, ...decided] };
+    const all = [...found, ...decided];
+    return { measured, found: all.length === 0 ? all : whose(all, measured,
+        place === 'chrome' ? await measure(scenario) : null) };
+}
+
+/**
+ * What a run is accused of with the sites of the numbers a thread boxed, the largest, and of a
+ * browser's each site with whether node makes it too: one that is not Chrome's alone is found by
+ * node's own list, and hunted there.
+ * @param {string[]} found @param {Record<string, Measured>} measured
+ * @param {Record<string, Measured> | null} node  the same scene there, for a browser's
+ */
+export function whose(found, measured, node){
+    /** @param {string} thread @param {string} site @param {'sites' | 'boxes'} what */
+    const said = (thread, site, what)=>{
+        const bytes = node?.[thread]?.[what]?.get(site)?.bytes ?? 0;
+        return !node ? '' : bytes > 0 ? `; IN NODE TOO, ${shown(bytes)} bytes a step`
+            : '; CHROME\'S ALONE';
+    };
+    return found.flatMap(line=>{
+        const [, thread, site] = /^(.+?): (?:(.+):\d+ (?:allocates|is not decided))?/
+            .exec(line) ?? [];
+        if (site)
+        {
+            return [line + said(thread, site, 'sites')];
+        }
+        const boxes = line.includes(NUMBERS) ? measured[thread]?.boxes ?? [] : [];
+        return [line, ...[...boxes].sort((a, b)=>b[1].bytes - a[1].bytes).slice(0, NAMED_BOXES)
+            .map(([name, { bytes, line: at }])=>`    ${name}:${at} ${shown(bytes)}${
+                said(thread, name, 'boxes')}`)];
+    });
 }
 
 /** What two runs accuse a scenario of. @param {string} scenario
- * @param {Record<string, Listed>} listed */
-async function accused(scenario, listed){
-    const measured = await measure(scenario);
+ * @param {Record<string, Listed>} listed @param {Place} place */
+async function accused(scenario, listed, place){
+    const measured = await measure(scenario, place);
     if (judge(measured, listed).length === 0)
     {
         return { measured, found: [] };
     }
-    let both = agreed(measured, await measure(scenario));
+    let both = agreed(measured, await measure(scenario, place));
     let found = judge(both, listed);
     for (let runs = 2; runs < NUMBERS_AGREED && found.length > 0
         && found.every(line=>line.includes(NUMBERS) || line.includes(GONE_SAID)); runs++)
     {
-        both = agreed(both, await measure(scenario));
+        both = agreed(both, await measure(scenario, place));
         found = judge(both, listed);
     }
     return { measured: both, found };
 }
 
-/** What `--write` goes by. @param {string} scenario */
-async function rewritten(scenario){
+/** What `--write` goes by. @param {string} scenario @param {Place} place */
+async function rewritten(scenario, place){
     /** @type {Record<string, Measured>[]} */
     const runs = [];
     for (let run = 0; run < WRITTEN_BY; run++)
     {
-        runs.push(await measure(scenario));
+        runs.push(await measure(scenario, place));
     }
     return { measured: medianOf(runs), runs, found: /** @type {string[]} */ ([]) };
 }
 
-/** @returns {Record<string, Record<string, Listed>>} */
-export const baseline = ()=>JSON.parse(readFileSync(BASELINE, 'utf8')).scenarios;
+/** @param {Place} [place] @returns {Record<string, Record<string, Listed>>} */
+export const baseline = (place = 'node')=>JSON.parse(readFileSync(
+    new URL(PLACES[place].list, import.meta.url), 'utf8')).scenarios;
 
 /**
  * What the list is written on: the waits in it are Cellar's, and its version says less than the
- * commit of the tree linked in, where it is one.
+ * commit of the tree linked in, where it is one. @param {Place} place
  */
-function madeOn(){
+async function madeOn(place){
     const at = dirname(fileURLToPath(import.meta.resolve('@bottlify/cellar')));
     const { version } = JSON.parse(readFileSync(join(at, '../package.json'), 'utf8'));
     // Installed from npm it has no commit: the version is its name.
-    return { cellar: version, commit: commitHere(at), node: process.version };
+    const by = { cellar: version, commit: commitHere(at), node: process.version };
+    if (place === 'node')
+    {
+        return by;
+    }
+    const browser = await launch();
+    await shutdown(browser);
+    return { ...by, browser: browser.browser.replace(/ \(.*/, '') };
 }
 
 if (isMain(import.meta.url))
 {
     const argv = process.argv.slice(2);
-    const listed = baseline();
+    const place = argv.includes('--chrome') ? 'chrome' : 'node';
+    const listed = baseline(place);
     const writes = argv.includes('--write') || argv.includes('--anew');
     const named = argv.filter(arg=>!arg.startsWith('--'));
     for (const scenario of named.length > 0 ? named : Object.keys(listed))
@@ -578,8 +633,8 @@ if (isMain(import.meta.url))
         {
             throw new Error(`no scenario ${scenario}: one of ${Object.keys(listed).join(', ')}`);
         }
-        const { measured, runs, found: held } = writes ? await rewritten(scenario)
-            : { runs: [], ...await check(scenario, listed[scenario]) };
+        const { measured, runs, found: held } = writes ? await rewritten(scenario, place)
+            : { runs: [], ...await check(scenario, listed[scenario], place) };
         if (writes)
         {
             listed[scenario] = argv.includes('--anew') ? anew(runs)
@@ -611,7 +666,8 @@ if (isMain(import.meta.url))
     if (writes)
     {
         refuseOutside(listed);
-        const list = { on: madeOn(), scenarios: listed };
-        writeFileSync(BASELINE, `${JSON.stringify(list, null, 1)}\n`);
+        const list = { on: await madeOn(place), scenarios: listed };
+        writeFileSync(new URL(PLACES[place].list, import.meta.url),
+            `${JSON.stringify(list, null, 1)}\n`);
     }
 }

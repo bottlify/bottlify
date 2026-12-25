@@ -16,7 +16,7 @@ import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, de
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
     describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
-    describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
+    describeStretches, describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
     describeOpenings, describeTakenOff, takenOff,
     parseWriteWatches } from './run-report.mjs';
 
@@ -586,6 +586,10 @@ test('a watch of memory given back says what it looked at, and that it did not',
 test('a run on the slow road to its memory is said loudly, and one that does not say so too', ()=>{
     assert.equal(describeMemoryRoad({ oneRun: true }, flatBytesOf),
         'memory: oneRun true, read at a constant');
+    // What the stand's System Shock had, 3.9 frames a second for 6.1, and no line said it.
+    assert.match(describeMemoryRoad({ oneRun: true, framesMapped: true, framesMappedAt:
+        { frame: 4485, retired: 0 }, runLeft: { why: 'its memory lies where it does not look' } },
+    flatBytesOf), /^!!! THE RUN WAS LEFT.*does not look, first at 0x11850000, after 0 inst/);
     const slow = describeMemoryRoad({ oneRun: false,
         noRunFor: 'the bottle has too few places' }, mb=>(mb >= 384 * MIB ? 1 : 0));
     assert.match(slow, /^!!! oneRun: false, THE SLOW ROAD: .*the bottle has too few places/);
@@ -622,4 +626,12 @@ test('the entry hash is said full, aloud, once entries are left to the host', ()
         'entry hash: 65536 of 262144 slots live (25 %)');
     assert.match(describeEntryHash({ entries: 196608, entriesAll: 200000, hashSlots: 1 << 18 }),
         /^!!! THE ENTRY HASH IS FULL: 196608 of 262144 .*3392 entries reached through the host/);
+});
+
+test('a stretch not translated is told with what came before it, and none is said so', ()=>{
+    assert.deepEqual(describeStretches({ stretches: [{ at: 1000, ms: 300, interpreted: 9, eip: 0x40,
+        events: ['-10 relink begins, 3 regions'] }] }), ['not translated for 300 ms at 1000: 9'
+        + ' instructions, at 0x40; ms from its start: -10 relink begins, 3 regions']);
+    assert.match(describeStretches({ stretches: [] })[0], /none of 100 ms/);
+    assert.match(describeStretches({})[0], /not measured/);
 });

@@ -318,6 +318,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     let drawing = null;
     /** The memory of the run it is in. @type {import('@bottlify/cellar').MemoryHandle | null} */
     let drawingRun = null;
+    /** This side's end of their link. @type {any} */
+    let drawingLink = null;
 
     /**
      * Each distinct refusal of the device and how often it has been made. A
@@ -521,7 +523,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             {
                 // Another canvas: a worker that has the one before is of no use to it.
                 drawing?.terminate();
-                drawing = drawingRun = shownSize = null;
+                drawing = drawingRun = drawingLink = shownSize = null;
                 canvasGiven = false;
                 viewport = canvas;
             }
@@ -604,6 +606,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 {
                     drawing = answer.worker;
                     drawingRun = run;
+                    drawingLink = answer.link;
                     facts = answer.adapter;
                 }
                 else if (canvasGiven)
@@ -884,18 +887,20 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 const relay = transport;
                 const gpuDevice = device;
                 const run = drawingRun;
-                drawing = drawingRun = transport = device = null;
+                drawing = drawingRun = drawingLink = transport = device = null;
                 runs++;
                 try
                 {
-                    if (canvasGiven && worker && run)
+                    // Out of the run first, which destroys its device: ended with one, some
+                    // browsers keep all that was on it.
+                    const left = worker && run ? await leaveRun(run, worker) : null;
+                    if (canvasGiven)
                     {
-                        drawing = await leaveRun(run, worker);
+                        drawing = left;
                     }
-                    else if (worker && run)
+                    else
                     {
-                        // By the run: this side's end of their link goes with it.
-                        await run.end(worker);
+                        await left?.terminate();
                     }
                 }
                 finally
@@ -1072,6 +1077,13 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         /** @param {boolean} pageHidden */
         visibility: pageHidden=>{
             hidden = pageHidden;
+        },
+        /** The page goes for good: the devices are destroyed, and nothing else is ended. */
+        leaving: ()=>{
+            drawingLink?.link.tell('graphics', 'leaving', []);
+            // A canvas given to the graphics worker is that one's to let go of.
+            device && !canvasGiven && contextOf(viewport)?.unconfigure?.();
+            device?.destroy?.();
         },
     } };
     // Only start precedes the link. The run request itself always uses it.

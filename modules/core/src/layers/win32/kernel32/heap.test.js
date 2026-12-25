@@ -8,6 +8,7 @@ import { imageHeaders } from './image-protection.fixture.js';
 import { createWriteClock } from '../../cpu/internal/write-clock.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { longCall } from '../common/long-call.fixture.js';
 import { accessorsOver } from '../common/guest.fixture.js';
 import { testRun } from '../../cpu/testing.fixture.js';
@@ -319,6 +320,25 @@ test('an allocation costs the same in a heap of a hundred thousand blocks as in 
     assert.equal(allocator.diagnostics().blocks, 100000);
 });
 
+test('a block allocated and freed makes its record and nothing beside it', async()=>{
+    // A level's load frees and allocates in thousands a second: its spans, its frames kept and
+    // its place by address made some two hundred bytes more each time.
+    const heap = createHeapAllocator({ base: 0x10000, size: 0x7ff00000, back: ()=>true,
+        unback(){}, clean: ()=>true });
+    const options = { owner: 7 };
+    const held = Array.from({ length: 300 }, (_, k)=>heap.allocate(100 + k * 40, options));
+    let step = 0;
+    for (const bytes of [100, 5000, 180_000])
+    {
+        const made = await bytesPerCall(()=>{
+            const at = step++ % held.length;
+            heap.free(held[at]);
+            held[at] = heap.allocate(bytes, options);
+        });
+        assert.ok(made < 100, `${bytes} bytes: ${made} made`);
+    }
+});
+
 test('handing the same address out and back many times does not grow the allocator', ()=>{
     // The maps by address are never deleted from -- see the allocator -- so
     // they are rebuilt once the entries that went away outnumber the ones
@@ -488,6 +508,46 @@ test('HEAP_ZERO_MEMORY zeroes the memory it hands over', ()=>{
         'the flag is the whole reason a program passes it');
     assert.equal(host.written(), 0,
         'arena nobody has had is zero already, and a memset over it is time the program pays');
+});
+
+test('a block of zeroes is zero to the end of its last pointer, whoever hands it over', ()=>{
+    // Wine's heap.c, test_heap_tail_zeroing: the bytes past an odd size are read as Windows
+    // leaves them, zero too.
+    for (const width of /** @type {const} */ ([4, 8]))
+    {
+        const host = fakeHost({ base: ARENA.base, size: 0x100000 }, undefined, width);
+        const fns = /** @type {Record<string, any>} */ (createHeapFunctions(host));
+        const heap = fns.GetProcessHeap.handler();
+        /** @type {Record<string, (size: number) => number>} */
+        const ways = {
+            HeapAlloc: size=>fns.HeapAlloc.handler([heap, HEAP_ZERO_MEMORY, size]),
+            GlobalAlloc: size=>fns.GlobalAlloc.handler([GMEM_ZEROINIT, size]),
+            LocalAlloc: size=>fns.LocalAlloc.handler([GMEM_ZEROINIT, size]),
+            'HeapReAlloc in place': size=>fns.HeapReAlloc.handler([heap, HEAP_ZERO_MEMORY,
+                fns.HeapAlloc.handler([heap, 0, size - 1]), size]),
+            'HeapReAlloc elsewhere': size=>{
+                const from = fns.HeapAlloc.handler([heap, 0, 1]);
+                fns.HeapAlloc.handler([heap, 0, 1]);
+                return fns.HeapReAlloc.handler([heap, HEAP_ZERO_MEMORY, from, size]);
+            },
+        };
+        for (const [name, allocate] of Object.entries(ways))
+        {
+            for (const size of [3, 17, 1025, 4097, 8193, 16385])
+            {
+                const whole = Math.ceil(size / width) * width;
+                const dirty = fns.HeapAlloc.handler([heap, 0, whole]);
+                assert.ok(dirty !== 0);
+                host.dirty(dirty, whole);
+                fns.HeapFree.handler([heap, 0, dirty]);
+                const at = allocate(size);
+                assert.ok(at !== 0);
+                // What it grew from is the program's; the last byte is asked for in every way.
+                assert.deepEqual([...host.bytes.subarray(at + size - 1, at + whole)],
+                    new Array(whole - size + 1).fill(0), `${name}, ${size}, ${width * 8} bits`);
+            }
+        }
+    }
 });
 
 test('memory handed out again does not carry the last owner\'s data into this one', ()=>{

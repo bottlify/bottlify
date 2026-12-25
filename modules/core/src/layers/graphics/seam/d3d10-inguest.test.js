@@ -71,7 +71,7 @@ test('a routine takes each address of its method\'s signature whole, past 4 GiB 
         assert.equal(params[0], 'ptr', `${name}: the interface`);
     }
     assert.deepEqual(shared.sort(), ['counted', 'letGo', 'mapStorage', 'one', 'publish',
-        'reserve', 'slots', 'unmapStorage', 'updateBuffer']);
+        'reserve', 'slots', 'touch', 'unmapStorage', 'updateBuffer']);
 });
 
 test('the offsets and slots the guest code reads are the block\'s and the device\'s', async()=>{

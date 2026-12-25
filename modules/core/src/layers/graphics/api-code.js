@@ -42,6 +42,9 @@ const IMPORTS = {
     direct3d10: ()=>import('./parts/direct3d10.js'),
     opengl: ()=>import('./parts/opengl.js'),
     vulkan: ()=>import('./parts/vulkan.js'),
+    // Brought with a GPU device of this thread's own: a process whose devices draw in the
+    // graphics worker never has one.
+    webgpu: ()=>import('./parts/webgpu.js'),
 };
 
 /**

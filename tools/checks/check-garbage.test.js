@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     agreed, anew, decide, doubted, judge, medianOf, refuseOutside, seesWhatItMade,
-    settled, shrink,
+    settled, shrink, whose,
 } from './check-garbage.mjs';
 
 const RUN = 'runHere modules/core/src/threads.js';
@@ -239,4 +239,21 @@ test('numbers are held by the waits of the pass that read them, not of the one t
     assert.equal(judge(run(30_000, 3), listed).length, 1, 'as many waits, more numbers');
     assert.deepEqual(judge(run(30_000, 5), listed), [], 'more waits, their numbers');
     assert.deepEqual(shrink(run(18_600, 3), listed), listed, 'a list lowered keeps both');
+});
+
+test('an accusation names the boxed numbers\' sites, and whose a browser\'s are', ()=>{
+    const boxes = (/** @type {Record<string, number>} */ sites)=>thread(sites).sites;
+    const line = `engine: ${RUN}:7 allocates 64 bytes a step and is not listed`;
+    const none = 'engine: none b.js:7 allocates 9 bytes a step and is not listed';
+    const numbers = 'engine: 300 bytes of boxed numbers a step, 20 listed';
+    const thing = 'audio: a thread that is not listed';
+    const measured = { engine: { ...thread({}), boxes: boxes({ 'few c.js': 40, [RUN]: 260 }) } };
+    const node = { engine: { ...thread({ [RUN]: 12, 'none b.js': 0 }),
+        boxes: boxes({ 'few c.js': 3 }) } };
+    assert.deepEqual(whose([line, none, numbers, thing], measured, node), [
+        `${line}; IN NODE TOO, 12 bytes a step`, `${none}; CHROME'S ALONE`, numbers,
+        `    ${RUN}:2034 260; CHROME'S ALONE`,
+        '    few c.js:2034 40; IN NODE TOO, 3 bytes a step', thing]);
+    assert.deepEqual(whose([line, numbers], measured, null),
+        [line, numbers, `    ${RUN}:2034 260`, '    few c.js:2034 40']);
 });
