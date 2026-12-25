@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { namesOf } from './webkit-holds.mjs';
-import { buildMadeLedger, placeOf, readMade } from './webkit-made.mjs';
+import { buildMadeLedger, namelessLibrary, placeOf, readMade } from './webkit-made.mjs';
 
 const missing = process.platform !== 'linux' || process.arch !== 'x64' ? 'x64 Linux alone'
     : ['gcc', 'llvm-symbolizer', 'readelf'].find(tool=>spawnSync(tool, ['--version']).error);
@@ -105,4 +105,13 @@ test('a place is the three nearest functions of ours, a kind what the engine was
         'js> DFG: f#A']).kind, 'a count alone', 'the memory wrapped after it grew');
     assert.notEqual(placeOf(['JSC::Heap::addReference', 'JSC::constructArrayBuffer']).kind,
         'a count alone', 'a buffer made');
+});
+
+test('a library without its symbols is named, a stray address of one with them is not', ()=>{
+    const named = Array.from({ length: 30 }, (_, at)=>[at, ['JSC::Heap::collect']]);
+    const lost = (/** @type {number} */ count)=>Array.from({ length: count }, (_, at)=>
+        [100 + at, ['? in libwebkitgtk-6.0.so.4.18.1']]);
+    const of = (/** @type {any[]} */ list)=>namelessLibrary(new Map(list));
+    assert.equal(of([...named, ...lost(20)]), 'libwebkitgtk-6.0.so.4.18.1');
+    assert.equal(of([...named, ...lost(2), [900, ['[machine code]']]]), null);
 });

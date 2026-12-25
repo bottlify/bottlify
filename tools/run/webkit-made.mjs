@@ -132,6 +132,29 @@ export function placeOf(frames, sources){
 }
 
 /**
+ * A library most of whose addresses got no name: its symbols are not there, and a row's kind told
+ * without them would be a guess - a buffer counted again, 512 MB of it, was an array made.
+ *
+ * @param {Map<number, string[]>} names  `namesOf`'s @returns {string | null}
+ */
+export function namelessLibrary(names){
+    /** @type {Map<string, number>} */
+    const without = new Map();
+    let known = 0;
+    for (const [name] of names.values())
+    {
+        const file = /^\? in (lib(?:webkitgtk|javascriptcoregtk)\S*)$/.exec(name)?.[1];
+        known += file || name === '[machine code]' ? 0 : 1;
+        if (file)
+        {
+            without.set(file, (without.get(file) ?? 0) + 1);
+        }
+    }
+    const [file, count] = [...without].sort(([, a], [, b])=>b - a)[0] ?? ['', 0];
+    return count > known / 10 ? file : null;
+}
+
+/**
  * The rows of a process that stands still, by name.
  *
  * @param {number} pid @param {string} directory  where the ledger and the JITDump lie
@@ -146,6 +169,11 @@ export function readRows(pid, directory, symbols, sources){
     const jit = jitNames(readFileSync(dumps[0]));
     const names = namesOf(rows.flatMap(({ at })=>at), readFileSync(`/proc/${pid}/smaps`, 'utf8'),
         symbols);
+    const nameless = namelessLibrary(names);
+    if (nameless)
+    {
+        throw new Error(`no symbols of ${nameless} in ${symbols}: a kind cannot be told`);
+    }
     return rows.map(({ at, ...row })=>({ ...row, ...placeOf(at.flatMap(address=>{
         const known = /** @type {string[]} */ (names.get(address));
         return known[0] === '[machine code]' ? [`js> ${jit(address - 1, row.ns) ?? known[0]}`]
