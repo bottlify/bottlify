@@ -87,13 +87,16 @@ export function createModules(state){
     // instantiated over this memory when the first region is published.
     /** @type {any} */
     let helperInstance = null;
+    /** Whether regions are entered through a doorstep (`addDoorstep`). */
+    const enters = layout.bits === 64 && table !== null && settings.doorstep !== false;
     const helperImports = ()=>{
         if (helperInstance === null)
         {
             const module = new WebAssembly.Module(
-                /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout, sharedMemory)));
+                /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout, sharedMemory,
+                    enters)));
             helperInstance = new WebAssembly.Instance(module,
-                { env: { memory } }).exports;
+                { env: { memory, ...enters ? { table } : {} } }).exports;
         }
         return /** @type {any} */ (helperInstance);
     };
@@ -788,6 +791,8 @@ export function createModules(state){
     return {
         /** What `lives` counts, or null where the engine tells no collection. */
         moduleLives: ()=>(tellsCollected ? { ...lives } : null),
+        /** Long mode's way into a region by its place in the table, or null (`enterRegion`). */
+        doorstep: ()=>(enters ? helperImports().enter : null),
         bindFunction,
         releaseFunction,
         placedLive,

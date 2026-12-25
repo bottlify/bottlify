@@ -71,7 +71,7 @@ export const SETTINGS = {
             + ' executor this runtime is, when other executors share its page flags.' },
     engine: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The browser\'s wasm engine by name, where a default is its own:'
-            + ' `\'JavaScriptCore\'` has regions of 32 blocks at most.' },
+            + ' `\'JavaScriptCore\'` has shorter regions.' },
     codeByBytes: { kind: 'host', value: false,
         doc: 'Whether the engine keeps one compiled code for a module\'s bytes in every worker of'
             + ' the process, as V8 does: a stored module another executor runs is then taken whole'
@@ -291,6 +291,11 @@ export const SETTINGS = {
     emptyCalls: { kind: 'debug', value: true,
         doc: '`false` enters a function that does nothing rather than returning from it in'
             + ' the transfer.' },
+    // From JavaScript a quadword is a bigint, an object: four at every entry (`addDoorstep`
+    // in emit/helpers.js).
+    doorstep: { kind: 'debug', value: true,
+        doc: '`false` hands a long-mode region its registers from JavaScript rather than by a'
+            + ' wasm function that reads them.' },
     // Where the entry in the target's first slot is the one the transfer would
     // take at its first look, the transfer's hashing, probe and checks are not
     // run (`addGuestCall` in emit/calls.js).
