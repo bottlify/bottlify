@@ -616,8 +616,30 @@ export function createWinmmFunctions(host){
         ? tell(host.notify, device, result, canRunGuest) : result);
 
     /**
-     * `flush` where a notice is owed: apart, since what a wait in it keeps is made as it
-     * begins, 142 bytes a turn of a device that played and owed none.
+     * The rest of a device's notices, once the one that waits is answered: apart, as what a
+     * wait keeps would be made at each notice of `tell`, and most are told at once.
+     *
+     * @param {Promise<unknown>} answer @param {NonNullable<WinmmHost['notify']>} notify
+     * @param {WaveOut} device @param {number} result @param {any} asked
+     */
+    const tellOn = async(answer, notify, device, result, asked)=>{
+        try
+        {
+            await answer;
+            for (let more = device.pending.shift(); more; more = device.pending.shift())
+            {
+                await notify(more, asked);
+            }
+        }
+        finally
+        {
+            device.delivering = false;
+        }
+        return result;
+    };
+
+    /**
+     * `flush` where a notice is owed: apart, as a turn of a device that plays mostly owes none.
      *
      * @param {NonNullable<WinmmHost['notify']>} notify
      * @param {WaveOut} device @param {number} result @param {boolean} canRunGuest
@@ -644,22 +666,7 @@ export function createWinmmFunctions(host){
             const answer = notify(next, asked);
             if (typeof (/** @type {any} */ (answer))?.then === 'function')
             {
-                return (async()=>{
-                    try
-                    {
-                        await answer;
-                        for (let more = device.pending.shift(); more;
-                            more = device.pending.shift())
-                        {
-                            await notify(more, asked);
-                        }
-                    }
-                    finally
-                    {
-                        device.delivering = false;
-                    }
-                    return result;
-                })();
+                return tellOn(/** @type {any} */ (answer), notify, device, result, asked);
             }
         }
     };

@@ -513,12 +513,12 @@ ok   vc80-crt: LoadLibrary, no manifest at all; the runtime beside the program -
 
 From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a runtime and a deployment layout: what Windows does and what the engine did; DIFF marks a row where they part, "by decision" one the engine answers itself on purpose.
 
-### What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call, and has its interpreter the widening multiply?
+### What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call, and has its interpreter the widening multiply, and what does its graphics process keep of objects let go of?
 
-[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html or simd-extmul.html from the launcher on the phone; the last three open as files too`
+[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html simd-extmul.html or gpu-held.html from the launcher on the phone; the last three open as files too`
 
 Needs the shared browser, a GPU or a phone: no sample yet from this
-machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html or simd-extmul.html from the launcher on the phone; the last three open as files too` and put what it prints here.
+machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html simd-extmul.html or gpu-held.html from the launcher on the phone; the last three open as files too` and put what it prints here.
 
 ### Is the guest's code more than 4 % faster or slower with one tree than with another, in a game, on a machine whose own speed drifts (a cloud one)? Less than that, the engine's own part of a frame and the card's time it does not tell.
 
@@ -1145,6 +1145,19 @@ From `stretch-play.mjs frames9.stretch --ways, a Direct3D 9 program of our own (
 
 From `stretch-trim.mjs of 2004 M instructions of the Call of Duty 4 demo's bog_a, 78 frames, recorded in headless Chrome over the fake GPU, node 24.24.0, 4 cores, 2026-12-23`. The record was 417 MB: all the guest held at the stretch's start. What is kept are the pages its program reads or writes in it; the journal is whole. The crossings are those of the last of four plays, the kept file's own, held to its record: a page missed would end it in `not measured`. The sums of the memory are of the kept pages from here on, so a trimmed record is checked against itself, not against the run. The translator also reads code the program never runs, and a page of it is zeros here: compare trimmed with trimmed. The tools that play a stretch read the .zst as it is. It holds a game's own code and data: never into the repository, only its hash.
 
+### What do a program's own translated modules cost a tab, by who holds it: V8's malloc, its machine code, its heaps?
+
+[`translator/module-owners.mjs`](translator/module-owners.mjs): `node tools/translator/module-owners.mjs <seed file from tools/run/game.mjs --export-translations> [--every N]`
+
+```
+126 modules, 14.7 MB of wasm; what they add, in MB and in times their bytes:
+  held, nothing compiled: 22.4 (1.53x); malloc 19.0 (1.29x), malloc's free room 1.2 (0.08x), machine code 0.5 (0.04x), V8 heaps 0.0 (0.00x)
+  every function by the baseline compiler: 83.5 (5.68x); malloc 30.9 (2.10x), malloc's free room 7.3 (0.50x), machine code 43.5 (2.96x), V8 heaps 0.0 (0.00x)
+  every function by the optimising compiler: 194.6 (13.24x); malloc 45.9 (3.12x), malloc's free room 38.6 (2.63x), machine code 67.4 (4.59x), V8 heaps 0.0 (0.00x)
+```
+
+From `--every 8 of the seed of 90 s of System Shock's demo (Direct3D 11, fake GPU), Chrome 159 headless, 4-core Linux VM, 2026-12-24`. The first line is the floor: V8 copies a module's bytes and writes down what is in it before anything runs. The others are every function compiled once, by one compiler; a run holds the floor for every module and, for what it entered, the second and for its hot functions the third as well. Times their bytes is what a byte of wasm less would save.
+
 ### How much resident memory does a translated module cost past its bytes, compiled lazily, by the baseline compiler or by the optimising one?
 
 [`translator/module-memory.mjs`](translator/module-memory.mjs): `node --expose-gc [--no-wasm-lazy-compilation --no-wasm-tier-up | --no-wasm-lazy-compilation --no-liftoff] tools/translator/module-memory.mjs [--regions N]`
@@ -1712,11 +1725,13 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-thread-loads.mjs`](checks/check-thread-loads.mjs) - No thread of a run loads a module it did not: the engine's, a process's, an executor's, a translator's, the graphics worker's (`node tools/checks/check-thread-loads.mjs`)
 - [`checks/check-top-loops.mjs`](checks/check-top-loops.mjs) - No loop runs at the top level of a module we ship, where V8 would compile the whole file for it (`node tools/checks/check-top-loops.mjs`)
 - [`checks/check-rare-closures.mjs`](checks/check-rare-closures.mjs) - No function in a hot folder is given a scope at every call for a closure it makes only sometimes, nor changes two variables over by a list; what is there already only shrinks (`node tools/checks/check-rare-closures.mjs [--write | --anew] [--list]`)
+- [`checks/check-caller-after-wait.mjs`](checks/check-caller-after-wait.mjs) - What a call goes on with after a wait does not ask whose call it is, nor call a handler that does; what is there already only shrinks (`node tools/checks/check-caller-after-wait.mjs [--write] [--list]`)
 - [`checks/check-library-needs.mjs`](checks/check-library-needs.mjs) - Every library of the engine's another one calls at once is brought with it (`node tools/checks/check-library-needs.mjs`)
 - [`checks/check-required-calls.mjs`](checks/check-required-calls.mjs) - No layer calls a method of a layer it requires as if it might be missing (`node tools/checks/check-required-calls.mjs`)
 - [`checks/check-emit-options.mjs`](checks/check-emit-options.mjs) - Every emit option reaches the cache key (`npm run check:boundaries`)
 - [`checks/check-guest-pointers.mjs`](checks/check-guest-pointers.mjs) - A handler faults on a bad guest pointer only as Windows does, and makes no host buffer of a wrong length first (`npm run check:boundaries`)
 - [`checks/check-gl-state-writes.mjs`](checks/check-gl-state-writes.mjs) - Is a value of an OpenGL context's state written anywhere but by its writer, past the version a draw's scene goes by? (`node tools/checks/check-gl-state-writes.mjs`)
+- [`checks/check-export-releases.mjs`](checks/check-export-releases.mjs) - Is every function Windows has only since a later release dated, so that no earlier Windows is given it? (`node tools/checks/check-export-releases.mjs`)
 - [`checks/check-float-copies.mjs`](checks/check-float-copies.mjs) - Does a new place move a single float through a JavaScript number with nothing computed on it, where Safari's engine loses a NaN's bits? (`node tools/checks/check-float-copies.mjs [--write] [--list]`)
 - [`checks/check-guest-access.mjs`](checks/check-guest-access.mjs) - Does a layer read or write guest memory past the memory port (memory.port, host.guest): a local accessor or string helper of its own, a read copied again? (`node tools/checks/check-guest-access.mjs [--write] [--list]`)
 - [`checks/check-code-width.mjs`](checks/check-code-width.mjs) - Does a place in core put machine code into guest memory without saying for which width (i386 code in a 64-bit process)? (`node tools/checks/check-code-width.mjs [--list]`)
@@ -1839,12 +1854,14 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/canvas-texture.mjs`](lib/canvas-texture.mjs) - A canvas for a browser whose software GPU loses the device once one is shown: a plain texture in its place (`import { CANVAS_ON_TEXTURE } from '../lib/canvas-texture.mjs'`)
 - [`lib/cdp.mjs`](lib/cdp.mjs) - A Chrome DevTools Protocol client
 - [`lib/browser.mjs`](lib/browser.mjs) - Find and launch a Chromium with a GPU and a CDP endpoint
+- [`lib/shipped-script.mjs`](lib/shipped-script.mjs) - A source of ours as a shipped bundle has it, for a harness that runs the sources
 - [`lib/server.mjs`](lib/server.mjs) - A static server for the pages, the sources and a bundle
 - [`lib/connect.mjs`](lib/connect.mjs) - Attach to the shared browser and the launcher tab, for live.mjs
 - [`lib/profile.mjs`](lib/profile.mjs) - Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs
 - [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, which make buffers at all, and which send a message by structured clone, by bytes and count, and by the frame in a window of play, for game.mjs --copies, --copies-from and --allocations
 - [`lib/indices-past.mjs`](lib/indices-past.mjs) - How many draws by index of a capture reach past their vertices, and how many good ones Safari drops after them (`graphics-replay.mjs --indices`)
 - [`lib/gpu-trace.mjs`](lib/gpu-trace.mjs) - What the browser's GPU process did over some seconds, by thread and by Dawn's names, and its main thread's longest tasks (`game.mjs --gpu-trace FROM,TO`)
+- [`lib/submit-bytes.mjs`](lib/submit-bytes.mjs) - How many bytes of uploads does each submit of a capture carry, and so what does a load hold at once (`graphics-replay.mjs --submits`)
 - [`lib/tab-account.mjs`](lib/tab-account.mjs) - Put a tab's whole memory in one table that adds up to its footprint: the bottle by who has room in it, both threads' heaps by section, the unnamed rest last
 - [`lib/take-tab.mjs`](lib/take-tab.mjs) - Take that table from a run going on (`game.mjs --tab S`)
 - [`lib/memory-dump.mjs`](lib/memory-dump.mjs) - What each browser process holds by allocator (malloc, PartitionAlloc, V8 by isolate, Blink GC, the GPU's) and, on macOS, by page tag, span and owner (regions with vmmap's protections), the page's isolates measured in play and collected, for game.mjs --memory-dump and its /memory order
@@ -1868,6 +1885,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/width-program.mjs`](fixtures/width-program.mjs) - Build a seeded program of either width whose every answer folds, in order, into its exit code, and run it counting the calls that crossed (`call-program.mjs` is for what the system hands a program's own routines)
 - [`fixtures/once-programs.mjs`](fixtures/once-programs.mjs) - Programs that show one picture through one drawing API (OpenGL, Direct3D 7, 8, 9, 11, DirectDraw 7) in a window that owes a paint, then sleep, or let the API go and draw there with GDI
 - [`fixtures/vulkan-program.mjs`](fixtures/vulkan-program.mjs) - A Vulkan program from its instance to the shown frame: a swapchain, a render pass that clears to each colour in turn, the last left standing
+- [`fixtures/ddraw-frames-program.mjs`](fixtures/ddraw-frames-program.mjs) - A program that draws as a 2D game of DirectDraw's does, a fill, sprites through a colour key, a lock and a copy to its window for ever, and one whose Direct3D 7 device draws there, for the garbage gate
 - [`fixtures/gdi-frames-program.mjs`](fixtures/gdi-frames-program.mjs) - A program that draws as a 2D game does, a whole picture put on its window by SetDIBitsToDevice for ever, for the garbage gate
 - [`fixtures/tone-program.mjs`](fixtures/tone-program.mjs) - Programs that play a tone of a known pitch and length through WASAPI, waveOut and DirectSound, for the sound delivery test
 - [`fixtures/still-programs.mjs`](fixtures/still-programs.mjs) - Programs that show a few frames and leave the last standing, each with the pixels it has: Direct3D 8, OpenGL, Vulkan, a GDI window from a worker of the program's own and one over a device's picture, one that ends
@@ -1875,6 +1893,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/managed-exe.mjs`](fixtures/managed-exe.mjs) - A managed (.NET) program image for the packages' tests
 - [`fixtures/d3d9-program.mjs`](fixtures/d3d9-program.mjs) - A Direct3D 9 test program
 - [`fixtures/d3d9-frames-program.mjs`](fixtures/d3d9-frames-program.mjs) - A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport (`node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]`)
+- [`fixtures/graphics-wait-program.mjs`](fixtures/graphics-wait-program.mjs) - A Direct3D 9 program that lends the graphics worker more than its stash holds, beside a thread of priority 15 that wakes every 20 ms, for what a stall of the worker holds up (`graphicsWaitProgram({ by: 'stores' | 'updates', rounds }) (imported by modules/core/src/graphics-wait.itest.js)`)
 - [`fixtures/d3d9-scene-program.mjs`](fixtures/d3d9-scene-program.mjs) - A Direct3D 9 program shaped like a game's scene: draws by shader out of dynamic and managed buffers, textures with levels of detail, constants, a blend by a colour, a stencil, a scissor and an occlusion query, in a pass into a texture and one onto the screen, for what the graphics worker allocates a frame (`node tools/fixtures/d3d9-scene-program.mjs OUT.exe [FRAMES] [DRAWS] [RESERVE_MB]`)
 - [`fixtures/d3d11-frames-program.mjs`](fixtures/d3d11-frames-program.mjs) - A Direct3D 11 program of either width shaped like a game's frame: draws that map and update constants, polled occlusion queries, the pipeline read back by the getters and a present a frame, for counting what each of its calls costs in crossings (`node tools/fixtures/d3d11-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [SAVES] [64]`)
 - [`fixtures/d3d8-frames-program.mjs`](fixtures/d3d8-frames-program.mjs) - A Direct3D 8 program shaped like a game's frame: a dynamic vertex buffer filled, transforms, states, textures and draws from a buffer and from memory, then a present (`node tools/fixtures/d3d8-frames-program.mjs OUT.exe [FRAMES] [DRAWS]`)

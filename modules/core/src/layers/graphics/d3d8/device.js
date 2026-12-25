@@ -64,6 +64,7 @@ import { applyBlock, captureBlock, emptyBlock, fillBlock } from './stateblock.js
 import { processStreams } from './process.js';
 import { createBufferLocks } from './buffer-locks.js';
 import { TEXTURES_BY_POOL, bufferKind } from '../internal/held-by.js';
+import { createFilled } from '../internal/recorded.js';
 import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
 import { TargetPictures } from '../internal/target-pictures.js';
 import { POSITION_MASK, decodeFvf } from '../webgpu/internal/vertexformat.js';
@@ -91,6 +92,10 @@ import {
     REGISTER, SHADER_KIND, ShaderFunction, createConstantFile, functionOf, parseShader,
 } from '../d3d9/shader.js';
 import { D3D8_COMMANDS, commandRefusals } from './commands.js';
+import { copyFloats } from '../../../system/floats.js';
+
+/** A clip plane never set. */
+const NO_PLANE = new Float32Array(4);
 
 export { DEVICE_STATE, LIGHT_ENABLED };
 
@@ -328,6 +333,7 @@ function isTransformType(type){
  * @property {boolean} [nanProbe]
  * @property {boolean} [keepConstantBlocks]  The renderer's (`createRenderer`).
  * @property {boolean} [keepSampled]  The renderer's, as well.
+ * @property {boolean} [keepStates]  The renderer's, as well.
  * @property {boolean} [verifyDynamic]  The renderer's (`createRenderer`).
  * @property {'legacy' | 'current'} [driverRules]  The renderer's (`createRenderer`).
  * @property {boolean} [rectangleBump]  The renderer's (`createRenderer`).
@@ -464,6 +470,11 @@ const D3D8_DISPLAY_FORMATS = new Set(/** @type {number[]} */ ([D3DFMT.R5G6B5, D3
 const bufferTakes = (usage, pool)=>pool !== D3DPOOL.SCRATCH
     && (usage & (D3DUSAGE.RENDERTARGET | D3DUSAGE.DEPTHSTENCIL)) === 0;
 
+/** @param {ArrayLike<number>} held @param {ArrayLike<number>} plane */
+const samePlane = (held, plane)=>Object.is(held[0], Math.fround(plane[0]))
+    && Object.is(held[1], Math.fround(plane[1])) && Object.is(held[2], Math.fround(plane[2]))
+    && Object.is(held[3], Math.fround(plane[3]));
+
 /**
  * The object a program gets from Direct3DCreate8. It exists here for one
  * reason: device creation can fail on its parameters, and the caller has to be
@@ -478,7 +489,7 @@ export function createDirect3D8(options = {}){
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         drawReads, playedFirst, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn,
-        verifyDynamic, keepConstantBlocks, keepSampled, texelCache,
+        verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
         scratches, holds,
         gone, ...caps
     } = options;
@@ -491,7 +502,7 @@ export function createDirect3D8(options = {}){
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         drawReads, playedFirst, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn,
-        verifyDynamic, keepConstantBlocks, keepSampled, texelCache,
+        verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
         scratches, holds,
         storage: createRoom({ allocate: guestMemory, free: giveBack,
             lost: detail=>divergence?.('Direct3D 8', detail, 'loss') }),
@@ -504,7 +515,10 @@ export function createDirect3D8(options = {}){
     const count = createReferenceCount({ onLastRef: ()=>gone?.() });
     /** The device made last, whose figures a live view reads (`figures.js`). @type {any} */
     let made = null;
+    const filled = createFilled();
     const root = {
+        /** The sending of a recording that held its fill, once (`internal/recorded.js`). */
+        filled: filled.take,
         /** @returns {import('../figures.js').FrameFigures | null} */
         figures: ()=>made?.figures() ?? null,
         caps: resolved,
@@ -634,6 +648,7 @@ export function createDirect3D8(options = {}){
                     DeviceType: creation.DeviceType ?? D3DDEVTYPE.HAL,
                     hFocusWindow: creation.hFocusWindow ?? 0,
                     BehaviorFlags: behaviourFlags,
+                    filled: filled.leave,
                 });
             // A device holds a reference on the object that made it, which it
             // gives back when it goes: a program may release that object at
@@ -657,7 +672,8 @@ export function createDirect3D8(options = {}){
  */
 
 /**
- * @typedef {CreationParameters & { direct3D: any }} DeviceIdentity
+ * @typedef {CreationParameters & { direct3D: any,
+ *     filled?: (sent: Promise<void>) => void }} DeviceIdentity
  *     Everything about a device that came from the call that made it, including
  *     the object it was made through.
  */
@@ -758,6 +774,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      * raised, the difference would say that nothing changed.
      */
     let textureBindingVersion = 0;
+    /** Raised where a stream past the first may be read at another stride. */
+    let streamsVersion = 0;
 
     /** @type {Map<number, Map<number, number>>} stage -> its states, made on first touch */
     let stageStates = new Map();
@@ -931,9 +949,11 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             verifyDynamic: services.verifyDynamic === true,
             keepConstantBlocks: services.keepConstantBlocks,
             keepSampled: services.keepSampled,
+            keepStates: services.keepStates,
             driverRules: services.driverRules,
             rectangleBump: services.rectangleBump,
             occlusionCounted: services.occlusionCounted,
+            filled: identity?.filled,
             compressedTextures: caps.compressedTextures,
         })
         : null;
@@ -1531,12 +1551,22 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         {
             return file.setF(register, values, registers);
         }
+        recordConstants(recording[recorded], register, values, registers);
+        return D3D_OK;
+    };
+    /**
+     * Those set while a state block records. Apart: the closure would cost every set a scope.
+     *
+     * @param {Map<number, Float32Array>} map @param {number} register
+     * @param {ArrayLike<number>} values @param {number} registers
+     */
+    const recordConstants = (map, register, values, registers)=>{
         for (let at = 0; at < registers; at++)
         {
-            recording[recorded].set(register + at,
-                Float32Array.from({ length: 4 }, (_, index)=>values[at * 4 + index]));
+            const floats = new Float32Array(4);
+            copyFloats(floats, 0, values, at * 4, 4);
+            map.set(register + at, floats);
         }
-        return D3D_OK;
     };
 
     /** What a surface answers `describe` in. @type {{ desc?: any }} */
@@ -1603,6 +1633,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         get textureVersion(){
             return textureBindingVersion;
         },
+        get streamsVersion(){
+            return streamsVersion;
+        },
         get material(){
             return material;
         },
@@ -1666,6 +1699,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         }
         streams.clear();
         streamRecords.length = 0;
+        streamsVersion++;
         unbindIndices();
         boundVertexShader = 0;
         boundPixelShader = 0;
@@ -1720,6 +1754,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         }
     };
 
+    /** The model with another chain's back buffer as its own. @param {any} backBuffer */
+    const modelOf = backBuffer=>Object.create(model, { backBuffer: { get: ()=>backBuffer } });
+
     /**
      * An additional swap chain's back buffer presented: onto the display
      * when the window it goes into shows it, and otherwise drawn and kept, as
@@ -1735,8 +1772,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         }
         const own = backBuffer === backBuffers[0];
         const submitted = !shown ? renderer?.submit()
-            : renderer?.present(own ? model
-                : Object.create(model, { backBuffer: { get: ()=>backBuffer } }));
+            : renderer?.present(own ? model : modelOf(backBuffer));
         if (own)
         {
             flip();
@@ -2293,7 +2329,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             // A seam consumes the read-only matrix before returning to the program.
             const matrix = transforms.get(type) ?? IDENTITY;
-            out.matrix = out.borrow ? matrix : Float32Array.from(matrix);
+            out.matrix = out.borrow ? matrix : new Float32Array(matrix);
             return D3D_OK;
         },
 
@@ -2684,14 +2720,13 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             if (recording)
             {
-                recording.clipPlanes.set(index, Float32Array.from(plane));
+                recording.clipPlanes.set(index, new Float32Array(plane));
                 return D3D_OK;
             }
             const held = clipPlanes.get(index);
-            if (held === undefined || held.some((value, at)=>
-                !Object.is(value, Math.fround(plane[at]))))
+            if (held === undefined || !samePlane(held, plane))
             {
-                clipPlanes.set(index, Float32Array.from(plane));
+                clipPlanes.set(index, new Float32Array(plane));
                 drawStateVersion++;
             }
             return D3D_OK;
@@ -2708,7 +2743,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return D3DERR_INVALIDCALL;
             }
-            out.plane = Float32Array.from(clipPlanes.get(index) ?? [0, 0, 0, 0]);
+            out.plane = new Float32Array(clipPlanes.get(index) ?? NO_PLANE);
             return D3D_OK;
         },
 
@@ -2796,6 +2831,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             applyBlock(block, stateView);
             drawStateVersion++;
+            streamsVersion++;
             lightsVersion++;
             return D3D_OK;
         },
@@ -2985,6 +3021,12 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 return D3D_OK;
             }
             const record = stream(index);
+            // A stream with no buffer is read at a stride of zero; the first's each draw names.
+            if (index > 0 && (record.buffer ? record.stride : 0) !== (buffer ? stride : 0))
+            {
+                streamsVersion++;
+                drawStateVersion++;
+            }
             buffer?.hold?.();
             record.buffer?.letGo?.();
             record.buffer = buffer ?? null;

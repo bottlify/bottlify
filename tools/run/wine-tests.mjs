@@ -93,7 +93,7 @@ import { parsePe, readImports, rvaToFileOffset }
     from '../../modules/core/src/layers/loader/internal/pe.js';
 import { listResources, loadString }
     from '../../modules/core/src/layers/loader/internal/resources.js';
-import { newerLibrary } from '../../modules/core/src/layers/win32/kernel32/versions.js';
+import { windowsHaving } from '../../modules/core/src/layers/win32/kernel32/versions.js';
 import { runsJavaScriptCore } from '../../modules/core/src/layers/cpu/internal/gc-nudge.js';
 import { isMain } from '../lib/common.mjs';
 import { AS_SAFARI } from './webkit.mjs';
@@ -171,19 +171,21 @@ export const PRESETS = {
 export const WINDOWS_10_LIBRARIES = new Set(['combase', 'shcore']);
 
 /**
- * By the library's name, and by what its test program imports: one that needs a library newer
- * than Windows 7 would stop as it loads there, and be counted as a gap of ours.
+ * By the library's name, and by what its test program imports: one that needs a library or a
+ * function newer than Windows 7 does not start there, and would be counted as a gap of ours.
  *
- * @param {string} module @param {string[]} [imports]  of its test program
- * @returns {'win7' | 'win10'}
+ * @param {string} module
+ * @param {{ dll: string, names: (string | null)[] }[]} [imports]  of its test program
+ * @returns {import('../../modules/core/src/layers/win32/kernel32/versions.js').WindowsName}
  */
 export function windowsOf(module, imports = []){
     return WINDOWS_10_LIBRARIES.has(module) || module.startsWith('windows.')
-        || newerLibrary(imports) ? 'win10' : 'win7';
+        ? 'win10' : windowsHaving(imports, 'win7').windows;
 }
 
 /** @param {Uint8Array} exe */
-const importsOf = exe=>readImports(exe, parsePe(exe, { wide: true })).map(table=>table.dll);
+const importsOf = exe=>readImports(exe, parsePe(exe, { wide: true })).map(({ dll, entries })=>
+    ({ dll, names: entries.map(({ name })=>name) }));
 
 /**
  * @typedef {Object} FailedCheck

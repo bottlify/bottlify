@@ -372,8 +372,8 @@
    "path": "tools/run/webkit-probe/tail-calls.html",
    "category": "run",
    "browser": true,
-   "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call, and has its interpreter the widening multiply?",
-   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html or simd-extmul.html from the launcher on the phone; the last three open as files too",
+   "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call, and has its interpreter the widening multiply, and what does its graphics process keep of objects let go of?",
+   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html simd-extmul.html or gpu-held.html from the launcher on the phone; the last three open as files too",
    "tests": [],
    "parts": [
     "tools/run/webkit-probe/"
@@ -757,6 +757,20 @@
     "tools/translator/programs/two-threads.c"
    ],
    "kind": "generator"
+  },
+  {
+   "path": "tools/translator/module-owners.mjs",
+   "category": "translator",
+   "browser": true,
+   "question": "What do a program's own translated modules cost a tab, by who holds it: V8's malloc, its machine code, its heaps?",
+   "command": "node tools/translator/module-owners.mjs <seed file from tools/run/game.mjs --export-translations> [--every N]",
+   "tests": [
+    "tools/translator/module-owners.test.js"
+   ],
+   "sample": "126 modules, 14.7 MB of wasm; what they add, in MB and in times their bytes:\n  held, nothing compiled: 22.4 (1.53x); malloc 19.0 (1.29x), malloc's free room 1.2 (0.08x), machine code 0.5 (0.04x), V8 heaps 0.0 (0.00x)\n  every function by the baseline compiler: 83.5 (5.68x); malloc 30.9 (2.10x), malloc's free room 7.3 (0.50x), machine code 43.5 (2.96x), V8 heaps 0.0 (0.00x)\n  every function by the optimising compiler: 194.6 (13.24x); malloc 45.9 (3.12x), malloc's free room 38.6 (2.63x), machine code 67.4 (4.59x), V8 heaps 0.0 (0.00x)",
+   "source": "--every 8 of the seed of 90 s of System Shock's demo (Direct3D 11, fake GPU), Chrome 159 headless, 4-core Linux VM, 2026-12-24",
+   "read": "The first line is the floor: V8 copies a module's bytes and writes down what is in it before anything runs. The others are every function compiled once, by one compiler; a run holds the floor for every module and, for what it entered, the second and for its hot functions the third as well. Times their bytes is what a byte of wasm less would save.",
+   "kind": "instrument"
   },
   {
    "path": "tools/translator/module-memory.mjs",
@@ -1384,6 +1398,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-caller-after-wait.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "What a call goes on with after a wait does not ask whose call it is, nor call a handler that does; what is there already only shrinks",
+   "command": "node tools/checks/check-caller-after-wait.mjs [--write] [--list]",
+   "tests": [
+    "tools/checks/check-caller-after-wait.test.js"
+   ],
+   "parts": [
+    "tools/checks/caller-after-wait-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-library-needs.mjs",
    "category": "checks",
    "kind": "check",
@@ -1432,6 +1460,20 @@
    "command": "node tools/checks/check-gl-state-writes.mjs",
    "tests": [
     "tools/checks/check-gl-state-writes.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/check-export-releases.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Is every function Windows has only since a later release dated, so that no earlier Windows is given it?",
+   "command": "node tools/checks/check-export-releases.mjs",
+   "tests": [
+    "tools/checks/check-export-releases.test.js"
+   ],
+   "parts": [
+    "tools/checks/export-releases.json"
    ]
   },
   {
@@ -2764,6 +2806,17 @@
    ]
   },
   {
+   "path": "tools/lib/shipped-script.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "A source of ours as a shipped bundle has it, for a harness that runs the sources",
+   "command": "",
+   "tests": [
+    "tools/lib/shipped-script.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/server.mjs",
    "category": "lib",
    "kind": "library",
@@ -2828,6 +2881,17 @@
    "command": "",
    "tests": [
     "tools/lib/gpu-trace.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/submit-bytes.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "How many bytes of uploads does each submit of a capture carry, and so what does a load hold at once (`graphics-replay.mjs --submits`)",
+   "command": "",
+   "tests": [
+    "tools/lib/submit-bytes.test.js"
    ]
   },
   {
@@ -3043,6 +3107,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/ddraw-frames-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program that draws as a 2D game of DirectDraw's does, a fill, sprites through a colour key, a lock and a copy to its window for ever, and one whose Direct3D 7 device draws there, for the garbage gate",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/gdi-frames-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
@@ -3103,6 +3176,15 @@
    "browser": false,
    "question": "A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport",
    "command": "node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/graphics-wait-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 9 program that lends the graphics worker more than its stash holds, beside a thread of priority 15 that wakes every 20 ms, for what a stall of the worker holds up",
+   "command": "graphicsWaitProgram({ by: 'stores' | 'updates', rounds }) (imported by modules/core/src/graphics-wait.itest.js)",
    "tests": []
   },
   {

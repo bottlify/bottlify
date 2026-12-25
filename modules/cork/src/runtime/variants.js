@@ -21,6 +21,7 @@ import { recorded } from '../region.js';
 import { keyOf } from './entries.js';
 import { flatAddressing, frameTableOf } from './layout.js';
 import { GUEST_PAGE } from './pages.js';
+import { PageRuns } from './page-runs.js';
 import { SharedSwitch } from './shared-code.js';
 import { usesX87 } from './summary.js';
 
@@ -186,8 +187,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     let readsChecked = settings.checkReads === true;
     /** Whether regions are made loose (`looseStacks`): until code is translated on a stack. */
     let loose = settings.looseStacks !== false && settings.precise !== true;
-    /** Low guest pages with unchecked stack stores. @type {Set<number>} */
-    const stackPages = new Set();
+    /** Low guest pages with unchecked stack stores. */
+    const stackPages = new PageRuns();
     /**
      * A high image still writes to low stacks. Moving rsp past 4 GiB ends
      * loose execution before the next stack access (`stackFar`).
@@ -205,17 +206,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         {
             return last + 1;
         }
-        if (codeShared)
-        {
-            const shared = codeShared.stackFrom(page, low);
-            return shared > low ? last + 1 : shared;
-        }
-        // Page by page: an iterator of the set was garbage at every look.
-        let first = stackPages.size === 0 ? low + 1 : page;
-        while (first <= low && !stackPages.has(first))
-        {
-            first++;
-        }
+        const first = codeShared ? codeShared.stackFrom(page, low) : stackPages.from(page, low);
         return first > low ? last + 1 : first;
     };
     /**
@@ -276,15 +267,14 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     };
     /** The regions that wrapped their reads into RAM go. */
     const dropWrapped = ()=>dropWhere(record=>record.wrapped === true);
-    /** The regions a change of how code is made leaves behind go.
+    /** The regions a change of how code is made leaves behind go, and no other of their pages: no
+     * byte was written. Told as writes, two changes had every page of code taken for one of stubs,
+     * whose regions stay on it (`stubPage`).
      * @param {(record: import('./state.js').RegionRecord) => boolean} which */
     const dropWhere = which=>{
-        const on = new Set([...regions].filter(which)
-            .flatMap(record=>rt.facts.pages(record.facts)));
-        for (const page of on)
-        {
-            rt.invalidatePage(page);
-        }
+        const going = [...regions].filter(which);
+        counts.formChanges += going.length;
+        rt.unpublish(going);
     };
 
     /**

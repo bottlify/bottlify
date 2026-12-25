@@ -180,6 +180,7 @@ const SEVERITY = /** @type {Record<string, number>} */ ({
     'libraries-missing': Level.WARN,
     // A static import found nowhere: the process is not started.
     'libraries-not-found': Level.ERROR,
+    'functions-not-found': Level.ERROR,
     divergence: Level.WARN,
     // Something the program made did not happen: a draw, a frame, data.
     loss: Level.ERROR,

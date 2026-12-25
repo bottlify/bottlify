@@ -66,7 +66,8 @@ import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
 import { lookAtThreads, watchStands, withoutHolds } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
-import { serveStatic, shippedScript } from '../lib/server.mjs';
+import { serveStatic } from '../lib/server.mjs';
+import { shippedScript } from '../lib/shipped-script.mjs';
 import { commitHere } from '../lib/commit.mjs';
 import { heapSites, siteLines } from '../lib/heap-sites.mjs';
 import { toPng } from '../lib/png.mjs';
@@ -1715,7 +1716,8 @@ function describe(result, context, calls, symbols){
     const holds = (result.layers ?? []).find(layer=>layer.name === 'memory')?.metrics?.pageHolds;
     say(holds ? `  page holds: ${holds.waited} stores waited, ${holds.waitedMs.toFixed(1)} ms`
         + ` in all, ${holds.maxWaitMs.toFixed(1)} ms at most, ${holds.timedOut} past their limit,`
-        + ` ${holds.refused} holds refused, ${holds.untested === undefined ? 'not measured'
+        + ` ${holds.refused} holds refused (${holds.refusedFor === undefined ? 'why: not measured'
+            : holds.refusedFor || 'none'}), ${holds.untested === undefined ? 'not measured'
             : holds.untested} over pages whose stores test none,`
         + ` ${(holds.held / 1048576).toFixed(1)} MB held so far,`
         + ` ${holds.holds} ranges closed not looked at since; waits by what was lent: ${
@@ -1760,16 +1762,34 @@ function describe(result, context, calls, symbols){
             say(`    OpenGL host time, estimated: playing the ring ${graphics.openglMs.ring} ms,`
                 + ` the calls ${graphics.openglMs.calls} ms`);
         }
+        // A host call's time holds the guest's calls before it, which it played first: a cheap
+        // call after many draws reads as a dear one.
+        const { playedFor, hostMaps, rings } = graphics.direct3d10 ?? {};
+        if (playedFor)
+        {
+            const dear = Object.entries(playedFor).sort((a, b)=>b[1].playedMs - a[1].playedMs);
+            say('    Direct3D 10 and 11, in the time of a host call the calls before it, played on'
+                + ` its way in: ${dear.slice(0, 12).map(([name, { calls: count, playedMs }])=>
+                    `${name} ${count} ${playedMs} ms`).join(', ') || 'none'}`);
+            say(`    maps the host made: ${Object.entries(hostMaps).sort((a, b)=>
+                b[1].maps - a[1].maps).map(([kind, { maps, bytes }])=>
+                `${kind} ${maps} of ${Math.round(bytes / maps)} bytes`).join(', ') || 'none'}`);
+            say(`    their rings, and why a dynamic buffer's map left the guest: ${rings}`);
+        }
         if (graphics.sentToWorker)
         {
-            const { batches, bytes, ms, fences, fenceMs, openFlushes } = graphics.sentToWorker;
+            const { batches, bytes, ms, fences, fenceMs, unlent, openFlushes }
+                = graphics.sentToWorker;
             say(`    to the graphics worker: ${batches} batches, ${bytes} bytes, posting them`
                 + ` ${ms} ms; ${fences ?? 'not measured'} fences waited`
-                + ` ${fenceMs === undefined ? 'not measured' : fenceMs.toFixed(0)} ms,`
+                + ` ${fenceMs === undefined ? 'not measured' : fenceMs.toFixed(0)} ms`
+                + ` for ${unlent ?? 'not measured'} bytes that could not be lent,`
                 + ` batches sent inside a call's record ${openFlushes ?? 'not measured'}`);
             const ring = graphics.sentToWorker;
             say(`      ring: ${ring.waited ?? 'not measured'} waits,`
-                + ` ${ring.waitedMs?.toFixed(1) ?? 'not measured'} ms`);
+                + ` ${ring.waitedMs?.toFixed(1) ?? 'not measured'} ms, the longest`
+                + ` ${ring.waitedMost?.toFixed(1) ?? 'not measured'};`
+                + ` ${ring.waitedLong ?? 'not measured'} past a second`);
             // Each a task on the other thread: the batches there, these here.
             const back = graphics.receivedFromWorker;
             say(`      messages back: ${back ? Object.entries(back)
@@ -1930,6 +1950,10 @@ function describe(result, context, calls, symbols){
             say(`      heaviest buffer kinds: ${gpuHeld.heaviestBufferKinds.join(', ') || 'none'}`);
             const kinds = gpuHeld.heaviestTextureKinds.join(', ') || 'none';
             say(`      heaviest texture kinds: ${kinds}`);
+            // The browser's graphics process holds its half of each until the collector comes.
+            say(`      with no destroy(), alive of made: ${gpuHeld.byCollector
+                ? Object.entries(gpuHeld.byCollector).map(([kind, one])=>
+                    `${kind} ${one.alive} of ${one.made}`).join(', ') : 'not measured'}`);
             // Those that waited say how many a load asked for in one go.
             say(`      shader modules: ${gpuHeld.shaders ? `${gpuHeld.shaders.builds} made,`
                 + ` ${gpuHeld.shaders.reused} asked for again, at most`
@@ -1941,6 +1965,13 @@ function describe(result, context, calls, symbols){
                 + ` generations; misses by what they met first: ${Object.entries(
                     groups.missedFor).map(([kind, count])=>`${kind} ${count}`).join(', ')
                     || 'none'}` : '      bind groups: not measured');
+            // A load shows no frame: its texels are memory until the GPU has taken them.
+            const under = gpuHeld.uploadsUnderWay;
+            say(under ? `      texture uploads under way: at most ${mb(under.mostFlying)} MB`
+                + ` submitted and not done, ${mb(under.mostLoose)} MB with no submit between;`
+                + ` ${under.submits} submits of their own, ${under.waits} waits for the GPU;`
+                + ` staging buffers at most ${mb(gpuHeld.holders?.staging?.peakBytes ?? NaN)} MB`
+                : '      texture uploads under way: not measured');
             // Copies through a view mean the run's memory was not opted into one buffer.
             const copies = gpuHeld.copies;
             say(copies ? `      copies past 64 bytes: ${copies.within} within one buffer,`

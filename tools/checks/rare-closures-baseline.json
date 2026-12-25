@@ -70,7 +70,6 @@
   "inGuest"
  ],
  "modules/core/src/layers/audio/dsound/seam.js": [
-  "(anonymous)",
   "CreateInstance",
   "CreateSoundBuffer",
   "DuplicateSoundBuffer",
@@ -171,11 +170,9 @@
   "partitionOf"
  ],
  "modules/core/src/layers/graphics/d3d10/device.js": [
-  "CopyResource",
   "CreateBuffer",
   "ResolveSubresource",
-  "elementAlignment",
-  "subresourceExtent"
+  "elementAlignment"
  ],
  "modules/core/src/layers/graphics/d3d10/dxbc.js": [
   "parseShader"
@@ -203,10 +200,6 @@
   "pieces",
   "prepare"
  ],
- "modules/core/src/layers/graphics/d3d10/pipeline.js": [
-  "CSSetUnorderedAccessViews",
-  "OMSetRenderTargetsAndUnorderedAccessViews"
- ],
  "modules/core/src/layers/graphics/d3d10/reflection.js": [
   "GetResourceBindingDescByName",
   "containerOf",
@@ -218,29 +211,18 @@
   "(anonymous)",
   "(anonymous)",
   "asProgramTexels",
-  "backingOf",
   "blitPipelineFor",
-  "bufferCopy",
   "clearUnorderedAccessView",
   "colourTarget",
-  "computeFor",
-  "computeOf",
-  "copySubresourceRegion",
   "depthReadback",
   "depthWritePipelines",
-  "dispatch",
   "fillDepthFloats",
-  "gpuBufferCopy",
   "gpuCopy",
   "mipPipelineFor",
-  "pendingReadback",
   "readBack",
-  "samplerOf",
-  "updateSubresource",
   "vertexLayouts"
  ],
  "modules/core/src/layers/graphics/d3d10/resources.js": [
-  "Map",
   "resolveViewDesc"
  ],
  "modules/core/src/layers/graphics/d3d10/slot-calls.js": [
@@ -274,20 +256,12 @@
   "untyped",
   "vertexFetch"
  ],
- "modules/core/src/layers/graphics/d3d11/context.js": [
-  "record"
- ],
  "modules/core/src/layers/graphics/d3d7/depth.js": [
   "writeDepths"
  ],
  "modules/core/src/layers/graphics/d3d7/device.js": [
-  "SetTextureStageState",
   "colorFilled",
-  "drawnWith",
   "readBack",
-  "refreshedTexture",
-  "targetAdapterFor",
-  "textureAdapterFor",
   "written"
  ],
  "modules/core/src/layers/graphics/d3d7/execute.js": [
@@ -295,8 +269,7 @@
   "process"
  ],
  "modules/core/src/layers/graphics/d3d7/legacy.js": [
-  "clear",
-  "setMatrix"
+  "clear"
  ],
  "modules/core/src/layers/graphics/d3d7/load.js": [
   "loadTexture"
@@ -318,11 +291,8 @@
   "CreateVolumeTexture",
   "GetFrontBuffer",
   "Reset",
-  "SetClipPlane",
   "UpdateTexture",
-  "presentChain",
   "reportRefusedFormat",
-  "setConstants",
   "targetPixels"
  ],
  "modules/core/src/layers/graphics/d3d8/process.js": [
@@ -332,12 +302,10 @@
   "(anonymous)",
   "GetVolumeLevel",
   "builtDraw",
-  "bumpOf",
   "describeConstants",
   "drawFields",
   "drawText",
   "handSnapshots",
-  "keyStages",
   "mixedPiecesOf",
   "narrowed",
   "own",
@@ -345,7 +313,6 @@
   "replayLast",
   "snapshotsOf",
   "stepped",
-  "texelsFrom",
   "textureTransformOf",
   "translationOf"
  ],
@@ -366,16 +333,11 @@
   "CreateRenderTarget",
   "CreateTexture",
   "CreateVolumeTexture",
-  "GetData",
-  "GetRenderTargetData",
   "Reset",
   "StretchRect",
-  "UpdateSurface",
   "UpdateTexture",
   "convertBytes",
   "fillPattern",
-  "presentChain",
-  "presented",
   "readFrontInto",
   "recordConstants",
   "targetPixels"
@@ -429,17 +391,12 @@
   "swizzle"
  ],
  "modules/core/src/layers/graphics/ddraw/blit.js": [
-  "blt",
-  "bltIntoBlocks",
-  "transferWhole"
+  "bltIntoBlocks"
  ],
  "modules/core/src/layers/graphics/ddraw/objects.js": [
   "deleteAttachedSurface",
-  "getAttachedSurface",
-  "lock",
   "setEntries",
-  "setSurfaceDesc",
-  "unlock"
+  "setSurfaceDesc"
  ],
  "modules/core/src/layers/graphics/ddraw/structs.js": [
   "readSurfaceDesc"
@@ -675,7 +632,6 @@
  ],
  "modules/core/src/layers/graphics/opengl/exports.js": [
   "(anonymous)",
-  "(anonymous)",
   "glReadPixels",
   "glReadnPixels",
   "once",
@@ -768,16 +724,12 @@
   "replay",
   "snapshotTexture",
   "surfacesFor",
-  "targetsOf",
-  "uploadBlockLevel",
   "uploadWaiting"
  ],
  "modules/core/src/layers/graphics/opengl/level-spill.js": [
   "takeBack"
  ],
  "modules/core/src/layers/graphics/opengl/objects.js": [
-  "markDirty",
-  "noteBlocks",
   "ownsBytes"
  ],
  "modules/core/src/layers/graphics/opengl/pipeline.js": [
@@ -801,19 +753,11 @@
  ],
  "modules/core/src/layers/graphics/opengl/texture-transfer.js": [
   "componentWriter",
-  "decodeStorage",
-  "encodeStorage",
-  "readPacked",
   "unpackByRows",
-  "unpackToStorage",
-  "writePacked"
+  "unpackToStorage"
  ],
  "modules/core/src/layers/graphics/opengl/texture-views.js": [
   "viewCompatible"
- ],
- "modules/core/src/layers/graphics/opengl/texture.js": [
-  "imageRows",
-  "unpackImage"
  ],
  "modules/core/src/layers/graphics/opengl/wgsl.js": [
   "clipDistances",
@@ -885,7 +829,6 @@
   "GetDC",
   "GetDesc1",
   "GetDisplayModeList",
-  "Map",
   "OMGetBlendState",
   "QueryVideoMemoryInfo",
   "RSGetScissorRects",
@@ -894,7 +837,6 @@
   "attachBuffer",
   "attachRing",
   "handler",
-  "mapInto",
   "readStreamOutput",
   "reflectInto",
   "writeModeList1",
@@ -904,11 +846,9 @@
   "CreateGeometryShaderWithStreamOutput",
   "OMGetBlendState",
   "RSGetScissorRects",
-  "RSGetViewports",
-  "map"
+  "RSGetViewports"
  ],
  "modules/core/src/layers/graphics/seam/d3d7.js": [
-  "Clear",
   "ComputeSphereVisibility",
   "CreateVertexBuffer",
   "EnumDevices",
@@ -923,7 +863,6 @@
   "tellTaken"
  ],
  "modules/core/src/layers/graphics/seam/d3d8.js": [
-  "Clear",
   "CreateDevice",
   "CreateVertexShader",
   "Reset",
@@ -933,7 +872,6 @@
   "readArrayOf"
  ],
  "modules/core/src/layers/graphics/seam/d3d9.js": [
-  "Clear",
   "CreateTexture",
   "CreateVolumeTexture",
   "GetDC",
@@ -963,8 +901,6 @@
   "(anonymous)",
   "(anonymous)",
   "(anonymous)",
-  "Blt",
-  "BltFast",
   "CreateInstance",
   "EnumDisplayModes",
   "EnumSurfaces",
@@ -1004,9 +940,6 @@
  "modules/core/src/layers/graphics/seam/privatedata.js": [
   "SetPrivateData"
  ],
- "modules/core/src/layers/graphics/seam/refusals.js": [
-  "(anonymous)"
- ],
  "modules/core/src/layers/graphics/seam/ring-tally.js": [
   "ringLines"
  ],
@@ -1033,9 +966,6 @@
   "slowPath",
   "syncFor",
   "timedSync"
- ],
- "modules/core/src/layers/graphics/seam/structs.js": [
-  "fieldOrder"
  ],
  "modules/core/src/layers/graphics/vulkan/device.js": [
   "vkCmdBeginRenderPass",
@@ -1066,7 +996,6 @@
   "diagnostics"
  ],
  "modules/core/src/layers/graphics/webgpu/internal/programmable.js": [
-  "get",
   "layoutsFor"
  ],
  "modules/core/src/layers/graphics/webgpu/loss.js": [
@@ -2072,9 +2001,6 @@
  "modules/cork/src/runtime/first-asked.js": [
   "(anonymous)",
   "bytesOf"
- ],
- "modules/cork/src/runtime/first-batch.js": [
-  "known"
  ],
  "modules/cork/src/runtime/first-form.js": [
   "formFirst"

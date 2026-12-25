@@ -193,9 +193,10 @@
  *     Windows 10 tells a program whose manifest does not declare it 6.2, as
  *     the real one does. `auto`: the Windows the program was made for, chosen
  *     once for the whole run from its image (`windowsFor`): the newest its
- *     manifest names, else its PE header's, 10 for one importing a library
- *     only 8 and later have, at least 7 for a 64-bit one; a `windows` event
- *     says which and why. Default `winxp`; any other name is refused.
+ *     manifest names, else its PE header's, raised to one that has all it
+ *     imports, XP for one that asks for nothing later, at least 7 for a 64-bit
+ *     one; a `windows` event and the report say which and why. Default `auto`;
+ *     any other name is refused.
  * @property {'x86' | 'amd64'} [machine]
  *     Whether the machine is a 32-bit or a 64-bit Windows. On a 64-bit one a
  *     32-bit process runs under WOW64 (IsWow64Process, GetNativeSystemInfo,
@@ -260,6 +261,7 @@
  *           stretch?: boolean,
  *           outlived?: { space: (at: number, page: number, pages: number) => void,
  *               thread: (id: number) => void },
+ *           whileOutside?: (space: any) => void,
  *           executorTranslators?: { add: (index: number, reach: any) => void,
  *               remove: (index: number) => void },
  *               executorWorker?: string | URL }} [cpu]
@@ -281,7 +283,8 @@
  *           `stretch`: a stretch of the run can be recorded (`debug.stretch`), for a
  *           32-bit program on one core and the virtual clock: a diagnostic run.
  *           `outlived`, a process's in a worker of its own: told what the run's thread ends
- *           for it where it is killed (`process/outlived.js`).
+ *           for it where it is killed (`process/outlived.js`). `whileOutside`, a gate's: told
+ *           as a thread leaves its section of the program's frames for a wait (`cork-host.js`).
  *           The process's own core is kept for the host's answers while a thread is
  *           pinned to its processor (a game's main thread, pinned to the first): that
  *           processor is played by another core.
