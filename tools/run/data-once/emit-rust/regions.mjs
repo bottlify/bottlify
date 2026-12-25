@@ -1,0 +1,5 @@
+// the regions the Rust takes, of the ramp's walk: WORK/regions.json
+const R=new URL('../../../../',import.meta.url).href;const {images}=await import(R+'tools/lib/emit-corpus.mjs');const {createRustEmitter}=await import(R+'modules/cork/src/emit-rust.js');const {placeTestWorkspace}=await import(R+'modules/cork/src/testing/workspace.fixture.js');await placeTestWorkspace();
+import {writeFileSync} from 'node:fs';const rust=createRustEmitter();const out=[];let n=0,all=0,ins=0,by=0;const uniq=new Set();
+for(const{file,code,entries}of images(32,400)){const from=rust.load(code);const ok=entries.filter(e=>{all++;const r=rust.emit(from,code.length,0x401000,e,1<<24)===0;if(r){ins+=rust.words[8];by+=rust.words[3];uniq.add(Buffer.from(rust.wasm()).toString('latin1'));}return r;});n+=ok.length;out.push({file,code:Buffer.from(code).toString('base64'),entries:ok});}
+console.log({n,all,distinct:uniq.size,ins:ins/n,bytes:by/n,most:rust.exports.arena_most()});writeFileSync(process.env.WORK+'/regions.json',JSON.stringify(out));
