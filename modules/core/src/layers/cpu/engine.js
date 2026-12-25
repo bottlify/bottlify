@@ -531,9 +531,9 @@ export function engineContractProblem(engineModule, url){
  * @typedef {{ length: number, write: (into: Uint8Array) => void }} Framed */
 
 /**
- * How the engine's records are kept, as they are or compressed. `compressedLength` is -1
- * for a body `unframe` reads whole, null where it is no record; `inflateRaw` reads any bytes.
- * @typedef {{ framing: (bytes: Uint8Array) => Framed,
+ * How a record is kept, as it is or compressed. `compressedLength`: -1 for one `unframe` reads
+ * whole, null for none. `inflateRaw`: of any bytes. `pieceKeys`: of what was added, in order.
+ * @typedef {{ framing: (bytes: Uint8Array) => Framed, pieceKeys: (key: string) => string[],
  *     unframe: (body: Uint8Array, room?: Uint8Array) => Uint8Array | null,
  *     unframeLater: (body: Uint8Array) => Promise<Uint8Array | null>,
  *     compressedLength: (body: Uint8Array) => number,
@@ -585,8 +585,9 @@ export function engineContractProblem(engineModule, url){
  *     promise settles, so a batch module is put from the run's memory where it was made, and
  *     its range given back then. A store without it is handed an array of its own. Optional.
  * @property {(key: string, bytes: Uint8Array) => Promise<void>} [append]  Adds the bytes to
- *     the end of a record, or makes one of them; `get` reads it whole. A map a run adds to
- *     (cork's blocks) is written by its additions, not whole at every flush. The bytes are the
+ *     a record, or makes one of them: behind it, or as a record of their own under the next of
+ *     `RecordFrames.pieceKeys`, which whoever reads it reads after it. A map a run adds to
+ *     (cork's blocks) is written by its additions, not whole at each. The bytes are the
  *     store's from the call on, as `put`'s are. Optional.
  * @property {(key: string) => void} [touch]  Counts a record as used without reading it (a
  *     module whose instance the run holds already). Optional.
