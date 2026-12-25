@@ -471,8 +471,8 @@ const onePiece = (address, length, into)=>{
     into.push(length);
 };
 
-test('a range is lent as it is, the pages it lies on held; pages that cannot be held lend'
-    + ' nothing', ()=>{
+test('a range is lent as it is, the pages it lies on held; a long one whose pages cannot be held'
+    + ' is not lent', ()=>{
     /** @type {[number, number][]} */
     const lent = [];
     const lender = /** @type {import('./lending.js').Lender} */ (/** @type {unknown} */ ({
@@ -498,7 +498,7 @@ test('a range is lent as it is, the pages it lies on held; pages that cannot be 
     assert.equal(locker.lendWhole(0x1800, 0, undefined, into), 0, 'nothing to lend');
     const refused = createLocker({ lender, pages: { hold: ()=>null } });
     into.clear();
-    assert.equal(refused.lendWhole(0, 1 << 20, undefined, into), 0);
+    assert.equal(refused.lendWhole(0, 2 << 20, undefined, into), 0);
     assert.deepEqual(into.slice(), [], 'pages that cannot be held are not lent');
     assert.equal(lent.length, 2, 'and not lent: a lend never sent would hold the stash');
 });
@@ -704,22 +704,24 @@ for (const missing of [0, 2])
         {
             h.gl('glGenBuffersARB', 1, 0x3800);
             h.gl('glBindBufferARB', GL.ARRAY_BUFFER, h.view.getUint32(0x3800, true));
-            h.write(0x10000, 0x8000, 0x5a);
+            // Longer than is copied where its pages cannot be held.
+            const length = 0x108000;
+            h.write(0x10000, length, 0x5a);
             const before = batches();
-            h.gl('glBufferDataARB', GL.ARRAY_BUFFER, 0x8000, 0x10000, GL.STATIC_DRAW);
-            assert.deepEqual(kept, [`65536 32768 before ${before} batches`,
+            h.gl('glBufferDataARB', GL.ARRAY_BUFFER, length, 0x10000, GL.STATIC_DRAW);
+            assert.deepEqual(kept, [`65536 ${length} before ${before} batches`,
                 `let go after ${before + 1}`]);
             h.gl('glEnableClientState', GL.VERTEX_ARRAY);
             h.gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
             h.gl('glDrawArrays', GL.TRIANGLES, 0, 3);
             h.play();
             const given = bufferWrites(h).map(bytes=>Buffer.from(bytes, 'base64'));
-            assert.ok(given.some(bytes=>bytes.equals(Buffer.alloc(0x8000, 0x5a))));
+            assert.ok(given.some(bytes=>bytes.equals(Buffer.alloc(length, 0x5a))));
             assert.ok(!given.some(bytes=>bytes.includes(0xee)));
             const { fences, unlent } = h.sent();
-            assert.deepEqual({ fences, unlent }, { fences: 1, unlent: 0x8000 });
+            assert.deepEqual({ fences, unlent }, { fences: 1, unlent: length });
             assert.equal(h.losses.length, missing > 0 ? 1 : 0);
-            missing > 0 && assert.match(h.losses[0], /2 frames of 32768 bytes at 0x10000/);
+            missing > 0 && assert.match(h.losses[0], /2 frames of 1081344 bytes at 0x10000/);
         }
         finally
         {
@@ -1181,6 +1183,33 @@ test('a range the program writes again before each lend is read is copied as it 
     assert.ok(lender.lend(0, STASH_BYTES, 'other', true) >= 0);
     assert.equal(locker.lendWhole(at, 16, 'arrays', sent), 16);
     assert.equal(closed.has(at), true);
+});
+
+test('a range whose pages cannot be held is copied as it is lent, up to a mebibyte, and where the'
+    + ' stash has room; else its call is fenced', async t=>{
+    const { run, ram, lending, placed, borrowing } = await lendingOver(STASH_BYTES);
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+        ramBytes: ram.length, lost: detail=>assert.fail(detail) });
+    const borrower = createBorrower(lending, placed, borrowing);
+    t.after(()=>{
+        lender.close();
+        borrower.close();
+    });
+    const pages = createPageHolds({ close: ()=>'closed', open: ()=>{},
+        lost: detail=>assert.fail(detail) });
+    const locker = createLocker({ lender, pages });
+    const sent = new NumberList();
+    ram.fill(5, 0x100, 0x100 + 9000);
+    assert.equal(locker.lendWhole(0x100, 9000, 'texels', sent), 9000);
+    ram.fill(0xee, 0x100, 0x100 + 9000);
+    const read = new Uint8Array(9000);
+    assert.ok(borrower.lends.copyInto(sent.at(2), read));
+    assert.deepEqual([...new Set(read)], [5], 'as it was lent');
+    assert.equal(locker.lendWhole(0, (1 << 20) + 1, 'texels', sent), 0, 'longer than is copied');
+    assert.ok(lender.lend(0, STASH_BYTES, 'other', true) >= 0, 'the stash full');
+    assert.equal(locker.lendWhole(0, 1 << 20, 'texels', sent), 0, 'no room');
+    assert.equal(sent.length, 3);
+    assert.equal(lender.diagnostics().stashRoomless, 1);
 });
 
 test('a stack lend made ahead cannot be published without room for its immediate copy',
