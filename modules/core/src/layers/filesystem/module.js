@@ -517,19 +517,20 @@ export function createFilesystemModule(){
             // relative path resolves to something even before anyone sets it.
             state.directories = createDirectoryState({ drive: [...state.drives.keys()][0] });
 
-            /** Where the last path resolved lies, for the next question of it.
-             * @type {{ resolved: object, tree: any, at: any } | null} */
-            let located = null;
+            /** Where each path lies that `resolve` answers again, for the next question of it.
+             * @type {WeakMap<object, { tree: any, drive: string, components: string[],
+             *     key: string }>} */
+            const located = new WeakMap();
             /**
              * @param {string} path
              * @param {boolean} [allowWildcard]
              */
             const locate = (path, allowWildcard = false)=>{
                 const resolved = resolveInView(path);
-                if (located !== null && located.resolved === resolved
-                    && located.tree === state.drives.get(resolved.drive))
+                const known = located.get(resolved);
+                if (known !== undefined && known.tree === state.drives.get(resolved.drive))
                 {
-                    return located.at;
+                    return known;
                 }
                 if (resolved.device)
                 {
@@ -558,7 +559,10 @@ export function createFilesystemModule(){
                     key: `${foldName(resolved.drive)}:${foldName(resolved.components.join('\\'))}`,
                 };
                 // Not a pattern's: only an enumeration may ask of one.
-                located = resolved.wildcard ? null : { resolved, tree, at };
+                if (!resolved.wildcard)
+                {
+                    located.set(resolved, at);
+                }
                 return at;
             };
 

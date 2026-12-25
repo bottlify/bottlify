@@ -876,6 +876,8 @@ export function withSystemLibraries(real, libraries, where = {}){
         return real;
     }
     const system = foldName(SYSTEM_DIRECTORY);
+    /** @param {string} name  folded @returns {string | null} */
+    const libraryNamed = name=>libraries().find(each=>foldName(each) === name) ?? null;
     /** @param {string} path @returns {string | null} the library's own spelling */
     const libraryAt = path=>{
         const cut = path.lastIndexOf('\\');
@@ -888,8 +890,7 @@ export function withSystemLibraries(real, libraries, where = {}){
         {
             return null;
         }
-        const name = foldName(path.slice(cut + 1));
-        return libraries().find(each=>foldName(each) === name) ?? null;
+        return libraryNamed(foldName(path.slice(cut + 1)));
     };
     /**
      * The program this build runs in place of a system one there (`SYSTEM_PROGRAMS`):

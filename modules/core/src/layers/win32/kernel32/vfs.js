@@ -666,12 +666,27 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             return operation();
         }
         catch (e){
-            const error = /** @type {any} */ (e);
-            if (!error?.code || !(error.code in ErrorCode))
-            {
-                throw error;
-            }
-            return fallback;
+            return refusedAs(e, fallback);
+        }
+    };
+    /** What stands for a refusal of the volume's; any other error is thrown on.
+     * @template T @param {any} error @param {T} fallback */
+    const refusedAs = (error, fallback)=>{
+        if (!error?.code || !(error.code in ErrorCode))
+        {
+            throw error;
+        }
+        return fallback;
+    };
+    /** `fs.stat`, null where it refuses: with no function made for a look at a name.
+     * @param {string} path */
+    const statAt = path=>{
+        try
+        {
+            return fs.stat(path);
+        }
+        catch (e){
+            return refusedAs(e, null);
         }
     };
 
@@ -1053,7 +1068,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          *             junction?: string, reparseTag?: number } | null}
          */
         stat(path){
-            const entry = attempt(()=>fs.stat(path), null);
+            const entry = statAt(path);
             return entry
                 ? { exists: true, isDirectory: Boolean(entry.directory), size: entry.size,
                     modified: entry.modified ?? 0, ...linked(entry), ...marks(entry),
@@ -1076,7 +1091,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {boolean} whether the name is there to carry them
          */
         setAttributes(path, attributes){
-            if (!attempt(()=>fs.stat(path), null))
+            if (!statAt(path))
             {
                 return false;
             }
@@ -1240,7 +1255,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          */
         open(path, mode){
             const existed = watches.size > 0 && (mode.create || mode.truncate)
-                ? attempt(()=>fs.stat(path), null) !== null : null;
+                ? statAt(path) !== null : null;
             refused = null;
             const node = attempt(()=>refusing(()=>fs.open(path, {
                 read: mode.read !== false,
@@ -1597,7 +1612,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {boolean}
          */
         remove(path){
-            const entry = attempt(()=>fs.stat(path), null);
+            const entry = statAt(path);
             if (!entry)
             {
                 return false;

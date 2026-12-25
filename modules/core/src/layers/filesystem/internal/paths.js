@@ -352,6 +352,9 @@ export function matchName(pattern, name){
     return from(0, 0);
 }
 
+/** The paths a process is known to have asked about lately (`resolve`). */
+const RECENT_PATHS = 8;
+
 /**
  * The process's current directory, kept the way Win32 keeps it: one current
  * drive, plus a directory remembered separately for every drive visited. That
@@ -365,10 +368,14 @@ export function createDirectoryState({ drive = 'C', directory = [] } = {}){
     /** @type {Map<string, string[]>} */
     const current = new Map([[drive.toUpperCase(), [...directory]]]);
     let active = drive.toUpperCase();
-    /** The last text resolved and what it came to, until a current directory moves: one call
-     * of a program asks the volume several things of one path.
-     * @type {{ text: string, resolved: ResolvedPath } | null} */
-    let last = null;
+    /** The last texts resolved and what each came to, until a current directory moves: one call
+     * of a program asks the volume several things of one path, and a program that looks for a
+     * file before every step looks for the same few.
+     * @type {{ text: string, resolved: Readonly<ResolvedPath> }[]} */
+    const recent = [];
+    /** The place of the one asked for last, and of the one let go of next. */
+    let last = 0;
+    let oldest = 0;
 
     return {
         drive: ()=>active,
@@ -387,7 +394,8 @@ export function createDirectoryState({ drive = 'C', directory = [] } = {}){
         setCurrent(letter, components){
             active = letter.toUpperCase();
             current.set(active, [...components]);
-            last = null;
+            recent.length = 0;
+            oldest = 0;
         },
 
         /**
@@ -398,9 +406,17 @@ export function createDirectoryState({ drive = 'C', directory = [] } = {}){
          * @returns {Readonly<ResolvedPath>}
          */
         resolve(text){
-            if (last !== null && last.text === text)
+            if (recent[last]?.text === text)
             {
-                return last.resolved;
+                return recent[last].resolved;
+            }
+            for (let at = 0; at < recent.length; at++)
+            {
+                if (recent[at].text === text)
+                {
+                    last = at;
+                    return recent[at].resolved;
+                }
             }
             const parsed = parsePath(text);
             const letter = parsed.drive ?? active;
@@ -413,7 +429,9 @@ export function createDirectoryState({ drive = 'C', directory = [] } = {}){
                 device: parsed.device,
                 wildcard: parsed.wildcard,
             });
-            last = { text, resolved };
+            last = oldest;
+            recent[last] = { text, resolved };
+            oldest = (oldest + 1) % RECENT_PATHS;
             return resolved;
         },
     };
