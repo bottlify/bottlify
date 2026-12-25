@@ -15,14 +15,16 @@ import { createCorkRuntime } from '../runtime/runtime.js';
 import { sharedCodeBytes } from '../runtime/shared-code.js';
 
 export const PAGES = 3;
-/** Functions a page, each with a word of data after it, all in the page's one range of code. */
-export const EACH = 6;
+/** Functions a page, each with a word of data after it, all in the page's one range of code but
+ * the last, whose end lies on the next page. */
+export const EACH = 7;
 export const FUNCTIONS = PAGES * EACH;
 const CODE = 0x100000;
 
 /** Where a function starts: its number then lies on a word, which one store writes whole.
  * @param {number} i */
-const startOf = i=>CODE + Math.floor(i / EACH) * 4096 + i % EACH * 128 + 3;
+const startOf = i=>CODE + Math.floor(i / EACH) * 4096 + (i % EACH === EACH - 1 ? 4091
+    : i % EACH * 128 + 3);
 
 /** The process's memory with its functions written, and where its executors' parts lie.
  * @param {number} executors */
@@ -69,7 +71,8 @@ export function openExecutor({ memory, executors, first, each, at }, index){
          * @param {number} i @param {number} value */
         patch(i, value){
             words[startOf(i) + 1 >> 2] = value;
-            runtime.codeWritten(startOf(i) + 1, 4);
+            // Eight bytes, the four after it as they were: over the page's edge in the last one.
+            runtime.codeWritten(startOf(i) + 1, 8);
         },
         /** A store into the data after a function. @param {number} i @param {number} value */
         data(i, value){

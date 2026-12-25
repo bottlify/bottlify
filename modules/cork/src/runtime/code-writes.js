@@ -87,6 +87,9 @@ export function createCodeWrites(state){
      * write dropped each region that ran into a stub there.
      */
     const STUB_WRITES = 2;
+    /** Stores within `volatileWindowMs` that change no region's bytes before their page goes whole:
+     * each costs a call out of translated code, a page made again its regions' forming. */
+    const KEPT_MOST = 256;
     /** By volatile page, when it is translated again. @type {Map<number, number>} */
     const volatileUntil = new Map();
     /**
@@ -328,6 +331,49 @@ export function createCodeWrites(state){
         records.filter(record=>sourcesChanged(sourcesOf(record), address, end));
 
     /**
+     * By page, the stores judged and found to change no region's bytes (`judged`): how many since
+     * `since`.
+     * @type {Map<number, { times: number, since: number }>}
+     */
+    const kept = new Map();
+    /**
+     * With other executors: the regions of a page that a store to `[address, end)` changed a byte
+     * of, each told by its hash, as no copy of its bytes is kept; or undefined where the page is to
+     * go whole, as one with data beside its code that is written on and on: each such store leaves
+     * translated code. A store another executor makes meanwhile marks the page after it, so it is
+     * looked at again (`shared-code.js`).
+     *
+     * @param {number} page @param {Set<RegionRecord>} on @param {number} address
+     * @param {number} end @returns {RegionRecord[] | undefined}
+     */
+    const judged = (page, on, address, end)=>{
+        const changed = [];
+        for (const record of on)
+        {
+            if (rt.facts.formedOf(record.facts, address, end)
+                && rt.facts.hash(record.facts, read) !== record.hash)
+            {
+                changed.push(record);
+            }
+        }
+        if (changed.length > 0)
+        {
+            return changed;
+        }
+        const at = nowMs();
+        let count = kept.get(page);
+        if (count === undefined)
+        {
+            kept.set(page, count = { times: 0, since: at });
+        }
+        if (at - count.since > settings.volatileWindowMs)
+        {
+            count.times = 0;
+            count.since = at;
+        }
+        return ++count.times > KEPT_MOST ? undefined : changed;
+    };
+    /**
      * Bytes at `[address, address + size)` were written while code stood on
      * their pages. A region goes when a byte it was made from now differs:
      * a program that writes its code over with the bytes already there -- a
@@ -370,14 +416,22 @@ export function createCodeWrites(state){
                 noteCode(page, on);
                 noteDrop(on);
             }
-            // With other executors beside this one a page goes whole, as before:
-            // their stores reach this one's regions only when it next looks
-            // (`takeCodeWrites`), and keeping regions across that gap is not
-            // yet judged by the executors' gate.
+            if (codeShared !== null && on !== undefined && on.size > 0)
+            {
+                const going = judged(page, on, address, end);
+                if (going === undefined || going.length > 0)
+                {
+                    invalidatePage(page, going);
+                    continue;
+                }
+                counts.storesKept++;
+                generation.set(page, (generation.get(page) ?? 0) + 1);
+                continue;
+            }
             // Walked rather than copied: every host write into a watched page
             // comes here, the arguments of every call into the guest among
             // them, and a copy of the page's regions per write was garbage.
-            let whole = codeShared !== null || on === undefined || on.size === 0;
+            let whole = on === undefined || on.size === 0;
             if (!whole && on !== undefined)
             {
                 for (const record of on)

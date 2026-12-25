@@ -152,3 +152,35 @@ export function eachPiece(words, at, first, each){
         each(start, start + words[helpers + 2 * i + 1]);
     }
 }
+
+/** Whether a byte of `[from, to)` is one the hash is taken over (`hashOfWords`).
+ * @param {Uint32Array} words @param {number} at @param {number} first
+ * @param {number} from @param {number} to */
+export function hashedIn(words, at, first, from, to){
+    for (let i = 0; i < words[at + BLOCKS]; i++)
+    {
+        if (words[first + 2 * i] < to && endAt(words, first + 2 * i) > from)
+        {
+            return true;
+        }
+    }
+    const tables = partAt(words, at, first, TABLES);
+    for (let i = 0; i < words[at + TABLES]; i++)
+    {
+        const start = words[tables + 3 * i] + (words[tables + 3 * i + 1] | 0) * 2 ** 32;
+        if (start < to && start + words[tables + 3 * i + 2] > from)
+        {
+            return true;
+        }
+    }
+    const helpers = partAt(words, at, first, HELPERS);
+    for (let i = 0; i < words[at + HELPERS]; i++)
+    {
+        const start = words[helpers + 2 * i];
+        if (start < to && start + words[helpers + 2 * i + 1] > from)
+        {
+            return true;
+        }
+    }
+    return false;
+}

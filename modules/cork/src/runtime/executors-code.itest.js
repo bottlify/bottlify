@@ -9,14 +9,14 @@
  * every other by its next look, whatever the others do meanwhile. Seeded patches of other bytes
  * and of the bytes already there, and stores to data between the functions of a page: in turns
  * on one thread, where what a run must answer is known exactly, and on two and three threads at
- * once. It says nothing of what is kept: a translation kept or made again answers the same.
+ * once. A translation kept or made again answers the same there; what is kept, the last test says.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { random } from '../testing/sequences.js';
-import { FUNCTIONS, PAGES, openExecutor, placeProgram } from '../testing/executors-code.js';
+import { EACH, FUNCTIONS, PAGES, openExecutor, placeProgram } from '../testing/executors-code.js';
 
 for (const executors of [2, 3])
 {
@@ -96,3 +96,37 @@ for (const executors of [2, 3])
             assert.ok(ran > 3000, `${ran} translations judged`);
         });
 }
+
+test('a store takes from every executor the translations of the bytes it changed, and no other of'
+    + ' their page until stores beside its code go on and on', async()=>{
+    const placed = placeProgram(2);
+    const all = [openExecutor(placed, 0), openExecutor(placed, 1)];
+    const [writer, other] = all;
+    const translated = ()=>all.map(one=>Array.from({ length: EACH }, (_, i)=>one.translated(i)));
+    const every = Array(EACH).fill(true);
+    const but = (/** @type {number} */ gone)=>every.map((_, i)=>i !== gone);
+    for (const one of all)
+    {
+        await one.translate(0);
+    }
+    assert.deepEqual(translated(), [every, every]);
+    writer.patch(2, 7);
+    assert.deepEqual(translated(), [but(2), every], 'the other has not looked');
+    other.look();
+    assert.deepEqual(translated(), [but(2), but(2)]);
+    for (const one of all)
+    {
+        await one.translate(0);
+        assert.equal(one.run(2), 7);
+    }
+    writer.patch(3, writer.numberOf(3));
+    writer.data(4, 5);
+    other.look();
+    assert.deepEqual(translated(), [every, every], 'the bytes there again, and data');
+    for (let i = 0; i < 1000; i++)
+    {
+        writer.data(4, i);
+    }
+    assert.deepEqual(translated(), [every.map(()=>false), every]);
+    all.forEach(({ runtime })=>runtime.releaseModules?.());
+});

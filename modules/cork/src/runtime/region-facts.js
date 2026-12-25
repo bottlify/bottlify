@@ -15,8 +15,8 @@ import { Tables } from './layout.js';
 import { PAGE_MASK, PAGE_SHIFT } from './paged-words.js';
 import { CLOSED as RECORD_CLOSED, LABELS as RECORD_LABELS, countOf, placeOf }
     from './record-words.js';
-import { BLOCKS, FORMABLE, OWN, READ, SHARED, eachPiece, hashOfWords, holdsIn, listOf, one, pagesBy,
-    partAt, spansOf } from './region-words.js';
+import { BLOCKS, FORMABLE, OWN, READ, SHARED, eachPiece, hashOfWords, hashedIn, holdsIn, listOf,
+    one, pagesBy, partAt, spansOf } from './region-words.js';
 import { SUMMARY_PARTS } from './summary.js';
 import { createWordRuns } from './word-runs.js';
 
@@ -163,6 +163,12 @@ export function createRegionFacts(run){
             const at = facts & PAGE_MASK;
             eachPiece(wordsAt(facts), at, at + HEADER, (start, end)=>
                 granulesOf(start, end, each));
+        },
+        /** Whether a byte of `[from, to)` is among those it was formed of (`hash`).
+         * @param {number} facts @param {number} from @param {number} to */
+        formedOf(facts, from, to){
+            const at = facts & PAGE_MASK;
+            return hashedIn(wordsAt(facts), at, at + HEADER, from, to);
         },
         /** The hash of the bytes it was formed of, as they are now.
          * @param {number} facts @param {(address: number) => number} read */

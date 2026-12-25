@@ -64,7 +64,7 @@ meet(0);
 for (let step = 0; step < steps && wrong.length < 5; step++)
 {
     const what = next();
-    const mine = index + threads * pick(FUNCTIONS / threads);
+    const mine = index + threads * pick(Math.floor(FUNCTIONS / threads));
     if (what < 0.3)
     {
         const value = Atomics.load(said, mine) + (what < 0.15 ? 1 : 0);
