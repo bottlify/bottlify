@@ -33,7 +33,7 @@ import { ByteWindow, GuestSpan, noteRead, putBytes, putRows, viewOf as spanOf }
     from '../internal/guest-span.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import {
-    D3D10_BIND, D3D10_MAP,
+    D3D10_BIND, D3D10_CPU_ACCESS, D3D10_MAP,
     D3D10_BLEND, D3D10_BLEND_OP, D3D10_CLEAR, D3D10_COMPARISON, D3D10_CULL_MODE,
     D3D10_DEPTH_WRITE_MASK, D3D10_FILL_MODE, D3D10_FILTER, D3D10_FILTER_ANISOTROPIC_BIT,
     D3D10_FILTER_COMPARISON_BIT, D3D10_INPUT_CLASSIFICATION, D3D10_PRIMITIVE_TOPOLOGY,
@@ -141,6 +141,13 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  * @property {(address: number) => void} [free]
  * @property {import('../../../system/port.js').Port} memory  the memory those bytes lie in: an unmap
  *     reads directly into the resource's retained storage
+ * @property {import('../../../system/port.js').Port} [unseen]  the same memory for bytes the
+ *     device that draws reads out of it later, by a call that says so: a recording tells it nothing
+ * @property {(address: number, length: number) => boolean} [reading]  a recording's: whether a
+ *     call made reads the range in place and is not played yet
+ * @property {(address: number) => void} [keeps]  a recording's: the bytes a call hands over there
+ *     are taken here, and the device that draws does not read them
+ * @property {() => void} [playedFirst]  has the call being made return only once it is played
  * @property {(address: number, length: number) => ({ take: (address: number,
  *     length: number) => number[] } | null)} [watchWrites]
  *     the pages of a range written since the last look, where the engine says
@@ -1237,7 +1244,8 @@ export function createRenderer(services){
      *     storages: { base: number, tracked: any }[] } | null}
      */
     const guestStorageOf = (desc, length)=>{
-        if (!services.guest || (desc.CPUAccessFlags ?? 0) === 0 || length === 0
+        const guest = services.guest;
+        if (!guest || (desc.CPUAccessFlags ?? 0) === 0 || length === 0
             || (desc.Usage !== D3D10_USAGE.DYNAMIC && desc.Usage !== D3D10_USAGE.STAGING))
         {
             return null;
@@ -1247,9 +1255,19 @@ export function createRenderer(services){
         {
             return null;
         }
-        services.guest.memory.fill(storage.base, 0, length);
+        const { memory, unseen = memory } = /** @type {GuestStorage} */ (guest);
+        (writtenAlone(desc) ? unseen : memory).fill(storage.base, 0, length);
         return { ...storage, length, storages: [storage] };
     };
+
+    /**
+     * Whether a resource is one the program fills and copies out of, and never reads: its bytes
+     * stay where it writes them (`lent`), and a copy takes them from there.
+     *
+     * @param {any} desc
+     */
+    const writtenAlone = desc=>desc.Usage === D3D10_USAGE.STAGING
+        && desc.CPUAccessFlags === D3D10_CPU_ACCESS.WRITE;
 
     /**
      * A span of guest memory for a resource's bytes, and the watch over the
@@ -1268,6 +1286,11 @@ export function createRenderer(services){
         const watch = guest.watchWrites?.(base, length) ?? null;
         return { base, tracked: watch ? { watch, dirty: pageMarksOf(base, length) } : null };
     };
+
+    /** Bytes of a resource where the program writes them.
+     * @param {any} backing @param {number} at @param {number} length */
+    const spanIn = (backing, at, length)=>new GuestSpan(
+        /** @type {GuestStorage} */ (services.guest).memory, backing.guest.base + at, length);
 
     /**
      * What a map of a guest-backed subresource hands out: its address, after
@@ -1309,7 +1332,12 @@ export function createRenderer(services){
      * @param {number} pitch @param {number} slicePitch
      */
     const guestGiven = (backing, at, geometry, data, pitch, slicePitch)=>{
-        const guest = /** @type {GuestStorage} */ (services.guest);
+        const { memory, unseen = memory, keeps } = /** @type {GuestStorage} */ (services.guest);
+        const into = backing.lent ? unseen : memory;
+        if (backing.lent && data instanceof GuestSpan)
+        {
+            keeps?.(data.address);
+        }
         const { rowPitch, depthPitch } = geometry;
         const room = passingRoom(geometry.rows, rowPitch);
         const most = Math.floor(room.bytes.length / rowPitch);
@@ -1322,7 +1350,7 @@ export function createRenderer(services){
                     const rows = Math.min(most, geometry.rows - row);
                     putRows(room.bytes, 0, rowPitch, data, z * slicePitch + row * pitch, pitch,
                         rowPitch, rows);
-                    guest.memory.setBytes(backing.guest.base + at + z * depthPitch + row * rowPitch,
+                    into.setBytes(backing.guest.base + at + z * depthPitch + row * rowPitch,
                         room.bytes, 0, rows * rowPitch);
                 }
             }
@@ -1473,6 +1501,68 @@ export function createRenderer(services){
     };
 
     /**
+     * A resource's bytes, the program's alone until now (`lent`), taken into the device's own:
+     * something else is to write it, and the program never reads what that is.
+     *
+     * @param {any} backing
+     */
+    const keepHere = backing=>{
+        if (!backing.lent)
+        {
+            return;
+        }
+        backing.lent = false;
+        const { memory } = /** @type {GuestStorage} */ (services.guest);
+        const { base, length, tracked } = backing.guest;
+        // What it writes from here on is told from what is taken now.
+        tracked && writtenSpans(tracked, base, length, 0, length);
+        if (services.side === 'recorded')
+        {
+            noteRead(new GuestSpan(memory, base, length));
+            return;
+        }
+        backing.inGuest = false;
+        putBytes(backing.bytes, 0, spanIn(backing, 0, length));
+    };
+
+    /**
+     * What a copy out of a resource whose bytes are the program's alone reads there: lent, by a
+     * recording, for the one that makes the copy.
+     *
+     * @param {any} source @param {number} subresource @param {Box | null} box  null for all of it
+     */
+    const noteCopied = (source, subresource, box)=>{
+        const backing = backingOf(source);
+        if (!backing.lent || services.side !== 'recorded')
+        {
+            return;
+        }
+        const { memory } = /** @type {GuestStorage} */ (services.guest);
+        const at = backing.guest.base + startOf(source, subresource);
+        const geometry = levelOf(source, subresource);
+        if (box === null)
+        {
+            noteRead(new GuestSpan(memory, at, geometry.depthPitch * geometry.depth));
+            return;
+        }
+        if (source.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
+        {
+            const end = Math.min(box.right, backing.size);
+            end > box.left && noteRead(new GuestSpan(memory, at + box.left, end - box.left));
+            return;
+        }
+        const region = blocksOf(backing.layout, geometry, box);
+        const { rowPitch, depthPitch } = geometry;
+        const first = region.front * depthPitch + region.top * rowPitch + region.left;
+        const end = (region.front + region.depth - 1) * depthPitch
+            + (region.top + region.rows - 1) * rowPitch + region.left + region.rowBytes;
+        if (region.depth > 0 && region.rows > 0 && end > first)
+        {
+            noteRead(new GuestSpan(memory, at + first, end - first));
+        }
+    };
+
+    /**
      * What a buffer's GPU copy may be used as: everything a binding may make it.
      *
      * @param {any} desc
@@ -1562,6 +1652,10 @@ export function createRenderer(services){
                 {
                     return mapped ??= this.gpu.bytes(0, length);
                 }
+                if (this.lent)
+                {
+                    keepHere(this);
+                }
                 if (!held)
                 {
                     if (forgotten)
@@ -1604,8 +1698,11 @@ export function createRenderer(services){
         const elsewhere = services.side === 'recorded';
         backing.unkept = buffer ? (elsewhere || !!backend) && !keptBuffer(resource)
             : elsewhere && !mappable(resource);
+        // The program's writes alone, read where it made them by a copy out of it, on every side;
+        // until something is copied into it (`keepHere`).
+        backing.lent = backing.guest !== null && writtenAlone(desc);
         // What a program maps lies in its memory: a recorded device keeps no other copy.
-        backing.inGuest = elsewhere && backing.guest !== null;
+        backing.inGuest = backing.lent || (elsewhere && backing.guest !== null);
         if (!backend)
         {
             backings.set(resource, backing);
@@ -2116,8 +2213,10 @@ export function createRenderer(services){
         const backing = backingOf(resource);
         const geometry = levelOf(resource, subresource);
         const at = startOf(resource, subresource);
+        const length = geometry.depthPitch * geometry.depth;
         return {
-            bytes: backing.bytes.subarray(at, at + geometry.depthPitch * geometry.depth),
+            bytes: backing.lent ? spanIn(backing, at, length)
+                : backing.bytes.subarray(at, at + length),
             rowPitch: geometry.rowPitch,
             depthPitch: geometry.depthPitch,
             level: geometry,
@@ -2424,6 +2523,11 @@ export function createRenderer(services){
         return geometry.depthPitch * geometry.depth;
     };
 
+    /** Whether a copy not played yet reads a range of a resource where the program writes it.
+     * @param {any} backing @param {number} address @param {number} length */
+    const stillRead = (backing, address, length)=>backing.lent === true
+        && services.guest?.reading?.(address, length) === true;
+
     /** What `mapInGuest` answers, read before the next map. */
     const IN_GUEST = { data: null, rowPitch: 0, depthPitch: 0, address: 0, bytes: 0 };
     /**
@@ -2442,6 +2546,11 @@ export function createRenderer(services){
         IN_GUEST.depthPitch = geometry.depthPitch;
         IN_GUEST.address = backing.guest.base + startOf(resource, subresource);
         IN_GUEST.bytes = lengthOf(resource, subresource);
+        // As on Windows, a map waits until a copy out of it was made.
+        if (stillRead(backing, IN_GUEST.address, IN_GUEST.bytes))
+        {
+            services.guest?.playedFirst?.();
+        }
         return IN_GUEST;
     };
 
@@ -2452,6 +2561,11 @@ export function createRenderer(services){
      * @param {any} resource @param {any} backing @param {number} subresource
      */
     const unmapInGuest = (resource, backing, subresource)=>{
+        if (backing.lent)
+        {
+            // Read by the copy that takes it.
+            return;
+        }
         const at = startOf(resource, subresource);
         const length = lengthOf(resource, subresource);
         if (backing.texture)
@@ -2770,7 +2884,8 @@ export function createRenderer(services){
         const from = backingOf(source);
         const to = backingOf(destination);
         asLoss('a copy', ()=>{
-            /** @param {Uint8Array} bytes @param {number} at */
+            const given = from.lent ? spanIn(from, 0, from.size) : from.bytes;
+            /** @param {import('../internal/guest-span.js').ByteSource} bytes @param {number} at */
             const put = (bytes, at)=>{
                 if (to.unkept)
                 {
@@ -2782,7 +2897,7 @@ export function createRenderer(services){
             };
             if (!from.readback && !to.readback)
             {
-                put(from.bytes, left);
+                put(given, left);
                 return;
             }
             // The bytes a frame under way brings come first. The program may write the source
@@ -2790,7 +2905,7 @@ export function createRenderer(services){
             const room = from.readback ? null : holds('d3d10/passing', size, true);
             if (room)
             {
-                putBytes(room.bytes, 0, from.bytes, left, size);
+                putBytes(room.bytes, 0, given, left, size);
             }
             const bytesOf = ()=>(room ? room.bytes : from.bytes.subarray(left, left + size));
             if (to.gpu)
@@ -6345,6 +6460,7 @@ export function createRenderer(services){
                     services.guest?.free?.(storage.base);
                 }
                 backing.guest = null;
+                backing.lent = false;
                 backing.guestReleased = true;
                 // Where it lay went; the device that draws has what it held.
                 resource.playedHolds ||= services.side !== undefined
@@ -6389,6 +6505,11 @@ export function createRenderer(services){
                 const source = initialData[index];
                 if (!source || !source.pSysMem)
                 {
+                    continue;
+                }
+                if (backing.lent && services.side === 'played')
+                {
+                    // Where the program's device put them.
                     continue;
                 }
                 if (backing.inGuest)
@@ -6643,6 +6764,8 @@ export function createRenderer(services){
         copySubresourceRegion(destination, destinationSubresource, at, source, sourceSubresource,
             box)
         {
+            keepHere(backingOf(destination));
+            noteCopied(source, sourceSubresource, box);
             if (playedCopy(destination, source))
             {
                 return;
@@ -6676,14 +6799,19 @@ export function createRenderer(services){
          * @param {any} source
          */
         copyResource(destination, source){
+            const from = backingOf(source);
+            const to = backingOf(destination);
+            const count = (source.desc.MipLevels ?? 1) * from.layout.slices;
+            keepHere(to);
+            for (let index = 0; index < count; index++)
+            {
+                noteCopied(source, index, null);
+            }
             if (playedCopy(destination, source))
             {
                 return;
             }
-            const from = backingOf(source);
-            const to = backingOf(destination);
-            const count = (source.desc.MipLevels ?? 1) * from.layout.slices;
-            if (to.unkept || from.unkept || from.readback || to.readback
+            if (to.unkept || from.unkept || from.lent || from.readback || to.readback
                 || (backend && gpuWritten(source)))
             {
                 for (let index = 0; index < count; index++)
@@ -7086,6 +7214,7 @@ export function createRenderer(services){
          * @param {any} destination @param {number} offset @param {any} view
          */
         copyStructureCount(destination, offset, view){
+            keepHere(backingOf(destination));
             if (!backend)
             {
                 return;
@@ -7432,6 +7561,18 @@ export function createRenderer(services){
                 return chain;
             }
             return submit(null);
+        },
+
+        /**
+         * Whether a map would wait for a copy out of the subresource that is not made yet.
+         *
+         * @param {any} resource @param {number} subresource
+         */
+        stillRead(resource, subresource){
+            const backing = backings.get(resource);
+            return backing?.lent === true && stillRead(backing,
+                backing.guest.base + startOf(resource, subresource),
+                lengthOf(resource, subresource));
         },
 
         /**
