@@ -14,15 +14,14 @@
 import { X87 } from '../decode/table.js';
 import { HALT, random } from './sequences.js';
 
-/** The environment's and the whole state's: no part of what an emitter carries at first. */
-const ENVIRONMENT = new Set(['fnstenv', 'fldenv', 'fnsave', 'frstor', 'fbld']);
-/** Every other x87 instruction: its first byte, and its second or the row of its memory form.
+/** Every x87 instruction but `fbld`, which no emitter carries: its first byte, and its second or
+ * the row of its memory form.
  * @type {{ op: string, escape: number, second: number, memory: boolean }[]} */
 const FORMS = X87.flatMap(({ mem, reg }, k)=>[
     ...mem.map((entry, row)=>({ entry, second: row, memory: true })),
     ...Object.entries(reg).map(([second, entry])=>({ entry, second: Number(second),
         memory: false })),
-].flatMap(({ entry, ...form })=>(entry && !ENVIRONMENT.has(entry.op)
+].flatMap(({ entry, ...form })=>(entry && entry.op !== 'fbld'
     ? [{ op: entry.op, escape: 0xd8 + k, ...form }] : [])));
 const FORM_OPS = [...new Set(FORMS.map(({ op })=>op))];
 /** The values a program's expressions keep on the stack from one to another. */
@@ -89,6 +88,12 @@ export function integerProgram(seed, length, x87 = 0, rest = 0){
             ()=>[...prefix, 0x0f, [0xbc, 0xbd][below(2)], ...either(written())],
             ()=>[...prefix, 0x0f, bits, ...either(written())],
             ()=>[...prefix, 0x0f, 0xba, ...either(4 + below(4)), below(64)],
+            // A bit tested for the branch after it, a move between them, the flags dead or not.
+            ()=>[...prefix, 0x0f, ...next() < 0.5 ? [0xa3, ...either(written())]
+                : [0xba, ...either(4), below(32)],
+            ...next() < 0.3 ? [0x8b, ...memory(written())] : [],
+            0x72 | below(2), 2, 0x89, 0xc0 | written() << 3 | written(),
+            ...next() < 0.7 ? [0x85, 0xc0] : []],
             ()=>[0x0f, 0xc8 | written()],
             ()=>[...prefix, 0x86 | wide, ...either(written())],
             ()=>[0x90 | written()],

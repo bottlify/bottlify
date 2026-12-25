@@ -225,6 +225,9 @@ impl Body {
 
     #[inline(always)]
     pub fn byte(&mut self, value: u8) -> &mut Self {
+        if self.size == self.bytes.len() {
+            crate::out_of_room();
+        }
         self.bytes[self.size] = value;
         self.size += 1;
         self
@@ -255,6 +258,9 @@ impl Body {
     }
 
     pub fn raw(&mut self, bytes: &[u8]) -> &mut Self {
+        if self.size + bytes.len() > self.bytes.len() {
+            crate::out_of_room();
+        }
         self.bytes.items_mut()[self.size..self.size + bytes.len()].copy_from_slice(bytes);
         self.size += bytes.len();
         self

@@ -27,6 +27,8 @@ const LEFT = Object.freeze(['precise', 'undo', 'watchWrites', 'checkReads', 'che
     'blockProfile', 'countTransfers', 'markBlocks', 'expansion']);
 /** What a function's words are, from the answer's sixteenth. */
 const FUNCTIONS = 16, FUNCTION_WORDS = 8;
+/** The last reason, for which a region is tried once more with tables eight times over. */
+const ROOM = WHY[7], ROOMY = 1 << 15;
 const NO_COUNTS = new Map();
 const NO_LABELS = new Set();
 
@@ -109,7 +111,7 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
             | (precision === 'narrow' ? 1024 : 0)
             | (context.features.defaultNaNNegative ? 0 : 2048)
             | (precision === 'narrow' && options.floats ? 4096 : 0)
-            | (context.atomic === true ? 8192 : 0),
+            | (context.atomic === true ? 8192 : 0) | (context.features.tailCalls ? 16384 : 0),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
@@ -212,18 +214,12 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
         return m.defined(regionType, declared, body, NONE_WRITTEN, at, undefined);
     };
 
-    /** Emits a region into the module, or says why not.
-     * @param {any} context @param {Region} region @param {EmitOptions} options */
-    const emit = (context, region, options)=>{
-        const { entryTop = 0, copies = true, frameFallback = 0, ownWindows = false } = options;
-        const why = ownWindows || frameFallback & FrameFallback.CLOSED ? 'frames'
-            : leftFor(context);
-        if (why !== null)
-        {
-            return why;
-        }
-        const { m } = context;
+    /** Has the Rust emit a region: null, or why not. `more` is of the configuration's flags.
+     * @param {any} context @param {Region} region @param {any} options @param {boolean} copies
+     * @param {number} more @returns {string | null} */
+    const run = (context, region, options, copies, more)=>{
         configure(context, options);
+        view[config] |= more;
         const at = put(region, context);
         if (typeof at === 'string')
         {
@@ -244,10 +240,29 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
                 : `${String.fromCharCode(...bytes.subarray(words[2], words[2] + words[3]))}:${
                     words[1]}`}`;
         }
-        if (words[0] !== 0)
+        return words[0] === 0 ? null : words[0] === 1 || words[0] === 5
+            ? `${WHY[words[0]]}: ${OPERATIONS[words[1]]}` : WHY[words[0]];
+    };
+
+    /** Emits a region into the module, or says why not.
+     * @param {any} context @param {Region} region @param {EmitOptions} options */
+    const emit = (context, region, options)=>{
+        const { entryTop = 0, copies = true, frameFallback = 0, ownWindows = false } = options;
+        const why = ownWindows || frameFallback & FrameFallback.CLOSED ? 'frames'
+            : leftFor(context);
+        if (why !== null)
         {
-            return words[0] === 1 || words[0] === 5
-                ? `${WHY[words[0]]}: ${OPERATIONS[words[1]]}` : WHY[words[0]];
+            return why;
+        }
+        const { m } = context;
+        let refused = run(context, region, options, copies, 0);
+        if (refused === ROOM)
+        {
+            refused = run(context, region, options, copies, ROOMY);
+        }
+        if (refused !== null)
+        {
+            return refused;
         }
         const inHash = context.hash === true;
         const two = words[14] === 2;

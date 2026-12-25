@@ -9,8 +9,8 @@
 //! the empty mask left unwritten while they are known, a way out's and an edge's moves.
 //!
 //! Compiled for single precision its arithmetic may be in floats (`Singles`), where what comes
-//! out is what the processor makes. Left to the other emitter: exact exceptions (`precise`), MMX
-//! in the same region, and the environment's loads and stores.
+//! out is what the processor makes. Left to the other emitter: exact exceptions (`precise`) and
+//! MMX in the same region.
 
 use crate::arena::{Arena, T};
 use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, STORE, STORE_16};
@@ -921,6 +921,11 @@ impl Emitter<'_> {
         };
         self.x87_form(&mut form, live);
         self.x87_finish(&form);
+        if matches!(one.op, FLDENV | FRSTOR) {
+            // The top it set is known only as the code runs, and a block is compiled for one.
+            self.exit_at(one.next() as u64, exit::UNTRANSLATED, 0);
+            self.dead = true;
+        }
     }
 
     /// The registers' values in their f64 locals again, the floats kept beside them.
@@ -1087,13 +1092,9 @@ impl Emitter<'_> {
             FNCLEX => {
                 self.b.get(local::X87_STATUS).i32(0x7f00).op(op::AND).set(local::X87_STATUS);
             }
-            FNINIT => {
-                self.b.i32(0).set(local::X87_TOP);
-                self.b.i32(0xff).set(local::X87_EMPTY);
-                self.b.i32(0).set(local::X87_STATUS);
-                self.b.i32(DEFAULT_CONTROL).set(local::X87_CONTROL);
-                self.x87.checked_precision = -1;
-            }
+            FNINIT => self.x87_reset(),
+            FNSTENV | FNSAVE => self.store_environment(cx, dst),
+            FLDENV | FRSTOR => self.load_environment(cx, dst),
             FLD => {
                 self.guard(cx, false);
                 if self.form_in_floats(cx) {
@@ -1333,6 +1334,89 @@ impl Emitter<'_> {
             op if arithmetic_of(op).is_some() => self.compute(cx),
             _ => self.nope(Why::Operation, one.op as u32),
         }
+    }
+
+    fn x87_reset(&mut self) {
+        self.b.i32(0).set(local::X87_TOP);
+        self.b.i32(0xff).set(local::X87_EMPTY);
+        self.b.i32(0).set(local::X87_STATUS);
+        self.b.i32(DEFAULT_CONTROL).set(local::X87_CONTROL);
+        self.x87.checked_precision = -1;
+    }
+
+    /// The control, status and tag words, no pointers, and with `fnsave` the eight registers in
+    /// the stack's order as ten-byte values, the unit left as `fninit` does.
+    fn store_environment(&mut self, cx: &Form, dst: &Operand) {
+        const HIGH: i32 = 0xffff0000u32 as i32;
+        let ram = self.cfg.ram_base;
+        self.x87.relaxed_reads += 1;
+        self.prepare(dst, PLAIN);
+        self.note_store(dst.size);
+        self.b.get(local::ADDR).get(local::X87_CONTROL).i32(HIGH).op(op::OR);
+        self.store_guest(STORE, ram);
+        self.b.get(local::ADDR).get(local::X87_STATUS).i32(!0x3800).op(op::AND)
+            .i32(cx.top() << 11 | HIGH).op(op::OR);
+        self.store_guest(STORE, ram + 4);
+        // Two bits a physical register: valid 0, zero 1, infinite or NaN 2, empty 3.
+        self.b.i32(HIGH).set(local::T1);
+        for k in 0..8 {
+            let register = self.x87.base + slot_of(cx.state, k) as u32;
+            self.b.i32(3).i32(1).i32(2).i32(0);
+            self.b.get(register).get(register).op(f64s::SUB).f64(0.0).op(f64s::NE).op(op::SELECT);
+            self.b.get(register).f64(0.0).op(f64s::EQ).op(op::SELECT);
+            self.b.get(local::X87_EMPTY).i32(1 << k).op(op::AND).op(op::SELECT);
+            self.b.i32(2 * k).op(op::SHL).get(local::T1).op(op::OR).set(local::T1);
+        }
+        self.b.get(local::ADDR).get(local::T1);
+        self.store_guest(STORE, ram + 8);
+        for (offset, word) in [(12, 0), (16, 0), (20, 0), (24, HIGH)] {
+            self.b.get(local::ADDR).i32(word);
+            self.store_guest(STORE, ram + offset);
+        }
+        if cx.one.op == FNSAVE {
+            for i in 0..8 {
+                let register = self.st(cx, i);
+                self.b.get(register).get(local::ADDR).i32(28 + 10 * i).op(op::ADD);
+                self.placed_address();
+                self.b.call(self.cfg.f64_to_f80);
+            }
+            self.x87_reset();
+        }
+    }
+
+    /// The environment back, and with `frstor` the registers into their physical places.
+    fn load_environment(&mut self, cx: &Form, src: &Operand) {
+        let ram = self.cfg.ram_base;
+        self.prepare(src, PLAIN);
+        self.b.get(local::ADDR);
+        self.load_guest(LOAD_16U, ram);
+        self.b.set(local::X87_CONTROL);
+        self.x87.checked_precision = -1;
+        self.b.get(local::ADDR);
+        self.load_guest(LOAD_16U, ram + 4);
+        self.b.set(local::T1);
+        self.b.get(local::T1).i32(!0x3800).op(op::AND).set(local::X87_STATUS);
+        self.b.get(local::T1).i32(11).op(op::SHR_U).i32(7).op(op::AND).set(local::X87_TOP);
+        self.b.get(local::ADDR);
+        self.load_guest(LOAD_16U, ram + 8);
+        self.b.set(local::T2);
+        self.b.i32(0).set(local::X87_EMPTY);
+        for k in 0..8 {
+            self.b.get(local::T2).i32(2 * k).op(op::SHR_U).i32(3).op(op::AND).i32(3).op(op::EQ)
+                .i32(k).op(op::SHL).get(local::X87_EMPTY).op(op::OR).set(local::X87_EMPTY);
+        }
+        if cx.one.op == FLDENV {
+            return;
+        }
+        for k in 0..8 {
+            // Physical register k holds ST((k - top) & 7).
+            self.b.i32(k).get(local::X87_TOP).op(op::SUB).i32(7).op(op::AND).i32(10).op(op::MUL);
+            self.b.get(local::ADDR).op(op::ADD).i32(28).op(op::ADD);
+            self.placed_address();
+            let register = self.x87.base + slot_of(cx.state, k) as u32;
+            self.b.call(self.cfg.f80_to_f64).set(register);
+        }
+        self.b.i32(0xff).set(local::X87_DIRTY);
     }
 
     /// Stores a word local at a plain operand.
