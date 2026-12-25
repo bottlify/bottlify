@@ -621,6 +621,6 @@ test('large regions, dense in stores and branches: a worker\'s room does for eve
             return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
         });
         emitFirstBy(null);
-        sameByRust(asked, asked.map(emit=>emit()), RUST_BYTES);
+        sameByRust(asked, asked.map(emit=>emit()), { room: RUST_BYTES });
     });
 });
