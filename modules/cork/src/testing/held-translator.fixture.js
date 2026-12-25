@@ -19,6 +19,8 @@ export function heldTranslator(){
         held,
         ready: ()=>answer?.({ ready: true }),
         lose: ()=>lost?.('gone'),
+        /** Answers a batch as it says. @param {any} data */
+        answer: data=>answer?.(data),
         /** Answers the last batch with none. */
         fail: ()=>answer?.({ id: held.at(-1).id, message: 'failed' }),
         adapter: {

@@ -13,6 +13,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { heldTranslator } from '../testing/held-translator.fixture.js';
 import { machine, piece } from '../testing/seeded-pieces.js';
+import { resultsOf } from '../testing/batch-results.fixture.js';
+import { relinkBatch } from './emit-built.js';
 
 const COUNT = 24;
 /** @param {number} i */
@@ -196,3 +198,73 @@ test('a store with none of them is asked for a key as it waits and as it is form
             await m.runtime.flush();
         }
     });
+
+test('a hit that takes the place of a region a relink has out stays, and the chunk\'s function for'
+    + ' it goes unused', async()=>{
+    // Each piece is stored whole and as its loop alone; `whole` has the loop's entry too.
+    const loopOf = (/** @type {number} */ i)=>startOf(i) + 10;
+    const apart = { translateOnce: false, relinkQuiet: 0 };
+    const kept = storeNow();
+    for (const at of [loopOf, startOf])
+    {
+        const m = program(kept.store, apart);
+        ALL.forEach(i=>m.runtime.noteHot(at(i), 0, 9));
+        await goOn(m, 20);
+        assert.ok(ALL.every(i=>m.runtime.entryOf(at(i)) >= 0));
+        await m.runtime.flush();
+    }
+    const m = program(kept.store, { ...apart, worker: true, translators: 0, relinkAfter: 1,
+        relinkRegions: COUNT, relinkUnrun: true });
+    const translator = heldTranslator();
+    const figures = ()=>/** @type {any} */ (m.runtime.diagnostics());
+    const functionAt = (/** @type {number} */ at)=>{
+        const { entry, linked, hash } = /** @type {any} */ (m.runtime)
+            .recordOf(m.runtime.entryOf(at));
+        return { entry, linked, hash };
+    };
+    try
+    {
+        m.runtime.attachTranslator?.(translator.adapter);
+        translator.ready();
+        const half = ALL.slice(0, COUNT / 2);
+        half.forEach(i=>m.runtime.noteHot(loopOf(i), 0, 2));
+        for (let turns = 0; turns < 300 && translator.held.length === 0; turns++)
+        {
+            await goOn(m, 1);
+        }
+        const [chunk] = translator.held;
+        assert.ok(chunk?.relink.from !== undefined, 'a relink\'s chunk is out');
+        const out = chunk.relink.jobs.map((/** @type {any} */ job)=>job.entry);
+        assert.ok(out.includes(loopOf(0)) && out.includes(loopOf(1)));
+        // Two of its regions give way meanwhile to hits that have their entries.
+        const given = [0, 1];
+        given.forEach(i=>m.runtime.noteHot(startOf(i), 0, 2));
+        await goOn(m, 30);
+        given.forEach(i=>assert.deepEqual([functionAt(startOf(i)).entry,
+            functionAt(loopOf(i)).entry], [startOf(i), startOf(i)], 'the whole one runs'));
+        const before = given.map(i=>functionAt(loopOf(i)));
+        const batch = relinkBatch(chunk.relink, chunk.layout, chunk.features, chunk.options);
+        assert.ok(resultsOf(batch).every(one=>one.ok));
+        translator.answer({ id: chunk.id, batch, compiled: new WebAssembly.Module(
+            /** @type {Uint8Array<ArrayBuffer>} */ (batch.module)) });
+        await goOn(m, 30);
+        assert.equal(figures().relinked, out.length - given.length, 'the others moved');
+        assert.deepEqual(given.map(i=>functionAt(loopOf(i))), before, 'and these did not');
+        half.filter(i=>!given.includes(i)).forEach(i=>assert.equal(functionAt(loopOf(i)).linked,
+            true));
+        const { batch: { modules, regions }, relinked } = figures().heldKinds;
+        assert.deepEqual([modules, regions, relinked.modules, relinked.regions], [1, given.length,
+            1, out.length - given.length], 'the chunk\'s module and the hits\', the old ones gone');
+        for (const i of half)
+        {
+            const at = given.includes(i) ? startOf(i) : loopOf(i);
+            m.setReg(4, 0x80000);
+            m.setReg(1, 3);
+            assert.equal(m.runtime.run(m.runtime.entryOf(at), 1e6).kind, 'halt');
+        }
+    }
+    finally
+    {
+        await m.runtime.flush();
+    }
+});
