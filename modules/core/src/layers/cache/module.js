@@ -575,7 +575,7 @@ export function createCacheModule(){
          *     serve: Serve,
          *     owner: Owner,
          *     scratch: (name: string) => Scratch,
-         *     hold: (name: string, length: number) => Held,
+         *     hold: (name: string, length: number, whole?: boolean, least?: number) => Held,
          *     room: ((bytes: number) => boolean) | null,
          *     pageFile: import('@bottlify/cellar').PageFile | null,
          *     bring: (space: string, name: string) => string | Promise<void> | null,
