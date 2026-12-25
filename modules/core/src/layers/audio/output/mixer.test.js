@@ -757,7 +757,7 @@ test('a device that plays is not taken for one that stands where the program\'s 
     const said = [];
     const mixer = createMixer({ made: soundMemory(), now: ()=>time.at, deviceNow: ()=>host,
         divergence: detail=>said.push(detail) });
-    const played = playedTable(mixer.table);
+    const played = playedIn(mixer.table);
     const block = new Float32Array(240 * 2);
     mixBlock(played, block, 240);
     const track = mixer.open(DIRECT);
