@@ -22,7 +22,7 @@
  *                                  [--keep-images N,M] [--watch-import LIB.dll[#ord+ord]]
  *                                  [--click x,y[,after]] [--key Code[,after]] [--coi]
  *                                  [--mode NAME] [--executors N] [--quantum N]
- *                                  [--cork-config JSON]
+ *                                  [--cork-config JSON] [--cache-hot JSON]
  *                                  [--watch-writes ADDRESS:LENGTH]...
  *                                  [--win32-config JSON] [--cpu-config JSON]
  *                                  [--placement spread|concentrate]
@@ -81,6 +81,7 @@ import { describeNeed, describeWakes,
     describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
+    describeEntryHash,
     describeWatchedLeft,
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
@@ -94,7 +95,7 @@ import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/ver
 import { VIDEO_CARDS } from '../../modules/core/src/layers/win32/devices.js';
 import { disassemble } from '../../modules/core/src/layers/win32/d3dx9/d3d9-machine.fixture.js';
 import { disassembleShader } from '../../modules/core/src/layers/win32/d3dx9/shader-asm.js';
-import { modeOf } from './play/modes.js';
+import { hotBytesOf, modeOf } from './play/modes.js';
 import { threadWindow } from '../lib/thread-window.mjs';
 import { rootsFromArgv } from '../lib/relay-option.mjs';
 import { flatBytesOf } from '../../modules/core/src/app.js';
@@ -352,6 +353,9 @@ function parse(argv){
         machineMemory: number('--machine-memory', 0),
         // Writes into memory given back said, by whose it was (`watchLeft`): a hunt's.
         watchLeft: argv.includes('--watch-left'),
+        // MiB of each space of the run's cache in memory at most (`cache.hotMost`), as JSON.
+        cacheHot: argv.includes('--cache-hot')
+            ? JSON.parse(argv[argv.indexOf('--cache-hot') + 1]) : null,
         watch: number('--watch', 0),
         // With --watch: the files under this directory of the volume, counted
         // at every look and listed whenever they change.
@@ -1038,6 +1042,7 @@ function describeCork(cork, say){
             + ` on a translator: ${cork.compiledAhead}, ${cork.waitedCompiled} regions waiting`);
     }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
+    say(`    ${describeEntryHash(cork)}`);
     say(`    ${describeRelinked(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStart(cork)}`);
@@ -2694,6 +2699,7 @@ export async function game(options){
             record: options.record,
             memorySize: options.memory > 0 ? options.memory * 1024 * 1024 : undefined,
             watchLeft: options.watchLeft || undefined,
+            cache: options.cacheHot ? { hotMost: hotBytesOf(options.cacheHot) } : undefined,
             machineMemory: options.machineMemory > 0
                 ? options.machineMemory * 1024 * 1024 : undefined,
             watch: options.watchImports.length > 0
