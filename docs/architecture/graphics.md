@@ -284,6 +284,14 @@ flowchart TB
   read them back from the device (`readBlocks`, the caller waiting as for `glReadPixels`), and a
   `glCompressedTexSubImage2D` rectangle goes up as blocks of its own (`blockWrites`). ASTC
   transcoded from DXT1 keeps them: it would not read back as the program's blocks.
+  A level asked for in an S3TC format and given whole as texels (`glTexImage2D`) is compressed on
+  the way up, as a driver does it: a compute pass (`webgpu/internal/block-encoder.js`) reads the
+  texels where the upload staged them and writes BC blocks into one small buffer, copied from
+  there into the texture; from then on it is a level whose blocks the device alone holds. Its
+  blocks are the ones `media/internal/s3tc.js` makes, byte for byte
+  (`tools/gates/block-encoder-gate.mjs`). A texture stays texels where the device takes no BC, its
+  base is no whole number of blocks or it makes its own levels, and goes back to texels, for good,
+  once one of its levels is written in part or drawn into (decision A348).
   An S3TC level a device takes decoded (a base level of no whole blocks, levels a draw makes,
   texels written into it) or a read decodes goes into one room the context holds there and
   reuses (`decodeInRoom`), not into memory made for each level; a level made with no data

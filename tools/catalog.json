@@ -1206,6 +1206,15 @@
    "tests": []
   },
   {
+   "path": "tools/gates/block-encoder-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the GPU's S3TC encoder make the blocks the reference one makes?",
+   "command": "npm run cdp:blocks",
+   "tests": []
+  },
+  {
    "path": "tools/gates/tess-gate.mjs",
    "category": "gates",
    "kind": "gate",

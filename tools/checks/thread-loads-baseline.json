@@ -850,6 +850,7 @@
   "core/src/layers/graphics/webgpu/features.js",
   "core/src/layers/graphics/webgpu/internal/bindings.js",
   "core/src/layers/graphics/webgpu/internal/blend-part.js",
+  "core/src/layers/graphics/webgpu/internal/block-encoder.js",
   "core/src/layers/graphics/webgpu/internal/buffers.js",
   "core/src/layers/graphics/webgpu/internal/compose.js",
   "core/src/layers/graphics/webgpu/internal/depth.js",
