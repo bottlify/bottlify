@@ -1755,6 +1755,12 @@ function describe(result, context, calls, symbols){
     if (graphics)
     {
         say(`  graphics: created=[${graphics.created.join(' ')}]`);
+        const drawsLeft = Object.entries(graphics.openglDrawsLeft ?? {});
+        if (drawsLeft.length > 0)
+        {
+            say(`    OpenGL draws the ring left to the host: ${drawsLeft.map(
+                ([why, left])=>`${why}: ${left.calls} (${left.elements})`).join('; ')}`);
+        }
         if (graphics.openglMs)
         {
             say(`    OpenGL host time, estimated: playing the ring ${graphics.openglMs.ring} ms,`
