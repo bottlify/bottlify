@@ -1071,7 +1071,7 @@
  "modules/cork/src/emit/simd.js": 5,
  "modules/cork/src/emit/width.js": 2,
  "modules/cork/src/emit/x87-stack.js": 1,
- "modules/cork/src/emit/x87.js": 23,
+ "modules/cork/src/emit/x87.js": 21,
  "modules/cork/src/fast.js": 1,
  "modules/cork/src/hash.js": 1,
  "modules/cork/src/helpers.js": 6,

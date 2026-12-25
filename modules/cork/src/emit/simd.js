@@ -240,17 +240,11 @@ export function emitSimd(e, instruction, flagsLive){
     return done;
 }
 
-
-/** The opcode of a float arithmetic form, packed or of the low lane.
- * @type {Record<string, number>} */
-const ARITHMETIC = {};
-for (const base of /** @type {('add' | 'sub' | 'mul' | 'div')[]} */ (['add', 'sub', 'mul', 'div']))
-{
-    ARITHMETIC[`${base}ps`] = PACKED_F32[base];
-    ARITHMETIC[`${base}pd`] = PACKED_F64[base];
-    ARITHMETIC[`${base}ss`] = F32[base];
-    ARITHMETIC[`${base}sd`] = F64[base];
-}
+/** The opcode of a float arithmetic form, packed or of the low lane. @type {Record<string, number>} */
+const ARITHMETIC = Object.fromEntries(
+    /** @type {('add' | 'sub' | 'mul' | 'div')[]} */ (['add', 'sub', 'mul', 'div']).flatMap(base=>[
+        [`${base}ps`, PACKED_F32[base]], [`${base}pd`, PACKED_F64[base]],
+        [`${base}ss`, F32[base]], [`${base}sd`, F64[base]]]));
 
 /**
  * One form's lowering.

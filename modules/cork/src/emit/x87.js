@@ -2788,19 +2788,15 @@ const CONSTANTS = { fld1: 1, fldz: 0, fldpi: Math.PI, fldl2e: Math.LOG2E, fldln2
  * @type {Record<string, { f32: number, f64: number, multiplies: boolean, divides: boolean,
  *     reversed: boolean }>}
  */
-const ARITHMETIC = {};
-for (const [name, f32, f64] of /** @type {[string, number, number][]} */ ([
-    ['add', F32.add, F64.add], ['sub', F32.sub, F64.sub], ['mul', F32.mul, F64.mul],
-    ['div', F32.div, F64.div]]))
-{
-    for (const reversed of name === 'sub' || name === 'div' ? [false, true] : [false])
-    {
-        const form = Object.freeze({ f32, f64, multiplies: name === 'mul',
-            divides: name === 'div', reversed });
-        const op = `${name}${reversed ? 'r' : ''}`;
-        ARITHMETIC[`f${op}`] = ARITHMETIC[`f${op}p`] = ARITHMETIC[`fi${op}`] = form;
-    }
-}
+const ARITHMETIC = Object.fromEntries(/** @type {[string, number, number, boolean][]} */ ([
+    ['add', F32.add, F64.add, false], ['sub', F32.sub, F64.sub, false],
+    ['subr', F32.sub, F64.sub, true], ['mul', F32.mul, F64.mul, false],
+    ['div', F32.div, F64.div, false], ['divr', F32.div, F64.div, true]])
+    .flatMap(([op, f32, f64, reversed])=>{
+        const form = Object.freeze({ f32, f64, multiplies: op === 'mul',
+            divides: op.startsWith('div'), reversed });
+        return [[`f${op}`, form], [`f${op}p`, form], [`fi${op}`, form]];
+    }));
 
 /** The top stored, or the indefinite the guard found. @param {X87Context} cx @param {Operand} dst */
 function storeTop(cx, dst){
