@@ -353,6 +353,8 @@ const EMITTED = {
     300: '33c0b4116ae1d266',
     // A double loaded into the x87 that no operation takes is made quiet.
     302: '33c0b4116ae1d266',
+    // A way out in a loop stores the vector registers written after it: no region here has one.
+    312: '4f9a2de6d64d4681',
     // A region's copies look at the x87 top before they go back into it.
     311: '4f9a2de6d64d4681',
     // A region's copies look at the x87 top before they go back into it.
