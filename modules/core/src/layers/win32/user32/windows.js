@@ -75,7 +75,7 @@ import { createClassRegistry } from './classes.js';
 import { boundsOf, intersectAreas, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
 import {
-    addressParams, addressed, forwarded, halvesOf, lowDword, messageAddress, messageOf, paramsOf,
+    addressParams, addressed, forwarded, halvesOf, lowDword, messageAddress, paramsOf,
     passedOn, pointerWidth, wholeAddress, wideOf,
 } from '../common/pointers.js';
 import { afterWait } from '../after-wait.js';
@@ -7645,7 +7645,14 @@ export function createWindowFunctions(host){
         {
             return (message >>> 0) === WM_NCCREATE ? 1 : 0;
         }
-        const taken = { hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3) };
+        /** @type {any} */
+        const taken = { hwnd: hwnd >>> 0, message: message >>> 0, wParam: lowDword(args[2]),
+            lParam: lowDword(args[3]) };
+        const whole = wideOf(args, 2, 3);
+        if (whole)
+        {
+            taken.wide = whole;
+        }
         // An ANSI one is in the page already: no routine made for each, where a game has thousands.
         return wide ? toOurs(host, { ...taken, unicode: true },
             text=>defWindowProc(record, text, thread)) : defWindowProc(record, taken, thread);
@@ -8741,20 +8748,18 @@ export function createWindowFunctions(host){
      * A thread can look at an empty queue hundreds of thousands of times
      * per second. Its filter belongs to the current call until that call
      * settles, even if a hit test or a hook calls PeekMessage again.
-     * @type {WeakMap<object, import('./messages.js').MessageFilter & { held: boolean }>}
+     * @typedef {import('./messages.js').MessageFilter & { held: boolean }} LookFilter
+     * @type {WeakMap<object, LookFilter>}
      */
     const lookFilters = new WeakMap();
-
     /**
-     * PeekMessage, in either encoding.
+     * A thread's filter for one call, held until the call lets it go.
      *
-     * @param {number[]} args  lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg.
-     * @param {boolean} unicode
+     * @param {any} thread @param {any} hwnd @param {number} first @param {number} last
+     * @param {boolean} remove
+     * @returns {LookFilter}
      */
-    const peekMessage = (args, unicode)=>{
-        const out = args[0];
-        const thread = host.callerThread?.();
-        hasQueue(thread);
+    const filterOf = (thread, hwnd, first, last, remove)=>{
         const owner = typeof thread === 'object' && thread !== null ? thread : null;
         let filter = owner === null ? undefined : lookFilters.get(owner);
         if (!filter || filter.held)
@@ -8766,14 +8771,29 @@ export function createWindowFunctions(host){
                 lookFilters.set(owner, filter);
             }
         }
-        filter.hwnd = windowFilter(args[1]);
-        filter.first = args[2] >>> 0;
-        filter.last = args[3] >>> 0;
-        filter.remove = (args[4] & PM_REMOVE) !== 0;
+        filter.hwnd = hwnd;
+        filter.first = first;
+        filter.last = last;
+        filter.remove = remove;
         filter.thread = threadIdOf(thread);
+        filter.held = true;
+        return filter;
+    };
+
+    /**
+     * PeekMessage, in either encoding.
+     *
+     * @param {number[]} args  lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg.
+     * @param {boolean} unicode
+     */
+    const peekMessage = (args, unicode)=>{
+        const out = args[0];
+        const thread = host.callerThread?.();
+        hasQueue(thread);
         // Dispatch sent messages before looking for posted ones. Either
         // step can reenter before it even returns a promise.
-        filter.held = true;
+        const filter = filterOf(thread, windowFilter(args[1]), args[2] >>> 0, args[3] >>> 0,
+            (args[4] & PM_REMOVE) !== 0);
         const sent = receiveSent(thread);
         const answer = promised(sent) ? peekAfter(sent, out, filter, thread, unicode)
             : peekQueued(out, filter, thread, unicode);
@@ -8949,14 +8969,14 @@ export function createWindowFunctions(host){
      * GetMessage, in either encoding.
      *
      * @param {number[]} args  lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax.
-     * @param {boolean} unicode
+     * @param {Text} text
      */
-    const getMessage = ([out, hwnd, filterMin, filterMax], unicode)=>{
-        const filter = windowFilter(hwnd);
+    const getMessage = (args, text)=>{
+        const hwnd = windowFilter(args[1]);
         // A window already destroyed counts as none: its record is kept for
         // a WM_DESTROY still queued, and waiting on a window that can never
         // receive another message is waiting for ever.
-        if (filter !== ANY_WINDOW && filter !== 0 && !live(filter))
+        if (hwnd !== ANY_WINDOW && hwnd !== 0 && !live(hwnd))
         {
             // The documented failure is -1, which is why a loop written
             // as `while (GetMessage(...))` spins forever on it.
@@ -8965,33 +8985,52 @@ export function createWindowFunctions(host){
         }
         const thread = host.callerThread?.();
         hasQueue(thread);
-        const wanted = { hwnd: filter, first: filterMin >>> 0, last: filterMax >>> 0,
-            remove: true, thread: threadIdOf(thread), program: true };
-        const next = ()=>andThen(receiveSent(thread), ()=>takeThrough(wanted, thread));
-        /** @param {any} entry */
-        const answer = entry=>{
-            writeMessage(guest, out, retrieved(entry, unicode), L);
-            return andThen(showGotMessage(out, true, thread),
-                ()=>(entry.message === WM_QUIT ? 0 : 1));
-        };
-        return andThen(next(), (/** @type {any} */ first)=>{
-            if (first)
+        const filter = filterOf(thread, hwnd, args[2] >>> 0, args[3] >>> 0, true);
+        const sent = receiveSent(thread);
+        const entry = promised(sent) ? null : takeThrough(filter, thread);
+        if (entry === null || promised(entry))
+        {
+            // It waits; it does not report an empty queue. The wait is the host's to hold, so
+            // the answer is a promise and the bridge suspends the caller until something comes.
+            return messageLater(promised(sent) ? sent : entry, promised(sent), args[0], filter,
+                thread, text);
+        }
+        filter.held = false;
+        const told = gotMessage(entry, args[0], thread, text);
+        return promised(told) ? afterHooks(told, entry.message === WM_QUIT ? 0 : 1)
+            : entry.message === WM_QUIT ? 0 : 1;
+    };
+    /** Writes a message GetMessage took and shows it to the hooks. @param {any} entry
+     * @param {number} out @param {unknown} thread @param {Text} text */
+    const gotMessage = (entry, out, thread, text)=>{
+        writeMessage(guest, out, retrieved(entry, text.wide), L);
+        return showGotMessage(out, true, thread);
+    };
+    /**
+     * `getMessage` where something waits: `first` is the message coming, or, with `sentFirst`,
+     * the sent messages being received before one is looked for.
+     *
+     * @param {any} first @param {boolean} sentFirst @param {number} out
+     * @param {LookFilter} filter @param {unknown} thread @param {Text} text
+     */
+    const messageLater = async(first, sentFirst, out, filter, thread, text)=>{
+        try
+        {
+            let entry = await first;
+            entry = sentFirst ? await takeThrough(filter, thread) : entry;
+            while (!entry)
             {
-                return answer(first);
+                await host.idle();
+                await receiveSent(thread);
+                entry = await takeThrough(filter, thread);
             }
-            // GetMessage waits; it does not report an empty queue. The
-            // wait is the host's to hold, so the answer is a promise and
-            // the bridge suspends the caller until something arrives.
-            return (async()=>{
-                let entry = null;
-                while (!entry)
-                {
-                    await host.idle();
-                    entry = await next();
-                }
-                return answer(entry);
-            })();
-        });
+            await gotMessage(entry, out, thread, text);
+            return entry.message === WM_QUIT ? 0 : 1;
+        }
+        finally
+        {
+            filter.held = false;
+        }
     };
 
     // Named, because a message for a window with no procedure of its own is
@@ -10300,7 +10339,7 @@ export function createWindowFunctions(host){
         GetMessage: {
             text: true,
             sig: 'BOOL GetMessage(LPMSG, HWND, UINT wMsgFilterMin, UINT wMsgFilterMax)',
-            handler: (args, text)=>getMessage(args, text.wide),
+            handler: (args, text)=>getMessage(args, text),
         },
 
         /**

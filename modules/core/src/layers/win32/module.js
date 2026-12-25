@@ -6206,8 +6206,10 @@ export function createWin32Module(){
                         // say - a pointer past 2 GiB in an LPARAM, any past
                         // 4 GiB - goes whole (`paramsOf`).
                         /** @type {(number | bigint)[]} */
-                        const args = [message.hwnd >>> 0, message.message >>> 0,
-                            ...paramsOf(message)];
+                        const args = message.wide === undefined
+                            ? [message.hwnd >>> 0, message.message >>> 0, message.wParam >>> 0,
+                                message.lParam | 0]
+                            : [message.hwnd >>> 0, message.message >>> 0, ...paramsOf(message)];
                         if (guarded)
                         {
                             return callGuarded({ entry: wndProc,
