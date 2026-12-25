@@ -216,7 +216,7 @@ export function writeFirsts(firsts){
     for (let i = 0; i < firsts.length; i++)
     {
         const first = firsts[i];
-        const { missed = [] } = first;
+        const missed = first.missed ?? NO_MISSED;
         page.putAddress(first.entry);
         page.put(first.entryTop);
         page.put('none' in first ? NONE.indexOf(first.none) : 0);

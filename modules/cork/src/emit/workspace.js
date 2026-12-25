@@ -114,9 +114,14 @@ export function placeWorkspace(at, offset, bytes, grow, give){
     {
         throw new RangeError(`workspace: ${bytes} bytes at ${offset} do not lie in the memory`);
     }
-    const run = placedIn;
-    giveRangesBack();
-    placedIn = run;
+    if (buffer !== null)
+    {
+        // Out of none, the first is no leaving: what is being read of the run is read on.
+        const run = placedIn;
+        giveRangesBack();
+        placedIn = run;
+    }
+    fixed = false;
     buffer = at;
     base = offset;
     size = bytes;
