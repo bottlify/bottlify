@@ -67,6 +67,7 @@ import { createLocaleFunctions } from './locale.js';
 import { createProcessFunctions } from './process.js';
 import { MAX_WIDE, O_UNICODE } from './widetext.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { blockLayouts } from '../kernel32/teb.js';
 import { wholeAddress } from '../common/pointers.js';
 import { partsOf, signed } from '../../../system/signature.js';
 
@@ -452,17 +453,15 @@ export function createMsvcrtFunctions(host){
     const scanList = guestEntry(inGuestScan.scanList, SCAN_CODE.scanList, host,
         { handler: vsscanf.handler });
 
-    /** Where the guest's code says what it cut short (`CUT_SHORT`), once it is placed. */
-    let cut = 0;
+    /** The thread's word where the guest's code says what it cut short (`CUT_SHORT`). */
+    const CUT_WORD = blockLayouts(guest.pointerSize).teb.USER_RESERVED;
     /** A form of 2013's, which has only errno to set where the code has written the text. */
     const cutShort = (/** @type {any} */ form)=>({ ...form,
-        tables: ()=>{
-            cut ||= host.allocate?.(4) ?? 0;
-            guest.fill(cut, 0, 4);
-            return { CUT_SHORT: cut };
-        },
+        tables: ()=>({ CUT_SHORT: CUT_WORD }),
         handler: (/** @type {number[]} */ args)=>{
             const list = args[args.length - 1] >>> 0;
+            const block = host.currentThread?.()?.tebAddress ?? 0;
+            const cut = block === 0 ? 0 : wholeAddress(block) + CUT_WORD;
             const told = cut === 0 ? 0 : guest.u32(cut);
             if (list === 0 || (list & 1) !== 0 || (told & ~1) >>> 0 !== list)
             {

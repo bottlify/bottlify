@@ -54,10 +54,9 @@ export const NULL_TEXT = Uint8Array.from('(null)', c=>c.charCodeAt(0));
 const digitByte = (/** @type {number} */ d)=>(d < 10 ? (48 + d) | 0 : (87 + d) | 0);
 
 /**
- * Where 2013's runtime, which sets errno for a text without room for its terminator, is told of
- * one written already: whose list it was, on its thread's stack, and in its lowest bit whether
- * the text was longer than the room. One word, so of two threads at once one is told whole and
- * the other's call is done again. None in the others'.
+ * Where in the thread's block 2013's runtime, which sets errno for a text without room for its
+ * terminator, is told of one written already: whose list it was, and in its lowest bit whether
+ * the text was longer than the room. Zero in the others', which are not told.
  */
 export const CUT_SHORT = new Uint32Array(1);
 
@@ -694,8 +693,8 @@ export function vsprintf({ u8, u32, ptr, setU8, setU32, host, pointerBytes }, bu
  * @param {ptr} list
  * @returns {i32}
  */
-export function _vsnprintf({ u8, u32, ptr, setU8, setU32, host, pointerBytes }, buffer, count,
-    format, list)
+export function _vsnprintf({ u8, u32, ptr, setU8, setU32, teb, host, pointerBytes }, buffer,
+    count, format, list)
 {
     if (buffer === 0 || format === 0 || formatInGuest({ u8, pointerBytes }, format) === 0)
     {
@@ -712,7 +711,7 @@ export function _vsnprintf({ u8, u32, ptr, setU8, setU32, host, pointerBytes }, 
     {
         return total > count ? -1 : total | 0;
     }
-    setU32(CUT_SHORT[0], (list | (total > count ? 1 : 0)) >>> 0);
+    setU32(teb() + CUT_SHORT[0], (list | (total > count ? 1 : 0)) >>> 0);
     return host();
 }
 
@@ -1491,8 +1490,8 @@ export function printIntoWide({ u16, u32, ptr, setU16, setU32, pointerBytes }, b
  * @param {ptr} list
  * @returns {i32}
  */
-export function _vsnwprintf({ u16, u32, ptr, setU16, setU32, host, pointerBytes }, buffer, count,
-    format, list)
+export function _vsnwprintf({ u16, u32, ptr, setU16, setU32, teb, host, pointerBytes }, buffer,
+    count, format, list)
 {
     if (format === 0 || formatInGuestWide({ u16, pointerBytes }, format) === 0
         || buffer === 0 && count !== 0)
@@ -1515,7 +1514,7 @@ export function _vsnwprintf({ u16, u32, ptr, setU16, setU32, host, pointerBytes 
     {
         return total > count ? -1 : total | 0;
     }
-    setU32(CUT_SHORT[0], (list | (total > count ? 1 : 0)) >>> 0);
+    setU32(teb() + CUT_SHORT[0], (list | (total > count ? 1 : 0)) >>> 0);
     return host();
 }
 
