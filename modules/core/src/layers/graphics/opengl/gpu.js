@@ -1684,7 +1684,7 @@ export function createGpuRenderer(services){
         if (sampler === null)
         {
             sampler = madeSampler(texture.parameters, filtered, compared);
-            samplersBy.push({ by: SAMPLED.slice(), sampler });
+            samplersBy.push({ by: Float64Array.of(...SAMPLED), sampler });
         }
         const kept = cached ?? { version: 0, sampler, filtered, compared };
         kept.version = texture.parametersVersion;

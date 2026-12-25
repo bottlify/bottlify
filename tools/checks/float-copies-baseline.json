@@ -17,7 +17,7 @@
    "element": 19
   },
   "modules/core/src/layers/graphics/opengl/gpu.js": {
-   "element": 12
+   "element": 5
   },
   "modules/core/src/layers/graphics/opengl/immediate.js": {
    "element": 11
