@@ -64,6 +64,8 @@ test('a linked package is named by its package.json, whatever its folder; a wasm
             node('wait', url, 9, 8)]))).sites.map(one=>one.site);
         assert.deepEqual(sites(pathToFileURL(join(folder, 'cellar-2/src/bell.js')).href),
             ['wait cellar/src/bell.js:9']);
+        assert.deepEqual(sites('http://127.0.0.1:8080/packages/@bottlify/cellar/src/bell.js?v=1'),
+            ['wait cellar/src/bell.js:9'], 'as a page is served it');
         assert.match(sites(pathToFileURL(join(folder, 'loose/src/bell.js')).href)[0],
             /^wait \.\.\/.*loose\/src\/bell\.js:9$/, 'one of no package lies where it lies');
         assert.deepEqual(sites('wasm://wasm/37fc74da'), ['wait wasm:9']);

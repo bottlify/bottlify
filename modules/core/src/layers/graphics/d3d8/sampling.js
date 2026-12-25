@@ -13,7 +13,7 @@
 import { D3DTADDRESS, D3DTSS } from './constants.js';
 import { LEGACY_STAGES } from '../d3d9/shader.js';
 import { D3DVERTEXTEXTURESAMPLER0 } from '../d3d9/samplerstates.js';
-import { TRANSFORM_PROJECTED } from '../webgpu/internal/fixedfunction.js';
+import { TRANSFORM_PROJECTED } from '../webgpu/internal/stage-words.js';
 
 /**
  * What of a device's state a draw's reads depend on.

@@ -70,7 +70,8 @@ function pathOf(url){
     }
     // A wasm module's name is a hash of its bytes: another with each version of it.
     return url.startsWith('wasm:') ? 'wasm'
-        : url.replace(/^[a-z]+:\/\/[^/]*\//, '').replace(/\?.*$/, '');
+        : url.replace(/^[a-z]+:\/\/[^/]*\//, '').replace(/\?.*$/, '')
+            .replace(/^packages\/(@[^/]*\/)?/, '');
 }
 
 /**

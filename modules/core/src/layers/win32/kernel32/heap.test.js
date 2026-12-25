@@ -8,6 +8,7 @@ import { imageHeaders } from './image-protection.fixture.js';
 import { createWriteClock } from '../../cpu/internal/write-clock.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { longCall } from '../common/long-call.fixture.js';
 import { accessorsOver } from '../common/guest.fixture.js';
 import { testRun } from '../../cpu/testing.fixture.js';
@@ -317,6 +318,25 @@ test('an allocation costs the same in a heap of a hundred thousand blocks as in 
         `allocate and free among 100000 live blocks: ${(perPair / 1000).toFixed(2)} us a pair`);
     assert.ok(perPair < 50_000, `${perPair} ns a pair is a walk over the heap, not a lookup`);
     assert.equal(allocator.diagnostics().blocks, 100000);
+});
+
+test('a block allocated and freed makes its record and nothing beside it', async()=>{
+    // A level's load frees and allocates in thousands a second: its spans, its frames kept and
+    // its place by address made some two hundred bytes more each time.
+    const heap = createHeapAllocator({ base: 0x10000, size: 0x7ff00000, back: ()=>true,
+        unback(){}, clean: ()=>true });
+    const options = { owner: 7 };
+    const held = Array.from({ length: 300 }, (_, k)=>heap.allocate(100 + k * 40, options));
+    let step = 0;
+    for (const bytes of [100, 5000, 180_000])
+    {
+        const made = await bytesPerCall(()=>{
+            const at = step++ % held.length;
+            heap.free(held[at]);
+            held[at] = heap.allocate(bytes, options);
+        });
+        assert.ok(made < 100, `${bytes} bytes: ${made} made`);
+    }
 });
 
 test('handing the same address out and back many times does not grow the allocator', ()=>{
