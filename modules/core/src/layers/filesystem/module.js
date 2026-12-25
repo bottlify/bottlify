@@ -1527,17 +1527,29 @@ export function createFilesystemModule(){
                         mustNotBeCurrent(locate(from), from);
                         // Into its own subtree it would never finish: each
                         // name moved makes another under the one being moved.
-                        // Windows refuses it.
-                        if (locate(to).key.startsWith(`${locate(from).key}\\`))
+                        // Windows refuses it. A reparse point is moved by itself.
+                        const { tree } = leavingName;
+                        const here = tree === arrivingName.tree;
+                        if (here && !entry.reparseTag
+                            && tree.holds(leavingName.components, arrivingName.components))
                         {
                             throw fsError(ErrorCode.SHARING_VIOLATION,
                                 `${from} cannot be moved into itself, to ${to}`);
                         }
                         this.createDirectory(to);
-                        if (locate(from).tree === locate(to).tree)
+                        if (here)
                         {
-                            locate(from).tree.carryFile(locate(from).components,
-                                locate(to).components);
+                            tree.carryFile(leavingName.components, arrivingName.components);
+                        }
+                        if (entry.reparseTag)
+                        {
+                            // What it stands for stays where it is.
+                            const point = tree.reparseOf(leavingName.components);
+                            arrivingName.tree.setReparse(arrivingName.components,
+                                { ...point, target: here && entry.junction
+                                    ? splitComponents(entry.junction) : null });
+                            this.removeDirectory(from);
+                            return;
                         }
                         for (const child of this.list(from))
                         {

@@ -16,17 +16,22 @@
  */
 
 /**
- * An executor's state, Cellar words (`openWords`) both threads open. `EPOCH` counts its runs
- * of guest code, odd while one is on - a slice and a trap's wait each make it odd and their end
- * even, so no test of a page's flags spans a call into the host; the write watch reads it
- * (`write-clock.js`). `RETIRED` is what the slice out has retired so far, zeroed as one starts:
- * a slice runs on for a quarter of a second while nothing else wants the executor. `PLAYS` is the
- * processor it plays, one more than its number, while not its own (the kernel trades them), else
- * zero, set only between slices. `EMITTED` is the milliseconds its translator emitted on its own
- * thread: what a pool lending it a worker reads as a want.
+ * An executor's state, Cellar words (`openWords`) both threads open. `EPOCH` counts its runs of
+ * guest code, odd while one is on - a slice, not a trap's wait in it - which the write watch reads
+ * (`write-clock.js`). `RETIRED` is what the slice out has retired so far. `PLAYS` is the processor
+ * it plays, one more than its number, while not its own (the kernel trades them), else zero, set
+ * between slices. `EMITTED` is the milliseconds its translator emitted on its own thread: what a
+ * pool lending it a worker reads as a want. `GIVEN` is when the process gave it the slice
+ * (`clockUs`).
  */
-export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4 });
-export const STATE_WORDS = 5;
+export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4,
+    GIVEN: 5 });
+export const STATE_WORDS = 6;
+
+/** Microseconds on the clock every thread shares, in 31 bits: a difference of two is whole for
+ * half an hour. */
+export const clockUs = ()=>
+    Math.floor((performance.timeOrigin + performance.now()) * 1000 % 2 ** 31);
 
 /**
  * The link itself wakes a worker waiting for an answer, so the acknowledgement
