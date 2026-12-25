@@ -137,7 +137,7 @@ function hostOver(replace = {}){
             callExport,
             publishInterface: ()=>0,
             callGuest: ()=>Promise.resolve(0),
-            callerThread: ()=>null,
+            callerThread: ()=>apis.kernel.currentThread(),
             label: ()=>{},
             onGuestFault: ()=>{},
             callbackCaller: ()=>null,

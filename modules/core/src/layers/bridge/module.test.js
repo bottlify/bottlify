@@ -181,6 +181,36 @@ test('each suspended thread keeps its own call frame through the answer', async(
         ['call', 'park', 'finish', 'finish']);
 });
 
+test('answers out of turn, one refused, each go to the call that waits for them', async()=>{
+    const machine = await bridge(4);
+    /** @type {{ resolve: (value: number) => void, reject: (error: Error) => void }[]} */
+    const asked = [];
+    const handler = ()=>new Promise((resolve, reject)=>{
+        asked.push({ resolve, reject });
+    });
+    machine.api.register('TEST.dll!Wait', { argBytes: 4, handler });
+    const id = machine.lastTrap();
+    for (let round = 0; round < 3; round++)
+    {
+        machine.trap(id, machine.main, MAIN.top - 0x100);
+        machine.trap(id, machine.worker, WORKER.top - 0x100);
+        const [first, second] = asked.splice(0);
+        second.resolve(20 + round);
+        await settle();
+        assert.equal(machine.api.waitingOnHost(), 1);
+        first.resolve(10 + round);
+        await settle();
+        assert.deepEqual(machine.resumed.splice(0).map(where=>[where.esp, where.returnValue]),
+            [[WORKER.top - 0xf8, 20 + round], [MAIN.top - 0xf8, 10 + round]]);
+    }
+    assert.equal(machine.api.failure(), null);
+    machine.trap(id, machine.main, MAIN.top - 0x100);
+    asked[0].reject(new Error('gone'));
+    await settle();
+    assert.match(String(machine.api.failure()), /gone/);
+    assert.equal(machine.resumed.length, 0);
+});
+
 test('a handler holding the processor calls back onto its own thread', async()=>{
     const machine = await bridge();
     /** @type {number[]} */

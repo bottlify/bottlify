@@ -44,6 +44,9 @@ The loader binds the second where the activation context puts the name in the en
 (`faceFor` in [`app.js`](../../modules/core/src/app.js)), for an import, `LoadLibrary` and
 `GetModuleHandle` alike, and user32 makes a window by the class name the context redirects:
 version 6's Button, reported as `Button` (`roadmap/decisions.md` A257).
+Its code comes when a process loads it, as any library's; user32 knows its window classes by name
+from the start ([`comctl32/classes.js`](../../modules/core/src/layers/win32/comctl32/classes.js)), and
+a window of one made without it brings the code with its first message.
 
 | Where | What lives there |
 | --- | --- |

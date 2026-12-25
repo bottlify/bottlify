@@ -269,6 +269,8 @@ export function memoryBasicInformation(pointerSize = 4){
             State: 16, Protect: 20, Type: 24, SIZE: 28 };
 }
 
+/** The key the placeholders' other side, a section's views, is carried under in the table. */
+export const PLACEHOLDERS = Symbol('placeholders');
 /** MEM_EXTENDED_PARAMETER's types VirtualAlloc2 takes: where, and which NUMA node. */
 const MEM_EXTENDED_PARAMETER = Object.freeze({ SIZE: 16, ADDRESS_REQUIREMENTS: 1,
     NUMA_NODE: 2 });
@@ -3306,6 +3308,18 @@ export function createHeapFunctions(host){
     };
 
     /**
+     * The placeholder that begins at an address and is exactly so many bytes, to be replaced;
+     * null for none.
+     *
+     * @param {number} start @param {number} bytes
+     */
+    const placeholderAt = (start, bytes)=>{
+        const block = allocator.blockContaining(start);
+        return block && placeholders.has(block.address) && block.address === start
+            && roundUp(bytes, PAGE_SIZE) === block.capacity ? block : null;
+    };
+
+    /**
      * VirtualAlloc2 with a placeholder flag: a new placeholder
      * (MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS and nothing
      * else), or an allocation that replaces one - at its base, of exactly its
@@ -3343,9 +3357,8 @@ export function createHeapFunctions(host){
             host.setLastError(ERROR_INVALID_PARAMETER);
             return 0;
         }
-        const block = allocator.blockContaining(pointer);
-        if (!block || !placeholders.has(block.address) || block.address !== pointer
-            || roundUp(sizeOf(bytes), PAGE_SIZE) !== block.capacity)
+        const block = placeholderAt(pointer, sizeOf(bytes));
+        if (!block)
         {
             host.setLastError(ERROR_INVALID_ADDRESS);
             return 0;
@@ -3382,7 +3395,9 @@ export function createHeapFunctions(host){
         const block = allocator.blockContaining(address);
         if (!block || block.owner !== VIRTUAL)
         {
-            host.setLastError(ERROR_INVALID_ADDRESS);
+            // A section's view is UnmapViewOfFile2's to give back.
+            host.setLastError(block && host.viewAt?.(address)
+                ? ERROR_INVALID_PARAMETER : ERROR_INVALID_ADDRESS);
             return 0;
         }
         const end = address + size;
@@ -3429,8 +3444,12 @@ export function createHeapFunctions(host){
             return 1;
         }
         const whole = block.address + block.capacity;
-        if (size === 0 || end > whole || address % PAGE_SIZE !== 0 || size % PAGE_SIZE !== 0
-            || (address === block.address && end === whole))
+        if (address === block.address && end === whole)
+        {
+            host.setLastError(ERROR_INVALID_ADDRESS);
+            return 0;
+        }
+        if (size === 0 || end > whole || address % PAGE_SIZE !== 0 || size % PAGE_SIZE !== 0)
         {
             host.setLastError(ERROR_INVALID_PARAMETER);
             return 0;
@@ -3677,7 +3696,9 @@ export function createHeapFunctions(host){
             sig: 'LPVOID HeapAlloc(HANDLE hHeap, DWORD dwFlags, SIZE_T dwBytes)',
             /** @param {number[]} args */
             handler: args=>{
-                const [handle, flags] = args;
+                // By number: taken apart, the list makes an iterator until this is compiled.
+                const handle = args[0];
+                const flags = args[1];
                 const heap = wholeAddress(handle);
                 if (!heaps.has(heap))
                 {
@@ -4564,7 +4585,8 @@ export function createHeapFunctions(host){
 
         /**
          * A hint that the ranges will be read soon: their frames read back now
-         * (`hint`). TRUE for this process; another's ranges are its own to bring in.
+         * (`hint`). TRUE for this process; another's ranges are its own to bring in; no
+         * range at all is refused.
          */
         PrefetchVirtualMemory: {
             sig: 'BOOL PrefetchVirtualMemory(HANDLE hProcess, '
@@ -4573,6 +4595,11 @@ export function createHeapFunctions(host){
             /** @param {number[]} args */
             handler: args=>{
                 const [process, count] = args;
+                if (countOf(count) === 0)
+                {
+                    host.setLastError(ERROR_INVALID_PARAMETER);
+                    return 0;
+                }
                 if ((process >>> 0) !== CURRENT_PROCESS)
                 {
                     return 1;
@@ -4896,7 +4923,31 @@ export function createHeapFunctions(host){
          * packaged app may call, whose limits -- no executable pages without
          * the capability -- a desktop process has none of.
          */
-        VirtualAlloc2FromApp: table.VirtualAlloc2,
+        VirtualAlloc2FromApp: { ...table.VirtualAlloc2,
+            sig: table.VirtualAlloc2.sig.replace('VirtualAlloc2', 'VirtualAlloc2FromApp'),
+            /** @param {number[]} args */
+            handler: args=>{
+                // An app's own memory is never made executable by it.
+                if ((args[4] & 0xff) >= 0x10)
+                {
+                    host.setLastError(ERROR_INVALID_PARAMETER);
+                    return 0;
+                }
+                return table.VirtualAlloc2.handler(args);
+            } },
+        /** What MapViewOfFile3 and UnmapViewOfFile2 do to a placeholder. */
+        [PLACEHOLDERS]: {
+            /** Gives one up to a view: its bytes, or 0 where there is none of that size. */
+            take: (/** @type {number} */ start, /** @type {number} */ bytes)=>{
+                const span = placeholderAt(start, bytes)?.capacity ?? 0;
+                if (span !== 0)
+                {
+                    release(start, start + span);
+                }
+                return span;
+            },
+            restore: reservePlaceholder,
+        },
         VirtualFreeEx: {
             wholeSizes: true,
             ...inProcess('VirtualFree', 'BOOL VirtualFreeEx(HANDLE hProcess, LPVOID lpAddress, '

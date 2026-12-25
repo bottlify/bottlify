@@ -272,6 +272,22 @@ test('explicit ordinals keep their numbers, and their gaps', ()=>{
     assert.equal(jumpFrom(decoded, decoded.functionRvas[3]).target, 0x00500000);
 });
 
+test('an unlisted function is placed and reached by its own library alone', ()=>{
+    const [old, later] = [{ name: 'Sleep', ordinal: 1, target: STUBS.ExitProcess },
+        { name: 'WakeConditionVariable', ordinal: 2, target: STUBS.WriteFile }];
+    const make = (/** @type {boolean} */ unlisted)=>synthesiseModule({ name: 'KERNEL32.dll',
+        base: BASE, exports: [old, { ...later, unlisted }] });
+    const module = make(true);
+    const decoded = decodeExports(module.bytes);
+    assert.deepEqual(decoded.names, ['Sleep']);
+    assert.equal(decoded.functionRvas[1], 0, 'its number is an empty slot');
+    assert.equal(module.addressOf('WakeConditionVariable'), null);
+    assert.equal(module.addressOfOrdinal(2), null);
+    const at = /** @type {number} */ (module.ownAddressOf('WakeConditionVariable'));
+    assert.equal(at, make(false).addressOf('WakeConditionVariable'), 'where it lies listed');
+    assert.equal(jumpFrom(decoded, at - BASE).target, STUBS.WriteFile);
+});
+
 test('a module with no exports is still a valid image', ()=>{
     const module = synthesiseModule({ name: 'EMPTY.dll', base: BASE, exports: [] });
     const decoded = decodeExports(module.bytes);

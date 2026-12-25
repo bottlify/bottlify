@@ -800,6 +800,21 @@ export function createMessageQueue(options = {}){
     };
 
     /**
+     * The soonest of a kind past a moment, or `sooner` where that is before it.
+     *
+     * @param {ReturnType<typeof createDeadlines>} deadlines @param {number} slots
+     * @param {number} after @param {number} sooner
+     */
+    const soonestAfter = (deadlines, slots, after, sooner)=>{
+        for (let slot = 0; slot < slots; slot++)
+        {
+            const due = deadlines.due(slot);
+            sooner = due > after && due < sooner ? due : sooner;
+        }
+        return sooner;
+    };
+
+    /**
      * What the visits of a look over the due timers read and answer, made
      * once: a look is asked hundreds of thousands of times a second.
      * `times` is [now, after]: a timer due after `after` only counts.
@@ -1370,9 +1385,24 @@ export function createMessageQueue(options = {}){
          * to find out -- on a timeout a browser clamps, several thousand times
          * a run.
          *
+         * One already due when every caller parked here last looked (`looked`) is
+         * nobody's to wait for: its thread does not read its messages now, and it
+         * lies overdue until that thread does. Told as the next, it ended each
+         * wait of a loading program before it began.
+         *
+         * @param {Readonly<Float64Array>} [looked]  when they last looked, in guest time
          * @returns {number | null}
          */
-        nextTimerDue: soonestDue,
+        nextTimerDue(looked){
+            const due = soonestDue();
+            if (due === null || looked === undefined || due > looked[0])
+            {
+                return due;
+            }
+            const next = soonestAfter(timerDeadlines, timerBySlot.length, looked[0],
+                soonestAfter(laterDeadlines, laterBySlot.length, looked[0], Infinity));
+            return next === Infinity ? null : next;
+        },
 
         /**
          * @param {number} code  The value the thread's loop ends with.

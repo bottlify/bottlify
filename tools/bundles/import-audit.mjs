@@ -18,6 +18,7 @@
  * and then against the system libraries this build makes, asked of the engine
  * itself. What is printed is each missing function with the images that
  * import it, each library nobody provides, and each image that looks packed.
+ * Each program is said with the Windows it runs on where a run names none, and why.
  * `--all` prints the images that import nothing missing too; `--used` every
  * function of this build's libraries the images import, the missing ones
  * marked; `--dynamic` what the images name in their strings rather than their
@@ -43,6 +44,8 @@ import { join } from 'node:path';
 import { gather } from './pe-files.mjs';
 import { buildExe } from '../fixtures/make-pe.mjs';
 import { createApp } from '../../modules/core/src/app.js';
+import { compatibilityOf } from '../../modules/core/src/process/image-resources.js';
+import { windowsFor } from '../../modules/core/src/layers/win32/kernel32/versions.js';
 import { parsePe, readExports, readImports } from '../../modules/core/src/layers/loader/internal/pe.js';
 
 const argv = process.argv.slice(2);
@@ -88,7 +91,7 @@ const images = (await Promise.all(paths.map(gather))).flat().map(found=>{
     try
     {
         const image = parsePe(found.bytes, { wide: true });
-        return { ...found, bits: image.bits, imports: readImports(found.bytes, image),
+        return { ...found, image, bits: image.bits, imports: readImports(found.bytes, image),
             exports: readExports(found.bytes, image).exports };
     }
     catch (e){
@@ -316,6 +319,17 @@ if (argv.includes('--dynamic'))
 await Promise.all(apps.map(app=>app.dispose()));
 
 console.log(`${images.length} images read`);
+for (const { where, image, bits, bytes, imports } of images)
+{
+    // A program's alone: a library runs on its program's.
+    if (!image.library)
+    {
+        const runs = windowsFor({ compatibility: compatibilityOf(bytes), bits,
+            imports: imports.map(({ dll, entries })=>
+                ({ dll, names: entries.map(({ name })=>name) })) });
+        console.log(`RUNS ON ${runs.windows} ${where}: ${runs.because}`);
+    }
+}
 for (const [library, names] of [...missing].sort(([a], [b])=>a.localeCompare(b)))
 {
     console.log(`MISSING ${library} (${names.size})`);

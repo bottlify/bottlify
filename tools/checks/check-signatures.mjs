@@ -21,7 +21,9 @@
  *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, ...) though its declared type did at the boundary,
  *     or compares an unsigned one with -1; and every remake in a handler whose spec has no
  *     signature written in it. A sign changed on purpose (`p >>> 0` of an `int`) is none. A
- *     routine of the program's called at its low dword is one wherever it is.
+ *     routine of the program's called at its low dword is one wherever it is. Not seen: a
+ *     parameter taken by a place worked out as it runs (`args[slots + 1]`), and one that went
+ *     into another name first.
  *   - `traps`: traps that hand on to an export's handler and do not say its declaration
  *     (`bareTrapsOf`), by file: an argument that crosses there is not made by its type. None is
  *     allowed.

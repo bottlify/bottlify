@@ -114,6 +114,9 @@ const DEFAULT_ORDINAL_BASE = 1;
  *   variable a function of the library keeps its state in. With `image`, four
  *   bytes at either width: how far the export is from the module's base, as a
  *   64-bit image's throw data names its parts.
+ * @property {boolean} [unlisted]
+ *   Placed like any, and in no table a program reads: what this Windows does not export, and
+ *   the engine's other libraries still call (`ownAddressOf`).
  * @property {number} [entry]
  *   For `data`: the export's address is this many bytes into it. A vtable is
  *   exported at its first slot, with the word before it pointing at its
@@ -130,6 +133,7 @@ const DEFAULT_ORDINAL_BASE = 1;
  *   Where the writable `.data` section starts, through to `size`; zero when
  *   the module exports no variable and is one read-only section.
  * @property {(name: string) => number | null} addressOf  Guest address of the trampoline.
+ * @property {(name: string) => number | null} ownAddressOf  The same, an unlisted one's too.
  * @property {(name: string) => number | null} ordinalOf
  * @property {(ordinal: number) => number | null} addressOfOrdinal
  * @property {() => [string, number][]} entries  Every export's name and address.
@@ -304,7 +308,8 @@ function layoutOf({ name, base, exports, entryPoint }){
         : SECTION_RVA + align(sectionSize, PAGE);
 
     const entryPointRva = entryIndex < 0 ? 0 : trampolinesRva + entryIndex * TRAMPOLINE_STRIDE;
-    const summary = { size, exportDirectoryRva, entryPointRva, dataRva, ...lookupsOf(table) };
+    const summary = { size, exportDirectoryRva, entryPointRva, dataRva, ...lookupsOf(table,
+        new Set(exports.filter(entry=>entry.unlisted).map(entry=>entry.name))) };
     return {
         summary, sectionSize, dataSize, exportDirectorySize, stringsRva,
         table, trampolinesRva, functionsRva, namesRva, nameOrdinalsRva, ordinalBase, functionCount,
@@ -350,13 +355,13 @@ function materialise({ name, base, exports, long = false }, layout){
             // so any pair of guest addresses is reachable regardless of sign.
             view.setUint32(jump + 1, ((entry.target ?? 0) - (base + jump + 5)) >>> 0, true);
         }
-        view.setUint32(functionsRva + (record.ordinal - ordinalBase) * 4, exported, true);
+        view.setUint32(functionsRva + (record.ordinal - ordinalBase) * 4,
+            entry.unlisted ? 0 : exported, true);
     });
 
     view.setUint32(exportDirectoryRva + 12, stringsRva, true); // Name
     view.setUint32(exportDirectoryRva + 16, ordinalBase, true); // Base
     view.setUint32(exportDirectoryRva + 20, functionCount, true); // NumberOfFunctions
-    view.setUint32(exportDirectoryRva + 24, exports.length, true); // NumberOfNames
     view.setUint32(exportDirectoryRva + 28, functionsRva, true); // AddressOfFunctions
     view.setUint32(exportDirectoryRva + 32, namesRva, true); // AddressOfNames
     view.setUint32(exportDirectoryRva + 36, nameOrdinalsRva, true); // AddressOfNameOrdinals
@@ -380,8 +385,9 @@ function materialise({ name, base, exports, long = false }, layout){
 
     // A loader binary-searches the name table in byte order.
     const sorted = exports
-        .map((entry, index)=>index)
+        .flatMap((entry, index)=>(entry.unlisted ? [] : [index]))
         .sort((a, b)=>exports[a].name < exports[b].name ? -1 : 1);
+    view.setUint32(exportDirectoryRva + 24, sorted.length, true); // NumberOfNames
     sorted.forEach((index, slot)=>{
         const record = /** @type {{ ordinal: number }} */ (table.get(exports[index].name));
         view.setUint32(namesRva + slot * 4, stringRvas[index], true);
@@ -398,13 +404,17 @@ function materialise({ name, base, exports, long = false }, layout){
  * every engine library's bytes a second time in each process's heap.
  *
  * @param {Map<string, { address: number, ordinal: number }>} table
+ * @param {ReadonlySet<string>} unlisted  The names a program's lookups do not find.
  */
-function lookupsOf(table){
+function lookupsOf(table, unlisted){
+    /** @param {string} exported */
+    const ownAddressOf = exported=>table.get(exported)?.address ?? null;
     /** @type {Map<number, number> | null} */
     let byOrdinal = null;
     return {
         /** @param {string} exported */
-        addressOf: exported=>table.get(exported)?.address ?? null,
+        addressOf: exported=>(unlisted.has(exported) ? null : ownAddressOf(exported)),
+        ownAddressOf,
         /** @param {string} exported */
         ordinalOf: exported=>table.get(exported)?.ordinal ?? null,
         /** An export's address by its number, indexed at the first ask. @param {number} ordinal */
@@ -412,9 +422,12 @@ function lookupsOf(table){
             if (!byOrdinal)
             {
                 byOrdinal = new Map();
-                for (const entry of table.values())
+                for (const [exported, entry] of table)
                 {
-                    byOrdinal.set(entry.ordinal, entry.address);
+                    if (!unlisted.has(exported))
+                    {
+                        byOrdinal.set(entry.ordinal, entry.address);
+                    }
                 }
             }
             return byOrdinal.get(ordinal) ?? null;

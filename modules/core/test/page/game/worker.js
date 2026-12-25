@@ -80,6 +80,9 @@ self.onmessage = ({ data })=>{
                 .catch(e=>({ error: String(e?.message ?? e) }))
                 .then(value=>self.postMessage({ type: 'answer', id: data.id, value }));
             break;
+        case 'seconds':
+            self.postMessage({ type: 'answer', id: data.id, value: harness?.seconds() ?? [] });
+            break;
         case 'frameReport':
             self.postMessage({ type: 'answer', id: data.id,
                 value: harness?.frameReport() ?? null });

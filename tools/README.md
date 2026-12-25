@@ -208,31 +208,31 @@ From `node tools/run/allocations.mjs --program threads --frames 300,1200 --runs 
 
 ```
 Bun 1.4.5, the engine of <checkout>
-gl, 412 steps in 1.5 s, 16.6 KB a frame, objects: Function 97.7, Object 58.2, JSLexicalEnvironment 53.0, Array 31.9, string 21.0, Uint8Array 14.1, BigInt 10.0, Cell Butterfly 7.4, Map Iterator 4.7, Set 4.3, Promise 3.7, DataView 3.3, FullPromiseReaction 1.3, FunctionCodeBlock 1.1
+gl, 1456 steps in 1.5 s, 2.5 KB a frame, objects: Object 13.3, JSLexicalEnvironment 11.0, Function 8.8, BigInt 7.1, Array 4.8, Promise 3.5, FullPromiseReaction 1.3, Cell Butterfly 1.2, Map Iterator 1.1, ArrayIterator 1.0, Immediate 1.0, string 0.2, FunctionCodeBlock 0.2, Structure 0.1
   by file, KB, the bytes of each reckoned by its kind:
-     13.46  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js
       2.90  modules/core/src/layers/graphics/opengl/exports.js
       0.44  modules/core/src/layers/graphics/webgpu/internal/run-screen.js
       0.38  modules/core/src/layers/graphics/opengl/gpu.js
-      0.31  modules/core/src/layers/cpu/internal/cork-host.js
-      0.22  modules/core/src/layers/memory/module.js
+      0.22  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js
+      0.19  modules/core/src/layers/graphics/webgpu/internal/latency.js
+      0.14  modules/cork/src/runtime/relink.js
   by place:
-      4.83  103.0 Object modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:804 setPipeline
-      2.90  53.0 JSLexicalEnvironment modules/core/src/layers/graphics/opengl/exports.js:2904 (anonymous) {answered}
-      0.61  2.0 Set modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:713 beginRenderPass
-      0.61  2.0 Set modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:792 beginRenderPass
-      0.38  8.0 Object modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:388 object
-      0.31  5.0 Uint8Array modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:1279 writeBuffer
-  JSLexicalEnvironment: made 53.0, by place 92.3
-     53.00  modules/core/src/layers/graphics/opengl/exports.js:2904 (anonymous) {answered}
-      4.01  modules/core/src/layers/memory/module.js:1011 compareExchangeU32 {address, expected, value}
+      2.90  53.0 JSLexicalEnvironment modules/core/src/layers/graphics/opengl/exports.js:2999 (anonymous) {answered}
+      0.22  4.0 JSLexicalEnvironment modules/core/src/layers/graphics/opengl/gpu.js:6790 drawArraysNumbered block {start, type, bytes}
+      0.05  1.0 JSLexicalEnvironment modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {queuedAt}
+      0.05  1.0 JSLexicalEnvironment modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {onQueueAt}
+      0.05  1.0 Array modules/core/src/layers/graphics/webgpu/internal/run-screen.js:299 showNow
+      0.05  1.0 Array modules/core/src/layers/graphics/webgpu/internal/run-screen.js:468 keep
+  JSLexicalEnvironment: made 11.0, by place 66.2
+     53.00  modules/core/src/layers/graphics/opengl/exports.js:2999 (anonymous) {answered}
       4.00  modules/core/src/layers/graphics/opengl/gpu.js:6790 drawArraysNumbered block {start, type, bytes}
-      3.50  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:858 setBindGroup {offsets}
-      3.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:998 createCommandEncoder {encoder, deferred}
-      2.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:487 moveTexels {from, to}
+      1.00  modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {queuedAt}
+      1.00  modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {onQueueAt}
+      1.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:1232 (anonymous) {resolve}
+      1.00  modules/cork/src/runtime/relink.js:438 relinkStep {store}
 ```
 
-From `node tools/run/jsc-objects.mjs --bun <bun 1.4.5> --program gl --top 6 --kind all,JSLexicalEnvironment, on cloud/jsc-objects 5754ca27d, Cellar 70ff01c5, a 4-core Linux VM, 2026-12-25`. The first line is exact: what the heap grew by, and Bun's own count of every object made a step, by kind, its collections off. A place's figure is how often the expression that makes the object was reached, so places add up to more than was made only where the optimising compiler left some out: the kind's line says both. By weight, the bytes of one are reckoned by its kind, not measured. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. What the engine's own built-ins make (a promise's reactions, a rope of two strings) is in the kinds and at no place. fake-device.fixture.js is the stand-in GPU's, not ours. The engine's thread alone: executors and the graphics worker are not counted.
+From `node tools/run/jsc-objects.mjs --bun <bun 1.4.5> --program gl --top 6 --kind all,JSLexicalEnvironment, on cloud/tools, dev 3c83717b4 with the fake GPU's still frames, Cellar 70ff01c5, a 4-core Linux VM, 2026-12-25`. The first line is exact: what the heap grew by, and Bun's own count of every object made a step, by kind, its collections off. A place's figure is how often the expression that makes the object was reached, so places add up to more than was made only where the optimising compiler left some out: the kind's line says both. By weight, the bytes of one are reckoned by its kind, not measured. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. What the engine's own built-ins make (a promise's reactions, a rope of two strings) is in the kinds and at no place. fake-device*.fixture.js is the stand-in GPU's, not ours. The engine's thread alone: executors and the graphics worker are not counted.
 
 ### How much memory does a run's garbage make JavaScriptCore, Safari's engine, hold, and how much of it is live?
 
@@ -1655,11 +1655,13 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-thread-loads.mjs`](checks/check-thread-loads.mjs) - No thread of a run loads a module it did not: the engine's, a process's, an executor's, a translator's, the graphics worker's (`node tools/checks/check-thread-loads.mjs`)
 - [`checks/check-top-loops.mjs`](checks/check-top-loops.mjs) - No loop runs at the top level of a module we ship, where V8 would compile the whole file for it (`node tools/checks/check-top-loops.mjs`)
 - [`checks/check-rare-closures.mjs`](checks/check-rare-closures.mjs) - No function in a hot folder is given a scope at every call for a closure it makes only sometimes, nor changes two variables over by a list; what is there already only shrinks (`node tools/checks/check-rare-closures.mjs [--write | --anew] [--list]`)
+- [`checks/check-caller-after-wait.mjs`](checks/check-caller-after-wait.mjs) - What a call goes on with after a wait does not ask whose call it is, nor call a handler that does; what is there already only shrinks (`node tools/checks/check-caller-after-wait.mjs [--write] [--list]`)
 - [`checks/check-library-needs.mjs`](checks/check-library-needs.mjs) - Every library of the engine's another one calls at once is brought with it (`node tools/checks/check-library-needs.mjs`)
 - [`checks/check-required-calls.mjs`](checks/check-required-calls.mjs) - No layer calls a method of a layer it requires as if it might be missing (`node tools/checks/check-required-calls.mjs`)
 - [`checks/check-emit-options.mjs`](checks/check-emit-options.mjs) - Every emit option reaches the cache key (`npm run check:boundaries`)
 - [`checks/check-guest-pointers.mjs`](checks/check-guest-pointers.mjs) - A handler faults on a bad guest pointer only as Windows does, and makes no host buffer of a wrong length first (`npm run check:boundaries`)
 - [`checks/check-gl-state-writes.mjs`](checks/check-gl-state-writes.mjs) - Is a value of an OpenGL context's state written anywhere but by its writer, past the version a draw's scene goes by? (`node tools/checks/check-gl-state-writes.mjs`)
+- [`checks/check-export-releases.mjs`](checks/check-export-releases.mjs) - Is every function Windows has only since a later release dated, so that no earlier Windows is given it? (`node tools/checks/check-export-releases.mjs`)
 - [`checks/check-float-copies.mjs`](checks/check-float-copies.mjs) - Does a new place move a single float through a JavaScript number with nothing computed on it, where Safari's engine loses a NaN's bits? (`node tools/checks/check-float-copies.mjs [--write] [--list]`)
 - [`checks/check-guest-access.mjs`](checks/check-guest-access.mjs) - Does a layer read or write guest memory past the memory port (memory.port, host.guest): a local accessor or string helper of its own, a read copied again? (`node tools/checks/check-guest-access.mjs [--write] [--list]`)
 - [`checks/check-code-width.mjs`](checks/check-code-width.mjs) - Does a place in core put machine code into guest memory without saying for which width (i386 code in a 64-bit process)? (`node tools/checks/check-code-width.mjs [--list]`)

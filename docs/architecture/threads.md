@@ -283,7 +283,9 @@ A process's Direct3D devices draw on the graphics thread through a Cellar link. 
 and GDI pictures stay in the cache until the engine uploads them and acknowledges their serial
 number on the shared display word. Its sound is mixed on the run's voice
 table in a span its parent lends it, and the page's input reaches it as the run's window manager
-routes it (section 7). What it cannot have yet is in [`core/limits.md`](../core/limits/processes.md).
+routes it (section 7): what is told a process still being made is kept until it stands, and what is
+told one coming down is nobody's
+([`core/src/system/standing.js`](../../modules/core/src/system/standing.js)). What it cannot have yet is in [`core/limits.md`](../core/limits/processes.md).
 
 **Shared memory.** The graphics thread reads what the program wrote between `Lock` and `Unlock`
 straight out of its memory and writes read-backs into it in place, the program's threads run on

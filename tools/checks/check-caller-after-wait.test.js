@@ -1,0 +1,51 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { askedAfterWait } from './check-caller-after-wait.mjs';
+
+/** @param {string} text */
+const places = text=>askedAfterWait(text).map(({ line, what })=>`${line} ${what}`);
+
+test('what runs after an await does not ask whose call it is', ()=>{
+    assert.deepEqual(places(`const f = async host=>{
+        const before = host.currentThread();
+        await host.read();
+        return before ?? host.currentThread();
+    };`), ['4 currentThread']);
+});
+
+test('nor what is handed to then, through the functions it calls', ()=>{
+    assert.deepEqual(places(`const make = kernel32=>{
+        const look = next=>{
+            const settle = base=>(base === 0 ? look(next + 1) : base);
+            return kernel32.LoadLibraryW.handler([next]).then(settle);
+        };
+        return look;
+    };`), ['4 handler']);
+});
+
+test('a caller taken before the wait, or named after it, is right', ()=>{
+    assert.deepEqual(places(`const f = (host, bridge, entry)=>{
+        const thread = host.callerThread();
+        return host.read().then(()=>bridge.answering(thread, ()=>entry.handler([1])));
+    };
+    const g = async host=>{
+        const thread = host.callerThread();
+        await host.read();
+        return host.call(thread);
+    };`), []);
+});
+
+test('an export called through the bridge asks too, unless the thread is given', ()=>{
+    assert.deepEqual(places(`const f = async(bridge, spec, thread)=>{
+        const named = args=>bridge.callExport(spec, args);
+        await bridge.read();
+        named([1]);
+        return bridge.callExport(spec, [1], thread);
+    };`), ['2 callExport']);
+});

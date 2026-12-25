@@ -620,7 +620,7 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
         /** @param {number[]} args */
         handler: args=>{
             const buffer = args[valueSlots];
-            const radix = args[valueSlots + 1] | 0;
+            const radix = args[valueSlots + 1];
             if (radix < 2 || radix > 36)
             {
                 return 0;
