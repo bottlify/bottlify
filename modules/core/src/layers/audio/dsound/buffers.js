@@ -66,6 +66,9 @@ const LOOKED_AT = 1;
 const SHOWN = 2;
 const FOLLOWED = 3;
 const FOLLOWED_AT = 4;
+/** When playback last started or was placed (`anchorByte`), and the guest's time as last read. */
+const ANCHORED_AT = 5;
+const NOW = 6;
 
 /**
  * How far behind the play cursor the write cursor sits when stopped.
@@ -151,6 +154,7 @@ export function normaliseFormat(format){
  * @param {number} options.address     Where its bytes live in guest memory.
  * @param {SoundFormat} options.format
  * @param {() => number} options.now   The guest's clock, in milliseconds.
+ * @param {ReadClock} [options.readNow]    The same, put where it is told.
  * @param {ReadClock} [options.readClock]  The clock a device's cursor is carried on by, where it
  *                                     is another: the counter a program follows it by.
  * @param {boolean} [options.primary]  A primary buffer is the mix target and
@@ -162,9 +166,9 @@ export function normaliseFormat(format){
  */
 export function createSoundBuffer({
     bytes, address, format: initialFormat, now, primary = false, capabilities = 0, run,
-    kept = ()=>false, touched = ()=>{}, readClock = (into, at)=>{
+    kept = ()=>false, touched = ()=>{}, readNow = (into, at)=>{
         into[at] = now();
-    },
+    }, readClock = readNow,
 })
 {
     // Not a constant: a program sets the format of the primary buffer to say
@@ -173,8 +177,6 @@ export function createSoundBuffer({
     let format = initialFormat;
     /** Where the play cursor was when playback last started or was placed. */
     let anchorByte = 0;
-    /** When that was. */
-    let anchorMs = now();
     let playing = false;
     let looping = false;
     let frequency = format.sampleRate;
@@ -275,7 +277,8 @@ export function createSoundBuffer({
     /** The device's position as it last reported it (`devicePosition`). */
     let lastReported = -1;
     /** `REPORTED_AT` and the rest: in a variable each would be an object at every look. */
-    const cursor = Float64Array.of(0, 0, 0, -1, 0);
+    const cursor = Float64Array.of(0, 0, 0, -1, 0, 0, 0);
+    readNow(cursor, ANCHORED_AT);
     /**
      * Which bytes the program has written since they were last handed over.
      *
@@ -415,6 +418,12 @@ export function createSoundBuffer({
     /** @param {number} value */
     const alignDown = value=>value - value % format.blockAlign;
 
+    /** How far the guest's clock has taken playback past `anchorByte`. */
+    const advancedBytes = ()=>{
+        readNow(cursor, NOW);
+        return Math.floor((cursor[NOW] - cursor[ANCHORED_AT]) * byteRate() / 1000);
+    };
+
     /**
      * Where playback has reached, computed rather than stored.
      *
@@ -435,18 +444,18 @@ export function createSoundBuffer({
             {
                 playing = false;
                 anchorByte = 0;
-                anchorMs = now();
+                readNow(cursor, ANCHORED_AT);
                 stopOwed = true;
                 ranOut = true;
             }
             return;
         }
-        const advanced = Math.floor((now() - anchorMs) * byteRate() / 1000);
+        const advanced = advancedBytes();
         if (!looping && anchorByte + advanced >= bytes)
         {
             playing = false;
             anchorByte = 0;
-            anchorMs = now();
+            readNow(cursor, ANCHORED_AT);
             reachedEnd = true;
             stopOwed = true;
             ranOut = true;
@@ -532,7 +541,7 @@ export function createSoundBuffer({
         {
             return alignDown(anchorByte % bytes);
         }
-        const advanced = Math.floor((now() - anchorMs) * byteRate() / 1000);
+        const advanced = advancedBytes();
         return alignDown((anchorByte + advanced) % bytes);
     };
 
@@ -764,7 +773,7 @@ export function createSoundBuffer({
             format = next;
             frequency = next.sampleRate;
             anchorByte = 0;
-            anchorMs = now();
+            readNow(cursor, ANCHORED_AT);
             fedByte = 0;
             fedLead = 0;
         },
@@ -859,7 +868,7 @@ export function createSoundBuffer({
                 // The cursor starts from where it was left, not from the
                 // beginning: a program that stops and starts again expects to
                 // continue, and one that wanted the beginning said so.
-                anchorMs = now();
+                readNow(cursor, ANCHORED_AT);
                 playing = true;
             }
             looping = (flags & DSBPLAY_LOOPING) !== 0;
@@ -884,7 +893,7 @@ export function createSoundBuffer({
             // cursor goes back to the start.
             anchorByte = playCursor();
             device?.voice.stop();
-            anchorMs = now();
+            readNow(cursor, ANCHORED_AT);
             // Only a buffer that was playing stops; one that already ran to
             // its end said so when it got there.
             stopOwed ||= playing;
@@ -895,7 +904,7 @@ export function createSoundBuffer({
         setCurrentPosition(position){
             reachedEnd = false;
             anchorByte = alignDown((position >>> 0) % bytes);
-            anchorMs = now();
+            readNow(cursor, ANCHORED_AT);
             lastNotified = anchorByte;
             ranOut = false;
             // Moved with the cursor, or the next read hands over everything
@@ -915,7 +924,7 @@ export function createSoundBuffer({
             // move playback: the anchor is in bytes and the rate only decides
             // how fast the next byte arrives.
             anchorByte = playCursor();
-            anchorMs = now();
+            readNow(cursor, ANCHORED_AT);
             // What was shown by the old rate stays shown.
             device && playing && looping && devicePosition();
             frequency = (hz >>> 0) === 0 ? format.sampleRate : hz >>> 0;
@@ -1229,7 +1238,7 @@ export function createSoundBuffer({
             {
                 anchorByte = alignDown(devicePosition());
             }
-            anchorMs = now();
+            readNow(cursor, ANCHORED_AT);
             heldFrames += voice.held;
             device = null;
             return voice;

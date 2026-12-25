@@ -2654,6 +2654,7 @@ export function createWin32Module(){
                 // interval with one and read it with another would disagree with
                 // itself about how long its own frame took.
                 now: ()=>kernel.timeNow(),
+                readNow: kernel.readTimeNow,
                 // Where the samples go, when anything is listening. The audio layer
                 // is above this one and cannot be imported from here, so the
                 // assembling caller hands it down -- as a thunk, because audio is

@@ -321,6 +321,8 @@ export async function layerConfig(deps){
             // it took from somewhere else; two clocks make it disagree with
             // itself about whether it is behind.
             now: ()=>core().api('kernel').clock.virtualTime(),
+            readNow: (/** @type {Float64Array} */ into, /** @type {number} */ at)=>
+                core().api('kernel').clock.readTime(into, at),
             // But whether the device itself stands still is the host's to say.
             deviceNow: ()=>core().api('kernel').hostClock.now(),
             // Whether anything is reading the other end of the ring. Told from

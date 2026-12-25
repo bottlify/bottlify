@@ -566,6 +566,9 @@ const CALL_TEXT = {
     GetPos: (buffer, play, write, status)=>`b${buffer} GetPos p=${play} w=${write} st=${status}`,
     Lock: (buffer, offset, bytes)=>`b${buffer} Lock off=${offset} bytes=${bytes}`,
     Unlock: buffer=>`b${buffer} Unlock`,
+    Play: (buffer, loops, bytes)=>`b${buffer} Play loop=${loops} n=${bytes}`,
+    Stop: (buffer, play)=>`b${buffer} Stop cursor=${play}`,
+    SetPos: (buffer, position)=>`b${buffer} SetPos ${position}`,
 };
 
 /**
@@ -578,6 +581,7 @@ const CALL_TEXT = {
  * @param {(at: number) => void} [deps.free] Release guest samples or an effects workspace.
  * @param {(bytes: number) => number} deps.allocate  Guest memory for a buffer's samples.
  * @param {() => number} deps.now   The guest's clock, in milliseconds.
+ * @param {import('./buffers.js').ReadClock} [deps.readNow]  The same, put where it is told.
  * @param {import('./buffers.js').ReadClock} [deps.readClock]  The clock a device's cursor is
  *        carried on by, where it is another: the counter a program follows it by.
  * @param {(object: any, interfaceId: string) => number} deps.publishInterface
@@ -617,7 +621,7 @@ const CALL_TEXT = {
  *        seam tested alone has one.
  */
 export function createDirectSound({
-    run, guest, allocate, free, now, readClock, publishInterface, signal, callGuest,
+    run, guest, allocate, free, now, readNow, readClock, publishInterface, signal, callGuest,
     callerThread, divergence,
     mtaUsage, clockRow = {},
     pointerSize = 4, createInstance, played, soundDevice = ()=>true,
@@ -1237,6 +1241,29 @@ export function createDirectSound({
             ()=>DS_OK);
     };
 
+    /** A buffer whose place was left open is mixed in software, the one place there is. @param {any} buffer */
+    const settlePlace = buffer=>{
+        if ((buffer.capabilities & DSBCAPS_LOCDEFER) !== 0)
+        {
+            placedInSoftware.add(buffer);
+        }
+    };
+    /** @param {any} buffer @param {number} flags */
+    const start = (buffer, flags)=>{
+        buffer.play(flags >>> 0);
+        played?.(buffer);
+        settlePlace(buffer);
+        return DS_OK;
+    };
+    /**
+     * Each effect is told the stream starts again, and runs over what the buffer holds before
+     * it is heard. Apart from `Play`, which would make what this keeps at every call.
+     *
+     * @param {any} buffer @param {number} flags
+     */
+    const startAfterEffects = (buffer, flags)=>andThen(
+        withEffects(buffer, ()=>startEffects(buffer, callerThread?.())), ()=>start(buffer, flags));
+
     /** @type {Record<string, (target: any, args: number[]) => number | Promise<number>>} */
     const bufferMethods = {
         /** HRESULT GetCurrentPosition(LPDWORD play, LPDWORD write) */
@@ -1270,28 +1297,16 @@ export function createDirectSound({
          * here, or at its first Play: in software, the one place there is.
          */
         AcquireResources(buffer){
-            if ((buffer.capabilities & DSBCAPS_LOCDEFER) !== 0)
-            {
-                placedInSoftware.add(buffer);
-            }
+            settlePlace(buffer);
             return DS_OK;
         },
 
         /** HRESULT Play(DWORD reserved, DWORD priority, DWORD flags) */
         Play(buffer, [, , flags]){
             calls.Play = (calls.Play || 0) + 1;
-            record(`b${buffers.indexOf(buffer)} Play loop=${(flags >>> 0) & 1} n=${buffer.bytes}`);
-            const start = ()=>{
-                buffer.play(flags >>> 0);
-                played?.(buffer);
-                bufferMethods.AcquireResources(buffer, []);
-                return DS_OK;
-            };
-            // Each effect is told the stream starts again, and runs over what
-            // the buffer holds before it is heard.
-            return (effectsOf.get(buffer)?.length ?? 0) > 0
-                ? andThen(withEffects(buffer, ()=>startEffects(buffer, callerThread?.())), start)
-                : start();
+            record('Play', '', buffers.indexOf(buffer), flags & 1, buffer.bytes);
+            return (effectsOf.get(buffer)?.length ?? 0) > 0 ? startAfterEffects(buffer, flags)
+                : start(buffer, flags);
         },
 
         /** HRESULT Stop(void) */
@@ -1301,7 +1316,7 @@ export function createDirectSound({
             // After the stop, so the call itself sets DSBPN_OFFSETSTOP: a
             // program stops a buffer and at once waits to be told it has.
             deliver(buffer);
-            record(`b${buffers.indexOf(buffer)} Stop cursor=${buffer.playCursor()}`);
+            record('Stop', '', buffers.indexOf(buffer), buffer.playCursor());
             return DS_OK;
         },
 
@@ -1312,7 +1327,7 @@ export function createDirectSound({
                 return DSERR_INVALIDPARAM;
             }
             buffer.setCurrentPosition(position);
-            record(`b${buffers.indexOf(buffer)} SetPos ${position >>> 0}`);
+            record('SetPos', '', buffers.indexOf(buffer), position >>> 0);
             return DS_OK;
         },
 
@@ -1681,7 +1696,8 @@ export function createDirectSound({
             guest.fill(address, resolved.bitsPerSample === 8 ? 0x80 : 0, bytes);
 
             const buffer = createSoundBuffer({
-                run, bytes, address, format: resolved, now, readClock, primary, capabilities: flags,
+                run, bytes, address, format: resolved, now, readNow, readClock, primary,
+                capabilities: flags,
                 // The device's own, which the program can ask for again after
                 // releasing every reference it had.
                 kept: primary ? ()=>root.references > 0 : undefined,
@@ -1728,6 +1744,7 @@ export function createDirectSound({
                 address: source.address,
                 format: source.format,
                 now,
+                readNow,
                 readClock,
                 capabilities: source.capabilities,
                 touched: ()=>awake.add(copy),

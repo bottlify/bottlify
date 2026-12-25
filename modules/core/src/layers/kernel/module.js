@@ -851,6 +851,11 @@ export function createKernelModule(){
                     state.refreshClock?.();
                     return state.clock.virtualTime();
                 },
+                /** `timeNow` put into `into[at]`. @param {Float64Array} into @param {number} at */
+                readTimeNow(into, at){
+                    state.refreshClock?.();
+                    state.clock.readTime(into, at);
+                },
                 /** The guest's wall clock the same way, in milliseconds since 1970. */
                 wallNow(){
                     state.refreshClock?.();

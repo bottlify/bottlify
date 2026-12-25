@@ -348,6 +348,8 @@ const MMTIME_SIZE = 12;
  * @property {() => number} now
  *           Guest milliseconds since boot -- the same clock the rest of the
  *           engine reads, never the host's.
+ * @property {(into: Float64Array, at: number) => void} [readNow]
+ *           The same, put where it is told: answered, it is an object at every read in V8.
  * @property {(() => any) | undefined} [currentThread]
  *           Whose call is being answered. Read before anything is awaited: a
  *           notice delivered after one would otherwise go to whoever is on the
@@ -417,6 +419,10 @@ export const WINMM_ORDINALS = Object.freeze({
 export function createWinmmFunctions(host){
     const { guest } = host;
     const WAVEHDR = waveHeader.at(guest.pointerSize);
+    const readNow = host.readNow ?? ((/** @type {Float64Array} */ into, /** @type {number} */ at)=>{
+        into[at] = host.now();
+    });
+    const clock = new Float64Array(1);
 
     /**
      * @typedef {Object} WaveOut
@@ -699,7 +705,8 @@ export function createWinmmFunctions(host){
         feedQueue(device);
         if (device.paused)
         {
-            device.sinceMs = host.now();
+            readNow(clock, 0);
+            device.sinceMs = clock[0];
             return;
         }
 
@@ -723,9 +730,10 @@ export function createWinmmFunctions(host){
         }
         else
         {
-            const now = host.now();
-            device.playedBytes += Math.max(0, now - device.sinceMs) * device.bytesPerSecond / 1000;
-            device.sinceMs = now;
+            readNow(clock, 0);
+            device.playedBytes += Math.max(0, clock[0] - device.sinceMs)
+                * device.bytesPerSecond / 1000;
+            device.sinceMs = clock[0];
         }
 
         while (device.queue.length > 0 && device.playedBytes >= device.queue.at(0).length)
@@ -1245,8 +1253,9 @@ export function createWinmmFunctions(host){
             const head = device.queue.at(0)?.length ?? 0;
             const bytes = device.position + Math.floor(Math.min(device.playedBytes, head));
             const unit = wanted === TIME_SAMPLES ? TIME_SAMPLES : TIME_BYTES;
-            guest.set32s(time, [unit, unit === TIME_SAMPLES
-                ? Math.floor(bytes / device.blockAlign) : bytes]);
+            guest.set32(time, unit);
+            guest.set32(time + 4, unit === TIME_SAMPLES
+                ? Math.floor(bytes / device.blockAlign) : bytes);
             return MMSYSERR_NOERROR;
         }),
 
@@ -1430,7 +1439,8 @@ export function createWinmmFunctions(host){
                 if (device.queue.length === 0)
                 {
                 // The cursor starts now, not whenever the device was opened.
-                    device.sinceMs = host.now();
+                    readNow(clock, 0);
+                    device.sinceMs = clock[0];
                     device.playedBytes = 0;
                 }
                 const piece = sparePieces.pop() ?? { header: 0, at: 0, length: 0, fed: 0 };

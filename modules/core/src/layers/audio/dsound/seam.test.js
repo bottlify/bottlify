@@ -683,6 +683,26 @@ test('a call answered at once makes nothing to wait by', async t=>{
     assert.ok(made / CALLS < 8, `${made / CALLS} bytes a call`);
 });
 
+test('the calls a game makes of a buffer that plays make nothing', async()=>{
+    const f = createRoot();
+    const buffer = createBuffer(f, { flags: DSBCAPS_CTRLFREQUENCY });
+    f.bridge.call(buffer, 'Play', [0, 0, DSBPLAY_LOOPING]);
+    const CALLS = 20_000;
+    for (const [name, ...args] of /** @type {[string, ...number[]][]} */ ([
+        ['Play', 0, 0, DSBPLAY_LOOPING], ['GetStatus', 0x1900], ['SetFrequency', 11025],
+        ['GetCurrentPosition', 0x1900, 0x1904], ['SetCurrentPosition', 64], ['Stop']]))
+    {
+        const made = await bytesMadeIn(['dsound/seam.js', 'dsound/buffers.js'], ()=>{
+            for (let call = 0; call < CALLS; call++)
+            {
+                f.time.advance(0.25);
+                f.bridge.call(buffer, name, args);
+            }
+        });
+        assert.ok(made / CALLS < 4, `${name}: ${made / CALLS} bytes a call`);
+    }
+});
+
 test('Lock hands back guest addresses, and the wrap as a second range', ()=>{
     const f = createRoot();
     const buffer = createBuffer(f, { bytes: 4096 });

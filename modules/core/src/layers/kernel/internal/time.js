@@ -163,6 +163,10 @@ export function createClock({
 
         /** Milliseconds of guest time since boot. */
         virtualTime: ()=>ms[UPTIME_MS],
+        /** The same into `into[at]`: answered, it is an object at every read in V8. @param {Float64Array} into @param {number} at */
+        readTime: (into, at)=>{
+            into[at] = ms[UPTIME_MS];
+        },
 
         reading,
         /** The guest's date in milliseconds since 1970. */
