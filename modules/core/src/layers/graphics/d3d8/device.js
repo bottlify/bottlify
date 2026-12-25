@@ -89,7 +89,7 @@ import {
 } from './declaration.js';
 import { elementsOfFvf, fixedFunctionLayoutOf } from '../d3d9/declaration.js';
 import {
-    REGISTER, SHADER_KIND, ShaderFunction, createConstantFile, functionOf, parseShader,
+    REGISTER, SHADER_KIND, ShaderFunction, createConstantFile, functionOf, readPassing,
 } from '../d3d9/shader.js';
 import { D3D8_COMMANDS, commandRefusals } from './commands.js';
 import { copyFloats } from '../../../system/floats.js';
@@ -169,7 +169,7 @@ const CLIP_PLANES = 32;
  */
 
 /** A vertex shader's function as the translator reads it. @param {Uint32Array} tokens */
-const readDeclared = tokens=>declaredShader(parseShader(tokens));
+const readDeclared = tokens=>declaredShader(readPassing(tokens));
 
 /**
  * Whether a function is a shader of this kind no newer than a version.
@@ -3740,7 +3740,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             if (functionCode)
             {
                 tokens = functionOf(functionCode);
-                const read = parseShader(tokens);
+                const read = readPassing(tokens);
                 if (!withinVersion(read, SHADER_KIND.VERTEX, caps.vertexShaderVersion)
                     || !constantsWithin(read, vertexConstants.floats.length / 4))
                 {
@@ -3898,7 +3898,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 return D3DERR_INVALIDCALL;
             }
             const tokens = functionOf(functionCode);
-            const parsed = parseShader(tokens);
+            const parsed = readPassing(tokens);
             if (!withinVersion(parsed, SHADER_KIND.PIXEL, caps.pixelShaderVersion)
                 || !constantsWithin(parsed, PIXEL_CONSTANTS))
             {

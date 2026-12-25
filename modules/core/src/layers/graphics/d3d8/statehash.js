@@ -40,6 +40,8 @@ const mix = (hash, key, value, sign)=>{
 export class HashedStates extends Map {
     /** The hash's two halves; set before any pair is, since nothing is passed to the constructor. */
     #hash = new Int32Array(2);
+    /** How many writes changed something: what is worked out of the states stands while it does. */
+    changes = 0;
 
     get low(){
         return this.#hash[0];
@@ -61,6 +63,7 @@ export class HashedStates extends Map {
             mix(this.#hash, key, old, -1);
         }
         super.set(key, value);
+        this.changes++;
         mix(this.#hash, key, value, 1);
         return this;
     }
@@ -71,12 +74,14 @@ export class HashedStates extends Map {
         if (old !== undefined)
         {
             mix(this.#hash, key, old, -1);
+            this.changes++;
         }
         return super.delete(key);
     }
 
     clear(){
         super.clear();
+        this.changes++;
         this.#hash.fill(0);
     }
 }

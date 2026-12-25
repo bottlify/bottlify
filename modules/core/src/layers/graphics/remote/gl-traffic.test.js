@@ -5,6 +5,7 @@
  */
 
 import { test } from 'node:test';
+import { KEPT_FRAMES } from '../opengl/kept-ranges.js';
 import assert from 'node:assert/strict';
 import { glTraffic } from './gl-traffic.fixture.js';
 import { glReadsAs } from './opengl.js';
@@ -63,6 +64,24 @@ test('a ring draw whose copied indices still lie in the program\'s memory sends 
     const short = await later(300);
     assert.ok(short >= 1200 && short < 1456, `and one of 1200 bytes ${short}`);
 });
+
+test('a client range no draw read for long goes on both sides at once: its next draw sends it',
+    async()=>{
+        /** What the last frame sent, after so many swaps without a draw. @param {number} swaps */
+        const last = async swaps=>{
+            const { frameBytes, diagnostics } = await glTraffic({ textures: 0, frames: 4,
+                ringIndices: 1024, restSwaps: swaps });
+            return { sent: /** @type {number} */ (frameBytes.at(-1)),
+                kept: diagnostics.keptRanges };
+        };
+        const soon = await last(KEPT_FRAMES - 2);
+        const late = await last(KEPT_FRAMES + 2);
+        assert.ok(late.sent - soon.sent > 4000, `${soon.sent} bytes, then ${late.sent}`);
+        assert.equal(soon.kept.aged, 0);
+        assert.equal(late.kept.aged, soon.kept.ranges);
+        // A ring's indices are watched at one draw and kept from the next.
+        assert.equal(late.kept.bytes, soon.kept.bytes - 4096);
+    });
 
 test('what a GL call reads for is named by its kind', ()=>{
     assert.equal(glReadsAs('glTexSubImage2D'), 'texels');

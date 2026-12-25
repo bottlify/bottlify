@@ -42,6 +42,7 @@
     "cdp:stages": "node tools/gates/gl-stages-gate.mjs",
     "cdp:texels": "node tools/gates/gl-texel-gate.mjs",
     "cdp:spirv": "node tools/gates/spirv-gate.mjs",
+    "cdp:blocks": "node tools/gates/block-encoder-gate.mjs",
     "cdp:text": "node tools/run/text-look.mjs --out text-look-out",
     "cdp:bench": "node tools/bench/serve.mjs --check",
     "cdp:game": "node tools/run/game.mjs",

@@ -26,6 +26,18 @@ const KB_EACH = Object.freeze({ pipeline: 64, uniform: 6, 'bind group': 5, layou
 
 /** @typedef {keyof typeof KB_EACH} CachedKind */
 
+const unheard = ()=>{};
+/**
+ * A pipeline kept until a frame asks for it: refused before then, as a lost device refuses all it
+ * owes, it is told to whoever asks, and is no unhandled error meanwhile.
+ *
+ * @template T @param {T} building @returns {T}
+ */
+export const heard = building=>{
+    /** @type {any} */ (building)?.catch?.(unheard);
+    return building;
+};
+
 /** How many of a kind a generation holds. @param {CachedKind} kind */
 export function generationOf(kind){
     const each = KB_EACH[kind];
@@ -88,7 +100,7 @@ export class ObjectCache {
         {
             this.turn();
         }
-        this.young.set(key, value);
+        this.young.set(key, this.kind === 'pipeline' ? heard(value) : value);
         this.made++;
         return value;
     }

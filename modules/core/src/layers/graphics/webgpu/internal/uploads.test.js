@@ -26,7 +26,7 @@ const textureOf = (/** @type {any} */ backend, format = 'bc1-rgba-unorm', size =
 const blocks = (/** @type {any} */ texture, fill = 1)=>({ texture, format: 'bc1-rgba-unorm',
     mipLevel: 0, width: 16, height: 16, bytesPerRow: 32, data: new Uint8Array(128).fill(fill) });
 
-test('uploads between frames are submitted by the piece, and none waits for a frame', ()=>{
+test('uploads between frames are submitted by the piece, and none waits for a frame', async()=>{
     const { gpu, backend } = rig(6 * 1024);
     const textures = Array.from({ length: 5 }, ()=>textureOf(backend));
     textures.forEach(texture=>backend.uploadTexture(blocks(texture)));
@@ -35,10 +35,12 @@ test('uploads between frames are submitted by the piece, and none waits for a fr
     const stagings = gpu.calls.filter((/** @type {any} */ call)=>call.op === 'createBuffer'
         && call.descriptor.label?.startsWith('staging:')).map((/** @type {any} */ call)=>
         call.createBuffer);
+    await turn();
     assert.deepEqual(stagings.map((/** @type {any} */ one)=>one.destroyed === true),
         [true, true, false], 'one for a piece, and those submitted are let go of');
     backend.beginFrame().end();
     assert.equal(gpu.count('submit'), 4);
+    await turn();
     assert.ok(stagings.every((/** @type {any} */ one)=>one.destroyed), 'the rest ahead of the frame');
     assert.equal(backend.uploadFigures().submits, 3);
     backend.dispose();
@@ -207,10 +209,32 @@ test('random uploads, frames and destroyed textures: the same texels under the s
     }
 });
 
-// Safari refused the whole submit, and a level's textures stayed black (Doom 3, 26.6.2).
-test('no copy is encoded while the buffer it reads is mapped', ()=>{
+test('the buffers texels become blocks in are one till the submit, and whoever is bound to them is'
+    + ' told as they go', async()=>{
     const gpu = createFakeDevice();
-    const uploads = createUploads({ device: gpu.device, queue: gpu.queue });
+    let told = 0;
+    const uploads = createUploads({ device: gpu.device, queue: gpu.queue, onLetGo: ()=>{
+        told++;
+    } });
+    const first = uploads.blocks(16);
+    assert.equal(uploads.blocks(64 << 10), first);
+    const larger = uploads.blocks(65 << 10);
+    assert.notEqual(larger, first);
+    uploads.pass(gpu.device.createBuffer({ size: 4, usage: 0 }), 0, first, 1, 1);
+    assert.equal(told, 0);
+    uploads.flush();
+    await turn();
+    assert.deepEqual([told, first.destroyed, larger.destroyed], [1, true, true]);
+    uploads.dispose();
+});
+
+// Safari refused the whole submit, and a level's textures stayed black (Doom 3, 26.6.2).
+test('no copy, and no pass, is encoded while the buffer it reads is mapped', ()=>{
+    const gpu = createFakeDevice();
+    /** @type {any[]} */
+    const encoded = [];
+    const uploads = createUploads({ device: gpu.device, queue: gpu.queue, usage: 4,
+        encodeBlocks: (_encoder, buffer)=>encoded.push([buffer.id, buffer.mapped]) });
     const texture = gpu.device.createTexture({ size: [64, 64], format: 'rgba8unorm', usage: 2 });
     const buffers = new Set();
     for (let k = 0; k < 40; k++)
@@ -218,6 +242,7 @@ test('no copy is encoded while the buffer it reads is mapped', ()=>{
         const place = uploads.staging(4096);
         place.bytes[place.offset] = k + 1;
         buffers.add(place.buffer);
+        k % 4 === 0 && uploads.pass(place.buffer, place.offset, uploads.blocks(16), 1, 1);
         uploads.copy({ buffer: place.buffer, offset: place.offset, bytesPerRow: 256,
             rowsPerImage: 16 }, { texture, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
         { width: 64, height: 16, depthOrArrayLayers: 1 }, false);
@@ -225,6 +250,7 @@ test('no copy is encoded while the buffer it reads is mapped', ()=>{
     assert.equal(gpu.of('copyBufferToTexture').length, 0, 'none encoded before the submit');
     uploads.flush();
     assert.equal(gpu.of('copyBufferToTexture').length, 40);
+    assert.deepEqual([encoded.length, encoded.filter(([, mapped])=>mapped)], [10, []]);
     assert.ok(buffers.size > 1 && buffers.size < 5, `${buffers.size} buffers for 40 copies`);
     assert.deepEqual(gpu.errors, []);
     assert.equal(uploads.waitingCopies(), 0);

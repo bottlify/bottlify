@@ -134,9 +134,14 @@ export function createGraphicsLibraries(deps){
                 openglCallsUndoubted: gl ? gl.ringLeft : 0,
                 // And of these, the ones of runs played without binds and pointers too.
                 openglCallsUnbound: gl ? gl.ringUnbound : 0,
+                // Calls that wrote a parameter what it held, which made no record, and how often
+                // what was kept to tell was made unknown.
+                openglRepeats: gl ? gl.repeats : null,
                 // Client-index draws that named the indices by address.
                 openglRingIndices: gl ? gl.ringIndices : null,
                 openglDoubts: gl ? gl.doubts : null,
+                // Draws the guest's routine left to the host, by the call and why.
+                openglDrawsLeft: gl ? gl.drawsLeft : null,
                 // Buffer objects' bytes this side asked the worker for, by the call.
                 openglStoresAsked: gl ? gl.storesAsked : null,
                 // Of the host time OpenGL's entry points took, what playing the

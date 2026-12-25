@@ -24,6 +24,7 @@ import { graphicsWin32 } from './win32.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
 import { bringDrawingApis } from './api-code.fixture.js';
+import { createFrameLatency } from './webgpu/internal/latency.js';
 
 await bringDrawingApis();
 
@@ -250,4 +251,48 @@ test('a device without a way to say when work is done holds nothing', async()=>{
         assert.equal(device.Present(), D3D_OK);
     }
     await graphicsModule.dispose();
+});
+
+test('the time of each of many frames in flight is its own, ended in the queue\'s order', async()=>{
+    /** @type {(() => void)[]} */
+    const ends = [];
+    let at = 0;
+    const queue = { onSubmittedWorkDone: ()=>new Promise(resolve=>{
+        ends.push(()=>resolve(undefined));
+    }) };
+    const latency = createFrameLatency({ limit: 0, now: ()=>at, queue });
+    const end = async()=>{
+        ends.shift()?.();
+        await new Promise(setImmediate);
+    };
+    // Three ended first, so that the row they are kept in has gone round before it grows.
+    const queued = [];
+    for (let frame = 0; frame < 3; frame++)
+    {
+        queued.push(at);
+        latency.queued();
+    }
+    for (let frame = 0; frame < 3; frame++)
+    {
+        await end();
+    }
+    let gpu = 0;
+    let last = at;
+    for (let frame = 0; frame < 40; frame++)
+    {
+        at += frame;
+        queued.push(at);
+        latency.queued();
+    }
+    for (const from of queued.slice(3))
+    {
+        at += 5;
+        gpu += at - Math.max(from, last);
+        last = at;
+        await end();
+    }
+    /** @type {number[]} */
+    const times = [];
+    latency.times(value=>times.push(value));
+    assert.deepEqual(times, [43, 0, gpu]);
 });

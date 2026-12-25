@@ -6155,6 +6155,28 @@ export function createCorkHost(config){
             return true;
         },
         /**
+         * Pins the frames of [low, high) for a reader that ends before they are unbacked
+         * (`unpinRun`): counted by Cellar, whoever else pins them. One freed meanwhile stays
+         * mapped, and that is said; a space that ends lets go of them all. False where they
+         * could not be pinned, which the reader does without.
+         *
+         * @param {number} low @param {number} high
+         */
+        pinRun: (low, high)=>{
+            if (frames === null)
+            {
+                return true;
+            }
+            const start = Math.floor(low / 65536) * 65536;
+            const bytes = Math.ceil(high / 65536) * 65536 - start;
+            return pinRefused(start, bytes) === null;
+        },
+        /** @param {number} low @param {number} high */
+        unpinRun: (low, high)=>{
+            const start = Math.floor(low / 65536) * 65536;
+            frames?.release(start, Math.ceil(high / 65536) * 65536 - start);
+        },
+        /**
          * Pins the frames of [low, high) for a while, each brought back where it is out: what
          * another thread is to read there while this one waits for it outside its section, where
          * any other frame may go. A frame none can bring back is left out and counted.
@@ -6184,28 +6206,6 @@ export function createCorkHost(config){
                 missing++;
             }
             return { missing, letGo: ()=>kept.forEach(at=>frames?.release(at, 0x10000)) };
-        },
-        /**
-         * Pins the frames of [low, high) for a reader that ends before they are unbacked
-         * (`unpinRun`): counted by Cellar, whoever else pins them. One freed meanwhile stays
-         * mapped, and that is said; a space that ends lets go of them all. False where they
-         * could not be pinned, which the reader does without.
-         *
-         * @param {number} low @param {number} high
-         */
-        pinRun: (low, high)=>{
-            if (frames === null)
-            {
-                return true;
-            }
-            const start = Math.floor(low / 65536) * 65536;
-            const bytes = Math.ceil(high / 65536) * 65536 - start;
-            return pinRefused(start, bytes) === null;
-        },
-        /** @param {number} low @param {number} high */
-        unpinRun: (low, high)=>{
-            const start = Math.floor(low / 65536) * 65536;
-            frames?.release(start, Math.ceil(high / 65536) * 65536 - start);
         },
         /**
          * Names a thread's stack [low, high) in its state block (`writeStackBounds`): its
