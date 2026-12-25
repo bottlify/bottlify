@@ -5635,6 +5635,14 @@ export function createCorkHost(config){
                     success = false;
                     break;
                 }
+                if (elsewhere(page >>> 4))
+                {
+                    // It had no page when looked at above, and came to one that is not its home:
+                    // closed there, no one would know it for held and open it again.
+                    frames?.release(page * 4096, 4096);
+                    success = false;
+                    break;
+                }
                 if (page !== high)
                 {
                     if (high > low)
