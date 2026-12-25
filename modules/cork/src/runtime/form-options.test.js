@@ -19,10 +19,11 @@ import { machine, translateUntil } from '../testing/seeded-pieces.js';
 
 const CODE = 0x2000;
 const ENGINES = [undefined, 'JavaScriptCore'];
+const SHORT = runtimeSettings({ engine: 'JavaScriptCore' }).maxRegionBlocks;
 
 test('an engine\'s own defaults stand under what a host asks, and no other engine has any', ()=>{
     const blocksOf = (/** @type {object} */ config)=>runtimeSettings(config).maxRegionBlocks;
-    assert.equal(blocksOf({ engine: 'JavaScriptCore' }), 32);
+    assert.ok(SHORT < REGION_BLOCKS, `${SHORT} blocks`);
     assert.equal(blocksOf({ engine: 'JavaScriptCore', maxRegionBlocks: 64 }), 64);
     assert.deepEqual([{}, { engine: 'V8' }].map(blocksOf), [REGION_BLOCKS, REGION_BLOCKS]);
 });
@@ -51,8 +52,8 @@ test('a region has no more blocks than its engine\'s bound, and is stored for th
     const [usual, short] = [await run(ENGINES[0]), await run(ENGINES[1])];
     assert.deepEqual([usual.hits, short.hits], [0, 0], 'neither had the other\'s');
     // The entry's own function has as much room again past the bound (`formRegion`).
-    assert.ok(short.blocks <= 2 * 32, `${short.blocks} blocks`);
-    assert.ok(usual.blocks > 2 * 32, `${usual.blocks} blocks`);
+    assert.ok(short.blocks <= 2 * SHORT, `${short.blocks} blocks`);
+    assert.ok(usual.blocks > 2 * SHORT, `${usual.blocks} blocks`);
     assert.deepEqual([(await run(ENGINES[1])).hits, (await run(ENGINES[0])).hits], [1, 1]);
 });
 

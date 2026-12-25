@@ -24,7 +24,7 @@ page or the core's `EngineConfig` parts from it.
 | `translators` | 1 | Workers the runtime opens itself; 0 when a host's pool lends them. Each takes 512 KiB of the run's memory for its translation tables and one word for progress. |
 | `run` | none | The run's memory as this thread opened it (Cellar's `MemoryHandle`): this thread and its translation workers each take one range of it for a translation's working tables; without it a thread that translates fails. |
 | `sharedCode` | none | Where the process's record of code shared between its executors lies, and which executor this runtime is, when other executors share its page flags. |
-| `engine` | none | The browser's wasm engine by name, where a default is its own: `'JavaScriptCore'` has regions of 32 blocks at most. |
+| `engine` | none | The browser's wasm engine by name, where a default is its own: `'JavaScriptCore'` has shorter regions. |
 | `codeByBytes` | `false` | Whether the engine keeps one compiled code for a module's bytes in every worker of the process, as V8 does: a stored module another executor runs is then taken whole and charged in part (`sharedWholeBytes`); else it is cut and charged as if nobody ran it. |
 | `doorbell` | none | The words a translation worker rings after it answers: the count of answers posted and the bell the engine thread sleeps on, its count followed by the count of the waits asleep on it. |
 | `tablesZeroed` | `false` | The host made the tables zero itself (a memory just made, or zeroed where they lie): the entry hash is not cleared at the start, which made all of it resident. |
