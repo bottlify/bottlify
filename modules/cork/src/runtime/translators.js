@@ -139,7 +139,13 @@ export function createTranslators(state){
             return [keyOf(one.region.entry, one.entryTop)];
         }
         const top = usesX87(one.region) ? one.entryTop : ANY_TOP;
-        return one.region.entries.map(start=>keyOf(start, top));
+        const { entries: starts } = one.region;
+        const keys = new Array(starts.length);
+        for (let i = 0; i < keys.length; i++)
+        {
+            keys[i] = keyOf(starts[i], top);
+        }
+        return keys;
     };
     /** Covered until they are published: a loop met while its module compiles would otherwise be
      * formed again by the next free worker. @param {number[]} keys @returns {number[]} the keys */
@@ -283,7 +289,7 @@ export function createTranslators(state){
         }
         const version = rt.storeVersionFor(store);
         const room = pending.room = borrows(store)
-            ? batchRooms.forBatch(relink.jobs.length + (first?.request.jobs.length ?? 0))
+            ? batchRooms.forBatch(relink.jobs.length + (first?.request.count ?? 0))
             : null;
         if (translator.progress)
         {
@@ -322,8 +328,8 @@ export function createTranslators(state){
      *     compiled?: WebAssembly.Module | null, compileError?: string,
      *     compiledAhead?: number, aheadError?: string, message?: string,
      *     firstCalls?: import('./compiled-ahead.js').FirstCalls, large?: string[],
-     *     busyMs?: number, made?: { needed: number, own: number },
-     *     compileMs?: number, packMs?: number, formed?: import('./first-batch.js').Formed }} data
+     *     busyMs?: number, compileMs?: number, packMs?: number, made?: { needed: number,
+     *     own: number }, formed?: Parameters<typeof rt.formedApart>[4] }} data
      */
     const onWorkerResults = (translator, data)=>{
         const pending = translator.pending;

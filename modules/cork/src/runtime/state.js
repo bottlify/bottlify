@@ -322,9 +322,10 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     first: the last of `metas` are formed by the translator, and callees with them;
  *     room: what the run's memory lends it (`batch-rooms.js`)
  */
-/** @typedef {{ fresh: any, request: Pick<Parameters<
- *     typeof import('./first-batch.js').formBatch>[0], 'jobs' | 'ram' | 'around'> }} FirstAsk
- *     fresh: how a region the translator adds is compiled */
+/** @typedef {{ fresh: any, request: { jobs: Uint32Array, count: number }
+ *     & Pick<Parameters<typeof import('./first-batch.js').formBatch>[0], 'ram' | 'around'>
+ *     }} FirstAsk
+ *     fresh: how a region the translator adds is compiled; jobs: `first-rows.js` */
 
 /**
  * A translation worker: loaded once it has answered its first message (`ready`), with at
