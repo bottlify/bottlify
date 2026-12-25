@@ -94,8 +94,8 @@ export const losesReadback = adapter=>/swiftshader/i.test(
 const LEAVE_MS = 5000;
 
 /**
- * Takes a worker that has the page's canvas out of a run that is over. One that does not come out
- * is ended with it, and the canvas is lost: said, and null.
+ * Takes a worker out of a run that is over, its GPU device destroyed. One that does not come out
+ * is ended with it, and with the canvas it may have: said, and null.
  *
  * @param {import('@bottlify/cellar').MemoryHandle} run @param {any} worker
  */
@@ -106,7 +106,7 @@ export async function leaveRun(run, worker){
     {
         return worker;
     }
-    console.error('the graphics worker did not leave its run, and is ended with the canvas:'
+    console.error('the graphics worker did not leave its run, and is ended with it:'
         + ` ${open}`);
     try
     {
