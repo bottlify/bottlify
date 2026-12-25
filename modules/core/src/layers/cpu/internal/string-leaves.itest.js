@@ -7,9 +7,10 @@
 /**
  * A string instruction left half way, and gone on with: at a page the program closed, one with
  * no memory under it, one put out to the page file, one held for a reader, one that holds
- * translated code, and at the end of a slice. At each fault a handler meets, and at the end, the
- * registers, the flags and every byte are the interpreter's: a count or a pointer left as it
- * came has the elements before it moved twice.
+ * translated code, one watched for stores, at the end of a slice, and inside a long one as the
+ * turn's budget is spent. At each fault a handler meets, and at the end, the registers, the
+ * flags and every byte are the interpreter's: a count or a pointer left as it came has the
+ * elements before it moved twice.
  */
 
 import { test } from 'node:test';
@@ -25,18 +26,21 @@ const RAM = 2 ** 30;
 const CODE = 0x20000;
 /** The source's and the destination's, two frames each, their middles where a case is left. */
 const [FROM, TO] = [0x200000, 0x300000];
-const SPAN = 2 * FRAME;
+const SPAN = 4 * FRAME;
 const FILE = 0x1000000;
 /** The edges where 16-bit pointers go, which reach no further than 64 KiB. */
 const [LOW_FROM, LOW_TO] = [0x5000, 0xb000];
 const STACK = /** @type {[number, number]} */ ([0x700000, 0x710000]);
 const SEGMENT = 0x1230;
 const [CF, DF] = [1, 0x400];
+/** A page's flags: watched for a store, and stored into since. */
+const [WATCH, WRITTEN] = [4, 64];
 const NAMES = ['ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di'];
 
 const OPS = { movs: 0xa4, cmps: 0xa6, stos: 0xaa, lods: 0xac, scas: 0xae };
 /** What stands in the way of the element at the edge, and is mended by who meets it. */
-const CAUSES = ['closed', 'no memory', 'put out', 'held', 'code', 'slice'];
+const CAUSES = ['closed', 'no memory', 'put out', 'held', 'code', 'watched', 'slice',
+    'turn'];
 
 /**
  * @typedef {{ op: string, repne: boolean, low: boolean, name: string, code: number[],
@@ -59,17 +63,21 @@ function caseOf(seed, bits){
     const down = pick(3) === 0;
     // A 16-bit pointer's pages all lie in one frame.
     const low = short && bits === 32;
-    const causes = CAUSES.filter(one=>!low || one !== 'no memory' && one !== 'put out');
+    const causes = CAUSES.filter(one=>!low || !['no memory', 'put out', 'turn'].includes(one));
     const cause = causes[pick(causes.length)];
     /** @type {('from' | 'to')[]} */
     const sides = [];
-    reads && cause !== 'code' && sides.push('from');
-    op !== 'lods' && (cause !== 'code' || writes) && sides.push('to');
+    const stored = cause === 'code' || cause === 'watched';
+    reads && !stored && sides.push('from');
+    op !== 'lods' && (!stored || writes) && sides.push('to');
     const side = sides[pick(sides.length)] ?? 'from';
+    // Long enough for a turn to end inside, half of it on each side.
+    const long = cause === 'turn' ? [1030, 5000, 12000, 16000][pick(4)] : 0;
     // Off a multiple of the element in some, so that one lies across the edge.
-    const before = [0, 1, 2, 3, 7, 40, 200][pick(7)] * size + (pick(3) === 0 ? pick(size) : 0);
-    const count = Math.floor(before / size) + 1 + [0, 1, 5, 64, 300][pick(5)];
-    const [fromBase, toBase] = low ? [LOW_FROM, LOW_TO] : [FROM + FRAME, TO + FRAME];
+    const before = (long > 0 ? long >> 1 : [0, 1, 2, 3, 7, 40, 200][pick(7)]) * size
+        + (pick(3) === 0 ? pick(size) : 0);
+    const count = long > 0 ? long : Math.floor(before / size) + 1 + [0, 1, 5, 64, 300][pick(5)];
+    const [fromBase, toBase] = low ? [LOW_FROM, LOW_TO] : [FROM + SPAN / 2, TO + SPAN / 2];
     /** Where the first element lies so that the edge comes after `before` bytes.
      * @param {number} edge @param {number} off */
     const start = (edge, off)=>(down ? edge + before - size + off : edge - before + off);
@@ -187,6 +195,11 @@ async function run(one, bits, cork, memoryOf){
     }
     settle();
     const entered = translates && await made(CODE);
+    const { pages } = /** @type {any} */ (h.cork());
+    if (cause === 'watched')
+    {
+        pages.markRange(edge - PAGE, 3 * PAGE, WATCH);
+    }
     /** @type {object[]} */
     const seen = [];
     const state = ()=>({ rip: h.readReg32('eip'), flags: h.readReg32('eflags').toString(16),
@@ -220,17 +233,22 @@ async function run(one, bits, cork, memoryOf){
     h.writeReg32('eip', CODE);
     const end = CODE + code.length + 1;
     const before = h.corkFigures().retired;
-    for (let slices = 0; slices < 400 && h.readReg32('eip') !== end; slices++)
+    let counted = 0, turns = 0;
+    for (; turns < 400 && h.readReg32('eip') !== end; turns++)
     {
         h.wake();
-        h.runSlice(cause === 'slice' ? one.budget : 100_000);
+        counted += h.runSlice(cause === 'slice' || cause === 'turn' ? one.budget : 100_000);
     }
     const text = (/** @type {number} */ at)=>
         Buffer.from(h.readPhysical(at, data.span)).toString('base64');
     const left = { seen, ...state(), source: text(data.from), target: text(data.to) };
     const ran = h.corkFigures().retired - before;
+    const marks = Array.from({ length: 5 }, (_, k)=>
+        pages.get(edge / PAGE - 2 + k) & (WATCH | WRITTEN));
     memory.close();
-    return { left, entered, ran, faults: seen.length };
+    // inc, the string instruction and hlt, however often it was left.
+    return { left: { ...left, marks, ...cause === 'turn' ? { counted } : {} }, entered,
+        ran, turns, faults: seen.length };
 }
 
 /** @type {[string, object][]} */
