@@ -181,24 +181,25 @@ const CMPXCHG16B = I('cmpxchg16b', 'Mdq', 'cmpxchg8b');
 const plans = new WeakMap();
 
 /** @param {import('./table.js').Entry} entry @returns {Plan} */
-function planOf(entry){
-    let plan = plans.get(entry);
-    if (plan === undefined)
-    {
-        // The forms that live in a modrm byte, and only those: a fixed segment
-        // register (ES, GS) shares its first letter with the r/m and reg forms.
-        const needsModrm = entry.forms.some(form=>
-            /^(E[a-z]?$|G[a-z]$|M[a-z]*$|Q[a-z]$|W[a-z]+$|U[a-z]+$|N[a-z]$|V[a-z]+$|P[a-z]$|Sw$|STi$)/
-                .test(form) || /^m\d/.test(form));
-        const string = isString(entry.op);
-        const { r, w, u } = entry.flags;
-        plan = {
-            needsModrm, string, flags: flagWordOf({ r: string ? r | DF : r, w, u }),
-            forms: entry.forms.map(form=>({ form, first: form[0], letter: form.slice(1),
-                x87: x87Size(form), fixed: /^[A-Z][A-Z]$|^eAX$|^1$|^Xlat$|^E[ACD]X$|^XMM0$/.test(form) })),
-        };
-        plans.set(entry, plan);
-    }
+const planOf = entry=>plans.get(entry) ?? newPlan(entry);
+
+/** Apart from `planOf`, which every instruction asks: what an engine makes for the closures here as
+ * a function is entered is made once an entry. @param {import('./table.js').Entry} entry
+ * @returns {Plan} */
+function newPlan(entry){
+    // The forms that live in a modrm byte, and only those: a fixed segment
+    // register (ES, GS) shares its first letter with the r/m and reg forms.
+    const needsModrm = entry.forms.some(form=>
+        /^(E[a-z]?$|G[a-z]$|M[a-z]*$|Q[a-z]$|W[a-z]+$|U[a-z]+$|N[a-z]$|V[a-z]+$|P[a-z]$|Sw$|STi$)/
+            .test(form) || /^m\d/.test(form));
+    const string = isString(entry.op);
+    const { r, w, u } = entry.flags;
+    const plan = {
+        needsModrm, string, flags: flagWordOf({ r: string ? r | DF : r, w, u }),
+        forms: entry.forms.map(form=>({ form, first: form[0], letter: form.slice(1),
+            x87: x87Size(form), fixed: /^[A-Z][A-Z]$|^eAX$|^1$|^Xlat$|^E[ACD]X$|^XMM0$/.test(form) })),
+    };
+    plans.set(entry, plan);
     return plan;
 }
 
