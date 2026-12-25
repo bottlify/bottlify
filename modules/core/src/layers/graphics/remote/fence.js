@@ -31,6 +31,7 @@ import { NumberList } from '../internal/number-list.js';
  * would take the room the program's own pages want, and its call waits for the reader.
  */
 const COPIED_MOST = 1 << 20;
+const PAST_COPIED = 'pages not held, past 1 MiB';
 
 /**
  * The lending side.
@@ -49,10 +50,12 @@ const COPIED_MOST = 1 << 20;
  *     each lend's address, length and slot put on the caller's list, and the bytes lent
  *     answered; a piece missing where it cannot be lent or held, which the caller's call
  *     is fenced for
+ * @property {() => string} why  why the last piece missing was, in a report's words
  */
 export function createLocker({ lender, pages }){
     /** The runs of the range `lendWhole` lends, kept from call to call. */
     const runs = new NumberList();
+    let why = '';
     /**
      * The lend's slot, or -1 where it cannot be lent or held.
      *
@@ -76,6 +79,7 @@ export function createLocker({ lender, pages }){
         }
         if (hold === null && !copied)
         {
+            why = PAST_COPIED;
             return -1;
         }
         if (hold === null || hold.untested)
@@ -100,6 +104,7 @@ export function createLocker({ lender, pages }){
                 return 0;
             }
             let bytes = 0;
+            why = '';
             lender.pieces(address, length, runs);
             for (let at = 0; at < runs.length; at += 2)
             {
@@ -112,8 +117,13 @@ export function createLocker({ lender, pages }){
                     into.push(slot);
                     bytes += run;
                 }
+                else if (why === '')
+                {
+                    why = lender.whyRefused();
+                }
             }
             return bytes;
         },
+        why: ()=>why,
     };
 }

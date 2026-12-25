@@ -2570,6 +2570,7 @@ export function createHarness(canvas, how = {}){
             openglMs: graphics.seam ? { ring: graphics.seam.openglRingMs,
                 calls: graphics.seam.openglCallMs } : null,
             sentToWorker: graphics.worker?.sent ?? null,
+            fencedForWorker: graphics.worker?.fencedFor ?? null,
             linkToWorker: graphics.worker?.link ?? null,
             // The messages the worker posted back by type, and the calls this
             // thread waited on it for: with the batches, its messages both ways.
