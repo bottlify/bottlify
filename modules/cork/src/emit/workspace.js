@@ -559,7 +559,9 @@ export const WORKER_WORKSPACE_BYTES = 512 * 1024;
  * @param {WebAssembly.Memory} memory @param {number} offset @param {number} bytes
  */
 export function placeWorkerWorkspace(memory, offset, bytes){
-    placeWorkspace(memory.buffer, offset, bytes, wanted=>{
+    // One buffer for the memory however it grows: by its buffer of the moment the same range was
+    // another's after each growth, and all a translator keeps between batches was made anew.
+    placeWorkspace(bufferReaching(memory, offset + bytes), offset, bytes, wanted=>{
         throw new Error(`cork: a translation wanted ${wanted} bytes of tables past the`
             + ` ${bytes} its worker was given`);
     }, ()=>{});
