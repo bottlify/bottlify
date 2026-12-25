@@ -1248,6 +1248,15 @@
    ]
   },
   {
+   "path": "tools/gates/last-words-gate.mjs",
+   "category": "gates",
+   "browser": true,
+   "question": "Does each worker of the build that dies say why, with its stack, to the thread that made it?",
+   "command": "node tools/gates/last-words-gate.mjs [--browser chrome | webkit]",
+   "tests": [],
+   "kind": "gate"
+  },
+  {
    "path": "tools/gates/player-gate.mjs",
    "category": "gates",
    "kind": "gate",

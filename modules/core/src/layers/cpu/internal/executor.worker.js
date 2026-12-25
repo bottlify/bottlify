@@ -18,6 +18,7 @@
  * The same file runs under a page's `Worker` and Node's `worker_threads`.
  */
 
+import '../../../system/last-words.js';
 import { joinedSpace } from '../../cache/module.js';
 import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';

@@ -62,7 +62,7 @@ export async function openTranslationWorker(url){
             post: (message, transfer)=>worker.postMessage(message, transfer),
             onMessage: handler=>worker.on('message', handler),
             onLost: handler=>{
-                worker.on('error', error=>handler(error?.message ?? String(error)));
+                worker.on('error', error=>handler(error?.stack ?? String(error)));
                 worker.on('exit', code=>handler(`the worker exited (${code})`));
             },
             terminate: ()=>worker.terminate(),

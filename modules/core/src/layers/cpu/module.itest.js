@@ -356,3 +356,62 @@ test('a memory port write names the active host call and keeps its whole byte ra
     assert.equal(copy.before, wide.after);
     assert.equal(copy.after, '55667788');
 });
+
+test('a stack run out is told as whose calls spent it: a function of the engine\'s own that calls'
+    + ' itself, or the program\'s', async()=>{
+    // out dx, eax: a call into the host; hlt.
+    const host = await booted(new Uint8Array([0xba, 0x34, 0x12, 0, 0, 0xef, 0xf4]), GUEST_CODE,
+        { trapPort: 0x1234 });
+    /** @returns {number} */
+    const callsItself = ()=>callsItself() + 1;
+    host.api.onTrap(()=>callsItself());
+    host.api.runSlice(1000);
+    const own = host.api.fault()?.detail ?? '';
+    assert.match(own, /^host stack exhausted at 0x[0-9a-f]+: the engine's own code calls itself/);
+    assert.match(own, /callsItself/);
+    assert.doesNotMatch(own, /callDepth/);
+    host.api.stop();
+    await cpuModule.dispose();
+
+    // call eax; hlt; f: dec ecx; jz out; call eax; nop; out: ret, f in eax - through a register,
+    // or the calls would be formed into one region - nested deeper than what is left holds.
+    const program = await booted(new Uint8Array([0xff, 0xd0, 0xf4, 0x49, 0x74, 3, 0xff, 0xd0,
+        0x90, 0xc3]), GUEST_CODE,
+    { cork: { hotThreshold: 1, worker: false, callReturn: true } });
+    const run = (/** @type {number} */ calls)=>{
+        program.api.writeReg32('ecx', calls);
+        program.api.writeReg32('eax', GUEST_CODE + 3);
+        program.api.writeReg32('eip', GUEST_CODE);
+        program.api.runSlice(100_000);
+    };
+    for (let warm = 0; warm < 50; warm++)
+    {
+        run(200);
+    }
+    /** So many frames of nothing. @param {number} frames @returns {number} */
+    const room = frames=>(frames === 0 ? 0 : room(frames - 1) + 1);
+    /** Runs it at the first level up from the stack's end with room for so many frames.
+     * @param {number} frames */
+    const down = frames=>{
+        try
+        {
+            down(frames);
+        }
+        catch {
+            // The end of the stack, or a level with too little left.
+            room(frames);
+            run(240);
+        }
+    };
+    // From ample room down: the first run to fail has room for the slice, not for its calls.
+    for (let frames = 200; frames >= 0 && program.api.fault() === null; frames -= 2)
+    {
+        down(frames);
+    }
+    const nested = program.api.fault()?.detail ?? '';
+    assert.match(nested, /^host stack exhausted at 0x[0-9a-f]+: translated code's nested calls/,
+        nested);
+    assert.match(nested, /callDepth/);
+    program.api.stop();
+    await cpuModule.dispose();
+});

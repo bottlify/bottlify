@@ -911,6 +911,7 @@
   "cork/src/runtime/first-form.js",
   "cork/src/runtime/held-reader.js",
   "cork/src/runtime/key-set.js",
+  "cork/src/runtime/last-words.js",
   "cork/src/runtime/layout.js",
   "cork/src/runtime/live-bytes.js",
   "cork/src/runtime/module-bytes.js",
