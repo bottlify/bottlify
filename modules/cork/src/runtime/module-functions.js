@@ -181,7 +181,7 @@ export class ModuleFunctions {
         }
         const { wasm, imported } = this;
         const end = this.ends[region];
-        const own = m.importedFunctions + m.functions.length;
+        const own = m.importedFunctions + m.defined;
         this.to.length = 0;
         for (const field of this.fields)
         {

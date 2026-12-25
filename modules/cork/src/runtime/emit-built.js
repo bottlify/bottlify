@@ -267,21 +267,20 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
             // Named by its address, so a browser's CPU profile of the engine
             // says which regions the time went to; the names in the order of
             // the functions, the copies' first (`emitCopies`).
-            const named = `r${entry.toString(16).padStart(8, '0')}`;
-            bodies.push({ name: exportName, bytes: m.bodyOf(functionIndex).length });
+            bodies.push({ name: exportName, bytes: m.lengthOf(functionIndex) });
             if (copiesIndex >= 0)
             {
-                m.nameFunction(copiesIndex, `${named}-copies`);
+                m.nameRegion(copiesIndex, entry, true);
                 // Its region calls it alone: exported to be compiled ahead of that, where that
                 // is worth it (`compileFunctions`).
-                const { length } = m.bodyOf(copiesIndex);
+                const length = m.lengthOf(copiesIndex);
                 if (length >= (options.firstCallBytes ?? FIRST_CALL_BYTES))
                 {
                     m.exportFunction(copiesOf(exportName), copiesIndex);
                 }
                 bodies.push({ name: copiesOf(exportName), bytes: length });
             }
-            m.nameFunction(functionIndex, named);
+            m.nameRegion(functionIndex, entry, false);
         }
         catch (e){
             rows.failed(index, (e instanceof Error ? e.message : String(e)).slice(0, 160));

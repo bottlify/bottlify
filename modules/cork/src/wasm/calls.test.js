@@ -92,9 +92,10 @@ test('a module notes its functions\' calls where a walk of their code finds them
     let calls = 0;
     /** @this {ModuleBuilder} @param {number} before */
     function compared(before){
-        for (const { body, calls: from, called } of this.functions)
+        for (let i = 0; i < this.defined; i++)
         {
-            const count = functionReferences(body, found);
+            const { calls: from, called } = this.columns.functions[i];
+            const count = functionReferences(this.bodyOf(this.importedFunctions + i), found);
             assert.deepEqual(this.calls.slice(from, from + called),
                 Array.from({ length: count }, (_, k)=>found[3 * k]));
             calls += called;

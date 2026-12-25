@@ -150,7 +150,7 @@ export function storedFunctions(withBody){
             {
                 return 'another module since';
             }
-            const before = m.functions.length;
+            const before = m.defined;
             let index = -1;
             try
             {
@@ -160,10 +160,10 @@ export function storedFunctions(withBody){
             catch {
                 // Cut short, or bytes of something else: made again.
                 opened = false;
-                m.functions.length = before;
+                m.keepFirst(before);
             }
             return index < 0 ? 'no module' : { index,
-                copies: m.functions.length - before > 1 ? index + 1 : -1, words: record.words };
+                copies: m.defined - before > 1 ? index + 1 : -1, words: record.words };
         },
         /** Lets go of the module read last: a batch done, nothing of it is held. */
         release(){

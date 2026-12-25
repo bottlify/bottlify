@@ -1086,7 +1086,7 @@ test('copies using the region plan match copies planned afresh at both widths', 
                 const m = new ModuleBuilder();
                 const index = emit(prepareModule(m, layout, features, {},
                     { hash: true, resume: true }));
-                const { locals } = m.functions[index - m.importedFunctions];
+                const locals = [...m.localsOf(index)];
                 return { locals, body: [...m.bodyOf(index)], hints: m.hintsOf(index) };
             };
             const shared = functionOf(context=>emitRegion(context, region,
@@ -1100,7 +1100,7 @@ test('copies using the region plan match copies planned afresh at both widths', 
                 {
                     return new RegionEmitter(context, region,
                         { entryTop: 0, checked: false, copyFunction: true,
-                            rejoin: context.m.importedFunctions + context.m.functions.length })
+                            rejoin: context.m.importedFunctions + context.m.defined })
                         .emit().functionIndex;
                 }
                 finally
@@ -1169,7 +1169,7 @@ test('a function\'s tables have targets for the labels it is entered with, and n
     assert.ok(copies >= 20, `${copies} copies`);
     /** The targets of the function's largest table. @param {number} index */
     const largest = index=>{
-        const { locals } = m.functions[index - m.importedFunctions];
+        const locals = [...m.localsOf(index)];
         const code = m.bodyOf(index);
         const body = Uint8Array.from([...locals, ...code]);
         return Math.max(...[...instructionsOf(body)].filter(({ op })=>op === 0x0e)
@@ -1188,7 +1188,7 @@ test('a function no jump of which goes back to its dispatch has no loop for it',
             { simd: true, tailCalls: true, defaultNaNNegative: false }, {}, { hash: true });
         const { functionIndex } = emitRegion(context,
             formRegion(address=>program[address - CODE] ?? 0xf4, CODE), { entryTop: 0 });
-        const { locals } = m.functions[functionIndex - m.importedFunctions];
+        const locals = [...m.localsOf(functionIndex)];
         const body = Uint8Array.from([...locals, ...m.bodyOf(functionIndex)]);
         return [...instructionsOf(body)].filter(({ op })=>op === 0x03).length;
     };
@@ -1218,7 +1218,7 @@ test('a function reads each place its instance is given once, as it is entered',
             const { functionIndex, copiesIndex } = emitRegion(context, region, { entryTop: 0 });
             for (const index of [functionIndex, copiesIndex].filter(at=>at >= 0))
             {
-                const { locals } = m.functions[index - m.importedFunctions];
+                const locals = [...m.localsOf(index)];
                 const code = Uint8Array.from([...locals, ...m.bodyOf(index)]);
                 const ops = [...instructionsOf(code)];
                 const reads = ops.flatMap(({ op, at }, k)=>
