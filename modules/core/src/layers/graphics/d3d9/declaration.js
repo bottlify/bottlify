@@ -547,10 +547,15 @@ export function createVertexDeclaration(options){
         && only.Type === D3DDECLTYPE.FLOAT3 ? FVF.XYZ
         : alone && only.Usage === D3DDECLUSAGE.POSITIONT && only.Type === D3DDECLTYPE.FLOAT4
             ? FVF.XYZRHW : 0;
-    return {
+    const declaration = {
         id: ++lastDeclarationId,
         elements,
         fvf: options.fvf ?? 0,
+        /**
+         * It as a device binds it, one record for as long as it lives and never written into: a
+         * scene goes between a few, a draw apart. @type {{ declaration: any, fvf: number }}
+         */
+        asBound: { declaration: null, fvf: options.fvf ?? 0 },
         reportedFvf: options.fvf || positionOnly,
         get refCount(){
             return options.count.value;
@@ -585,4 +590,6 @@ export function createVertexDeclaration(options){
             return D3D_OK;
         },
     };
+    declaration.asBound.declaration = declaration;
+    return declaration;
 }

@@ -1308,8 +1308,7 @@ export function createRenderer(services){
             // What was just written is the host's, not the program's.
             if (backing.guest.tracked)
             {
-                writtenSpans(backing.guest.tracked, backing.guest.base, backing.guest.length, 0,
-                    backing.guest.length);
+                writtenSpans(backing.guest.tracked, backing.guest.length, 0, backing.guest.length);
             }
         }
         return backing.guest.base + at;
@@ -1360,9 +1359,9 @@ export function createRenderer(services){
         {
             room.release();
         }
-        const { tracked, base, length } = backing.guest;
+        const { tracked, length } = backing.guest;
         // These are no writes of the program's.
-        tracked && writtenSpans(tracked, base, length, 0, length);
+        tracked && writtenSpans(tracked, length, 0, length);
     };
 
     /**
@@ -1373,10 +1372,10 @@ export function createRenderer(services){
      * @returns {number}  how many numbers it left in `WRITTEN_SPANS`
      */
     const guestSpans = (backing, at, length)=>{
-        const { base, tracked } = backing.guest;
+        const { tracked } = backing.guest;
         if (tracked)
         {
-            return writtenSpans(tracked, base, backing.guest.length, at, at + length);
+            return writtenSpans(tracked, backing.guest.length, at, at + length);
         }
         WRITTEN_SPANS[0] = at;
         WRITTEN_SPANS[1] = at + length;
@@ -1484,7 +1483,7 @@ export function createRenderer(services){
             CHANGED.end = at + length;
             return CHANGED;
         }
-        const count = writtenSpans(tracked, base, backing.guest.length, at, at + length);
+        const count = writtenSpans(tracked, backing.guest.length, at, at + length);
         if (count === 0)
         {
             return null;
@@ -1516,7 +1515,7 @@ export function createRenderer(services){
         const { memory } = /** @type {GuestStorage} */ (services.guest);
         const { base, length, tracked } = backing.guest;
         // What it writes from here on is told from what is taken now.
-        tracked && writtenSpans(tracked, base, length, 0, length);
+        tracked && writtenSpans(tracked, length, 0, length);
         if (services.side === 'recorded')
         {
             noteRead(new GuestSpan(memory, base, length));
@@ -3508,14 +3507,14 @@ export function createRenderer(services){
                 Math.ceil(buffer.desc.ByteWidth / 16) - first[declared.slot]) : 0;
             if (registers > declared.size)
             {
-                varies(VARIES.SIZE, declared.slot, registers);
+                varies(VARIES.REACH, declared.slot, registers);
             }
         }
         return variantLength === 0 ? '' : variantNamed(variantWords, variantLength);
     };
 
     /** What a variant's word says of a slot, in the order its key lists them. */
-    const VARIES = { MULTISAMPLED: 0, DEPTH: 1, BIAS: 2, STORED: 3, STENCIL: 4, SIZE: 5 };
+    const VARIES = { MULTISAMPLED: 0, DEPTH: 1, BIAS: 2, STORED: 3, STENCIL: 4, REACH: 5 };
     /** Two words for each thing a stage may say: its textures, samplers, views and buffers. */
     const variantWords = new Int32Array(2 * (128 + 16 + 64 + 14));
     let variantLength = 0;
@@ -3539,7 +3538,7 @@ export function createRenderer(services){
             variantFloatWord[0] = words[at + 1];
             lists[what].push(what === VARIES.BIAS ? `${slot}:${variantFloat[0]}`
                 : what === VARIES.STORED ? `${slot}:${storedFormats[words[at + 1]]}`
-                    : what === VARIES.SIZE ? `${slot}:${words[at + 1]}` : slot);
+                    : what === VARIES.REACH ? `${slot}:${words[at + 1]}` : slot);
         }
         return lists.map(list=>list.join(',')).join('|');
     });
