@@ -3456,8 +3456,11 @@ middle of every load. The code made does: ten seconds of two games' loads made 5
 made by then, of their play under 2 %, relinks left out; and code taken ready is none of it, or a
 second start would wait as the first. So one waits for that to fall under 4 % or under 1 MB, for
 what an opening costs is bytes of code, two minutes at most, for a program that never stops making
-code. What an opening costs is measured, on two games; the fade and the two minutes are chosen.
-*2026-12-25.*
+code. Nor is one that opened given to threads at once: a game's main thread put on it interpreted
+for three seconds and stood in frames of half a second to one and a half, while it took 1,500
+regions one by one as it met them. So it takes first what the program entered lately, 16 regions at
+a time for the store's reads are the process's to answer, and threads come when that is there. What
+an opening costs is measured, on two games; the fade and the two minutes are chosen. *2026-12-25.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
 have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,

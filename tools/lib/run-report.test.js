@@ -77,10 +77,13 @@ test('what opening an executor cost a frame is read beside the frames before it'
     const frames = [[1000, 90], [16_000, 12], [19_990, 30], [20_100, 41], [25_000, 20],
         [25_400, 70]].map(([startedAt, ms])=>({ startedAt, ms }));
     assert.deepEqual(describeOpenings([{ index: 1, asked: 20_000, open: 20_250 }], frames), [
-        'executor 1 asked for at 20.0 s, open 250 ms later: longest frame 41.0 ms from then to'
-            + ' 5 s after, 30.0 ms in the 5 s before']);
+        'executor 1 asked for at 20.0 s, open 250 ms later, to threads 0 ms after: longest frame'
+            + ' 70.0 ms in the 10 s from then, 41.0 ms in the 10 s before']);
+    assert.match(describeOpenings([{ index: 1, asked: 20_000, open: 20_250, ready: 25_100,
+        listed: 1500, taken: 1410, refused: 20 }], frames)[0],
+    /to threads 4850 ms after with 1410 of 1500 regions, 20 not to be had: longest frame 70\.0 ms/);
     assert.match(describeOpenings([{ index: 1, asked: 500, open: 600 }], [])[0],
-        /longest frame not measured from .*, not measured in/);
+        /longest frame not measured in the 10 s from then, not measured in/);
     assert.deepEqual(describeOpenings([], frames), []);
 });
 
