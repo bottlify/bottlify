@@ -269,24 +269,28 @@ const firstUnits = [];
 function keptText(length, wide){
     const unit = wide ? 2 : 1;
     const count = length / unit;
-    // Kept within what every engine holds without an object.
+    // Of some sixteen bytes across it, kept within what every engine holds without an object.
     let hash = count;
-    for (let i = 0; i < length; i++)
+    const step = (length >> 5) * 2 + 1;
+    for (let i = length - 1; i >= 0; i -= step)
     {
         hash = hash * 31 + wanted[i] & 0xffffff;
     }
     const kept = wide ? keptWide : keptNarrow;
     const slot = (hash ^ hash >> 12) & KEPT - 1;
     const text = kept[slot];
-    let same = text.length === count ? 0 : -1;
-    while (same >= 0 && same < count)
+    if (text.length === count)
     {
-        const code = wide ? wanted[same * 2] | wanted[same * 2 + 1] << 8 : ansiCodes[wanted[same]];
-        same = text.charCodeAt(same) === code ? same + 1 : -1;
-    }
-    if (same >= 0)
-    {
-        return text;
+        let same = 0;
+        while (same < count && text.charCodeAt(same) === (wide
+            ? wanted[same * 2] | wanted[same * 2 + 1] << 8 : ansiCodes[wanted[same]]))
+        {
+            same++;
+        }
+        if (same === count)
+        {
+            return text;
+        }
     }
     for (let i = 0; i < count; i++)
     {
