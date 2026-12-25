@@ -12,16 +12,16 @@
 
 /**
  * @typedef {{ sym: Int32Array, delta: Float64Array, next: { n: number },
- *     isym?: Int32Array, iscale?: Int32Array, cuts?: import('./memory.js').Range[] }} Values
+ *     isym?: Int32Array, iscale?: Int32Array, cuts: number }} Values
  *     what each register holds: a value the planner cannot see into (`sym`),
  *     moved by a known amount (`delta`); in a long-mode loop's plan also
  *     another such value times a scale (`isym`, -1 for none, `iscale`), and
- *     the points where a dword write cut a value to its low half (`cuts`)
+ *     how many values a dword write cut to their low half (`cuts`, the rows in `memory.js`)
  */
 
 /** @param {number} regs @returns {Values} */
 const newValues = regs=>({ sym: new Int32Array(regs), delta: new Float64Array(regs),
-    next: { n: 0 }, isym: undefined, iscale: undefined, cuts: undefined });
+    next: { n: 0 }, isym: undefined, iscale: undefined, cuts: 0 });
 
 /**
  * The registers one walk follows, of each width: a thread's, for its walks one after another.
@@ -35,7 +35,7 @@ export class RegisterValues {
     of(regs){
         const values = regs === 16 ? this.wide : this.narrow;
         values.next.n = 0;
-        values.cuts = undefined;
+        values.cuts = 0;
         return values;
     }
 }
