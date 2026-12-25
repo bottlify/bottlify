@@ -755,6 +755,23 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  */
 
 /**
+ * This thread's views of a memory, from its first byte (0) and from others, one each for all who
+ * read it: a view of its own for each root kept the buffer that root had last needed, and each
+ * buffer is counted at the memory's whole length.
+ *
+ * @type {WeakMap<object, Map<number, { view: Uint8Array }>>}
+ */
+const wholeOf = new WeakMap();
+/** @param {{ buffer: ArrayBufferLike } | ArrayBufferLike} memory @param {number} from */
+const wholeFrom = (memory, from)=>{
+    const views = wholeOf.get(memory) ?? new Map();
+    wholeOf.set(memory, views);
+    const one = views.get(from) ?? { view: new Uint8Array(0) };
+    views.set(from, one);
+    return one;
+};
+
+/**
  * The reading side, on the played side's thread.
  *
  * @param {import('@bottlify/cellar').LendingMemory} lending
@@ -767,27 +784,22 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
 export function createBorrower(lending, placed, run, lost = ()=>{}, from = 0){
     const stamps = createWriteStamps(run);
     const lends = openBorrower(lending, { base: 0 }, { identity: run.identity });
-    /**
-     * Views of the memory as long as this thread last saw it, made again where a place lies
-     * past them: the lender's thread may have grown it for that place, and a view that ends
-     * before it would give fewer bytes and say nothing. At every read of a draw, so one that
-     * reaches costs a compare.
-     *
-     * @type {Uint8Array}
-     */
-    let whole = new Uint8Array(0);
-    let past = whole;
+    // As long as this thread last saw the memory, made again where a place lies past them: the
+    // lender's thread may have grown it for that place, and a view that ends before it would give
+    // fewer bytes and say nothing. At every read of a draw, so one that reaches costs a compare.
+    const whole = wholeFrom(lending.memory, 0);
+    const past = wholeFrom(lending.memory, from);
     const held = lending.memory instanceof WebAssembly.Memory ? lending.memory
         : { buffer: lending.memory };
     return {
         lends,
         from,
-        past: end=>(past.byteLength >= end ? past
-            : (past = new Uint8Array(bufferReaching(held, from + end), from))),
+        past: end=>(past.view.byteLength >= end ? past.view
+            : (past.view = new Uint8Array(bufferReaching(held, from + end), from))),
         lost,
         stamps,
         placed,
-        memory: end=>(whole = viewReaching(whole, held, end)),
+        memory: end=>(whole.view = viewReaching(whole.view, held, end)),
         close(){
             lends.close();
             stamps.close();
