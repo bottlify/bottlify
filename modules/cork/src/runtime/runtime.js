@@ -32,7 +32,6 @@ import { RANGE, SHAPE } from '../emit/x87.js';
 import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
 import { leaveWorkspace, placeWorkspaceIn } from '../emit/workspace.js';
-import { keyOf } from './entries.js';
 import { runReach } from './layout.js';
 import { PageFlag } from './pages.js';
 import { resetBlockCounts } from './block-profile.js';
@@ -42,7 +41,9 @@ import { createDiagnostics } from './diagnostics.js';
 import { createEntered } from './entered.js';
 import { createMadeLog } from './made-log.js';
 import { createVariants } from './variants.js';
-import { createQueue } from './queue.js';
+import { COUNT } from './met-rows.js';
+import { EXIT_BACK, EXIT_FIRST, EXIT_HELD, EXIT_LAST, EXIT_TOPS, HEATS, MISSES, createQueue }
+    from './queue.js';
 import { bucketOf } from './candidates.js';
 import { createRegions } from './regions.js';
 import { createCodeWrites } from './code-writes.js';
@@ -129,8 +130,8 @@ export function createCorkRuntime(env){
     const { noteStall, stretches, exits, untranslatedBy, interpretedAt, forcedStep, refusedFirst,
         counters, counts, figures, diagnostics
     } = join(rt, createDiagnostics(rt));
-    const { candidates, enqueue, barrenHas, misses, exitTargets, bornAt,
-        EXIT_TARGETS_CAP, variantHeat, MISSES_CAP, decay, decayMisses, overdue
+    const { candidates, enqueue, barrenHas, met, exitTargets, exitWays, bornAt,
+        overdue
     } = join(rt, createQueue(rt));
     join(rt, createModules(rt));
     let windowBegan = rt.nowMs();
@@ -195,7 +196,6 @@ export function createCorkRuntime(env){
     /** The same of the run that left held at `heldAt`. */
     let heldBy = 0;
     let heldStores = 0;
-    let missesInserted = 0;
     /** @type {Record<number, keyof typeof untranslatedBy>} */
     const VECTOR_NAMES = { 0: 'bare', [HELD]: 'held', [PRECISION]: 'precision', [SHAPE]: 'shape',
         [RANGE]: 'range', [MADE]: 'made', [RARE]: 'rare', [STACK_FRAME_MISS]: 'stackFrame',
@@ -329,13 +329,7 @@ export function createCorkRuntime(env){
                 // it cannot enter itself (an x87 block with no known state, or
                 // one cut for a second top): one for this top is a candidate, as hot
                 // as the machine keeps standing here (`arrivalsAt`).
-                const key = keyOf(eip, top & 7);
-                const heat = (variantHeat.get(key) ?? 0) + 1;
-                if (variantHeat.size >= MISSES_CAP)
-                {
-                    decay(variantHeat);
-                }
-                variantHeat.set(key, heat);
+                const heat = met.add(eip, top & 7, HEATS);
                 if (heat >= arrivalsAt(eip))
                 {
                     note(eip, top, heat);
@@ -362,6 +356,7 @@ export function createCorkRuntime(env){
                     untranslatedBy[name] = 0;
                 }
                 exitTargets.clear();
+                exitWays.clear();
             }
             // One record, rewritten per run: a call-heavy program leaves
             // and re-enters per call, and an object per leave was the
@@ -520,43 +515,29 @@ export function createCorkRuntime(env){
             // One record a target, changed in place: a call into a page left
             // to the interpreter exits once a call, and a map read and write
             // for each of two counts was a tenth of the crossing.
-            let target = exitTargets.get(address);
-            if (target === undefined)
-            {
-                target = { count: 0, held: 0, tops: 0, first: -1, last: -1, back: false };
-                exitTargets.set(address, target);
-            }
-            target.count++;
+            const target = exitTargets.rowFor(address, 0);
+            const count = exitTargets.get(target, COUNT) + 1;
+            exitTargets.set(target, COUNT, count);
+            let tops = exitTargets.get(target, EXIT_TOPS) | 1 << at;
             // When: a loading phase's wait for a translation, or one that play
             // still pays. A whole millisecond is enough, and a clock read a
             // thousandth of the exits.
-            if ((target.count & 1023) === 1)
+            if ((count & 1023) === 1)
             {
-                const now = Math.round(performance.now() - bornAt);
-                target.first = target.first < 0 ? now : target.first;
-                target.last = now;
+                const now = Math.round(performance.now() - bornAt) + 1;
+                if (count === 1)
+                {
+                    exitTargets.set(target, EXIT_FIRST, now);
+                }
+                exitTargets.set(target, EXIT_LAST, now);
                 // Left for a thousand times and translated: the host goes in there each time.
-                target.back = target.count > 1 && entries.entryOf(address, at) >= 0;
+                tops = count > 1 && entries.entryOf(address, at) >= 0 ? tops | EXIT_BACK
+                    : tops & ~EXIT_BACK;
             }
+            exitTargets.set(target, EXIT_TOPS, tops);
             if (held)
             {
-                target.held++;
-            }
-            target.tops |= 1 << at;
-            if (exitTargets.size > EXIT_TARGETS_CAP)
-            {
-                // The colder half goes at once: one pass for half the cap's
-                // insertions, where a scan for the single coldest on every
-                // insertion past the cap was a third of a loading phase.
-                const heats = [...exitTargets.values()].map(one=>one.count).sort((a, b)=>a - b);
-                const cold = heats[heats.length >> 1];
-                for (const [addr, one] of exitTargets)
-                {
-                    if (one.count <= cold && exitTargets.size > EXIT_TARGETS_CAP >> 1)
-                    {
-                        exitTargets.delete(addr);
-                    }
-                }
+                exitTargets.set(target, EXIT_HELD, exitTargets.get(target, EXIT_HELD) + 1);
             }
             if (held)
             {
@@ -568,11 +549,10 @@ export function createCorkRuntime(env){
                 // its callers) and each such copy left there again.
                 return;
             }
-            const key = keyOf(address, at);
-            const seen = (misses.get(key) ?? 0) + 1;
+            const seen = met.add(address, at, MISSES);
             if (seen >= settings.missThreshold && seen >= arrivalsAt(address))
             {
-                misses.delete(key);
+                met.forget(address, at, MISSES);
                 if (closedIn.has(address))
                 {
                     // A block closed in the loop of a region translated code
@@ -591,24 +571,8 @@ export function createCorkRuntime(env){
                 // the interpreter met twice -- a candidate noted cold sat in the
                 // queue's bottom bucket behind a loader's thousands while
                 // twelve million exits went to it.
-                note(address, at, target.count);
-                return;
+                note(address, at, count);
             }
-            // A count is never below one, so a first sight is a new key.
-            if (seen === 1 && misses.size >= MISSES_CAP)
-            {
-                const oldest = misses.keys().next().value;
-                if (oldest !== undefined)
-                {
-                    misses.delete(oldest);
-                }
-                if (++missesInserted >= MISSES_CAP)
-                {
-                    missesInserted = 0;
-                    decayMisses();
-                }
-            }
-            misses.set(key, seen);
         },
         /**
          * The program faulted on a page it cannot reach: reads are tested
@@ -666,7 +630,7 @@ export function createCorkRuntime(env){
             // for code it dropped.
             const arrivals = hotness > 255 ? 1 : arrivalsAt(eip);
             if (hotness >= arrivals || arrivals === 1
-                || (variantHeat.get(keyOf(eip, top & 7)) ?? 0) >= arrivals)
+                || met.countOf(eip, top & 7, HEATS) >= arrivals)
             {
                 note(eip, top, hotness);
             }
@@ -729,6 +693,8 @@ export function createCorkRuntime(env){
             rt.releaseModules();
             entries.release();
             candidates.release();
+            met.release();
+            exitTargets.release();
             rt.facts.release();
             rt.releaseClaims();
             if (workspaceOf !== undefined)

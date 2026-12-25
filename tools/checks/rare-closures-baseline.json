@@ -1944,9 +1944,6 @@
   "hotForms",
   "nanFirst"
  ],
- "modules/cork/src/runtime/first-asked.js": [
-  "bytesOf"
- ],
  "modules/cork/src/runtime/first-batch.js": [
   "known"
  ],
@@ -1992,7 +1989,6 @@
  ],
  "modules/cork/src/runtime/store.js": [
   "accepted",
-  "bytesOf",
   "compileStored",
   "fetchCandidate",
   "lookUpOn",
@@ -2005,9 +2001,6 @@
  ],
  "modules/cork/src/runtime/stored-functions.js": [
   "same"
- ],
- "modules/cork/src/runtime/summary.js": [
-  "regionOfSummary"
  ],
  "modules/cork/src/runtime/transfer-checks.js": [
   "pagesOf"

@@ -2156,8 +2156,9 @@ function recordedBlocks(blocks, read, mode){
 /**
  * The bytes a region read (`sources`), as `read` answers: zeros past them.
  * @param {{ start: number, bytes: Uint8Array }[]} sources
+ * @param {(address: number) => number} [past]
  */
-function readOf(sources){
+export function readOf(sources, past = undefined){
     let [last] = sources;
     return (/** @type {number} */ address)=>{
         if (last === undefined || address < last.start || address >= last.start + last.bytes.length)
@@ -2171,7 +2172,7 @@ function readOf(sources){
             }
             if (k === sources.length)
             {
-                return 0;
+                return past === undefined ? 0 : past(address);
             }
             last = sources[k];
         }

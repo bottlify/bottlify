@@ -11,8 +11,9 @@ import { createMemory } from '@bottlify/cellar';
 import { random } from '../testing/sequences.js';
 import {
     atWorkspaceEnd, closeTables, f64Table, fillWords, i32Table, lastingI32Table, LastingWords,
-    leaveWorkspace, listOf, openTables, optionalTables, placeWorkerWorkspace, placeWorkspace, placeWorkspaceIn,
-    releaseWorkspace, u8Table, wordTable, workspaceMost, workspacePlaced, workspaceTranslation,
+    leaveWorkspace, listOf, openTables, optionalTables, placeWorkerWorkspace, placeWorkspace,
+    placeWorkspaceIn, releaseWorkspace, u8Table, wordTable, workspaceMost, workspacePlaced,
+    workspaceTranslation,
 } from './workspace.js';
 
 test('a thread with no workspace placed refuses to translate, naming the thread', async()=>{

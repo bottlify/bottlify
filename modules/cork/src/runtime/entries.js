@@ -14,6 +14,7 @@
 
 import { Tables, HASH_BLOCK, HASH_FACTOR, HASH_NEAR, HASH_WITHIN } from './layout.js';
 import { PAGE_MASK, PAGE_SHIFT, PAGE_WORDS, createPagedWords } from './paged-words.js';
+import { RowList } from './row-list.js';
 import { createAddressSet } from './address-set.js';
 
 /** The top a region indifferent to the x87 stack is registered under. */
@@ -154,7 +155,17 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
     // the slots fill.
     const slotCount = 2 ** (32 - shift);
     const load = slotCount * Math.min(Math.max(share, 0.1), 0.95);
-    const view = ()=>new DataView(/** @type {WebAssembly.Memory} */ (memory).buffer);
+    /** @type {DataView | null} */
+    let seenBy = null;
+    /** One view, and another only once a growth took its buffer away: the hash lies where it
+     * lay, whatever the memory grew by. */
+    const view = ()=>{
+        if (seenBy === null || seenBy.buffer.byteLength === 0)
+        {
+            seenBy = new DataView(/** @type {WebAssembly.Memory} */ (memory).buffer);
+        }
+        return seenBy;
+    };
     const clear = ()=>new Uint8Array(/** @type {WebAssembly.Memory} */ (memory).buffer)
         .fill(0, hashBase, hashBase + slotCount * Tables.HASH_SLOT);
     /** How many lived as they were released. @type {number | undefined} */
@@ -213,8 +224,8 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
     };
     const rows = createPagedWords(run);
     const { pages } = rows;
-    /** By row. @type {(EntryFunction | null)[]} */
-    const fns = [];
+    /** By row. */
+    const fns = new RowList(/** @type {EntryFunction | null} */ (null));
     /** The first free row plus one, 0 where none was let go of. */
     let free = 0;
     /** Rows by key, open-addressed: a row plus one, 0 for none. Never past half full. */
@@ -257,7 +268,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
     /** A live entry's row, -1 for an index of none or of one gone. @param {number} index */
     const liveRow = index=>{
         const row = index & ROW_OF;
-        return index >= 0 && row < fns.length && fns[row] !== null
+        return index >= 0 && row < fns.length && fns.get(row) !== null
             && indexOf(row) === index ? row : -1;
     };
     /** @param {number} index */
@@ -278,7 +289,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         old.release();
         for (let row = 0; row < fns.length; row++)
         {
-            if (fns[row] !== null)
+            if (fns.get(row) !== null)
             {
                 placeKey(row);
             }
@@ -346,7 +357,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         {
             byPage.delete(eip >>> 12);
         }
-        fns[row] = null;
+        fns.set(row, null);
         set(row, NEXT, free);
         free = row + 1;
         lastEip = -1;
@@ -373,7 +384,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             removed = 0;
             for (let kept = 0; kept < fns.length; kept++)
             {
-                if (fns[kept] !== null)
+                if (fns.get(kept) !== null)
                 {
                     const marks = get(kept, MARKS);
                     set(kept, SLOT, insert(get(kept, EIP), get(kept, TABLE) | 0,
@@ -421,7 +432,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
                 }
                 rows.reach(row + 1 << ROW_SHIFT);
             }
-            fns[row] = fn;
+            fns.set(row, fn);
             set(row, EIP, eip);
             set(row, TABLE, table);
             set(row, MARKS, label | top << 16 | empty << 24);
@@ -515,7 +526,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         /** The pages of the rows and of their keys, and the keys' mask. */
         tables: ()=>({ rows: pages, keys: keys.pages, keyMask }),
         /** @param {number} index */
-        fnOf: index=>/** @type {EntryFunction} */ (fns[rowOf(index)]),
+        fnOf: index=>/** @type {EntryFunction} */ (fns.get(rowOf(index))),
         /** @param {number} index */
         labelOf: index=>get(rowOf(index), MARKS) & 0xffff,
         /** @param {number} index */
@@ -528,7 +539,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             const row = index & ROW_OF;
             const words = pages[row >>> ROWS_SHIFT];
             const at = (row & ROWS_MASK) << ROW_SHIFT;
-            const fn = fns[row];
+            const fn = fns.get(row);
             if (!fn || (words[at | LIFE] & GENERATIONS) - 1 !== index >> INDEX_ROWS)
             {
                 throw new Error(`cork: entry ${index} is not live`);
@@ -550,7 +561,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         at(index){
             const row = rowOf(index);
             const eip = get(row, EIP), marks = get(row, MARKS);
-            return { eip, fn: /** @type {EntryFunction} */ (fns[row]), label: marks & 0xffff,
+            return { eip, fn: /** @type {EntryFunction} */ (fns.get(row)), label: marks & 0xffff,
                 page: eip >>> 12, top: marks >>> 16 & 0xff, table: get(row, TABLE) | 0,
                 slot: get(row, SLOT) | 0, empty: marks >>> 24, heat: get(row, HEAT) };
         },
@@ -566,7 +577,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             {
                 return;
             }
-            fns[row] = fn;
+            fns.set(row, fn);
             set(row, TABLE, table);
             const slot = get(row, SLOT) | 0;
             if (slot >= 0 && mine())
@@ -588,7 +599,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             let sum = 0, most = 0, found = 0;
             for (let row = 0; row < fns.length; row++)
             {
-                const at = fns[row] === null ? -1 : get(row, SLOT) | 0;
+                const at = fns.get(row) === null ? -1 : get(row, SLOT) | 0;
                 if (at < 0)
                 {
                     continue;
@@ -634,7 +645,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             blocked.release();
             run = undefined;
             ended = live;
-            fns.length = 0;
+            fns.clear();
             byPage.clear();
             free = live = 0;
             lastEip = -1;
