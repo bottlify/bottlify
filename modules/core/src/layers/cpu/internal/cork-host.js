@@ -29,6 +29,7 @@
 
 import { entrySlotsOf } from './entry-slots.js';
 import { liesIn } from '../../../system/buffer-now.js';
+import { standing } from '../../../system/sections.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
@@ -353,12 +354,14 @@ function sectionOf(memory, at, open){
         enter: ()=>{
             if (depth++ === 0)
             {
+                standing.sections++;
                 quiet.enter(slot);
             }
         },
         leave: ()=>{
             if (--depth === 0)
             {
+                standing.sections--;
                 quiet.leave(slot);
             }
         },
@@ -367,6 +370,7 @@ function sectionOf(memory, at, open){
             if (depth > 0)
             {
                 depth = 0;
+                standing.sections--;
                 quiet.leave(slot);
             }
         },
@@ -374,6 +378,7 @@ function sectionOf(memory, at, open){
             const held = asides.pop() ?? 0;
             if (held > 0)
             {
+                standing.sections++;
                 quiet.enter(slot);
                 depth = held;
             }

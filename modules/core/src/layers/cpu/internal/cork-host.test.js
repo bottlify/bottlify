@@ -943,6 +943,7 @@ for (const bits of [32, 64])
             try
             {
                 const fault = frames.fault;
+                const peerMarks = ()=>Atomics.wait(signal, 0, 1, 5000);
                 frames.fault = (/** @type {number} */ frame)=>{
                     const answer = fault(frame);
                     if (frame === first + (race === 'object' ? 0 : 1) && answer === 'ok')
@@ -950,7 +951,7 @@ for (const bits of [32, 64])
                         frames.fault = fault;
                         Atomics.store(signal, 0, 1);
                         Atomics.notify(signal, 0);
-                        Atomics.wait(signal, 0, 1, 5000);
+                        peerMarks();
                     }
                     return answer;
                 };
