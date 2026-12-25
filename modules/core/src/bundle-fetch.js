@@ -121,34 +121,37 @@ export async function pour(stream, places, { signal, arrived, filled: whole, ask
             byob?.releaseLock();
         }
     });
-    const next = async()=>{
+    const asked = new Float64Array(1);
+    /** @typedef {{ done: boolean, value?: Uint8Array }} Read */
+    // The next read's promise, and what is known once it is over: awaited in the loop itself,
+    // as an async function around each read was 700 bytes of garbage, 9 MB in Doom 3's load.
+    /** @returns {Promise<Read>} */
+    const ask = ()=>{
         if (!byob || !buffer)
         {
             return /** @type {ReadableStreamDefaultReader<Uint8Array>} */ (reader).read();
         }
         const min = Math.max(1, Math.min(left, wanted, buffer.byteLength));
-        const asked = performance.now();
-        let read;
-        try
-        {
-            waiting = min > 1;
-            read = await /** @type {any} */ (byob).read(new Uint8Array(buffer), { min });
-        }
-        catch (e){
-            if (!letGo)
-            {
-                throw e;
-            }
-            letGo = waiting = false;
-            reader = byob = stream.getReader({ mode: 'byob' });
-            buffer = new ArrayBuffer(32 << 10);
-            read = await byob.read(new Uint8Array(buffer));
-        }
+        asked[0] = performance.now();
+        waiting = min > 1;
+        return /** @type {any} */ (byob).read(new Uint8Array(buffer), { min });
+    };
+    /** Asked again by a reader of its own, where the wait was let go of. @returns {Promise<Read>} */
+    const askAnew = ()=>{
+        letGo = waiting = false;
+        reader = byob = stream.getReader({ mode: 'byob' });
+        buffer = new ArrayBuffer(32 << 10);
+        return byob.read(new Uint8Array(buffer));
+    };
+    /** @param {Read} read */
+    const over = read=>{
         waiting = false;
-        buffer = /** @type {ArrayBuffer} */ (read.value?.buffer ?? buffer);
-        left -= read.value?.length ?? 0;
-        wanted = performance.now() - asked < SOON_MS ? wanted * 2 : 1;
-        return read;
+        if (byob)
+        {
+            buffer = /** @type {ArrayBuffer} */ (read.value?.buffer ?? buffer);
+            left -= read.value?.length ?? 0;
+            wanted = performance.now() - asked[0] < SOON_MS ? wanted * 2 : 1;
+        }
     };
     let at = 0;
     let filled = 0;
@@ -167,9 +170,27 @@ export async function pour(stream, places, { signal, arrived, filled: whole, ask
     {
         signal?.throwIfAborted();
         skipEmpty();
-        // A stream that ends short of `min` hands over what it had as it says it is done.
-        for (let read = await next(); !read.done || read.value?.length > 0; read = await next())
+        for (;;)
         {
+            /** @type {Read} */
+            let read;
+            try
+            {
+                read = await ask();
+            }
+            catch (e){
+                if (!letGo)
+                {
+                    throw e;
+                }
+                read = await askAnew();
+            }
+            over(read);
+            // A stream that ends short of `min` hands over what it had as it says it is done.
+            if (read.done && !(read.value && read.value.length > 0))
+            {
+                break;
+            }
             signal?.throwIfAborted();
             const chunk = /** @type {Uint8Array} */ (read.value);
             for (let from = 0; from < chunk.length;)
