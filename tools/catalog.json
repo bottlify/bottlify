@@ -705,6 +705,20 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/translator/wasm-record.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "What does JavaScriptCore's interpreter hold of our wasm beside its bytes, by kind of instruction, and how many targets of a br_table say what its fallback does?",
+   "command": "node tools/translator/wasm-record.mjs [--bits 32|64] [--regions N] | PROGRAM.exe [ARGUMENT...] | MODULE.wasm...; bun tools/translator/wasm-record.mjs --calibrate [--bits 32|64] [--regions N]",
+   "tests": [
+    "tools/translator/wasm-record.test.js"
+   ],
+   "sample": "541 modules, 2050 functions, 6150489 B of wasm: a record of 3893529 B, 0.63 a byte of wasm\nprices of JavaScriptCore of Bun 1.5.0 (webkit 98ba5155), Linux x64; what a function and a module hold besides is not measured\n  br              89743 at 13   1166659 B  30.0 %\n  if              81760 at  9    735840 B  18.9 %\n  block           62601 at  8    500808 B  12.9 %\n  target          39123 at 12    469476 B  12.1 %\n  call            13244 at 29    384076 B   9.9 %\n  loop             5570 at 67    373190 B   9.6 %\n  return_call      8524 at 26    221624 B   5.7 %\n  else             3313 at  8     26504 B   0.7 %\n  br_table         2386 at  4      9544 B   0.2 %\n  global            968 at  6      5808 B   0.1 %\n  of the targets 5773 go where an index past the table does: 69276 B",
+   "source": "wasm-record.mjs, the first 40 regions of each 32-bit image of the stand, CACHE_VERSION 279, node 24.24.0, Linux x64",
+   "read": "The engine makes the record as a module is compiled, for each function whether it runs or not, and holds it as long as the module. Prices are bytes an instruction, a br_table's 12 a target besides; an instruction not listed holds nothing there: constants, loads and stores among them, which an engine of another version may hold 5 to 9 bytes for. Compare the record of two trees, not a tree with a tab: a function and a module hold some more, which is not measured. `--calibrate` says what each kind holds on the Bun that runs it; take it again when the engine is another.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/translator/stretch-play.mjs",
    "category": "translator",
    "browser": false,
