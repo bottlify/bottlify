@@ -28,7 +28,8 @@ import {
     alphaPasses, blendChannel, clear, createReferenceSurface, fillRect,
     lightVertex, runStages, sampleNearest, toBase64,
 } from './reference.js';
-import { D3DLIGHT, D3DTA, D3DTOP } from './fixedfunction.js';
+import { D3DLIGHT } from './fixedfunction.js';
+import { D3DTA, D3DTOP } from './stage-words.js';
 
 /**
  * A pixel as the four bytes at its offset, lowest address first.
