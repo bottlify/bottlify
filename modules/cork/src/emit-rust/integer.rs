@@ -137,7 +137,8 @@ impl Emitter<'_> {
                 self.finish_write(dst, 0, one.op == MOVZX);
             }
             LEA => {
-                self.emit_address(src);
+                // No segment has a say in it: nothing is read there.
+                self.emit_address(&Operand { fs: false, ..*src });
                 self.finish_write(dst, 0, false);
             }
             INC | DEC => {

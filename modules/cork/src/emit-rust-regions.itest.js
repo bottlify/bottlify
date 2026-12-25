@@ -514,3 +514,7 @@ test('regions at the limits of a plan and of a stack\'s proofs, and past them: t
         sameByRust(asked.slice(dense), wanted.slice(dense), 16 << 20);
     });
 });
+
+test('an address taken under a segment prefix is the address alone: the same', ()=>
+    takenAlike([[0x64, 0x8d, 0x03, 0xc3], [0x64, 0x8d, 0x44, 0xb3, 0x08, 0xc3],
+        [0x64, 0x8d, 0x15, 0, 0x20, 0x40, 0, 0xc3]], [false]));
