@@ -3586,3 +3586,12 @@ session reads it whole, over the network it may be, and stopped half way parts a
 two; and a run on XP still finds them. A folder inside another linked one has no link of its own,
 so a walk of either tree meets a file once; one of the whole disk that does not skip reparse
 points meets it twice. `GetFinalPathNameByHandle` answers the old name. *2026-12-25.*
+
+**A349. The run's first program runs on the engine's thread at any concurrency.** With room for more
+than one process (`concurrency` 2 or 4) every process had a worker, the first too, and the engine's
+thread ran no program and was the system alone. A game that starts nothing then paid for a second
+engine: loaded, compiled and kept beside the first for a child that never came. Now a worker comes
+with the second process, and a run of one is the same threads and modules at 1, 2 and 4. Doom 3's
+peak in Chrome, by turns, three runs and two: 784, 792 and 816 MiB at 1, 772 and 784 at 2. What it
+gives up: beside a child the first program shares its thread with what the child asks of the run's
+system, as with 1. A process is not moved once it runs. *2026-12-25.*
