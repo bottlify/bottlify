@@ -679,6 +679,8 @@ export function createModules(state){
         {
             return;
         }
+        // Asked at each, as it tells by what came since it was asked last.
+        const loading = settings.coldWaits && !rt.settled();
         sweptAt = now;
         if (settings.relinkAfter > 0)
         {
@@ -686,6 +688,10 @@ export function createModules(state){
         }
         sharedModules?.sweep(rt.nowMs(), after);
         readMarks();
+        if (loading)
+        {
+            return;
+        }
         for (const held of [...heldModules.values()])
         {
             if (now - held.ranAt >= after * 2 ** held.wentTimes)

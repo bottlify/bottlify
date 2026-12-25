@@ -384,6 +384,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [deadShare]  The share of a gathered module's functions no region has any
  *     more from which on the others are gathered anew without them, 0 for never.
  *     Default 0.25.
+ * @property {boolean} [coldWaits]  `coldMs` lets go of nothing while the program reaches new
+ *     code: all of it once next to none has come for as long. Default false.
  * @property {number} [idleShare]  The share of a module's functions not entered lately from which
  *     on, held for `coldMs`, those that were are gathered into another and the module is let go,
  *     0 for never. Default 0, JavaScriptCore 0.6.

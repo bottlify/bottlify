@@ -1515,6 +1515,7 @@ export function createRelink(state){
         reformStep,
         reformDue,
         relinkDue,
+        settled,
         takeRelinked,
         noteUnformed,
         noteFormedAnew,

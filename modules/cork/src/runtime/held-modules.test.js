@@ -363,56 +363,62 @@ for (const bits of /** @type {const} */ ([32, 64]))
     });
 }
 
-test('while the program reaches new code nothing is gathered, and once it stays with what it has'
-    + ' it is', async t=>{
-    if (!probeFeatures().tailCalls)
-    {
-        t.skip(NO_TAIL_CALLS);
-        return;
-    }
-    const LOOP = 0x1000, EACH = 20, ROUNDS = 12;
-    const at = (/** @type {number} */ k)=>0x4000 + (k << 8);
-    let clock = 0;
-    const m = machine({ store: memoryTranslationStore(), worker: true, idleShare: 0.6,
-        relinkAfter: 0, relinkQuiet: 0, relinkPauseMs: 0, moduleBytes: 0, coldMs: 60,
-        enteredMs: 500 },
-    ()=>clock);
-    const steps = ()=>diagnostics(m).lightened.steps;
-    /** A stretch of 20 ms of work, and what the program does in every one. */
-    const stretch = async()=>{
-        clock += 500;
-        m.runtime.run(m.runtime.entryOf(LOOP), 2e8);
-        m.runtime.run(m.runtime.entryOf(at(0)), 100);
-        await m.runtime.translatePending();
-        await turn();
-    };
-    try
-    {
-        // mov ecx, n; L: dec ecx; jnz L; hlt
-        m.write(LOOP, [0xb9, ...le32(1e7), 0xff, 0xc9, 0x75, 0xfc, 0xf4]);
-        await untilWorkerLoaded(m);
-        m.runtime.noteHot(LOOP, 0, 64);
-        await until(m, ()=>m.runtime.entryOf(LOOP) >= 0);
-        for (let round = 0; round < ROUNDS; round++)
+for (const coldWaits of [false, true])
+{
+    test(`while the program reaches new code nothing is gathered${coldWaits ? ' nor let go as cold'
+        : ''}, and once it stays with what it has it is`, async t=>{
+        if (!probeFeatures().tailCalls)
         {
-            const fresh = Array.from({ length: EACH }, (_, k)=>at(round * EACH + k));
-            fresh.forEach(eip=>m.write(eip, [0xb8, ...le32(eip), 0xf4]));
-            fresh.forEach(eip=>m.runtime.noteHot(eip, 0, 64));
-            await until(m, ()=>fresh.every(eip=>m.runtime.entryOf(eip) >= 0));
-            await stretch();
-            assert.equal(steps(), 0, `round ${round}: new code comes still`);
+            t.skip(NO_TAIL_CALLS);
+            return;
         }
-        for (let turns = 0; turns < 60 && steps() === 0; turns++)
+        const LOOP = 0x1000, EACH = 20, ROUNDS = 12;
+        const at = (/** @type {number} */ k)=>0x4000 + (k << 8);
+        let clock = 0;
+        const m = machine({ store: memoryTranslationStore(), worker: true, idleShare: 0.6,
+            coldWaits,
+            relinkAfter: 0, relinkQuiet: 0, relinkPauseMs: 0, moduleBytes: 0, coldMs: 60,
+            enteredMs: 500 },
+        ()=>clock);
+        const steps = ()=>diagnostics(m).lightened.steps;
+        const cold = ()=>diagnostics(m).evictedCold;
+        /** A stretch of 20 ms of work, and what the program does in every one. */
+        const stretch = async()=>{
+            clock += 500;
+            m.runtime.run(m.runtime.entryOf(LOOP), 2e8);
+            m.runtime.run(m.runtime.entryOf(at(0)), 100);
+            await m.runtime.translatePending();
+            await turn();
+        };
+        try
         {
-            await stretch();
+            // mov ecx, n; L: dec ecx; jnz L; hlt
+            m.write(LOOP, [0xb9, ...le32(1e7), 0xff, 0xc9, 0x75, 0xfc, 0xf4]);
+            await untilWorkerLoaded(m);
+            m.runtime.noteHot(LOOP, 0, 64);
+            await until(m, ()=>m.runtime.entryOf(LOOP) >= 0);
+            for (let round = 0; round < ROUNDS; round++)
+            {
+                const fresh = Array.from({ length: EACH }, (_, k)=>at(round * EACH + k));
+                fresh.forEach(eip=>m.write(eip, [0xb8, ...le32(eip), 0xf4]));
+                fresh.forEach(eip=>m.runtime.noteHot(eip, 0, 64));
+                await until(m, ()=>fresh.every(eip=>m.runtime.entryOf(eip) >= 0));
+                await stretch();
+                assert.equal(steps(), 0, `round ${round}: new code comes still`);
+                assert.ok(!coldWaits || cold() === 0, `round ${round}: ${cold()} let go`);
+            }
+            for (let turns = 0; turns < 60 && (steps() === 0 || cold() === 0); turns++)
+            {
+                await stretch();
+            }
+            assert.ok(steps() > 0 && cold() > 0, `settled: ${steps()} steps, ${cold()} let go`);
         }
-        assert.ok(steps() > 0, 'settled');
-    }
-    finally
-    {
-        await m.runtime.flush();
-    }
-});
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+}
 
 test('a relink lets go to the store what no entry ever reached, and it comes back when asked for',
     async t=>{

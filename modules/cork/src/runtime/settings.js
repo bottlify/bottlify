@@ -119,6 +119,11 @@ export const SETTINGS = {
             + ' tail call from another module) before it is let go to the store, brought back'
             + ' from it if asked for again (0: never), then twice as long for each time. A'
             + ' runtime left idle ages nothing.' },
+    // Let go while a load goes on, nine in ten of what came back did within `coldMs`, each cut into
+    // a module of its own; and with no collection meanwhile it is held all the same.
+    coldWaits: { kind: 'test', value: false,
+        doc: '`coldMs` lets go of nothing while the program reaches new code: all of it once next'
+            + ' to none has come for as long.' },
     // A module the bound has no room for lets those gone longest without running
     // go until there is (`take` answers false where there is none).
     charge: { kind: 'host',
