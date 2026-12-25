@@ -4273,13 +4273,19 @@ export function createCorkHost(config){
     /** `wait` with this thread in no section of the space's frames: any of them may go. @template T
      * @param {() => T} wait @returns {T} */
     const outsideOf = wait=>(section === null ? wait() : section.outside(wait));
+    let waitedFor = 0;
+    const waitForHeld = ()=>heldPageHandler?.(waitedFor) === true;
     /**
      * A held page waited for outside the section, as its reader may wait for a frame to go out;
-     * the access is made again, from nothing found before it.
+     * the access is made again, from nothing found before it. The wait is one function, as a
+     * program meets held pages every frame; it reads the address before anything else runs.
      *
      * @param {number} address
      */
-    const waitedOut = address=>outsideOf(()=>heldPageHandler?.(address) === true);
+    const waitedOut = address=>{
+        waitedFor = address;
+        return outsideOf(waitForHeld);
+    };
     /**
      * Whether the page an access found closed is open now, the access to be made
      * again: a hold (`holdPages`) waited out, or one another thread let go of
