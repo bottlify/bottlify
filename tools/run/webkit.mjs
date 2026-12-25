@@ -57,7 +57,7 @@ import { BEFORE_WORKERS, serveStatic } from '../lib/server.mjs';
 import { ensureEntry } from './play.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 
-const BROWSERS = { webkit: '/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/MiniBrowser',
+export const BROWSERS = { webkit: '/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/MiniBrowser',
     chrome: '/opt/pw-browsers/chromium' };
 /** @typedef {keyof typeof BROWSERS} Browser */
 /**
