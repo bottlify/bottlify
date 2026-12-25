@@ -1525,6 +1525,10 @@ export function createCorkHost(config){
         };
         return /** @type {NonNullable<typeof section>} */ (section).outside(ask);
     };
+    /** A pin whose frames are out: room made for them first. @param {number} start
+     * @param {number} bytes */
+    const pinnedLater = (start, bytes)=>roomFor(bytes / 0x10000, ()=>
+        /** @type {NonNullable<typeof frames>} */ (frames).pin(start, bytes));
     /**
      * What Cellar answers a call that waits for the threads inside a section, asked outside
      * this one's where only the call is in it: where it changes how a space's run is read
@@ -5865,6 +5869,29 @@ export function createCorkHost(config){
             }
             rangePins.set(start, endFrame);
             return true;
+        },
+        /**
+         * Pins the frames of [low, high) for a reader that ends before they are unbacked
+         * (`unpinRun`): counted by Cellar, whoever else pins them. One freed meanwhile stays
+         * mapped, and that is said; a space that ends lets go of them all. False where they
+         * could not be pinned, which the reader does without.
+         *
+         * @param {number} low @param {number} high
+         */
+        pinRun: (low, high)=>{
+            if (frames === null)
+            {
+                return true;
+            }
+            const start = Math.floor(low / 65536) * 65536;
+            const bytes = Math.ceil(high / 65536) * 65536 - start;
+            const first = frames.pin(start, bytes);
+            return (first === 'later' ? pinnedLater(start, bytes) : first) === 'ok';
+        },
+        /** @param {number} low @param {number} high */
+        unpinRun: (low, high)=>{
+            const start = Math.floor(low / 65536) * 65536;
+            frames?.release(start, Math.ceil(high / 65536) * 65536 - start);
         },
         /**
          * A program's word about its memory (MEM_RESET, Discard/Offer/Reclaim/Prefetch-
