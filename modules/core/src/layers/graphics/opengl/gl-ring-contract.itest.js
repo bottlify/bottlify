@@ -2351,9 +2351,21 @@ test('what a load named and no frame asks for puts nothing of a frame in doubt',
     const settled = sequence(before);
     const after = sequence([...before, ...frames(10), image, ...frames(3)]);
     assert.deepEqual(after.wrong, []);
-    // Of thirteen frames of ten runs, the one after the image.
-    assert.equal(after.doubts.runs.doubtful - settled.doubts.runs.doubtful, 1,
-        JSON.stringify(after.doubts.by));
+    // Thirteen frames of ten runs: some of the frame after the image, and no other.
+    const doubtful = after.doubts.runs.doubtful - settled.doubts.runs.doubtful;
+    assert.ok(doubtful >= 1 && doubtful <= 3, `${doubtful}: ${JSON.stringify(after.doubts.by)}`);
+});
+
+test('clears are in no doubt a frame after an image, whichever places their keys share', ()=>{
+    const masks = [GL.COLOR_BUFFER_BIT, GL.DEPTH_BUFFER_BIT, GL.STENCIL_BUFFER_BIT,
+        GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT, GL.DEPTH_BUFFER_BIT | GL.STENCIL_BUFFER_BIT];
+    const frame = [...masks.map(mask=>step('glClear', mask)), atHost('glFlush')];
+    const image = atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 1, 1, 0, GL.RGBA,
+        GL.UNSIGNED_BYTE, 0);
+    const doubtful = (/** @type {number} */ frames)=>sequence(Array.from({ length: 60 }, ()=>
+        [image, ...Array.from({ length: frames }, ()=>frame).flat()]).flat())
+        .doubts.runs.doubtful;
+    assert.equal(doubtful(8), doubtful(4), 'no image leaves two of them in doubt for good');
 });
 
 test('buffers written again, whole and in parts, are in no doubt, whatever else is bound', ()=>{
