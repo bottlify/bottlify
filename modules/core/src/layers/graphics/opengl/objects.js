@@ -451,6 +451,13 @@ export class TextureLevels extends TextureMap
 }
 
 /**
+ * An image of a texture as a target names it, a cube's by its face.
+ *
+ * @typedef {{ readonly texture: TextureObject, readonly face: number,
+ *     readonly cube: boolean }} TextureImage
+ */
+
+/**
  * @typedef {Object} TextureObject
  * @property {number} name
  * @property {number} target
@@ -458,6 +465,7 @@ export class TextureLevels extends TextureMap
  * @property {number} parametersVersion  changes when the sampler needs deriving again
  * @property {number[]} borderColour
  * @property {Map<number, TextureLevel>} levels  keyed by `levelKey`
+ * @property {TextureImage[]} images  what its image targets name (`imageOf`), by face
  * @property {number} knownAt  the count of texture edits the five below were found at:
  *           read through `knownOf`
  * @property {boolean} complete  whether it can be sampled at all
@@ -817,6 +825,7 @@ export function createTextureObject(name, target){
         parametersVersion: 0,
         borderColour: [0, 0, 0, 0],
         levels: new TextureLevels(),
+        images: [],
         dirty: new Map(),
         knownAt: -1,
         complete: false,

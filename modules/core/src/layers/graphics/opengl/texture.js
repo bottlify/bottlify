@@ -103,6 +103,8 @@ const PACKED_TYPES = new Map([
     [GL.UNSIGNED_INT_2_10_10_10_REV, { bytes: 4, widths: [2, 10, 10, 10], reversed: true }],
 ]);
 
+/** @typedef {{ stride: number, pixelBytes: number, componentBytes: number }} RowLayout */
+
 /**
  * Bytes from the start of one row to the start of the next, as the pixel
  * store state defines it.
@@ -111,10 +113,13 @@ const PACKED_TYPES = new Map([
  * @param {number} format
  * @param {number} type
  * @param {UnpackState} unpack
- * @returns {{ stride: number, pixelBytes: number, componentBytes: number } | null}
+ * @param {RowLayout} [into]  filled and answered, for a caller that keeps no answer
+ * @returns {RowLayout | null}
  *          null when the format and type do not describe pixels this reads
  */
-export function rowLayout(width, format, type, unpack){
+export function rowLayout(width, format, type, unpack,
+    into = { stride: 0, pixelBytes: 0, componentBytes: 0 })
+{
     const components = FORMAT_COMPONENTS.get(format);
     if (components === undefined)
     {
@@ -147,11 +152,16 @@ export function rowLayout(width, format, type, unpack){
     const groups = unpack.rowLength > 0 ? unpack.rowLength : width;
     const unaligned = groups * pixelBytes;
     const alignment = Math.max(1, unpack.alignment);
-    const stride = componentBytes >= alignment
+    into.stride = componentBytes >= alignment
         ? unaligned
         : Math.ceil(unaligned / alignment) * alignment;
-    return { stride, pixelBytes, componentBytes };
+    into.pixelBytes = pixelBytes;
+    into.componentBytes = componentBytes;
+    return into;
 }
+
+/** The layout `imageBytes` reads, filled again by each. @type {RowLayout} */
+const measured = { stride: 0, pixelBytes: 0, componentBytes: 0 };
 
 /**
  * How many bytes an image of this shape occupies in the guest, skips
@@ -165,7 +175,7 @@ export function rowLayout(width, format, type, unpack){
  * @returns {number} zero for a layout this cannot read
  */
 export function imageBytes(width, height, format, type, unpack){
-    const layout = rowLayout(width, format, type, unpack);
+    const layout = rowLayout(width, format, type, unpack, measured);
     if (!layout || width === 0 || height === 0)
     {
         return 0;

@@ -899,8 +899,7 @@ export function installTextureCalls(context, kernel){
      * cube map bound, everything else names itself.
      *
      * @param {number} target
-     * @returns {{ texture: import('./objects.js').TextureObject, face: number,
-     *             cube: boolean } | null}
+     * @returns {import('./objects.js').TextureImage | null}
      */
     function imageTarget(target){
         return imageOf(target);
@@ -1141,22 +1140,24 @@ export function installTextureCalls(context, kernel){
     }
 
     /**
+     * The image a target names of the texture bound: one record for its life, as a level's
+     * load asks several times.
+     *
      * @param {number} target
-     * @returns {{ texture: import('./objects.js').TextureObject, face: number,
-     *     cube: boolean } | null}
+     * @returns {import('./objects.js').TextureImage | null}
      */
     function imageOf(target){
         const face = CUBE_FACES.indexOf(target);
         if (face >= 0)
         {
             const texture = textureBound(active, GL.TEXTURE_CUBE_MAP);
-            return texture ? { texture, face, cube: true } : null;
+            return texture ? texture.images[face] ??= { texture, face, cube: true } : null;
         }
         if (target === GL.TEXTURE_2D || target === GL.TEXTURE_1D || target === GL.TEXTURE_3D
             || target === GL.TEXTURE_RECTANGLE || ARRAYS.has(target) || MULTISAMPLE.has(target))
         {
             const texture = textureBound(active, target);
-            return texture ? { texture, face: 0, cube: false } : null;
+            return texture ? texture.images[0] ??= { texture, face: 0, cube: false } : null;
         }
         return null;
     }
@@ -1230,7 +1231,8 @@ export function installTextureCalls(context, kernel){
     /**
      * The program's pixels by offset for a reader that takes them a row at a
      * time: a row of the guest's is a view where it lies, which a window over
-     * the whole image is not where the played side was lent part of it.
+     * the whole image is not where the played side was lent part of it. Read
+     * before the next is asked for, which fills the same span again.
      *
      * @param {number | Uint8Array | null} data @param {number} length
      * @returns {import('../internal/guest-span.js').ByteSource | null}
@@ -1248,8 +1250,18 @@ export function installTextureCalls(context, kernel){
                 ? buffer.data.subarray(data, Math.min(data + length, buffer.size)) : null;
         }
         const memory = kernel.memory();
-        return data && memory ? new GuestSpan(memory.guest, data, length) : null;
+        if (!data || !memory)
+        {
+            return null;
+        }
+        const span = lentSpan ??= new GuestSpan(memory.guest, data, length);
+        span.guest = memory.guest;
+        span.address = data;
+        span.length = length;
+        return span;
     }
+    /** @type {GuestSpan | null} */
+    let lentSpan = null;
 
     /**
      * Memory for a level's RGBA held in the run's cache and let go of with

@@ -697,9 +697,10 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             {
                 [...strings.keys()].slice(stringsBefore).forEach(text=>strings.delete(text));
             }
-            taught.forEach(site=>{
-                site.keys = null;
-            });
+            for (let k = 0; k < taught.length; k++)
+            {
+                taught[k].keys = null;
+            }
             taught.length = 0;
             shapes = shapesBefore;
         },
