@@ -147,7 +147,7 @@ export function createTransferChecks(state){
         const owner = rt.recordOf.get(index);
         const chosen = predicted ? full?.table : Number(word & 0xffffffffn);
         const fn = chosen !== undefined && chosen < table.length ? table.get(chosen) : undefined;
-        const label = predicted ? Number(word) : Number(word >> 32n & 0xffffn);
+        const label = predicted ? Number(word & 0xffffffffn) : Number(word >> 32n & 0xffffn);
         const reasons = [];
         if (full && (!entry || !owner || entry.slot !== found || entry.table !== full.table
             || entry.label !== full.label || entry.top !== full.top || entry.empty !== full.empty))
@@ -185,7 +185,7 @@ export function createTransferChecks(state){
             target = undefined;
             for (const record of rt.heldModules.get(instance)?.records ?? [])
             {
-                if (record.entry !== caller)
+                if (record.entry !== caller || back && record.entryTop !== Number(word >> 32n))
                 {
                     continue;
                 }
@@ -201,7 +201,7 @@ export function createTransferChecks(state){
             {
                 reasons.push('wrong prediction');
             }
-            if (back && asked >= 0 && target && target.entryTop !== asked)
+            if (back && asked >= 0 && Number(word >> 32n) !== asked)
             {
                 reasons.push('another x87 top');
             }

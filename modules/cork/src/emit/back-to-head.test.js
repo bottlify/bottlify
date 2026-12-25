@@ -88,6 +88,8 @@ async function leaves(long, code, translated){
         imports: { trap: ()=>0, rdtsc: ()=>0 } });
     if (translated)
     {
+        // The same regions at another top beside them, in the module: no answer to which jumped.
+        runtime.noteHot(CODE, 2);
         runtime.noteHot(CODE, 0);
         runtime.noteHot(PUSHES, 0);
         await runtime.translatePending();
