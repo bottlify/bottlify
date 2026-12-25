@@ -129,7 +129,8 @@ export function createCorkRuntime(env){
     } = join(rt, createQueue(rt));
     join(rt, createModules(rt));
     let windowBegan = rt.nowMs();
-    join(rt, { madeLog: settings.madeLog ? createMadeLog(rt.nowMs) : null });
+    join(rt, { madeLog: settings.madeLog
+        ? createMadeLog(rt.nowMs, entry=>rt.entered.ever(entry)) : null });
     join(rt, { entered: createEntered({ layout, buffer: ()=>rt.memory.buffer,
         everyMs: settings.enteredMs, heldModules: rt.heldModules,
         spansOf: record=>rt.facts.spans(record.facts),
@@ -217,9 +218,10 @@ export function createCorkRuntime(env){
      * leaves their places on the stack, which go here.
      *
      * @param {import('./entries.js').EntryFunction} fn @param {number} label
-     * @param {number} budget @returns {number} the exit code
+     * @param {number} budget @param {number} index  its place in the function table, or -1
+     * @returns {number} the exit code
      */
-    const enterAbove = (fn, label, budget)=>{
+    const enterAbove = (fn, label, budget, index)=>{
         const waiting = view().getInt32(depthAt, true);
         if (waiting > 0)
         {
@@ -228,7 +230,8 @@ export function createCorkRuntime(env){
         }
         try
         {
-            const code = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
+            const code = enterRegion(fn, label, budget, view(), layout, rangeParam,
+                rt.doorstep(), index) >>> 0;
             if (code !== Exit.RETURNED)
             {
                 return code;
@@ -337,7 +340,7 @@ export function createCorkRuntime(env){
         },
         run(entry, budget){
             // Counted there: the heat a relink weighs by.
-            const { fn, label } = entries.enter(entry);
+            const { fn, label, table: index } = entries.enter(entry);
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profileResetAt !== null
                 && performance.now() >= profileResetAt)
             {
@@ -366,7 +369,7 @@ export function createCorkRuntime(env){
             const leftHeld = heldAt >= 0 && counts.codeStores === heldStores ? heldAt : -1;
             const leftBy = heldBy;
             heldAt = -1;
-            const answer = enterAbove(fn, label, budget);
+            const answer = enterAbove(fn, label, budget, index);
             missedBy = answer >>> MARK_SHIFT;
             const code = answer & (1 << MARK_SHIFT) - 1;
             const after = counterWord();

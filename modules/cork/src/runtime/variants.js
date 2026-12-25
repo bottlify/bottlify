@@ -136,7 +136,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         }
         if (going.length)
         {
-            unpublish(going);
+            unpublish(going, 'form');
         }
         return going;
     };
@@ -414,7 +414,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         }
         if (going.length > 0)
         {
-            unpublish(going);
+            unpublish(going, 'form');
         }
     };
 
@@ -479,7 +479,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
             if (i > 0)
             {
                 seamStops.set(keyOf(record.entry, record.entryTop), block.instructions[i].eip);
-                unpublish([record]);
+                unpublish([record], 'form');
                 return record;
             }
         }
@@ -536,7 +536,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         }
         if (going.length > 0)
         {
-            unpublish(going);
+            unpublish(going, 'form');
         }
         return going;
     };
@@ -566,7 +566,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
             ownKeys.add(keyOf(record.entry, record.entryTop));
             counts.windowsOwn++;
         }
-        unpublish(going);
+        unpublish(going, 'form');
         return leaving;
     };
 
@@ -590,7 +590,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         }
         if (going.length > 0)
         {
-            unpublish(going);
+            unpublish(going, 'form');
         }
     };
     /** The shape misses by the address left at, for the diagnostics: how many, at which
@@ -645,7 +645,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         }
         checkedKeys.add(keyOf(record.entry, record.entryTop));
         counts.shapeChecked++;
-        unpublish([record]);
+        unpublish([record], 'form');
         return record;
     };
     /** Whether a formed x87 region is to be translated checked.

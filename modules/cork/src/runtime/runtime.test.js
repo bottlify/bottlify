@@ -4222,7 +4222,8 @@ test('an indirect call whose callees are spread is sampled until it comes due, t
     // formed in would not pay for the compares the other half of the calls make
     // (`calleesWorth`). Looked at once there are eight samples for each of those.
     const loop = spreadLoop(1600);
-    const { m, run, counted } = await profiledLoop({}, loop, 1600 + 25 * 2016);
+    const { m, run, counted } = await profiledLoop({ madeLog: true }, loop,
+        1600 + 25 * 2016);
     assert.equal(await counted(), 1600, 'every call counted while the profile is on');
     // The samples by hand, every callee as often as any other: the profile's own are
     // the last calls of each run of the loop, the same few callees every time.
@@ -4248,6 +4249,9 @@ test('an indirect call whose callees are spread is sampled until it comes due, t
     const d = m.runtime.diagnostics();
     assert.equal(d.reforms, 1);
     assert.equal(d.prediction?.quiet, 1);
+    const { minutes, wasm } = /** @type {any} */ (d).madeLog;
+    assert.deepEqual([minutes[0].quieted?.regions, minutes[0].calls, wasm.deaths.quieted?.regions,
+        wasm.deaths.calls], [1, undefined, 1, undefined], 'not for callees it got');
     assert.equal(await counted(), 0, 'formed again, the call is not counted');
     for (let i = 0; i < 16; i++)
     {
@@ -4348,15 +4352,16 @@ test('an indirect call whose callees cannot be formed in is quiet once it comes 
 
 /**
  * Three calls of one region, past `blocks` more, each site's callees noted by hand.
- * @param {number} reformWait @param {number} [blocks]
+ * @param {number} reformWait @param {number} [blocks] @param {object} [config]
  */
-async function threeSites(reformWait, blocks = 0){
+async function threeSites(reformWait, blocks = 0, config = {}){
     // CODE: call ebx; call esi; call edi; hlt: three sites of one region, and
     // callees `inc edx; ret` four bytes apart past it. The samples are written
     // into the profile by hand, a reading at a time, so the order sites come due
     // in is the test's and no clock decides it: A first with only its first
     // callee (a phase of the program), then B and C, then A's second callee.
-    const m = machine({ callTargets: true, predictAfter: 16, callReturn: false, reformWait });
+    const m = machine({ callTargets: true, predictAfter: 16, callReturn: false, reformWait,
+        ...config });
     const callee = (/** @type {number} */ k)=>CODE + 0x100 + 4 * k;
     // test eax, eax; jz past it: a block each.
     const from = CODE + 4 * blocks;
@@ -4442,16 +4447,19 @@ test('a large region is formed again for a callee, never only for a call to be q
     {
         return;
     }
-    for (const [blocks, reforms] of [[2, 1], [24, 0]])
+    // A region of a dozen blocks is small beside 128 of them, and not where 16 are the most.
+    for (const [maxRegionBlocks, blocks, reforms] of [[128, 2, 1], [128, 8, 1], [128, 24, 0],
+        [16, 1, 1], [16, 8, 0]])
     {
-        const { m, reading, callee, sites: [a, b], prediction } = await threeSites(1, blocks);
+        const { m, reading, callee, sites: [a, b], prediction } = await threeSites(1, blocks,
+            { maxRegionBlocks });
         // Too large to be formed in: tried once, then its call has nothing to gain.
         const large = CODE + 0x4000;
         m.write(large, [...new Array(3000).fill(0x42), 0xc3]);
         await reading(b, large);
         assert.equal(prediction().prediction.notFormed, 1);
         await reading(b, large);
-        assert.equal(prediction().reforms, reforms, `${blocks} blocks`);
+        assert.equal(prediction().reforms, reforms, `${blocks} blocks of ${maxRegionBlocks}`);
         await reading(a, callee(0));
         await reading(a, callee(0));
         const { quiet } = prediction().prediction;

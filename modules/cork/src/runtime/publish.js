@@ -54,6 +54,10 @@ function addCounts(counted, pairs){
     }
 }
 
+/** Whether a region formed again got callees, or its calls are only sampled no more: `sites`
+ * names the calls of both. @param {{ sites?: number[], quiet?: number }} one */
+const namesCallees = ({ sites, quiet = 0 })=>(sites?.length ?? 0) > quiet;
+
 /** A list without one of its numbers. @param {number[]} list @param {number} one */
 const without = (list, one)=>list.filter(other=>other !== one);
 
@@ -291,7 +295,8 @@ export function createPublish(state, onPublished){
             record.movedAlone = one.replaces.movedAlone;
             if (regions.has(one.replaces))
             {
-                unpublish([one.replaces]);
+                unpublish([one.replaces], one.copying ? 'copies'
+                    : namesCallees(one) ? 'calls' : 'quieted');
             }
         }
         if (settings.absorb)
@@ -299,7 +304,7 @@ export function createPublish(state, onPublished){
             const whole = heldWhole(record, words, at, top);
             if (whole.length > 0)
             {
-                unpublish(whole);
+                unpublish(whole, 'absorbed');
                 counts.absorbed += whole.length;
             }
         }
@@ -411,7 +416,7 @@ export function createPublish(state, onPublished){
             // Its own code lies on a stack (`stackCodeSeen` above, which ran before
             // it was among the regions): its stores through esp, untested, could
             // write it. Asked for again, it is formed tested.
-            unpublish([record]);
+            unpublish([record], 'form');
             counts.dropped++;
             askAgain(one);
             counts.publishMs += clock() - publishAt;
@@ -426,7 +431,7 @@ export function createPublish(state, onPublished){
             ? sourcesChanged(region.sources, 0, 0x100000000)
             : hashRegion(read, region) !== region.hash))
         {
-            unpublish([record]);
+            unpublish([record], 'written');
             counts.dropped++;
             askAgain(one);
             counts.publishMs += clock() - publishAt;
@@ -438,7 +443,7 @@ export function createPublish(state, onPublished){
         const spans = rt.madeLog === null ? [] : rt.facts.spans(record.facts);
         rt.madeLog?.published({ entry: eip, spans, entryTop: record.anyTop ? ANY_TOP : one.entryTop,
             hash: region.hash, form: formOf(record), again: one.replaces !== undefined,
-            copying: one.copying, calls: (one.sites ?? []).length > 0, returned,
+            copying: one.copying, calls: namesCallees(one), returned,
             guest: spans.reduce((sum, [from, to])=>sum + to - from, 0),
             stored: one.came !== undefined });
         rt.transferChecks?.publish(record, summary, words, at);

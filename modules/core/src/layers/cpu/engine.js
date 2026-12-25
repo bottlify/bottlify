@@ -247,7 +247,7 @@ export function engineContractProblem(engineModule, url){
  *     brought each copy (`copies` in the figures).
  * @property {boolean} [heldDigests]  A diagnostic: every held module and region by a digest, with
  *     its wasm bytes (`heldDigests` in the figures).
- * @property {boolean} [madeLog]  A diagnostic: the regions published by the minute and by why
+ * @property {boolean} [madeLog]  A diagnostic: the regions published and what they died of
  *     (`madeLog` in the figures).
  * @property {boolean} [regionRows]  A diagnostic: every live region, what it holds and what
  *     forming it was told (`regionRows` in the figures).
@@ -405,6 +405,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [callWindow]  The window a call's samples are counted in. Default 1024.
  * @property {boolean} [callReturn]  A call out of a region a wasm call, the region going on after
  *     the `ret`. Default true.
+ * @property {boolean} [doorstep]  A long-mode region entered by a wasm function that reads its
+ *     registers: `false`, from JavaScript, each a bigint.
  * @property {boolean} [emptyCalls]  A call to a function that does nothing -- a `ret` or
  *     `ret imm16`, after at most three direct jumps -- returns without entering a region.
  *     Default true.
