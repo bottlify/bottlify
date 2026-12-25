@@ -74,7 +74,7 @@ const PERMITS = {
  *     memory behind it, by 64 KiB frame: what an arena holds of its span.
  */
 export function createRegionMap({ backed = ()=>true } = {}){
-    /** @type {Region[]} */
+    /** Lowest address first. @type {Region[]} */
     const regions = [];
     /**
      * The last two regions a lookup found, most recent first. Both are
@@ -177,7 +177,12 @@ export function createRegionMap({ backed = ()=>true } = {}){
                     + `+0x${region.size.toString(16)} overlaps "${clash.name}"`
                     + ` at 0x${clash.base.toString(16)}+0x${clash.size.toString(16)}`);
             }
-            regions.push({ ...region });
+            let place = regions.length;
+            while (place > 0 && regions[place - 1].base > region.base)
+            {
+                place--;
+            }
+            regions.splice(place, 0, { ...region });
             table.version++;
             return region;
         },
@@ -283,17 +288,12 @@ export function createRegionMap({ backed = ()=>true } = {}){
          * @returns {Region | undefined}
          */
         nextRegionAfter(address){
-            /** @type {Region | undefined} */
-            let closest;
-            for (let index = 0; index < regions.length; index++)
+            let index = 0;
+            while (index < regions.length && regions[index].base <= address)
             {
-                const region = regions[index];
-                if (region.base > address && (!closest || region.base < closest.base))
-                {
-                    closest = region;
-                }
+                index++;
             }
-            return closest;
+            return regions[index];
         },
 
         /**
@@ -353,9 +353,10 @@ export function createRegionMap({ backed = ()=>true } = {}){
         },
 
         /** @returns {Region[]} every region, lowest address first. */
-        list(){
-            return [...regions].sort((a, b)=>a.base - b.base);
-        },
+        list: ()=>regions.slice(),
+        /** The same, read where they lie: until the next is registered or given back.
+         * @returns {readonly Region[]} */
+        inOrder: ()=>regions,
     };
     return table;
 }
