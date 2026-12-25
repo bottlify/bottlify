@@ -376,10 +376,10 @@ export const SETTINGS = {
     translateFirst: { kind: 'test', value: false,
         doc: 'Code is translated before one instruction of it is interpreted, on the calling thread'
             + ' and however slow, with no store: a short program judges the translator. Its reads'
-            + ' are tested from the start, which a game\'s are not: `checkReads: false` runs them'
-            + ' as a game\'s are. What the translator refuses is interpreted an instruction at'
-            + ' a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in'
-            + ' it, not only what ran.' },
+            + ' are tested from the start, a game\'s from its first fault on: `checkReads: null`'
+            + ' has that, and `false`, none ever tested, is no game\'s. What the translator'
+            + ' refuses is interpreted an instruction at a time, `interpretedFirst` in the'
+            + ' diagnostics by why. All a region reaches is in it, not only what ran.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
             + ' of a byte reaches it.' },
@@ -564,6 +564,6 @@ export function runtimeSettings(config){
         ...(config.translateFirst === true
             // A read is untested until the interpreter meets a closed page: here it meets none.
             ? { worker: false, workerUrl: undefined, store: null,
-                checkReads: config.checkReads ?? true } : {}),
+                checkReads: config.checkReads === undefined ? true : config.checkReads } : {}),
         callDepth: config.callDepth ?? measuredCallDepth() };
 }
