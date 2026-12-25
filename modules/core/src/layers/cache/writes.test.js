@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cacheSpace, joinedSpace } from './module.js';
-import { cacheWrites } from './writes.js';
+import { cacheWrites, largeRooms } from './writes.js';
+import { createScratches } from './scratch.js';
 import { testCache } from './testing.fixture.js';
 
 test('a hold cannot replace the room an executor is writing', async()=>{
@@ -314,3 +315,39 @@ test('a write tells no room from another writer of the name, under way or come f
     committed = false;
     assert.equal(writes.write('x', 4, ()=>{}), false);
 });
+
+test('a room over a mebibyte is counted by its name, asked by any road, and where there was none',
+    async()=>{
+        const MIB = 1 << 20;
+        const cache = await testCache({ budget: 8 * MIB,
+            segmentBytes: 4 * MIB });
+        const counted = (/** @type {string} */ name)=>largeRooms().split('; ')
+            .find(one=>one.startsWith(`${name} `));
+        const space = cache.space('told');
+        // As long as a mebibyte is not over it.
+        space.hold('small/1', MIB)?.release();
+        assert.equal(counted('told/small/#'), undefined);
+        space.hold('held/1', 2 * MIB)?.release();
+        space.hold('held/2', 3 * MIB)?.release();
+        assert.equal(counted('told/held/#'), 'told/held/# 2: largest 3.00 MiB');
+        assert.equal(space.fill('digest/0123456789abcdef', 2 * MIB, ()=>{}), true);
+        assert.equal(space.put('digest/fedcba9876543210', new Uint8Array(MIB + 1)), true);
+        assert.equal(counted('told/digest/#'), 'told/digest/# 2: largest 2.00 MiB');
+        // Longer than all there is: each time the cache is asked.
+        assert.ok(space.hold('held/3', 12 * MIB) === null);
+        assert.equal(counted('told/held/#'), 'told/held/# 3: largest 12.00 MiB, refused 1');
+        assert.throws(()=>createScratches(space.hold).hold('gl/rgba', 12 * MIB), /no room/);
+        assert.equal(counted('told/gl/rgba/#'), 'told/gl/rgba/# 2: largest 12.00 MiB, refused 2');
+        // A name being written here is not asked for again, and is not counted.
+        const room = space.room?.('held/4', 2 * MIB);
+        assert.ok(room);
+        assert.ok(space.hold('held/4', 2 * MIB) === null);
+        assert.equal(counted('told/held/#'), 'told/held/# 4: largest 12.00 MiB, refused 1');
+        room.done(false);
+        for (let k = 0; k < 80; k++)
+        {
+            space.hold(`${String.fromCharCode(97 + k % 26)}${'x'.repeat(k)}`, 2 * MIB)?.release();
+        }
+        assert.ok(largeRooms().split('; ').length <= 65, 'names without end are one');
+        assert.match(counted('others') ?? '', /^others \d+: largest 2\.00 MiB$/);
+    });
