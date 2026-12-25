@@ -1171,3 +1171,39 @@ test('drafts track the same local bits with dirty scratch and owned storage', ()
         borrowed.release();
     }
 });
+
+test('a body taken again is as one just made, whatever it held', ()=>{
+    const m = new ModuleBuilder();
+    const type = m.type({ params: [ValType.i32], results: [] });
+    for (let turn = 0; turn < 3; turn++)
+    {
+        const draft = m.draft(64);
+        assert.deepEqual({ ...draft }, { ...new Body(64) }, `draft ${turn}`);
+        draft.unlikely().localGet(0).if().call(0).end().localGet(0).localSet(0);
+        Object.assign(draft, { written: {}, exposed: {}, must: {}, mustDepth: 1, space: {},
+            frames: {}, memory64: {}, range: 3, bases: {}, ranged: true });
+        Object.assign(draft, { written: null, exposed: null, must: null, ranged: false });
+        const out = m.layout(draft);
+        m.finishLayout(draft, out);
+        m.function(type, [ValType.i64], out);
+    }
+});
+
+test('a region\'s function is named by its address as by the same text', ()=>{
+    const module = (/** @type {(m: ModuleBuilder, index: number) => void} */ name)=>{
+        const m = new ModuleBuilder();
+        const type = m.type({ params: [], results: [] });
+        const index = m.function(type, [], new Body());
+        m.function(type, [], new Body());
+        name(m, index);
+        return [...m.toBytes()];
+    };
+    for (const [address, text] of /** @type {[number, string][]} */ ([[0, 'r00000000'],
+        [0x401abc, 'r00401abc'], [0xfffffff9, 'rfffffff9']]))
+    {
+        assert.deepEqual(module((m, index)=>m.nameRegion(index, address, false)),
+            module((m, index)=>m.nameFunction(index, text)));
+        assert.deepEqual(module((m, index)=>m.nameRegion(index + 1, address, true)),
+            module((m, index)=>m.nameFunction(index + 1, `${text}-copies`)));
+    }
+});
