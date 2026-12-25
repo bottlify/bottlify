@@ -82,7 +82,7 @@ function routinesOf(instructions){
 }
 
 /** Why the Rust has no code for a context, or null. @param {any} context */
-function leftFor(context){
+export function leftFor(context){
     const { layout, given } = context;
     if (context.width.bits !== 32 || layout.address === 'i64' || layout.space !== undefined)
     {
@@ -342,9 +342,21 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         }
         const inHash = context.hash === true;
         const two = words[14] === 2;
-        const functionIndex = two && inHash ? m.reserveFunction(context.regionType) : -1;
-        const copiesIndex = two ? take(context, 0, undefined) : -1;
-        const own = take(context, two ? 1 : 0, functionIndex < 0 ? undefined : functionIndex);
+        let copiesIndex;
+        let own;
+        if (m.emitted !== undefined)
+        {
+            // The module is made in Rust too, and takes the functions from where they lie.
+            const first = m.emitted();
+            copiesIndex = two ? first + Number(inHash) : -1;
+            own = two ? first + Number(!inHash) : first;
+        }
+        else
+        {
+            const functionIndex = two && inHash ? m.reserveFunction(context.regionType) : -1;
+            copiesIndex = two ? take(context, 0, undefined) : -1;
+            own = take(context, two ? 1 : 0, functionIndex < 0 ? undefined : functionIndex);
+        }
         const labels = listed(view, words[Answer.LABELS] >>> 2, words[Answer.LABELS_LENGTH]);
         const relaxed = words[12] >>> 2;
         const cut = words[33] + words[35] === 0 ? NO_LABELS : new Set(view.subarray(
@@ -410,6 +422,8 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         },
     };
     return { emitter, told, rust,
+        /** Tells the Rust what a region of the context is emitted under. */
+        configure,
         /** Whether batches are to have it form their regions too. */
         forms: guest && !counts,
         former,
