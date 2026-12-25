@@ -2024,8 +2024,17 @@ export function createScheduler(options){
         && thread !== dweller && windowsRested === 0 && allowedOn(thread, 0);
     /** Whether another executor may take `thread` once it is free. @param {any} thread
      * @param {any[]} remotes */
-    const takenElsewhere = (thread, remotes)=>remotes.length === 0 || remotes.some(({ index })=>
-        allowedOn(thread, index) && !dwellersOwn(index, thread));
+    const takenElsewhere = (thread, remotes)=>{
+        for (let at = 0; at < remotes.length; at++)
+        {
+            const { index } = remotes[at];
+            if (allowedOn(thread, index) && !dwellersOwn(index, thread))
+            {
+                return true;
+            }
+        }
+        return remotes.length === 0;
+    };
     let needLooked = -1;
     /** Ends a window of the need once it is over, and lets an executor go that is spare. */
     const lookAtNeed = ()=>{
