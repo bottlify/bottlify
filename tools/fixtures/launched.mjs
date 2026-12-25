@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { waitingParent } from '../../../tools/fixtures/spawn-program.mjs';
+import { waitingParent } from './spawn-program.mjs';
 
 /**
  * `createApp`'s options for a program that is to run in a worker of its own: the run's first runs

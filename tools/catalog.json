@@ -3464,6 +3464,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/launched.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A test's program started by a launcher, in a worker of its own",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/spawn-program.mjs",
    "category": "fixtures",
    "kind": "fixture",

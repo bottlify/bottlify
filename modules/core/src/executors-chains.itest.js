@@ -18,7 +18,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { launched, tablesOfLaunched } from './launched.fixture.js';
+import { launched, tablesOfLaunched } from '../../../tools/fixtures/launched.mjs';
 import { createApp } from './app.js';
 import { EXECUTORS_WAIT_MS } from './layers/kernel/internal/threads.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
