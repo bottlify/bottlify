@@ -34,6 +34,7 @@ import { cdecl, VARIADIC_SLOTS } from './cdecl.js';
 import { STANDARD_SCAN } from './scan.js';
 import { PRINT_STYLE } from './format.js';
 import { S_PERMISSIONS } from './io.js';
+import { UNIVERSAL_LOCALES } from './locale-objects.js';
 import { fileLayout } from './stdio.js';
 import { STANDARD_TIME_FORMATS } from './time.js';
 import { UNIVERSAL_CXX } from './classes.js';
@@ -352,6 +353,20 @@ export function createUcrtbaseFunctions(crt, host){
             handler: ([options, , stream, format, , list])=>styled(options,
                 ()=>crt.vfwprintf.handler([stream, format, list])),
         },
+
+        .../** @type {any} */ (crt)[UNIVERSAL_LOCALES]?.(),
+
+        // conio.h's printers, and its readers, which find no key to read.
+        ...Object.fromEntries(['', '_s', '_p'].flatMap(strict=>[['vcprintf', 'char'],
+            ['vcwprintf', 'wchar_t']].map(([printer, type])=>{
+            const name = `__conio_common_${printer}${strict}`;
+            return [name, cdecl(`int ${name}(unsigned __int64 options, const ${type} *format, `
+                + '_locale_t locale, va_list args)', ([options, , format, , list])=>
+                styled(options, ()=>crt[`_${printer}${strict}`].handler([format, list])), -1)];
+        }))),
+        ...Object.fromEntries([['vcscanf', 'char'], ['vcwscanf', 'wchar_t']].map(([name, type])=>
+            [`__conio_common_${name}`, cdecl(`int __conio_common_${name}(unsigned __int64 options, `
+                + `const ${type} *format, _locale_t locale, va_list args)`, ()=>-1, -1)])),
 
         /**
          * `sprintf`, `snprintf` and `_vsnprintf` all come here; the options

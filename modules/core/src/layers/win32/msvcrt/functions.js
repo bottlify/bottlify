@@ -24,6 +24,7 @@ import { MSVCRT_STYLE, PRINT_STYLE, formatToString, guestAccess, sequentialArgum
 import { createStringFunctions } from './strings.js';
 import { createSecureFunctions } from './secure.js';
 import { INVALID_PARAMETERS, createInvalidParameterWatch } from './invalid-parameter.js';
+import { twins } from './cdecl.js';
 import { createErrorFunctions, messageOf } from './errors.js';
 import { createConversionFunctions } from './convert.js';
 import { createScanFunctions, createScanStore } from './scan.js';
@@ -55,6 +56,7 @@ import {
     createTextForms, FORMS_2013, LATER_TEXT_FORMS, TEXT_FORMS,
 } from './text-forms.js';
 import { createThreadFunctions } from './threads.js';
+import { createConsoleFunctions } from './console.js';
 import { createSortFunctions } from './sort.js';
 import { createRestartableFunctions } from './mbstate.js';
 import { createGlobals, EINVAL, ERANGE } from './globals.js';
@@ -64,6 +66,7 @@ import { withPipes } from './pipes.js';
 import { createEnvironment } from './environ.js';
 import { createMultiBytePage } from './mbcs.js';
 import { createLocaleFunctions } from './locale.js';
+import { createLocaleObjects, UNIVERSAL_LOCALES } from './locale-objects.js';
 import { createProcessFunctions } from './process.js';
 import { MAX_WIDE, O_UNICODE } from './widetext.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
@@ -427,12 +430,21 @@ export function createMsvcrtFunctions(host){
     let errorMode = 0;
 
     /**
-     * `setlocale`'s answer: a pointer to "C" the caller may hold onto, built
-     * once rather than on every call, since a string setlocale returns is
-     * documented to stay valid until the next call that changes the locale --
-     * which nothing here ever does, this runtime carrying only the one.
+     * `setlocale`'s answer: a pointer to "C" the caller may hold onto, one a width, since only
+     * a call that changes the locale ends it, and this runtime carries the one.
+     *
+     * @type {Map<import('../common/text.js').Text, number>}
      */
-    let currentLocale = 0;
+    const localeNames = new Map();
+    /** Whether a locale is one this runtime has. @param {string} api @param {string} name */
+    const carried = (api, name)=>{
+        const has = name === '' || name === 'C';
+        if (!has)
+        {
+            host.divergence?.(api, `locale "${name}" is not carried; only "C" is`);
+        }
+        return has;
+    };
 
     const textForms = createTextForms({
         guest,
@@ -537,32 +549,23 @@ export function createMsvcrtFunctions(host){
          * real runtime: the previous setting stands and null comes back.
          * A category past LC_TIME is no category, and null.
          */
-        setlocale: {
-            sig: 'char *setlocale(int category, const char *locale)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([category, locale])=>{
-                if ((category >>> 0) > LC_MAX)
+        ...twins({ ansi: guest.A, utf16: guest.W }, { 'setlocale _wsetlocale': {
+            sig: 'TCHAR *NAME(int category, const TCHAR *locale)',
+            handler: (form, [category, locale])=>{
+                const asked = form.optional(wholeAddress(locale));
+                if ((category >>> 0) > LC_MAX || !carried('setlocale', asked ?? ''))
                 {
                     return 0;
                 }
-                if (locale !== 0 && ansi.read(locale) !== 'C' && ansi.read(locale) !== '')
+                const name = localeNames.get(form) || allocate(2 * form.unit);
+                if (name !== 0)
                 {
-                    host.divergence?.('setlocale',
-                        `locale "${ansi.read(locale)}" is not carried; only "C" is`);
-                    return 0;
+                    localeNames.set(form, name);
+                    form.write(name, 'C');
                 }
-                if (currentLocale === 0)
-                {
-                    currentLocale = allocate(2);
-                    if (currentLocale !== 0)
-                    {
-                        ansi.write(currentLocale, 'C');
-                    }
-                }
-                return currentLocale;
+                return name;
             },
-        },
+        } }),
 
         /** In the guest */
         strlen: {
@@ -874,12 +877,23 @@ export function createMsvcrtFunctions(host){
     // The multibyte code page `_setmbcp` selects, which `_splitpath` reads
     // by as the `_mbs*` family does.
     const multiBytePage = createMultiBytePage();
+    const strings = createStringFunctions({ guest: host.guest, allocate, errno });
+    const locales = createLocaleFunctions({
+        guest: host.guest,
+        allocate,
+        ...host.currentThread ? { currentThread: host.currentThread } : {},
+        ...host.divergence ? { divergence: host.divergence } : {},
+    });
+    const localeObjects = (/** @type {boolean} */ universal)=>createLocaleObjects({ guest, allocate,
+        free: address=>void host.free?.(address), errno, carried, page: multiBytePage,
+        classes: ()=>strings.__pctype_func.handler(),
+        conventions: ()=>locales.localeconv.handler() }, universal);
 
     let maxStdio = DEFAULT_STDIO;
 
     const narrow = {
         ...table,
-        ...createStringFunctions({ guest: host.guest, allocate, errno }),
+        ...strings,
     };
 
     const wideClasses = createWideClassificationFunctions();
@@ -1124,12 +1138,9 @@ export function createMsvcrtFunctions(host){
             ...host.exitProcess ? { exitProcess: host.exitProcess } : {},
             ...host.divergence ? { divergence: host.divergence } : {},
         }),
-        ...createLocaleFunctions({
-            guest: host.guest,
-            allocate,
-            ...host.currentThread ? { currentThread: host.currentThread } : {},
-            ...host.divergence ? { divergence: host.divergence } : {},
-        }),
+        ...locales,
+        ...localeObjects(false),
+        [UNIVERSAL_LOCALES]: ()=>localeObjects(true),
         // The exception classes own their messages on the heap.
         ...(host.allocate && host.free
             ? createClassFunctions({
@@ -1254,35 +1265,13 @@ export function createMsvcrtFunctions(host){
             },
         },
 
-        /**
-         * A key from the console, unechoed. A windowed process has no console
-         * to read one from, and the runtime answers EOF.
-         */
-        _getch: { sig: 'int _getch(void)', convention: 'cdecl', handler: ()=>-1 },
-
-        /**
-         * The text to the console, untranslated: where the process's own
-         * output goes, the descriptor stdout starts on. 0, or -1 with EINVAL
-         * for no text.
-         */
-        _cputs: {
-            sig: 'int _cputs(const char *text)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([text])=>{
-                if (wholeAddress(text) === 0)
-                {
-                    errno(EINVAL);
-                    return -1;
-                }
-                const console = descriptors?.get(1);
-                if (console)
-                {
-                    descriptors?.put(console, encodeAnsi(ansi.read(text)));
-                }
-                return 0;
-            },
-        },
+        ...createConsoleFunctions({ guest, errno, put: bytes=>{
+            const console = descriptors?.get(1);
+            if (console)
+            {
+                descriptors?.put(console, bytes);
+            }
+        } }),
 
         /**
          * Puts back the guard page a stack overflow used up. A stack here

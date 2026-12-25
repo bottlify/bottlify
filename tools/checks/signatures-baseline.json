@@ -25,12 +25,12 @@
     },
     "patches": {
         "=== -1": 2,
-        ">>> 0": 2697,
+        ">>> 0": 2695,
         "forwarded": 25,
         "lowDword": 4,
         "pointerArg": 27,
-        "wholeAddress": 3432,
-        "| 0": 674
+        "wholeAddress": 3430,
+        "| 0": 672
     },
     "variadics": {
         "ADVAPI32.dll": 1,

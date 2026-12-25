@@ -261,6 +261,8 @@ const VISUAL_SECOND_NAMES = names(`
     _fread_nolock _fseek_nolock _fseeki64_nolock _ftell_nolock _ftelli64_nolock
     _fwrite_nolock _getc_nolock _getch_nolock _getwc_nolock _ispunct_l _mbbtype_l _mbsninc_l
     _mbsstr_l _putc_nolock _putwc_nolock _strftime_l _ungetc_nolock _ungetwc_nolock
+    _getche_nolock _getwch_nolock _getwche_nolock _putch_nolock _putwch_nolock _ungetch_nolock
+    _ungetwch_nolock
 `);
 
 /** MSVCR80.dll's. */

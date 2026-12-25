@@ -1434,6 +1434,9 @@
    "guest -> host, string": 1,
    "host -> guest (writeMemory)": 3
   },
+  "src/layers/win32/msvcrt/console.js": {
+   "guest -> host, string": 2
+  },
   "src/layers/win32/msvcrt/convert.js": {
    "guest -> host, string": 10,
    "host -> guest (writeMemory)": 2
@@ -1476,6 +1479,9 @@
   },
   "src/layers/win32/msvcrt/known-routines.js": {
    "block into a JS array ([...])": 1
+  },
+  "src/layers/win32/msvcrt/locale-objects.js": {
+   "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/msvcrt/locale.js": {
    "host -> guest (writeMemory)": 1

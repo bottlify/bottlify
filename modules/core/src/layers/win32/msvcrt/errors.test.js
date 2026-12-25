@@ -56,3 +56,18 @@ test('strerror and strerror_s say what an errno means', ()=>{
     assert.equal(table.strerror_s.handler([buffer, 32, 0]), 0);
     assert.equal(memory.text(buffer), 'No error');
 });
+
+test('the wide forms, and a program\'s own words before the message of its errno', ()=>{
+    const { memory, table, cells } = build();
+    const words = memory.allocate(16);
+    const buffer = memory.allocate(64);
+    memory.guest.W.write(words, 'open');
+    assert.equal(memory.guest.W.read(table._wcserror.handler([2])), 'No such file or directory');
+    cells.errno = 13;
+    assert.equal(memory.guest.W.read(table.__wcserror.handler([words])),
+        'open: Permission denied\n');
+    assert.equal(memory.text(table._strerror.handler([0])), 'Permission denied\n');
+    assert.equal(table.__wcserror_s.handler([buffer, 6, words]), 0);
+    assert.equal(memory.guest.W.read(buffer), 'open:');
+    assert.equal(table._wcserror_s.handler([0, 6, 2]), 22);
+});

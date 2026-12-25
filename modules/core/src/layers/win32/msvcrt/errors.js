@@ -12,8 +12,11 @@
  * one -- and a number without one is "Unknown error", as the runtime answers.
  */
 
+import { twins } from './cdecl.js';
 import { EINVAL } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
+
+/** @typedef {import('../common/text.js').Text} Text */
 
 /**
  * @typedef {Object} ErrorHost
@@ -46,8 +49,9 @@ export const SYSTEM_ERRORS = MESSAGES.length;
 /** What an errno says. @param {number} code */
 export const messageOf = code=>MESSAGES[code] ?? 'Unknown error';
 
-/** The longest message and its terminator: the one buffer strerror returns. */
-const MESSAGE_ROOM = Math.max(...MESSAGES.map(message=>message.length)) + 1;
+/** The buffer strerror returns, and the most of a program's own words `_strerror` puts in it. */
+const MESSAGE_ROOM = 256;
+const LONGEST_WORDS = 94;
 
 /**
  * @param {ErrorHost} host
@@ -56,11 +60,42 @@ export function createErrorFunctions(host){
     const { guest } = host;
 
     /**
-     * The buffer strerror answers with, written over by the next call, as
-     * its documentation says -- so a caller that copies it out at once,
-     * which is all correct code, cannot tell it from the runtime's own.
+     * The buffer an answer lies in, one a width, written over by the next call as its
+     * documentation says.
+     *
+     * @type {Map<Text, number>}
      */
-    let messageBuffer = 0;
+    const buffers = new Map();
+    /** @param {Text} characters @param {string} text */
+    const answered = (characters, text)=>{
+        const buffer = buffers.get(characters) || host.allocate(MESSAGE_ROOM * characters.unit);
+        if (buffer !== 0)
+        {
+            buffers.set(characters, buffer);
+            characters.write(buffer, text, MESSAGE_ROOM);
+        }
+        return buffer;
+    };
+    /**
+     * The secure forms: the message cut to what the buffer holds, which is no error; no buffer
+     * or a size of zero is EINVAL, nothing written.
+     *
+     * @param {Text} characters @param {number} buffer @param {number} room @param {string} text
+     */
+    const stored = (characters, buffer, room, text)=>{
+        if (wholeAddress(buffer) === 0 || room >>> 0 === 0)
+        {
+            host.setErrno(EINVAL);
+            return EINVAL;
+        }
+        characters.write(wholeAddress(buffer), text, room >>> 0);
+        return 0;
+    };
+    /** `_strerror`'s: the program's words if it gave any, and what its errno says. */
+    const reported = (/** @type {Text} */ characters, /** @type {number} */ words)=>{
+        const given = characters.optional(wholeAddress(words), LONGEST_WORDS);
+        return `${given ? `${given}: ` : ''}${messageOf(host.errno())}\n`;
+    };
 
     /**
      * _get_errno and _get_doserrno: no pointer is EINVAL, errno left as it was for
@@ -103,41 +138,19 @@ export function createErrorFunctions(host){
         _get_doserrno: getter('errno_t _get_doserrno(unsigned long *pValue)', host.doserrno),
         _set_doserrno: setter('errno_t _set_doserrno(unsigned long error_value)', host.setDoserrno),
 
-        strerror: {
-            sig: 'char *strerror(int errnum)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([code])=>{
-                if (messageBuffer === 0)
-                {
-                    messageBuffer = host.allocate(MESSAGE_ROOM);
-                }
-                if (messageBuffer !== 0)
-                {
-                    guest.writeAnsi(messageBuffer, messageOf(code | 0));
-                }
-                return messageBuffer;
-            },
-        },
-
-        /**
-         * The message cut to what the buffer holds, which is no error: no
-         * buffer or a size of zero is EINVAL, nothing written.
-         */
-        strerror_s: {
-            sig: 'errno_t strerror_s(char *buffer, size_t size, int errnum)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([buffer, size, code])=>{
-                const room = size >>> 0;
-                if (wholeAddress(buffer) === 0 || room === 0)
-                {
-                    host.setErrno(EINVAL);
-                    return EINVAL;
-                }
-                guest.writeAnsi(buffer, messageOf(code | 0).slice(0, room - 1));
-                return 0;
-            },
-        },
+        ...twins({ ansi: guest.A, utf16: guest.W }, {
+            'strerror _wcserror': { sig: 'TCHAR *NAME(int errnum)',
+                handler: (form, [code])=>answered(form, messageOf(code | 0)) },
+            'strerror_s _wcserror_s': {
+                sig: 'errno_t NAME(TCHAR *buffer, size_t size, int errnum)',
+                handler: (form, [buffer, size, code])=>
+                    stored(form, buffer, size, messageOf(code | 0)) },
+            '_strerror __wcserror': { sig: 'TCHAR *NAME(const TCHAR *message)',
+                handler: (form, [words])=>answered(form, reported(form, words)) },
+            '_strerror_s __wcserror_s': {
+                sig: 'errno_t NAME(TCHAR *buffer, size_t size, const TCHAR *message)',
+                handler: (form, [buffer, size, words])=>
+                    stored(form, buffer, size, reported(form, words)) },
+        }),
     };
 }
