@@ -13,6 +13,8 @@
  * given back when the outermost scope closes.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
+
 /** Where a table may start: coarse, so another region's tables fall on places whose views
  * are kept. On 8 bytes they met one so seldom that views were three times the garbage. */
 const ALIGN = 128;
@@ -522,8 +524,11 @@ export function leaveWorkspace(run){
 function takeFromRun(){
     const run = /** @type {WorkspaceRun} */ (placedIn);
     const offset = run.place(placedBytes);
-    placeWorkspace(run.memory.buffer, offset, placedBytes,
-        wanted=>({ offset: run.place(wanted), buffer: run.memory.buffer, bytes: wanted }),
+    placeWorkspace(bufferReaching(run.memory, offset + placedBytes), offset, placedBytes,
+        wanted=>{
+            const at = run.place(wanted);
+            return { offset: at, buffer: bufferReaching(run.memory, at + wanted), bytes: wanted };
+        },
         at=>run.give(at));
     placedIn = run;
 }
