@@ -26,7 +26,7 @@
 
 #define DEPTH 44
 #define ROWS (1u << 22)
-#define STACKS (1u << 18)
+#define STACKS (1u << 20)
 
 /* The file's layout, which the reader knows by these numbers. */
 struct Row { uint64_t bytes, ns; uint32_t stack, thread; };
