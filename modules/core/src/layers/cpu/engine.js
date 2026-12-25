@@ -999,6 +999,9 @@ export function engineContractProblem(engineModule, url){
  *     lie in the run's memory, for a translator to read.
  * @property {(what: string, since: number, floorMs?: number) => void} [noteStall]
  *     A hold of the engine thread since that `performance.now`, kept when over the floor.
+ * @property {(at: number, end: number, interpreted: number, ran: number, eip: number) => void}
+ *     [noteSlice]  With `timings`: a slice from `at` to `end` (`performance.now`), its
+ *     instructions no translation ran, all of them, and where it began.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.
  * @property {CheckStackStores} [checkStackStores]  Retire unchecked translations
  *     and test future stack stores, even when the lower block switched first.

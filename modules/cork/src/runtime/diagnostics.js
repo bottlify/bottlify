@@ -21,6 +21,7 @@ import { formRegion, formedWith } from '../region.js';
 import { decode } from '../decode/decoder.js';
 import { emitBatch } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
+import { createStretches } from './untranslated-stretches.js';
 import { PageFlag } from './pages.js';
 import { Tables, frameRuns, hashSlotsOf } from './layout.js';
 import { blockCounts, mechanismCounts, reachRows, stopRows, topBlocks, transferTargets }
@@ -310,6 +311,8 @@ export function createDiagnostics(state){
      * @type {{ at: number, ms: number, what: string }[]}
      */
     const stalls = [];
+    const stretches = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
+        ? createStretches() : null;
     /** Of translation alone, and from `HELD_MS` on: by what it was, how often and the longest.
      * @type {Record<string, { times: number, longestMs: number }>} */
     const heldBy = {};
@@ -816,6 +819,7 @@ export function createDiagnostics(state){
             x87RelaxedReads: counts.x87RelaxedReads,
             ...nanFirst(view(), layout),
             stalls: [...stalls],
+            ...stretches === null ? {} : { stretches: stretches.report() },
             ...settings.timings === true
                 ? { heldOver: HELD_MS, held: Object.fromEntries(
                     Object.entries(heldBy).map(([what, one])=>[what, { ...one }])) } : {},
@@ -1028,6 +1032,7 @@ export function createDiagnostics(state){
         CALL_SITES_CAP,
         counts,
         noteStall,
+        stretches,
         noteHeld,
         exits,
         untranslatedBy,

@@ -120,8 +120,8 @@ export function createCorkRuntime(env){
         } });
     // The parts, each made over what the base and the parts before it hold (a part reads
     // what a later one makes through the state, when it runs).
-    const { noteStall, exits, untranslatedBy, interpretedAt, forcedStep, counters, counts,
-        figures, diagnostics
+    const { noteStall, stretches, exits, untranslatedBy, interpretedAt, forcedStep, counters,
+        counts, figures, diagnostics
     } = join(rt, createDiagnostics(rt));
     const { queue, buckets, heatOf, bucketOf, enqueue, barrenHas, misses, exitTargets, bornAt,
         EXIT_TARGETS_CAP, variantHeat, MISSES_CAP, decay, decayMisses, inFlight, overdue
@@ -739,6 +739,7 @@ export function createCorkRuntime(env){
             return true;
         },
         noteStall,
+        noteSlice: stretches?.slice,
         seenWith,
         /** @param {number} page */
         holdsPage: page=>(pages.get(page) & PageFlag.HAS_CODE) !== 0,
