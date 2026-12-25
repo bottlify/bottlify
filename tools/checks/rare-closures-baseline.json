@@ -1152,10 +1152,8 @@
  ],
  "modules/core/src/layers/graphics/webgpu/backend.js": [
   "(anonymous)",
+  "an empty default of (anonymous)",
   "an empty default of beginFrame"
- ],
- "modules/core/src/layers/graphics/webgpu/internal/astc.js": [
-  "a list to change over"
  ],
  "modules/core/src/layers/graphics/webgpu/internal/changed.js": [
   "an empty default of changedSpans"
@@ -2317,6 +2315,7 @@
   "an empty default of constructor",
   "an empty default of emitRegion",
   "an empty default of prepareModule",
+  "an empty default of prepareModule",
   "emitHoistedLoop",
   "finishModule"
  ],
@@ -2355,8 +2354,7 @@
  ],
  "modules/cork/src/runtime/emit-built.js": [
   "an empty default of emitBatch",
-  "an empty default of relinkBatch",
-  "an empty default of emitBuilt"
+  "an empty default of relinkBatch"
  ],
  "modules/cork/src/runtime/first-form.js": [
   "formFirst"
@@ -2431,6 +2429,7 @@
  ],
  "modules/cork/src/runtime/translators.js": [
   "(anonymous)",
+  "(anonymous)",
   "an empty default of onWorkerResults",
   "attachTranslator"
  ],
@@ -2447,15 +2446,6 @@
   "an empty default of load",
   "an empty default of loadV128",
   "an empty default of store",
-  "an empty default of storeV128",
-  "an empty default of function"
- ],
- "modules/cork/src/emit/copy-loop.js": [
-  "a list to set variables from",
-  "a list to set variables from",
-  "a list to set variables from"
- ],
- "modules/cork/src/emit/simd.js": [
-  "a list to set variables from"
+  "an empty default of storeV128"
  ]
 }

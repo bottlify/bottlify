@@ -122,20 +122,10 @@ export function parkedCallers(){
 }
 
 /**
- * The other executors answered while the run loop yields to the event loop,
- * each time their bell rings meanwhile. A trap of theirs is otherwise
- * answered when the next turn begins, and a yield the browser stretched - to
- * compose a frame, run its timers, deliver a worker's message - holds every
- * one asked in it that long: a .NET game's loader on another executor waited
- * over a millisecond for 37% of its answers, while the thread here spent half
- * its time yielding between the frames of a loading screen.
- *
- * Made once a run, not once a yield: the loop yields thousands of times a
- * second, and a promise, a race and closures a yield were 2.5 KB of garbage
- * each (node). The look at the bell is parked across yields - it outlives the
- * yield it was armed in and serves the next one, armed again only once it has
- * ended - and answers in its own callback, made once here, while the loop
- * awaits the yield itself between `begin` and `end`.
+ * The other executors answered while the run loop yields to the event loop, each time their bell
+ * rings: else a trap of theirs waits for the next turn, however long the browser stretched the
+ * yield. Made once a run, as the loop yields thousands of times a second; the look at the bell is
+ * parked across yields and armed again only once it has ended.
  *
  * @param {{ rung: () => number, waitAsync: (seen: number, ms: number) => Promise<unknown> }} bell
  * @param {() => void} answer

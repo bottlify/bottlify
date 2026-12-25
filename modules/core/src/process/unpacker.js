@@ -35,9 +35,8 @@ const LOSSES = 3;
 
 /**
  * Checks and unpacks a bundle's blocks on a thread of their own, and brings a server's there:
- * opened with the first of them and closed once idle. A checksum or a browser's inflate on the
- * engine's thread held it for milliseconds a block, and with it every executor that waited for
- * an answer; and a network's bytes came to it in arrays of the platform's, its garbage.
+ * opened with the first of them and closed once idle. A checksum or an inflate on the engine's
+ * thread held it for milliseconds a block, with every executor that waited for an answer.
  *
  * @param {{ memory: any,
  *     place: (bytes: number, options?: { name?: string }) => number, give: (at: number) => void,
