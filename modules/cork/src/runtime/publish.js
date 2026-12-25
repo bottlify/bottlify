@@ -51,6 +51,19 @@ function addCounts(counted, pairs){
     }
 }
 
+// What publishing asks only now and then, each apart from the loop it is asked in: a closure there
+// would have its scope made at every turn, asked or not.
+/** @param {number[]} slots @param {number} gone */
+const without = (slots, gone)=>slots.filter(slot=>slot !== gone);
+/** Where code of a region on a page starts.
+ * @param {import('../region.js').Region} region @param {number} page */
+const codeOn = (region, page)=>region.blocks.find(block=>block.start >>> 12 === page)?.start
+    ?? page * 4096;
+/** Whether each call `old` was formed with the callees of is one of `record`'s.
+ * @param {RegionRecord} old @param {RegionRecord} record */
+const calleesIn = (old, record)=>(old.targets ?? []).every(([site])=>
+    record.targets?.some(([named])=>named === site));
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -305,7 +318,7 @@ export function createPublish(state, onPublished){
             {
                 entries.remove(slot);
                 recordOf.delete(slot);
-                holder.slots = holder.slots.filter(other=>other !== slot);
+                holder.slots = without(holder.slots, slot);
                 slot = entries.add(start, fn, label, top, record.table, empty);
             }
             // The same function there already -- this region published again
@@ -356,8 +369,7 @@ export function createPublish(state, onPublished){
             {
                 if (!rt.watchable(page))
                 {
-                    const on = region.blocks.find(block=>block.start >>> 12 === page);
-                    stackCodeSeen('stackCode', `code at 0x${(on?.start ?? page * 4096)
+                    stackCodeSeen('stackCode', `code at 0x${codeOn(region, page)
                         .toString(16)} on a stack, in the region at 0x${
                         region.entry.toString(16)}`);
                     // Dropping loose neighbours can clear pages this region just marked.
@@ -514,8 +526,7 @@ export function createPublish(state, onPublished){
         const whole = [];
         for (const [old, count] of met)
         {
-            if (count === old.slots.length && (old.targets ?? []).every(([site])=>
-                record.targets?.some(([named])=>named === site)))
+            if (count === old.slots.length && calleesIn(old, record))
             {
                 whole.push(old);
             }

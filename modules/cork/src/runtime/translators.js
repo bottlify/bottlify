@@ -127,7 +127,15 @@ export function createTranslators(state){
             return [keyOf(one.region.entry, one.entryTop)];
         }
         const top = usesX87(one.region) ? one.entryTop : ANY_TOP;
-        return one.region.entries.map(start=>keyOf(start, top));
+        // A loop, not `map`: this runs for every region, and a closure over `top` made its scope.
+        const starts = one.region.entries;
+        /** @type {number[]} */
+        const keys = [];
+        for (let i = 0; i < starts.length; i++)
+        {
+            keys.push(keyOf(starts[i], top));
+        }
+        return keys;
     };
     /** @param {number[]} keys @returns {number[]} the keys */
     const cover = keys=>{
