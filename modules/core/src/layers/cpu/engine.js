@@ -227,6 +227,8 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [flatSpace]  A process's memory asked for as one run of the run's memory
  *     (Cellar's `Frames.window`), which translated code addresses with no table read.
  *     Default true; false: every access goes through the frame table.
+ * @property {boolean} [wholeBottle]  The run's memory made at the bottle's whole length
+ *     (`runMemoryOf`). Default false.
  * @property {boolean} [checkReads]      An instruction that only reads tests its pages as a store
  *     does, so a page the program cannot reach -- a reservation's page not committed, one
  *     protected PAGE_NOACCESS -- faults with its address, as on Windows, and those pages are

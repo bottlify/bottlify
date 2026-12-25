@@ -3779,7 +3779,8 @@ export async function runMemoryOf(options){
     // Named, it is had on any engine.
     const flat = options.cork?.config?.flatSpace;
     const window = flat === false ? 0 : flatBytesOf(hot, flat === true ? false : undefined);
-    const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
+    const whole = options.cork?.config?.wholeBottle === true;
+    const run = await createMemory({ memory: { hot, window, whole }, threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;

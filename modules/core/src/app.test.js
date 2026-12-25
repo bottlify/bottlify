@@ -2635,6 +2635,29 @@ test('the run backs a non-power-of-two bottle by frames, including its tables an
         }
     });
 
+test('the bottle is made at its whole length where asked so, and is not grown after', async()=>{
+    const MIB = 2 ** 20;
+    const memoryOf = (/** @type {boolean | undefined} */ wholeBottle)=>runMemoryOf({
+        executable: new Uint8Array(0), memorySize: 64 * MIB, cork: { config: { wholeBottle } } });
+    const whole = await memoryOf(true);
+    const grown = await memoryOf(undefined);
+    try
+    {
+        assert.equal(whole.memory.buffer.byteLength, 64 * MIB);
+        const { buffer } = whole.memory;
+        whole.place(MIB);
+        assert.equal(whole.memory.buffer, buffer, 'the one buffer it has from the first');
+        assert.ok(whole.pages.figures().touched * 65536 < 8 * MIB, 'given out as any other is');
+        assert.ok(grown.memory.buffer.byteLength < 8 * MIB);
+        assert.equal(whole.window?.bytes ?? 0, grown.window?.bytes ?? 0, 'and nothing else of it');
+    }
+    finally
+    {
+        whole.close();
+        grown.close();
+    }
+});
+
 /** @param {number} value */
 const dword = value=>[0, 8, 16, 24].map(by=>value >>> by & 255);
 for (const [mebibytes, homes] of /** @type {[number, number | null][]} */ ([[256, null],
