@@ -48,6 +48,7 @@ pub struct Options {
 }
 pub const PLAIN: Options = Options { store: false, through: false };
 pub const THROUGH: Options = Options { store: false, through: true };
+pub const STORED: Options = Options { store: true, through: false };
 pub const STORE_ONLY: Options = Options { store: true, through: true };
 
 impl Emitter<'_> {

@@ -11,7 +11,7 @@
 use crate::body::{op, Access, EMPTY, F32, F64, V128};
 use crate::decode::{Ins, Operand, ARITH_FLAGS, MEM, MM, XMM};
 use crate::flags::{self, Record};
-use crate::memory::{Options, PLAIN, STORE_ONLY, THROUGH};
+use crate::memory::{PLAIN, STORED, STORE_ONLY, THROUGH};
 use crate::region::{local, name, Emitter};
 use crate::shape::{Kind, Region};
 use crate::tables::{simd as v, *};
@@ -25,14 +25,13 @@ const LOAD_F32: Access = Access(0x2a, 2);
 const LOAD_F64: Access = Access(0x2b, 3);
 const STORE_F32: Access = Access(0x38, 2);
 const STORE_F64: Access = Access(0x39, 3);
-const STORED: Options = Options { store: true, through: false };
 
 pub const ZERO: [u8; 16] = [0; 16];
 /// The processor's default NaN in every lane: sign set, quiet bit set.
 const NAN_32: [u8; 16] = [0, 0, 0xc0, 0xff, 0, 0, 0xc0, 0xff, 0, 0, 0xc0, 0xff, 0, 0, 0xc0, 0xff];
 const NAN_64: [u8; 16] = [0, 0, 0, 0, 0, 0, 0xf8, 0xff, 0, 0, 0, 0, 0, 0, 0xf8, 0xff];
 /// The low eight bytes set.
-const LOW_QUAD: [u8; 16] = [255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0];
+pub const LOW_QUAD: [u8; 16] = [255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0];
 /// The low lane of the first vector over the rest of the second.
 const LOW_32: [u8; 16] = [0, 1, 2, 3, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31];
 const LOW_64: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 24, 25, 26, 27, 28, 29, 30, 31];
@@ -47,7 +46,7 @@ pub fn dwords(picked: [u8; 4]) -> [u8; 16] {
 }
 
 /// The opcodes of a float's arithmetic, `[f32, f64]`.
-mod scalar {
+pub mod scalar {
     pub const EQ: [u8; 2] = [0x5b, 0x61];
     pub const NE: [u8; 2] = [0x5c, 0x62];
     pub const LT: [u8; 2] = [0x5d, 0x63];
@@ -338,8 +337,15 @@ impl Emitter<'_> {
         local::VECTORS + which
     }
 
-    /// Pushes an operand as a vector: a register's, or `width` bytes of memory over zeros.
+    /// Pushes an operand as a vector: a register's, or `width` bytes of memory over zeros; MMX's
+    /// in both halves.
     pub fn read_v(&mut self, operand: &Operand, width: u8) {
+        if operand.kind == MM
+            || operand.kind == MEM && operand.size == 8 && width == 16 && self.current().mmx {
+            self.read_mm(operand);
+            self.b.simd(v::I64X2_SPLAT);
+            return;
+        }
         if operand.kind == XMM {
             let vector = self.vector_local(operand.reg as u8, false);
             self.b.get(vector);
@@ -372,6 +378,11 @@ impl Emitter<'_> {
         if operand.kind == XMM {
             let vector = self.vector_local(operand.reg as u8, true);
             self.b.set(vector);
+            return;
+        }
+        if operand.kind == MM {
+            self.b.lane(v::I64X2_EXTRACT_LANE, 0);
+            self.finish_mm(operand);
             return;
         }
         match width {
@@ -419,6 +430,10 @@ impl Emitter<'_> {
             for operand in one.operands().iter().filter(|operand| operand.kind == XMM) {
                 self.settle_low(operand.reg as u8, true);
             }
+        }
+        if one.mmx || MMX.contains(&one.op) {
+            self.emit_mmx(&one, live);
+            return;
         }
         let (dst, src) = (&one.ops[0], &one.ops[1]);
         let imm = one.ops[2].value;
@@ -962,7 +977,7 @@ impl Emitter<'_> {
     }
 
     /// Pushes the scratch float as an integer: the indefinite for a NaN or one out of range.
-    fn scalar_to_int(&mut self, double: bool) {
+    pub fn scalar_to_int(&mut self, double: bool) {
         const TRUNC_SAT: [[u8; 2]; 2] = [[0xfc, 0x00], [0xfc, 0x02]];
         let which = double as usize;
         let held = if double { local::D0 } else { local::F0 };

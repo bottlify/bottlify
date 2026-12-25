@@ -9,7 +9,7 @@
 //! tests, and what a block may leave unwritten for those it goes on to.
 
 use crate::arena::{Arena, Vek, T};
-use crate::decode::{Ins, Operand, MEM, REL, X87 as ST};
+use crate::decode::{Ins, Operand, MEM, MM, REL, X87 as ST};
 use crate::edges::{calls_out, returns_of, Edges, Index, Paths, Returns};
 use crate::shape::{Kind, Region};
 use crate::tables::*;
@@ -61,18 +61,21 @@ pub struct Facts {
     pub control_written: bool,
     /// A quadword is loaded as an integer and one stored: the pair copies eight bytes.
     pub exact: bool,
+    /// MMX is in the region too.
+    pub mixed: bool,
 }
 
 pub fn facts_of(region: &Region) -> Facts {
-    let mut out = Facts { active: false, control_written: false, exact: false };
+    let mut out = Facts { active: false, control_written: false, exact: false, mixed: false };
     let (mut load, mut store) = (false, false);
     for one in region.ins.items() {
         out.active |= is_x87(one);
+        out.mixed |= one.names(MM);
         out.control_written |= writes_control(one);
         load |= one.op == FILD && one.ops[1].size == 8;
         store |= matches!(one.op, FISTP | FISTTP) && one.ops[0].size == 8;
     }
-    out.exact = load && store;
+    out.exact = load && store && !out.mixed;
     out
 }
 
@@ -166,7 +169,12 @@ pub fn analyse(arena: &mut Arena, region: &Region, index: &Index, facts: Facts, 
 {
     let ways = ways_of(arena, region, index, call_return);
     let (states, ends, guarded) = track(arena, region, index, &ways, entry_top);
-    let (shapes, needs) = plan_stack(arena, region, index, &ways, states, !checked);
+    let (shapes, needs) = if facts.mixed {
+        // An MMX instruction holds every register: nothing is known across the blocks.
+        (arena.table(region.blocks.len(), NOTHING), arena.table(region.blocks.len(), -1))
+    } else {
+        plan_stack(arena, region, index, &ways, states, !checked)
+    };
     Analysis { facts, ways, states, ends, guarded, shapes, needs }
 }
 
@@ -284,10 +292,15 @@ fn walk_own(code: &[Ins], mut state: State) -> Own {
     if state < 0 {
         return Own { set: 0xff, ..out };
     }
-    for one in code.iter().filter(|one| is_x87(one)) {
+    for one in code {
         let next = step(one, state);
         if next < 0 {
             return Own { set: 0xff, ..out };
+        }
+        if !is_x87(one) {
+            out.set |= if one.mmx { 0xff } else { 0 };
+            state = next;
+            continue;
         }
         let top = top_of(state);
         let used = use_of(one, top);
@@ -312,12 +325,16 @@ fn walk_after(code: &[Ins], mut state: State, mut known: Shape) -> Shape {
     if state < 0 {
         return NOTHING;
     }
-    for one in code.iter().filter(|one| is_x87(one)) {
+    for one in code {
         let next = step(one, state);
         if next < 0 {
             return NOTHING;
         }
-        known = advance(known, &use_of(one, top_of(state)), top_of(state));
+        if is_x87(one) {
+            known = advance(known, &use_of(one, top_of(state)), top_of(state));
+        } else if one.mmx {
+            known = NOTHING;
+        }
         state = next;
     }
     known
