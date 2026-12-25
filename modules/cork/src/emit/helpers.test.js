@@ -69,10 +69,12 @@ test('spanHit finds code in any granule a span reaches, windowHit an inaccessibl
     assert.equal(spanHit(page + 0x10, page + 0xa0), 1, 'across it, only its ends outside');
     assert.equal(spanHit(0xffffffe0, 0xffffffff), 0, 'a span at the top of the space ends');
     // A window: its first byte, its byte `last` past it, its stores from `from` to `to`.
-    assert.equal(windowHit(page, 0x3f, 0, 0x3f), 0);
-    assert.equal(windowHit(page, 0x7f, 0, 0x3f), 0, 'code read, not written');
-    assert.equal(windowHit(page, 0x7f, 0x30, 0x50), 1, 'a store reaches it');
-    assert.equal(windowHit(page, 0x7f, 1, 0), 0, 'no stores');
-    assert.equal(windowHit(0x6ff0, 0x1f, 1, 0), 1, 'running into the unmapped page');
-    assert.equal(windowHit(0x7000, 0, 1, 0), 1, 'starting in it');
+    const SHUT = PageFlag.INACCESSIBLE;
+    assert.equal(windowHit(page, 0x3f, 0, 0x3f, SHUT), 0);
+    assert.equal(windowHit(page, 0x7f, 0, 0x3f, SHUT), 0, 'code read, not written');
+    assert.equal(windowHit(page, 0x7f, 0x30, 0x50, SHUT), 1, 'a store reaches it');
+    assert.equal(windowHit(page, 0x7f, 1, 0, SHUT), 0, 'no stores');
+    assert.equal(windowHit(0x6ff0, 0x1f, 1, 0, SHUT), 1, 'running into the unmapped page');
+    assert.equal(windowHit(0x7000, 0, 1, 0, SHUT), 1, 'starting in it');
+    assert.equal(windowHit(0x7000, 0, 1, 0, PageFlag.WATCH), 0, 'in one open to who asks');
 });

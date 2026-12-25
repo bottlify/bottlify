@@ -2006,6 +2006,41 @@ test('a loop whose accesses share a look goes to the frame table as it is, each 
         assert.deepEqual([windowsOwn, framesMapped], [0, false]);
     });
 
+test('a store off the run, beside code in its page, is made by the table, none left', async()=>{
+    // L: mov eax, [ebx]; add eax, [ebx+4]; mov [ebx+8], eax; mov ebx, [ebx+12]; dec ecx; jnz L;
+    // hlt - the pointer loaded each turn, so its accesses are looked at together.
+    const { h } = await flatHost([0x8b, 0x03, 0x03, 0x43, 0x04, 0x89, 0x43, 0x08, 0x8b, 0x5b, 0x0c,
+        0x49, 0x75, 0xf2, 0xf4], { clock: 'virtual' });
+    const own = h.shareFrames(0x400000, 0x10000);
+    assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+    h.writeU32Data(0x40000c, 0x410000);
+    // Code far from the loop's bytes, in the same page: inc edx; hlt
+    h.writePhysical(0x410800, Uint8Array.of(0x42, 0xf4));
+    h.writeReg32('eip', 0x410800);
+    h.runSlice(1);
+    h.cork().noteHot(0x410800, 0);
+    await h.cork().translatePending();
+    assert.equal(h.cork().pages.get(0x410) & 2, 2, 'the page holds translated code');
+    /** The times the loop left before an access. @param {number} turns */
+    const left = async turns=>{
+        const before = h.corkDiagnostics().untranslatedBy.held;
+        for (const [name, value] of Object.entries({ ebx: 0x410000, ecx: turns, eip: 0x20000 }))
+        {
+            h.writeReg32(/** @type {'eax'} */ (name), value);
+        }
+        while (h.readReg32('ecx') !== 0)
+        {
+            h.runSlice(5_000);
+            h.cork().noteHot(0x20000, 0);
+            await h.cork().translatePending();
+        }
+        return h.corkDiagnostics().untranslatedBy.held - before;
+    };
+    await left(10_000);
+    assert.equal(h.corkDiagnostics().tabled, 1);
+    assert.equal(await left(50_000), 0);
+});
+
 test('a page past 4 GiB of a process in one run is held for a reader, and a store there waits',
     async()=>{
         const FAR = 0x140000000;
