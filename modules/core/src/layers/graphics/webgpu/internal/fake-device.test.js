@@ -168,3 +168,36 @@ test('an empty device takes what a real one takes and holds no bytes but a mappe
     queue.submit([late.finish()]);
     assert.equal(errors.length, 1, 'a destroyed buffer is still refused');
 });
+
+test('a range handed out is detached at unmap and at destroy, as a browser detaches it', async()=>{
+    const [MAP_READ, COPY_SRC, COPY_DST] = [1, 4, 8];
+    for (const options of [{}, { quiet: true, empty: true }])
+    {
+        const { device } = createFakeDevice(options);
+        const staging = device.createBuffer({ size: 16, usage: COPY_SRC, mappedAtCreation: true });
+        const range = staging.getMappedRange();
+        const view = new Uint8Array(range).fill(7);
+        staging.unmap();
+        assert.equal(range.byteLength, 0, 'its memory waits for no collection');
+        assert.equal(view.length, 0);
+        const told = device.calls.find((/** @type {any} */ call)=>call.op === 'unmap');
+        staging.destroy();
+        assert.deepEqual(told && [...told.bytes], options.quiet ? undefined : Array(16).fill(7),
+            'what the log keeps is its own');
+
+        const dropped = device.createBuffer({ size: 16, usage: COPY_SRC, mappedAtCreation: true });
+        const mapped = dropped.getMappedRange();
+        dropped.destroy();
+        assert.equal(mapped.byteLength, 0, 'destroyed while mapped');
+
+        const read = device.createBuffer({ size: 4, usage: MAP_READ | COPY_DST });
+        await read.mapAsync();
+        const first = read.getMappedRange();
+        new Uint8Array(first).fill(9);
+        read.unmap();
+        assert.equal(first.byteLength, 0);
+        await read.mapAsync();
+        assert.deepEqual([...new Uint8Array(read.getMappedRange())], [9, 9, 9, 9],
+            'a buffer mapped again still has its bytes');
+    }
+});

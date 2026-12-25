@@ -21,6 +21,7 @@ import { createWindowDirectory } from './layers/win32/user32/directory.js';
 import { createWindowManager } from './layers/win32/user32/manager.js';
 import { testDirectory } from './layers/win32/user32/directory.fixture.js';
 import { Walked } from './system/walked.js';
+import { liesIn } from './system/buffer-now.js';
 
 test('a process across a link writes the run\'s registry, takes the run\'s ids, and finds the'
     + ' windows of a process here', { timeout: 30000 }, async()=>{
@@ -442,7 +443,7 @@ test('window calls lend a stable range through a relay until delivery or failure
     /** @type {Pick<import('@bottlify/cellar').Link, 'ask'>} */
     const relay = { ask(target, method, args){
         const bytes = args?.[2].carried.bytes;
-        assert.equal(bytes.buffer, run.memory.buffer);
+        assert.ok(liesIn(bytes, run.memory));
         guest.set8(1, 42);
         assert.equal(bytes.join(','), '7,8,9');
         return askSystem({ ask(_target, _method, forwarded){

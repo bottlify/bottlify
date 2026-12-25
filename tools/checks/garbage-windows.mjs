@@ -10,8 +10,8 @@
  */
 
 import { ENDLESS } from '../lib/endless-programs.mjs';
-import { heapSites } from '../lib/heap-sites.mjs';
-import { INTERVAL, WINDOWS, seesWhatItMade } from './check-garbage.mjs';
+import { heapSites, nodeSites, sampledAs } from '../lib/heap-sites.mjs';
+import { INTERVAL, KNOWN_WORDS, WINDOWS, seesWhatItMade } from './check-garbage.mjs';
 
 /** The length of a window, of a run not asked for longer ones. */
 const WINDOW_MS = 600;
@@ -61,14 +61,12 @@ export async function measureWindows({ mark, known, begin, end, word }, { what, 
         }
         if (what === 'objects')
         {
-            const seen = sampled.filter(({ kind })=>kind === 'engine')
-                .flatMap(({ profile })=>heapSites(profile, { interval: INTERVAL }).sites)
-                .filter(({ site })=>/^knownGarbage .*garbage-scene\.mjs:/.test(site))
-                .reduce((sum, { bytes })=>sum + bytes, 0);
-            if (!seesWhatItMade(seen, KNOWN, word))
+            const { objects, sizes } = ofKnown(sampled.filter(({ kind })=>kind === 'engine')
+                .map(({ profile })=>profile), word);
+            if (!seesWhatItMade(objects, KNOWN))
             {
                 throw new Error(`not measured: ${KNOWN} objects made on purpose read as`
-                    + ` ${seen} bytes of their maker's`);
+                    + ` ${objects}; sampled under their maker's name: ${sizes}`);
             }
         }
         /** @type {Record<string, any[]>} */
@@ -90,6 +88,35 @@ export async function measureWindows({ mark, known, begin, end, word }, { what, 
         }
     }
     return threads;
+}
+
+/**
+ * How many of the objects made on purpose the samples stand for, and every sample under their
+ * maker's name by its size. Counted, not weighed: until their maker is optimised each has a
+ * memento of two words after it, and V8's own work that falls into the maker's run - code it
+ * finishes compiling, tens of KB - is booked to it too.
+ * @param {any[]} profiles @param {number} word
+ */
+export function ofKnown(profiles, word){
+    const standFor = new Map([KNOWN_WORDS, KNOWN_WORDS + 2].map(words=>
+        [sampledAs(words * word, INTERVAL), sampledAs(words * word, INTERVAL) / (words * word)]));
+    let objects = 0;
+    /** @type {Map<number, number>} */
+    const by = new Map();
+    for (const profile of profiles)
+    {
+        const at = nodeSites(profile);
+        for (const { nodeId, size } of profile.samples)
+        {
+            if (/^knownGarbage .*garbage-scene\.mjs:/.test(at.get(nodeId)?.site ?? ''))
+            {
+                objects += standFor.get(size) ?? 0;
+                by.set(size, (by.get(size) ?? 0) + 1);
+            }
+        }
+    }
+    return { objects, sizes: [...by].sort((a, b)=>b[0] * b[1] - a[0] * a[1]).slice(0, 6)
+        .map(([size, count])=>`${count} of ${size} bytes`).join(', ') || 'none' };
 }
 
 /** What a run is asked for: `<scenario> objects|numbers [times longer]`. @param {string[]} args */
