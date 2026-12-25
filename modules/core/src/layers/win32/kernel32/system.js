@@ -34,6 +34,7 @@ import { blockLayouts } from './teb.js';
 import { setSystemTime, systemTimeToMs } from './filetime.js';
 import { formatMessageText, messageArguments } from './format-message.js';
 import { systemMessage } from './system-messages.js';
+import { compareAscii } from './collation.js';
 import { compareStrings, encodeAnsi } from './locale.js';
 import { THREAD_ERROR_MODES, fromRtlMode, toRtlMode } from './error-mode.js';
 import { probed } from '../ntdll/probe.js';
@@ -513,20 +514,20 @@ export function createSystemFunctions(host){
      * @param {string} sig
      * @param {boolean} wide @param {number} flags
      */
-    const lstrcmpOf = (sig, wide, flags)=>({
-        sig,
-        /** @param {number[]} args */
-        handler: survivesFault(([first, second])=>{
+    const lstrcmpOf = (sig, wide, flags)=>{
+        const unit = wide ? 2 : 1;
+        const read = (/** @type {number} */ at)=>program.text(wholeAddress(at), wide,
+            MAX_STRING * unit);
+        const handler = survivesFault((/** @type {number[]} */ [first, second])=>{
             if ((first >>> 0) === 0 || (second >>> 0) === 0)
             {
                 return Math.sign((first >>> 0 === 0 ? 0 : 1) - (second >>> 0 === 0 ? 0 : 1));
             }
-            const read = (/** @type {number} */ address)=>program.text(address, wide,
-                MAX_STRING * (wide ? 2 : 1));
-            return compareStrings(read(wholeAddress(first)), read(wholeAddress(second)),
-                flags) - 2;
-        }),
-    });
+            return compareAscii(program, wholeAddress(first), -1, wholeAddress(second), -1, unit,
+                flags) ?? compareStrings(read(first), read(second), flags) - 2;
+        });
+        return { sig, handler };
+    };
 
     /**
      * What SetThreadExecutionState holds for each thread, by its record; a

@@ -35,7 +35,8 @@ import { characterOf, codeForScan, codeForVk, keyFor, keyForCharacter } from './
 import { displayModes, refreshOf, registryMode } from './display.js';
 import { createUserWords } from './user-words.js';
 import {
-    BORDER, CAPTION_HEIGHT, DIALOG_FRAME, MENU_HEIGHT, SCROLLBAR, TOOL_CAPTION_HEIGHT,
+    BORDER, CAPTION_HEIGHT, DIALOG_FRAME, MENU_HEIGHT, SCREEN_ORIGIN, SCROLLBAR,
+    TOOL_CAPTION_HEIGHT,
     WS_CAPTION, WS_CHILD, WS_THICKFRAME, WS_VISIBLE, frameOf,
 } from './frame.js';
 import {
@@ -52,7 +53,7 @@ import {
     putFields,
     readRect,
     userLayouts,
-    writeRect, lowLevelBytes,
+    writePoint, writeRect, writeSides, lowLevelBytes,
     CURSORINFO, HIGHCONTRAST, structIn,
 } from './structs.js';
 import { textAs } from './unicode.js';
@@ -1379,6 +1380,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         return 1;
     };
 
+    /** What GetKeyboardState reads the keys into, one for all. */
+    const keyboardBytes = new Uint8Array(256);
+
     /**
      * What SendMessage does, shared with the timed form: the procedure runs
      * on the thread that created the window, and the caller waits for it.
@@ -1396,7 +1400,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         (host.sendAcross
             ? host.sendAcross(hwnd >>> 0, message >>> 0, lowDword(wParam), lowDword(lParam),
                 host.callerThread?.(), unicode,
-                { ...timeout === undefined ? {} : { timeout }, ...wide ? { wide } : {} })
+                timeout === undefined && !wide ? undefined : { timeout, wide })
             : host.send(hwnd >>> 0, message >>> 0, lowDword(wParam), lowDword(lParam),
                 host.callerThread?.(), unicode, wide));
 
@@ -4136,9 +4140,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const [x, y] = [guest.i32(point), guest.i32(point + 4)];
+                const at = wholeAddress(point);
                 const origin = host.geometry.clientOrigin(record);
-                guest.set32s(point, [x + origin.x, y + origin.y]);
+                writePoint(guest, at, guest.i32(at) + origin.x, guest.i32(at + 4) + origin.y);
                 return 1;
             },
         },
@@ -4152,9 +4156,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const [x, y] = [guest.i32(point), guest.i32(point + 4)];
+                const at = wholeAddress(point);
                 const origin = host.geometry.clientOrigin(record);
-                guest.set32s(point, [x - origin.x, y - origin.y]);
+                writePoint(guest, at, guest.i32(at) - origin.x, guest.i32(at + 4) - origin.y);
                 return 1;
             },
         },
@@ -5374,7 +5378,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const at = host.cursor?.() ?? { x: 0, y: 0 };
+                const at = host.cursor?.() ?? SCREEN_ORIGIN;
                 SHOWN.put(wholeAddress(info), { hCursor: currentCursor,
                     flags: userWords.showCount() >= 0 ? CURSOR_SHOWING : 0 });
                 guest.set32s(wholeAddress(info) + SHOWN.at.ptScreenPos, [at.x, at.y]);
@@ -5407,8 +5411,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     host.setLastError?.(ERROR_NOACCESS);
                     return 0;
                 }
-                const at = host.cursor?.() ?? { x: 0, y: 0 };
-                guest.set32s(point, [at.x, at.y]);
+                const at = host.cursor?.() ?? SCREEN_ORIGIN;
+                writePoint(guest, wholeAddress(point), at.x, at.y);
                 return 1;
             },
         }),
@@ -5765,7 +5769,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     return 1;
                 }
                 const bytes = (host.queue?.writeSyncedKeyboard ? null
-                    : host.queue?.syncedKeyboard?.()) ?? host.keyboardState?.();
+                    : host.queue?.syncedKeyboard?.()) ?? host.keyboardState?.(keyboardBytes);
                 if (bytes)
                 {
                     guest.setBytes(address, bytes);
@@ -6747,9 +6751,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                writeRect(guest, wholeAddress(out), {
-                    left: left | 0, top: top | 0, right: right | 0, bottom: bottom | 0,
-                });
+                writeSides(guest, wholeAddress(out), left | 0, top | 0, right | 0, bottom | 0);
                 return 1;
             },
         },
@@ -6762,7 +6764,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                writeRect(guest, wholeAddress(out), { left: 0, top: 0, right: 0, bottom: 0 });
+                writeSides(guest, wholeAddress(out), 0, 0, 0, 0);
                 return 1;
             },
         },
@@ -6788,10 +6790,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const a = readRect(guest, wholeAddress(first));
-                const b = readRect(guest, wholeAddress(second));
-                return a.left === b.left && a.top === b.top
-                    && a.right === b.right && a.bottom === b.bottom ? 1 : 0;
+                const a = wholeAddress(first);
+                const b = wholeAddress(second);
+                return guest.u32(a) === guest.u32(b) && guest.u32(a + 4) === guest.u32(b + 4)
+                    && guest.u32(a + 8) === guest.u32(b + 8)
+                    && guest.u32(a + 12) === guest.u32(b + 12) ? 1 : 0;
             },
         },
 
@@ -6803,11 +6806,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const r = readRect(guest, wholeAddress(rect));
-                writeRect(guest, wholeAddress(rect), {
-                    left: r.left + (dx | 0), top: r.top + (dy | 0),
-                    right: r.right + (dx | 0), bottom: r.bottom + (dy | 0),
-                });
+                const at = wholeAddress(rect);
+                writeSides(guest, at, guest.i32(at) + (dx | 0), guest.i32(at + 4) + (dy | 0),
+                    guest.i32(at + 8) + (dx | 0), guest.i32(at + 12) + (dy | 0));
                 return 1;
             },
         },
@@ -6820,11 +6821,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const r = readRect(guest, wholeAddress(rect));
-                writeRect(guest, wholeAddress(rect), {
-                    left: r.left - (dx | 0), top: r.top - (dy | 0),
-                    right: r.right + (dx | 0), bottom: r.bottom + (dy | 0),
-                });
+                const at = wholeAddress(rect);
+                writeSides(guest, at, guest.i32(at) - (dx | 0), guest.i32(at + 4) - (dy | 0),
+                    guest.i32(at + 8) + (dx | 0), guest.i32(at + 12) + (dy | 0));
                 return 1;
             },
         },
@@ -6838,10 +6837,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const r = readRect(guest, wholeAddress(rect));
-                const px = x | 0;
-                const py = y | 0;
-                return px >= r.left && px < r.right && py >= r.top && py < r.bottom ? 1 : 0;
+                const at = wholeAddress(rect);
+                const across = x | 0;
+                const down = y | 0;
+                return across >= guest.i32(at) && across < guest.i32(at + 8)
+                    && down >= guest.i32(at + 4) && down < guest.i32(at + 12) ? 1 : 0;
             },
         },
 
@@ -6953,7 +6953,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 const empty = r=>r.right <= r.left || r.bottom <= r.top;
                 if (empty(a))
                 {
-                    writeRect(guest, wholeAddress(out), { left: 0, top: 0, right: 0, bottom: 0 });
+                    writeSides(guest, wholeAddress(out), 0, 0, 0, 0);
                     return 0;
                 }
                 const left = { ...a };
@@ -7006,7 +7006,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 const empty = r=>r.right <= r.left || r.bottom <= r.top;
                 if (empty(a) && empty(b))
                 {
-                    writeRect(guest, wholeAddress(out), { left: 0, top: 0, right: 0, bottom: 0 });
+                    writeSides(guest, wholeAddress(out), 0, 0, 0, 0);
                     return 0;
                 }
                 writeRect(guest, wholeAddress(out), empty(a) ? b : empty(b) ? a : {

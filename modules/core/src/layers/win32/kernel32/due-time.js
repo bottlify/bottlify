@@ -28,3 +28,25 @@ export function dueInMs(raw, wallClockMs){
     }
     return Math.max(0, Number(raw / 10000n) - FILETIME_EPOCH_MS - wallClockMs);
 }
+
+const INFINITE = 0xffffffff;
+const WAIT_TIMEOUT = 0x102;
+
+/**
+ * What a wait of so many milliseconds hands the kernel: when it ends and what it then answers,
+ * nothing for INFINITE. One record, as the kernel reads it before the wait begins.
+ *
+ * @param {() => number} timeNow  the kernel's clock
+ * @returns {(wait: number) => { deadline: number, result: number } | undefined}
+ */
+export function createTimed(timeNow){
+    const timed = { deadline: 0, result: WAIT_TIMEOUT };
+    return wait=>{
+        if (wait === INFINITE)
+        {
+            return undefined;
+        }
+        timed.deadline = timeNow() + wait;
+        return timed;
+    };
+}
