@@ -1146,6 +1146,8 @@ function describeCork(cork, say){
                         + ' instructions'});`
             + (cork.noRunFor ? ` one run asked for and not had: ${cork.noRunFor};` : '')
             + (cork.runHomes ? ` ${describeRun(cork)};` : '')
+            + (cork.stacksNamed ? ` ${cork.stacksNamed.apart} of ${cork.stacksNamed.all} thread`
+                + ' stacks not in one row;' : '')
             + ` reads ${cork.readSwitches ? 'tested' : 'untested'};`
             + ` stores through esp ${cork.looseStacks ? 'untested' : 'tested'}${
                 cork.stacksTestedFor ? `: ${cork.stacksTestedFor}` : ''}`);
