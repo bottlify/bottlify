@@ -21,10 +21,14 @@ const FRAME = 0x10000;
 const PORT = 0x1234;
 const MAIN = 0x30000, AWAY = 0x20000, FREED = 0x200000;
 const STACK = /** @type {[number, number]} */ ([0x700000, 0x710000]);
-/** How the page goes: its memory given back, or closed to every access. */
+/** How the page goes: its memory given back, closed to every access, or one after the other. */
 const WAYS = /** @type {Record<string, (h: any, at: number) => void>} */ ({
     freed: (h, at)=>h.unback(at, at + FRAME, 'the test'),
     closed: (h, at)=>assert.equal(h.pageAccess(at, FRAME, false), true),
+    both: (h, at)=>{
+        WAYS.closed(h, at);
+        WAYS.freed(h, at);
+    },
 });
 
 for (const [name, cork, translated] of /** @type {[string, object, boolean][]} */ ([
