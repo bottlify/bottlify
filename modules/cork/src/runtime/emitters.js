@@ -19,6 +19,9 @@ export const RUST_BYTES = 4 << 20;
  * @typedef {{ at: number, bytes: number, counts: boolean, layers: boolean,
  *     guest: boolean }} RustPlace */
 
+/** Why the Rust leaves a region whose tables are past the room it has (`WHY` of `emit-rust.js`). */
+export const ROOM = 'room';
+
 const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
 /** By emitter its regions, their code's bytes and the time, and the same of the forming in Rust;
  * by why, and by the layers a region lacks, how many the Rust left. */

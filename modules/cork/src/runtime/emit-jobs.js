@@ -24,6 +24,7 @@ import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { RowWriter } from './batch-rows.js';
+import { ROOM } from './emitters.js';
 import { FIRST_CALL_BYTES, copiesOf } from './compiled-ahead.js';
 import { createLiveBytes } from './live-bytes.js';
 import { exportNameOf } from './record-words.js';
@@ -365,9 +366,10 @@ export function relinkJob(region, one, precision){
 /**
  * What a translator read and found forming a batch's regions, for forming them once more as it
  * emits them: their bytes as first observed, their callees that are leaves, and the entries
- * formed with no part in those (`alone`).
+ * formed with no part in those (`alone`). `held`: by job, where the Rust holds its region and the
+ * bytes of its code (`hold` of `emit-rust-former.js`).
  * @typedef {{ live: ReturnType<typeof createLiveBytes>, shared: ReturnType<typeof formShared>,
- *     alone: Set<number> }} FormedOver
+ *     alone: Set<number>, held?: number[] }} FormedOver
  */
 
 /** A nested relink must leave the outer job's instructions intact.
@@ -480,8 +482,22 @@ export function relinkBatchBy(emitRegion, { jobs, pages, ram, form, formable, fr
     };
     const byRust = rust === null || ram === undefined || !rust.former.reaches(ram, form) ? undefined
         : (/** @type {number} */ index, /** @type {any} */ context, /** @type {any} */ told)=>{
-            const { former: { asSaid, region }, emitFormed } = rust;
+            const { former: { asSaid, region, take, letGo }, emitFormed, emitter } = rust;
             const job = jobs[index];
+            const at = over?.held === undefined ? 0 : over.held[2 * index];
+            if (at === undefined)
+            {
+                return null;
+            }
+            if (take(at, over?.held?.[2 * index + 1] ?? 0))
+            {
+                const made = emitFormed(context, told);
+                // Out of room beside those held: once more with the whole of it.
+                if (made !== null || emitter.why !== ROOM || !letGo())
+                {
+                    return made;
+                }
+            }
             if (job.bases !== undefined
                 || !asSaid(ram, form, job, job.formable ?? formable ?? ram.pages))
             {
@@ -502,6 +518,7 @@ export function relinkBatchBy(emitRegion, { jobs, pages, ram, form, formable, fr
     }
     finally
     {
+        rust?.former.letGo();
         stored?.release();
         idleDecoders.push(decoder);
     }

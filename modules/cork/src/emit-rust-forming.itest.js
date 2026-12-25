@@ -30,6 +30,7 @@ import { relinkBatch } from './runtime/emit-built.js';
 import { relinkPages } from './runtime/emit-jobs.js';
 import { formBatch } from './runtime/first-batch.js';
 import { rustEmitter } from './emit-rust-regions.js';
+import { RUST_BYTES } from './runtime/emitters.js';
 import { batchOptions, SETS } from './testing/emit-rust.fixture.js';
 import { WIDTHS } from './runtime/region-words.js';
 import { SUMMARY_PARTS, sourcesOf, summaryOf } from './runtime/summary.js';
@@ -47,6 +48,8 @@ const MARKS = 1 << 12;
 const ROOM = 1 << 20;
 /** The bit of `Asked`'s first word that says the code is read where it runs. */
 const LIVE = 4;
+/** Where forming just fits, and where emitting does but not beside all a batch holds. */
+const TIGHT = [940 << 10, 1100 << 10];
 const PLACES = { code: CODE_AT, marks: 1 << 20 };
 const KINDS = ['', 'fallthrough', 'jcc', 'jump', 'call', 'indirect', 'ret', 'hlt', 'cut',
     'trap', 'loop', 'fault', 'refused'];
@@ -623,13 +626,18 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
             pageFlags: run.place(1 << 20),
             entryBytes: undefined, ramBase: run.place(5 << 20), codeBase: 0, pages: [] };
         const [seenAt, bitsAt, claimsAt] = [1 << 12, 1 << 17, 1 << 16].map(size=>run.place(size));
-        const rust = rustEmitter(run.memory, run.place(ROOM), { room: ROOM, guest: true });
+        const rust = rustEmitter(run.memory, run.place(RUST_BYTES), { room: RUST_BYTES,
+            guest: true });
+        // One too small for all a batch holds beside what a region takes to emit.
+        const tight = TIGHT.map(room=>rustEmitter(run.memory, run.place(room), { room,
+            guest: true }));
         const buffer = ram.buffer = run.memory.buffer;
         const bytes = new Uint8Array(buffer);
         const next = random(4242);
         const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
         const { layout, features, options, job } = batchOptions(SETS[0]);
-        const met = { made: 0, covered: 0, nothing: 0, brought: 0, unrun: 0, held: 0, stubs: 0 };
+        const met = { made: 0, covered: 0, nothing: 0, brought: 0, unrun: 0, held: 0, stubs: 0,
+            once: 0 };
         for (let seed = 1; seed <= 300; seed++)
         {
             // Each fifth a loop round a switch, the loop held by a region of a block or two.
@@ -662,32 +670,45 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
                 entry: start() + (pick(8) === 0 ? pick(40) : 0),
                 entryTop: pick(3) === 0 ? pick(8) : 0, checked: pick(2) === 0,
                 ...pick(6) === 0 ? { seam: start() } : {} }));
-            const held = pick(4) === 0 ? null : heldTables(entries, facts, buffer);
-            const around = { buffer, held,
+            const others = pick(4) === 0 ? null : heldTables(entries, facts, buffer);
+            const around = { buffer, held: others,
                 seen: pick(4) === 0 ? null : { at: seenAt, mask: (1 << 12) - 1 },
                 stacks: [null, { at: bitsAt }, { runs: [first + 1, first + 2] }][pick(3)],
                 stubs: pick(4) === 0 ? [first + pick(count)] : [], most: 4 + pick(40),
                 fresh: { ...job, checked: false }, switchOnce: pick(2) === 0,
                 claimed: { buffer, at: claimsAt, length: 1 << 14, ticket: 1, before: [] } };
-            const batch = (/** @type {any} */ apart)=>{
+            const batch = (/** @type {any} */ apart, between = ()=>{})=>{
                 bytes.fill(0, claimsAt, claimsAt + (1 << 16));
                 const { over, ...formed } = formBatch({ jobs, ram, form, around,
                     former: apart?.former });
                 const told = structuredClone(formed);
+                between();
                 const { module, rows, bodies } = relinkBatch({ jobs: formed.jobs,
                     ram: { ...ram, pages: formed.pages }, form }, layout, features, options,
                 undefined, over, apart);
+                bytes.set(code, ram.ramBase + at);
                 return { told, module: Buffer.from(module), rows: structuredClone(rows), bodies };
             };
-            const wanted = batch(null), got = batch(rust);
-            got.told.firsts.forEach((/** @type {any} */ one, /** @type {number} */ k)=>
-                readsAll(one, wanted.told.firsts[k]));
-            got.told.jobs.forEach((/** @type {any} */ one, /** @type {number} */ k)=>
-                readsAll(one, wanted.told.jobs[k]));
-            assert.deepEqual(got.told, wanted.told, `program ${seed}`);
-            assert.deepEqual(got.rows, wanted.rows, `program ${seed}`);
-            assert.deepEqual(got.bodies, wanted.bodies, `program ${seed}`);
-            assert.ok(got.module.equals(wanted.module), `program ${seed}: the module`);
+            const wanted = batch(null);
+            // The code is written once all are formed: those held are emitted as they were then,
+            // and none is formed again.
+            const formedBefore = ()=>{
+                met.once = rust.told.formed.regions;
+                bytes.fill(0xf4, ram.ramBase + at, ram.ramBase + at + code.length);
+            };
+            const held = batch(rust, formedBefore);
+            assert.equal(rust.told.formed.regions, met.once, `program ${seed}: formed once`);
+            [held, ...tight.map(one=>batch(one))].forEach((got, k)=>{
+                const what = `program ${seed}, ${k === 0 ? 'held' : `room ${TIGHT[k - 1]}`}`;
+                got.told.firsts.forEach((/** @type {any} */ one, /** @type {number} */ n)=>
+                    readsAll(one, wanted.told.firsts[n]));
+                got.told.jobs.forEach((/** @type {any} */ one, /** @type {number} */ n)=>
+                    readsAll(one, wanted.told.jobs[n]));
+                assert.deepEqual(got.told, wanted.told, what);
+                assert.deepEqual(got.rows, wanted.rows, what);
+                assert.deepEqual(got.bodies, wanted.bodies, what);
+                assert.ok(got.module.equals(wanted.module), `${what}: the module`);
+            });
             const { firsts, stops } = wanted.told;
             firsts.forEach((/** @type {any} */ one)=>{
                 met[/** @type {'made'} */ (one.none ?? 'made')]++;
@@ -701,6 +722,14 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
                 facts.drop({ facts: place });
             });
         }
+        const twice = tight.map(({ told })=>told.formed.regions - rust.told.formed.regions);
+        const lost = tight.map(({ told })=>rust.told.taken.regions - told.taken.regions);
+        t.diagnostic(`in tight rooms ${twice} formed twice, ${lost} not taken, ${
+            JSON.stringify(tight.map(({ told })=>[...told.why]))}`);
+        // Those held are let go where one has no room beside them, and it is taken then.
+        assert.ok(twice[0] >= 20 && twice[1] > 0 && (tight[1].told.why.get('room') ?? 0) > 0);
+        assert.equal(lost[1], 0, 'taken with the whole of the room');
+        assert.equal(rust.told.why.get('room') ?? 0, 0, 'a worker\'s room does for all');
         t.diagnostic(JSON.stringify({ ...met, taken: rust.told.taken.regions,
             left: Object.fromEntries(rust.told.why) }));
         assert.ok(Object.values(met).every(count=>count >= 20), JSON.stringify(met));

@@ -15,22 +15,34 @@ pub struct Arena {
     /// What is taken from the start, and where what is taken from the end begins (`aside`).
     used: usize,
     top: usize,
+    /// What lies below stays as the rest is given back: the regions held (`hold` of `lib.rs`).
+    floor: usize,
     pub most: usize,
 }
 
 impl Arena {
     pub const fn new() -> Self {
-        Arena { at: core::ptr::null_mut(), bytes: 0, used: 0, top: 0, most: 0 }
+        Arena { at: core::ptr::null_mut(), bytes: 0, used: 0, top: 0, floor: 0, most: 0 }
     }
 
     /// The room, 16 bytes aligned.
     pub fn place(&mut self, at: *mut u8, bytes: usize) {
-        *self = Arena { at, bytes, used: 0, top: bytes, most: 0 };
+        *self = Arena { at, bytes, used: 0, top: bytes, floor: 0, most: 0 };
     }
 
     pub fn clear(&mut self) {
-        self.used = 0;
+        self.used = self.floor;
         self.top = self.bytes;
+    }
+
+    /// Gives back what was taken from the start, and nothing of what was from the end.
+    pub fn let_down(&mut self) {
+        self.used = self.floor;
+    }
+
+    /// Keeps what is taken from the start below the rest, or `None` of it.
+    pub fn keep(&mut self, all: bool) {
+        self.floor = if all { self.used } else { 0 };
     }
 
     /// A table a walk works with, from the room's other end: given back by `aside_to` whatever

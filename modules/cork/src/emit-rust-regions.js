@@ -19,6 +19,7 @@ import { FrameFallback } from './emit/module.js';
 import { NONE_WRITTEN } from './wasm/encoder.js';
 import { Tables, mmuAt, pageFlagsAt, usedAt } from './runtime/layout.js';
 import { shutTo } from './runtime/pages.js';
+import { ROOM } from './runtime/emitters.js';
 
 /** The exits' kinds by the number the Rust reads (`read_formed` of `form.rs`). */
 const KINDS = new Map([['fallthrough', 1], ['jcc', 2], ['jump', 3], ['call', 4], ['indirect', 5],
@@ -30,7 +31,7 @@ const LEFT = Object.freeze(['undo',
 /** What a function's words are, from the answer's sixteenth. */
 const FUNCTIONS = 16, FUNCTION_WORDS = 8;
 /** The last reason, for which a region is tried once more with tables three times over. */
-const ROOM = 'room', ROOMY = 1 << 15;
+const ROOMY = 1 << 15;
 const NO_COUNTS = new Map();
 const NO_LABELS = new Set();
 
