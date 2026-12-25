@@ -112,8 +112,8 @@ for (const [name, program] of Object.entries(PROGRAMS))
         const mark = new Uint8Array(32).fill(GONE);
         const { code, divergences, draws, given, text } = await runInGraphicsThread(
             program(), [], SHAPE.draws, { memorySize: RAM, machineMemory: 2 * RAM,
-                cpu: { cores: 1 }, pageFile: { root: disk.root },
-                graphics: { ringBytes: 512 }, cork: { config: { whileOutside } } },
+                cpu: { cores: 1, whileOutside }, pageFile: { root: disk.root },
+                graphics: { ringBytes: 512 } },
             [mark]);
         assert.equal(code, 0, text);
         // Drawn from a texture it never wrote: read where nobody holds it, and of no bytes.

@@ -1159,3 +1159,30 @@ test('one stalled root queues only its reply suffix while another still presents
     fast.receiver.close();
     run.close();
 });
+
+test('a call that waits for the played side, made as what that side said is heard, is said at once'
+    + ' and waits for nothing: the word would lie behind the one being heard', ()=>{
+    const rings = ownRings();
+    /** @type {string[]} */
+    const said = [];
+    /** @type {number[]} */
+    const heard = [];
+    const program = createSender({ rings, serve: false, on: {
+        divergence: (_, detail, kind)=>void said.push(`${kind}: ${detail}`),
+        wrote: address=>{
+            heard.push(address);
+            assert.ok(heard.length < 50, 'the same word heard again');
+            program.fence();
+        },
+    } });
+    const receiver = createReceiver({ played: { read: ()=>assert.fail(), spent: ()=>{},
+        play: ()=>assert.fail() }, rings, serve: false });
+    receiver.writeBack(41, Uint8Array.of(1));
+    receiver.writeBack(42, Uint8Array.of(2));
+    assert.equal(program.take(), 2);
+    assert.deepEqual(heard, [41, 42]);
+    assert.equal(said.length, 2);
+    assert.match(said[0], /^loss: a call made as the graphics worker is heard/);
+    program.close();
+    receiver.close();
+});

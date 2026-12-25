@@ -262,9 +262,6 @@ export function engineContractProblem(engineModule, url){
  *     than the translator's own (`CACHE_VERSION`), which leaves every store of a lower one
  *     as a miss.
  *     Default: the translator's.
- * @property {(space: { host: any, frames: any, pages: any, memory: WebAssembly.Memory }) => void}
- *     [whileOutside]  A gate's: told each time this thread left its section of the space's
- *     frames for a wait, before it waits, when any frame not pinned may go
  * @property {boolean} [traceStore]      A diagnostic: every store key put and missed, in the
  *     diagnostics' `storeTrace`.
  * @property {number} [batchRegions]     Regions per wasm module. Default 32.

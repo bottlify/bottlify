@@ -1247,6 +1247,7 @@ export function createCpuModule(){
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
+                        whileOutside: config?.whileOutside,
                         cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
                         bringBody, needBodies: cache.need });
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)

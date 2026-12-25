@@ -260,6 +260,42 @@ test('a writer that finds no room serves its thread until the reader makes some,
     }
 });
 
+test('a drain made from inside a record\'s handling is given nothing, and the records after it come'
+    + ' once and in order', ()=>{
+    /** @type {number[]} */
+    const inside = [];
+    const { out, into, taken } = pair(16 << 10, ()=>{
+        assert.ok(taken.length < 50, 'the same record handed over again');
+        inside.push(into.drain());
+    });
+    for (const time of [1, 2, 3])
+    {
+        out.writer.value(bytesOf(100, time), NONE);
+        out.publish(KIND.BATCH, time);
+    }
+    assert.equal(into.drain(), 3);
+    assert.deepEqual(taken.map(record=>record.time), [1, 2, 3]);
+    assert.deepEqual(inside, [0, 0, 0]);
+    into.close();
+});
+
+test('a handler that throws leaves its record to be read, and the ring still read', ()=>{
+    let failing = true;
+    const { out, into, taken } = pair(16 << 10, ()=>{
+        if (failing)
+        {
+            throw new Error('not now');
+        }
+    });
+    out.writer.value(bytesOf(100, 1), NONE);
+    out.publish(KIND.BATCH, 1);
+    assert.throws(()=>into.drain(), /not now/);
+    failing = false;
+    assert.equal(into.drain(), 1);
+    assert.deepEqual(taken.map(record=>record.time), [1, 1]);
+    into.close();
+});
+
 test('a record held past its taking keeps its bytes, and nothing after it is read until it is given'
     + ' back', ()=>{
     let hold = true;
