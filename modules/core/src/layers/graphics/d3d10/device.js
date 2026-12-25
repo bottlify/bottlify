@@ -77,6 +77,9 @@ import {
     textureCreateResult,
 } from './validity.js';
 
+/** These calls answer nothing a program reads. */
+const refusedNowhere = ()=>{};
+
 /**
  * @typedef {import('./render.js').SubresourceData} SubresourceData
  * @typedef {import('./render.js').Box} Box
@@ -2722,7 +2725,7 @@ function createDevice(options = {}){
          * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
         commands(records, objects, from, to){
-            return D3D10_COMMANDS.runCommands(this, records, objects, ()=>{}, from, to);
+            return D3D10_COMMANDS.runCommands(this, records, objects, refusedNowhere, from, to);
         },
 
         /** @returns {Promise<void>} settled when every presented frame has been submitted */
