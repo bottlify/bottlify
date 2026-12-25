@@ -69,17 +69,17 @@ export const held = (/** @type {string} */ name)=>({ of: name });
  * @param {{ imports: Record<string, string[]>, data?: Record<string, number | number[]>,
  *     text?: Record<string, string>,
  *     routines?: Record<string, { args: number, answers?: number,
- *     body: (w: Writer) => void }>, reserve?: number, high?: boolean }} what
+ *     body: (w: Writer) => void }>, reserve?: number, high?: boolean, room?: number }} what
  *     `data`: bytes by name, or how many zeros; `routines`: a procedure the program makes
  *     threads of or hands on, its address taken as `at(name)`, which returns `answers`, or 0,
- *     and pops its arguments. `reserve`, `high`: `buildExe`'s.
+ *     and pops its arguments. `reserve`, `high`: `buildExe`'s. `room`: bytes of the main
+ *     procedure's code, at most.
  * @param {(w: Writer) => void} main
  */
 export function widthProgram(bits, { imports, data = {}, text = {}, routines = {}, reserve = 0,
-    high = false }, main)
+    high = false, room: ROUTINES_AT = 0x8000 }, main)
 {
     const long = bits === 64;
-    const ROUTINES_AT = 0x8000;
     const ROUTINE = 0x800;
     const names = Object.keys(routines);
     return buildExe({
