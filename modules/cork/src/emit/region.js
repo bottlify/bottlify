@@ -4690,13 +4690,18 @@ export class RegionEmitter extends Reused {
      * hash's look. A copy runs from a return come back from outside the
      * region to the first jump back, and a region whose calls' returns came
      * back so (a ret to another call than the one waiting, a callee not yet
-     * translated) went through the hash on every such turn.
+     * translated) went through the hash on every such turn. With the x87 stack at
+     * another top than the function is compiled for, the hash is asked, as its key has the top.
      */
     rejoinAt(){
         const { b, rejoin } = this;
         for (const [address, label] of this.rejoins)
         {
             b.localGet(Local.eip).i32const(address).op(I32.eq);
+            if (this.x87.active)
+            {
+                b.localGet(Local.x87Top).i32const(this.entryTop).op(I32.eq).op(I32.and);
+            }
             this.openIf('rejoin');
             b.i32const(label);
             for (let local = Local.budget; local < STATE_PARAMS; local++)

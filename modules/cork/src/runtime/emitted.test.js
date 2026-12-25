@@ -320,6 +320,8 @@ const EMITTED = {
     273: '7c0b93d7eff5d06f',
     // The two together: 269's code, with 273's look.
     274: 'a5c8b2fe1475b8a6',
+    // A region's copies look at the x87 top before they go back into it.
+    310: '80fb331187bcee88',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
