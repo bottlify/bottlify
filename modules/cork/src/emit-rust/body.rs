@@ -50,6 +50,7 @@ pub mod op {
     pub const EXTEND8_S: u8 = 0xc0;
     pub const EXTEND16_S: u8 = 0xc1;
     pub const SELECT: u8 = 0x1b;
+    pub const EQZ_64: u8 = 0x50;
     pub const EQ_64: u8 = 0x51;
     pub const NE_64: u8 = 0x52;
     pub const GT_U_64: u8 = 0x56;
@@ -81,6 +82,7 @@ pub const STORE: Access = Access(0x36, 2);
 pub const STORE_8: Access = Access(0x3a, 0);
 pub const STORE_16: Access = Access(0x3b, 1);
 pub const STORE_I64: Access = Access(0x37, 3);
+pub const STORE_F64: Access = Access(0x39, 3);
 
 pub fn leb_length(value: u32) -> usize {
     match value {
@@ -181,8 +183,27 @@ impl Body {
     }
 
     pub fn new(arena: &mut Arena, room: usize, marks: usize) -> Self {
+        let bytes = arena.room(room);
+        Body::with(arena, bytes, marks)
+    }
+
+    /// A body its draft, `self`, is written over into, `room` bytes at most. Where the draft's
+    /// own room is as large the two share it, the draft moved to the end: `span` sees to it that
+    /// what is written never passes what is still to be read.
+    pub fn follow(&mut self, arena: &mut Arena, room: usize, marks: usize) -> Self {
+        if room > self.bytes.len() {
+            return Body::new(arena, room, marks);
+        }
+        let from = room - self.size;
+        self.bytes.items_mut().copy_within(..self.size, from);
+        let shared = self.bytes.part(0, room);
+        self.bytes = self.bytes.part(from, self.size);
+        Body::with(arena, shared, marks)
+    }
+
+    fn with(arena: &mut Arena, bytes: T<u8>, marks: usize) -> Self {
         Body {
-            bytes: arena.room(room),
+            bytes,
             touched: arena.table(TOUCHED, 0),
             hints: arena.list(marks),
             calls: arena.list(marks),
@@ -271,12 +292,23 @@ impl Body {
         self
     }
 
+    /// Bytes that may lie further on in this body's own room (`follow`).
+    fn take(&mut self, from: T<u8>) {
+        let own = self.bytes.address();
+        let passed = (own..own + self.size as u32).contains(&from.address());
+        if passed || self.size + from.len() > self.bytes.len() {
+            crate::out_of_room();
+        }
+        self.bytes.put(self.size, from);
+        self.size += from.len();
+    }
+
     /// Takes what `source` holds from where the last one ended to `end`, its hints and calls with
     /// it.
     pub fn span(&mut self, source: &mut Body, end: usize) {
         let start = source.span_start;
         let shift = self.size.wrapping_sub(start);
-        self.raw(&source.bytes.items()[start..end]);
+        self.take(source.bytes.part(start, end - start));
         while source.span_hint < source.hints.n && (source.hints[source.span_hint] as usize) < end {
             self.hints.push(source.hints[source.span_hint].wrapping_add(shift as u32));
             source.span_hint += 1;

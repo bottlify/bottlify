@@ -101,6 +101,12 @@ impl Arena {
         table
     }
 
+    /// A list of `most` items, or of as many as there is room for.
+    pub fn list_within<E: Copy>(&mut self, most: usize) -> Vek<E> {
+        let free = (self.top - self.used).saturating_sub(align_of::<E>());
+        self.list(most.min(free / size_of::<E>()))
+    }
+
     pub fn list<E: Copy>(&mut self, most: usize) -> Vek<E> {
         Vek { t: self.room(most), n: 0 }
     }
@@ -180,6 +186,12 @@ impl<E: Copy> T<E> {
     pub fn part(&self, from: usize, count: usize) -> Self {
         assert!(from + count <= self.len());
         T { p: unsafe { self.p.add(from) }, n: count as u32 }
+    }
+
+    /// Writes `from`'s items from `at` on; the two may lie over each other.
+    pub fn put(&mut self, at: usize, from: T<E>) {
+        assert!(at + from.len() <= self.len());
+        unsafe { core::ptr::copy(from.p, self.p.add(at), from.len()) };
     }
 
     pub fn address(&self) -> u32 {

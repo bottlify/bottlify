@@ -17,13 +17,18 @@ import { corpus } from '../../../tools/lib/emit-corpus.mjs';
 import { batchesOf, compareRoom } from '../../../tools/lib/two-emitters.mjs';
 import { rustEmitter } from './emit-rust-regions.js';
 import { copyLoopOf } from './emit/copy-loop.js';
+import { planInTables } from './emit/memory.js';
 import { emitFirstBy } from './emit/region.js';
+import { closeTables, openTables } from './emit/workspace.js';
+import { fingerprint, RUNTIME_HELPERS, routineKinds } from './helpers.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
 import { batchOptions, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
 import { LEFT } from '../scripts/build-emit-rust.mjs';
 import { MMX_OPS, PLAIN_FORMS, TABLE_FORMS, VECTOR_OPS, integerProgram }
     from './testing/integer-programs.js';
+import { calls, copying, longProgram, pairs } from './testing/plan-limits.fixture.js';
+import { CLASSES, PORT, portProgram, program } from './testing/vector-exits.fixture.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
 /** Regions a batch, as one of a loading program has. */
@@ -180,7 +185,7 @@ SETS.forEach((set, which)=>{
                 batches({ left(){}, ask });
                 assert.deepEqual(met[0], met[1], 'the same regions taken as told to it');
             }
-            assert.ok(set.precise === true || told.taken.regions >= LEAST * cases.size);
+            assert.ok(told.taken.regions >= LEAST * cases.size);
         });
 });
 
@@ -204,7 +209,7 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
             met.push([told.taken.regions, told.why.get('room') ?? 0]);
             assert.ok(![...told.why.keys()].some(why=>why.startsWith('fault')), [...told.why.keys()]
                 .join(', '));
-        }, batch, [150 << 10, 200 << 10, 300 << 10, 512 << 10]);
+        }, batch, [214 << 10, 264 << 10, 364 << 10, 576 << 10]);
         assert.deepEqual(differences, []);
         assert.equal(refused, 0);
     }
@@ -215,9 +220,12 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
 /** Each program the same with the Rust asked first, and every one taken.
  * @param {((floats?: boolean) => { module: Buffer, rows: any, bodies: any })[]} asked
  * @param {{ module: Buffer, rows: any, bodies: any }[]} wanted  the JavaScript's own
- * @param {(at: number) => string} [name]  what one is called where it differs */
-function sameByRust(asked, wanted, name = seed=>`seed ${seed + 1}`){
-    const { emitter, told } = rustEmitter(memory, 1024);
+ * @param {{ room?: number, mayLeave?: boolean, name?: (at: number) => string }} [options]
+ *     mayLeave: for want of room; name: what one is called where it differs */
+function sameByRust(asked, wanted, { room, mayLeave = false,
+    name = seed=>`seed ${seed + 1}` } = {})
+{
+    const { emitter, told } = rustEmitter(memory, 1024, { room });
     emitFirstBy(emitter);
     try
     {
@@ -232,8 +240,40 @@ function sameByRust(asked, wanted, name = seed=>`seed ${seed + 1}`){
     {
         emitFirstBy(null);
     }
-    assert.deepEqual([...told.why], []);
-    assert.equal(told.taken.regions, asked.length);
+    const left = mayLeave ? told.why.get('room') ?? 0 : 0;
+    assert.deepEqual([...told.why], left === 0 ? [] : [['room', left]]);
+    assert.equal(told.taken.regions, asked.length - left);
+}
+
+/**
+ * Each program is the Rust's under every option set, and the same.
+ * @param {number[][]} programs @param {boolean[]} atomics  whether locked instructions are atomics
+ * @param {(code: number[])=>import('./region.js').Region} [form]
+ */
+function takenAlike(programs, atomics, form = code=>
+    formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000))
+{
+    const regions = programs.map(form);
+    for (const atomic of atomics)
+    {
+        SETS.forEach((set, which)=>{
+            const { layout, features, options, job } = batchOptions({ ...set, atomic });
+            const emit = ()=>regions.map(region=>Buffer.from(emitBatch(
+                [{ region, entryTop: 0, copies: false, ...job }], layout, features,
+                options).module));
+            emitFirstBy(null);
+            const wanted = emit();
+            const { emitter, told } = rustEmitter(memory, 1024);
+            emitFirstBy(emitter);
+            const got = emit();
+            emitFirstBy(null);
+            const differ = got.findIndex((module, k)=>!module.equals(wanted[k]));
+            assert.equal(differ, -1, `set ${which}: ${programs[differ]?.map(byte=>
+                byte.toString(16)).join(' ')}`);
+            assert.deepEqual([...told.why], [], `set ${which}`);
+            assert.equal(told.taken.regions, regions.length);
+        });
+    }
 }
 
 /** Each instruction that may be locked, by its opcode bytes, the modrm's middle field and what
@@ -263,10 +303,8 @@ const PLACES = [{ prefix: [], modrm: 0x03, rest: [] },
     { prefix: [], modrm: 0x84, rest: [0xb3, 0x34, 0x12, 0, 0] },
     { prefix: [], modrm: 0x05, rest: [0, 0x20, 0x40, 0] },
     { prefix: [0x64], modrm: 0x03, rest: [] }];
-/** Nothing after that reads a flag; all but the half carry, by seta, setg and setp; the carry,
- * by adc. */
-const READERS = [[0x31, 0xd2], [0x0f, 0x97, 0xc2, 0x0f, 0x9f, 0xc6, 0x0f, 0x9a, 0xc1],
-    [0x83, 0xd2, 0]];
+/** Nothing after that reads a flag; all of them, by pushfd; the carry, by adc. */
+const READERS = [[0x31, 0xd2], [0x9c], [0x83, 0xd2, 0]];
 
 test('every locked instruction, by width, place and flags read: taken, and the same', ()=>{
     const programs = LOCKED.flatMap(({ wide, narrow, middle, after = [] })=>
@@ -274,28 +312,60 @@ test('every locked instruction, by width, place and flags read: taken, and the s
             [[[], wide], [[0x66], wide], ...narrow ? [[[], narrow]] : []].map(([size, opcode])=>
                 [0xf0, ...prefix, ...size, ...opcode, modrm | middle << 3, ...rest, ...after,
                     ...reader, 0xc3]))));
-    const regions = programs.map(code=>
-        formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000));
-    for (const atomic of [true, false])
+    takenAlike(programs, [true, false]);
+});
+
+test('every runtime routine a call is made as, called and through an import: the same', ()=>{
+    const FUNCTION = 0x90000, SLOT = 0x91000, STUB = 0x92000;
+    const dword = (/** @type {number} */ value)=>[0, 8, 16, 24].map(by=>value >>> by & 255);
+    const rel = (/** @type {number} */ to, /** @type {number} */ at)=>dword(to - at - 5);
+    // A word the runtime set: on a page, across two, and past the memory.
+    const words = [0x404010, 0x404ffe, 0x7ffffff0];
+    for (const [kind, helper] of routineKinds(RUNTIME_HELPERS))
     {
-        SETS.forEach((set, which)=>{
-            const { layout, features, options, job } = batchOptions({ ...set, atomic });
-            const emit = ()=>regions.map(region=>Buffer.from(emitBatch(
-                [{ region, entryTop: 0, copies: false, ...job }], layout, features,
-                options).module));
-            emitFirstBy(null);
-            const wanted = emit();
-            const { emitter, told } = rustEmitter(memory, 1024);
-            emitFirstBy(emitter);
-            const got = emit();
-            emitFirstBy(null);
-            const differ = got.findIndex((module, k)=>!module.equals(wanted[k]));
-            assert.equal(differ, -1, `set ${which}: ${programs[differ]?.map(byte=>
-                byte.toString(16)).join(' ')}`);
-            assert.deepEqual([...told.why], [], `set ${which}`);
-            assert.equal(told.taken.regions, regions.length);
-        });
+        for (const word of helper.word === undefined ? [0] : words)
+        {
+            // The function's own bytes are another's: these stand for it, its word at 2.
+            const body = [0x90, 0x90, ...dword(word), ...Buffer.from(kind), 0xc3];
+            const { name, does, lead, precise } = helper;
+            const known = { name, does, lead, precise, body: helper.body, length: body.length,
+                hash: fingerprint(at=>body[at], 0, body.length),
+                ...helper.word === undefined ? {} : { word: 2 } };
+            const held = new Map();
+            for (const [at, bytes] of /** @type {[number, number[]][]} */ ([[FUNCTION, body],
+                [SLOT, dword(FUNCTION)], [STUB, [0xff, 0x25, ...dword(SLOT)]]]))
+            {
+                bytes.forEach((byte, k)=>held.set(at + k, byte));
+            }
+            // Two on the x87's stack, a push, a byte written, the call, the flags left.
+            const first = [0xd9, 0xe8, 0xd9, 0xeb, 0x53, 0xb0, 5];
+            const at = 0x80000 + first.length;
+            const ways = [[0xe8, ...rel(FUNCTION, at)], [0xff, 0x15, ...dword(SLOT)],
+                [0xe8, ...rel(STUB, at)]];
+            takenAlike(ways.map(call=>[...first, ...call, 0x01, 0xc8, 0x8b, 0x4c, 0x24, 4,
+                0x5b, 0xc3]), [true], code=>{
+                const region = formRegion(address=>code[address - 0x80000]
+                    ?? held.get(address) ?? 0xf4, 0x80000, { helpers: [known] });
+                assert.ok(region.blocks.some(({ instructions })=>instructions.some(one=>
+                    one.helper?.name === name)) || does === undefined, `${kind}: not formed`);
+                return region;
+            });
+        }
     }
+});
+
+test('the flags and all registers pushed and popped, and the flags written alone: the same', ()=>{
+    // pushfd, popfd, pushad, popad, lahf, sahf, clc, stc and cmc.
+    const each = [0x9c, 0x9d, 0x60, 0x61, 0x9f, 0x9e, 0xf8, 0xf9, 0xf5];
+    // Before: nothing, a compare, a byte written apart from its register, the stack moved.
+    const befores = [[], [0x39, 0xd8], [0xb0, 5], [0x53, 0x51], [0x83, 0xec, 8]];
+    // After, besides what reads the flags: an access by esp, and a push.
+    const afters = [[0x8b, 0x4c, 0x24, 4], [0x53]];
+    takenAlike(each.flatMap(op=>[[], [0x66]].flatMap(size=>befores.flatMap(first=>
+        READERS.flatMap(reader=>afters.map(after=>
+            [...first, ...size, op, ...reader, ...after, 0xc3]))))), [true]);
+    // An fnstsw whose answer goes to sahf reads no more than a compare gives.
+    takenAlike([[0xd8, 0xd1, 0xdf, 0xe0, 0x9e, 0x77, 1, 0x90, 0xc3]], [true]);
 });
 
 test('seeded x87 programs, entered at any top under each precision: every one taken, the same',
@@ -410,6 +480,52 @@ test('seeded string programs: each form, those done at once and the loops made o
         .filter(form=>!met.has(form)), []);
 });
 
+test('a way out written before a loop\'s write of a vector register: taken, and the same', ()=>{
+    const programs = Object.values(CLASSES).flatMap(of=>[program(of), portProgram(of)]);
+    SETS.map(batchOptions).forEach(({ layout, features, options, job })=>{
+        const asked = programs.map(pieces=>{
+            const read = (/** @type {number} */ address)=>pieces.reduce((byte, { at, code })=>
+                code[address - at] ?? byte, 0xf4);
+            const region = formRegion(read, pieces[0].at);
+            return ()=>{
+                const { module, rows, bodies } = emitBatch([{ region, ...job, entryTop: 0,
+                    copies: true }], layout, features, { ...options, trapPort: PORT });
+                return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+            };
+        });
+        emitFirstBy(null);
+        sameByRust(asked, asked.map(emit=>emit()));
+    });
+});
+
+test('regions at the limits of a plan and of a stack\'s proofs, and past them: the same', ()=>{
+    // Those first may have more ways out than the Rust notes (`EXITS_MOST`), and are then left.
+    const programs = [longProgram(1, 4000, 12), longProgram(2, 2500, 6), longProgram(4, 7000, 400),
+        pairs(1500), copying(510), copying(550), calls(50), calls(200)];
+    const dense = 4;
+    const regions = programs.map(code=>
+        formRegion(at=>code[at - 0x80000] ?? 0xf4, 0x80000, { maxBlocks: 640 }));
+    openTables();
+    const planned = regions.map(({ blocks })=>planInTables(blocks, {}) !== null);
+    closeTables();
+    assert.deepEqual(planned.slice(dense, dense + 2), [true, false]);
+    SETS.map(batchOptions).forEach(({ layout, features, options, job })=>{
+        const asked = regions.map(region=>()=>{
+            const { module, rows, bodies } = emitBatch([{ region, ...job, entryTop: 0,
+                copies: false }], layout, features, options);
+            return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+        });
+        emitFirstBy(null);
+        const wanted = asked.map(emit=>emit());
+        sameByRust(asked.slice(0, dense), wanted, { room: 16 << 20, mayLeave: true });
+        sameByRust(asked.slice(dense), wanted.slice(dense), { room: 16 << 20 });
+    });
+});
+
+test('an address taken under a segment prefix is the address alone: the same', ()=>
+    takenAlike([[0x64, 0x8d, 0x03, 0xc3], [0x64, 0x8d, 0x44, 0xb3, 0x08, 0xc3],
+        [0x64, 0x8d, 0x15, 0, 0x20, 0x40, 0, 0xc3]], [false]));
+
 /** The prefixes a form is tried under: none, each size's, the repeats, segments and the lock. */
 const UNDER = [[], [0x66], [0x67], [0xf2], [0xf3], [0x64], [0x65], [0x36], [0x3e], [0xf0]];
 /** Operations with code but for a form: another port than the host's, a nested frame, a store in
@@ -418,7 +534,7 @@ const IN_PART = ['cpuid', 'enter', 'maskmovdqu', 'maskmovq', 'out'];
 
 test('every operation the decoder knows, in each form and under each prefix: taken, the same, and'
     + ' left before only where neither emitter has code', ()=>{
-    const sets = SETS.map(batchOptions);
+    const sets = SETS.filter(({ leaveOut })=>leaveOut === undefined).map(batchOptions);
     const forms = [...TABLE_FORMS, ...Array.from({ length: 64 }, (_, k)=>({ op: 'x87', prefix: [],
         bytes: [0xd8 | k >> 3], row: k & 7 }))];
     /** @type {{ op: string, code: number[], short: boolean, emit: () => any }[]} */
@@ -454,7 +570,7 @@ test('every operation the decoder knows, in each form and under each prefix: tak
     emitFirstBy(null);
     const wanted = asked.map(({ emit })=>emit());
     sameByRust(asked.map(({ emit })=>emit), wanted,
-        at=>Buffer.from(asked[at].code).toString('hex'));
+        { name: at=>Buffer.from(asked[at].code).toString('hex') });
     const refused = new Set(asked.filter(({ short }, at)=>!short
         && wanted[at].rows.text?.some((/** @type {string} */ text)=>/no-lowering/.test(text)))
         .map(({ op })=>op));

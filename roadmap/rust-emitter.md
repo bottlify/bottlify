@@ -32,8 +32,8 @@ the code is read where it lies. The same bytes at the same speed. Two things are
 - **One look at a byte.** Another thread may write the code as it is read. `live-bytes.js` gives the
   decoder and the hash the first value seen; the trial reads twice. The bytes are to be copied once
   as they are met, and everything after that reads the copy.
-- **The room.** A worker's is 1 MB: 134 KB of statics and stack, and tables of 115 KB for half the
-  regions of the corpus and 690 KB for the largest. In 512 KB 52 of 593 would be left.
+- **The room.** A worker's is 1 MB: 198 KB of statics and stack, and tables of up to 544 KB for the
+  regions of the corpus. In 512 KB 49 of 1,036 would be left, and larger regions are to come.
 
 ## The build
 
@@ -76,9 +76,6 @@ carried between blocks, and the most rules a line.
 
 ## What must be settled first
 
-- **The window plan's limit.** The JavaScript drops a region's plan when its own tables pass 256 KB,
-  so its output hangs on its memory. The Rust leaves regions over 1,024 instructions. The rule is
-  to be said in the region's instructions, in the JavaScript first.
 - **Constants written twice.** The opcode map and the helpers' fingerprints are generated from the
   JavaScript. The state block's offsets, the page flags and the frame bits are by hand in the
   trial, and are to be generated too.

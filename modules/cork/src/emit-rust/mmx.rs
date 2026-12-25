@@ -16,7 +16,7 @@ use crate::body::{op, Access, EMPTY, I64, LOAD_16U, STORE_16, STORE_8};
 use crate::decode::{Ins, Operand, MM};
 use crate::memory::{PLAIN, STORED};
 use crate::packed::lanes;
-use crate::region::{local, name, Emitter, Refused};
+use crate::region::{local, name, Emitter, Fix, Refused};
 use crate::shape::Region;
 use crate::simd::{scalar, LOW_QUAD};
 use crate::tables::{simd as v, *};
@@ -118,23 +118,29 @@ impl Emitter<'_> {
             self.mixed_store();
             return;
         }
-        if self.mmx.written.n > 0 {
-            // One written on another way still holds what it came in with.
-            self.drop_marks(false);
-            for k in 0..self.mmx.written.n {
-                let register = self.mmx.written[k] as u32;
-                let held = self.mmx.locals[register as usize];
-                let offset = self.cfg.state + REGISTERS + 16 * register;
-                self.push_state().get(held).at(STORE_I64, offset);
-            }
-        }
         if !self.mmx.any() {
             return;
         }
+        self.defer(Fix::Mmx);
         for (bit, offset) in [(TOP, X87_TOP), (HELD, X87_EMPTY)] {
             self.b.get(local::MMX_TOUCHED).i32(bit).op(op::AND).when(EMPTY);
             self.state_byte(0, offset);
             self.b.end();
+        }
+    }
+
+    /// The registers the function writes, where a way out left their stores for later.
+    pub fn fill_mmx(&mut self) {
+        if self.mmx.written.n == 0 {
+            return;
+        }
+        // One written on another way still holds what it came in with.
+        self.drop_marks(false);
+        for k in 0..self.mmx.written.n {
+            let register = self.mmx.written[k] as u32;
+            let held = self.mmx.locals[register as usize];
+            let offset = self.cfg.state + REGISTERS + 16 * register;
+            self.push_state().get(held).at(STORE_I64, offset);
         }
     }
 

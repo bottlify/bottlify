@@ -4,21 +4,15 @@
  * See LICENSE for details
  */
 
-//! rare - the integer instructions a compiler writes seldom or never: the flags moved whole, all
-//! registers at once, a rotate through the carry, decimal digits, the processor's own tables and
+//! rare - the integer instructions a compiler writes seldom or never: a rotate through the carry, decimal digits, the processor's own tables and
 //! name, and those that go to the host or do nothing here.
 
-use crate::body::{op, EMPTY, LOAD_16U, LOAD_8U, STORE, STORE_16};
-use crate::decode::{Ins, Operand, AF, ARITH_FLAGS, CF, IMM, MEM, NONE, OF, REG, ZF};
+use crate::body::{op, EMPTY, LOAD_8U, STORE, STORE_16};
+use crate::decode::{Ins, Operand, AF, ARITH_FLAGS, CF, IMM, MEM, NONE, OF, ZF};
 use crate::flags;
-use crate::integer::load_of;
 use crate::memory::{PLAIN, STORE_ONLY, THROUGH};
-use crate::region::{exit, local, name, Emitter, Refused, FS_BASE, RARE as STEPPED};
+use crate::region::{exit, local, name, Emitter, Refused, FS_BASE};
 use crate::tables::*;
-
-/// The flags `lahf` and `sahf` move, less the bit that is always one.
-const LOW_FLAGS: u32 = 0xd5;
-const TF: i32 = 1 << 8;
 
 /// What a store of a word the processor keeps answers.
 fn system_word(op: u16) -> u32 {
@@ -113,23 +107,6 @@ impl Emitter<'_> {
                 self.write_own(0, 1, false);
             }
             DAA | DAS | AAA | AAS | AAM | AAD => self.decimal(one),
-            PUSHAD => {
-                // The whole span is tested first: a fault leaves nothing pushed.
-                self.push_register(4);
-                self.b.set(local::T1);
-                self.push_register(4);
-                self.b.i32(8 * size as i32).op(op::SUB).set(local::ADDR);
-                self.check_access(8 * size, false);
-                for r in 0..8 {
-                    if r == 4 {
-                        self.b.get(local::T1);
-                    } else {
-                        self.push_register(r);
-                    }
-                    self.push(size);
-                }
-            }
-            POPAD => self.pop_all(size),
             ENTER if src.value != 0 => self.refuse(Refused::NoLowering),
             ENTER => {
                 let width = if one.narrow { 2 } else { 4 };
@@ -141,78 +118,7 @@ impl Emitter<'_> {
                 let esp = self.register(4);
                 self.b.i32(dst.value as i32).op(op::SUB).set(esp);
             }
-            _ => self.move_flags(one, live),
-        }
-    }
-
-    /// The instructions that move flags alone: nothing where none of theirs is read.
-    fn move_flags(&mut self, one: &Ins, live: bool) {
-        match one.op {
-            PUSHF => {
-                self.materialise();
-                self.b.get(local::FLAGS).i32(2).op(op::OR);
-                self.push(one.size);
-            }
-            POPF => self.pop_flags(one.size),
-            LAHF => {
-                self.materialise();
-                self.b.get(local::FLAGS).i32(LOW_FLAGS as i32).op(op::AND).i32(2).op(op::OR);
-                self.write_reg(&Operand { kind: REG, size: 1, high: true, ..NONE }, false);
-            }
-            SAHF | CLC | STC | CMC if !live => {}
-            SAHF => {
-                self.eager_write(LOW_FLAGS);
-                self.push_register(0);
-                self.b.i32(8).op(op::SHR_U).i32(LOW_FLAGS as i32).op(op::AND).get(local::FLAGS)
-                    .op(op::OR).set(local::FLAGS);
-            }
-            CLC => self.eager_write(CF),
-            STC => {
-                self.eager_write(CF);
-                self.b.i32(1);
-                self.or_flag(CF);
-            }
-            CMC => {
-                self.materialise();
-                self.b.get(local::FLAGS).i32(CF as i32).op(op::XOR).set(local::FLAGS);
-            }
             _ => self.refuse(Refused::NoLowering),
-        }
-    }
-
-    fn pop_flags(&mut self, size: u8) {
-        let ram = self.cfg.ram_base;
-        let writable = (USER_FLAGS & if size == 2 { 0xffff } else { u32::MAX }) as i32;
-        self.materialise();
-        self.stack_access(size);
-        // Code is run a step at a time under the trap flag: the interpreter's.
-        self.b.get(local::ADDR);
-        self.load_guest(LOAD_16U, ram);
-        self.b.i32(TF).op(op::AND);
-        self.open_guard(name::ANY);
-        self.exit_before(exit::UNTRANSLATED, STEPPED);
-        self.close();
-        self.b.get(local::ADDR);
-        self.load_guest(load_of(size), ram);
-        self.b.i32(writable).op(op::AND).get(local::FLAGS).i32(!writable).op(op::AND).op(op::OR)
-            .i32(2).op(op::OR).set(local::FLAGS);
-        self.add_stack(size as i32);
-    }
-
-    fn pop_all(&mut self, size: u8) {
-        self.stack_access(8 * size);
-        for r in (0..8).rev() {
-            self.push_register(4);
-            self.load_guest(load_of(size), self.cfg.ram_base);
-            if r == 4 {
-                self.b.drop();
-            } else if size == 2 {
-                self.write_own(r, 2, false);
-            } else {
-                let whole = self.register(r);
-                self.b.set(whole);
-            }
-            self.add_stack(size as i32);
         }
     }
 

@@ -550,7 +550,8 @@ test('code written as it is read: what is decoded, hashed and kept is one text',
     {
         await onceOf(writer, 'online');
         const texts = new Set();
-        for (let k = 0; k < 4000; k++)
+        // On a busy machine the writer may get little time of its own: on till it wrote enough.
+        for (let k = 0; k < 4000 || texts.size <= 100 && k < 400000; k++)
         {
             const why = formHere(rust, { name: '', code: new Uint8Array(6), at: 0, entry: FROM },
                 { code: told, marks: 0 }, [LIVE, 0]);

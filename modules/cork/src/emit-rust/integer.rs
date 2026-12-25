@@ -158,6 +158,7 @@ impl Emitter<'_> {
                 self.finish_write(dst, 0, one.op == MOVZX);
             }
             LEA => {
+                // No segment has a say in it: nothing is read there.
                 self.emit_address(&Operand { segment: DS, ..*src });
                 self.finish_write(dst, 0, false);
             }
@@ -199,6 +200,7 @@ impl Emitter<'_> {
                 self.mask(one.size);
                 self.finish_write(dst, offset, false);
             }
+            CRT => self.routine(&one),
             op if X87.contains(&op) => self.emit_x87(live),
             op if SIMD.contains(&op) || MMX.contains(&op) => self.emit_simd(live),
             op if STRINGS.contains(&op) => self.string(&one),

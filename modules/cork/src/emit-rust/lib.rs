@@ -23,6 +23,7 @@ mod arena;
 mod body;
 mod compares;
 mod config;
+mod crt;
 mod decode;
 mod edges;
 mod flags;
@@ -97,7 +98,7 @@ pub enum Why {
 
 /// The answer's words, which JavaScript reads: why, the place it was refused
 /// at, the module's place and length, then the summary.
-const ANSWER: usize = 41;
+const ANSWER: usize = 43;
 static mut OUT: [u32; ANSWER] = [0; ANSWER];
 static mut ARENA: Arena = Arena::new();
 /// The same of the region formed last, that region, and where the room past it begins.
@@ -232,10 +233,26 @@ fn begin() {
     unsafe { WITHIN = true };
 }
 
-/// Gives the emitter the room its tables are taken from.
+/// Gives the emitter the room its tables are taken from, its stack of `stack` bytes below it.
 #[no_mangle]
-pub extern "C" fn place(at: *mut u8, bytes: usize) {
-    unsafe { (*addr_of_mut!(ARENA)).place(at, bytes) }
+pub extern "C" fn place(at: *mut u8, bytes: usize, stack: usize) {
+    unsafe {
+        STACK_END = at as usize - stack;
+        (*addr_of_mut!(ARENA)).place(at, bytes)
+    }
+}
+
+/// Where the stack ends: what is written past it is the statics.
+static mut STACK_END: usize = 0;
+/// More than any function takes that a walk calls.
+const STACK_SPARE: usize = 8192;
+
+/// Leaves the region where a walk that goes into itself has the stack nearly spent.
+pub(crate) fn deeper() {
+    let here = 0u8;
+    if core::hint::black_box(addr_of!(here)) as usize - unsafe { STACK_END } < STACK_SPARE {
+        out_of_room();
+    }
 }
 
 /// Where the answer's words are.
