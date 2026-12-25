@@ -2088,7 +2088,8 @@ export function createCpuModule(){
                     catch (e){
                         // A range error the slice could not get past: the host's
                         // stack spent -- translated code's calls nest on it
-                        // (`callDepth`) -- or memory refused. Nothing the program
+                        // (`callDepth`), and `f(...list)` of a long list is told so too -- or
+                        // memory refused. Nothing the program
                         // did faulted, so it is not offered a handler: the run
                         // stops as on a double fault, at the eip the machine holds.
                         if (!(e instanceof RangeError))
@@ -2108,10 +2109,10 @@ export function createCpuModule(){
                                 eip,
                                 detail: 'host stack exhausted at '
                                     + `0x${eip.toString(16).padStart(8, '0')}`
-                                    + `: translated code's nested calls (callDepth) overran this`
-                                    + ` thread's native stack (${e.name}: ${e.message}); the`
-                                    + ` engine measures callDepth at start, a run may name`
-                                    + ` a lower one`,
+                                    + `: this thread's native stack was spent, by translated code's`
+                                    + ' nested calls (callDepth, measured at start; a run may name'
+                                    + ' a lower one) or by the engine\'s own under them:'
+                                    + ` ${e.stack ?? e.message}`,
                             });
                         }
                         else
