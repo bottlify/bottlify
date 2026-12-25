@@ -381,7 +381,8 @@ export function createForming(state){
             {
                 return 0;
             }
-            if (againDue() || rt.reformDue() || rt.relinkDue())
+            if (againDue() || !hasHot() && rt.slowerDue() || rt.reformDue()
+                || rt.relinkDue())
             {
                 rt.wantTranslator();
             }
@@ -391,7 +392,7 @@ export function createForming(state){
             postingAlone = true;
             try
             {
-                if (againDue() && againStep(keeps))
+                if ((againDue() || !hasHot() && rt.slowerDue()) && againStep(keeps, hasHot()))
                 {
                     return 0;
                 }
