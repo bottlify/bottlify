@@ -49,6 +49,9 @@ const RUN_MISSES = 8;
 const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 const LAST_LOW_PAGE = 0xfffff;
 
+/** How long the space's run has been whole before what tests for its holes is made again. */
+const WHOLE_FOR_MS = 1000;
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -274,7 +277,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     const dropWhere = which=>{
         const going = [...regions].filter(which);
         counts.formChanges += going.length;
-        rt.unpublish(going);
+        rt.dropRegions(going);
     };
 
     /**
@@ -330,18 +333,44 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             flatPageClosed();
         }
     };
-    /** Everything mapped in the run has its memory, and will: the regions that test their
-     * reads or the stack for it go. */
+    /** Whether a region is made as one formed now would be, reads and the stack tested or not: one
+     * that tests what it need not runs on until it is replaced (`nextSlower`), and none is
+     * relinked meanwhile, as a relink emits all of a module one way.
+     * @param {import('./state.js').RegionRecord} record */
+    const madeAsNow = record=>record.wrapped === !rt.readsChecked && record.loose === rt.loose;
+    /** The running regions that test what they need not since the run is whole, to be formed again
+     * each in its own place; and when they are looked for next. @type {import('./state.js')
+     *     .RegionRecord[]} */
+    const slower = [];
+    let slowerAt = Infinity;
+    /** @param {import('./state.js').RegionRecord} record */
+    const noteSlower = record=>{
+        if (!madeAsNow(record) && rt.entered.lately(record.entry))
+        {
+            slower.push(record);
+        }
+    };
+    const slowerDue = ()=>slower.length > 0 || slowerAt < Infinity && rt.nowMs() >= slowerAt;
+    /** The next of them, none where all that run are made as now: asked again a window later, as
+     * others may run then. */
+    const nextSlower = ()=>{
+        if (slower.length === 0 && rt.nowMs() >= slowerAt)
+        {
+            slowerAt = rt.nowMs() + Math.max(WHOLE_FOR_MS, settings.enteredMs);
+            regions.forEach(noteSlower);
+        }
+        return slower.pop();
+    };
+    /** Everything mapped in the run has its memory, and will. What tests its reads or the stack
+     * for it is right all the same, and is replaced a batch at a time: let go of at once, as many
+     * thousand regions as a game had met were made again, up to four times in one load. */
     const runWhole = ()=>{
         if (!holed)
         {
             return;
         }
         holed = false;
-        if (!mapped)
-        {
-            dropWhere(record=>!readsChecked && !record.wrapped || record.loose !== loose);
-        }
+        slowerAt = rt.nowMs() + WHOLE_FOR_MS;
     };
     /** One may be from now on, until the host says none is again. */
     const runHoled = ()=>{
@@ -350,6 +379,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             return;
         }
         holed = true;
+        slower.length = 0;
+        slowerAt = Infinity;
         if (!mapped)
         {
             counts.readSwitches++;
@@ -663,6 +694,9 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         flatPageClosed,
         runWhole,
         runHoled,
+        madeAsNow,
+        slowerDue,
+        nextSlower,
         get loose(){ return loose && (mapped || !holed); },
         stackPages,
         watchable, untestedFrom,
