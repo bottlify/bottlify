@@ -71,7 +71,8 @@ export const PROOFS = {
     glReadBuffer: by([0, 'READ_FRAMEBUFFER']),
     glLineWidth: by([0]),
     glPointSize: by([0]),
-    glClear: by([0, 'DRAW_FRAMEBUFFER', 'BUFFERS']),
+    // Each image given makes its keys anew: of few places, the old ones crowd the new.
+    glClear: by([0, 'DRAW_FRAMEBUFFER', 'BUFFERS'], 64),
     glVertexPointer: by([0, 1, 2], 32),
     glTexCoordPointer: by([0, 1, 2], 32),
     glColorPointer: by([0, 1, 2], 32),
