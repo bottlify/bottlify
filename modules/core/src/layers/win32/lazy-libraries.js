@@ -170,6 +170,16 @@ export function createLazyLibraries(options = {}){
                 apply(library, name);
             }
         },
+        /**
+         * A library's other version, made with it: `pick` takes it once the library is
+         * made, and asked before its code is here it is the library's own error.
+         *
+         * @param {string} name @param {() => Library} pick @returns {() => Library}
+         */
+        face: (name, pick)=>()=>{
+            make(name);
+            return pick();
+        },
         /** @param {string} name */
         made: name=>made.has(name),
         /** One made already, null otherwise. @param {string} name @returns {any} */
