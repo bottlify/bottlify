@@ -12,10 +12,16 @@
 
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
 import { Answer, PLACE_BYTES, createRustEmitter } from './emit-rust.js';
 import { formRegion } from './region.js';
+import { ANY_TOP, createEntries } from './runtime/entries.js';
+import { formFirst } from './runtime/first-form.js';
+import { heldTables } from './runtime/held-reader.js';
+import { createRegionFacts } from './runtime/region-facts.js';
 import { summaryOf } from './runtime/summary.js';
+import { builtWords } from './testing/built-words.fixture.js';
 import { random } from './testing/sequences.js';
 import { integerProgram } from './testing/integer-programs.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
@@ -24,7 +30,8 @@ import { placeTestWorkspace } from './testing/workspace.fixture.js';
 const TAKEN = 1081;
 const SEEDS = 1000;
 const CODE_AT = 0x1234, EMITTER_AT = (2 << 20) + 0x4560;
-const MARKS_AT = 1 << 20, MARKS = 1 << 12;
+const MARKS = 1 << 12;
+const PLACES = { code: CODE_AT, marks: 1 << 20 };
 const KINDS = ['', 'fallthrough', 'jcc', 'jump', 'call', 'indirect', 'ret', 'hlt', 'cut',
     'trap', 'loop', 'fault', 'refused'];
 
@@ -51,13 +58,18 @@ const wordsOf = region=>[region.entry, region.blocks.length, ...region.blocks.fl
 /** @type {Under} */
 const PLAIN = { maxBlocks: 128, maxBytes: 8192, stops: [], shut: [] };
 /** @typedef {{ name: string, code: Uint8Array, at: number, entry: number, top?: number,
- *     under?: Under }} Case */
+ *     under?: Under, beside?: number[] }} Case  `beside`: where regions that run begin */
 
 /** @param {Case} asked */
 function reference({ code, at, entry, top = 0, under: { shut, marks, ...under } = PLAIN }){
-    const region = formRegion(address=>code[address - at] ?? 0xf4, entry, { ...under,
+    return keptOf(formRegion(address=>code[address - at] ?? 0xf4, entry, { ...under,
         translatable: address=>!shut.includes(address >>> 12),
-        ...marks && { ran: address=>marks[address >>> 2 & marks.length - 1] > 0 } });
+        ...marks && { ran: address=>marks[address >>> 2 & marks.length - 1] > 0 } }), top);
+}
+
+/** All that is told and kept of a region. @param {import('./region.js').Region} region
+ * @param {number} top */
+function keptOf(region, top){
     const sources = /** @type {{ start: number, bytes: Uint8Array }[]} */ (region.sources);
     const pages = (/** @type {any} */ set)=>Array.from({ length: set.size }, (_, k)=>set.at(k));
     return { words: wordsOf(region), bytes: region.bytes, full: region.full === true,
@@ -83,6 +95,32 @@ function answered({ words, bytes }){
             words[Answer.SOURCE_BYTES] + words[Answer.SOURCE_BYTES_LENGTH])).toString('hex') };
 }
 
+/** The held tables as `Held` of `stops.rs` is told them, their mask apart.
+ * @param {ReturnType<typeof createEntries>} entries
+ * @param {ReturnType<typeof createRegionFacts>} facts @param {ArrayBufferLike} buffer */
+function heldWords(entries, facts, buffer){
+    const { keyMask, keys, rows, facts: pages } = heldTables(entries, facts, buffer);
+    return { mask: keyMask, words: [keys.length, rows.length, pages.length, ...keys, ...rows,
+        ...pages] };
+}
+
+/** Has the Rust form a case, its code and marks put where `places` say, and answers why not.
+ * @param {ReturnType<typeof createRustEmitter>} rust @param {Case} asked
+ * @param {{ code: number, marks: number }} places
+ * @param {[number, number]} [how]  the first two words of `Asked` */
+function formHere(rust, asked, places, how = [0, 0]){
+    rust.bytes.set(asked.code, places.code);
+    const { maxBlocks, maxBytes, stops, shut, marks, callTargets } = asked.under ?? PLAIN;
+    marks && rust.bytes.set(marks, places.marks);
+    const words = [...how, maxBlocks, maxBytes, marks ? places.marks : 0,
+        marks ? marks.length - 1 : 0, stops.length, ...stops, shut.length, ...shut,
+        ...[...callTargets ?? []].flatMap(([site, seen])=>[site, seen.length, ...seen])];
+    const at = rust.exports.input(words.length, 0);
+    new Uint32Array(rust.bytes.buffer, at, words.length).set(words);
+    return rust.exports.form_alone(places.code, asked.code.length, asked.at, asked.entry,
+        asked.top ?? 0, at, words.length);
+}
+
 /** @param {Iterable<Case>} regions */
 function compare(regions){
     const pages = Math.ceil((EMITTER_AT + PLACE_BYTES) / 65536);
@@ -93,18 +131,7 @@ function compare(regions){
     const left = {};
     for (const asked of regions)
     {
-        rust.bytes.set(asked.code, CODE_AT);
-        const { maxBlocks, maxBytes, stops, shut, marks, callTargets } = asked.under
-            ?? PLAIN;
-        marks && rust.bytes.set(marks, MARKS_AT);
-        const words = [maxBlocks, maxBytes, marks ? MARKS_AT : 0, marks ? marks.length - 1 : 0,
-            stops.length, ...stops, shut.length, ...shut,
-            ...[...callTargets ?? []].flatMap(([site, places])=>[site, places.length, ...places])];
-        const at = rust.exports.input(words.length, 0);
-        new Uint32Array(rust.bytes.buffer, at, words.length).set(words);
-        if (rust.exports.form_alone(CODE_AT, asked.code.length, asked.at, asked.entry,
-            asked.top ?? 0, at,
-            words.length) !== 0)
+        if (formHere(rust, asked, PLACES) !== 0)
         {
             const why = rust.refusal().replace(/ at .*/, '');
             left[why] = (left[why] ?? 0) + 1;
@@ -328,3 +355,88 @@ test('stops, shut pages, caps, marks and calls seen: each region alike', t=>{
     t.diagnostic(JSON.stringify(met));
     assert.ok(Object.values(met).every(count=>count >= 10), 'each condition changes regions');
 });
+
+/** A loop round a switch of sixteen cases, each with a way out and one back: under the caps few of
+ * them come in. By how many ways out are code already in the region, it is worth keeping or not.
+ * @param {number} maxBlocks @param {number} apart  cases of code of their own
+ * @param {number[]} stops @returns {Case} */
+function switchLoop(maxBlocks, apart, stops){
+    const LOOP = 1, CASES = 32, TABLE = 32 + 16 * 8;
+    const code = new Uint8Array(TABLE + 64).fill(0xcc);
+    const u32 = (/** @type {number} */ value)=>[value, value >> 8, value >> 16, value >> 24];
+    // inc eax; then and ecx, 15; jmp [table + ecx * 4].
+    code.set([0x40, 0x83, 0xe1, 15, 0xff, 0x24, 0x8d, ...u32(FLOW_AT + TABLE)]);
+    for (let k = 0; k < 16; k++)
+    {
+        const at = CASES + 8 * k;
+        // jz to the next case; jmp back to the loop; ret.
+        code.set([0x74, 6, 0xeb, LOOP - at - 4 & 0xff, 0xc3], at);
+        code.set(u32(FLOW_AT + CASES + 8 * (k < apart ? k : 0)), TABLE + 4 * k);
+    }
+    return { name: `switch${maxBlocks},${apart}`, code, at: FLOW_AT, entry: FLOW_AT,
+        beside: [FLOW_AT + LOOP], under: { ...PLAIN, maxBlocks, stops } };
+}
+
+test('formed for the first time beside regions that run: the same stops, and the same region',
+    async t=>{
+        const run = /** @type {any} */ (await createMemory({ memory: { hot: 64 << 20 } }));
+        const entries = createEntries({ run });
+        const facts = createRegionFacts(run);
+        const places = { code: run.place(1 << 20), marks: run.place(MARKS) };
+        const rust = createRustEmitter(run.memory, run.place(PLACE_BYTES));
+        const told = run.place(1 << 16);
+        const next = random(77);
+        const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+        const loops = [1, 2, 3, 4, 6, 9, 14, 20].flatMap(most=>[1, 2, 3, 4, 5, 8, 16].flatMap(
+            apart=>Array.from({ length: 8 }, (_, k)=>switchLoop(most, apart,
+                k < 4 ? [] : [FLOW_AT + 32 + 8 * (k - 3)]))));
+        const met = { held: 0, unmet: 0, both: 0 };
+        for (const one of [...loops, ...conditioned([...corpus(32), ...flows(400)], 21),
+            ...conditioned([...corpus(32), ...flows(400)], 22)])
+        {
+            const { shut, marks, stops, ...under } = /** @type {Under} */ (one.under);
+            const top = one.top ?? 0;
+            const read = (/** @type {number} */ address)=>one.code[address - one.at] ?? 0xf4;
+            const translatable = (/** @type {number} */ address)=>!shut.includes(address >>> 12);
+            // Others run: regions from starts of this one, at its top, another or whichever.
+            const starts = formRegion(read, one.entry).entries;
+            const beside = one.beside
+                ?? Array.from({ length: pick(4) }, ()=>starts[pick(starts.length)]);
+            const others = beside.map((/** @type {number} */ begun)=>{
+                const region = formRegion(read, begun,
+                    { maxBlocks: 1 + pick(one.beside === undefined ? 40 : 2) });
+                const at = facts.put(summaryOf(region, top), builtWords({}), 0);
+                const its = [top, ANY_TOP, pick(8)][pick(3)];
+                const slots = region.entries.filter(start=>entries.entryOf(start, its) < 0)
+                    .map((start, i)=>entries.add(start, ()=>0, i, its));
+                slots.forEach(slot=>entries.hold(slot, at));
+                return { facts: at, slots };
+            });
+            const { mask, words } = heldWords(entries, facts, run.memory.buffer);
+            new Uint32Array(run.memory.buffer, told, words.length + 1).set([mask, ...words]);
+            const switchOnce = pick(2) === 0;
+            const seam = stops[0];
+            const wanted = formFirst({ seen: marks === undefined ? null
+                : address=>marks[address >>> 2 & marks.length - 1] > 0,
+            running: { holderAt: entries.holderAt, holds: facts.holds, switchOnce },
+            form: ({ stops: given, ran })=>formRegion(read, one.entry, { ...under, translatable,
+                stops: given, ...ran && { ran } }) }, top, seam);
+            const { unrun, held } = wanted;
+            const why = formHere(rust, { ...one, under: { shut, marks, ...under,
+                stops: seam === undefined ? [] : [seam] } }, places,
+            [1 | (switchOnce ? 2 : 0), told]);
+            assert.equal(why, 0, one.name);
+            assert.deepEqual([rust.words[9], rust.words[10]], [unrun.length, held.length],
+                one.name);
+            assert.deepEqual(answered(rust), keptOf(wanted.region, top), one.name);
+            met.held += held.length > 0 ? 1 : 0;
+            met.unmet += unrun.length > 0 ? 1 : 0;
+            met.both += held.length > 0 && unrun.length > 0 ? 1 : 0;
+            others.forEach(({ facts: at, slots })=>{
+                slots.forEach(slot=>entries.remove(slot));
+                facts.drop({ facts: at });
+            });
+        }
+        t.diagnostic(JSON.stringify(met));
+        assert.ok(Object.values(met).every(count=>count >= 50), JSON.stringify(met));
+    });

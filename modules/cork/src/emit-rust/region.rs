@@ -1872,11 +1872,12 @@ impl<'a> Emitter<'a> {
         let shared = if tails.n > 0 { tails.n as u32 + 1 } else { 0 };
         let windows = self.plan_fixup_locals();
         let marks = main.hints.n + main.calls.n + self.deferred.n + 256;
-        // The vectors stored at a way out are more bytes than any other fix.
-        let fix = if self.simd.any() { 100 } else { 28 };
         let most = if self.cfg.roomy { 3 } else { 1 };
-        let room = main.size + most * (fix * self.deferred.n + 24 * self.region.blocks.len())
-            + 1536 + 128 * self.fixed_frames.n
+        // A call's vector registers are up to sixteen stores, each of an address and an offset.
+        let vectors = self.deferred.items().iter()
+            .filter(|(_, fix)| matches!(fix, Fix::Vectors(_))).count();
+        let room = main.size + 1536 + 128 * self.fixed_frames.n + 320 * vectors
+            + most * (28 * self.deferred.n + 24 * self.region.blocks.len())
             + if self.x87.active { 1024 * (self.deferred.items().iter()
                 .filter(|(_, fix)| matches!(fix, Fix::X87 | Fix::Load { .. })).count()) } else { 0 };
         self.b = Body::new(self.arena, room, marks);

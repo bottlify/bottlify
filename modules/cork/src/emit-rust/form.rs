@@ -11,6 +11,7 @@
 use crate::arena::{Arena, Vek, T};
 use crate::decode::{decode, Decoded, Ins, Operand, IMM, MEM, MM, NONE, REG, REL};
 use crate::shape::{Block, Exit, Kind, Region, Table};
+use crate::stops::{stops_of, Held};
 use crate::tables::*;
 use crate::Why;
 
@@ -86,21 +87,32 @@ pub struct Asked {
     /// Where the run was seen to go: an instruction's address, how many places and the places, one
     /// after another. A call's callees; a callee's far branch taken often; none, seen to be cold.
     seen: T<u32>,
+    /// Formed for the first time: again where it is `moved`, and with the stops `held` has for it.
+    pub first: bool,
+    held: Option<Held>,
+    once: bool,
 }
 
 impl Asked {
     pub fn plain() -> Self {
         Asked { blocks: REGION_BLOCKS, bytes: REGION_BYTES, stops: T::none(), shut: T::none(),
-            ran: None, seen: T::none() }
+            ran: None, seen: T::none(), first: false, held: None, once: false }
     }
 
     pub fn of(words: T<u32>) -> Self {
+        let told = words;
+        // By bits: the first forming, `once`; then where the held tables are told, 0 for none.
+        let (how, held) = (told[0], told[1] as usize as *mut u32);
+        let words = told.part(2, told.len() - 2);
         let stops = words[4] as usize;
         let marks = words[2] as usize as *mut u8;
         let seen = 6 + stops + words[5 + stops] as usize;
         Asked { blocks: words[0] as usize, bytes: words[1] as usize, stops: words.part(5, stops),
             shut: words.part(6 + stops, words[5 + stops] as usize),
             seen: words.part(seen, words.len() - seen),
+            first: how & 1 != 0,
+            once: how & 2 != 0,
+            held: (told[1] != 0).then(|| Held::at(held)),
             ran: (words[2] != 0).then(|| T::over(marks, words[3] as usize + 1)) }
     }
 }
@@ -1186,6 +1198,36 @@ fn merge(spans: &mut Vek<[u32; 2]>) {
         }
     }
     spans.n = n;
+}
+
+/// `form` for the first time (`runtime/first-form.js`): what never ran is left out; a region that
+/// is to be formed again is, with the stops found; and one that has code others hold is, stopped
+/// there. Answers how many stops it was given of code never run, and of code held.
+pub fn form_first(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, top: u32, asked: Asked)
+    -> Result<(Region, Left, [u32; 2]), (Why, u32)>
+{
+    let mark = arena.mark();
+    let (mut region, mut left) = form(arena, code, at, entry, asked, true)?;
+    let unmet = if asked.ran.is_none() { 0 } else { (left.stops.n - asked.stops.len()) as u32 };
+    let mut again = Asked { ran: None, ..asked };
+    if left.moved {
+        arena.back_to(mark);
+        again.stops = arena.settle(left.stops.t.part(0, left.stops.n));
+        (region, left) = form(arena, code, at, entry, again, true)?;
+    }
+    let Some(held) = asked.held else { return Ok((region, left, [unmet, 0])) };
+    let stops = stops_of(arena, &region, &left, held, top, asked.once);
+    let found = stops.n as u32;
+    if found > 0 {
+        let mut all: Vek<u32> = arena.list(stops.n + left.stops.n);
+        for list in [stops, left.stops] {
+            list.items().iter().for_each(|&stop| { all.push(stop); });
+        }
+        arena.back_to(mark);
+        again.stops = arena.settle(all.t);
+        (region, left) = form(arena, code, at, entry, again, true)?;
+    }
+    Ok((region, left, [unmet, found]))
 }
 
 /// The region from `entry`, or why it is not the slice's. `alone`: for another to emit.

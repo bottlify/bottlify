@@ -135,11 +135,6 @@ impl SimdState {
     const NONE: SimdState = SimdState { locals: Registers::NONE, written: Registers::NONE,
         lows: [-1; 8], owed: Registers::NONE, low_locals: [-1; 16], compared: [-1; 4], scratch: 0 };
 
-    /// Whether the region names any vector register.
-    pub fn any(&self) -> bool {
-        self.locals.n > 0
-    }
-
     /// The registers in the order the region's code names them.
     pub fn of(region: &Region) -> Self {
         let mut out = Self::NONE;
