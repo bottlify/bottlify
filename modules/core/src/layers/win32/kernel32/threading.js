@@ -963,47 +963,48 @@ export function createThreadingFunctions(host){
     let queuedWord = 0;
     /**
      * A routine of `sync-guest.js` at the process's width, or the trap alone where
-     * there is no table for it to read: an export's guest code.
+     * there is no table for it to read.
+     *
+     * @param {keyof typeof SYNC_CODE} name @param {any} entry @param {PollBuilder} builder
+     */
+    const placeRoutine = (name, entry, builder)=>{
+        const given = entry ?? /** @type {any} */ (table)[name];
+        // Its declaration with it: what a dword is taken as is decided by that alone.
+        const trap = builder.register(`KERNEL32.dll!${name}`, {
+            ...given,
+            /** @param {number[]} args */
+            handler: args=>given.handler(args),
+        });
+        const words = placedTable();
+        const allocateCode = host.allocateCode ?? host.allocate;
+        const alertable = name.endsWith('Ex');
+        if (alertable && words !== null && queuedWord === 0 && host.queuedWord)
+        {
+            queuedWord = host.allocate?.(4) ?? 0;
+            if (queuedWord !== 0)
+            {
+                host.queuedWord(queuedWord);
+            }
+        }
+        const at = words === null || !allocateCode || alertable && queuedWord === 0 ? trap
+            : placeCompiled(SYNC_CODE[name].at(host.pointerSize === 8 ? 64 : 32), trap,
+                { allocateCode, guest }, { HANDLE_WORDS: words,
+                    ...alertable ? { QUEUED_WORD: queuedWord } : {},
+                    ...name.startsWith('WaitFor') && kernel.processors() > 1
+                        ? { MUTEX_LOOKS: LOOKS_BESIDE } : {} });
+        placedRoutines.set(name, at);
+        return at;
+    };
+    /**
+     * It as an export's guest code, placed once.
      *
      * @param {keyof typeof SYNC_CODE} name
      * @param {any} [entry]  the export, where it is none of this table's
      */
     const syncInGuest = (name, entry)=>({
         guestLong: true,
-        /** @param {PollBuilder} builder */
-        guest: builder=>{
-            const done = placedRoutines.get(name);
-            if (done !== undefined)
-            {
-                return done;
-            }
-            const given = entry ?? /** @type {any} */ (table)[name];
-            // Its declaration with it: what a dword is taken as is decided by that alone.
-            const trap = builder.register(`KERNEL32.dll!${name}`, {
-                ...given,
-                /** @param {number[]} args */
-                handler: args=>given.handler(args),
-            });
-            const words = placedTable();
-            const allocateCode = host.allocateCode ?? host.allocate;
-            const alertable = name.endsWith('Ex');
-            if (alertable && words !== null && queuedWord === 0 && host.queuedWord)
-            {
-                queuedWord = host.allocate?.(4) ?? 0;
-                if (queuedWord !== 0)
-                {
-                    host.queuedWord(queuedWord);
-                }
-            }
-            const at = words === null || !allocateCode || alertable && queuedWord === 0 ? trap
-                : placeCompiled(SYNC_CODE[name].at(host.pointerSize === 8 ? 64 : 32), trap,
-                    { allocateCode, guest }, { HANDLE_WORDS: words,
-                        ...alertable ? { QUEUED_WORD: queuedWord } : {},
-                        ...name.startsWith('WaitFor') && kernel.processors() > 1
-                            ? { MUTEX_LOOKS: LOOKS_BESIDE } : {} });
-            placedRoutines.set(name, at);
-            return at;
-        },
+        guest: (/** @type {PollBuilder} */ builder)=>placedRoutines.get(name)
+            ?? placeRoutine(name, entry, builder),
     });
 
     /**

@@ -532,6 +532,7 @@
   "core/src/layers/win32/kernel32/datetime-format.js",
   "core/src/layers/win32/kernel32/debug-events.js",
   "core/src/layers/win32/kernel32/debug-registers.js",
+  "core/src/layers/win32/kernel32/debug-stop.js",
   "core/src/layers/win32/kernel32/debug.js",
   "core/src/layers/win32/kernel32/dllentry.js",
   "core/src/layers/win32/kernel32/drives.js",

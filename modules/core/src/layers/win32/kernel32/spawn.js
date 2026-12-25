@@ -830,8 +830,16 @@ export function createSpawnFunctions(host){
             return null;
         }
         const value = attributeValue(guest, guest.ptr(startup + STARTUP.ATTRIBUTES), attribute);
-        return value && Array.from({ length: Math.floor(value.length / width) },
-            (_, index)=>guest.u32(value.at + index * width));
+        if (value === null)
+        {
+            return null;
+        }
+        const handles = [];
+        for (let at = 0; at + width <= value.length; at += width)
+        {
+            handles.push(guest.u32(value.at + at));
+        }
+        return handles;
     };
 
     /**
