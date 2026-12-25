@@ -17,7 +17,10 @@ import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { random } from '../testing/sequences.js';
 import { summaryOfLists } from '../testing/summary-lists.js';
 import { stopsOf } from './translated-once.js';
+import { createByFunction } from './by-function.js';
 import { NO_FACTS, createRegionFacts } from './region-facts.js';
+import { builtWords } from '../testing/built-words.fixture.js';
+import { Candidates } from './candidates.js';
 
 const ENTRY = 0x401000;
 const absent = ()=>NO_FACTS;
@@ -25,7 +28,8 @@ const seen = ()=>true;
 const facts = createRegionFacts();
 /** @param {number} start @param {number} end */
 const factsOf = (start, end)=>facts.put(summaryOfLists({ pages: new Set([start >>> 12]),
-    plan: { spans: [[start, end]], named: [], tables: [], helpers: [] } }), [], []);
+    plan: { spans: [[start, end]], named: [], tables: [], helpers: [] } }),
+builtWords({}), 0);
 const holder = factsOf(ENTRY, ENTRY + 512);
 const held = ()=>holder;
 
@@ -45,15 +49,16 @@ for (const bits of [32, 64])
     const region = formRegion(read, ENTRY, formHere);
     const state = { settings: { translateOnce: false }, found: {}, emitLayout: { ramSize: 1 << 20 },
         leaveOut: new Set(), counts: { formedBlocks: 0, formedHeld: 0, onceStops: 0,
-            unrunStops: 0, askedBefore: 0 }, entries: { holderAt: absent }, facts,
-        seamStops: new Map(), stubPage: ()=>false, formableFrom: ()=>seen, formHere, read,
-        loose: false };
-    const store = createStore(state);
+            unrunStops: 0, askedBefore: 0, byFunction: { stops: 0, stopped: 0 } },
+        entries: { holderAt: absent }, facts,
+        seamStops: new Map(), stubPage: ()=>false, formableFrom: ()=>seen, formHere,
+        formedAs: '', read, loose: false };
+    const store = createStore(Object.assign(state, createByFunction(state)));
 
     test(`${bits}-bit resuming an answered batch asks only for changed keys`, async t=>{
         const batch = Array.from({ length: 32 }, (_, i)=>{
             const at = ENTRY + 16 * i;
-            return /** @type {[number, number]} */ ([at * 16 + i % 8, at]);
+            return at * 16 + i % 8;
         });
         const step = /** @type {import('./state.js').Forming} */ ({ batch, known: new Map() });
         const remote = { get: async()=>null };
@@ -114,21 +119,22 @@ for (const bits of [32, 64])
 test('resumed async lookups ask for the same keys as a fresh scan after publication', async()=>{
     const next = random(0xb107);
     const owners = new Map();
-    /** @type {[number, number][]} */
+    /** @type {number[]} */
     const batch = [];
     for (let i = 0; i < 32; i++)
     {
         const at = ENTRY + 32 * i;
         const key = keyOf(at, Math.floor(next() * 8));
-        batch.push([key, at]);
+        batch.push(key);
         owners.set(key, keyOf(at + 16, Math.floor(next() * 8)));
     }
     const bytes = StoredBlocks.fromMap(owners).bytes();
-    const inFlight = new Set();
+    const candidates = new Candidates(undefined);
     const state = { settings: { store: { get: async()=>bytes } }, found: {},
         emitLayout: { ramSize: 1 << 20 }, leaveOut: new Set(), counts: { askedBefore: 0 },
-        entries: { entryOf: ()=>-1 }, translatable: seen, inFlight,
-        loose: false, mapped: false, readsChecked: false, formHere: {} };
+        entries: { entryOf: ()=>-1 }, recordOf: new Map(), translatable: seen, candidates,
+        loose: false, mapped: false, readsChecked: false, formHere: {},
+        byMap: false, formsByMap: ()=>state.byMap };
     const store = createStore(state);
     await Promise.resolve();
     const step = ()=>/** @type {import('./state.js').Forming} */ ({ batch, known: new Map() });
@@ -162,15 +168,20 @@ test('resumed async lookups ask for the same keys as a fresh scan after publicat
         {
             if (next() < 0.3)
             {
-                if (!inFlight.delete(owner))
+                if (candidates.flying(Math.floor(owner / 16), owner % 16))
                 {
-                    inFlight.add(owner);
+                    candidates.land(Math.floor(owner / 16), owner % 16);
+                }
+                else
+                {
+                    candidates.fly(Math.floor(owner / 16), owner % 16, 0);
                 }
             }
         }
         state.loose = (turn & 4) !== 0;
         state.mapped = (turn & 8) !== 0;
         state.readsChecked = (turn & 16) !== 0;
+        state.byMap = (turn & 2) !== 0;
     }
     assert.ok(asked.length > 64 * 8);
 });

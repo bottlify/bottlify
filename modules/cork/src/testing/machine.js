@@ -22,7 +22,7 @@ import {
 import { buildHelpersModule } from '../emit/helpers.js';
 import { PAGE, Tables, apicWord, basesOf, closeFramesPastRam, executorBytes, executorLayout,
     frameTableOf, inRun, nullFrameOf, ownLayout, pagesFor, placedLayout, runReach, sharedLayout,
-    tablesSize } from '../runtime/layout.js';
+    tablesSize, writeStackBounds } from '../runtime/layout.js';
 import { PageFlag, createPageTable } from '../runtime/pages.js';
 import { ANY_TOP, createEntries } from '../runtime/entries.js';
 import { SHAPE } from '../emit/x87.js';
@@ -30,6 +30,7 @@ import { isX87 } from '../emit/x87-stack.js';
 import { FIXED_FRAME_MISS, PRECISION, STACK_FRAME_MISS } from '../emit/memory.js';
 import { eflagsOf, setEflags } from '../emit/flags.js';
 import { placeFrames, readPlaced, writePlaced } from './frames.js';
+import { mapOf } from '../runtime/transfer-checks.js';
 
 const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 
@@ -37,7 +38,8 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  * @param {{ ramSize?: number, trapPort?: number,
  *     trap?: (value: number) => number, rdtsc?: () => number,
  *     leaveOut?: string[], precise?: boolean,
- *     resume?: boolean, looseStacks?: boolean, executor?: number, hashSlots?: number,
+ *     resume?: boolean, looseStacks?: boolean, stackRun?: boolean,
+ *     executor?: number, hashSlots?: number,
  *     processors?: number, shared?: boolean, growing?: { floor: number, tablesAt: number },
  *     atomic?: boolean, features?: Partial<import('../wasm/features.js').Features>,
  *     rangeAt?: number, runAt?: number }} [given]
@@ -47,7 +49,8 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  *     unless a test asks, since the tests and the corpus judge the processor's behaviour;
  *     resume: a miss of the hash calls what `setTier` put in the
  *     table's `TIER_SLOT`; looseStacks: a store through esp alone tests no page, outside
- *     precise (`prepareModule`); executor: the machine is that executor of a memory with room
+ *     precise (`prepareModule`); stackRun: a thread's stack is named, all of its RAM, on unless a
+ *     test asks for none; executor: the machine is that executor of a memory with room
  *     for it, its state page and tables past the first's (`executorLayout`), 0 by default;
  *     processors: the executors `cpuid` says the machine has (`ownLayout`), one by default;
  *     shared: regions translated for the process's shared layout (`sharedLayout`) and run
@@ -64,7 +67,8 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  */
 export function createTestMachine(given = {}){
     const { ramSize = 1 << 20, trapPort, trap, rdtsc, leaveOut = [],
-        precise = true, resume = false, looseStacks = false, executor = 0, shared = false,
+        precise = true, resume = false, looseStacks = false, stackRun = true,
+        executor = 0, shared = false,
         atomic = false, rangeAt, runAt } = given;
     // A small entry hash: a test's program has few block starts, and a machine
     // per test zeroing the engine's default would be most of the suite's time.
@@ -107,6 +111,12 @@ export function createTestMachine(given = {}){
         pages.clearRange(0, ramSize, PageFlag.INACCESSIBLE);
         new DataView(memory.buffer).setUint32(/** @type {number} */ (layout.runTop),
             runReach(ramSize), true);
+    }
+    // All its RAM is a thread's stack, as the runtime names one (`writeStackBounds`): with none
+    // named, every region is compiled with no stack run, and what a game runs is not tested.
+    if (stackRun)
+    {
+        writeStackBounds(new DataView(memory.buffer), layout, 0, growing?.floor ?? ramSize);
     }
     // Where each guest address lies, as the frame table says (`frames.js`).
     const place = placeFrames(memory, layout);
@@ -292,6 +302,11 @@ export function createTestMachine(given = {}){
                 speculate = false, copies = true, frameFallback, ...regionOptions } = options;
             const noStackRun = layout.stackHi !== undefined
                 && view().getUint32(layout.stackHi, true) === 0;
+            if (looseStacks && noStackRun && stackRun)
+            {
+                throw new Error('machine: a loose stack asked for, and none named: the region'
+                    + ' would be compiled strict');
+            }
             const fallback = (frameFallback ?? 0) | (noStackRun ? 1 : 0);
             const read = (/** @type {number} */ address)=>{
                 const byte = codeByte(address);
@@ -340,7 +355,7 @@ export function createTestMachine(given = {}){
                 const top = translation.cut.size > 0
                     || region.blocks.some(block=>block.instructions.some(isX87))
                     ? entryTop : ANY_TOP;
-                for (const [eip, label] of translation.labels)
+                for (const [eip, label] of mapOf(translation.labels))
                 {
                     if (!translation.cut.has(label))
                     {
@@ -367,7 +382,7 @@ export function createTestMachine(given = {}){
                  * @param {number} eip @param {number} [budget]
                  */
                 run(eip, budget = 1_000_000){
-                    const label = new Map(translation.labels).get(eip);
+                    const label = mapOf(translation.labels).get(eip);
                     if (label === undefined)
                     {
                         throw new Error(`no block starts at 0x${eip.toString(16)}`);
@@ -447,7 +462,7 @@ export function createTestMachine(given = {}){
                     // A cut block is no entry, as the runtime keeps none: a run
                     // that leaves at one has a region formed there for the top
                     // the machine then has.
-                    for (const [start, label] of unit.translation.labels)
+                    for (const [start, label] of mapOf(unit.translation.labels))
                     {
                         if (start === eip || !unit.translation.cut.has(label))
                         {

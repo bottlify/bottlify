@@ -22,6 +22,7 @@ import { Fault } from '../ir.js';
 import { regionModule } from '../region-module.js';
 import { NULL_RANGE, runReach, writeStackBounds } from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
+import { mapOf } from '../runtime/transfer-checks.js';
 import { random } from '../testing/sequences.js';
 import { Exit } from './region.js';
 
@@ -191,7 +192,7 @@ test('a register one block takes off esp is looked at where a later block is ent
         const registers = NAMES.map((_, i)=>(i === ESP ? STACK : i === 5 || i === EAX ? 0
             : placeOf(next)));
         const { labels } = machineOf(code, registers).translate(CODE).translation;
-        for (const [eip] of labels)
+        for (const eip of mapOf(labels).keys())
         {
             const alone = machineOf(code, registers, eip);
             const expected = finish(alone);

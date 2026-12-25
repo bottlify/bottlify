@@ -24,6 +24,7 @@ import { createCorkHost } from '../../core/src/layers/cpu/internal/cork-host.js'
 import { random } from './testing/sequences.js';
 import { testAccount } from '../../core/src/layers/cpu/testing.fixture.js';
 import * as engine from './index.js';
+import { resultsOf } from './testing/batch-results.fixture.js';
 
 const BASE = 0x401000;
 /** The loop's head: the region a hot jump forms. */
@@ -234,5 +235,5 @@ test('a running switch retains its table base in the job sent to the relinker', 
     const form = { mode: MODE_64, maxBlocks: 128, maxBytes: 8192 };
     const batch = relinkBatch({ jobs: [again], form, pages: [[BASE >>> 12, page]] },
         layout, { simd: true, tailCalls: true });
-    assert.equal(batch.results[0].ok, true);
+    assert.equal(resultsOf(batch)[0].ok, true);
 });

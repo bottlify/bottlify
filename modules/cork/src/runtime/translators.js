@@ -14,6 +14,7 @@ import { createBatchRooms } from './batch-rooms.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
+import { createImageScans } from './image-scans.js';
 import { openTranslationWorker } from './translator.js';
 import { usesX87 } from './variants.js';
 
@@ -51,7 +52,7 @@ export function createTranslators(state){
     const { clock, emitLayout, formOptions, found, leaveOut, profiling, resumable, settings,
         sharedMemory, table, transfersCounted
     } = /** @type {import('./state.js').Base} */ (state);
-    const { counts, inFlight, noteHeld, noteWay, refused } = rt;
+    const { candidates, counts, noteHeld, noteWay, refused } = rt;
 
     // A run without frames has no work to hide the round trip behind.
     const workerWanted = settings.workerUrl !== undefined
@@ -63,9 +64,27 @@ export function createTranslators(state){
     /** Whether the translators are a pool's to lend, none opened here, until the first is. */
     let awaitingLend = workerUrl !== null && settings.translators === 0;
     let workerClosed = false;
-    /** One that can take a batch now. */
-    const freeTranslator = ()=>translators.find(one=>one.ready && !one.leaving
-        && one.pending === null) ?? null;
+    /** @param {Translator} one */
+    const isFree = one=>one.ready && !one.leaving && one.pending === null;
+    /** One that can take a batch now, one that scans no image first. */
+    const freeTranslator = ()=>{
+        /** @type {Translator | null} */
+        let scanning = null;
+        // Asked at every turn of a run: a loop makes no closure.
+        for (let k = 0; k < translators.length; k++)
+        {
+            const one = translators[k];
+            if (isFree(one))
+            {
+                if (one.scanning !== true)
+                {
+                    return one;
+                }
+                scanning ??= one;
+            }
+        }
+        return scanning;
+    };
     /** Whether any translator takes batches, free or not. */
     const translatorReady = ()=>translators.some(one=>one.ready && !one.leaving);
     /**
@@ -89,12 +108,6 @@ export function createTranslators(state){
      * work waited - it emits nothing, and the pool took the last one back as idle. */
     const translatorDemand = ()=>rt.emittedHereMs + wanted;
     /**
-     * Count entries covered through publication. A loop met while its module
-     * compiles would otherwise be formed again by the next free worker.
-     * @type {Map<number, number>}
-     */
-    const coveredOut = new Map();
-    /**
      * Where a formed region's blocks will be entries once it is published: at
      * any top, or at its entry's where it has x87 in it -- a block whose stack
      * has another shape there is cut, and a candidate at its own top is formed
@@ -110,27 +123,23 @@ export function createTranslators(state){
         const top = usesX87(one.region) ? one.entryTop : ANY_TOP;
         return one.region.entries.map(start=>keyOf(start, top));
     };
-    /** @param {number[]} keys @returns {number[]} the keys */
+    /** Covered until they are published: a loop met while its module compiles would otherwise be
+     * formed again by the next free worker. @param {number[]} keys @returns {number[]} the keys */
     const cover = keys=>{
-        for (const key of keys)
+        for (let k = 0; k < keys.length; k++)
         {
-            coveredOut.set(key, (coveredOut.get(key) ?? 0) + 1);
+            candidates.cover(Math.floor(keys[k] / 16), keys[k] % 16);
         }
         return keys;
     };
     /** @param {number[] | undefined} keys */
     const uncoverKeys = keys=>{
-        for (const key of keys ?? [])
+        for (let k = 0; k < (keys?.length ?? 0); k++)
         {
-            const held = (coveredOut.get(key) ?? 1) - 1;
-            if (held === 0)
+            const key = /** @type {number[]} */ (keys)[k];
+            if (candidates.uncover(Math.floor(key / 16), key % 16))
             {
-                coveredOut.delete(key);
                 rt.unclaim(key);
-            }
-            else
-            {
-                coveredOut.set(key, held);
             }
         }
         noteAgain();
@@ -140,7 +149,7 @@ export function createTranslators(state){
         for (const one of again.splice(0))
         {
             const { region: { entry }, entryTop } = one;
-            if (coveredIn(coveredOut, entry, entryTop))
+            if (coveredOut(entry, entryTop))
             {
                 again.push(one);
                 continue;
@@ -164,7 +173,7 @@ export function createTranslators(state){
      */
     const askAgain = one=>{
         const key = keyOf(one.region.entry, one.entryTop);
-        inFlight.delete(key);
+        candidates.land(one.region.entry, one.entryTop);
         const times = (timesAgain.get(key) ?? 0) + 1;
         if (times <= AGAIN_MOST)
         {
@@ -174,8 +183,9 @@ export function createTranslators(state){
         }
     };
     /** Whether a region formed and not published will have an entry at an address and top.
-     * @param {Set<number> | Map<number, number>} keys @param {number} eip @param {number} top */
-    const coveredIn = (keys, eip, top)=>keys.has(keyOf(eip, ANY_TOP)) || keys.has(keyOf(eip, top));
+     * @param {number} eip @param {number} top */
+    const coveredOut = (eip, top)=>candidates.covered > 0
+        && (candidates.coversOf(eip, ANY_TOP) > 0 || candidates.coversOf(eip, top) > 0);
     /** The run the workers' workspaces are taken from: the host's, else this thread's own's. */
     const runOfWorkspace = settings.run ?? workspaceRun();
     /**
@@ -200,6 +210,11 @@ export function createTranslators(state){
             return null;
         }
     };
+    /** The images' scans take a translator only while no batch is out. */
+    const imageScans = createImageScans(runOfWorkspace, emitLayout.codeBase ?? 0,
+        { wanted: settings.functionStarts === true || settings.functionStops === true,
+            least: settings.functionStopBytes },
+        ()=>(batchesOut() ? null : freeTranslator()));
     const batchRooms = createBatchRooms(runOfWorkspace, reason=>{
         refused[`batch room: ${reason.slice(0, 120)}`] = 1;
     }, import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
@@ -214,7 +229,6 @@ export function createTranslators(state){
         place: table !== null && settings.dispatch === true,
         profileCalls: table !== null && settings.callTargets === true,
         callReturn: table !== null && settings.callReturn === true,
-        linkedCalls: settings.linkedCalls !== false,
         crossTailCalls: settings.crossTailCalls !== false,
         resume: resumable,
         firstCallBytes: settings.firstCallBytes,
@@ -245,6 +259,10 @@ export function createTranslators(state){
     const postBatch = (translator, pending, relink, transfer)=>{
         translator.pending = pending;
         const { id, store, first } = pending;
+        for (const { region } of pending.metas ?? [])
+        {
+            imageScans.formed(region.entry);
+        }
         const version = rt.storeVersionFor(store);
         const room = pending.room = borrows(store)
             ? batchRooms.forBatch(relink.jobs.length + (first?.request.jobs.length ?? 0))
@@ -253,11 +271,14 @@ export function createTranslators(state){
         {
             Atomics.store(translator.progress, 0, 0);
         }
+        const cache = translator.toldCache === true || first === undefined ? undefined
+            : imageScans.cache();
+        translator.toldCache ||= cache !== undefined;
         translator.adapter.post(translator.words === undefined
             ? { id, relink, layout: emitLayout, features: found, room, ahead: pending.ahead,
                 options: { ...fixedOptions, ...optionsNow() }, ...version }
             : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
-                ...first === undefined ? {} : { first: first.request }, room,
+                ...first === undefined ? {} : { first: first.request, cache }, room,
                 ahead: pending.ahead, ...version }, transfer);
     };
 
@@ -297,7 +318,7 @@ export function createTranslators(state){
             data.made);
         // The regions cover their blocks until they are published.
         const covers = pending.covers ?? [];
-        if (translator.leaving)
+        if (translator.leaving && translator.scanning !== true)
         {
             dropTranslator(translator);
         }
@@ -358,7 +379,7 @@ export function createTranslators(state){
                 rt.holding(), covers, data.large);
         }
         noteHeld(pending.relink ? 'a relink\'s answer' : 'a batch\'s answer', publishedAt);
-        if (coveredOut.size === 0 && !batchesOut())
+        if (candidates.covered === 0 && !batchesOut())
         {
             rt.unclaimAll();
         }
@@ -368,6 +389,7 @@ export function createTranslators(state){
     /** @param {Translator} translator */
     const dropTranslator = translator=>{
         const { pending } = translator;
+        imageScans.lost(translator);
         translator.asked.forEach(answered=>answered(null));
         translator.asked.clear();
         if (pending)
@@ -479,7 +501,7 @@ export function createTranslators(state){
             return;
         }
         /** @type {Translator} */
-        const translator = { adapter, ready: false, pending: null, leaving: false,
+        const translator = { adapter, own, ready: false, pending: null, leaving: false,
             workspace: workerWorkspace(own), asked: new Map(),
             stored: rt.storeHere()?.recordIndex };
         awaitingLend = false;
@@ -512,6 +534,15 @@ export function createTranslators(state){
                 rt.sendNext();
                 return;
             }
+            if (typeof data?.scan === 'number')
+            {
+                imageScans.answered(data);
+                if (translator.leaving && translator.pending === null)
+                {
+                    dropTranslator(translator);
+                }
+                return;
+            }
             if (typeof data?.compile === 'number')
             {
                 noteAhead(data);
@@ -535,6 +566,7 @@ export function createTranslators(state){
             // A translator free beside others still out takes the next batch
             // now rather than at the host's next ask.
             rt.sendNext();
+            imageScans.step();
         });
         adapter.onLost(reason=>{
             // A worker that cannot load or has died answers nothing again:
@@ -579,7 +611,8 @@ export function createTranslators(state){
             return;
         }
         translator.leaving = true;
-        if (translator.pending === null)
+        imageScans.leaving(translator);
+        if (translator.pending === null && translator.scanning !== true)
         {
             dropTranslator(translator);
         }
@@ -614,8 +647,8 @@ export function createTranslators(state){
         uncoverKeys,
         askAgain,
         cameOf,
-        coveredIn,
         batchRooms,
+        imageScans,
         emitOptions,
         postBatch,
         dropTranslator,

@@ -14,19 +14,19 @@
  * memory. Nothing here changes after the start.
  */
 
-import { CallStack, TIER_SLOT } from '../emit/region.js';
-import { MODE_64 } from '../decode/decoder.js';
+import { CallStack } from '../emit/calls.js';
+import { TIER_SLOT } from '../emit/region.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { Body, ModuleBuilder, RANGE_IMPORT, ValType } from '../wasm/encoder.js';
 import { widthOf } from '../emit/width.js';
 import { SHARED_MAX_PAGES, SHARED_MAX_PAGES_64 } from '../wasm/shared-import.js';
-import { RUNTIME_HELPERS, routineHelper } from '../helpers.js';
 import { createEntries } from './entries.js';
 import { createRegionFacts } from './region-facts.js';
 import { codeBlockPages, createPageTable, readableFrameOffset } from './pages.js';
 import { createSharedCode } from './shared-code.js';
 import { Tables, basesOf, closeFramesPastRam, placedLayout, tablesSize } from './layout.js';
 import { CACHE_VERSION } from './cache.js';
+import { formOptionsOf, formingKey } from './form-options.js';
 import { runtimeSettings } from './settings.js';
 import { sharedStoreOf } from './shared-modules.js';
 
@@ -78,20 +78,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     /** The host clock for a diagnostic timing, or zero when timings are off. */
     const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
         ? ()=>performance.now() : ()=>0;
-    /** How a region is formed, the same on this thread, in a batch and in a relink. */
-    const formOptions = { maxBlocks: settings.maxRegionBlocks, leafCalls: settings.leafCalls,
-        leafBytes: settings.leafBytes, formDepth: settings.formDepth,
-        coldReach: settings.coldReach,
-        // Long mode's code formed as long mode's, the shared emitter's own cuts in it.
-        ...layout.bits === 64 ? { mode: MODE_64 } : {},
-        // A space's import slots past 4 GiB are not checked as a call through one runs.
-        ...layout.space !== undefined ? { slotHelpers: false } : {},
-        // The dictionary's functions formed as what they do (`emit/crt.js`), or
-        // none; a list of entries in place of the dictionary is a test's.
-        ...settings.helpers === true || settings.helpers === undefined
-            ? settings.helpersAlso === undefined ? {}
-                : { helpers: [...RUNTIME_HELPERS, ...settings.helpersAlso.map(routineHelper)] }
-            : { helpers: settings.helpers } };
+    const formOptions = formOptionsOf(settings, layout);
+    const formedAs = formingKey(formOptions, layout);
     /** The same on this thread, which emits only what it forms again with records
      * (`withRecords`), so it forms without them. */
     const formHere = { ...formOptions, records: false };
@@ -234,7 +222,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
      * them (`sharedStoreOf`). */
     const sharesStore = sharedStoreOf(settings.store ?? null);
     return { memory, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
-        read, settings, cacheVersion, clock, formOptions, formHere, leaveOut, found,
+        read, settings, cacheVersion, clock, formOptions, formedAs, formHere, leaveOut, found,
         emitLayout, rangeParam, baseGlobals, sharedMemory, codeShared, pages, codePages,
         table, resumable, entries, facts, view, guestBytes, counterWord, profiling,
         transfersCounted, sharesStore };
@@ -293,6 +281,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {boolean} [byHash]  kept in the store under its bytes' hash too (`storeKey`)
  * @property {boolean} [wrapped]  compiled with its reads wrapped into RAM, untested
  * @property {boolean} [flat]  compiled with guest memory addressed flat, no frame's entry read
+ * @property {boolean} [byMap]  formed by its image's functions (`by-function.js`), and kept in
+ *     the store as such (`regionKey`)
  * @property {boolean} [checked]  an x87 region whose entries test nothing of the stack's shape
  * @property {boolean} [copies]  its blocks inside its loops are entered through copies
  *     (`emitRegion`); without, they have no entry (`facts.closed`)
@@ -319,6 +309,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     registers (`Region.bases`), which forming it again is told
  * @property {Map<number, number[]>} [unformed]  by indirect call, the callees forming it
  *     again did not take in (the region full): not asked of it again
+ * @property {number} [reformed]  how often it was formed again for its calls
+ * @property {number} [reformAfter]  what is retired (`corkRetired`) before it may be again
  * @property {Map<number, number>} [reforms]  by indirect call, times it was formed again
  *     for that call: a site's own budget, which its region's other sites do not spend
  */
@@ -337,13 +329,14 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     fresh: how a region the translator adds is compiled */
 
 /**
- * A translation worker: loaded once it has answered its first message
- * (`ready`), with at most one batch out (`pending`); one asked to go
- * (`leaving`) takes no batch and goes when its last one is back.
- * @typedef {{ adapter: import('./translator.js').WorkerAdapter, ready: boolean,
+ * A translation worker: loaded once it has answered its first message (`ready`), with at
+ * most one batch out (`pending`); one asked to go (`leaving`) takes no batch and goes when its
+ * last one is back and its scan of an image (`scanning`) over.
+ * @typedef {{ adapter: import('./translator.js').WorkerAdapter, own: boolean, ready: boolean,
  *     workspace: number | null, words?: Float64Array | null, progress?: Int32Array,
  *     asked: Map<number, (answer: any) => void>, stored?: object,
- *     pending: Pending | null, leaving: boolean }} Translator
+ *     pending: Pending | null, leaving: boolean, scanning?: boolean,
+ *     toldCache?: boolean }} Translator
  */
 
 /**
@@ -362,10 +355,11 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  */
 
 /**
- * A region a batch publishes later (`publishOn`): it, its translation and its module's instance,
+ * A region a batch publishes later (`publishOn`): it, its translation, which begins at `at` of
+ * `words` (`record-words.js`), and its module's instance,
  * or null for a store hit of a module to compile first, by its `source` (`instanceFor`). With
  * `relink`, `one` runs and moves to the instance; `keep`, one made anew goes to the store.
- * @typedef {{ one: any, built: any, instance: WebAssembly.Instance | null,
+ * @typedef {{ one: any, words: Uint32Array, at: number, instance: WebAssembly.Instance | null,
  *     source?: string | object, bytes?: StoredModule,
  *     relink?: { store: any, key: string | undefined, options?: string },
  *     keep?: { store: any, key: string | undefined, options?: string } }} Waiting
@@ -405,12 +399,12 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * keys before they were formed (`recordBefore`). `firsts`: those no store holds, which the
  * translator is to form (`first-asked.js`), null where they are formed here. Decoding replaces
  * an owned record with its metadata. A borrowed record only ever contributes metadata.
- * @typedef {Uint8Array | import('./cache.js').CachedRegion | null} Candidate
+ * @typedef {Uint8Array | import('./cache.js').StoredRegion | null} Candidate
  * @typedef {{ fetched: boolean,
- *     cached: (import('./cache.js').CachedRegion | null)[], wanted: string[] | null,
+ *     cached: (import('./cache.js').StoredRegion | null)[], wanted: string[] | null,
  *     modules: Map<string, Uint8Array | WebAssembly.Module | null>, done: boolean,
  *     keys?: string[] }} Lookup
- * @typedef {{ batch: [number, number][], next: number, formed: any[],
+ * @typedef {{ batch: number[], next: number, formed: any[],
  *     covered: Set<number>, ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
  *     known?: Map<string, Candidate>, asked?: number[], askedMode?: number,
@@ -433,11 +427,13 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./code-writes.js').createCodeWrites>
  *     & ReturnType<typeof import('./modules.js').createModules>
  *     & { entered: ReturnType<typeof import('./entered.js').createEntered> }
+ *     & { madeLog: ReturnType<typeof import('./made-log.js').createMadeLog> | null }
  *     & ReturnType<typeof import('./translators.js').createTranslators>
  *     & ReturnType<typeof import('./store.js').createStore>
  *     & ReturnType<typeof import('./publish.js').createPublish>
  *     & ReturnType<typeof import('./relink.js').createRelink>
  *     & ReturnType<typeof import('./first-asked.js').createFirstAsked>
+ *     & ReturnType<typeof import('./by-function.js').createByFunction>
  *     & ReturnType<typeof import('./forming.js').createForming>
  *     & Lent} State
  */

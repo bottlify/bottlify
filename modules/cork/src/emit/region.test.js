@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { random } from '../testing/sequences.js';
+import { instructionsOf } from '../../../../tools/lib/wasm-code.mjs';
 import { formRegion, inlineReturns } from '../region.js';
 import { regionModule } from '../region-module.js';
 import { Body, EMPTY, ModuleBuilder, ValType, leb128s64 } from '../wasm/encoder.js';
@@ -23,6 +24,7 @@ import {
 import { BlockEdges, FLAGS, JUMP, RESET, WINDOW } from './edges.js';
 import { describeAccesses } from './memory.js';
 import { closeTables, openTables } from './workspace.js';
+import { mapOf } from '../runtime/transfer-checks.js';
 
 /**
  * Runs the interpreter from the state a machine holds to its halt.
@@ -48,7 +50,7 @@ test('a countdown loop runs to its halt and retires exactly its instructions', (
     const m = createTestMachine();
     m.write(CODE, COUNTDOWN);
     const unit = m.translate(CODE);
-    assert.deepEqual(unit.translation.labels.map(([start])=>start), [CODE, CODE + 5, CODE + 8]);
+    assert.deepEqual([...mapOf(unit.translation.labels).keys()], [CODE, CODE + 5, CODE + 8]);
     const exit = unit.run(CODE, 1000);
     assert.equal(exit.kind, Exit.HALT);
     assert.equal(m.reg('eax'), 42);
@@ -203,8 +205,8 @@ test('a block compiled for the stack in another shape than the entry gets no ent
     m.setReg('esp', 0x80000);
     const u = m.translate(CODE);
     const view = new DataView(m.memory.buffer);
-    assert.ok(new Map(u.translation.labels).has(B), 'B is a block');
-    assert.ok(u.translation.cut.has(/** @type {number} */ (new Map(u.translation.labels).get(B))),
+    assert.ok(mapOf(u.translation.labels).has(B), 'B is a block');
+    assert.ok(u.translation.cut.has(/** @type {number} */ (mapOf(u.translation.labels).get(B))),
         'no entry at B');
     assert.deepEqual(u.run(CODE), { kind: 3, vector: 0 });
     assert.equal(view.getUint8(m.layout.x87Top), 6, 'two pushes from the entry');
@@ -219,7 +221,7 @@ test('a block compiled for the stack in another shape than the entry gets no ent
     const t = n.translate(CODE);
     const nview = new DataView(n.memory.buffer);
     nview.setUint8(n.layout.x87Top, 5);
-    assert.ok(new Map(t.translation.labels).has(C), 'C is a block');
+    assert.ok(mapOf(t.translation.labels).has(C), 'C is a block');
     assert.deepEqual(t.run(C), { kind: 0, vector: 0 }, 'leaves before the fld1');
     assert.equal(n.eip(), C);
     assert.equal(nview.getUint8(n.layout.x87Top), 5, 'the top as the machine had it');
@@ -303,7 +305,7 @@ test('a region formed at a two-top join compiles its entry for its own top', ()=
         m.write(CODE, program);
         m.setReg('esp', 0x80000);
         const t = m.translate(J, { entryTop: top });
-        const entryLabel = /** @type {number} */ (new Map(t.translation.labels).get(J));
+        const entryLabel = /** @type {number} */ (mapOf(t.translation.labels).get(J));
         assert.ok(!t.translation.cut.has(entryLabel),
             `top ${top}: the entry is not cut (${JSON.stringify([...t.translation.cut])})`);
         assert.deepEqual([...t.translation.refusals.keys()], [], `top ${top}`);
@@ -323,7 +325,7 @@ test('a call return is compiled for the top the call is taken to leave, and test
     const t = m.translate(CODE);
     assert.deepEqual([...t.translation.refusals.keys()], [],
         JSON.stringify([...t.translation.refusals.keys()]));
-    const label = /** @type {number} */ (new Map(t.translation.labels).get(RA));
+    const label = /** @type {number} */ (mapOf(t.translation.labels).get(RA));
     assert.ok(!t.translation.cut.has(label), 'an entry at the return block, at the entry\'s top');
     const view = new DataView(m.memory.buffer);
     // Entered with the top it was compiled for: it runs to the halt.
@@ -998,9 +1000,9 @@ test('a block inside a loop is entered by its copy, which goes on into the loop 
         // The copy leaves at the head through the entry hash, as any transfer does.
         const unit = m.translate(CODE, { hash: true });
         const count = unit.region.blocks.length;
-        assert.ok(/** @type {number} */ (new Map(unit.translation.labels).get(S)) >= 2 * count,
+        assert.ok(/** @type {number} */ (mapOf(unit.translation.labels).get(S)) >= 2 * count,
             'the copy\'s label');
-        assert.ok(/** @type {number} */ (new Map(unit.translation.labels).get(HEAD)) < count,
+        assert.ok(/** @type {number} */ (mapOf(unit.translation.labels).get(HEAD)) < count,
             'the head\'s own');
         // From S with ecx 3: dec, jnz; add, cmp, jl taken; twice; then dec, jnz not taken, hlt.
         m.setReg('ecx', 3);
@@ -1015,8 +1017,8 @@ test('without its copies, a block inside a loop has no entry, and the region run
     const unit = m.translate(CODE, { copies: false });
     assert.equal(unit.translation.copiesIndex, -1, 'no function of copies');
     assert.deepEqual([...unit.translation.closed].sort(), [CODE + 0x0d, S]);
-    assert.ok(unit.translation.cut.has(/** @type {number} */ (new Map(unit.translation.labels).get(S))));
-    assert.ok(!unit.translation.cut.has(/** @type {number} */ (new Map(unit.translation.labels).get(HEAD))));
+    assert.ok(unit.translation.cut.has(/** @type {number} */ (mapOf(unit.translation.labels).get(S))));
+    assert.ok(!unit.translation.cut.has(/** @type {number} */ (mapOf(unit.translation.labels).get(HEAD))));
     assert.equal(unit.run(CODE, 1000).kind, Exit.HALT);
     assert.deepEqual([m.reg('eax'), m.reg('ecx'), m.reg('edx')], [10, 0, 3]);
 });
@@ -1122,7 +1124,7 @@ test('only the blocks a way in from outside reaches before a loop\'s head are co
         { hash: true, callReturn: true });
     const translation = emitRegion(context, region, { entryTop: 0, checked: false, copies: false });
     assert.ok(translation.copiesIndex >= 0, 'R has its copy');
-    assert.ok(/** @type {number} */ (new Map(translation.labels).get(CODE + 0x1c))
+    assert.ok(/** @type {number} */ (mapOf(translation.labels).get(CODE + 0x1c))
         >= 2 * region.blocks.length, 'R entered by its copy');
     assert.deepEqual([...translation.closed].sort((a, b)=>a - b),
         [CODE + 0x0a, CODE + 0x0b, CODE + 0x19, CODE + 0x1a],
@@ -1136,7 +1138,7 @@ test('a nested loop\'s head is entered through the head of the loop around it', 
     m.setReg('ecx', 2);
     m.setReg('edx', 3);
     const unit = m.translate(CODE);
-    assert.ok(/** @type {number} */ (new Map(unit.translation.labels).get(I)) < unit.region.blocks.length);
+    assert.ok(/** @type {number} */ (mapOf(unit.translation.labels).get(I)) < unit.region.blocks.length);
     assert.equal(unit.run(I, 1000).kind, Exit.HALT);
     // Three inner turns, then one more outer turn of four.
     assert.deepEqual([m.reg('eax'), m.reg('ecx'), m.reg('edx')], [7, 0, 0]);
@@ -1174,7 +1176,7 @@ test('every block start of a structured region runs as the interpreter runs it',
                 const m = createTestMachine();
                 begin(m);
                 const unit = m.translate(entry, { hash: true });
-                if (!new Map(unit.translation.labels).has(start))
+                if (!mapOf(unit.translation.labels).has(start))
                 {
                     continue;
                 }
@@ -1379,12 +1381,18 @@ test('memory64 numbers the x87 store scratch before the frame checks in cached b
     try
     {
         const emitter = new RegionEmitter(context, region, { entryTop: 0 });
+        let asked = false;
+        // Asked as it is done with, and still whole: it keeps nothing for later.
+        emitter.giveBack = ()=>{
+            const count = emitter.localTypes.length;
+            const value = emitter.lazyLocal(ValType.f64, 'scratch');
+            const bits = emitter.lazyLocal(ValType.i32, 'fixedBits');
+            assert.equal(emitter.localTypes.length, count, 'both locals were already assigned');
+            assert.ok(value < bits);
+            asked = true;
+        };
         emitter.emit();
-        const count = emitter.localTypes.length;
-        const value = emitter.lazyLocal(ValType.f64, 'scratch');
-        const bits = emitter.lazyLocal(ValType.i32, 'fixedBits');
-        assert.equal(emitter.localTypes.length, count, 'both locals were already assigned');
-        assert.ok(value < bits);
+        assert.ok(asked);
     }
     finally
     {
@@ -1508,3 +1516,73 @@ test('a loop whose ways part and join charges a turn once down its likeliest way
     // more where it joins; round them the blocks' copies, a block a charge.
     assert.deepEqual(charges, [3, 1, 3, 2, 7, 2, 7, 1]);
 });
+
+test('a function declares a v128 local where its code has a vector instruction, and only there',
+    ()=>{
+        // mov eax, [ebx]; add eax, 1; mov [ebx], eax; ret - and the same after addps xmm0, xmm1.
+        const plain = [0x8b, 0x03, 0x83, 0xc0, 0x01, 0x89, 0x03, 0xc3];
+        for (const [code, vectors] of /** @type {[number[], boolean][]} */ ([[plain, false],
+            [[0x0f, 0x58, 0xc1, ...plain], true]]))
+        {
+            for (const width of [{}, { bits: /** @type {const} */ (64), space: 2 ** 33 }])
+            {
+                const { wasm } = regionModule({ at: 0x1000, code, hash: true, ...width,
+                    hostFeatures: { simd: true, tailCalls: true } });
+                assert.ok(WebAssembly.validate(/** @type {BufferSource} */ (wasm)));
+                const declared = bodiesOf(wasm).map(body=>declares(body, ValType.v128));
+                const used = bodiesOf(wasm).map(body=>[...instructionsOf(body)]
+                    .some(({ op })=>(op / 65536 | 0) === 0xfd));
+                assert.deepEqual(declared, used);
+                assert.equal(used.includes(true), vectors);
+            }
+        }
+    });
+
+/** The functions' bodies of a module, each its locals and then its code. @param {Uint8Array} wasm */
+function bodiesOf(wasm){
+    /** @type {Uint8Array[]} */
+    const bodies = [];
+    for (let at = 8; at < wasm.length;)
+    {
+        const id = wasm[at++];
+        const size = unsignedAt(wasm, at);
+        const end = size.at + size.value;
+        if (id === 10)
+        {
+            for (let next = unsignedAt(wasm, size.at).at; next < end;)
+            {
+                const { at: from, value: length } = unsignedAt(wasm, next);
+                next = from + length;
+                bodies.push(wasm.subarray(from, next));
+            }
+        }
+        at = end;
+    }
+    return bodies;
+}
+
+/** Whether a body declares a local of a type. @param {Uint8Array} body @param {number} type */
+function declares(body, type){
+    let { at, value: runs } = unsignedAt(body, 0);
+    let found = false;
+    for (; runs > 0; runs--)
+    {
+        ({ at } = unsignedAt(body, at));
+        found ||= body[at++] === type;
+    }
+    return found;
+}
+
+/** An unsigned number of a module and where it ends. @param {Uint8Array} bytes @param {number} at */
+function unsignedAt(bytes, at){
+    let value = 0;
+    for (let shift = 0; ; shift += 7)
+    {
+        const byte = bytes[at++];
+        value |= (byte & 0x7f) << shift;
+        if (byte < 0x80)
+        {
+            return { at, value };
+        }
+    }
+}

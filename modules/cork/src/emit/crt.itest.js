@@ -27,6 +27,7 @@ import { formRegion } from '../region.js';
 import { CRT_BODIES, CRT_DICTIONARY } from '../crt-dictionary.js';
 import { markFrameClosed } from '@bottlify/cellar';
 import { mmuAt, mmuBytes, nullFrameOf } from '../runtime/layout.js';
+import { mapOf } from '../runtime/transfer-checks.js';
 
 const PROGRAM = 0x8000;
 const FUNCTION = 0x9000;
@@ -463,7 +464,7 @@ test('a region that begins at a call made as the operation has an entry there: t
     m.write(STACK, u32(DATA));
     m.setReg('esp', STACK);
     const unit = m.translate(PROGRAM, { helpers });
-    const label = /** @type {number} */ (new Map(unit.translation.labels).get(PROGRAM));
+    const label = /** @type {number} */ (mapOf(unit.translation.labels).get(PROGRAM));
     assert.equal(unit.translation.cut.has(label), false, 'the block is an entry');
     const exit = m.runProgram(PROGRAM, { helpers });
     assert.equal(exit.kind, 3, 'ran to its hlt');

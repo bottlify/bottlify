@@ -14,6 +14,7 @@ import { bufferNow } from './buffer-now.js';
 import { compiledAs, eachKey } from './first-batch.js';
 import { keyOf } from './entries.js';
 import { heldTables } from './held-reader.js';
+import { moveRow, rowMessage, rowOk } from './batch-rows.js';
 import { relinkPages } from './emit-built.js';
 import { regionOfSummary } from './summary.js';
 import { instructionCount, releaseBlocks } from '../region.js';
@@ -26,7 +27,7 @@ export function createFirstAsked(state){
     const { codeShared, emitLayout, entries, facts, guestBytes, layout, leaveOut, memory,
         profiling, ramOf, read, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
-    const { barrenAdd, counts, dropped, formAt, formableFrom, freeTranslator, inFlight,
+    const { barrenAdd, counts, dropped, formAt, formableFrom, freeTranslator, candidates,
         precisionJob, precisionNow, refused, seamStops, stackPages, stamp } = rt;
     const registers = layout.bits === 64 ? 16 : 0;
     const claimed = createPagedWords(settings.run);
@@ -80,7 +81,7 @@ export function createFirstAsked(state){
     /** How a region made at an address now is compiled, the x87 parts for one that has some.
      * @param {number} eip @param {number} entryTop */
     const compiledNow = (eip, entryTop)=>({ ...precisionNow(eip, entryTop),
-        loose: rt.loose, wrapped: !rt.readsChecked, flat: !rt.mapped,
+        loose: rt.loose, wrapped: !rt.readsChecked, flat: !rt.mapped, byMap: rt.formsByMap(eip),
         checked: !settings.x87Shapes || rt.checkedKeys.has(keyOf(eip, entryTop)) });
 
     /** A candidate as the batch carries it until it is formed; one that runs and is formed
@@ -101,7 +102,9 @@ export function createFirstAsked(state){
                 stubs.add(page);
             }
         }
-        const fresh = compiledNow(-1, 0);
+        // A callee the translator adds is formed by the maps it is told of here, and no later one.
+        const mapped = rt.byRules ? rt.imageScans.told() : [];
+        const fresh = { ...compiledNow(-1, 0), mapped };
         return { fresh, request: {
             jobs: metas.map(one=>{
                 const { entry } = one.region;
@@ -120,6 +123,9 @@ export function createFirstAsked(state){
             ram: relinkPages(bufferNow(ramOf), layout, []),
             around: { buffer: memory.buffer,
                 held: settings.translateOnce === false ? null : tables(),
+                images: settings.functionStops === true ? rt.imageScans.told() : [],
+                stopBytes: settings.functionStopBytes,
+                switchOnce: settings.switchOnce === true,
                 seen: rt.seen === null ? null : rt.seenPlace,
                 stacks: !rt.loose || (emitLayout.codeBase ?? 0) !== 0 ? null
                     : codeShared === null ? { pages: [...stackPages] }
@@ -148,22 +154,25 @@ export function createFirstAsked(state){
      * @param {import('./first-batch.js').Formed} formed
      * @returns {{ metas: any[], batch: import('./emit-built.js').BuiltBatch }}
      */
-    const formedApart = (metas, fresh, store, batch, { firsts, stops })=>{
+    const formedApart = (metas, { mapped, ...fresh }, store, batch, { firsts, stops })=>{
         const kept = metas.filter(one=>one.first !== true);
         const known = kept.length;
-        const results = batch.results.slice(0, known);
+        const { rows } = batch;
         let made = known;
         counts.onceStops += stops.held;
         counts.unrunStops += stops.unrun;
+        counts.byFunction.stops += stops.byMap.stops;
+        counts.byFunction.stopped += stops.byMap.stopped;
         firsts.forEach((first, at)=>{
             const { entry, entryTop } = first;
-            const result = 'none' in first ? null : batch.results[made++];
+            const row = 'none' in first ? -1 : made++;
+            const ok = row >= 0 && rowOk(rows, row);
             const meta = metas[known + at];
             const replaces = meta?.replaces;
             if (replaces !== undefined)
             {
                 rt.noteUnformed(replaces, first.missed ?? []);
-                if ('none' in first || result === null || !result.ok
+                if ('none' in first || !ok
                     || !rt.regions.has(replaces))
                 {
                     // It runs on as it was, or is gone since.
@@ -173,11 +182,11 @@ export function createFirstAsked(state){
                 rt.noteFormedAnew(meta);
                 counts.reformsApart++;
             }
-            inFlight.delete(keyOf(entry, entryTop));
+            candidates.land(entry, entryTop);
             counts.firstsApart += Number(replaces === undefined);
-            if ('none' in first || result === null)
+            if ('none' in first)
             {
-                if ('none' in first && first.none === 'nothing')
+                if (first.none === 'nothing')
                 {
                     counts.firstsGone++;
                     if (nothingAt(entry))
@@ -191,10 +200,15 @@ export function createFirstAsked(state){
             {
                 refused[opcode] = (refused[opcode] ?? 0) + times;
             }
+            if (meta === undefined && rt.unrun.has(entry))
+            {
+                eachKey(first, key=>claims?.release(key));
+                return;
+            }
             // A callee the translator brought that the store holds is taken from there, next.
             const stored = meta === undefined && rt.recordThere(store, entry, entryTop);
             // Written since, or another batch's region answers for the address by now.
-            const region = stored || !result.ok && result.message === 'changed'
+            const region = stored || !ok && rowMessage(rows, row) === 'changed'
                 || replaces === undefined && entries.entryOf(entry, entryTop) >= 0 ? null
                 : regionOfSummary(entry, first.hash, first.summary, { read,
                     bytesOf: (start, end)=>guestBytes(start, end)
@@ -215,11 +229,16 @@ export function createFirstAsked(state){
             region.stops = first.stops;
             region.bases = first.bases;
             const as = meta ?? fresh;
-            kept.push({ ...as, ...compiledFlags(as, first.x87), first: false, region,
+            const address = entry + (emitLayout.codeBase ?? 0);
+            kept.push({ ...as, ...compiledFlags(as, first.x87),
+                byMap: meta === undefined ? mapped.some((/** @type {any} */ image)=>
+                    address >= image.from && address < image.end) : meta.byMap === true,
+                first: false, region,
                 entryTop, cached: null, stamp: stamp(region.pages), waited: false });
-            results.push(result);
+            moveRow(rows, row, kept.length - 1);
         });
-        return { metas: kept, batch: { ...batch, results } };
+        rows.count = kept.length;
+        return { metas: kept, batch };
     };
     /** @param {any} one @param {boolean} x87 */
     const compiledFlags = (one, x87)=>({ wide: x87 && one.wide === true,

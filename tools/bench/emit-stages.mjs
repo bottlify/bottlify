@@ -18,7 +18,8 @@ import { ownLayout, PAGE } from '../../modules/cork/src/runtime/layout.js';
 import { workspaceRun, WORKER_WORKSPACE_BYTES } from '../../modules/cork/src/emit/workspace.js';
 import { batchWords, readAnswer, readRequest, transferOf, writeAnswer, writeRequest }
     from '../../modules/cork/src/runtime/batch-record.js';
-import { CACHE_VERSION, moduleDigest, packRegion } from '../../modules/cork/src/runtime/cache.js';
+import { allOk, rowAt, rowOk } from '../../modules/cork/src/runtime/batch-rows.js';
+import { CACHE_VERSION, moduleDigest, packRegion, packWords } from '../../modules/cork/src/runtime/cache.js';
 import { relinkJob, relinkPages } from '../../modules/cork/src/runtime/emit-built.js';
 import { frame as framed } from '../../modules/cork/src/runtime/record-frame.js';
 import { storedFunctions } from '../../modules/cork/src/runtime/stored-functions.js';
@@ -60,13 +61,13 @@ function mark(stage){
  * @param {import('../../modules/cork/src/runtime/emit-built.js').BuiltBatch} batch
  * @param {import('../../modules/cork/src/runtime/emit-built.js').RelinkJob[]} list
  */
-function keepBatch(bodies, key, { module, results, options }, list){
+function keepBatch(bodies, key, { module, rows, options }, list){
     bodies.set(key, framed(packRegion({ module, labels: [], cut: [], entryTop: 0,
         instructions: 0 })));
-    results.forEach((result, i)=>result.ok && bodies.set(`${key}/${i}`, framed(packRegion({
-        ...result.region, module: new Uint8Array(0), moduleKey: key, options,
-        shape: { hash: list[i].hash, ...list[i].copies ? { copies: true } : {},
-            ...list[i].checked ? { checked: true } : {} } }))));
+    list.forEach((job, i)=>rowOk(rows, i) && bodies.set(`${key}/${i}`, framed(packWords(
+        rows.words, rowAt(rows, i), { moduleKey: key, options,
+            shape: { hash: job.hash, ...job.copies ? { copies: true } : {},
+                ...job.checked ? { checked: true } : {} } }))));
 }
 
 /** @type {Counts} */
@@ -362,7 +363,7 @@ function workload(bits, hooks){
                     stored);
                 ms += performance.now() - start;
                 mark('');
-                if (built.results.length !== batch.jobs.length || built.results.some(one=>!one.ok))
+                if (built.rows.count !== batch.jobs.length || !allOk(built.rows))
                 {
                     throw new Error(`${bits} ${arm} relink failed`);
                 }
@@ -419,7 +420,7 @@ function workload(bits, hooks){
                 const ram = relinkPages(guest.buffer, layout, pages.map(([page])=>page));
                 const batch = hooks.relink({ jobs: list, pages, form }, layout, HOST,
                     options);
-                if (batch.results.some(result=>!result.ok))
+                if (!allOk(batch.rows))
                 {
                     throw new Error('delivery not measured - failed job');
                 }
@@ -447,7 +448,7 @@ function workload(bits, hooks){
                     const built = hooks.relink(request, layout, HOST, options);
                     ms += performance.now() - start;
                     mark('');
-                    if (moduleDigest(built.module) !== batch.digest || built.results.some(r=>!r.ok))
+                    if (moduleDigest(built.module) !== batch.digest || !allOk(built.rows))
                     {
                         throw new Error('shared relink differs from copied pages');
                     }
@@ -489,7 +490,7 @@ function workload(bits, hooks){
                     executor += performance.now() - sent;
                     mark('');
                     if (!(reply.compiled instanceof WebAssembly.Module)
-                        || answer.results.length !== asked.jobs.length)
+                        || answer.rows.count !== asked.jobs.length)
                     {
                         throw new Error('delivery lost a result');
                     }

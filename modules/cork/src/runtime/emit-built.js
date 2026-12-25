@@ -23,47 +23,16 @@ import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
+import { RowWriter } from './batch-rows.js';
 import { FIRST_CALL_BYTES, copiesOf } from './compiled-ahead.js';
 import { createLiveBytes } from './live-bytes.js';
+import { exportNameOf } from './record-words.js';
 import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
-
-/**
- * @typedef {Object} BuiltRegion
- * @property {Uint8Array} module
- * @property {ArrayLike<number>} labels  each block's start and its label, one after another
- * @property {number[]} cut
- * @property {number} entryTop
- * @property {number} instructions
- * @property {[string, number][]} unsupported
- * @property {[string, number][]} refusals
- * @property {[string, number][]} relaxedReads
- * @property {number} x87RelaxedReads
- * @property {number} emitMs       milliseconds the emitter took
- * @property {number} encodeMs     milliseconds `toBytes` took
- */
-
-/**
- * @typedef {Object} BatchRegion  One region of a batch module.
- * @property {string} exportName   its function's export in the module
- * @property {ArrayLike<number>} labels  each block's start and its label, one after another
- * @property {ArrayLike<number>} [privateLabels]  likewise a copy's label and its guest address
- * @property {number[]} cut
- * @property {number[]} closed  the starts of the blocks inside its loops that have no entry
- *     (a structured region formed without copies)
- * @property {number} entryTop
- * @property {number} instructions
- * @property {[string, number][]} unsupported
- * @property {[string, number][]} refusals
- * @property {[string, number][]} relaxedReads  by opcode, the reads of a flag an instruction
- *     before them left undefined, outside `precise`
- * @property {number} x87RelaxedReads  x87 status-word reads that may see what a module that is
- *     not `precise` does not keep
- */
 
 /**
  * @typedef {Object} BuiltModule
  * @property {Uint8Array} module   every region of the batch, one function each
- * @property {({ ok: true, region: BatchRegion } | { ok: false, message: string })[]} results
+ * @property {import('./batch-rows.js').BatchRows} rows
  *     one per job, in order: a region the emitter failed on is left out of the module
  * @property {import('./compiled-ahead.js').Body[]} [bodies]  where it was emitted, its functions
  * @property {number} emitMs @property {number} encodeMs
@@ -96,7 +65,7 @@ function contextKey(layout, features, options, leaveOut){
         options.precise === true, options.place === true, options.profileCalls === true,
         options.atomic === true,
         options.resume === true, options.callReturn === true,
-        options.linkedCalls !== false, options.looseStacks === true,
+        options.looseStacks === true,
         options.checkReads === true, options.flat === true, options.expansion != null,
         options.crossTailCalls !== false, [...leaveOut].sort(),
         ...options.watchWrites ? ['watchWrites'] : []])
@@ -126,17 +95,6 @@ function optionsOf(text){
     return lastHash;
 }
 
-/** Pairs, one after another. @param {Iterable<[number, number]>} pairs */
-function flatOf(pairs){
-    /** @type {number[]} */
-    const flat = [];
-    for (const pair of pairs)
-    {
-        flat.push(pair[0], pair[1]);
-    }
-    return flat;
-}
-
 /**
  * Many regions in one module, one function each: a call from one region into
  * another of the same module is a call within one compiled module, and V8's
@@ -161,8 +119,7 @@ function flatOf(pairs){
  *     leaveOut?: Set<string> | string[], wide?: boolean, narrow?: boolean,
  *     precise?: boolean, profileCalls?: boolean, resume?: boolean,
  *     atomic?: boolean,
- *     callReturn?: boolean, linkedCalls?: boolean, crossTailCalls?: boolean,
- *     firstCallBytes?: number,
+ *     callReturn?: boolean, crossTailCalls?: boolean, firstCallBytes?: number,
  *     looseStacks?: boolean, checkReads?: boolean, flat?: boolean, watchWrites?: boolean,
  *     memory?: { shared?: boolean, maxPages?: number },
  *     expansion?: import('../emit/region.js').ExpansionNote | null,
@@ -206,12 +163,9 @@ function sameNumbers(one, other){
     return true;
 }
 
-/** @type {any[]} */
-const NOTHING = [];
-
-/** What a set or a map holds: most of a region's are empty, and answer one array.
- * @template T @param {Iterable<T> & { size: number }} of @returns {T[]} */
-const listOf = of=>(of.size === 0 ? NOTHING : [...of]);
+/** Those not writing a batch's rows now: a relink nested in another writes its own.
+ * @type {RowWriter[]} */
+const idleWriters = [];
 
 /**
  * A relink forms one miss at a time so only one region needs to fit.
@@ -243,7 +197,6 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
         profileCalls: options.profileCalls === true,
         resume: options.resume === true,
         callReturn: options.callReturn === true,
-        linkedCalls: options.linkedCalls !== false,
         looseStacks: options.looseStacks === true,
         checkReads: options.checkReads === true,
         watchWrites: options.watchWrites === true,
@@ -266,20 +219,23 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
             how[index] = what;
         }
     };
-    /** @param {number} index @returns {BuiltBatch['results'][number]} */
+    const rows = idleWriters.pop() ?? new RowWriter();
+    rows.begin(count);
+    /** @param {number} index */
     const changed = index=>{
         say(index, 'emitted: changed');
-        return { ok: false, message: 'changed' };
+        rows.failed(index, 'changed');
     };
     /** @type {import('./compiled-ahead.js').Body[]} */
     const bodies = [];
-    /** @type {BuiltBatch['results']} */
-    const results = Array.from({ length: count }, (_, index)=>{
+    /** @param {number} index */
+    const emit = index=>{
         options.progress?.(index);
         const job = jobAt(index);
         if (job === null)
         {
-            return changed(index);
+            changed(index);
+            return;
         }
         const { entryTop, checked, copies, precision, floats, ownWindows, frameFallback } = job;
         const { entry, hash } = 'region' in job ? job.region : job;
@@ -288,13 +244,11 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
             const found = replay?.take?.(index, under, m);
             let functionIndex;
             let copiesIndex = -1;
-            /** @type {Omit<BatchRegion, 'exportName'>} */
-            let built;
             if (typeof found === 'object')
             {
                 functionIndex = found.index;
                 copiesIndex = found.copies;
-                built = found.region;
+                rows.taken(index, found.words);
                 say(index, 'taken');
             }
             else
@@ -302,7 +256,8 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
                 const region = 'region' in job ? job.region : replay?.form(index);
                 if (!region || region.hash !== hash)
                 {
-                    return changed(index);
+                    changed(index);
+                    return;
                 }
                 say(index, `emitted: ${found}`);
                 // The emitter adds the function only once the region is written,
@@ -313,21 +268,9 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
                         ownWindows: ownWindows === true });
                 functionIndex = translation.functionIndex;
                 copiesIndex = translation.copiesIndex;
-                const { privateLabels } = translation;
-                built = {
-                    labels: flatOf(translation.labels),
-                    ...privateLabels ? { privateLabels: flatOf(privateLabels) } : {},
-                    cut: listOf(translation.cut),
-                    closed: listOf(translation.closed),
-                    entryTop: translation.entryTop,
-                    instructions: translation.instructions,
-                    unsupported: listOf(translation.unsupported),
-                    refusals: listOf(translation.refusals),
-                    relaxedReads: listOf(translation.relaxedReads),
-                    x87RelaxedReads: translation.x87RelaxedReads,
-                };
+                rows.emitted(index, translation);
             }
-            const exportName = `r${index}`;
+            const exportName = exportNameOf(index);
             m.exportFunction(exportName, functionIndex);
             functions[index] = functionIndex;
             // Named by its address, so a browser's CPU profile of the engine
@@ -348,18 +291,22 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
                 bodies.push({ name: copiesOf(exportName), bytes: length });
             }
             m.nameFunction(functionIndex, named);
-            return { ok: true, region: { exportName, ...built } };
         }
         catch (e){
-            return { ok: false,
-                message: (e instanceof Error ? e.message : String(e)).slice(0, 160) };
+            rows.failed(index, (e instanceof Error ? e.message : String(e)).slice(0, 160));
         }
-    });
+    };
+    for (let index = 0; index < count; index++)
+    {
+        emit(index);
+    }
     finishModule(context, functions);
     const encodedAt = clock();
     // Room before the bytes for the record the store keeps them as (`packRegion`).
     const module = m.toBytes(RECORD_ROOM);
-    return { module, results, bodies, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
+    const made = rows.end();
+    idleWriters.push(rows);
+    return { module, rows: made, bodies, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
         options: under, ...how ? { how } : {} };
 }
 
@@ -484,7 +431,7 @@ export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, 
     /** @type {ReturnType<typeof formShared> | undefined} */
     let lastShared;
     /** @type {Parameters<typeof formRegion>[2]} */
-    const forming = { ...form, workspace,
+    const forming = { ...form, workspace, once: true,
         // The pages the region was formed over are the translatable ones: a page
         // it was refused at is not among them.
         translatable(address){
@@ -535,27 +482,4 @@ export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, 
         stored?.release();
         idleDecoders.push(decoder);
     }
-}
-
-/**
- * One region alone in its module, exported as `r0`.
- *
- * @param {import('../region.js').Region} region
- * @param {number} entryTop
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
- *     armHost?: boolean }} features
- * @param {{ hash?: boolean, trapPort?: number,
- *     leaveOut?: Set<string> | string[] }} [options]
- * @returns {BuiltRegion}
- */
-export function emitBuilt(region, entryTop, layout, features, options = {}){
-    const batch = emitBatch([{ region, entryTop }], layout, features, options);
-    const [result] = batch.results;
-    if (!result.ok)
-    {
-        throw new Error(result.message);
-    }
-    const { emitMs, encodeMs } = batch;
-    return { module: batch.module, ...result.region, emitMs, encodeMs };
 }

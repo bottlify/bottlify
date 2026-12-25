@@ -79,7 +79,7 @@ import { IDENTITY, afterBlock, hasMm, isX87, slotOf, stackUse, stackUseRecord, s
 const F64 = Object.freeze({
     eq: 0x61, ne: 0x62, lt: 0x63, gt: 0x64, le: 0x65, ge: 0x66,
     abs: 0x99, neg: 0x9a, ceil: 0x9b, floor: 0x9c, trunc: 0x9d, nearest: 0x9e, sqrt: 0x9f,
-    add: 0xa0, sub: 0xa1, mul: 0xa2, div: 0xa3, copysign: 0xa6,
+    add: 0xa0, sub: 0xa1, mul: 0xa2, div: 0xa3, max: 0xa5, copysign: 0xa6,
     convertI32S: 0xb7, convertI64S: 0xb9, convertI64U: 0xba, promoteF32: 0xbb,
     reinterpretI64: 0xbf,
 });
@@ -262,10 +262,12 @@ function interned(kept, key, make){
 const KEPT = 4096;
 /** @type {Map<number, StackState>} */
 const STATES = new Map();
-/** @param {number} packed @returns {StackState} */
-const unpackState = packed=>interned(STATES, packed, at=>({ top: at & 7,
+/** @param {number} at @returns {StackState} */
+const stateOf = at=>({ top: at & 7,
     slot: Object.freeze([at >> 3 & 7, at >> 6 & 7, at >> 9 & 7, at >> 12 & 7, at >> 15 & 7,
-        at >> 18 & 7, at >> 21 & 7, at >> 24 & 7]) }));
+        at >> 18 & 7, at >> 21 & 7, at >> 24 & 7]) });
+/** @param {number} packed @returns {StackState} */
+const unpackState = packed=>interned(STATES, packed, stateOf);
 /** @param {StackState} a @param {StackState} b */
 export function sameState(a, b){
     if (a.top !== b.top)
@@ -632,9 +634,10 @@ const WRITTEN = [0, 0];
 const packShape = shape=>shape.held | shape.empty << 8 | (shape.c1 ? 1 << 16 : 0);
 /** @type {Map<number, Shape>} */
 const SHAPES = new Map([[0, NOTHING]]);
+/** @param {number} at @returns {Shape} */
+const shapeOf = at=>({ held: at & 0xff, empty: at >> 8 & 0xff, c1: (at & 1 << 16) !== 0 });
 /** @param {number} packed @returns {Shape} */
-const unpackShape = packed=>interned(SHAPES, packed, at=>({ held: at & 0xff,
-    empty: at >> 8 & 0xff, c1: (at & 1 << 16) !== 0 }));
+const unpackShape = packed=>interned(SHAPES, packed, shapeOf);
 /** Everything known: held, empty and C1 clear. */
 const EVERYTHING = 0x1ffff;
 
@@ -2732,6 +2735,41 @@ export function emitX87(e, instruction, flagsLive){
     }
 }
 
+/** The top stored, or the indefinite the guard found. @param {X87Context} cx @param {Operand} dst */
+function storeTop(cx, dst){
+    storeFloat(cx.e, dst, ()=>{
+        cx.b.localGet(st(cx, 0));
+        orIndefinite(cx);
+    });
+}
+
+/** Whether a quadword `fild` loaded is what is stored: no fault, and the top no NaN.
+ * @param {X87Context} cx @param {boolean} checkNaN */
+function pushExactHeld(cx, checkNaN){
+    const { b } = cx;
+    if (!cx.clear)
+    {
+        b.localGet(Local.t1).op(I32.eqz);
+    }
+    if (checkNaN)
+    {
+        b.localGet(st(cx, 0)).localGet(st(cx, 0)).op(F64.eq);
+        if (!cx.clear)
+        {
+            b.op(I32.and);
+        }
+    }
+}
+
+/** Whether a local's double is a signalling NaN: the all-ones exponent, quiet bit clear, a
+ * fraction. @param {E['b']} b @param {number} local */
+function pushSignals(b, local){
+    b.localGet(local).op(I64.reinterpretF64).i64const(0x7ff8000000000000n).op(I64.and)
+        .i64const(0x7ff0000000000000n).op(I64.eq);
+    b.localGet(local).op(I64.reinterpretF64).i64const(0xfffffffffffffn).op(I64.and)
+        .i64const(0n).op(I64.ne).op(I32.and);
+}
+
 /**
  * The lowering of one x87 instruction (`emitX87`), from its context.
  *
@@ -2879,10 +2917,7 @@ function emitForm(cx){
             }
             else
             {
-                storeFloat(e, dst, ()=>{
-                    b.localGet(st(cx, 0));
-                    orIndefinite(cx);
-                });
+                storeTop(cx, dst);
             }
             if (op === 'fstp')
             {
@@ -2899,33 +2934,19 @@ function emitForm(cx){
                 // that came with the value -- that is stored instead, as the
                 // rounding path does.
                 const checkNaN = (x.exactNaN & 1 << localOf(cx, 0)) !== 0;
-                const exact = ()=>{
-                    if (!cx.clear)
-                    {
-                        b.localGet(Local.t1).op(I32.eqz);
-                    }
-                    if (checkNaN)
-                    {
-                        b.localGet(st(cx, 0)).localGet(st(cx, 0)).op(F64.eq);
-                        if (!cx.clear)
-                        {
-                            b.op(I32.and);
-                        }
-                    }
-                };
                 prepare(e, dst);
                 noteStore(e, 8);
                 b.localGet(Local.addr).localGet(x.shadow[localOf(cx, 0)]);
                 if (!cx.clear || checkNaN)
                 {
                     b.i64const(-0x8000000000000000n);
-                    exact();
+                    pushExactHeld(cx, checkNaN);
                     b.select();
                 }
                 b.store('i64', ram(e));
                 if (!cx.clear || checkNaN)
                 {
-                    exact();
+                    pushExactHeld(cx, checkNaN);
                     b.op(I32.eqz);
                     e.openGuard('indefinite', EMPTY);
                     setStatus(cx, Status.IE);
@@ -3088,17 +3109,9 @@ function emitForm(cx){
             {
                 writeFloats(cx);
             }
-            if (precise)
-            {
-                // A negative other than -0 is invalid: IE, and the result is a NaN.
-                b.localGet(st(cx, 0)).f64const(0).op(F64.lt);
-                e.openGuard('negative', EMPTY);
-                setStatus(cx, Status.IE);
-                noteMade(cx, st(cx, 0), null);
-                e.close();
-            }
+            // A negative other than -0 is invalid.
             b.localGet(st(cx, 0)).localTee(x.temp).op(F64.sqrt);
-            hostNaN(cx, [x.temp]);
+            hostNaN(cx, [x.temp], true);
             byPrecision(cx);
             orIndefinite(cx);
             b.localSet(st(cx, 0));
@@ -3114,6 +3127,7 @@ function emitForm(cx){
         case 'frndint':
             guard(cx);
             roundLocal(e, st(cx, 0));
+            hostNaN(cx, [st(cx, 0)], true);
             orIndefinite(cx);
             b.localSet(st(cx, 0));
             dirty(cx, 0);
@@ -3124,7 +3138,7 @@ function emitForm(cx){
             // exponent past a double's range still lands where it should.
             guard(cx);
             // The guard's flag is t1: the scratch here is t0 and count.
-            // n = trunc(ST1) clamped to ±2100 (a NaN becomes 0 through the saturation).
+            // n = trunc(ST1) clamped to ±2100.
             b.localGet(st(cx, 1)).op(F64.trunc).f64const(2100).op(0xa4).f64const(-2100).op(0xa5)
                 .op(TRUNC_SAT_I32[0], [TRUNC_SAT_I32[1]]).localSet(Local.count);
             b.localGet(st(cx, 0));
@@ -3139,6 +3153,11 @@ function emitForm(cx){
                     .op(I64.shl).op(F64.reinterpretI64).op(F64.mul);
                 b.localGet(Local.count).localGet(Local.t0).op(I32.sub).localSet(Local.count);
             }
+            // By an infinity or by zero where ST1 is one, as 2 to the power is: 0 and an
+            // infinity the other way are invalid.
+            b.localGet(st(cx, 0)).localGet(st(cx, 1)).f64const(0).op(F64.max).op(F64.mul);
+            b.localGet(st(cx, 1)).op(F64.abs).f64const(Infinity).op(F64.lt).select();
+            ownNaN(cx, st(cx, 0), st(cx, 1));
             orIndefinite(cx);
             b.localSet(st(cx, 0));
             dirty(cx, 0);
@@ -3179,7 +3198,10 @@ function emitForm(cx){
                 .i64const(0x3ff0000000000000n).op(I64.or).op(F64.reinterpretI64).localSet(x.temp);
             e.close();
             b.else();
-            // The exponent: +inf of an infinity, the NaN itself of a NaN.
+            // The exponent: +inf of an infinity, the NaN itself, quieted, of a NaN.
+            b.localGet(x.temp).localGet(x.temp).op(F64.add);
+            hostNaN(cx, [st(cx, 0)], true);
+            b.localSet(x.temp);
             b.localGet(x.temp).f64const(Infinity).localGet(x.temp).localGet(x.temp).op(F64.ne)
                 .select().localSet(x.temp2);
             e.close();
@@ -3227,17 +3249,20 @@ function emitForm(cx){
                 dirty(cx, 0);
             }
             b.else();
-            // A NaN or an empty register: the indefinite in ST0 (and a push of
-            // it); out of range: C2 and nothing else.
-            b.localGet(x.temp).localGet(x.temp).op(F64.ne);
+            // A NaN: itself, quieted, in ST0 (and a push of it); an infinity, which is
+            // invalid, or an empty register: the indefinite so; out of range: C2 and nothing
+            // else.
+            b.localGet(x.temp).op(F64.abs).f64const(Infinity).op(F64.lt).op(I32.eqz);
             pushFault(cx).op(I32.or);
             e.openGuard('invalid', EMPTY);
-            indefinite(cx);
-            b.localSet(st(cx, 0));
+            b.localGet(x.temp).localGet(x.temp).op(F64.sub);
+            hostNaN(cx, [st(cx, 0)], true);
+            orIndefinite(cx);
+            b.localTee(x.temp).localSet(st(cx, 0));
             dirty(cx, 0);
             if (op === 'fsincos' || op === 'fptan')
             {
-                indefinite(cx);
+                b.localGet(x.temp);
                 push(cx);
             }
             b.else();
@@ -3258,6 +3283,7 @@ function emitForm(cx){
             // ST1 = atan2(ST1, ST0), then a pop.
             guard(cx);
             b.localGet(st(cx, 1)).localGet(st(cx, 0)).call(e.context.math.atan2);
+            ownNaN(cx, st(cx, 1), st(cx, 0));
             orIndefinite(cx);
             b.localSet(st(cx, 1));
             dirty(cx, 1);
@@ -3267,6 +3293,7 @@ function emitForm(cx){
         case 'f2xm1':
             guard(cx);
             b.localGet(st(cx, 0)).call(e.context.math.exp2m1);
+            ownNaN(cx, st(cx, 0));
             orIndefinite(cx);
             b.localSet(st(cx, 0));
             dirty(cx, 0);
@@ -3274,61 +3301,35 @@ function emitForm(cx){
         case 'fyl2x': case 'fyl2xp1':
         {
             // ST1 = ST1 * log2(ST0) (or of ST0 + 1), then a pop: a zero
-            // argument is a zero-divide, a negative one invalid.
+            // argument is a zero-divide, one below the domain invalid.
             const math = e.context.math;
-            // A NaN's logarithm is the NaN itself: the host's keeps no NaN's bits.
-            const logOfNaN = ()=>{
-                b.localGet(x.temp).localGet(x.temp2).localGet(x.temp).localGet(x.temp).op(F64.ne)
-                    .select().localSet(x.temp2);
-            };
             guard(cx);
             b.localGet(st(cx, 0)).localSet(x.temp);
+            if (op === 'fyl2x' && precise)
+            {
+                b.localGet(x.temp).f64const(0).op(F64.eq);
+                b.localGet(st(cx, 1)).op(F64.abs).f64const(Infinity).op(F64.lt).op(I32.and);
+                b.localGet(st(cx, 1)).f64const(0).op(F64.ne).op(I32.and);
+                pushFault(cx).op(I32.eqz).op(I32.and);
+                e.openIf('zero', EMPTY);
+                setStatus(cx, Status.ZE);
+                e.close();
+            }
+            b.localGet(x.temp);
             if (op === 'fyl2x')
             {
-                if (precise)
-                {
-                    b.localGet(x.temp).f64const(0).op(F64.eq);
-                    b.localGet(st(cx, 1)).op(F64.abs).f64const(Infinity).op(F64.lt).op(I32.and);
-                    b.localGet(st(cx, 1)).f64const(0).op(F64.ne).op(I32.and);
-                    pushFault(cx).op(I32.eqz).op(I32.and);
-                    e.openIf('zero', EMPTY);
-                    setStatus(cx, Status.ZE);
-                    e.close();
-                    b.localGet(x.temp).f64const(0).op(F64.lt);
-                    e.openGuard('negative', EMPTY);
-                    setStatus(cx, Status.IE);
-                    e.close();
-                }
-                // A negative argument's logarithm is the invalid operation's
-                // indefinite, not the host's NaN.
-                b.localGet(x.temp).call(math.log2).localSet(x.temp2);
-                indefinite(cx);
-                b.localGet(x.temp2).localGet(x.temp).f64const(0).op(F64.lt).select()
-                    .localSet(x.temp2);
-                logOfNaN();
-                b.localGet(st(cx, 1)).localGet(x.temp2).op(F64.mul);
-                noteIfMade(cx, st(cx, 1), x.temp);
-                hostNaN(cx, [st(cx, 1), x.temp2]);
+                b.call(math.log2);
             }
             else
             {
-                if (precise)
-                {
-                    b.localGet(x.temp).f64const(-1).op(F64.lt);
-                    e.openGuard('negative', EMPTY);
-                    setStatus(cx, Status.IE);
-                    e.close();
-                }
-                b.localGet(x.temp).call(math.log1p).f64const(Math.LN2).op(F64.div)
-                    .localSet(x.temp2);
-                indefinite(cx);
-                b.localGet(x.temp2).localGet(x.temp).f64const(-1).op(F64.lt).select()
-                    .localSet(x.temp2);
-                logOfNaN();
-                b.localGet(st(cx, 1)).localGet(x.temp2).op(F64.mul);
-                noteIfMade(cx, st(cx, 1), x.temp);
-                hostNaN(cx, [st(cx, 1), x.temp2]);
+                b.call(math.log1p).f64const(Math.LN2).op(F64.div);
             }
+            b.localSet(x.temp2);
+            // Below the domain the indefinite, not the host's NaN, whose sign is its own.
+            indefinite(cx);
+            b.localGet(st(cx, 1)).localGet(x.temp2).op(F64.mul);
+            b.localGet(x.temp).f64const(op === 'fyl2x' ? 0 : -1).op(F64.lt).select();
+            ownNaN(cx, st(cx, 1), x.temp);
             orIndefinite(cx);
             b.localSet(st(cx, 1));
             dirty(cx, 1);
@@ -3362,15 +3363,8 @@ function emitForm(cx){
             b.localGet(x.temp2).localGet(x.temp2).op(F64.ne).op(I32.or);
             pushFault(cx).op(I32.eqz).op(I32.and);
             e.openIf('nanOperand', EMPTY);
-            /** A signalling NaN in the local: the all-ones exponent, quiet bit clear, a fraction. */
-            const signals = (/** @type {number} */ local)=>{
-                b.localGet(local).op(I64.reinterpretF64).i64const(0x7ff8000000000000n).op(I64.and)
-                    .i64const(0x7ff0000000000000n).op(I64.eq);
-                b.localGet(local).op(I64.reinterpretF64).i64const(0xfffffffffffffn).op(I64.and)
-                    .i64const(0n).op(I64.ne).op(I32.and);
-            };
-            signals(x.temp);
-            signals(x.temp2);
+            pushSignals(b, x.temp);
+            pushSignals(b, x.temp2);
             b.op(I32.or);
             e.openIf('signalling', EMPTY);
             setStatus(cx, Status.IE);
@@ -4223,27 +4217,6 @@ function noteMade(cx, a, c){
 }
 
 /**
- * The result on the stack noted when it is a NaN made from numbers: for
- * what the host's `Math` computes, which hands its NaN out positive.
- *
- * @param {X87Context} cx
- * @param {number} a
- * @param {number | null} c
- */
-function noteIfMade(cx, a, c){
-    const { x, b, nanAt } = cx;
-    if (nanAt < 0)
-    {
-        return;
-    }
-    b.localTee(x.temp3).localGet(x.temp3).op(F64.ne);
-    b.if(EMPTY);
-    noteMade(cx, a, c);
-    b.end();
-    b.localGet(x.temp3);
-}
-
-/**
  * Pushes the QNaN indefinite.
  *
  * @param {X87Context} cx
@@ -4267,6 +4240,19 @@ function clearC1(cx){
     }
 }
 
+/** Which region met a stack fault first, entered at which top, and the stack as it found it.
+ * @param {X87Context} cx */
+function noteFault(cx){
+    const { e, b } = cx;
+    const at = cx.nanAt + NanRecord.FAULT_REGION;
+    noteFirst(cx, NanRecord.FAULT, ()=>{
+        atState(e.context, b).i32const(e.region.entry).storeAt('i32', at);
+        atState(e.context, b).i32const(e.entryTop).storeAt('i32', at + 4);
+        atState(e.context, b).localGet(Local.x87Empty).storeAt('i32', at + 8);
+        atState(e.context, b).localGet(Local.x87Top).storeAt('i32', at + 12);
+    });
+}
+
 /**
  * The stack-fault check: t1 (`pushFault`) is set when a source ST(i) is empty or a
  * push finds its register held, and IE and SF are raised. The
@@ -4284,7 +4270,7 @@ function clearC1(cx){
  * @param {boolean} [fill]
  */
 function guard(cx, fill = false){
-    const { e, x, b, precise, state, use, known, nanAt } = cx;
+    const { e, x, b, precise, state, use, known } = cx;
     const { sources, pushes } = use;
     cx.clear = false;
     let read = 0;
@@ -4316,10 +4302,14 @@ function guard(cx, fill = false){
     x.guards++;
     // A page an operand lies on faults before the stack does: the processor leaves the x87 as
     // it was, and the instruction is run again on it once the page is there.
-    const operand = e.current.operands.find(one=>one.kind === 'mem');
-    if (operand !== undefined)
+    const { operands } = e.current;
+    for (let k = 0; k < operands.length; k++)
     {
-        prepare(e, operand);
+        if (operands[k].kind === 'mem')
+        {
+            prepare(e, operands[k]);
+            break;
+        }
     }
     if (((read | (overflowChecked ? into : 0)) & known.stale) !== 0)
     {
@@ -4343,14 +4333,10 @@ function guard(cx, fill = false){
     b.localGet(Local.t1);
     e.openGuard('fault', EMPTY);
     setStatus(cx, Status.IE | Status.SF);
-    // Which region, entered at which top, and the stack as it found it.
-    noteFirst(cx, NanRecord.FAULT, ()=>{
-        const at = nanAt + NanRecord.FAULT_REGION;
-        atState(e.context, b).i32const(e.region.entry).storeAt('i32', at);
-        atState(e.context, b).i32const(e.entryTop).storeAt('i32', at + 4);
-        atState(e.context, b).localGet(Local.x87Empty).storeAt('i32', at + 8);
-        atState(e.context, b).localGet(Local.x87Top).storeAt('i32', at + 12);
-    });
+    if (cx.nanAt >= 0)
+    {
+        noteFault(cx);
+    }
     if (overflowChecked)
     {
         // An underflow of a source comes first: C1 says nothing of the push then.
@@ -4454,6 +4440,25 @@ function orIndefinite(cx){
     indefinite(cx);
     b.localGet(Local.t1).op(I32.eqz);
     b.select();
+}
+
+/**
+ * The result on the stack of what no operation of wasm's own made of its operands, answered as
+ * one is: where an operand is a NaN, what wasm's sum makes of them, as JavaScript does not
+ * carry a NaN's bits (`nan-bits.js`); any other NaN is the invalid operation's.
+ *
+ * @param {X87Context} cx @param {number} a @param {number} [c]  the locals of its operands
+ */
+function ownNaN(cx, a, c = a){
+    const { b } = cx;
+    b.localGet(a).localGet(c).op(F64.add);
+    b.localGet(a).localGet(a).op(F64.eq);
+    if (c !== a)
+    {
+        b.localGet(c).localGet(c).op(F64.eq).op(I32.and);
+    }
+    b.select();
+    hostNaN(cx, c === a ? [a] : [a, c], true);
 }
 
 /**
@@ -4747,7 +4752,12 @@ function loadFloat(e, operand, mode = 'checked'){
     {
         return;
     }
-    // A NaN hunt's record of a NaN read from memory, and the address it was read from.
+    noteLoaded(e, at);
+}
+
+/** A NaN hunt's record of a NaN read from memory, and the address it was read from.
+ * @param {E} e @param {number} at */
+function noteLoaded(e, at){
     const { b } = e;
     const value = e.x87.temp3;
     b.localTee(value).localGet(value).op(F64.ne);
@@ -4861,74 +4871,100 @@ function loadFloatValue(e, operand, mode = 'checked'){
  * @param {E} e @param {Operand} operand @param {() => void} pushValue
  */
 function storeFloat(e, operand, pushValue){
-    const { b } = e;
     prepare(e, operand, throughOf(e, operand));
     noteStore(e, operand.size);
-    const at = e.context.precise === true ? e.layout.nanFirst ?? -1 : -1;
-    if (at >= 0)
+    if (e.context.precise === true)
     {
-        // A NaN hunt's record of a NaN stored, and the address it went to.
-        const value = e.x87.temp3;
-        pushValue();
-        b.localTee(value).localGet(value).op(F64.ne);
-        b.if(EMPTY);
-        noteEvent(e, NanRecord.STORE, ()=>{
-            atState(e.context, b).localGet(Local.addr)
-                .storeAt('i32', at + NanRecord.STORE + 8);
-        });
-        b.end();
-        pushValue = ()=>b.localGet(value);
+        storePrecise(e, operand, pushValue);
+        return;
     }
     if (operand.size === 10)
     {
-        pushValue();
-        b.localGet(Local.addr);
-        placedAddress(e);
-        b.call(/** @type {number} */ (e.context.f64ToF80));
-        return;
-    }
-    if (e.context.precise === true)
-    {
-        // A signalling NaN stored to a single or a double raises IE and goes
-        // out quiet (the SDM's FST); the extended format takes it as it is.
-        const value = e.x87.temp;
-        pushValue();
-        b.localSet(value);
-        b.localGet(value).op(I64.reinterpretF64).i64const(0x7ff8000000000000n).op(I64.and)
-            .i64const(0x7ff0000000000000n).op(I64.eq);
-        b.localGet(value).op(I64.reinterpretF64).i64const(0xfffffffffffffn).op(I64.and)
-            .i64const(0n).op(I64.ne).op(I32.and);
-        e.openGuard('signalling', EMPTY);
-        b.localGet(Local.x87Status).i32const(Status.IE).op(I32.or).localSet(Local.x87Status);
-        b.localGet(value).op(I64.reinterpretF64).i64const(0x0008000000000000n).op(I64.or)
-            .op(F64.reinterpretI64).localSet(value);
-        e.close();
-        pushValue = ()=>b.localGet(value);
-    }
-    if (operand.size === 4 && e.context.precise === true)
-    {
-        // A nonzero value below the smallest normal single underflows: UE
-        // (masked: the store still happens, denormal or zero).
-        pushValue();
-        b.localSet(e.x87.temp);
-        b.localGet(e.x87.temp).op(F64.abs).f64const(2 ** -126).op(F64.lt);
-        b.localGet(e.x87.temp).f64const(0).op(F64.ne).op(I32.and);
-        e.openGuard('underflow', EMPTY);
-        b.localGet(Local.x87Status).i32const(Status.UE).op(I32.or).localSet(Local.x87Status);
-        e.close();
-        b.localGet(Local.addr).localGet(e.x87.temp).op(F32.demoteF64)
-            .store('f32', ram(e));
+        storeExtended(e, pushValue);
         return;
     }
     // Off esp, the displacement the store's own offset, as an integer store's.
     const offset = accessAddress(e, operand);
     pushValue();
+    storeValue(e, operand, offset);
+}
+
+/** @param {E} e @param {Operand} operand @param {number} offset */
+function storeValue(e, operand, offset){
     if (operand.size === 4)
     {
-        b.op(F32.demoteF64).store('f32', ramAt(offset));
+        e.b.op(F32.demoteF64).store('f32', ramAt(offset));
         return;
     }
-    b.store('f64', ramAt(offset));
+    e.b.store('f64', ramAt(offset));
+}
+
+/** @param {E} e @param {() => void} pushValue */
+function storeExtended(e, pushValue){
+    pushValue();
+    e.b.localGet(Local.addr);
+    placedAddress(e);
+    e.b.call(/** @type {number} */ (e.context.f64ToF80));
+}
+
+/** A NaN hunt's record of a NaN stored, and the address it went to; what pushes the value again.
+ * @param {E} e @param {number} at @param {() => void} pushValue @returns {() => void} */
+function noteStored(e, at, pushValue){
+    const { b } = e;
+    const value = e.x87.temp3;
+    pushValue();
+    b.localTee(value).localGet(value).op(F64.ne);
+    b.if(EMPTY);
+    noteEvent(e, NanRecord.STORE, ()=>{
+        atState(e.context, b).localGet(Local.addr).storeAt('i32', at + NanRecord.STORE + 8);
+    });
+    b.end();
+    return ()=>b.localGet(value);
+}
+
+/** `storeFloat` where nothing is relaxed: the exceptions a store raises, a NaN hunt's record.
+ * @param {E} e @param {Operand} operand @param {() => void} pushValue */
+function storePrecise(e, operand, pushValue){
+    const { b } = e;
+    const at = e.layout.nanFirst ?? -1;
+    if (at >= 0)
+    {
+        pushValue = noteStored(e, at, pushValue);
+    }
+    if (operand.size === 10)
+    {
+        storeExtended(e, pushValue);
+        return;
+    }
+    // A signalling NaN stored to a single or a double raises IE and goes
+    // out quiet (the SDM's FST); the extended format takes it as it is.
+    const quieted = e.x87.temp;
+    pushValue();
+    b.localSet(quieted);
+    pushSignals(b, quieted);
+    e.openGuard('signalling', EMPTY);
+    b.localGet(Local.x87Status).i32const(Status.IE).op(I32.or).localSet(Local.x87Status);
+    b.localGet(quieted).op(I64.reinterpretF64).i64const(0x0008000000000000n).op(I64.or)
+        .op(F64.reinterpretI64).localSet(quieted);
+    e.close();
+    if (operand.size === 4)
+    {
+        // A nonzero value below the smallest normal single underflows: UE
+        // (masked: the store still happens, denormal or zero).
+        // Changes nothing: goes with the next version of the stored code (`CACHE_VERSION`).
+        b.localGet(quieted).localSet(quieted);
+        b.localGet(quieted).op(F64.abs).f64const(2 ** -126).op(F64.lt);
+        b.localGet(quieted).f64const(0).op(F64.ne).op(I32.and);
+        e.openGuard('underflow', EMPTY);
+        b.localGet(Local.x87Status).i32const(Status.UE).op(I32.or).localSet(Local.x87Status);
+        e.close();
+        b.localGet(Local.addr).localGet(quieted).op(F32.demoteF64)
+            .store('f32', ram(e));
+        return;
+    }
+    const offset = accessAddress(e, operand);
+    b.localGet(quieted);
+    storeValue(e, operand, offset);
 }
 
 /**

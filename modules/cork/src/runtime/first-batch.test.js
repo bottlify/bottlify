@@ -16,13 +16,14 @@ import { createMemory } from '@bottlify/cellar';
 import { machine, observe, piece, random, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
 import { moduleDigest } from './cache.js';
-import { createClaims, ticketOf } from './claims.js';
+import { PATIENCE_MS, createClaims, ticketOf } from './claims.js';
 import { formBatch } from './first-batch.js';
 import { relinkBatch, relinkPages } from './emit-built.js';
 import { createLiveBytes } from './live-bytes.js';
 import { ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js';
 import { PageFlag } from './pages.js';
 import { formRegion } from '../region.js';
+import { resultOf, resultsOf } from '../testing/batch-results.fixture.js';
 
 /** @returns {Promise<any>} */
 const runOf = ()=>createMemory({ memory: { hot: 64 << 20 } });
@@ -85,7 +86,8 @@ for (const seed of [31, 32, 33])
         async()=>{
             const { writes, starts, callees } = callingLoops(seed);
             const run = async(/** @type {object} */ config, /** @type {boolean} */ shared)=>{
-                const m = machine({ callTargets: true, predictAfter: 32, ...config }, { shared });
+                const m = machine({ callTargets: true, predictAfter: 32, reformWait: 0,
+                    ...config }, { shared });
                 const figures = ()=>/** @type {any} */ (m.runtime.diagnostics());
                 try
                 {
@@ -197,6 +199,7 @@ for (const seed of [41, 42, 43])
 }
 
 test('a loop met while the region it is in is with a translator is not made twice', async()=>{
+    let once = 0;
     for (let round = 0; round < 6; round++)
     {
         const m = machine({ worker: true, translators: 2, batchRegions: 1, maxBatchRegions: 1,
@@ -208,6 +211,7 @@ test('a loop met while the region it is in is with a translator is not made twic
             m.write(0x2000, code);
             // Both asked for at once: whichever is made first, the other's place answers for it.
             const order = round % 2 ? [0x2000 + loop, 0x2000] : [0x2000, 0x2000 + loop];
+            const askedAt = performance.now();
             for (const at of order)
             {
                 m.runtime.noteHot(at, 0, 64);
@@ -218,7 +222,12 @@ test('a loop met while the region it is in is with a translator is not made twic
             assert.ok(firstsApart >= 1);
             if (order[0] === 0x2000)
             {
-                assert.equal(regions, 1, `round ${round}: the loop is the first region's`);
+                // The second translator waits for the first so long and no longer: where a
+                // busy machine wakes that one later, the loop is made of its own too.
+                const waited = performance.now() - askedAt;
+                assert.ok(regions === 1 || waited > PATIENCE_MS,
+                    `round ${round}: ${regions} regions in ${waited} ms`);
+                once += regions === 1 ? 1 : 0;
             }
         }
         finally
@@ -226,6 +235,7 @@ test('a loop met while the region it is in is with a translator is not made twic
             await m.runtime.flush();
         }
     }
+    assert.ok(once > 0, 'the loop is the first region\'s');
 });
 
 test('a page shut only while a translator looked leaves its code to be translated', async()=>{
@@ -335,20 +345,20 @@ test('what is written as a translator reads it costs a region, not an answer', (
         // when read anew where nothing was.
         const again = relinkBatch({ jobs, ram: { ...ram, pages: read }, form: { maxBlocks: 128 } },
             layout, { simd: true, tailCalls: true }, {}, undefined, over);
-        assert.ok(again.results.every(one=>one.ok || one.message !== 'changed'));
+        assert.ok(resultsOf(again).every(one=>one.ok || one.message !== 'changed'));
         // What a later writing changed is not emitted, and all the rest is.
-        const { results, module } = relinkBatch({ jobs, ram: { ...ram, pages: read },
+        const anew = relinkBatch({ jobs, ram: { ...ram, pages: read },
             form: { maxBlocks: 128 } }, layout, { simd: true, tailCalls: true });
-        if (results.every(one=>one.ok))
+        if (resultsOf(anew).every(one=>one.ok))
         {
-            assert.equal(moduleDigest(again.module), moduleDigest(module));
+            assert.equal(moduleDigest(again.module), moduleDigest(anew.module));
             unchanged++;
         }
         jobs.forEach((job, i)=>{
             const now = formRegion(createLiveBytes(ram, null).read, job.entry, { maxBlocks: 128,
                 stops: job.stops, translatable: address=>
                     /** @type {number[]} */ (job.formable).includes(address >>> 12) });
-            const result = results[i];
+            const result = resultOf(anew.rows, i);
             assert.equal(result.ok || result.message !== 'changed', now.hash === job.hash,
                 `round ${round}, the region at ${job.entry.toString(16)}`);
             changed += now.hash === job.hash ? 0 : 1;

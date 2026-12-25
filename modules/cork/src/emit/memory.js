@@ -192,7 +192,7 @@ export function pastRun(e, width, at = e.width.bits === 64 ? windowLocal(e) : Lo
  * @param {{ wrap?: number }} layout
  */
 export function wrapMask(b, layout){
-    b.i32const(0).load('i32', { offset: /** @type {number} */ (layout.wrap) });
+    b.i32const(0).loadAt('i32', /** @type {number} */ (layout.wrap));
 }
 
 /**
@@ -257,14 +257,6 @@ function loadFlags(e, table, type){
     }
     return b.loadAt(type, table);
 }
-
-/**
- * Stores whose code note `checkAccess` already made, by the instruction they
- * belong to: `noteStore` for that instruction only keeps the undo log.
- *
- * @type {WeakMap<E, object>}
- */
-const noted = new WeakMap();
 
 /**
  * With the address of a `size`-byte access in `addr`: reads the page flags
@@ -393,7 +385,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         e.openGuard('maybeCode', EMPTY);
         noteCodeStore(e, size);
         e.close();
-        noted.set(e, e.current);
+        e.noted = e.current;
     }
     e.close();
     if (e.frames !== null && e.frames.armed < 0)
@@ -421,6 +413,29 @@ function armKnown(e, stack, fixed, size){
     }
 }
 
+/** Whether a frame's entry says it is paged out. @param {E} e @param {number} entry */
+function entryAway(e, entry){
+    entryOf(e, entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
+}
+
+/**
+ * The exit of an access of `size` bytes that leaves: bytes past a page's end are held, for the
+ * interpreter to make or fault byte by byte; an access inside one page faults.
+ *
+ * @param {E} e @param {number} size
+ */
+function pushFaultOf(e, size){
+    const { b } = e;
+    if (size === 1)
+    {
+        b.i32const(Exit.FAULT | 13 << 8);
+        return;
+    }
+    b.i32const(Exit.UNTRANSLATED | HELD << 8).i32const(Exit.FAULT | 13 << 8);
+    crossesPage(e, size);
+    b.select();
+}
+
 /**
  * The frame's entry for an access of `size` bytes at `addr`, loaded once and armed
  * for it (`roadmap/mmu.md`): bits down, the delta itself. A frame paged out faults;
@@ -442,7 +457,6 @@ function takeFrameEntry(e, size, testPages, whole){
     // CHECK, its page or the next one closed. With no seam the next frame lies after this one
     // and the access goes on: held there, it would leave for the interpreter at every turn.
     // Away has CHECK too, so a seam alone, as a stack's last frame has, asks one thing.
-    const away = ()=>entryOf(e, entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
     if (size > 1)
     {
         // The compare's one bit, against SEAM moved to it.
@@ -457,12 +471,12 @@ function takeFrameEntry(e, size, testPages, whole){
         loadFlags(e, pageFlagsAt(e.layout), size > 1 ? 'i32_16u' : 'i32_8u')
             .i32const(size > 1 ? e.context.shut * 0x0101 : e.context.shut)
             .op(I32.and);
-        away();
+        entryAway(e, entry);
         b.op(I32.or).else().i32const(0).end();
     }
     else
     {
-        away();
+        entryAway(e, entry);
     }
     if (size > 1)
     {
@@ -487,18 +501,7 @@ function takeFrameEntry(e, size, testPages, whole){
     e.blockRetired--;
     e.charge();
     b.i32const(guestOf(eip)).localSet(Local.eip);
-    // Bytes past a page's end are held, for the interpreter to make or fault byte by byte;
-    // an access inside one page faults.
-    e.exitWithKind(Exit.FAULT, 0, e.flagsLiveAt(eip), ()=>{
-        if (size === 1)
-        {
-            b.i32const(Exit.FAULT | 13 << 8);
-            return;
-        }
-        b.i32const(Exit.UNTRANSLATED | HELD << 8).i32const(Exit.FAULT | 13 << 8);
-        crossesPage(e, size);
-        b.select();
-    });
+    e.exitWithKind(Exit.FAULT, 0, e.flagsLiveAt(eip), pushFaultOf, size);
     e.blockRetired++;
     e.close();
     if (nextPage)
@@ -541,8 +544,8 @@ function crossesPage(e, width){
  * @param {E} e
  */
 export function loadEntry(e){
-    return e.b.load(e.layout.entryBytes === 8 ? 'i64' : 'i32',
-        { offset: /** @type {NonNullable<E['frames']>} */ (e.frames).at });
+    return e.b.loadAt(e.layout.entryBytes === 8 ? 'i64' : 'i32',
+        /** @type {NonNullable<E['frames']>} */ (e.frames).at);
 }
 
 /** The loaded entry on the stack made its low 32 bits, where its bits are. @param {E} e */
@@ -646,9 +649,9 @@ export function noteStore(e, size){
         }
         return;
     }
-    if (noted.get(e) === e.current)
+    if (e.noted === e.current)
     {
-        noted.delete(e);
+        e.noted = null;
         return;
     }
     // `checkAccess` left both pages' flags in `pflags`, and a store to a page
@@ -700,41 +703,56 @@ function noteCodeStore(e, size){
     if (span !== undefined)
     {
         // A space's span, as quadwords at a place of its own.
-        /** @param {() => void} value @param {number | import('../wasm/encoder.js').Placed} at */
-        const higher64 = (value, at)=>{
-            const offset = fixedAt(b, at);
-            value();
-            fixedAt(b, at);
-            b.loadAt('i64', offset);
-            value();
-            fixedAt(b, at);
-            b.loadAt('i64', offset).op(I64.gtU);
-            b.select().storeAt('i64', offset);
-        };
-        higher64(()=>b.localGet(Local.addr).widenGuest().i64const(-1n).op(I64.xor), span);
-        higher64(()=>b.localGet(Local.addr).widenGuest().i64const(size).op(I64.add),
-            offsetPast(span, 8));
-        e.close();
-        e.staleCheck = true;
-        return;
+        higher64(e, 0, span);
+        higher64(e, size, offsetPast(span, 8));
     }
-    const low = e.layout.tables + Tables.STALE_LOW;
-    const end = e.layout.tables + Tables.STALE_END;
-    // Unsigned maxima of the complemented lowest byte and of the end, each
-    // read twice: no scratch local is free across every store's emission.
-    const higher = (/** @type {() => void} */ value, /** @type {number} */ offset)=>{
-        atTables(e.context, b);
-        value();
-        atTables(e.context, b).loadAt('i32', offset);
-        value();
-        atTables(e.context, b).loadAt('i32', offset).op(I32.gtU);
-        b.select().storeAt('i32', offset);
-    };
-    higher(()=>b.localGet(Local.addr).i32const(-1).op(I32.xor), low);
-    higher(()=>b.localGet(Local.addr).i32const(size).op(I32.add), end);
+    else
+    {
+        higher32(e, 0, e.layout.tables + Tables.STALE_LOW);
+        higher32(e, size, e.layout.tables + Tables.STALE_END);
+    }
     e.close();
     e.staleCheck = true;
 }
+
+/**
+ * The unsigned maximum of the word at `offset` and a store's end, or for a `size` of 0 its
+ * lowest byte complemented, kept there. The value is made twice: no scratch local is free
+ * across every store's emission.
+ *
+ * @param {E} e @param {number} size @param {number} offset
+ */
+function higher32(e, size, offset){
+    const { b } = e;
+    atTables(e.context, b);
+    staleBound32(b, size);
+    atTables(e.context, b).loadAt('i32', offset);
+    staleBound32(b, size);
+    atTables(e.context, b).loadAt('i32', offset).op(I32.gtU);
+    b.select().storeAt('i32', offset);
+}
+
+/** @param {Body} b @param {number} size */
+const staleBound32 = (b, size)=>(size === 0 ? b.localGet(Local.addr).i32const(-1).op(I32.xor)
+    : b.localGet(Local.addr).i32const(size).op(I32.add));
+
+/** `higher32` of a space's quadwords.
+ * @param {E} e @param {number} size @param {number | import('../wasm/encoder.js').Placed} at */
+function higher64({ b }, size, at){
+    const offset = fixedAt(b, at);
+    staleBound64(b, size);
+    fixedAt(b, at);
+    b.loadAt('i64', offset);
+    staleBound64(b, size);
+    fixedAt(b, at);
+    b.loadAt('i64', offset).op(I64.gtU);
+    b.select().storeAt('i64', offset);
+}
+
+/** @param {Body} b @param {number} size */
+const staleBound64 = (b, size)=>(size === 0
+    ? b.localGet(Local.addr).widenGuest().i64const(-1n).op(I64.xor)
+    : b.localGet(Local.addr).widenGuest().i64const(size).op(I64.add));
 
 /**
  * Adds the helper `codeHit(address) -> 0|1`: whether the byte lies in
@@ -4101,6 +4119,17 @@ export function inFrame(e, pointer, emit){
     }
 }
 
+/** `placedAddress` of an address in the frame `takeFrame` took for `pointer`.
+ * @param {E} e @param {number} pointer */
+export function placedIn(e, pointer){
+    if (e.frames !== null)
+    {
+        e.frames.armed = e.frameDelta(pointer);
+    }
+    placedAddress(e);
+    unarm(e);
+}
+
 /**
  * The end of the addresses the code may fix a read at: every 32-bit one where the frame
  * table and the page flags answer for each, the RAM's end where the memory is the RAM.
@@ -4153,7 +4182,7 @@ export function leadOf(e, to, from){
         b.localGet(pointer);
         if (e.frames !== null)
         {
-            inFrame(e, pointer, ()=>placedAddress(e));
+            placedIn(e, pointer);
         }
     }
     if (e.frames !== null && e.layout.address === 'i64')
@@ -4193,6 +4222,11 @@ export function armStack(e){
     }
 }
 
+/** The guest page an address the code fixes lies on: a RIP-relative address of a code block past
+ * 4 GiB names a frame past 65 535. @param {E} e @param {number} at */
+const pageAt = (e, at)=>(e.space !== null ? Math.floor(at / 4096) & spacePagesMask(e.layout)
+    : Math.floor(at / 4096));
+
 /**
  * The next access is of `size` bytes at `address`, which the code fixes: it
  * adds its frame's delta, loaded where the registers are (`fixedFrameDelta`),
@@ -4204,11 +4238,8 @@ export function armFixed(e, address, size){
     if (!(e.frameFallback & 2) && e.frames !== null && e.frames.armed < 0
         && (address & 0xffff) <= 0x10000 - size)
     {
-        // A RIP-relative address of a code block past 4 GiB names a frame past 65 535.
-        const page = (/** @type {number} */ at)=>(e.space !== null
-            ? Math.floor(at / 4096) & spacePagesMask(e.layout) : Math.floor(at / 4096));
         e.frames.armed = e.fixedFrameDelta(Math.floor(address / 0x10000),
-            [page(address), page(address + size - 1)]);
+            [pageAt(e, address), pageAt(e, address + size - 1)]);
     }
 }
 
@@ -4245,6 +4276,11 @@ export function fixedFrameMiss(e, local, pages){
     b.else().i32const(0).end();
 }
 
+/** How `checkAccess` tests a stack access: a dword's address, rsp's low half, the whole of it. */
+const STACK_32 = Object.freeze({ window: false, whole: false });
+const STACK_LOW = Object.freeze({ window: false, whole: true });
+const STACK_WIDE = Object.freeze({ window: true, whole: true });
+
 /**
  * Sets `addr` to the stack pointer and checks a `size`-byte access there.
  *
@@ -4280,7 +4316,7 @@ export function stackAccess(e, size){
     }
     e.stackNext = true;
     // rsp's low half has no window to test.
-    checkAccess(e, size, { window: e.width.bits === 64 && !low, whole: e.width.bits === 64 });
+    checkAccess(e, size, e.width.bits !== 64 ? STACK_32 : low ? STACK_LOW : STACK_WIDE);
 }
 
 /**

@@ -71,6 +71,7 @@ export function observedBytes(read, chunks = []){
  */
 export function createLiveBytes(ram, given, chunks = []){
     const memory = new Uint8Array(ram.buffer);
+    const view = new DataView(ram.buffer);
     // Held, and by `byteLength`: V8 13.6 can take a `length` of 2 GiB for a negative one
     // (`tools/checks/check-view-lengths.mjs`), and code would be read as zeros.
     const end = memory.byteLength;
@@ -86,7 +87,7 @@ export function createLiveBytes(ram, given, chunks = []){
             lastPage = page;
             // A page past the memory - an import slot that names nowhere - is zeros.
             const physical = given === null || given.has(page)
-                ? readableFrameOffset(memory, ram, ram.codeBase + page * 4096, 4096) : null;
+                ? readableFrameOffset(view, ram, ram.codeBase + page * 4096, 4096) : null;
             const at = physical === null ? -1 : ram.ramBase + physical;
             lastAt = at + 4096 <= end ? at : -1;
         }

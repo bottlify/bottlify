@@ -16,7 +16,8 @@
  */
 
 import { createHotWaits } from './hot-waits.js';
-import { ANY_TOP, keyOf } from './entries.js';
+import { Candidates, bucketOf } from './candidates.js';
+import { ANY_TOP } from './entries.js';
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
@@ -26,77 +27,8 @@ export function createQueue(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { settings } = /** @type {import('./state.js').Base} */ (state);
     const { counts } = rt;
-    /** @type {Map<number, number>} candidates not yet formed: key(eip, top) -> eip */
-    const queue = new Map();
-    /** The candidates by heat: bucket b holds the ones whose heat (the
-     * interpreter's visit count under cork, 0 from the sampler) is in
-     * [2^b, 2^(b+1)), the last bucket everything from 256 up; each in arrival
-     * order. A batch takes the hottest first, so a loader's run-twice code
-     * waits behind the loop it ran a thousand times, and the queue is capped:
-     * past `maxQueued` the coldest, oldest candidate is evicted -- the
-     * interpreter keeps counting it and notes it again should it get hot.
-     * @type {Map<number, number>[]} */
-    const buckets = Array.from({ length: 9 }, ()=>new Map());
-    /** The bucket from which a waiting candidate is hot (met eight times or more while it waits). */
-    const HOT_BUCKET = 3;
-    /** @type {Map<number, number>} key -> its bucket */
-    const heatOf = new Map();
-    /** @param {number} hotness */
-    const bucketOf = hotness=>{
-        let b = 0;
-        let h = hotness >>> 1;
-        while (h > 0 && b < 8)
-        {
-            b++;
-            h >>>= 1;
-        }
-        return b;
-    };
-    /** Removes a candidate from the queue and its bucket. @param {number} key */
-    const unqueue = key=>{
-        queue.delete(key);
-        const b = heatOf.get(key);
-        if (b !== undefined)
-        {
-            buckets[b].delete(key);
-            heatOf.delete(key);
-        }
-    };
-    /** Adds a candidate at its heat, evicting the coldest when the queue is full.
-     * @param {number} key @param {number} eip @param {number} hotness */
-    const enqueue = (key, eip, hotness)=>{
-        if (queue.size >= settings.maxQueued)
-        {
-            for (const bucket of buckets)
-            {
-                if (bucket.size > 0)
-                {
-                    const [oldest] = bucket.keys();
-                    unqueue(oldest);
-                    dropKey(oldest);
-                    counts.queueEvictions++;
-                    break;
-                }
-            }
-        }
-        const b = bucketOf(hotness);
-        noteWay(eip, 'queued');
-        queue.set(key, eip);
-        buckets[b].set(key, eip);
-        heatOf.set(key, b);
-        noteKey(key);
-    };
-    /** @type {Map<number, number>} key(eip, top) -> eip of a candidate a region
-     * formed nothing at, until its page moves. Per top: a region that formed
-     * nothing at one top says nothing about a region for another -- the entry
-     * block a top compiles empty is emptiness for that top alone. */
-    const barren = new Map();
-    /** @type {Map<number, Set<number>>} page -> the queue/barren keys on it.
-     * A host write invalidates its page every time, and copying two whole maps
-     * per write (a loading run's writes are thousands a second) was the cost;
-     * this clears a page's own keys instead. */
-    const pageKeys = new Map();
-    // Most host writes miss both maps. Keep one bit per map and page to skip them.
+    // Most host writes meet no page with a region or a key. Keep one bit per page for each to
+    // skip them.
     const marks = new Uint8Array((1 << 20) / 4);
     /** @param {number} page @param {number} flag */
     const watch = (page, flag)=>{ marks[page >>> 2] |= flag << ((page & 3) * 2); };
@@ -110,42 +42,33 @@ export function createQueue(state){
         { layer: 'cork', purpose: 'page watch table' }, marks.buffer);
     const WATCH_REGIONS = 1;
     const WATCH_KEYS = 2;
-    /** @param {number} key */
-    // A key is eip * 16 + top, past 2^32 for an address above 256 MB, so its
-    // page is a division rather than a shift, which would wrap there.
-    const pageOfKey = key=>Math.floor(key / 65536);
-    /** @param {number} key */
-    const noteKey = key=>{
-        const page = pageOfKey(key);
-        let keys = pageKeys.get(page);
-        if (!keys)
+    /**
+     * The candidates by heat (the interpreter's visit count under cork, 0 from the sampler), each
+     * bucket in arrival order. A batch takes the hottest first, so a loader's run-twice code
+     * waits behind the loop it ran a thousand times, and the queue is capped: past `maxQueued`
+     * the coldest, oldest candidate is evicted - the interpreter keeps counting it and notes it
+     * again should it get hot. Barren is per top: a region that formed nothing at one top says
+     * nothing about a region for another.
+     */
+    const candidates = new Candidates(settings.run,
+        (page, noted)=>(noted ? watch : unwatch)(page, WATCH_KEYS));
+    /** The bucket from which a waiting candidate is hot (met eight times or more while it waits). */
+    const HOT_BUCKET = 3;
+    /** Adds a candidate at its heat, evicting the coldest when the queue is full.
+     * @param {number} eip @param {number} top @param {number} hotness */
+    const enqueue = (eip, top, hotness)=>{
+        if (candidates.queued >= settings.maxQueued)
         {
-            keys = new Set();
-            pageKeys.set(page, keys);
-            watch(page, WATCH_KEYS);
+            candidates.evict();
+            counts.queueEvictions++;
         }
-        keys.add(key);
-    };
-    /** @param {number} key */
-    const dropKey = key=>{
-        const page = pageOfKey(key);
-        const keys = pageKeys.get(page);
-        if (keys)
-        {
-            keys.delete(key);
-            if (keys.size === 0)
-            {
-                pageKeys.delete(page);
-                unwatch(page, WATCH_KEYS);
-            }
-        }
+        noteWay(eip, 'queued');
+        rt.madeLog?.asked(eip);
+        candidates.enqueue(eip, top, bucketOf(hotness));
     };
     /** Whether a candidate at this address is barren for this top.
      * @param {number} eip @param {number} top */
-    const barrenHas = (eip, top)=>barren.has(keyOf(eip, top & 7));
-    /** Why each barren key is: read by the diagnostics alone.
-     * @type {Map<number, string>} */
-    const barrenWhy = new Map();
+    const barrenHas = (eip, top)=>candidates.barrenWhy(eip, top & 7) !== null;
     /** @param {number} eip @param {number} top @param {string} why */
     const barrenAdd = (eip, top, why)=>{
         if (top === ANY_TOP)
@@ -153,26 +76,21 @@ export function createQueue(state){
             // A region indifferent to the stack is empty for every top.
             for (let t = 0; t < 8; t++)
             {
-                const key = keyOf(eip, t);
-                barren.set(key, eip);
-                barrenWhy.set(key, why);
-                noteKey(key);
+                candidates.setBarren(eip, t, why);
             }
             return;
         }
-        const key = keyOf(eip, top & 7);
-        barren.set(key, eip);
-        barrenWhy.set(key, why);
-        noteKey(key);
+        candidates.setBarren(eip, top & 7, why);
     };
     /** Why a top at this address is barren, or null where none is: for the
      * diagnostics. @param {number} eip */
     const barrenAt = eip=>{
         for (let top = 0; top < 8; top++)
         {
-            if (barren.has(keyOf(eip, top)))
+            const why = candidates.barrenWhy(eip, top);
+            if (why !== null)
             {
-                return barrenWhy.get(keyOf(eip, top)) ?? 'not said';
+                return why;
             }
         }
         return null;
@@ -222,7 +140,7 @@ export function createQueue(state){
      * top (or a block with no entry of its own), per key(eip, top): the heat a
      * variant is noted with, so one the machine keeps arriving at climbs the
      * queue rather than waiting in its bottom bucket behind a loader's cold
-     * starts while its code runs interpreted. Cleared past a cap.
+     * starts while its code runs interpreted. Halved past a cap.
      * @type {Map<number, number>}
      */
     const variantHeat = new Map();
@@ -234,25 +152,21 @@ export function createQueue(state){
     // instead, and the counts halve every cap insertions so an address hit
     // once does not hold a slot against one hit often.
     const MISSES_CAP = 4096;
-    const decayMisses = ()=>{
-        for (const [key, count] of misses)
+    /** Every count halved, one of a single visit gone. @param {Map<number, number>} seen */
+    const decay = seen=>{
+        for (const [key, count] of seen)
         {
             if (count <= 1)
             {
-                misses.delete(key);
+                seen.delete(key);
             }
             else
             {
-                misses.set(key, count >> 1);
+                seen.set(key, count >> 1);
             }
         }
     };
-    /** Candidates taken into a batch that has not published yet, by when: noted
-     * again meanwhile they are not queued a second time (the interpreter keeps
-     * meeting them while the batch is with the worker). A batch that never
-     * comes back frees them once it is overdue.
-     * @type {Map<number, number>} */
-    const inFlight = new Map();
+    const decayMisses = ()=>decay(misses);
     /** When the host's event loop last came round, the two latest a tick armed here saw. */
     let turns = [0, 0];
     let tickArmed = false;
@@ -288,22 +202,13 @@ export function createQueue(state){
         return false;
     };
     return {
-        queue,
-        buckets,
+        candidates,
         HOT_BUCKET,
-        heatOf,
-        barrenWhy,
-        bucketOf,
-        unqueue,
         enqueue,
-        barren,
-        pageKeys,
         watch,
         unwatch,
         watched,
         WATCH_REGIONS,
-        WATCH_KEYS,
-        dropKey,
         barrenHas,
         barrenAdd,
         barrenAt,
@@ -314,9 +219,9 @@ export function createQueue(state){
         hotWaits,
         EXIT_TARGETS_CAP,
         variantHeat,
+        decay,
         MISSES_CAP,
         decayMisses,
-        inFlight,
         overdue,
     };
 }
