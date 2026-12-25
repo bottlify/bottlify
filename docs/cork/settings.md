@@ -78,6 +78,7 @@ the reference arm of a differential gate.
 | `helpersAlso` | none | Routines told by their whole code, each a name, an operation and its bytes, and formed as that operation beside the dictionary: Bottlify's own C runtime routines, which the app hands it. |
 | `formDepth` | 1 | Levels of callees formed in that may keep direct calls of their own (0: leaves alone); 2 and 3 measured slower. |
 | `emptyCalls` | `true` | `false` enters a function that does nothing rather than returning from it in the transfer. |
+| `doorstep` | `true` | `false` hands a long-mode region its registers from JavaScript rather than by a wasm function that reads them. |
 | `callTargets` | `true` | `false` samples no indirect call and forms no predicted callee in. |
 | `wideFirst` | `true` | `false` tests the precision control at every x87 rounding operation. |
 | `floatSingles` | `true` | `false` rounds every single-precision x87 result from a double. |
