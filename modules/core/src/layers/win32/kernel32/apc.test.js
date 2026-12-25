@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 import { createApcs, WAIT_IO_COMPLETION } from './apc.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -38,6 +39,12 @@ function machine(/** @type {4 | 8} */ width = 4){
     let current = /** @type {any} */ (main);
     let registered = 0;
     let entering = false;
+
+    /** @param {string} name */
+    const plain = name=>(/** @type {number[]} */ args)=>{
+        calls.push({ name, args, alertable: entering });
+        return name === 'WaitForSingleObject' || name === 'Sleep' ? 'parked' : 1;
+    };
 
     const kernel = {
         /** @param {any} thread @param {() => any} wait */
@@ -103,13 +110,10 @@ function machine(/** @type {4 | 8} */ width = 4){
         guest: memory,
         setLastError: code=>errors.push(code),
         divergence: (_api, detail)=>said.push(detail),
-        call: name=>(/** @type {number[]} */ args)=>{
-            calls.push({ name, args, alertable: entering });
-            return name === 'WaitForSingleObject' || name === 'Sleep' ? 'parked' : 1;
-        },
+        call: plain,
     });
     return {
-        apcs, main, worker, memory, guest, calls, alerted, errors, said,
+        apcs, main, worker, memory, guest, calls, alerted, errors, said, plain,
         registered: ()=>registered,
         /** @param {any} thread */
         run: thread=>{
@@ -170,8 +174,23 @@ test('an alertable wait with nothing queued is the plain wait, made alertable', 
 
     assert.deepEqual(m.calls, [
         { name: 'WaitForSingleObject', args: [0x50, 100], alertable: true },
-        { name: 'Sleep', args: [16], alertable: false },
+        // The call's own list, its flag after what Sleep reads.
+        { name: 'Sleep', args: [16, 0], alertable: false },
     ]);
+});
+
+test('a wait that is not alertable is handed on with nothing made', async()=>{
+    const m = machine();
+    const args = [0x50, 0, 0];
+    const made = await bytesPerCall(()=>{
+        m.calls.length = 0;
+        m.apcs.table.WaitForSingleObjectEx.handler(args);
+    });
+    const plain = await bytesPerCall(()=>{
+        m.calls.length = 0;
+        m.plain('WaitForSingleObject')(args);
+    });
+    assert.ok(made - plain < 16, `${made} bytes a call, ${plain} the plain wait`);
 });
 
 test('routines queued while routines run are run by the same wait', async()=>{

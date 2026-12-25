@@ -213,6 +213,18 @@ export function createApcs(host){
         return result;
     };
 
+    /**
+     * A wait that is another of kernel32's by its first arguments, with a flag after them:
+     * handed on as it came where the flag is clear, as most are, and no function made for it.
+     *
+     * @param {string} name @param {number[]} args  the plain wait's and more
+     * @param {number} alertable
+     */
+    const waitAs = (name, args, alertable)=>(alertable === 0 ? host.call(name)(args)
+        : waitAlertably(name, args.slice(0, -1)));
+    /** @param {string} name @param {number[]} args  this wait's own */
+    const waitAlertably = (name, args)=>waitWith(true, ()=>host.call(name)(args));
+
     /** @param {any} thread */
     const ended = thread=>thread.state === 'terminated';
 
@@ -480,16 +492,14 @@ export function createApcs(host){
             SleepEx: {
                 sig: 'DWORD SleepEx(DWORD dwMilliseconds, BOOL bAlertable)',
                 /** @param {number[]} args */
-                handler: ([milliseconds, alertable])=>
-                    waitWith(alertable !== 0, ()=>host.call('Sleep')([milliseconds])),
+                handler: args=>waitAs('Sleep', args, args[1]),
             },
 
             WaitForSingleObjectEx: {
                 sig: 'DWORD WaitForSingleObjectEx(HANDLE, DWORD dwMilliseconds, BOOL bAlertable)',
                 noRoom: -1,
                 /** @param {number[]} args */
-                handler: ([handle, milliseconds, alertable])=>waitWith(alertable !== 0,
-                    ()=>host.call('WaitForSingleObject')([handle, milliseconds])),
+                handler: args=>waitAs('WaitForSingleObject', args, args[2]),
             },
 
             WaitForMultipleObjectsEx: {
@@ -497,9 +507,7 @@ export function createApcs(host){
                     + 'BOOL bWaitAll, DWORD dwMilliseconds, BOOL bAlertable)',
                 noRoom: -1,
                 /** @param {number[]} args */
-                handler: ([count, handles, waitAll, milliseconds, alertable])=>
-                    waitWith(alertable !== 0, ()=>host.call('WaitForMultipleObjects')(
-                        [count, handles, waitAll, milliseconds])),
+                handler: args=>waitAs('WaitForMultipleObjects', args, args[4]),
             },
 
             /**
