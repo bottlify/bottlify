@@ -30,7 +30,7 @@ export const DERIVED = [
         make: 'modules/core/scripts/build-guest-code.mjs' },
     { files: /^modules\/core\/src\/layers\/win32\/d3dx9\/compiler-version\.js$/,
         make: 'modules/core/scripts/build-compiler-version.mjs' },
-    { files: /^modules\/core\/src\/process\/library-sizes\.js$/,
+    { files: /^modules\/core\/src\/process\/library-(sizes|exports)\.js$/,
         make: 'modules/core/scripts/build-library-sizes.mjs' },
     { files: /^tools\/README\.md$/, make: 'tools/checks/check-catalog.mjs --write' },
     // Its tables only: the page around them is written by hand, so a conflict there is a source's.

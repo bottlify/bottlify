@@ -2041,7 +2041,8 @@ class Dispatcher {
 
     /** A function registered and not called yet, null for none. @param {number} id */
     waiting(id){
-        const held = this.pending[id];
+        const kept = this.pending[id];
+        const held = typeof kept === 'function' ? kept(this.placedNames[id]) : kept;
         const name = this.placedName(id);
         return held === undefined ? null : name === null ? held : functionOf(name, held);
     }
@@ -2057,7 +2058,8 @@ class Dispatcher {
      * made before its first call. A start places thousands, each kept for the run.
      *
      * @param {number} id @param {number} address
-     * @param {string} library @param {string} exported @param {any} spec
+     * @param {string} library @param {string} exported
+     * @param {any} spec  or a function that answers it by the export's name, asked then
      */
     place(id, address, library, exported, spec){
         if (this.functions[id] !== undefined || this.pending[id] !== undefined)
@@ -2065,7 +2067,7 @@ class Dispatcher {
             throw new Error('bridge: trap '
                 + `${id} is already implemented by ${this.lookup(id)?.name}`);
         }
-        if (placesByHand(spec))
+        if (typeof spec !== 'function' && placesByHand(spec))
         {
             // What is named by hand is refused where it is written.
             const fn = functionOf(qualified(library, exported), spec);

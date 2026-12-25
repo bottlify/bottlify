@@ -43,6 +43,12 @@ export function libraryPlaces(bits, sizes = LIBRARY_SIZES){
          * @type {((region: string, taken: Record<keyof LibraryPlace, number>) => void) | null}
          */
         took: null,
+        /**
+         * What a library is made of, for the build that lists its exports.
+         *
+         * @type {((region: string, table: Record<string, any>, exports: any[]) => void) | null}
+         */
+        made: null,
         /** @param {string} region @returns {LibraryPlace} */
         of(region){
             const place = places.get(region);
