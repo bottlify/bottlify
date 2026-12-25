@@ -10,12 +10,12 @@
         "density": 31.767
     },
     "flat 32": {
-        "wasm": 6380757,
+        "wasm": 6384997,
         "guest": 237133,
-        "density": 26.908
+        "density": 26.926
     },
     "flat 64": {
-        "wasm": 4570667,
+        "wasm": 4570694,
         "guest": 179610,
         "density": 25.448
     }

@@ -320,6 +320,8 @@ const EMITTED = {
     273: '7c0b93d7eff5d06f',
     // The two together: 269's code, with 273's look.
     274: 'a5c8b2fe1475b8a6',
+    // Flat code holds esp to its thread's stack where it moves it, not to the run.
+    277: 'ede7f2b2049e694b',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

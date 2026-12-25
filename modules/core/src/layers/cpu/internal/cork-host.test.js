@@ -1997,6 +1997,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         // The interpreter runs the cold code from inside wasm, and hands over there too.
         const h = spaceHost({ run: await createMemory({ memory: { hot: SPACE_RAM,
             window: 2 ** 31 } }), ...bits === 64 ? { bits, space: SPACE_64 } : {},
+        stack: [STACK - 0x10000, STACK + 0x10000],
         cork: { flatSpace: true, looseStacks: true, clock: 'virtual', wasmInterpreterAfter: 0,
             hotThreshold: 128 } });
         for (const at of [LOOP, STACK - 0x10000, STACK, WORDS, OFF - 0x10000, OFF])
@@ -2029,8 +2030,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         }
         assert.deepEqual([h.fault(), h.readReg32('ebx') >>> 0],
             [null, turns * (turns + 1) / 2 % 2 ** 32]);
-        const { stackFar, exits } = h.corkDiagnostics();
-        assert.deepEqual([stackFar, exits.interpreted], [1, 1]);
+        const { stackLeft, exits } = h.corkDiagnostics();
+        assert.deepEqual([stackLeft, exits.interpreted], [1, 1]);
     });
 }
 
