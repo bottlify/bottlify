@@ -132,6 +132,8 @@ export function createGraphicsLibraries(deps){
                 openglCommandCalls: gl ? gl.commandCalls : 0,
                 // Of those, the ones of runs in no doubt: played without what the engine knows.
                 openglCallsUndoubted: gl ? gl.ringLeft : 0,
+                // And of these, the ones of runs played without binds and pointers too.
+                openglCallsUnbound: gl ? gl.ringUnbound : 0,
                 // Client-index draws that named the indices by address.
                 openglRingIndices: gl ? gl.ringIndices : null,
                 openglDoubts: gl ? gl.doubts : null,
