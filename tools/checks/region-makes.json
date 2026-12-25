@@ -1,7 +1,7 @@
 {
  "32": {
   "regions": 207,
-  "made": 13892,
+  "made": 12957,
   "by": {
    "decode/decoder.js decodeAt": 658,
    "decode/decoder.js imm": 19,
@@ -24,7 +24,6 @@
    "emit/region.js emit": 667,
    "emit/region.js emitCompare": 9,
    "emit/region.js emitCopies": 21,
-   "emit/region.js emitFusedSwitch": 314,
    "emit/region.js emitPairedRange": 120,
    "emit/region.js emitRegion": 207,
    "emit/region.js fixedFrameDelta": 41,
@@ -47,7 +46,6 @@
    "emit/x87.js planStack": 48,
    "emit/x87.js successorTable": 32,
    "emit/x87.js trackTables": 160,
-   "page-set.js toArray": 207,
    "region.js copied": 22,
    "region.js copy": 176,
    "region.js innermostLoops": 18,
@@ -72,7 +70,6 @@
    "runtime/first-batch.js begin": 308,
    "runtime/first-batch.js end": 264,
    "runtime/first-batch.js form": 320,
-   "runtime/first-batch.js keep": 414,
    "runtime/first-batch.js noStops": 176,
    "runtime/live-bytes.js createLiveBytes": 132,
    "runtime/live-bytes.js observedBytes": 172,
@@ -114,7 +111,7 @@
  },
  "64": {
   "regions": 199,
-  "made": 10845,
+  "made": 10248,
   "by": {
    "decode/decoder.js decodeAt": 351,
    "decode/decoder.js imm": 7,
@@ -155,7 +152,6 @@
    "emit/workspace.js doublesAt": 102,
    "emit/workspace.js wordsAt": 788,
    "emit/x87.js instructionFacts": 597,
-   "page-set.js toArray": 199,
    "region-switch64.js boundOf": 56,
    "region-switch64.js dword": 76,
    "region-switch64.js registersOf": 72,
@@ -183,7 +179,6 @@
    "runtime/first-batch.js begin": 252,
    "runtime/first-batch.js end": 216,
    "runtime/first-batch.js form": 264,
-   "runtime/first-batch.js keep": 398,
    "runtime/first-batch.js noStops": 144,
    "runtime/live-bytes.js createLiveBytes": 108,
    "runtime/live-bytes.js observedBytes": 159,

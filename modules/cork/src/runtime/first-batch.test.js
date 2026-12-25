@@ -456,7 +456,9 @@ test('a batch that failed half way leaves nothing of itself in the next', ()=>{
             stubs: progress === undefined ? [] : [2],
             claimed: { buffer: claimed.buffer, at: 0, length: claimed.length,
                 ticket: ticketOf(round), before: [] } } }, progress);
-    const whole = batch(0, [0x1000, 0x2000]);
+    // Copied: a batch's records are the next one's.
+    const whole = structuredClone((({ firsts, jobs, pages: read, stops })=>
+        ({ firsts, jobs, pages: read, stops }))(batch(0, [0x1000, 0x2000])));
     assert.deepEqual(whole.firsts.map(first=>'none' in first), [false, false]);
     claimed.fill(0);
     assert.throws(()=>batch(1, [0x2000, 0x1000], index=>{

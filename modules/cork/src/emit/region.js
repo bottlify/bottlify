@@ -2174,6 +2174,14 @@ function readsAlone(instructions){
     return true;
 }
 
+/** How a load names guest memory, for the one asked for at once. */
+const IN_RAM = { guest: true, offset: 0 };
+/** @param {{ ramBase: number }} layout */
+function inRam(layout){
+    IN_RAM.offset = layout.ramBase;
+    return IN_RAM;
+}
+
 /** Emitters done with, for the next region's to be: one emits in another (`emitCopies`).
  * @type {RegionEmitter[]} */
 const EMITTERS = [];
@@ -7902,8 +7910,7 @@ export class RegionEmitter extends Reused {
             const target = table.entries[entryOf[k]];
             armFixed(this, table.address + 4 * entryOf[k], 4);
             b.i32const(table.address + 4 * entryOf[k])
-                .load('i32', { guest: true, offset: this.layout.ramBase })
-                .i32const(target | 0).op(I32.eq);
+                .load('i32', inRam(this.layout)).i32const(target | 0).op(I32.eq);
             this.openIf('case');
             // The switch's jump, retired here.
             b.localGet(Local.budget).i32const(1).op(I32.sub).localSet(Local.budget);
