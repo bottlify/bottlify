@@ -96,8 +96,10 @@ test('gate: the uniform ring is written the same from a copy held in the run\'s 
     + 'from a dirty one and from a fresh one', async()=>{
     const cache = await testCache({ budget: 1 << 24, segmentBytes: 1 << 22 });
     const held = createScratches(cache.space('scratch').hold);
-    const dirty = createScratches((_key, length)=>({
-        bytes: new Uint8Array(length + 4096).fill(0xcd).subarray(4096), release: ()=>{} }));
+    // As the cache is: what was used before, but where zeros are asked.
+    const dirty = createScratches((_key, length, options)=>({
+        bytes: new Uint8Array(length + 4096).fill(options?.zero ? 0 : 0xcd).subarray(4096),
+        release: ()=>{} }));
     for (let seed = 1; seed <= 12; seed++)
     {
         const fresh = run(seed, FRESH);

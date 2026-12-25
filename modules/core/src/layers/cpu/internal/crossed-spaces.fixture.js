@@ -39,9 +39,9 @@ let other = null;
 
 /** @type {Record<string, (...args: any[]) => any>} */
 const does = {
-    place: ()=>own.slotAt(),
-    join(slotAt){
-        other = host({ executor: 1, slotAt });
+    place: ()=>own.makeRoomFor(1),
+    join(room){
+        other = host({ executor: 1, ...room });
     },
     fill(frames){
         own.back(CALLS, CALLS + F);

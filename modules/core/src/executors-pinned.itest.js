@@ -106,10 +106,10 @@ function buildProgram(workerProcessor){
 test('the main thread pinned to the first processor runs on another executor, the process\'s'
     + ' own playing a processor nothing is pinned to, and no thread is told of a processor its'
     + ' mask does not name', { timeout: 900_000 }, async()=>{
-    // No executor closed as idle: main waits on a slow machine past the ten seconds one is
-    // kept, and another then plays its processor.
+    // No executor closed as idle: main waits on a slow machine past the time a spare
+    // one is kept, and another then plays its processor.
     const app = await createApp({ executable: buildProgram(2),
-        cpu: { cores: 3, executorIdleMs: 900_000 } });
+        cpu: { cores: 3, executorNeed: { closeAfter: Infinity } } });
     try
     {
         // Bounded by the test, not the run: alone it takes about 20 s, under the

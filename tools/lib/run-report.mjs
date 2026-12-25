@@ -309,6 +309,62 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
             + ' of MB on the renderer\'s malloc; take each in a run of its own';
 }
 
+/**
+ * When an executor was opened by need or let go and by what share of a window, how often one
+ * came back within a minute, and the threads that ran whole windows with no call into the host:
+ * one that spins looks like one that computes, and may have had an executor for nothing.
+ *
+ * @param {{ soonAgain: number, changes: { atMs: number, index: number, opened: boolean,
+ *     share: number }[], spun: Record<string, number> } | null | undefined} need
+ *     The scheduler's `executorNeed`.
+ * @param {{ bytes: number, refused: number } | null} [room]  The cpu layer's `executorRoom`.
+ * @returns {string[]}
+ */
+export function describeNeed(need, room = null){
+    if (!need)
+    {
+        return ['executors by need: not measured'];
+    }
+    const spun = Object.entries(need.spun).sort(([, left], [, right])=>right - left).slice(0, 4);
+    return [`executors by need: ${need.changes.map(({ atMs, index, opened, share })=>
+        `${index} ${opened ? 'asked for' : 'let go'} at ${(atMs / 1000).toFixed(1)} s (${
+            Math.round(share * 100)} % waited)`).join(', ') || 'none asked for or let go'}; ${
+        need.soonAgain} back within a minute${room === null ? '' : `; their pages ${
+        Math.round(room.bytes / 1048576)} MiB, none free for one ${room.refused} times`}`,
+    ...spun.length === 0 ? [] : [`  seconds a thread ran through with no call into the host: ${
+        spun.map(([name, seconds])=>`${name} ${seconds}`).join(', ')}`]];
+}
+
+/**
+ * How long a thread stood between the end of its wait and its first instruction: on the process's
+ * own executor, and on another until its slice was given there, with what the other then took.
+ *
+ * @param {{ boundsUs: number[], here: Woken, elsewhere: Woken } | null | undefined} wakes
+ *     The scheduler's `wakes`.
+ * @param {({ slices: number, takenAfterMs?: number } | null | undefined)[]} [spent]  Each other
+ *     executor's account.
+ * @typedef {{ count: number, ms: number, under: number[] }} Woken
+ * @returns {string[]}
+ */
+export function describeWakes(wakes, spent = []){
+    if (!wakes)
+    {
+        return ['woken threads: not measured'];
+    }
+    const mean = (/** @type {number} */ ms, /** @type {number} */ count)=>
+        (count === 0 ? 'none' : `${(ms * 1000 / count).toFixed(0)} us each`);
+    const line = (/** @type {Woken} */ { count, ms, under })=>`${count}, ${mean(ms, count)}${
+        count === 0 ? '' : ` (${wakes.boundsUs.map((bound, at)=>`<${bound} us ${under[at]}`)
+            .join(', ')}, longer ${under.at(-1)})`}`;
+    const taken = spent.filter(one=>one?.takenAfterMs !== undefined);
+    const slices = taken.reduce((sum, one)=>sum + /** @type {any} */ (one).slices, 0);
+    const after = taken.length === 0 ? 'not measured'
+        : mean(taken.reduce((sum, one)=>sum + Number(one?.takenAfterMs), 0), slices);
+    return [`woken threads run here: ${line(wakes.here)}`,
+        `  given to another executor: ${line(wakes.elsewhere)};`
+            + ` a slice given is taken there after ${after}`];
+}
+
 /** How long after an executor opened its cost to the frames is looked for, and before it. */
 const OPENING_MS = 5000;
 
@@ -412,7 +468,7 @@ export function describeTakenOff(when, taken){
  * and retired. One that spins without a call stands ready and retires as if it computed: the
  * scheduler cannot tell it, and its instructions a ms are for the reader to compare.
  *
- * @param {{ ms: number[], most: number, mostOver: number, mostAt: number,
+ * @param {{ ms: number[], most: number, mostOver: number, mostAt: number, shares?: string,
  *     threads: Record<string, number[]> } | null | undefined} together
  *     The scheduler's `parallel`, with its `threadTimes`.
  * @returns {string[]}
@@ -430,6 +486,8 @@ export function describeTogether(together){
         (all / 1000).toFixed(1)} s of slices (${(100 * two / all).toFixed(1)} %), at most ${
         (100 * together.most).toFixed(1)} % of ${together.mostOver} seconds together, ${
         together.mostAt} s into the run`,
+    ...together.shares ? [`  each second's share, per cent, from the first slice to the last such`
+        + ` second: ${together.shares}`] : [],
     ...threads.map(([name, [instructions, ran, ready]])=>`  ${name}: stood ready ${
         (ready / 1000).toFixed(1)} s, ran ${(ran / 1000).toFixed(1)} s, retired ${
         (instructions / 1e6).toFixed(0)} M`)];
@@ -478,6 +536,26 @@ export function describeMemoryRoad(cork, flatBytesOf){
         : `!!! oneRun: false, THE SLOW ROAD: ${cork.noRunFor ?? 'no reason given'}; a 32-bit`
             + ` program has one from ${least} MB up here, and these figures are not to be set`
             + ' beside such a one\'s !!!';
+}
+
+/**
+ * How full the hash of entries into translated code is, which a small bottle has a small one of
+ * (core's `entrySlotsOf`). Loud where it is full: what it has no room for is reached through the
+ * host each time, and Gothic 3 left translated code 42.7 million times in four minutes so.
+ *
+ * @param {any} cork  the translator's figures, or null
+ */
+export function describeEntryHash(cork){
+    if (!(cork?.hashSlots > 0))
+    {
+        return 'entry hash: not measured';
+    }
+    const { entries, entriesAll, hashSlots } = cork;
+    const said = `${entries} of ${hashSlots} slots live (${
+        (entries / hashSlots * 100).toFixed(0)} %)`;
+    return entries < hashSlots * 0.75 ? `entry hash: ${said}`
+        : `!!! THE ENTRY HASH IS FULL: ${said}, ${entriesAll - entries} entries reached through the`
+            + ' host each time; a larger one is cork\'s `hashSlots` !!!';
 }
 
 /**
@@ -567,7 +645,8 @@ export function describeRunPlaces(places){
     const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
     return `placed in the run's memory: ${mb(places.placed)}, ${mb(places.touched)} of it touched,`
         + ` in ${places.runs} places of whole pages; the longest ${places.ranges.slice(0, 8)
-            .map((/** @type {any} */ one)=>`${mb(one.bytes)} (${mb(one.touched)})`).join(', ')}`;
+            .map((/** @type {any} */ one)=>`${one.name ? `${one.name} ` : ''}${mb(one.bytes)} (${
+                mb(one.touched)})`).join(', ')}`;
 }
 
 /** The longest call of the disk within a hold. @param {any} call @returns {string} */
@@ -613,25 +692,25 @@ function describeFreeRoom(figures){
     return `free in its segments: whole pages between bodies ${size(figures.freeInsideBytes)},`
         + ` past the last ${size(figures.freeEndBytes)}, in pages a body lies in`
         + ` ${size(figures.holeBytes)}; the run's memory is ${size(figures.memoryBytes)} long,`
-        + ` ${describeTouched(figures.touched)}`;
+        + ` ${describeGiven(figures.given)}`;
 }
 
 /**
- * What of the run's memory was ever touched, which the tab pays for to the end, and who held it
- * as it last grew.
+ * How much of the run's memory was ever given out, and who held it as that last grew. The tab
+ * pays for what of it was written, so for no more than this.
  *
- * @param {any} touched  the cache's `figures().touched`
+ * @param {any} given  the cache's `figures().given`
  */
-function describeTouched(touched){
-    if (!touched)
+function describeGiven(given){
+    if (!given)
     {
-        return 'touched not measured';
+        return 'given out not measured';
     }
-    const { most } = touched;
-    return `touched ever ${mib(touched.bytes)} MiB (free of it now ${mib(touched.freeBytes)});`
+    const { most } = given;
+    return `given out ever ${mib(given.bytes)} MiB (free of it now ${mib(given.freeBytes)});`
         + ` at ${mib(most.atBytes)} MiB: the program ${mib(most.frames)}, the cache`
-        + ` ${mib(most.cache)}, the engine's own places ${mib(most.placed + most.taken)}, free`
-        + ` ${mib(most.free)}`;
+        + ` ${mib(most.cache)}, the engine's places and the processes' tables`
+        + ` ${mib(most.placed + most.taken)}, free ${mib(most.free)}`;
 }
 
 /**

@@ -8,12 +8,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { flatBytesOf } from '../../modules/core/src/app.js';
 import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
-    describeShare,
+    describeNeed, describeShare, describeWakes,
     describeLinks,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
     describeMemoryRoad, describeSoundTaken,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
-    describeRunCache, describeRunPlaces, describeBottle,
+    describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
     describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
     describeOpenings, describeTakenOff, takenOff,
@@ -44,6 +44,32 @@ test('what the other executors took off the first is told against one doing it a
     assert.match(describeTakenOff('the run', null), /by time not measured, by instructions not/);
 });
 
+test('when executors came by need and went is said with the share, and who spun', ()=>{
+    assert.deepEqual(describeNeed({ soonAgain: 0, spun: { render: 3, main: 40 }, changes: [
+        { atMs: 12_340, index: 1, opened: true, share: 0.41 },
+        { atMs: 95_000, index: 1, opened: false, share: 0.02 }] }), [
+        'executors by need: 1 asked for at 12.3 s (41 % waited), 1 let go at 95.0 s (2 % waited);'
+            + ' 0 back within a minute',
+        '  seconds a thread ran through with no call into the host: main 40, render 3']);
+    assert.deepEqual(describeNeed({ soonAgain: 0, spun: {}, changes: [] }),
+        ['executors by need: none asked for or let go; 0 back within a minute']);
+    assert.match(describeNeed({ soonAgain: 0, spun: {}, changes: [] },
+        { bytes: 12 * MIB, refused: 3 })[0], /; their pages 12 MiB, none free for one 3 times$/);
+    assert.match(describeNeed(null)[0], /not measured/);
+});
+
+test('how long woken threads stood is told by where they ran, what is not measured said', ()=>{
+    const none = { count: 0, ms: 0, under: [0, 0, 0] };
+    const wakes = { boundsUs: [10, 100], here: none,
+        elsewhere: { count: 4, ms: 0.6, under: [1, 2, 1] } };
+    assert.deepEqual(describeWakes(wakes, [{ slices: 10, takenAfterMs: 0.2 }, null]), [
+        'woken threads run here: 0, none',
+        '  given to another executor: 4, 150 us each (<10 us 1, <100 us 2, longer 1);'
+            + ' a slice given is taken there after 20 us each']);
+    assert.match(describeWakes(wakes)[1], /taken there after not measured$/);
+    assert.match(describeWakes(null)[0], /not measured/);
+});
+
 test('what opening an executor cost a frame is read beside the frames before it', ()=>{
     const frames = [[1000, 90], [16_000, 12], [19_990, 30], [20_100, 41], [25_000, 20],
         [25_400, 70]].map(([startedAt, ms])=>({ startedAt, ms }));
@@ -57,12 +83,13 @@ test('what opening an executor cost a frame is read beside the frames before it'
 
 test('the share of time two threads could compute at once, by thread, or not measured', ()=>{
     const lines = describeTogether({ ms: [9000, 800, 200, 0], most: 0.301, mostOver: 5,
-        mostAt: 12, threads: {
+        mostAt: 12, shares: '0 30 7', threads: {
             main: [32e9, 9000, 700, 0, 0, 0, 8, 0], sound: [5e9, 1000, 300, 0, 0, 0, 8, 0],
             idle: [0, 0, 0, 0, 0, 0, 8, 0] } });
     assert.deepEqual(lines, [
         'two threads ready to compute at once: 1.0 s of 10.0 s of slices (10.0 %), at most 30.1 %'
             + ' of 5 seconds together, 12 s into the run',
+        '  each second\'s share, per cent, from the first slice to the last such second: 0 30 7',
         '  main: stood ready 0.7 s, ran 9.0 s, retired 32000 M',
         '  sound: stood ready 0.3 s, ran 1.0 s, retired 5000 M']);
     for (const nothing of [null, undefined,
@@ -162,7 +189,7 @@ test('the run cache line tells the bodies its disk should have had from those le
         + ' between bodies not measured'), 'nor what is free');
     const whole = describeRunCache({ ...figures, freeInsideBytes: 3 * MIB, freeEndBytes: MIB,
         holeBytes: 2 * MIB, memoryBytes: 512 * MIB,
-        touched: { bytes: 344 * MIB, freeBytes: 40 * MIB, most: { atBytes: 344 * MIB,
+        given: { bytes: 344 * MIB, freeBytes: 40 * MIB, most: { atBytes: 344 * MIB,
             frames: 200 * MIB, cache: 100 * MIB, placed: 30 * MIB, taken: 4 * MIB,
             free: 10 * MIB } },
         spacesBack: { texels: { times: 2, bytes: MIB } },
@@ -171,10 +198,10 @@ test('the run cache line tells the bodies its disk should have had from those le
     assert.ok(whole.includes('; disk by space: late not counted, texels written 5 (4.0 MiB),'
         + ' gone unread 3 (2.0 MiB), read back 2 (1.0 MiB)'), whole);
     assert.ok(whole.includes('between bodies 3.0 MiB, past the last 1.0 MiB, in pages a body lies'
-        + ' in 2.0 MiB; the run\'s memory is 512.0 MiB long, touched ever 344.0 MiB'
-        + ' (free of it now 40.0); at 344.0 MiB: the program 200.0, the cache 100.0, the'
-        + ' engine\'s own places 34.0, free 10.0'), whole);
-    assert.ok(older.includes('touched not measured'), older);
+        + ' in 2.0 MiB; the run\'s memory is 512.0 MiB long, given out ever 344.0 MiB'
+        + ' (free of it now 40.0); at 344.0 MiB: the program 200.0, the cache'
+        + ' 100.0, the engine\'s places and the processes\' tables 34.0, free 10.0'), whole);
+    assert.ok(older.includes('given out not measured'), older);
 });
 
 test('a run cache that did not answer says so, never a zero', ()=>{
@@ -495,9 +522,9 @@ test('the mappings line says what mapping files held the thread for, and its wai
 test('what the run\'s memory holds beside the cache, in how many places, the longest first', ()=>{
     assert.equal(describeRunPlaces(null), 'placed in the run\'s memory: not measured');
     assert.equal(describeRunPlaces({ placed: 30 * MIB, touched: 5 * MIB, runs: 2666, ranges: [
-        { bytes: 20 * MIB, touched: 4 * MIB }, { bytes: 65536, touched: 65536 }] }),
+        { bytes: 20 * MIB, touched: 4 * MIB, name: 'tables' }, { bytes: 65536, touched: 65536 }] }),
     'placed in the run\'s memory: 30.0 MB, 5.0 MB of it touched, in 2666 places of whole pages;'
-        + ' the longest 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
+        + ' the longest tables 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
 });
 
 test('a watch of memory given back says what it looked at, and that it did not', ()=>{
@@ -537,4 +564,12 @@ test('who holds the bottle, by kind, the most first', ()=>{
         + ' processes\' tables and the cache\'s own words 25.0 MB, the cache\'s bodies 15.0 MB,'
         + ' free 1.0 MB; the memory is 256.0 MB long, 9.0 MB of what is no program\'s past its low'
         + ' part');
+});
+
+test('the entry hash is said full, aloud, once entries are left to the host', ()=>{
+    assert.equal(describeEntryHash(null), 'entry hash: not measured');
+    assert.equal(describeEntryHash({ entries: 65536, entriesAll: 65540, hashSlots: 1 << 18 }),
+        'entry hash: 65536 of 262144 slots live (25 %)');
+    assert.match(describeEntryHash({ entries: 196608, entriesAll: 200000, hashSlots: 1 << 18 }),
+        /^!!! THE ENTRY HASH IS FULL: 196608 of 262144 .*3392 entries reached through the host/);
 });
