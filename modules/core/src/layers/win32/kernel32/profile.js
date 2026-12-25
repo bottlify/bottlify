@@ -51,10 +51,9 @@ const MAX_NAME = 0x1000;
 /** And a value or file name, likewise. */
 const MAX_VALUE = 0x10000;
 
+/** @typedef {Parameters<typeof import('../after-wait.js').afterWait>[0] & ProfileParts} ProfileHost */
 /**
- * @typedef {Object} ProfileHost
- * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
- * @property {<T>(thread: any, work: () => T) => T} [answering]
+ * @typedef {Object} ProfileParts
  * @property {import('../common/guest.js').Guest} guest
  * @property {import('./files.js').FileSystem} files
  * @property {import('./vfs.js').ProgramMemory['heap']} heap  Where a file in pieces is
