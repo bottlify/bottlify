@@ -54,8 +54,9 @@ const LAST_LOW_PAGE = 0xfffff;
  * @param {import('../../../core/src/layers/cpu/engine.js').CheckStackStores} [onStackChecks]
  * @param {() => void} [onFramesMapped]  told once flat addressing ends, on every
  *     executor, and whether for what some executor's code left to an interpreter
+ * @param {(look: () => boolean) => boolean} [settled]  runs a look with no frame moving
  */
-export function createVariants(state, onStackChecks, onFramesMapped){
+export function createVariants(state, onStackChecks, onFramesMapped, settled){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { codeShared, entries, layout, memory, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
@@ -329,7 +330,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         }
         pastRun ||= layout.runSize !== undefined && to < Infinity
             && to * 0x10000 > layout.runSize;
-        const { flat, closed, at } = flatAddressing(memory, layout, from, to);
+        const { flat, closed, at } = flatAddressing(memory, layout, from, to, settled);
         if (!flat)
         {
             framesMapped(at);

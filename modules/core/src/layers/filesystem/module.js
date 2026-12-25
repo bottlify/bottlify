@@ -291,7 +291,8 @@ export function createFilesystemModule(){
              *
              * @type {{ drives: Map<string, any>, volumes: Map<string, any>,
              *     writables: Map<string, any>,
-             *     watchers: Set<(key: string, path: string, kind: string) => void>,
+             *     watchers: import('../../system/walked.js').Walked<
+             *         (key: string, path: string, kind: string) => void>,
              *     sharing?: import('./internal/handles.js').Sharing,
              *     revisions?: Int32Array,
              *     pageFile?: import('./internal/page-file.js').PageFile | null } | null}
@@ -470,9 +471,10 @@ export function createFilesystemModule(){
                     now: config?.now,
                     onChanged: shared
                         ? (path, kind)=>{
-                            for (const watcher of shared.watchers)
+                            const { list } = shared.watchers;
+                            for (let index = 0; index < list.length; index++)
                             {
-                                watcher(key, path, kind);
+                                list[index](key, path, kind);
                             }
                         }
                         : (path, kind)=>changed(key, path, kind),

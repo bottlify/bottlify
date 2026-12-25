@@ -1045,9 +1045,6 @@
  "modules/core/src/layers/memory/internal/page-holds.js": [
   "write"
  ],
- "modules/core/src/layers/memory/internal/regions.js": [
-  "a list to change over"
- ],
  "modules/core/src/layers/win32/common/automation.js": [
   "(anonymous)"
  ],

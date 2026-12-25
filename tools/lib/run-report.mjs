@@ -593,6 +593,14 @@ export function describeMemoryRoad(cork, flatBytesOf){
     }
     const least = Array.from({ length: 64 }, (_, k)=>(k + 1) * 64).find(mb=>
         flatBytesOf(mb * 2 ** 20) > 0);
+    if (cork.oneRun && (cork.runLeft || cork.framesMapped === true))
+    {
+        const { frame, retired } = cork.framesMappedAt ?? {};
+        return `!!! THE RUN WAS LEFT, THE SLOW ROAD: ${cork.runLeft?.why ?? 'no reason given'}`
+            + `${frame === undefined ? '' : `, first at 0x${(frame * 0x10000).toString(16)}`}`
+            + `, after ${retired ?? '?'} instructions; from there on every read goes by the frame`
+            + ' table, and these figures are not to be set beside a run\'s that kept it !!!';
+    }
     return cork.oneRun ? 'memory: oneRun true, read at a constant'
         : `!!! oneRun: false, THE SLOW ROAD: ${cork.noRunFor ?? 'no reason given'}; a 32-bit`
             + ` program has one from ${least} MB up here, and these figures are not to be set`
