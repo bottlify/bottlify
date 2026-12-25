@@ -37,7 +37,7 @@ test('each place counts what it makes, nested ones apart, and the code answers a
         });
         // Lists: three of `of`, three of the map's, `a` and the answer. Objects: three, and one.
         assert.deepEqual(by, { 'list list': 1, 'run new One': 1, 'run object': 4, 'run list': 8,
-            'run string': 3, 'run closure': 4, 'push room': 17, 'run room': 0 });
+            'run string': 3, 'run closure': 4, 'push room': 17, 'run room': 0, 'run .map()': 1 });
     });
 
 test('a list grows as it is pushed onto past its room, and anew once it is set to no length',
@@ -67,4 +67,35 @@ test('a list grows as it is pushed onto past its room, and anew once it is set t
         assert.equal(room(), 0);
         fill(18);
         assert.equal(room(), 17 + 43, 'given up with its length, and taken again');
+    });
+
+test('what no expression says is made is counted: iterators, rest parameters, engine copies',
+    async()=>{
+        const source = `function most(...given){ return Math.max(...given); }
+            const own = { slice(){ return 0; }, from(){ return 0; } };
+            export function run(list){
+                let sum = 0, a = 0, b = 0;
+                for (const one of list) { sum += one; }
+                for (let i = 0; i < list.length; i++) { sum += list[i]; }
+                const [first] = list;
+                [a, b] = list;
+                const { length } = list;
+                return [sum, first, a, b, length, most(1, 2), list.slice(1).join(), own.slice(),
+                    list?.at(0), list.none?.slice(0), own.from(), Array.from(list)];
+            }`;
+        /** @type {import('./made-sites.mjs').Made} */
+        const made = { sites: [], counts: [] };
+        const text = counted(source, 'one.js', made);
+        const plain = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+        countInto(made.counts);
+        const { run } = await import(`data:text/javascript,${encodeURIComponent(text)}`);
+        assert.deepEqual(run([1, 2, 3]), plain.run([1, 2, 3]));
+        /** @type {Record<string, number>} */
+        const by = {};
+        made.sites.forEach(({ owner, kind }, at)=>{
+            by[`${owner} ${kind}`] = (by[`${owner} ${kind}`] ?? 0) + made.counts[at];
+        });
+        // A module's own method of an engine's name is counted with them.
+        assert.deepEqual(by, { 'most rest': 1, 'most iterator': 1, 'run iterator': 3,
+            'run .slice()': 2, 'run .join()': 1, 'run .from()': 1, 'run list': 1 });
     });
