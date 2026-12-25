@@ -136,7 +136,7 @@ default is the product's.
 | `deadShare` | 0.25 | The share of a gathered module's functions no region has any more from which on its other regions are gathered anew without them, the program quiet (0: never). |
 | `relinkRegions` | 512 | Regions in each gathered module. |
 | `relinkCold` | 128 | Regions in each module a relink builds of those no entry reached lately. |
-| `relinkUnrun` | `true` | `true` has a relink take along regions no entry ever reached; else they are let go to the store, which gives them back if one is asked for. |
+| `relinkUnrun` | `false` | `true` has a relink take along regions no entry ever reached; else they are let go to the store, which gives them back if one is asked for. |
 | `summaries` | `true` | A stored region is taken by its record's summary, without forming it (`summary.js`); false: formed as its record says, then compared. |
 | `mergeAfter` | 2^16 | Transfers between two modules before they are merged on the translation worker (0: never). |
 | `absorb` | `true` | A region with every entry of a running one takes them, and that one goes. |
