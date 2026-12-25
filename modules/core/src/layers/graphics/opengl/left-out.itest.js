@@ -19,7 +19,7 @@ import { leftBeforeMade } from '../d3d8/left-out.fixture.js';
 import { GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
 import * as cork from '../../../../../cork/src/index.js';
-import { DATA, SIDE, f, u32, standOn } from '../../../gl-threads.fixture.js';
+import { DATA, SIDE, f, random, u32, standOn } from '../../../gl-threads.fixture.js';
 
 const { play } = standOn(cork);
 
@@ -227,6 +227,9 @@ const SETUP = /** @type {Step[]} */ ([
     atHost('glAttachShader', 'program', 'shader'),
     atHost('glLinkProgram', 'program'),
     atHost('glUseProgram', 'program'),
+    // Its name is no glGen*'s: only the extension's call makes it one.
+    atHost('glBindFramebufferEXT', GL.FRAMEBUFFER, 7),
+    atHost('glBindFramebufferEXT', GL.FRAMEBUFFER, 0),
     atHost('glBindTexture', GL.TEXTURE_2D, 1),
     atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, SIDE, SIDE, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0),
     ...[1, 2].flatMap(name=>[atHost('glBindBuffer', GL.ARRAY_BUFFER, name),
@@ -249,6 +252,8 @@ for (let part = 0; part < PARTS; part++)
         const wrong = [];
         let left = 0;
         let pairs = 0;
+        let turned = 0;
+        const turns = random(part);
         const known = Object.keys(ALL).filter(name=>GL_COMMANDS.COMMANDS[name].knownFrom);
         const mine = known.filter((name, k)=>k % PARTS === part);
         const every = [...leftBeforeMade(GL_COMMANDS.COMMANDS, ALL)];
@@ -265,12 +270,16 @@ for (let part = 0; part < PARTS; part++)
                 for (const round of rounds)
                 {
                     steps.push(...round.map(([ring, ...args])=>({ on: 0, ring, args })),
-                        atHost('glGetError'));
+                        // Played, then compared (`held`).
+                        atHost('glFlush'), atHost('glGetError'));
                 }
             }
-            const outcome = await play(steps, false, 'worker', null, true);
+            // One round in three is played in two, a turn of the engine's within it.
+            const outcome = await play(steps, false, 'worker', at=>(turns.below(9) === 0
+                && at > SETUP.length ? 1 : 0), { held: true });
             pairs += all.length;
             left += outcome.left;
+            turned += outcome.turned;
             wrong.push(...outcome.wrong.slice(0, 3).map(line=>{
                 const at = Number(/^step (\d+)/.exec(line)?.[1] ?? 0);
                 return `${name} before ${starts.filter(([from])=>from <= at).at(-1)?.[1]}: ${line}`;
@@ -278,5 +287,6 @@ for (let part = 0; part < PARTS; part++)
         }
         assert.deepEqual(wrong, []);
         assert.ok(left > pairs, `${left} calls in runs of no doubt, ${pairs} pairs`);
+        assert.ok(turned > pairs, `${turned} runs played between turns, ${pairs} pairs`);
     });
 }
