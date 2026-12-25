@@ -1,0 +1,2424 @@
+{
+ "modules/core/src/app.js": [
+  "(anonymous) in buildApp",
+  "core",
+  "cpu",
+  "fetched",
+  "fetching",
+  "flush",
+  "foreground",
+  "journal",
+  "nextDeadlineMs",
+  "now",
+  "othersRunning",
+  "paused",
+  "showVideoFrame",
+  "signalled",
+  "soundOutput",
+  "trip",
+  "wait",
+  "waited",
+  "wasDisposed"
+ ],
+ "modules/core/src/core.js": [
+  "api"
+ ],
+ "modules/core/src/layers/audio/dmusic/objects.js": [
+  "tick"
+ ],
+ "modules/core/src/layers/audio/dmusic/player.js": [
+  "tick"
+ ],
+ "modules/core/src/layers/audio/dsound/buffer-rows.js": [
+  "placeAt"
+ ],
+ "modules/core/src/layers/audio/dsound/buffers.js": [
+  "alignDown",
+  "byteRate",
+  "drainNotifications",
+  "idle",
+  "playCursor",
+  "reachable",
+  "settle"
+ ],
+ "modules/core/src/layers/audio/dsound/seam.js": [
+  "awakeBuffers",
+  "prune",
+  "pruneReleased"
+ ],
+ "modules/core/src/layers/audio/module.js": [
+  "current.output",
+  "feedBuffers",
+  "fill",
+  "notifyBuffer"
+ ],
+ "modules/core/src/layers/audio/output/mixer.js": [
+  "pump",
+  "settleDue",
+  "standing",
+  "tracks"
+ ],
+ "modules/core/src/layers/bridge/com-seam.js": [
+  "adapterFor",
+  "invoke",
+  "objectAt"
+ ],
+ "modules/core/src/layers/bridge/internal/arguments.js": [
+  "addressOf",
+  "signedAnswer",
+  "typedArguments",
+  "valueOf"
+ ],
+ "modules/core/src/layers/bridge/internal/callback.js": [
+  "abandonBelow",
+  "answered",
+  "answeredOutside",
+  "callbackFrames",
+  "finish",
+  "finishCall",
+  "hostCalls",
+  "innermost",
+  "lastSuspended",
+  "noteAnswer",
+  "onStack",
+  "pendingCalls",
+  "sentOver",
+  "sentinel",
+  "suspended",
+  "waitingOnHost"
+ ],
+ "modules/core/src/layers/bridge/internal/dispatch.js": [
+  "argumentArray",
+  "cross",
+  "dispatch",
+  "entry",
+  "frameChain",
+  "frameWords",
+  "innerBegin",
+  "now",
+  "readCall",
+  "registers",
+  "sampleInterval",
+  "settleLate",
+  "sinks"
+ ],
+ "modules/core/src/layers/bridge/internal/drive.js": [
+  "isDriven"
+ ],
+ "modules/core/src/layers/bridge/internal/parking.js": [
+  "beginCall",
+  "current",
+  "endCall",
+  "isParkedCall",
+  "park"
+ ],
+ "modules/core/src/layers/bridge/internal/vtable.js": [
+  "dispatch",
+  "fn.handler",
+  "thenableOrAnswer",
+  "waiting"
+ ],
+ "modules/core/src/layers/bridge/module.js": [
+  "(anonymous) in create",
+  "answered",
+  "answeredOutside",
+  "begin",
+  "callerThread",
+  "failure",
+  "hostCallOf",
+  "isContinuation",
+  "isReturning",
+  "lastSuspended",
+  "lateAnswer",
+  "leave",
+  "live",
+  "noteAnswer",
+  "park",
+  "settleLater",
+  "suspend",
+  "suspended",
+  "timed",
+  "waitingOnHost"
+ ],
+ "modules/core/src/layers/cache/scratch.js": [
+  "again",
+  "keep",
+  "roomFor",
+  "scratch.shown",
+  "settled",
+  "took"
+ ],
+ "modules/core/src/layers/cpu/internal/context.js": [
+  "capture",
+  "captureBlockContext",
+  "isLong",
+  "restoreBlockContext",
+  "setStackOf",
+  "setThreadBase",
+  "stackOf",
+  "viewsOf"
+ ],
+ "modules/core/src/layers/cpu/internal/cork-host.js": [
+  "(anonymous) in clock",
+  "(anonymous) in eip",
+  "(anonymous) in now",
+  "acrossEngine",
+  "backRange",
+  "captureContext",
+  "copyIn",
+  "copyPiece",
+  "countTsc",
+  "countWrite",
+  "decayHot",
+  "eflagsWord",
+  "endTurn",
+  "engineEnv.read",
+  "entryOf",
+  "entryWord",
+  "espInRun",
+  "fillRam",
+  "fitRam",
+  "fold",
+  "foldPieces",
+  "followRun",
+  "followTop",
+  "frameOf",
+  "framePieces",
+  "framesApart",
+  "gatherRun",
+  "guarded",
+  "heldNow",
+  "holds",
+  "host.back",
+  "host.block",
+  "host.blockLayout",
+  "host.compiledModules",
+  "host.fault",
+  "host.fillData",
+  "host.foldPhysical",
+  "host.frameComing",
+  "host.haltedFlag",
+  "host.instructionCount",
+  "host.interpretedSteps",
+  "host.markWritten",
+  "host.own",
+  "host.pagesHeld",
+  "host.placed",
+  "host.readReg32",
+  "host.setHaltedFlag",
+  "host.stop",
+  "host.storesTested",
+  "host.takeWrites",
+  "host.viewStands",
+  "host.writeU32Data",
+  "hostAt",
+  "interpretedSoFar",
+  "interrupted",
+  "invalidate",
+  "isAway",
+  "isBacked",
+  "isFeedDue",
+  "isHalted",
+  "isHeld",
+  "isStopped",
+  "nonzeroBytes",
+  "outsideEngine",
+  "owning",
+  "pageOf",
+  "placed",
+  "publishGuestClock",
+  "putTsc",
+  "raiseTrap",
+  "reach",
+  "readInto",
+  "regLow",
+  "restoreContext",
+  "runEnd",
+  "runSlice",
+  "runSliceInside",
+  "sampleTsc",
+  "section.enter",
+  "section.holdTurn",
+  "section.leave",
+  "stackPastRun",
+  "storesTested",
+  "trapFlag",
+  "viewStands",
+  "wordOf",
+  "writeBlock",
+  "writesBacked",
+  "x87Top"
+ ],
+ "modules/core/src/layers/cpu/internal/executor.js": [
+  "executor.busy",
+  "goOn",
+  "isLost"
+ ],
+ "modules/core/src/layers/cpu/internal/samples.js": [
+  "creditSample"
+ ],
+ "modules/core/src/layers/cpu/internal/thunks.js": [
+  "parkAddress"
+ ],
+ "modules/core/src/layers/cpu/internal/tsc.js": [
+  "publish"
+ ],
+ "modules/core/src/layers/cpu/internal/write-clock.js": [
+  "blockFor",
+  "lastWrite",
+  "look",
+  "running",
+  "take",
+  "unsettle"
+ ],
+ "modules/core/src/layers/cpu/module.js": [
+  "(anonymous) in boot",
+  "(anonymous) in useGuestClock",
+  "back",
+  "bits",
+  "captureCurrentContext",
+  "compiledModules",
+  "eip",
+  "epochs",
+  "executorBell",
+  "executors",
+  "fault",
+  "fillData",
+  "foldPhysical",
+  "frameComing",
+  "markWritten",
+  "own",
+  "pagesHeld",
+  "parkAddress",
+  "placed",
+  "presented",
+  "readInto",
+  "restoreContext",
+  "resumeContextAt",
+  "retiredBy",
+  "runSlice",
+  "stackOf",
+  "stackPointer",
+  "started",
+  "stop",
+  "storesTested",
+  "take",
+  "takeHostFault",
+  "threadBase",
+  "viewStands",
+  "watchWrites",
+  "writeData",
+  "writePhysical",
+  "writePhysicalFrom",
+  "writeU32Data"
+ ],
+ "modules/core/src/layers/filesystem/internal/handles.js": [
+  "close",
+  "live",
+  "open",
+  "readInto",
+  "readable",
+  "seek",
+  "track",
+  "write"
+ ],
+ "modules/core/src/layers/filesystem/internal/memory-store.js": [
+  "readFromInto"
+ ],
+ "modules/core/src/layers/filesystem/internal/page-file.js": [
+  "existing",
+  "file",
+  "letAside",
+  "pageFile.change",
+  "pageFile.own",
+  "pageFile.pin",
+  "pageFile.unpin",
+  "pieceFor",
+  "putOut",
+  "read",
+  "readInto",
+  "stat",
+  "trim",
+  "write",
+  "writeNow"
+ ],
+ "modules/core/src/layers/filesystem/internal/paths.js": [
+  "formatPath",
+  "resolve"
+ ],
+ "modules/core/src/layers/filesystem/internal/shared-sharing.js": [
+  "admit",
+  "bitsOf",
+  "bound",
+  "homeHash",
+  "include",
+  "lock",
+  "otherHash",
+  "reach",
+  "release",
+  "startOf",
+  "trim",
+  "unlock"
+ ],
+ "modules/core/src/layers/filesystem/internal/tree.js": [
+  "changed",
+  "find",
+  "follow",
+  "forNames",
+  "lookUp",
+  "mustBeWritable",
+  "mustFind",
+  "name",
+  "overlay.readInto",
+  "overlay.remember",
+  "overlay.size",
+  "overlay.stat",
+  "overlay.write",
+  "setTime",
+  "sizeOf",
+  "stamp",
+  "storePath",
+  "tagOf",
+  "tellChanged",
+  "written"
+ ],
+ "modules/core/src/layers/filesystem/module.js": [
+  "(anonymous) in onChanged",
+  "changed",
+  "close",
+  "live",
+  "locate",
+  "notify",
+  "onDrive",
+  "onVolume",
+  "open",
+  "readInto",
+  "resolve",
+  "resolveInView",
+  "seek",
+  "stat",
+  "write"
+ ],
+ "modules/core/src/layers/graphics/d3d10/binding.js": [
+  "dropBinding"
+ ],
+ "modules/core/src/layers/graphics/d3d10/commands.js": [
+  "DrawIndexed.make",
+  "IASetIndexBuffer.make",
+  "IASetVertexBuffers.copiedObjects",
+  "IASetVertexBuffers.make",
+  "Unmap.make",
+  "UpdateSubresource.make",
+  "copiedObjects",
+  "make",
+  "objectsOf",
+  "wordsFrom"
+ ],
+ "modules/core/src/layers/graphics/d3d10/device.js": [
+  "DrawIndexed",
+  "UpdateSubresource",
+  "draw",
+  "snapshot",
+  "storage.unmapStorage",
+  "subresourceExtent"
+ ],
+ "modules/core/src/layers/graphics/d3d10/draw-records.js": [
+  "begin",
+  "bind",
+  "clear",
+  "find",
+  "get",
+  "give",
+  "indices",
+  "into",
+  "stream",
+  "take"
+ ],
+ "modules/core/src/layers/graphics/d3d10/pipeline-key.js": [
+  "idOf",
+  "numberOf",
+  "of",
+  "wordsOf"
+ ],
+ "modules/core/src/layers/graphics/d3d10/pipeline.js": [
+  "(anonymous) in readsTarget",
+  "(anonymous) in stageMethods",
+  "methods.IASetIndexBuffer",
+  "methods.IASetVertexBuffers",
+  "past",
+  "readsOutput",
+  "readsTarget",
+  "sharesSubresources",
+  "snapshot",
+  "swap",
+  "writeSlots"
+ ],
+ "modules/core/src/layers/graphics/d3d10/queries.js": [
+  "firstTarget",
+  "note",
+  "primitivesOf",
+  "viewExtent"
+ ],
+ "modules/core/src/layers/graphics/d3d10/render.js": [
+  "(anonymous) in counting",
+  "(anonymous) in storage",
+  "backing.bytes",
+  "backing.looked",
+  "backingOf",
+  "bindingsFor",
+  "cornerOf",
+  "draw",
+  "earlyDepthOf",
+  "entriesOf",
+  "firstOf",
+  "forgetTwins",
+  "gpuWritten",
+  "guestSpans",
+  "hasBytes",
+  "lengthOf",
+  "levelOf",
+  "passFor",
+  "passIsOver",
+  "pipelineFor",
+  "placeholdersOf",
+  "rasterFactsOf",
+  "rasterize",
+  "record",
+  "rewritten",
+  "settledOf",
+  "sized",
+  "startOf",
+  "stateDesc",
+  "syncTwins",
+  "takeWritten",
+  "targetAtLayer",
+  "targetOf",
+  "touch",
+  "translationOf",
+  "unmap",
+  "unmapInGuest",
+  "unmapStorage",
+  "updateSubresource",
+  "upload",
+  "variantOf"
+ ],
+ "modules/core/src/layers/graphics/d3d10/resources.js": [
+  "UnmapStorage"
+ ],
+ "modules/core/src/layers/graphics/d3d10/slot-calls.js": [
+  "isPast"
+ ],
+ "modules/core/src/layers/graphics/d3d8/buffer-locks.js": [
+  "writtenTo"
+ ],
+ "modules/core/src/layers/graphics/d3d8/commands.js": [
+  "BeginScene.make",
+  "Clear.make",
+  "DrawPrimitive.make",
+  "DrawPrimitiveUP.make",
+  "EndScene.make",
+  "SetRenderState.make",
+  "SetStreamSource.make",
+  "SetTexture.make",
+  "SetTransform.make",
+  "argOf",
+  "call.arg",
+  "call.object",
+  "call.view",
+  "call.window",
+  "commandObjects",
+  "commandWord",
+  "first",
+  "placedRecords",
+  "playRun",
+  "runCommands",
+  "walkWords",
+  "wordBase"
+ ],
+ "modules/core/src/layers/graphics/d3d8/constants.js": [
+  "isShaderHandle"
+ ],
+ "modules/core/src/layers/graphics/d3d8/device.js": [
+  "device.DrawPrimitive",
+  "device.DrawPrimitiveUP",
+  "device.SetRenderState",
+  "device.SetStreamSource",
+  "device.SetTexture",
+  "device.SetTransform",
+  "device.stageProcessing",
+  "drawPreconditions",
+  "drew",
+  "hold",
+  "isTransformType",
+  "letGo",
+  "model.backBuffer",
+  "model.depthStencil",
+  "model.drawStateVersion",
+  "model.lightsVersion",
+  "model.material",
+  "model.materialVersion",
+  "model.renderStates",
+  "model.renderTarget",
+  "model.stageProcessing",
+  "model.stateVersionBesideTextures",
+  "model.stream",
+  "model.transforms",
+  "model.viewport",
+  "sameMatrix",
+  "stageStatesFor",
+  "stream",
+  "unbindStreamZero"
+ ],
+ "modules/core/src/layers/graphics/d3d8/drawn.js": [
+  "mayBeWritten",
+  "reportClamped",
+  "reportDynamicReads"
+ ],
+ "modules/core/src/layers/graphics/d3d8/frame-history.js": [
+  "addTarget",
+  "clear",
+  "close",
+  "current",
+  "litBy",
+  "targetOf",
+  "through"
+ ],
+ "modules/core/src/layers/graphics/d3d8/primitives.js": [
+  "vertexCountOf"
+ ],
+ "modules/core/src/layers/graphics/d3d8/render.js": [
+  "(anonymous) in chain",
+  "alignUp",
+  "askBehind",
+  "beginCounting",
+  "beginPass",
+  "bindStreams",
+  "bindingEntriesOf",
+  "block",
+  "blockFor",
+  "bufferFor",
+  "buildFor",
+  "clear",
+  "clock",
+  "close",
+  "colorToFloats",
+  "countLighting",
+  "countShape",
+  "countTarget",
+  "countingPass",
+  "depthFor",
+  "describe",
+  "drawInOrder",
+  "drawnDepthRange",
+  "drawsInto",
+  "drawsNowhere",
+  "dumping",
+  "enabledLights",
+  "encodesSrgb",
+  "endCounting",
+  "ensureFrame",
+  "ensurePass",
+  "ensureScissor",
+  "ensureViewport",
+  "extraSurfacesOf",
+  "fillOf",
+  "geometryOf",
+  "giveBack",
+  "keptRecently",
+  "letGoOfFrame",
+  "listed",
+  "lodOf",
+  "matchTransform",
+  "maxDrawsNow",
+  "namedSet",
+  "newTarget",
+  "open",
+  "openPass",
+  "play",
+  "preparationKeyOf",
+  "prepare",
+  "prepareDraw",
+  "push",
+  "readHeld",
+  "readLoose",
+  "readsNormalAnywhere",
+  "record",
+  "referPassState",
+  "releaseFrame",
+  "renderer.clear",
+  "renderer.drawPrimitive",
+  "renderer.drawPrimitiveUp",
+  "renderer.figures",
+  "renderer.present",
+  "replay",
+  "replayInto",
+  "reportCascade",
+  "reset",
+  "reuse",
+  "sameBits",
+  "sameExtras",
+  "sameLightTypes",
+  "sendOwed",
+  "settleRooms",
+  "skipShaders",
+  "slowSourcesHeld",
+  "slowStateOf",
+  "spanOf",
+  "stageLimit",
+  "stateNumberOf",
+  "streamBinding",
+  "streamBindings",
+  "streamZeroBias",
+  "streamZeroStart",
+  "surfaceFor",
+  "sweepStates",
+  "take",
+  "takeWritten",
+  "topologyIdOf",
+  "transformOf",
+  "unsampledTargets",
+  "unsentSpans",
+  "unuse",
+  "widened",
+  "writesSrgb",
+  "writtenOf"
+ ],
+ "modules/core/src/layers/graphics/d3d8/statehash.js": [
+  "high",
+  "low",
+  "mix",
+  "set"
+ ],
+ "modules/core/src/layers/graphics/d3d9/commands.js": [
+  "SetTexture.make"
+ ],
+ "modules/core/src/layers/graphics/d3d9/device.js": [
+  "describe",
+  "device.BeginScene",
+  "device.Clear",
+  "device.DrawPrimitiveUP",
+  "device.EndScene",
+  "device.Present",
+  "device.SetRenderState",
+  "device.SetTexture",
+  "device.TestCooperativeLevel",
+  "device.commands",
+  "device.figures",
+  "device.ringState",
+  "device.stageProcessing",
+  "drawPreconditions",
+  "drawnVertexShader",
+  "drewTargets",
+  "effectiveFvf",
+  "flip",
+  "model.backBuffer",
+  "model.depthStencil",
+  "model.drawStateVersion",
+  "model.extraTargets",
+  "model.lightsVersion",
+  "model.material",
+  "model.materialVersion",
+  "model.renderStates",
+  "model.renderTarget",
+  "model.scissor",
+  "model.stageProcessing",
+  "model.stateVersionBesideTextures",
+  "model.transforms",
+  "model.viewport",
+  "noteUndrawable",
+  "presentChain",
+  "presented",
+  "rebound",
+  "root.figures",
+  "stageStatesFor",
+  "stateChanged",
+  "stream",
+  "streamBias",
+  "unbindStreamZero"
+ ],
+ "modules/core/src/layers/graphics/d3d9/resources.js": [
+  "GetDesc",
+  "GetLOD",
+  "begin",
+  "hold",
+  "letGo",
+  "settle",
+  "value"
+ ],
+ "modules/core/src/layers/graphics/gdi/context.js": [
+  "contextOf",
+  "exactColor",
+  "resolveColor"
+ ],
+ "modules/core/src/layers/graphics/gdi/dib.js": [
+  "surface.readRow",
+  "unpack"
+ ],
+ "modules/core/src/layers/graphics/gdi/rop.js": [
+  "combineRow"
+ ],
+ "modules/core/src/layers/graphics/gdi/rows.js": [
+  "stands",
+  "stillLies"
+ ],
+ "modules/core/src/layers/graphics/gdi/surface.js": [
+  "(anonymous) in fromWord",
+  "(anonymous) in packed",
+  "(anonymous) in setWordAt",
+  "16",
+  "colorToPixel",
+  "expand16",
+  "loadWords",
+  "narrow16",
+  "read",
+  "readRow",
+  "rowOffset",
+  "storeWords",
+  "toWord",
+  "widen"
+ ],
+ "modules/core/src/layers/graphics/gdi/words.js": [
+  "run"
+ ],
+ "modules/core/src/layers/graphics/internal/buffer-words.js": [
+  "intsOf"
+ ],
+ "modules/core/src/layers/graphics/internal/guest-span.js": [
+  "putRows"
+ ],
+ "modules/core/src/layers/graphics/internal/lost-rooms.js": [
+  "lostCalls",
+  "playedCall"
+ ],
+ "modules/core/src/layers/graphics/internal/number-list.js": [
+  "at",
+  "clear",
+  "push",
+  "set"
+ ],
+ "modules/core/src/layers/graphics/internal/sized-list.js": [
+  "sizedList"
+ ],
+ "modules/core/src/layers/graphics/internal/span-words.js": [
+  "at",
+  "lay",
+  "leave",
+  "load",
+  "of",
+  "put"
+ ],
+ "modules/core/src/layers/graphics/internal/target-pictures.js": [
+  "drew"
+ ],
+ "modules/core/src/layers/graphics/module.js": [
+  "(anonymous) in windowShown",
+  "currentThread",
+  "drainRings",
+  "holdPages",
+  "services.checkDraws",
+  "services.readU32",
+  "watchWrites"
+ ],
+ "modules/core/src/layers/graphics/opengl/arrays.js": [
+  "componentBytes",
+  "effectiveStride",
+  "isPacked"
+ ],
+ "modules/core/src/layers/graphics/opengl/commands.js": [
+  "(anonymous) in TABLE.glBegin",
+  "(anonymous) in TABLE.glBindTexture",
+  "(anonymous) in TABLE.glEnd",
+  "completed",
+  "glBufferDataARB.make",
+  "make",
+  "markRing",
+  "playPieces",
+  "playRing",
+  "ringRun"
+ ],
+ "modules/core/src/layers/graphics/opengl/context-arrays.js": [
+  "aliasRecord",
+  "askStore",
+  "boundBuffer",
+  "bufferObject",
+  "clientBit",
+  "conventionalName",
+  "coreAllows",
+  "drawArraysWith",
+  "drawFromArrays",
+  "drawSources",
+  "enabledArrays",
+  "enabledBit",
+  "geometryLayout",
+  "glBufferDataARB",
+  "glDrawArrays",
+  "hasVertexSource",
+  "letGoOfStore",
+  "mirrorOne",
+  "persistentMaps",
+  "readable",
+  "refreshMapped",
+  "ringMarks",
+  "storeFor",
+  "storesAsked",
+  "takeArrays",
+  "takesMode"
+ ],
+ "modules/core/src/layers/graphics/opengl/context-attrib-binding.js": [
+  "recordOf"
+ ],
+ "modules/core/src/layers/graphics/opengl/context-framebuffers.js": [
+  "drawComplete",
+  "drawTarget",
+  "readFramebuffer"
+ ],
+ "modules/core/src/layers/graphics/opengl/context-glsl.js": [
+  "glslExecutable"
+ ],
+ "modules/core/src/layers/graphics/opengl/context-indexed.js": [
+  "bits",
+  "perBuffer",
+  "settle"
+ ],
+ "modules/core/src/layers/graphics/opengl/context-legacy.js": [
+  "on",
+  "polygonStipple"
+ ],
+ "modules/core/src/layers/graphics/opengl/context-samplers.js": [
+  "boundSamplers"
+ ],
+ "modules/core/src/layers/graphics/opengl/context-scene.js": [
+  "scene",
+  "stage",
+  "unrasterised"
+ ],
+ "modules/core/src/layers/graphics/opengl/context-tessellation.js": [
+  "tessellationTakes"
+ ],
+ "modules/core/src/layers/graphics/opengl/context-textures.js": [
+  "activeTextures",
+  "bindUnit",
+  "glBindTexture",
+  "selectUnit",
+  "setTexCoord",
+  "unitTextures"
+ ],
+ "modules/core/src/layers/graphics/opengl/context-transform-feedback.js": [
+  "feedbackTakes"
+ ],
+ "modules/core/src/layers/graphics/opengl/context.js": [
+  "(anonymous) in kernel.drawArrays",
+  "addVertex",
+  "boundAt",
+  "context.commands",
+  "context.destroyed",
+  "context.glBegin",
+  "context.glColor4fv",
+  "context.glEnd",
+  "context.glLoadMatrixf",
+  "context.glTexCoord4fv",
+  "context.glVertex4fv",
+  "context.leaves",
+  "context.listOpen",
+  "context.takeBound",
+  "context.takeError",
+  "copyChanged",
+  "currentAttributes",
+  "currentStack",
+  "drawImmediate",
+  "enter",
+  "enterList",
+  "kernel.framebuffer",
+  "kernel.inPrimitive",
+  "kernel.matrices",
+  "kernel.memory",
+  "kernel.shareGroup",
+  "matricesOf",
+  "numbersOf",
+  "record",
+  "scissorBox",
+  "scissorRecord",
+  "setValue"
+ ],
+ "modules/core/src/layers/graphics/opengl/doubts.js": [
+  "settle"
+ ],
+ "modules/core/src/layers/graphics/opengl/exports.js": [
+  "(anonymous) in stored",
+  "afterStores",
+  "answer",
+  "current",
+  "drain",
+  "drainFor",
+  "handlers.glDrawArrays",
+  "publishSources",
+  "readRing",
+  "take",
+  "takeError",
+  "taken"
+ ],
+ "modules/core/src/layers/graphics/opengl/gpu-layout.js": [
+  "(anonymous) in createLayoutPlanner",
+  "clientAddress",
+  "clientLength",
+  "expandIndices",
+  "expandMode",
+  "firstClientVertex",
+  "isList",
+  "layOut",
+  "lockedFor",
+  "planSlots",
+  "sameAttributes",
+  "topologyOf",
+  "vertexFormatOf",
+  "vertexRange"
+ ],
+ "modules/core/src/layers/graphics/opengl/gpu-model.js": [
+  "drawArrays",
+  "noteAssembled"
+ ],
+ "modules/core/src/layers/graphics/opengl/gpu.js": [
+  "bindEntry",
+  "bindGroup",
+  "blendConstantOf",
+  "boundNow",
+  "clipStateOf",
+  "conditionOf",
+  "depthClampOf",
+  "depthDirectionOf",
+  "depthStateOf",
+  "drawArrays",
+  "drawArraysNumbered",
+  "drawCanonical",
+  "drawImmediate",
+  "drawStateOf",
+  "generatedFor",
+  "heldBy",
+  "joinLastDraw",
+  "keptCopy",
+  "keyHash",
+  "keyOf",
+  "matchRect",
+  "mvpFor",
+  "openOf",
+  "ownRectangles",
+  "ownSlot",
+  "ownSlots",
+  "pipelineSlot",
+  "push",
+  "put",
+  "readsWhole",
+  "record",
+  "recordingInto",
+  "recordingOf",
+  "rectangles",
+  "releaseBindings",
+  "renderer.noteAssembled",
+  "sameBlock",
+  "sameCurrent",
+  "sameLayoutSlots",
+  "sameRect",
+  "slotBound",
+  "slotsOf",
+  "targetOf",
+  "uniformsOf",
+  "writesIntegers"
+ ],
+ "modules/core/src/layers/graphics/opengl/immediate.js": [
+  "begin",
+  "count",
+  "end",
+  "vertex"
+ ],
+ "modules/core/src/layers/graphics/opengl/kept-ranges.js": [
+  "(anonymous) in playedKeep",
+  "(anonymous) in recordedKeep",
+  "chain.last",
+  "changed",
+  "codeOf",
+  "find",
+  "headOf",
+  "keep",
+  "keptLooks",
+  "touch",
+  "written"
+ ],
+ "modules/core/src/layers/graphics/opengl/matrix.js": [
+  "settle"
+ ],
+ "modules/core/src/layers/graphics/opengl/objects.js": [
+  "get",
+  "knownOf",
+  "widenWritten"
+ ],
+ "modules/core/src/layers/graphics/opengl/state-values.js": [
+  "numbers",
+  "one",
+  "typedOf"
+ ],
+ "modules/core/src/layers/graphics/opengl/wgl.js": [
+  "wgl.wglGetCurrentContext"
+ ],
+ "modules/core/src/layers/graphics/opengl/wgsl.js": [
+  "blendBySecondSource",
+  "blendsBySecondSource",
+  "lightingStateOf",
+  "sameItems",
+  "sameKeyInputs",
+  "sameStencil",
+  "targetsKey"
+ ],
+ "modules/core/src/layers/graphics/remote/channel.js": [
+  "(anonymous) in back",
+  "(anonymous) in calls",
+  "batchSpent",
+  "brake",
+  "called",
+  "due",
+  "elapsed",
+  "ended",
+  "flush",
+  "heldThere",
+  "hold",
+  "lent",
+  "letPass",
+  "now",
+  "ownViews",
+  "playBatch",
+  "playCall",
+  "present",
+  "recordEnded",
+  "recordOpen",
+  "recordedCall",
+  "sentAt",
+  "settles",
+  "shared",
+  "shown",
+  "soon",
+  "waited",
+  "writing"
+ ],
+ "modules/core/src/layers/graphics/remote/connect.js": [
+  "on.presented"
+ ],
+ "modules/core/src/layers/graphics/remote/d3d10.js": [
+  "read"
+ ],
+ "modules/core/src/layers/graphics/remote/direct3d.js": [
+  "drawsFrom",
+  "figures"
+ ],
+ "modules/core/src/layers/graphics/remote/fence.js": [
+  "lendOne",
+  "lendWhole"
+ ],
+ "modules/core/src/layers/graphics/remote/in-place.js": [
+  "brought",
+  "copyOf",
+  "copyRun",
+  "eachRun",
+  "endTaken",
+  "lentWhole",
+  "markLend",
+  "playing",
+  "reachRun",
+  "readInto",
+  "take",
+  "unlend",
+  "whereOf"
+ ],
+ "modules/core/src/layers/graphics/remote/lending.js": [
+  "claim",
+  "claimAtEnd",
+  "claimRun",
+  "eachRun",
+  "frameOf",
+  "leaving",
+  "leavingMost",
+  "lend",
+  "lies",
+  "memory",
+  "pieces",
+  "placeBy",
+  "placeIn",
+  "placeOf",
+  "played",
+  "recordEnded",
+  "sent",
+  "tableAt",
+  "unsent"
+ ],
+ "modules/core/src/layers/graphics/remote/replay.js": [
+  "(anonymous) in checkSwitch",
+  "(anonymous) in methodOf",
+  "answerOf",
+  "argumentAt",
+  "askedIn",
+  "bindAll",
+  "blockAt",
+  "byteArgument",
+  "call",
+  "called",
+  "changedIn",
+  "checking",
+  "claimWritten",
+  "drawsFrom",
+  "extentOf",
+  "get",
+  "handsOut",
+  "holdAsCounted",
+  "isDeviceObject",
+  "lendHeld",
+  "lendRange",
+  "listOf",
+  "make",
+  "objectAt",
+  "play",
+  "proxyOf",
+  "reached",
+  "read",
+  "recordedAs",
+  "refOf",
+  "sentTo",
+  "spent",
+  "storageOf",
+  "takeLend",
+  "unwrap",
+  "unwrapInto",
+  "visit",
+  "withBuffers"
+ ],
+ "modules/core/src/layers/graphics/remote/ring.js": [
+  "closed",
+  "drain",
+  "end",
+  "goOn",
+  "granted",
+  "hold",
+  "length",
+  "peek",
+  "peekInRoom",
+  "publish",
+  "readOn",
+  "sink.room",
+  "wrote"
+ ],
+ "modules/core/src/layers/graphics/remote/wire.js": [
+  "aligned",
+  "backTo",
+  "carry",
+  "eachLend",
+  "emit32",
+  "emit8",
+  "grow",
+  "isCounted",
+  "length",
+  "need",
+  "numbered",
+  "over",
+  "pieces",
+  "piecesOf",
+  "read",
+  "readLends",
+  "record",
+  "room",
+  "settle",
+  "typed",
+  "value",
+  "wholeAt",
+  "writer.address",
+  "writer.call",
+  "writer.empty",
+  "writer.f64",
+  "writer.finish",
+  "writer.list",
+  "writer.whole"
+ ],
+ "modules/core/src/layers/graphics/remote/worker-watch.js": [
+  "did",
+  "told"
+ ],
+ "modules/core/src/layers/graphics/remote/worker.js": [
+  "(anonymous) in backend",
+  "(anonymous) in borrower",
+  "(anonymous) in unwatched",
+  "beginFrame",
+  "did",
+  "end.value",
+  "frameQueued",
+  "holding",
+  "markPresent",
+  "present",
+  "presentTo",
+  "seen"
+ ],
+ "modules/core/src/layers/graphics/remote/write-stamps.js": [
+  "mark",
+  "take"
+ ],
+ "modules/core/src/layers/graphics/seam/com.js": [
+  "read"
+ ],
+ "modules/core/src/layers/graphics/seam/d3d-common.js": [
+  "showScreen"
+ ],
+ "modules/core/src/layers/graphics/seam/d3d10-ring.js": [
+  "(anonymous) in createDeviceRing",
+  "indexOf",
+  "moveOnto",
+  "noteUnmap",
+  "sync"
+ ],
+ "modules/core/src/layers/graphics/seam/d3d10.js": [
+  "(anonymous) in eleven",
+  "(anonymous) in synced",
+  "objectAt",
+  "syncRings"
+ ],
+ "modules/core/src/layers/graphics/seam/d3d8.js": [
+  "(anonymous) in rings",
+  "shadowOf"
+ ],
+ "modules/core/src/layers/graphics/seam/d3d9.js": [
+  "(anonymous) in rings",
+  "commands.take",
+  "deviceMethods.Present",
+  "pacedPresent",
+  "presentRects",
+  "shadowOf",
+  "shows",
+  "surfacePointer"
+ ],
+ "modules/core/src/layers/graphics/seam/direct3d-libraries.js": [
+  "drainRings"
+ ],
+ "modules/core/src/layers/graphics/seam/exports.js": [
+  "drainRings"
+ ],
+ "modules/core/src/layers/graphics/seam/opengl-libraries.js": [
+  "name.handler"
+ ],
+ "modules/core/src/layers/graphics/seam/present-window.js": [
+  "decide",
+  "refOf",
+  "shownIn",
+  "window"
+ ],
+ "modules/core/src/layers/graphics/seam/refusals.js": [
+  "(anonymous) in loudRefusals",
+  "say"
+ ],
+ "modules/core/src/layers/graphics/seam/ring-tally.js": [
+  "finding",
+  "handed",
+  "making"
+ ],
+ "modules/core/src/layers/graphics/seam/shadow.js": [
+  "(anonymous) in lock",
+  "(anonymous) in settledLater",
+  "call",
+  "caughtUp",
+  "doubted",
+  "drain",
+  "findUnread",
+  "hold",
+  "holding",
+  "lengthAt",
+  "letGo",
+  "mirrorCommandState",
+  "raised",
+  "report",
+  "settleCommands",
+  "settleHeld",
+  "settled",
+  "settledAfter",
+  "settledLater",
+  "stale",
+  "sync",
+  "syncAll",
+  "syncNow",
+  "take",
+  "takeSpan",
+  "validate",
+  "waiting",
+  "write.draw",
+  "write.scissor",
+  "write.targets",
+  "write.validate",
+  "writeTarget"
+ ],
+ "modules/core/src/layers/graphics/webgpu/backend.js": [
+  "(anonymous) in now",
+  "applyViewport",
+  "backend.beginFrame",
+  "backend.markPresent",
+  "backend.pipelineFor",
+  "backend.workDone",
+  "beginPass",
+  "closeCurrentPass",
+  "colourAttachmentsOf",
+  "draw",
+  "drawIndexed",
+  "end",
+  "frame.beginPass",
+  "frame.end",
+  "frame.present",
+  "onUpload",
+  "opened",
+  "passLabelOf",
+  "remember",
+  "sameGroup",
+  "sameOffsets",
+  "scissor",
+  "sendUploads",
+  "setBindings",
+  "setIndexBuffer",
+  "setPipeline",
+  "setVertexBuffer",
+  "setViewport",
+  "settleCarried",
+  "settledQueue.writeBuffer",
+  "sweep",
+  "touched",
+  "uniforms",
+  "wholeViewportOf"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/bindings.js": [
+  "alignTo",
+  "allocate",
+  "created",
+  "dynamicOffsetsOf",
+  "endFrame",
+  "flush",
+  "idOf",
+  "isDynamic",
+  "pin",
+  "releaseOutgrown",
+  "reserve",
+  "resourceId",
+  "reuse",
+  "shown",
+  "slotOf",
+  "take"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/buffers.js": [
+  "add",
+  "alignOutward",
+  "begin",
+  "fill",
+  "finish",
+  "flush",
+  "noteRead",
+  "put",
+  "rename",
+  "self.endFrame",
+  "self.gpu",
+  "self.lock",
+  "self.markRead",
+  "self.retiring",
+  "self.unlock",
+  "shadowed",
+  "touch",
+  "wrote"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/changed.js": [
+  "add",
+  "bitsFrom",
+  "bitsIn",
+  "find",
+  "holdsPage",
+  "take",
+  "takeWritten",
+  "writtenSpans"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/fixedfunction.js": [
+  "generationOf",
+  "readsNormal"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/gputime.js": [
+  "frame"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/kept-block.js": [
+  "form",
+  "lay",
+  "sameWords"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/latency.js": [
+  "queued",
+  "times"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/object-cache.js": [
+  "get"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/occlusion.js": [
+  "reachableArea"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/pipeline-waits.js": [
+  "add"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/pipeline.js": [
+  "get"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/presenter.js": [
+  "convertPiece",
+  "expandRow",
+  "expandWords"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/profiler.js": [
+  "beginFrame",
+  "blank",
+  "bufferUpload",
+  "count",
+  "countBindGroup",
+  "countDraw",
+  "countUniformBlock",
+  "endFrame",
+  "phaseBegin",
+  "phaseEnd",
+  "phaseOf"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/scope.js": [
+  "beginFrame",
+  "count",
+  "drop",
+  "finish",
+  "mark",
+  "markPresent",
+  "open",
+  "placeOf",
+  "put",
+  "submitted",
+  "timeOf"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/viewport.js": [
+  "checkExtent"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/word-table.js": [
+  "(anonymous) in createWordTable",
+  "sameWords"
+ ],
+ "modules/core/src/layers/input/dinput/devices.js": [
+  "acquired",
+  "bufferSize",
+  "dataSize",
+  "drop",
+  "keyboardState",
+  "kind",
+  "length",
+  "mouseState",
+  "takeOverflow"
+ ],
+ "modules/core/src/layers/input/dinput/seam.js": [
+  "answer32",
+  "deviceMethods.GetDeviceData",
+  "deviceMethods.GetDeviceState",
+  "layoutOf",
+  "method",
+  "stillHeld"
+ ],
+ "modules/core/src/layers/input/module.js": [
+  "current.keyState"
+ ],
+ "modules/core/src/layers/input/router.js": [
+  "keyState"
+ ],
+ "modules/core/src/layers/kernel/internal/executor-need.js": [
+  "over"
+ ],
+ "modules/core/src/layers/kernel/internal/handle-words.js": [
+  "handleWords.closed",
+  "handleWords.opened",
+  "wordOf"
+ ],
+ "modules/core/src/layers/kernel/internal/handles.js": [
+  "access",
+  "accessAt",
+  "close",
+  "enter",
+  "entered",
+  "flagsAt",
+  "get",
+  "grant",
+  "indexOf",
+  "kindOf",
+  "open",
+  "push",
+  "resolve",
+  "room",
+  "typeAt",
+  "typeOf",
+  "write"
+ ],
+ "modules/core/src/layers/kernel/internal/run-queue.js": [
+  "changed",
+  "continuesLate",
+  "countHad",
+  "countReady",
+  "enlist",
+  "follow",
+  "hadMore",
+  "isHeld",
+  "isReady",
+  "level",
+  "mask",
+  "mostHad",
+  "pinnedTo",
+  "ready",
+  "resumed",
+  "standing",
+  "state",
+  "takeOut",
+  "takesPart",
+  "toFront"
+ ],
+ "modules/core/src/layers/kernel/internal/switch.js": [
+  "switchTo",
+  "throughStub"
+ ],
+ "modules/core/src/layers/kernel/internal/sync-words.js": [
+  "giveBackKept"
+ ],
+ "modules/core/src/layers/kernel/internal/sync.js": [
+  "api.wait",
+  "called",
+  "countWait",
+  "labelOf",
+  "leaveQueues",
+  "name",
+  "signalledNow",
+  "stopWaiting",
+  "unqueue"
+ ],
+ "modules/core/src/layers/kernel/internal/threads.js": [
+  "(anonymous) in createScheduler",
+  "(anonymous) in toldQueue",
+  "account",
+  "allowedOn",
+  "answerExecutors",
+  "anyEnding",
+  "api.block",
+  "api.current",
+  "api.nextDeadline",
+  "api.nextDeadlineOn",
+  "api.noteHostAnswer",
+  "api.noteHostTime",
+  "api.runOnce",
+  "api.walk",
+  "bucket",
+  "busySlot",
+  "choose",
+  "clockCrossing",
+  "coupledNow",
+  "creditPage",
+  "emptied",
+  "expire",
+  "expireWait",
+  "freeTarget",
+  "hasHad",
+  "hereNow",
+  "insideAtomic",
+  "keptHere",
+  "leastHad",
+  "lookAtNeed",
+  "note",
+  "noteGap",
+  "noteTogether",
+  "pick",
+  "placedElsewhere",
+  "playPinned",
+  "playedBy",
+  "publishReady",
+  "rankAt",
+  "rateCalls",
+  "ready",
+  "rejoin",
+  "removeAt",
+  "resumeOf",
+  "runHere",
+  "runShared",
+  "runSharedTurn",
+  "runnable",
+  "runsOnce",
+  "settleReturned",
+  "soonest",
+  "soonestDue",
+  "startWoken",
+  "startsRunning",
+  "takeEnding",
+  "tellStood",
+  "threadReady",
+  "turnOver",
+  "turned",
+  "waitsForExecutor",
+  "wall",
+  "watchStack"
+ ],
+ "modules/core/src/layers/kernel/internal/time.js": [
+  "(anonymous) in creditFrom",
+  "machineNow",
+  "reading",
+  "skipTo",
+  "tell",
+  "virtualTime"
+ ],
+ "modules/core/src/layers/kernel/module.js": [
+  "checkRegistersOwner",
+  "currentThread",
+  "endTurnAtCall",
+  "handles.access",
+  "handles.close",
+  "handles.open",
+  "handles.resolve",
+  "handles.room",
+  "handles.typeOf",
+  "holdThread",
+  "live",
+  "nextDeadline",
+  "nextDeadlineOn",
+  "noteHostAnswer",
+  "noteHostTime",
+  "now",
+  "onResume",
+  "parkThread",
+  "readReturn",
+  "readyChanged",
+  "refreshClock",
+  "runOnce",
+  "scheduleResume",
+  "skipTo",
+  "threadReady",
+  "threads",
+  "timeNow",
+  "wait",
+  "waits",
+  "writeReturn"
+ ],
+ "modules/core/src/layers/log/internal/journal.js": [
+  "journal.intern",
+  "journal.write"
+ ],
+ "modules/core/src/layers/log/internal/metrics.js": [
+  "add",
+  "publish",
+  "set"
+ ],
+ "modules/core/src/layers/log/internal/profiler.js": [
+  "begin",
+  "compiled",
+  "end",
+  "isIdle",
+  "measured",
+  "note"
+ ],
+ "modules/core/src/layers/log/internal/shared-journal.js": [
+  "writer.intern"
+ ],
+ "modules/core/src/layers/log/module.js": [
+  "(anonymous) in at",
+  "(anonymous) in now",
+  "begin",
+  "compiled",
+  "end",
+  "live",
+  "measured",
+  "note"
+ ],
+ "modules/core/src/layers/memory/internal/accessors.js": [
+  "adopt",
+  "claim",
+  "fill",
+  "findByte",
+  "foldBytes",
+  "readInteger",
+  "readInto",
+  "readU16",
+  "readU32",
+  "readU32sInto",
+  "readU8",
+  "readableSpan",
+  "scan",
+  "scanCString",
+  "store",
+  "windowStands",
+  "write",
+  "writeFrom",
+  "writeU32"
+ ],
+ "modules/core/src/layers/memory/internal/page-holds.js": [
+  "before",
+  "copiedInstead",
+  "hold",
+  "left",
+  "lookAt",
+  "lookEnded",
+  "writing"
+ ],
+ "modules/core/src/layers/memory/internal/reader.js": [
+  "acrossFrames",
+  "find",
+  "readSmall",
+  "readU32",
+  "readU32sInto",
+  "spanOf"
+ ],
+ "modules/core/src/layers/memory/internal/regions.js": [
+  "check",
+  "table.assert",
+  "table.assertWrite",
+  "table.extent",
+  "table.find"
+ ],
+ "modules/core/src/layers/memory/internal/writers.js": [
+  "charge"
+ ],
+ "modules/core/src/layers/memory/module.js": [
+  "api.assert",
+  "api.back",
+  "api.compareExchangeU32",
+  "api.fillBytes",
+  "api.find",
+  "api.foldBytes",
+  "api.growing",
+  "api.holdPages",
+  "api.placedWords",
+  "api.readInto",
+  "api.readU16",
+  "api.readU32",
+  "api.readU32sInto",
+  "api.readU8",
+  "api.scanCString",
+  "api.watchWrites",
+  "api.windowStands",
+  "api.writeBytes",
+  "api.writeFrom",
+  "api.writeU32",
+  "atomicDestination",
+  "held",
+  "live",
+  "placedRun",
+  "placedWord",
+  "sharedWords",
+  "untested",
+  "within"
+ ],
+ "modules/core/src/layers/win32/common/guest.js": [
+  "guest.cstr",
+  "text",
+  "units"
+ ],
+ "modules/core/src/layers/win32/common/pointers.js": [
+  "pointerArg"
+ ],
+ "modules/core/src/layers/win32/common/security-attributes.js": [
+  "readSecurityAttributes"
+ ],
+ "modules/core/src/layers/win32/common/text.js": [
+  "counted",
+  "handler",
+  "scan",
+  "span",
+  "whole"
+ ],
+ "modules/core/src/layers/win32/gdi32/drawing.js": [
+  "mapsAway",
+  "readRow",
+  "standing"
+ ],
+ "modules/core/src/layers/win32/gdi32/functions.js": [
+  "dcOf",
+  "mapped",
+  "toDevice",
+  "transform"
+ ],
+ "modules/core/src/layers/win32/kernel32/access.js": [
+  "allows",
+  "asksMaximum",
+  "fileRights",
+  "mappedAccess"
+ ],
+ "modules/core/src/layers/win32/kernel32/drives.js": [
+  "onVolume"
+ ],
+ "modules/core/src/layers/win32/kernel32/file-views.js": [
+  "agree"
+ ],
+ "modules/core/src/layers/win32/kernel32/files.js": [
+  "(anonymous) in createFile",
+  "CloseHandle.handler",
+  "ReadFile.handler",
+  "SetFilePointer.handler",
+  "WriteFile.handler",
+  "ansi.handler",
+  "appendsOnly",
+  "bufferRefused",
+  "close",
+  "driveRelative",
+  "fail",
+  "fullPath",
+  "handler",
+  "isNul",
+  "isNulDevice",
+  "isStandardHandle",
+  "libraryAt",
+  "low",
+  "missing",
+  "modeOfFlags",
+  "nameRefusal",
+  "nulStream.read",
+  "nulStream.write",
+  "object",
+  "oneAnsiName",
+  "open",
+  "openPath",
+  "openPathOnce",
+  "parentOf",
+  "programAt",
+  "readInto",
+  "readName",
+  "readOnlyFile",
+  "reads",
+  "release",
+  "securityOf",
+  "seek",
+  "standingAt",
+  "stat",
+  "store",
+  "storeFrom",
+  "storeOn",
+  "to.put",
+  "transferred",
+  "unhandledTag",
+  "wildcardName",
+  "write",
+  "writeDwordIf",
+  "writes"
+ ],
+ "modules/core/src/layers/win32/kernel32/guest-heap.js": [
+  "allocate",
+  "block",
+  "blockAbove",
+  "blockAtOrBefore",
+  "blockContaining",
+  "free",
+  "nextBlock",
+  "slabAt"
+ ],
+ "modules/core/src/layers/win32/kernel32/handle-tags.js": [
+  "isStandardHandle",
+  "untagged"
+ ],
+ "modules/core/src/layers/win32/kernel32/heap.js": [
+  "HeapAlloc.handler",
+  "HeapFree.handler",
+  "PAGE_STATE",
+  "after",
+  "allocate",
+  "allocateBlock",
+  "arenaAnswer",
+  "backed",
+  "binOf",
+  "block",
+  "blockAbove",
+  "blockAtOrBefore",
+  "blockContaining",
+  "blockOf",
+  "callerOf",
+  "fit",
+  "fits",
+  "forget",
+  "free",
+  "freeRunEnd",
+  "gapBefore",
+  "handler",
+  "heapRunEnd",
+  "imageAt",
+  "index.above",
+  "index.atOrBefore",
+  "index.here",
+  "index.insert",
+  "index.next",
+  "index.remove",
+  "insert",
+  "isVirtual",
+  "log2Floor",
+  "nextBlock",
+  "ofHeap",
+  "pageState",
+  "place",
+  "placed",
+  "regionAnswer",
+  "remove",
+  "returnSpan",
+  "roundUp",
+  "runOf",
+  "settle"
+ ],
+ "modules/core/src/layers/win32/kernel32/iocp.js": [
+  "closed"
+ ],
+ "modules/core/src/layers/win32/kernel32/locale.js": [
+  "GetACP.handler"
+ ],
+ "modules/core/src/layers/win32/kernel32/mailslots.js": [
+  "isMailslotName",
+  "read",
+  "write"
+ ],
+ "modules/core/src/layers/win32/kernel32/named-objects.js": [
+  "api.forget",
+  "entryOf"
+ ],
+ "modules/core/src/layers/win32/kernel32/path-text.js": [
+  "endsInSeparator",
+  "endsNoName",
+  "hasDrive",
+  "hasWildcard",
+  "isAbsolute",
+  "isPlainPath",
+  "isSeparator",
+  "settledPath"
+ ],
+ "modules/core/src/layers/win32/kernel32/pipes.js": [
+  "deviceOf",
+  "endOf",
+  "isPipeName",
+  "read",
+  "standInOf",
+  "write"
+ ],
+ "modules/core/src/layers/win32/kernel32/process-memory.js": [
+  "accessibleSpan"
+ ],
+ "modules/core/src/layers/win32/kernel32/process.js": [
+  "blockOf",
+  "refreshClock",
+  "setError",
+  "setErrorOn"
+ ],
+ "modules/core/src/layers/win32/kernel32/shared-data.js": [
+  "count",
+  "put",
+  "refresh",
+  "writeTime"
+ ],
+ "modules/core/src/layers/win32/kernel32/shared-views.js": [
+  "begin",
+  "bringUp",
+  "drain",
+  "end",
+  "enter",
+  "finished",
+  "flush",
+  "gather",
+  "gatherPiece",
+  "includes",
+  "leave",
+  "matching",
+  "pieceAt",
+  "started",
+  "takeOthers",
+  "takeOwn"
+ ],
+ "modules/core/src/layers/win32/kernel32/threading.js": [
+  "WaitForSingleObject.handler",
+  "handler",
+  "kindOf",
+  "object",
+  "permitted",
+  "pseudo",
+  "settle"
+ ],
+ "modules/core/src/layers/win32/kernel32/vfs.js": [
+  "close",
+  "deviceOf",
+  "dispositionOf",
+  "here.readInto",
+  "open",
+  "opened",
+  "put",
+  "readInto",
+  "stat",
+  "statAt",
+  "tell",
+  "to.aim",
+  "viewsOf",
+  "write",
+  "writeOnce",
+  "writeOrFetch"
+ ],
+ "modules/core/src/layers/win32/lazy-libraries.js": [
+  "get",
+  "make"
+ ],
+ "modules/core/src/layers/win32/module.js": [
+  "(anonymous) in threadState",
+  "allocate",
+  "api.activeWindow",
+  "api.exitCode",
+  "api.queue",
+  "api.videoTick",
+  "api.waveTick",
+  "api.windowShown",
+  "arenaBack",
+  "callerThread",
+  "canWrite",
+  "currentThread",
+  "engineOwns",
+  "free",
+  "handleType",
+  "handles.access",
+  "handles.close",
+  "handles.open",
+  "handles.resolve",
+  "handles.room",
+  "handles.typeOf",
+  "libraryHome",
+  "memory.readU32",
+  "now",
+  "openRefused",
+  "pageState",
+  "park",
+  "ports.closed",
+  "viewAt"
+ ],
+ "modules/core/src/layers/win32/programs/table.js": [
+  "systemProgramAt"
+ ],
+ "modules/core/src/layers/win32/user32/frame.js": [
+  "container",
+  "windowOrigin"
+ ],
+ "modules/core/src/layers/win32/user32/messages.js": [
+  "accepts",
+  "belongs",
+  "catchUp",
+  "keyStateOf",
+  "lookOf",
+  "looked",
+  "movesYet",
+  "peek",
+  "releaseLater",
+  "restful",
+  "soonestDue",
+  "syncedKeyState",
+  "threadIdOf",
+  "toPlace",
+  "whose"
+ ],
+ "modules/core/src/layers/win32/user32/structs.js": [
+  "writeMessage"
+ ],
+ "modules/core/src/layers/win32/user32/system.js": [
+  "GetKeyState.handler"
+ ],
+ "modules/core/src/layers/win32/user32/windows.js": [
+  "PeekMessage.handler",
+  "active",
+  "activeWindow",
+  "answerPeek",
+  "asClick",
+  "askInputHooks",
+  "askable",
+  "get",
+  "hasQueue",
+  "isChild",
+  "live",
+  "lookNext",
+  "lookThrough",
+  "needsHit",
+  "nextHook",
+  "peekMessage",
+  "peekQueued",
+  "placeWaiting",
+  "promised",
+  "receiveSent",
+  "records",
+  "retrieved",
+  "showGotMessage",
+  "showLook",
+  "shown",
+  "shownWindow",
+  "windowFilter"
+ ],
+ "modules/core/src/layers/win32/winmm/functions.js": [
+  "feedQueue",
+  "flush",
+  "moveOn",
+  "settle",
+  "tick"
+ ],
+ "modules/core/src/layers/win32/winmm/player.js": [
+  "tick"
+ ],
+ "modules/core/src/process/controller.js": [
+  "expired",
+  "noteName",
+  "run"
+ ],
+ "modules/core/src/process/layer-config.js": [
+  "audio.deviceNow",
+  "audio.now",
+  "graphics.presented",
+  "win32.engineHolds",
+  "win32.keyState"
+ ],
+ "modules/core/src/process/run-cache.js": [
+  "answerAsked",
+  "answerOne",
+  "now"
+ ],
+ "modules/core/src/process/run-waits.js": [
+  "(anonymous) in lookingForAnswer",
+  "idleWait"
+ ],
+ "modules/core/src/system/address.js": [
+  "lowDword",
+  "wholeAddress"
+ ],
+ "modules/core/src/system/byte-source.js": [
+  "byteLength",
+  "constructor",
+  "putBytes",
+  "subarray"
+ ],
+ "modules/core/src/system/deadlines.js": [
+  "add",
+  "first",
+  "held",
+  "insert",
+  "put",
+  "schedule",
+  "size",
+  "soonest",
+  "takeDue",
+  "unlink",
+  "up"
+ ],
+ "modules/core/src/system/guest-time.js": [
+  "countForward"
+ ],
+ "modules/core/src/system/hash.js": [
+  "fnv1aKey",
+  "fnv1aString",
+  "mixedString"
+ ],
+ "modules/core/src/system/keyed-rows.js": [
+  "add",
+  "ahead",
+  "find",
+  "fits",
+  "get",
+  "home",
+  "put",
+  "remove",
+  "room",
+  "rows",
+  "set"
+ ],
+ "modules/core/src/system/layout.js": [
+  "madeOf",
+  "scalar",
+  "write"
+ ],
+ "modules/core/src/system/note-ring.js": [
+  "note",
+  "same"
+ ],
+ "modules/core/src/system/number-queue.js": [
+  "size"
+ ],
+ "modules/core/src/system/once.js": [
+  "made"
+ ],
+ "modules/core/src/system/port.js": [
+  "(anonymous) in port.i32s",
+  "assertRange",
+  "port.set32s",
+  "port.snapshot",
+  "store",
+  "verifyGuestRange",
+  "writeRange"
+ ],
+ "modules/core/src/system/put.js": [
+  "putAt"
+ ],
+ "modules/core/src/system/recent.js": [
+  "get"
+ ],
+ "modules/core/src/system/seqlock-copy.js": [
+  "look"
+ ],
+ "modules/core/src/system/slot-rows.js": [
+  "encoded",
+  "fractions",
+  "get",
+  "numbers",
+  "read",
+  "set",
+  "write"
+ ],
+ "modules/core/src/system/small.js": [
+  "at",
+  "has"
+ ],
+ "modules/core/src/system/text.js": [
+  "appendAnsi",
+  "decode",
+  "decodeAnsiBytes",
+  "foldName",
+  "readGuestText",
+  "sameName"
+ ],
+ "modules/cork/src/decode/decoder.js": [
+  "fetchModrm",
+  "gpSize",
+  "isX87Opcode",
+  "next"
+ ],
+ "modules/cork/src/emit/flags.js": [
+  "eflagsOf",
+  "fold"
+ ],
+ "modules/cork/src/emit/memory.js": [
+  "accessCount",
+  "get"
+ ],
+ "modules/cork/src/emit/region.js": [
+  "enterRegion"
+ ],
+ "modules/cork/src/emit/workspace.js": [
+  "get",
+  "set"
+ ],
+ "modules/cork/src/emit/x87-stack.js": [
+  "isX87"
+ ],
+ "modules/cork/src/hash.js": [
+  "fnv1aStep",
+  "positionStep"
+ ],
+ "modules/cork/src/helpers.js": [
+  "stepBoth",
+  "stepLane"
+ ],
+ "modules/cork/src/interp-wasm.js": [
+  "entered"
+ ],
+ "modules/cork/src/region.js": [
+  "(anonymous) in readOf",
+  "bucket",
+  "extend",
+  "find",
+  "flagsOf",
+  "highOf",
+  "instructionCount",
+  "mixLanes",
+  "noteRead",
+  "read",
+  "stepLane"
+ ],
+ "modules/cork/src/runtime/code-granules.js": [
+  "store"
+ ],
+ "modules/cork/src/runtime/code-writes.js": [
+  "codeWritten",
+  "inBlock",
+  "markPages",
+  "markWritten",
+  "storeIntoBlock",
+  "stored",
+  "storedInto",
+  "takeCodeWrites",
+  "takeWrites",
+  "tellOthers"
+ ],
+ "modules/cork/src/runtime/diagnostics.js": [
+  "counters",
+  "sliceCounters.modules"
+ ],
+ "modules/cork/src/runtime/entries.js": [
+  "enter",
+  "entryOf",
+  "get",
+  "homeOf",
+  "indexOf",
+  "keyOf",
+  "rowAt",
+  "rowIn"
+ ],
+ "modules/cork/src/runtime/layout.js": [
+  "runReach",
+  "runReaches"
+ ],
+ "modules/cork/src/runtime/live-bytes.js": [
+  "stable"
+ ],
+ "modules/cork/src/runtime/pages.js": [
+  "flags",
+  "get",
+  "markWrittenRange",
+  "pageOf",
+  "staleSize",
+  "tableWords",
+  "takeWritten",
+  "writtenFrom"
+ ],
+ "modules/cork/src/runtime/queue.js": [
+  "watched"
+ ],
+ "modules/cork/src/runtime/record-frame.js": [
+  "insert",
+  "match",
+  "put",
+  "send",
+  "take"
+ ],
+ "modules/cork/src/runtime/region-facts.js": [
+  "holds",
+  "wordsAt"
+ ],
+ "modules/cork/src/runtime/region-words.js": [
+  "endAt",
+  "holdsIn"
+ ],
+ "modules/cork/src/runtime/runtime.js": [
+  "api.entryOf",
+  "api.missAt",
+  "api.run",
+  "countAll",
+  "enterAbove"
+ ],
+ "modules/cork/src/runtime/shared-code.js": [
+  "lowest",
+  "mark",
+  "markWord",
+  "marksOf",
+  "raise",
+  "switches",
+  "take"
+ ],
+ "modules/cork/src/runtime/state.js": [
+  "counterWord",
+  "view"
+ ],
+ "modules/cork/src/runtime/variants.js": [
+  "untestedFrom",
+  "watchable"
+ ],
+ "modules/cork/src/wasm/encoder.js": [
+  "byte",
+  "i32const",
+  "localGet",
+  "op",
+  "reserve",
+  "s32",
+  "teesConstant",
+  "touch",
+  "u32"
+ ],
+ "modules/cork/src/wasm/local-set.js": [
+  "add",
+  "chunkAt",
+  "has"
+ ]
+}

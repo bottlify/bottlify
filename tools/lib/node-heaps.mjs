@@ -17,24 +17,22 @@ import { Session } from 'node:inspector/promises';
 export const MAIN = 'main';
 
 /**
- * Follows every worker made from here on; nothing is sampled before `begin`.
- * @param {{ interval?: number, answerMs?: number }} [options]  `interval`: the bytes between
- *     two samples, 1064 telling boxed numbers from objects; `answerMs`: how long a worker may
- *     take to answer - one in a native call answers once that returns
+ * This thread's inspector and that of every worker made from here on, each caught before its
+ * first instruction and named.
+ *
+ * @param {{ answerMs?: number, attached?: (ask: (method: string, params?: any) => Promise<any>) =>
+ *     void, left?: (name: string) => void }} [options]  `attached`: asked of a worker before it
+ *     runs, in the order sent; `left`: one that ended; `answerMs`: how long a worker may take to
+ *     answer - one in a native call answers once that returns
  */
-export async function sampleHeaps({ interval = 1064, answerMs = 5000 } = {}){
+export async function followThreads({ answerMs = 5000, attached, left } = {}){
     const session = new Session();
     session.connect();
     /** @type {Map<string, string>} */
     const workers = new Map();
-    /** Workers that ended in the window, what they allocated unread. @type {string[]} */
-    const ended = [];
-    let open = false;
     /** @type {Map<number, (answer: any) => void>} */
     const asked = new Map();
     let last = 0;
-    const sampling = { samplingInterval: interval, includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true };
     /** @param {string} worker @param {string} method @param {any} [params] @returns {Promise<any>} */
     const ask = (worker, method, params = {})=>new Promise((resolve, reject)=>{
         const id = ++last;
@@ -75,24 +73,45 @@ export async function sampleHeaps({ interval = 1064, answerMs = 5000 } = {}){
         const title = workerInfo.title.replace(/^\[worker \d+\] ?/, '');
         workers.set(sessionId, title === '' || title === 'WorkerThread'
             ? workerInfo.url.replace(/^.*\//, '') : title);
-        // Handled in the order sent; one that failed fails its reading too.
-        if (open)
-        {
-            ask(sessionId, 'HeapProfiler.startSampling', sampling).catch(()=>{});
-        }
+        attached?.((method, asks)=>ask(sessionId, method, asks));
         ask(sessionId, 'Runtime.runIfWaitingForDebugger').catch(()=>{});
     });
     on('NodeWorker.detachedFromWorker', ({ params })=>{
-        if (open)
-        {
-            ended.push(workers.get(params.sessionId) ?? params.sessionId);
-        }
+        left?.(workers.get(params.sessionId) ?? params.sessionId);
         workers.delete(params.sessionId);
     });
     await session.post('NodeWorker.enable', { waitForDebuggerOnStart: true });
     /** @param {string} method @param {any} [params] */
     const askAll = (method, params)=>Promise.all([...workers].map(async([worker, name])=>
         ({ name, answer: await ask(worker, method, params) })));
+    return { session, askAll };
+}
+
+/**
+ * Follows every worker made from here on; nothing is sampled before `begin`.
+ * @param {{ interval?: number, answerMs?: number }} [options]  `interval`: the bytes between
+ *     two samples, 1064 telling boxed numbers from objects; `answerMs`: `followThreads`'
+ */
+export async function sampleHeaps({ interval = 1064, answerMs } = {}){
+    /** Workers that ended in the window, what they allocated unread. @type {string[]} */
+    const ended = [];
+    let open = false;
+    const sampling = { samplingInterval: interval, includeObjectsCollectedByMajorGC: true,
+        includeObjectsCollectedByMinorGC: true };
+    const { session, askAll } = await followThreads({ answerMs,
+        attached: ask=>{
+            // One that failed fails its reading too.
+            if (open)
+            {
+                ask('HeapProfiler.startSampling', sampling).catch(()=>{});
+            }
+        },
+        left: name=>{
+            if (open)
+            {
+                ended.push(name);
+            }
+        } });
     // This thread's sampler starts last and stops first, so that what handing over the
     // workers' profiles allocates here is in no window.
     return {
@@ -133,5 +152,30 @@ export async function sampleHeaps({ interval = 1064, answerMs = 5000 } = {}){
         },
         /** Lets the workers go. */
         stop: ()=>session.disconnect(),
+    };
+}
+
+/**
+ * Counts every call of every function on each thread, a worker's from its start.
+ *
+ * @returns {Promise<{ take: () => Promise<{ name: string, scripts: any[] }[]> }>}  `take`: the
+ *     calls since it was asked last
+ */
+export async function countCalls(){
+    const counting = { callCount: true, detailed: false };
+    const { session, askAll } = await followThreads({ attached: ask=>{
+        ask('Profiler.enable').catch(()=>{});
+        ask('Profiler.startPreciseCoverage', counting).catch(()=>{});
+    } });
+    await session.post('Profiler.enable');
+    await session.post('Profiler.startPreciseCoverage', counting);
+    return {
+        async take(){
+            const { result } = /** @type {any} */ (
+                await session.post('Profiler.takePreciseCoverage'));
+            const of = await askAll('Profiler.takePreciseCoverage');
+            return [{ name: MAIN, scripts: result },
+                ...of.map(({ name, answer })=>({ name, scripts: answer.result }))];
+        },
     };
 }
