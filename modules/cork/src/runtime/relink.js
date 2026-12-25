@@ -13,7 +13,7 @@
  * sampled and a region is formed again with the callees that take its calls
  * (`sampleCalls`, `reformStep`); and a region whose closed loop blocks
  * translated code keeps leaving for is formed again with copies
- * (`copiesStep`). Each goes alone: it replaces regions that are running.
+ * (`againStep`). Each goes alone: it replaces regions that are running.
  */
 
 import { bufferNow } from './buffer-now.js';
@@ -1167,39 +1167,49 @@ export function createRelink(state){
 
     /**
      * The regions whose closed blocks translated code keeps leaving for (`missAt`),
-     * formed again with copies of the blocks inside their loops (`emitRegion`) and
-     * published over the ones they replace when they come back.
+     * formed again with copies of the blocks inside their loops (`emitRegion`), and those that
+     * test what they need not (`nextSlower`), published over the ones they replace when they
+     * come back.
      *
-     * @param {any} store
+     * @param {any} store @param {boolean} hot  whether new code waits: only copies go before it
      * @returns {boolean} whether a batch was taken this call
      */
-    const copiesStep = store=>{
+    const againStep = (store, hot)=>{
         const formed = [];
         const apart = rt.asksFirst();
         // As a batch's forming is (`holdMs`): those not reached wait for the next step.
         const until = !apart && rt.holding() ? performance.now() + rt.creditNow() : Infinity;
-        for (const record of copiesWanted)
+        for (;;)
         {
             if (formed.length > 0 && performance.now() >= until)
             {
                 break;
             }
-            copiesWanted.delete(record);
-            if (!regions.has(record) || record.copies === true)
+            /** @type {RegionRecord | undefined} */
+            const record = copiesWanted.values().next().value
+                ?? (hot ? undefined : rt.nextSlower());
+            if (record === undefined)
+            {
+                break;
+            }
+            const copies = copiesWanted.delete(record) && record.copies !== true;
+            if (!regions.has(record) || !copies && rt.madeAsNow(record))
             {
                 continue;
             }
             // Asked once: its closed blocks are then the runtime's as any
             // block with no entry is, and the region is formed from the code
             // as it is now, whether or not that is what it was formed from.
-            for (const start of rt.facts.closed(record.facts))
+            for (const start of copies ? rt.facts.closed(record.facts) : [])
             {
                 forgetClosed(start, record);
             }
             const one = formedAnew(record, { targets: record.targets, added: [], worth: true,
-                stops: record.stops, bases: record.bases }, { copies: true, copying: true }, apart);
+                stops: record.stops, bases: record.bases },
+            { copies: copies || record.copies === true, copying: true }, apart);
             if (one !== null)
             {
+                counts.untestedAgain += copies ? 0 : 1;
                 formed.push(one);
             }
             if (formed.length >= settings.batchRegions)
@@ -1220,10 +1230,12 @@ export function createRelink(state){
      * into one module -- on the worker if there is one -- which takes their
      * table indices and entries over when it comes back (`applyRelink`).
      *
-     * @param {RegionRecord[]} chunk @param {any} store
+     * @param {RegionRecord[]} all  of which those made otherwise than now stay as they are
+     * @param {any} store
      * @returns {boolean} whether the chunk was taken
      */
-    const relinkChunk = (chunk, store)=>{
+    const relinkChunk = (all, store)=>{
+        const chunk = all.filter(rt.madeAsNow);
         if (chunk.length === 0)
         {
             return false;
@@ -1276,6 +1288,6 @@ export function createRelink(state){
         takeRelinked,
         noteUnformed,
         noteFormedAnew,
-        copiesStep,
+        againStep,
     };
 }

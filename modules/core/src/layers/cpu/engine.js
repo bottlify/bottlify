@@ -822,6 +822,8 @@ export function engineContractProblem(engineModule, url){
  *     whether a way from it comes back to it (`loop`), `rejoins` the region or `ends`.
  * @property {number} invalidations    Regions discarded by a write.
  * @property {number} [formChanges]  Regions let go of as code is made otherwise from then on.
+ * @property {number} [untestedAgain]  Regions formed again in place of ones that tested their reads
+ *     or the stack for holes the space's run has no more.
  * @property {number} volatilePages    Times a page written so often was left to the interpreter.
  * @property {number} [volatileNow]     The pages left to the interpreter now.
  * @property {number} [storesKept]      Stores into code that changed no byte a region on the page

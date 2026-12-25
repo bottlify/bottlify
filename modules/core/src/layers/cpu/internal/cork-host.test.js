@@ -1753,6 +1753,97 @@ test('a change of how code is made leaves its pages as ones no store wrote', asy
     assert.equal(h.corkDiagnostics().invalidations, 0, 'nothing was written');
 });
 
+test('a run whole again keeps the code that tested for its holes, and has it replaced as it runs',
+    async()=>{
+        const { h } = await flatHost(READ, { relinkAfter: 2, relinkQuiet: 0 });
+        const cork = h.cork();
+        const count = 90;
+        // add eax, i; add eax, [ebx]; hlt
+        const at = (/** @type {number} */ i)=>0x21000 + i * 0x40;
+        const all = Array.from({ length: count }, (_, i)=>at(i));
+        all.forEach((start, i)=>h.writePhysical(start,
+            Uint8Array.of(0x05, i, 0, 0, 0, 0x03, 0x03, 0xf4)));
+        h.writePhysical(0x400000, Uint8Array.of(0x40, 0, 0, 0));
+        const runs = ()=>all.forEach((start, i)=>{
+            h.writeReg32('eax', 0);
+            h.writeReg32('ebx', 0x400000);
+            h.writeReg32('eip', start);
+            h.runSlice(100);
+            assert.equal(h.readReg32('eax'), 0x40 + i);
+        });
+        const recordAt = (/** @type {number} */ start)=>cork.recordOf(cork.entryOf(start, 0));
+        const wraps = ()=>all.filter(start=>recordAt(start)?.wrapped === true).length;
+        const changes = ()=>h.corkDiagnostics().formChanges;
+        const made = async()=>{
+            while (all.some(start=>cork.entryOf(start, 0) < 0))
+            {
+                all.forEach(start=>cork.entryOf(start, 0) < 0 && cork.noteHot(start, 0, 64));
+                await cork.translatePending();
+            }
+        };
+        cork.runHoled();
+        await made();
+        assert.equal(wraps(), 0);
+        const before = changes();
+        // Whole and holed by turns: nothing of it is made again.
+        for (let turn = 0; turn < 4; turn++)
+        {
+            cork.runWhole();
+            assert.ok(all.every(start=>cork.entryOf(start, 0) >= 0), 'what tests runs on');
+            runs();
+            await cork.translatePending();
+            cork.runHoled();
+            assert.ok(all.every(start=>cork.entryOf(start, 0) >= 0));
+        }
+        assert.equal(changes(), before);
+        // Whole for long: all that run are replaced, no more than a batch at once, none missing.
+        cork.runWhole();
+        const until = Date.now() + 20_000;
+        for (let last = 0; wraps() < count && Date.now() < until; last = wraps())
+        {
+            runs();
+            await cork.translatePending();
+            assert.ok(all.every(start=>cork.entryOf(start, 0) >= 0), 'one runs or the other');
+            assert.ok(wraps() - last <= 32, `${wraps() - last} at once`);
+            await new Promise(resolve=>setTimeout(resolve, 5));
+        }
+        assert.equal(wraps(), count);
+        assert.equal(changes(), before);
+        // And a hole then has them all go: a read not tested would be wrong.
+        cork.runHoled();
+        assert.equal(changes(), before + count);
+        assert.ok(all.every(start=>recordAt(start)?.wrapped !== true));
+    });
+
+test('a relink takes no region made otherwise than its module will be', async()=>{
+    const { h } = await flatHost(READ, { relinkAfter: 5, relinkQuiet: 0 });
+    const cork = h.cork();
+    /** Regions of a form of their own, made by batches. @param {number} from */
+    const make = async from=>{
+        const starts = Array.from({ length: 64 }, (_, i)=>from + i * 0x40);
+        starts.forEach((start, i)=>h.writePhysical(start,
+            Uint8Array.of(0x05, i, 0, 0, 0, 0x03, 0x03, 0xf4)));
+        while (starts.some(start=>cork.entryOf(start, 0) < 0))
+        {
+            starts.forEach(start=>cork.entryOf(start, 0) < 0 && cork.noteHot(start, 0, 64));
+            await cork.translatePending();
+        }
+        return starts.map(start=>cork.recordOf(cork.entryOf(start, 0)));
+    };
+    cork.runHoled();
+    const tested = await make(0x21000);
+    assert.equal(h.corkDiagnostics().relinks, 0);
+    cork.runWhole();
+    const wrapping = await make(0x24000);
+    for (let turn = 0; turn < 50 && !wrapping.every(record=>record?.linked); turn++)
+    {
+        await cork.translatePending();
+    }
+    assert.ok(wrapping.every(record=>record?.linked && record.wrapped), 'relinked, as they are');
+    // Relinked with those, its code would wrap its reads and its record say that it tests them.
+    assert.ok(tested.every(record=>!record?.linked && !record?.wrapped));
+});
+
 test('code away on the translator as the run is holed comes back as none that wraps its reads',
     async t=>{
         const run = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
@@ -2209,6 +2300,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         {
             h.writeReg32(/** @type {'eax'} */ (name), value);
         }
+        // The run is seen whole first: made before, its stores through esp would be tested.
+        h.runSlice(1);
         h.cork().noteHot(LOOP, 0, 256);
         await h.cork().translatePending();
         while (!h.halted() && h.fault() === null)
