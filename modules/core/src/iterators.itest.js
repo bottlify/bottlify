@@ -27,7 +27,18 @@ const takesArguments = at=>{
 };
 
 /**
- * Counts the iterators made of every Set and Map until `stop`, by the line that asked.
+ * The line of ours that had an iterator made, in the stack of the one that makes it: the nearest
+ * file, over a builtin that walks for it (`Array.from`, `Promise.all`). None where no file is:
+ * Node walks for itself, as `setImmediate` does the arguments it hands on. An `async` line is
+ * who waits, and asked for nothing.
+ *
+ * @param {string} [stack]
+ */
+const placeIn = (stack = '')=>stack.split('\n').slice(2).map(line=>line.trim())
+    .find(line=>line.includes('file:') && !line.startsWith('at async '));
+
+/**
+ * Counts the iterators made of every Array, Set and Map until `stop`, by the line that asked.
  */
 function counting(){
     /** @type {Map<string, number>} */
@@ -45,8 +56,8 @@ function counting(){
             const real = proto[name];
             /** @this {any} */
             const counted = function(){
-                const at = new Error().stack?.split('\n')[2]?.trim() ?? '';
-                places.set(at, (seen(at) ?? 0) + 1);
+                const at = placeIn(new Error().stack);
+                at !== undefined && places.set(at, (seen(at) ?? 0) + 1);
                 return real.call(this);
             };
             proto[name] = counted;
@@ -67,6 +78,21 @@ function counting(){
         return places;
     } };
 }
+
+test('an iterator is counted where a line of ours has it made, and one of Node\'s own nowhere',
+    async()=>{
+        const list = [1, 2], set = new Set(list);
+        const count = counting();
+        Array.from(set);
+        await Promise.all(list);
+        await new Promise(resolve=>setImmediate(resolve, 'handed on'));
+        const lines = [...count.stop().keys()].map(at=>{
+            const [, path, line] = /(file:.*\.js):(\d+):\d+/.exec(at) ?? [];
+            assert.equal(path, import.meta.url);
+            return readFileSync(new URL(path), 'utf8').split('\n')[Number(line) - 1].trim();
+        });
+        assert.deepEqual(lines, ['Array.from(set);', 'await Promise.all(list);']);
+    });
 
 for (const [name, program, options] of /** @type {[string, () => Uint8Array, any][]} */ ([
     ['files read and written', ()=>fileRoundsProgram(), {}],
