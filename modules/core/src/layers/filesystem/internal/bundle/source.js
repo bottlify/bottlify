@@ -96,11 +96,13 @@ const SEPARATOR = String.fromCharCode(92);
  *        Whether a call that cannot park may have a missing block (`FilePlace`).
  * @param {(index: number) => void} [options.reached]
  *        Told a kept block as the program's reads come to it, once while they stay in it.
+ * @param {{ bytes: number }} [options.taken]  Counts the bytes its reads took of kept blocks.
  * @returns {import('../memory-store.js').SourceStore & { unplaced: number,
  *     readInto: NonNullable<import('../memory-store.js').SourceStore['readInto']> }}
  */
 export function createBundleSource({
     bundle, blocks, prefix = '', relocate = {}, device, atOnce = false, reached = ()=>{},
+    taken = { bytes: 0 },
 })
 {
     /** @type {import('../memory-store.js').StoredEntry[]} */
@@ -207,6 +209,7 @@ export function createBundleSource({
         }
         else
         {
+            taken.bytes += to - from;
             if (block.index !== lastReached)
             {
                 lastReached = block.index;

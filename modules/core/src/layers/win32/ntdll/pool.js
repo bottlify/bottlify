@@ -21,7 +21,7 @@
  */
 
 import { STATUS } from './status.js';
-import { wholeAddress } from '../common/pointers.js';
+import { forwarded, wholeAddress } from '../common/pointers.js';
 
 /** The kernel32 calls these are made of. */
 export const POOL_ENTRIES = ['QueueUserWorkItem', 'RegisterWaitForSingleObject',
@@ -73,8 +73,9 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
      * @param {string} sig
      * @param {'work' | 'timer' | 'wait'} kind
      */
-    const alloc = (sig, kind)=>fn(sig, ([out, callback, context, environment])=>{
-        const made = objects.create(kind, callback, context, environment);
+    const alloc = (sig, kind)=>fn(sig, args=>{
+        const [out, callback, , environment] = args;
+        const made = objects.create(kind, callback, forwarded(args, 2), environment);
         if (typeof made !== 'number')
         {
             return statusOf(made.error);
@@ -120,8 +121,8 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
         TpReleaseCleanupGroup: act('VOID TpReleaseCleanupGroup(TP_CLEANUP_GROUP *)',
             ([group])=>objects.releaseGroup(group)),
         TpReleaseCleanupGroupMembers: fn('VOID TpReleaseCleanupGroupMembers(TP_CLEANUP_GROUP *, '
-            + 'BOOL cancel, PVOID userdata)', ([group, cancel, userdata])=>
-            objects.releaseMembers(group, cancel, userdata)),
+            + 'BOOL cancel, PVOID userdata)', args=>
+            objects.releaseMembers(args[0], args[1], forwarded(args, 2))),
 
         TpAllocWork: alloc('NTSTATUS TpAllocWork(TP_WORK **, PTP_WORK_CALLBACK, PVOID, '
             + 'TP_CALLBACK_ENVIRON *)', 'work'),
@@ -130,8 +131,8 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
             + 'BOOL cancel)', ([work, cancel])=>objects.waitFor(work, cancel)),
         TpReleaseWork: act('VOID TpReleaseWork(TP_WORK *)', ([work])=>objects.close(work)),
         TpSimpleTryPost: fn('NTSTATUS TpSimpleTryPost(PTP_SIMPLE_CALLBACK, PVOID, '
-            + 'TP_CALLBACK_ENVIRON *)', ([callback, context, environment])=>
-            statusOf(objects.simple(callback, context, environment))),
+            + 'TP_CALLBACK_ENVIRON *)', args=>
+            statusOf(objects.simple(args[0], forwarded(args, 1), args[2]))),
 
         TpAllocTimer: alloc('NTSTATUS TpAllocTimer(TP_TIMER **, PTP_TIMER_CALLBACK, PVOID, '
             + 'TP_CALLBACK_ENVIRON *)', 'timer'),
@@ -160,8 +161,9 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
         TpReleaseWait: act('VOID TpReleaseWait(TP_WAIT *)', ([wait])=>objects.close(wait)),
 
         TpAllocIoCompletion: fn('NTSTATUS TpAllocIoCompletion(TP_IO **, HANDLE, PTP_IO_CALLBACK, '
-            + 'PVOID, TP_CALLBACK_ENVIRON *)', ([out, file, callback, context, environment])=>{
-            const made = objects.createIo(file, callback, context, environment, true);
+            + 'PVOID, TP_CALLBACK_ENVIRON *)', args=>{
+            const [out, file, callback, , environment] = args;
+            const made = objects.createIo(file, callback, forwarded(args, 3), environment, true);
             if (typeof made !== 'number')
             {
                 return statusOf(made.error);
@@ -269,8 +271,11 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
             sig: 'NTSTATUS RtlCreateTimer(HANDLE TimerQueue, PHANDLE NewTimer, '
                 + 'RTL_WAITORTIMERCALLBACKFUNC Callback, PVOID Parameter, DWORD DueTime, '
                 + 'DWORD Period, ULONG Flags)',
-            handler: (/** @type {number[]} */ [queue, out, ...rest])=>
-                call('CreateTimerQueueTimer', [out, queue, ...rest]),
+            handler: (/** @type {number[] & { high?: number[] }} */ args)=>{
+                const swapped = (/** @type {number[]} */ [queue, out, ...rest])=>[out, queue, ...rest];
+                return call('CreateTimerQueueTimer', Object.assign(swapped(args),
+                    args.high ? { high: swapped(args.high) } : {}));
+            },
         },
 
         RtlUpdateTimer: {

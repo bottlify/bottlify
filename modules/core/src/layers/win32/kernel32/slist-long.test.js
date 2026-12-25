@@ -39,7 +39,7 @@ test('each call answers and writes at 64 bits as its handler, over entries of an
     }
     m.write(DATA, bytes.subarray(DATA));
     const fns = /** @type {any} */ (createSListFunctions({ guest: guestOver(bytes, 8),
-        pointerSize: 8, allocate: ()=>0 }));
+        pointerSize: 8 }));
     const handlers = /** @type {Record<string, any>} */ ({ ...fns,
         ...fns.InterlockedPushEntrySList.natives });
     /** Entries on no list, and how often each call was made. */

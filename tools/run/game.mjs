@@ -84,9 +84,8 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
-    describeMemoryRoad, describeSoundTaken,
-    describeTabMemory, describeWriteWatch, describeTogether,
-    describeOpenings, describeTakenOff, takenOff,
+    describeMemoryRoad, describeSoundTaken, describeTabMemory,
+    describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';

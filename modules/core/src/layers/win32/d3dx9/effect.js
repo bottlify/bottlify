@@ -41,6 +41,7 @@
  *   the caller releases.
  */
 
+import { stepsThroughPromises } from '../../../system/steps.js';
 import { struct, write } from '../../../system/layout.js';
 import { guestFields } from '../../../system/port.js';
 import { createComObject } from '../ole32/objects.js';
@@ -301,8 +302,7 @@ const COLOR_SCALE = 255;
  * @property {{ publish: (object: any, interfaceId: string) => number }} [vtables]
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => any,
  *     allocateCode?: (bytes: number) => number }} [heap]
- * @property {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
- *     [callGuest]
+ * @property {(call: import('../../../system/steps.js').GuestCall) => Promise<number>} [callGuest]
  * @property {(steps: Steps) => any} [drive]
  *     Steps run by the bridge in the slice the call came in: what BeginPass and
  *     CommitChanges answer with, so a pass's states reach the program's state
@@ -1817,37 +1817,14 @@ export function createEffects(host, helpers, options = {}){
     };
 
     /**
-     * Steps run through promises, each guest call through `callGuest`: for a
-     * host that cannot drive them, and for an async caller of its own.
-     *
-     * @param {Steps} steps
-     * @returns {Promise<any>}
-     */
-    const stepsThroughPromises = async steps=>{
-        // Begun once the handler has returned and its caller is parked, as these
-        // calls always were on this path: nothing of the guest runs inside it.
-        await null;
-        /** @type {number | undefined} */
-        let returned;
-        for (;;)
-        {
-            const next = steps.next(/** @type {number} */ (returned));
-            if (next.done)
-            {
-                return next.value;
-            }
-            returned = await /** @type {NonNullable<EffectHost['callGuest']>} */ (
-                host.callGuest)(next.value);
-        }
-    };
-
-    /**
      * What a handler answers with for steps: the bridge's to run in the slice,
      * or a promise where the host has no bridge to.
      *
      * @param {Steps} steps
      */
-    const answerWith = steps=>(host.drive ? host.drive(steps) : stepsThroughPromises(steps));
+    const answerWith = steps=>(host.drive ? host.drive(steps)
+        : stepsThroughPromises(steps,
+            /** @type {NonNullable<EffectHost['callGuest']>} */ (host.callGuest)));
 
     /**
      * Bytes in the heap for the length of the steps given them, freed after.
