@@ -22,6 +22,7 @@
  */
 
 import { exactOf, fitDecimal, round, toNumber } from './varmath.js';
+import { negated } from './reals.js';
 import { boolOf, exactOfNumber, numberOf, parseNumber } from './vartext.js';
 import {
     DISP_E_BADVARTYPE, DISP_E_DIVBYZERO, DISP_E_OVERFLOW, DISP_E_TYPEMISMATCH, VT_ARRAY, VT_BOOL,
@@ -48,6 +49,7 @@ import {
  * @property {boolean} reference
  * @property {bigint | null} integer
  * @property {number | null} real
+ * @property {import('../msvcrt/float.js').Words | null} nan  A NaN's bits (`reals.js`).
  * @property {Exact | null} exact
  * @property {string | null} text
  */
@@ -63,8 +65,8 @@ import {
  * @returns {Value}
  */
 export const variantValue = (type, fields = {})=>
-    ({ type, flags: 0, reference: false, integer: null, real: null, exact: null, text: null,
-        ...fields });
+    ({ type, flags: 0, reference: false, integer: null, real: null, nan: null, exact: null,
+        text: null, ...fields });
 
 /**
  * Whether a variant can hold this type at all: what VariantClear accepts, but
@@ -888,15 +890,15 @@ export const negate = operand=>attempt(()=>{
         case VT_R4:
         case VT_R8:
         case VT_DATE:
-            return variantValue(operand.type, { real: -(/** @type {number} */ (operand.real)) });
+            return variantValue(operand.type, negated(operand));
         case VT_BSTR:
             return realResult(VT_R8, -realOf(operand));
         case VT_CY:
         case VT_DECIMAL: {
             const exact = /** @type {Exact} */ (operand.exact);
-            const negated = { value: -exact.value, scale: exact.scale };
-            return operand.type === VT_CY ? currencyResult(negated)
-                : variantValue(VT_DECIMAL, { exact: negated });
+            const other = { value: -exact.value, scale: exact.scale };
+            return operand.type === VT_CY ? currencyResult(other)
+                : variantValue(VT_DECIMAL, { exact: other });
         }
         case VT_I1:
         case VT_UI2:
@@ -945,10 +947,11 @@ export const coerce = (value, type)=>attempt(()=>{
         case VT_R4: {
             const real = realOf(value);
             return Math.abs(real) <= R4_MAX || Number.isNaN(real)
-                ? variantValue(VT_R4, { real: Math.fround(real) }) : refuse(DISP_E_OVERFLOW);
+                ? variantValue(VT_R4, { real: Math.fround(real), nan: value.nan })
+                : refuse(DISP_E_OVERFLOW);
         }
         case VT_R8:
-            return variantValue(VT_R8, { real: realOf(value) });
+            return variantValue(VT_R8, { real: realOf(value), nan: value.nan });
         case VT_DATE: {
             const real = realOf(value);
             return real > FIRST_DAY - 1 && real < LAST_DAY + 1

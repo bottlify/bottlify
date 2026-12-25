@@ -24,6 +24,8 @@ import { libraryPlaces } from './library-layout.js';
  * @property {(address: number, length: number) => void} atomicCode
  *     the kernel's: code that runs unbroken
  * @property {boolean} long        a 64-bit process
+ * @property {(library: string, name: string) => boolean} [offers]  whether this Windows has the
+ *           export; absent, every one is there
  * @property {Record<string, Record<number, string>>} ordinalsOf
  *     the numbers each library's exports are imported by
  * @property {number} start        where the first module goes
@@ -149,6 +151,7 @@ export function createSystemModules(host){
         }).map(([exported, fn])=>({
             name: exported,
             ordinal: declared.get(exported),
+            ...host.offers?.(name, exported) === false ? { unlisted: true } : {},
             // An export is a function that is code of its own, a variable the
             // program reads through its address, a trap into the host, or
             // guest code that decides for itself when to trap: the builder
@@ -290,8 +293,8 @@ export function createSystemModules(host){
             return { exports, entryPoint: 'DllMain' in table ? 'DllMain' : undefined,
                 headers: installed ? installedHeaders(installed, base) ?? undefined : undefined,
                 written: (/** @type {any} */ module)=>{
-                    unbroken(table, exports, module.addressOf);
-                    routines.push(...routinesOf(exports, module.addressOf));
+                    unbroken(table, exports, module.ownAddressOf);
+                    routines.push(...routinesOf(exports, module.ownAddressOf));
                     places.took?.(region, { ...taken, granules: Math.ceil(module.size / GRANULE) });
                 } };
         } });
@@ -339,6 +342,14 @@ export function createSystemModules(host){
             // module's bytes are there from the moment any is.
             /** @param {string} exported @returns {number | null} */
             addressOf: exported=>placed().addressOf(exported) ?? null,
+            /** Whether a function came with a later Windows than this. @param {string} exported */
+            isLater: exported=>host.offers?.(name, exported) === false,
+            /** Where a function is, one this Windows does not export too: for our own libraries. */
+            ownAddressOf: (/** @type {string} */ exported)=>placed().ownAddressOf(exported) ?? null,
+            /** What it exports by name (`tools/checks/check-export-releases.mjs`). */
+            exportNames: ()=>placed().entries().flatMap(
+                (/** @type {[string, number]} */ [exported])=>
+                    (placed().addressOf(exported) === null ? [] : [exported])),
             /** @param {number} ordinal @returns {number | null} */
             addressOfOrdinal: ordinal=>placed().addressOfOrdinal(ordinal) ?? null,
             /** Its DllMain, known once it is made: before that nobody runs it. */

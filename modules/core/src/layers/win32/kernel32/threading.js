@@ -81,6 +81,7 @@ const ERROR_FILENAME_EXCED_RANGE = 206;
 /** What reading an ANSI name of MAX_PATH characters or more throws, to refuse the call. */
 const TOO_LONG = Symbol('a name too long');
 const ERROR_INVALID_HANDLE = 6;
+const ERROR_NOT_SAME_OBJECT = 1656;
 const ERROR_SUCCESS = 0;
 const ERROR_ALREADY_EXISTS = 183;
 const ERROR_ACCESS_DENIED = 5;
@@ -1514,15 +1515,20 @@ export function createThreadingFunctions(host){
         OpenWaitableTimerW: openWaitableTimer.wide,
 
         /**
-         * Whether two handles name one kernel object; a handle that names
-         * none is not the same as anything.
+         * Whether two handles name one kernel object: ERROR_NOT_SAME_OBJECT for two, and a
+         * handle that names none is a bad one.
          */
         CompareObjectHandles: {
             sig: 'BOOL CompareObjectHandles(HANDLE hFirstObjectHandle, HANDLE hSecondObjectHandle)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
-                const one = object(first >>> 0);
-                return one && one === object(second >>> 0) ? 1 : 0;
+                const [one, other] = [object(first >>> 0), object(second >>> 0)];
+                if (one && one === other)
+                {
+                    return 1;
+                }
+                host.setLastError(one && other ? ERROR_NOT_SAME_OBJECT : ERROR_INVALID_HANDLE);
+                return 0;
             },
         },
 
