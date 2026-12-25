@@ -83,6 +83,19 @@ const program = (bits, body)=>widthProgram(bits, {
 });
 
 /**
+ * Work of the GPU's, whose submit the fixture looks through: what is only written to the queue
+ * has none.
+ *
+ * @param {{ context: (name: string, ...args: Argument[]) => void,
+ *     texture: (desc: string, initial: Argument, out: string) => void }} p
+ */
+const submitted = ({ context, texture })=>{
+    texture('targetDesc', 0, 'mapped');
+    context('CopyResource', held('mapped'), held('target'));
+    context('Flush');
+};
+
+/**
  * `ROUNDS` STAGING textures made with first bytes and let go of, two pictures copied out of each:
  * written, copied, and at once written again and copied again, by a map that waits or, `polls`,
  * one asked again until it need not. Its exit code is a refused call's number; 99, never told
@@ -122,7 +135,7 @@ const copies = (bits, polls)=>program(bits, ({ w, checked, context, texture, mar
             w.method('staging', 2);
         }
     }
-    context('Flush');
+    submitted({ context, texture });
     if (polls)
     {
         w.compareWords('told', 'none');
@@ -148,10 +161,7 @@ const handed = bits=>program(bits, ({ w, context, texture, mark })=>{
     texture('stagingDesc', at('initial'), 'staging');
     mark('bytes', 3);
     context('CopyResource', held('target'), held('staging'));
-    // Work of the GPU's, whose submit the fixture looks through.
-    texture('targetDesc', 0, 'mapped');
-    context('CopyResource', held('mapped'), held('target'));
-    context('Flush');
+    submitted({ context, texture });
     w.call('ExitProcess', [0]);
 });
 
