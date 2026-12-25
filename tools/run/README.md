@@ -633,6 +633,19 @@ title and in `window.answer`; `&times=5` repeats it, `&worker=1` runs it in a wo
 with `end`. A step whose memory grows with `times` and does not come back is kept by the browser.
 Chrome 159 on SwiftShader: at most 330 MB in any step, and back where it began after `end`.
 
+## `../webkit-probe/tab-closed.html`: what does a browser's graphics process keep of a closed tab
+
+One file, opened as it is or served; with no address it lists its arms. It makes 500 textures and 500
+buffers and stands with all of them held. `?act=` says what is done to them (`nothing`, `destroy`
+each, `device`, or `terminate` with `&worker=1`), `&when=hide` in `pagehide` or `&when=before` a
+second ahead of the close; `&leave=1` goes to a blank page instead. Count the objects or the memory of
+the graphics process from outside: before, once the title says "ready to close", and 60 s after the
+close. If `before` leaves nothing where `hide` does, the act never got through; if both leave it, the
+browser keeps it whatever a page does. The next page opened says what the last one asked in time.
+Chrome 159 on SwiftShader with `&side=256`: about 155 MB more while it stands, and within 5 MB of
+where it began 2.5 s after the close, in every arm. `destroy` before the close does not lower it there
+while the page stands: the textures are cut from pools that go with the device.
+
 ## `../webkit-probe/storage.html`: what the origin keeps in a browser with no devtools
 
 Served the same way (`/probe/storage.html`): what `navigator.storage.estimate()` says is used and
