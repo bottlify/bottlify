@@ -45,6 +45,8 @@
  * The list only shrinks: `--write` lowers a site or takes it off, by the median of five runs,
  * and never adds one. `--anew` makes it anew by the largest of five runs, for a merge of others'
  * code: a site that moves by half between runs is not accused by the next.
+ * A listed site past half as much again is named at every run, and by --anew against the list it
+ * replaces, without failing: the room of four times is for what runs vary by.
  * An entry its owner has still to read, new or grown and taken in, stands in the thread's
  * `unread` with whose it is and what it was: said at every run, no failure, and taken off by hand
  * once read, or with its site.
@@ -83,6 +85,12 @@ const NAMED_BOXES = 5;
 const GROWN = 4;
 /** And the share of its thread's listed bytes a site's growth has to be. */
 const WEIGHS = 0.02;
+/**
+ * Past how much more than listed a site is named, no failure: the room above is for what a run
+ * varies by, and a growth within it is not to be silent. And its least share of its thread.
+ */
+const NAMED_GROWTH = 1.5;
+const NAMED_SHARE = 0.005;
 /** Runs `--write` takes the median of. */
 const WRITTEN_BY = 5;
 /** The share of them that have a site for `--anew` to list it. */
@@ -286,6 +294,21 @@ export function judge(measured, listed){
     }
     return found;
 }
+
+/**
+ * The listed sites that make more than they are listed with and are not accused, a line each.
+ * @param {Record<string, Measured>} measured @param {Record<string, Listed>} listed
+ */
+export const grownLines = (measured, listed)=>Object.entries(measured)
+    .flatMap(([thread, { sites }])=>{
+        const list = listed[thread]?.sites ?? {};
+        const whole = Object.values(list).reduce((sum, bytes)=>sum + bytes, 0);
+        return [...sites].filter(([site, { bytes }])=>list[site] !== undefined
+            && !WAITED.test(site) && bytes > NAMED_GROWTH * list[site]
+            && bytes - list[site] > NAMED_SHARE * whole)
+            .map(([site, { bytes, line }])=>`grown, ${thread}: ${site}:${line} allocates ${
+                shown(bytes)} bytes a step, ${list[site]} listed`);
+    });
 
 /** @param {string} name @param {number | undefined} one @param {number | undefined} other */
 const least = (name, one, other)=>(one === undefined || other === undefined ? {}
@@ -673,6 +696,8 @@ if (isMain(import.meta.url))
         }
         const { measured, runs, found: held } = writes ? await rewritten(scenario, place)
             : { runs: [], ...await check(scenario, listed[scenario], place) };
+        // Against the list as it stood: of --anew's five runs, by their median.
+        const grown = grownLines(measured, listed[scenario]);
         if (writes)
         {
             listed[scenario] = argv.includes('--anew') ? anew(runs, listed[scenario])
@@ -710,7 +735,7 @@ if (isMain(import.meta.url))
         {
             console.error(`  ${line}`);
         }
-        for (const line of unreadLines(listed[scenario]))
+        for (const line of [...grown, ...unreadLines(listed[scenario])])
         {
             console.log(`  ${line}`);
         }

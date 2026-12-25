@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-    agreed, anew, decide, doubted, judge, medianOf, refuseOutside, seesWhatItMade,
+    agreed, anew, decide, doubted, grownLines, judge, medianOf, refuseOutside, seesWhatItMade,
     settled, shrink, unreadLines, whose,
 } from './check-garbage.mjs';
 import { ofKnown } from './garbage-windows.mjs';
@@ -305,4 +305,16 @@ test('a mark for an entry\'s owner stays while the entry does, and is said', ()=
     assert.deepEqual(judge({ engine: thread({ [RUN]: 60, 'gone a.js': 80 }, 40) }, listed), []);
     assert.deepEqual(unreadLines(listed)[0], `unread, engine: ${RUN}: sound: 0 before`);
     assert.deepEqual(unreadLines({ engine: { sites: {}, numbers: 0 } }), []);
+});
+
+test('a listed site grown within the room a run has is named, and accuses nobody', ()=>{
+    const listed = { engine: { sites: { [RUN]: 73, 'big b.js': 3000, 'small c.js': 4,
+        'turn cellar/src/bell.js': 90 }, numbers: 0 } };
+    const run = { engine: thread({ [RUN]: 127, 'big b.js': 3100, 'small c.js': 9,
+        'turn cellar/src/bell.js': 170, 'new d.js': 0 }) };
+    assert.deepEqual(judge(run, listed).filter(line=>!line.includes('new d.js')), []);
+    assert.deepEqual(grownLines(run, listed),
+        [`grown, engine: ${RUN}:2034 allocates 127 bytes a step, 73 listed`]);
+    assert.deepEqual(grownLines({ engine: thread({ [RUN]: 105 }) }, listed), []);
+    assert.deepEqual(grownLines({ other: thread({ [RUN]: 999 }) }, listed), []);
 });
