@@ -26,12 +26,12 @@ const BASELINE = fileURLToPath(new URL('./thread-loads-baseline.json', import.me
 
 /**
  * The threads held: the module each starts from, and the folder whose modules are listed.
- * A process has the machine's layers from its start, and of the drawing APIs only what
- * its program loads (`api-code.js`), so it is their folder that is held there.
+ * A process has the machine's layers from its start; the code of a library or a drawing API
+ * comes as its program loads it (`library-code.js`, `api-code.js`), and is not listed.
  */
 const THREADS = Object.freeze({
     engine: { entry: 'core/src/host/engine.worker.js', under: 'core/src/layers/' },
-    process: { entry: 'core/src/host/process.worker.js', under: 'core/src/layers/graphics/' },
+    process: { entry: 'core/src/host/process.worker.js', under: 'core/src/layers/' },
     graphics: { entry: 'core/src/host/graphics.worker.js', under: 'core/src/layers/' },
     executor: { entry: 'core/src/layers/cpu/internal/executor.worker.js',
         under: 'core/src/layers/' },
